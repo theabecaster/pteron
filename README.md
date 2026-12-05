@@ -8,6 +8,14 @@ screens and works on any iPhone or iPad with iOS 18 or later.
 Pteron is an independent app. It is not affiliated with or endorsed by Superlogical. Rex is a
 separate product: install it on each computer you want to reach from your phone.
 
+## See it
+
+https://github.com/user-attachments/assets/d3b4e1db-c9a0-45f7-90f6-907609eb18be
+
+Pteron on an iPhone Duo, 70 seconds: Claude Code and Codex side by side, a dev server opened on
+the phone through Rex, a photo sent to Claude, the sidebar, settings and the Ports list. The same
+video is in the repository at [docs/media/pteron-demo.mp4](docs/media/pteron-demo.mp4).
+
 ## Get it
 
 Join the public beta on TestFlight: https://testflight.apple.com/join/zf8heFAX
