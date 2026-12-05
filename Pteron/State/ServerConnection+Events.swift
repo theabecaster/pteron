@@ -141,7 +141,6 @@ extension ServerConnection {
             if let fg = e.obj("foreground") { m.foreground = ProcessNames.label(fg) } else { m.foreground = nil }
             m.foregroundPID = e.obj("foreground")?.int("pid")
         case "program_status_changed":
-            statusesHeard.insert(bid)
             let id = e.str("id") ?? ""
             let prev = m.statuses[id]?.state
             if let rec = e.obj("record") {
@@ -150,7 +149,6 @@ extension ServerConnection {
                 if st.state == "blocked", prev != "blocked" { notifyBlocked(sid, bid, st, m) }
             }
         case "program_status_removed":
-            statusesHeard.insert(bid)
             for id in (e["ids"] as? [String]) ?? [] where m.statuses.removeValue(forKey: id) != nil {
                 agentRecordRemoved(bid)
             }
@@ -181,6 +179,9 @@ extension ServerConnection {
         }
         pendingMeta[bid] = m
         scheduleFlush(after: Self.coalesce)
+        // An event changes one reporter: a pane whose records weren't read is read, after this
+        // event, so the event doesn't count as newer than the answer.
+        if fields.contains(.statuses) { rereadStatuses(sid, bid) }
     }
 
     // MARK: Coalescing
@@ -214,7 +215,6 @@ extension ServerConnection {
             }
             meta[bid] = m
             pendingMeta[bid] = nil
-            if statusesHeard.remove(bid) != nil { statusesRead(bid, answered: true) }
         }
         if let wait { scheduleFlush(after: wait) }
     }

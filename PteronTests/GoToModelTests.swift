@@ -494,13 +494,13 @@ final class GoToModelTests: XCTestCase {
         let m = model()
         let s = agents(m)
         s.control.onStateChange?(.connecting)
-        s.statusesRead("b1", answered: false)
+        s.statusesNotApplied("api", "b1", failed: true)
         s.agentsWereRead()
         XCTAssertEqual(s.unreadStates, ["b1"])
         let p = try open(m, .sessions)
         func api() -> GoToModel.Row? { p.rows.first { $0.id == .session(s.id, "api") } }
         XCTAssertEqual(api()?.subtitle, "2 tabs · Working", "b1's old permission isn't shown")
-        s.statusesRead("b1", answered: true)
+        s.statusesApplied("b1")
         let back = await eventually { api()?.subtitle == "2 tabs · Needs your permission" }
         XCTAssertTrue(back, "\(String(describing: api()?.subtitle))")
     }
