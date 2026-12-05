@@ -261,6 +261,28 @@ final class GhosttyMouseTests: XCTestCase {
         XCTAssertEqual(a.takeWholeLines(distance: 25, cellHeight: 0, route: .mouse), 0)
     }
 
+    func testCoastSlowsDownAsAScrollViewDoesAndEnds() {
+        XCTAssertNil(GhosttyWheelCoast(velocity: 9))
+        XCTAssertNil(GhosttyWheelCoast(velocity: .nan))
+        var a = GhosttyWheelCoast(velocity: 1000)!
+        // The whole coast is v / (1000 · −ln 0.998): half a second at the lift's speed.
+        var total: CGFloat = 0
+        for _ in 0..<600 { total += a.step(seconds: 1.0 / 120) }
+        XCTAssertEqual(total, 499.5, accuracy: 0.5)
+        XCTAssertTrue(a.finished)
+        // The frame rate doesn't change the path.
+        var b = GhosttyWheelCoast(velocity: 1000)!
+        let halves = b.step(seconds: 0.25) + b.step(seconds: 0.25)
+        var c = GhosttyWheelCoast(velocity: 1000)!
+        XCTAssertEqual(halves, c.step(seconds: 0.5), accuracy: 0.001)
+        XCTAssertEqual(b.velocity, CGFloat(1000 * pow(0.998, 500.0)), accuracy: 0.01)
+        XCTAssertFalse(b.finished)
+        // Down as up, and no time no travel.
+        var d = GhosttyWheelCoast(velocity: -1000)!
+        XCTAssertEqual(d.step(seconds: 0.5), -halves, accuracy: 0.001)
+        XCTAssertEqual(d.step(seconds: 0), 0)
+    }
+
     func testBudgetBoundsBurstsAndRefills() {
         XCTAssertEqual(GhosttyWheelBudget.requested(lines: 0), 0)
         XCTAssertEqual(GhosttyWheelBudget.requested(lines: 3), 3)

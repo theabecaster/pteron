@@ -76,6 +76,39 @@ struct GhosttyWheelAccumulator {
     }
 }
 
+/// What a flick leaves when the finger lifts: the drag goes on, slowing down, as the scrollback
+/// coasts (UIScrollView's normal deceleration). On a Mac the trackpad's momentum events keep
+/// scrolling a program in Ghostty the same way; without it a flick moves a program only as far
+/// as the finger went.
+struct GhosttyWheelCoast {
+    /// Velocity kept per millisecond (`UIScrollView.DecelerationRate.normal`).
+    static let decayPerMillisecond: Double = 0.998
+    /// Slower than this (points a second) a lift doesn't coast and a coast ends: what is left
+    /// to go is under a third of a line.
+    static let minimumSpeed: CGFloat = 10
+
+    /// Points a second, positive up (the finger moved down), as the drag's distance.
+    private(set) var velocity: CGFloat
+
+    /// Nil for a lift too slow to coast.
+    init?(velocity: CGFloat) {
+        guard velocity.isFinite, abs(velocity) >= Self.minimumSpeed else { return nil }
+        self.velocity = velocity
+    }
+
+    /// The distance the next `seconds` cover, in points, and the velocity after them.
+    mutating func step(seconds: CFTimeInterval) -> CGFloat {
+        guard seconds > 0 else { return 0 }
+        let kept = pow(Self.decayPerMillisecond, seconds * 1000)
+        // v(t) = v₀·dᵗ with t in ms: ∫₀ᵀ v₀/1000·dᵗ dt = v₀·(dᵀ − 1) / (1000·ln d).
+        let distance = Double(velocity) * (kept - 1) / (1000 * log(Self.decayPerMillisecond))
+        velocity *= CGFloat(kept)
+        return CGFloat(distance)
+    }
+
+    var finished: Bool { abs(velocity) < Self.minimumSpeed }
+}
+
 /// Token bucket for generated wheel reports and arrow keys, so a fast drag can't flood a slow
 /// program: 100 a second, bursts of 6.
 struct GhosttyWheelBudget {

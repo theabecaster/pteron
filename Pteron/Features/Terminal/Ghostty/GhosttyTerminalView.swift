@@ -103,6 +103,9 @@ final class GhosttyTerminalView: UIView {
     // Scroll: stored state for GhosttyTerminalView+Scroll.swift. Created on first use
     // (`didMoveToSuperview`, or any scroll member).
     lazy var scroller = GhosttyScroller(view: self)
+    /// The scroller once it is built: stopping a coast must not build it early, which would put
+    /// its surface above views added before it.
+    weak var builtScroller: GhosttyScroller?
 
     /// Called when the program enters (true) or leaves (false) the alternate screen.
     var alternateScreenHook: ((Bool) -> Void)?
@@ -132,6 +135,10 @@ final class GhosttyTerminalView: UIView {
     var programFocus = ProgramFocus()
     private var restoreEpoch = -1
     private var inForeground = true
+    /// The app is active: not under Control Center, the app switcher or a call.
+    private var appActive = true
+    /// The stream may be behind the program (`setCatchingUp`).
+    private var catchingUp = false
     /// Something opaque lies over the pane (the agent board): nothing is drawn and no key is
     /// taken, as for a pane off screen. Parsing goes on, so the screen is current when the cover
     /// goes. False unless the host says otherwise.
@@ -203,6 +210,10 @@ final class GhosttyTerminalView: UIView {
                                                name: UIApplication.didEnterBackgroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(appWillForeground),
                                                name: UIApplication.willEnterForegroundNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(appWillResignActive),
+                                               name: UIApplication.willResignActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(appDidBecomeActive),
+                                               name: UIApplication.didBecomeActiveNotification, object: nil)
         // Predicted echo's underline at full alpha with Increase Contrast.
         renderer.setIncreaseContrast(UIAccessibility.isDarkerSystemColorsEnabled)
         NotificationCenter.default.addObserver(self, selector: #selector(contrastChanged),
@@ -250,6 +261,9 @@ final class GhosttyTerminalView: UIView {
     /// The pane's stream is catching up (true) or current again: the cursor is hollow
     /// meanwhile, and `hold` keeps the screen on show until then (`GhosttyCore.setCatchUpHold`).
     func setCatchingUp(_ on: Bool, hold: Bool) {
+        catchingUp = on
+        // A flick's coast was for the screen before: it never resumes on the one caught up to.
+        if on { builtScroller?.stopCoast() }
         renderer.setFenced(on)
         // The hold of an app that is away keeps its frame until the host ends it.
         guard !awayHold else { return }
@@ -293,6 +307,7 @@ final class GhosttyTerminalView: UIView {
     func restoreSnapshot(_ bytes: [UInt8], trailing: (@Sendable (ArraySlice<UInt8>) -> [UInt8])?,
                          failed: @escaping @MainActor () -> Void) -> Bool {
         guard GhosttyCore.isSnapshot(bytes) else { return false }
+        builtScroller?.stopCoast()
         restoreEpoch = gridEpoch
         core.restore(snapshot: bytes, trailing: trailing) { [weak self, core] used in
             if used != nil {
@@ -457,6 +472,20 @@ final class GhosttyTerminalView: UIView {
         updateVisibility()
     }
 
+    @objc private func appWillResignActive() {
+        appActive = false
+        builtScroller?.stopCoast()
+    }
+
+    @objc private func appDidBecomeActive() { appActive = true }
+
+    /// A flick may go on scrolling the program (`GhosttyScroller`, Coast): the pane is drawn
+    /// (in a window, in the foreground, uncovered), the app is active, and the stream is not
+    /// catching up.
+    var programCoastMayRun: Bool {
+        window != nil && inForeground && appActive && !covered && !catchingUp
+    }
+
     /// Draw only on screen, in the foreground and uncovered. Parsing continues either way.
     private func updateVisibility() {
         let visible = window != nil && inForeground && !covered
@@ -465,6 +494,8 @@ final class GhosttyTerminalView: UIView {
             GhosttyRenderThread.shared.add(renderer)
         }
         renderer.setVisible(visible)
+        // A pane no one sees sends its program nothing.
+        if !visible { builtScroller?.stopCoast() }
         // A find that missed output while hidden refreshes once.
         if visible { core.find?.visibilityChanged() }
     }

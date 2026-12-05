@@ -126,7 +126,7 @@ Rules that must stay kept; each was broken once (the input mirror's lock is take
 
 Accepted, with the bound:
 
-- **Main-thread waits.** Selection calls, mouse reports, the wheel's mode read and the cursor
+- **Main-thread waits.** Selection calls, mouse reports, the wheel's mode read (each drag step and coast frame) and the cursor
   position during composition take `termLock` on the main thread. The wait is one 64 KB slice of
   output, plus one row build if the feed queue is itself waiting for the renderer at the start
   of a synchronized update. Typing, pasting and scrolling take no terminal lock.

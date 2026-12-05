@@ -563,7 +563,17 @@ is not a cold start.
     refusing it, every failure under Ports); none fails silently.
 - **Vertical drag** scrolls the scrollback (a native scroll view). On the alternate screen or when
   the program tracks the mouse it sends wheel reports, and arrow keys on the alternate screen with
-  mode 1007 and no tracking. A drag into the scrollback with the software keyboard up puts the
+  mode 1007 and no tracking (on unless the program turns it off, as in Ghostty): one per row the
+  finger travels. A flick to the program coasts on after the lift, slowing as the scrollback does
+  (`GhosttyWheelCoast`, the scroll view's normal deceleration), as a Mac trackpad's momentum
+  scrolls a program in Ghostty; without it a pager on the alternate screen (one that reads arrows)
+  moved only as far as the finger did. The coast keeps the wheel budget and ends when the program
+  stops taking drags that way, when no one sees the pane (off screen or parked, under the agent
+  board, the app inactive or in the background), when frames stop, and when the stream catches up:
+  every reconnect, wake and re-read raises the fence first, so a flick never goes on into a
+  restored screen (`programCoastMayRun`, checked before every step too). A touch stops it and is
+  no tap; the keyboard, a selection and the edit menu all start with one.
+  A drag into the scrollback with the software keyboard up puts the
   keyboard away, as the hide key does; nothing moves under the finger, and the covered rows come
   into view below. A tap brings the keyboard back.
 - **Jump to bottom**: while the view is half a screen or more (at least 3 rows) into the

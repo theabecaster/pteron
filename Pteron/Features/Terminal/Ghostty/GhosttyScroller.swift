@@ -13,6 +13,12 @@ final class GhosttyScrollSurface: UIScrollView {
         return super.gestureRecognizerShouldBegin(g)
     }
 
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        // A touch on the pane catches a program's coast, as it catches moving scrollback.
+        scroller?.stopCoast()
+        super.touchesBegan(touches, with: event)
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         // Runs on every scroll step too; only a new size matters.
@@ -75,8 +81,9 @@ final class GhosttyScroller: NSObject, UIScrollViewDelegate {
     private var animating = false
     /// When a finger or the scroll's momentum last moved the scrollback (`TerminalScrollTouch`).
     private(set) var lastUserMove: CFTimeInterval?
-    /// The scrollback is moving under a finger or by its momentum.
-    var userMoving: Bool { surface.isDragging || surface.isDecelerating }
+    /// The scrollback is moving under a finger or by its momentum, or a flick still scrolls the
+    /// program (`coasting`).
+    var userMoving: Bool { surface.isDragging || surface.isDecelerating || coasting }
     /// Points of the view's bottom that the keyboard covers (`setCover`).
     private(set) var cover: CGFloat = 0
     /// Points the find bar covers above the bottom edge, apart from the keyboard (`setFindInset`).
@@ -90,6 +97,17 @@ final class GhosttyScroller: NSObject, UIScrollViewDelegate {
     private var dragAccumulator = GhosttyWheelAccumulator()
     private var pointerAccumulator = GhosttyWheelAccumulator()
     private var budget = GhosttyWheelBudget()
+    /// A flick's coast for the program (`GhosttyWheelCoast`), the route it was made for, and
+    /// where and with which keys the finger lifted.
+    private var coast: GhosttyWheelCoast?
+    private var coastRoute = GhosttyScrollRoute.none
+    private var coastPoint = CGPoint.zero
+    private var coastFlags: UIKeyModifierFlags = []
+    private var coastLink: CADisplayLink?
+    private var coastStamp: CFTimeInterval = 0
+    var coasting: Bool { coast != nil }
+    /// The coast's display link is running (tests).
+    var coastFramesRunning: Bool { coastLink != nil }
 
     /// Scroll steps handled and the time they took, for tuning (`measures` on).
     var measures = false
@@ -104,6 +122,7 @@ final class GhosttyScroller: NSObject, UIScrollViewDelegate {
         super.init()
 
         surface.scroller = self
+        view.builtScroller = self
         surface.frame = view.bounds
         surface.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         surface.backgroundColor = .clear
@@ -387,14 +406,96 @@ final class GhosttyScroller: NSObject, UIScrollViewDelegate {
         guard let view else { return }
         switch g.state {
         case .began:
-            dragAccumulator.reset()
+            stopCoast()
         case .changed:
             let travelled = g.translation(in: view).y
             g.setTranslation(.zero, in: view)
             forwardWheel(distance: travelled, at: g.location(in: view), flags: g.modifierFlags, accumulator: &dragAccumulator)
+        case .ended:
+            // The part line left over goes on with the coast.
+            if startCoast(velocity: g.velocity(in: view).y, at: g.location(in: view), flags: g.modifierFlags) {
+                runCoast()
+            } else {
+                dragAccumulator.reset()
+            }
         default:
             dragAccumulator.reset()
         }
+    }
+
+    // MARK: Coast
+
+    /// Starts a flick's coast for the program, without its frames (`runCoast`): only where the
+    /// drag went to the program and the lift was fast enough. True when it started.
+    @discardableResult
+    func startCoast(velocity: CGFloat, at point: CGPoint, flags: UIKeyModifierFlags = []) -> Bool {
+        stopCoast(resetting: false)
+        guard view?.programCoastMayRun == true, let c = GhosttyWheelCoast(velocity: velocity) else { return false }
+        let route = wheelRoute(flags: flags)
+        guard route != .none else { return false }
+        coast = c
+        coastRoute = route
+        coastPoint = point
+        coastFlags = flags
+        lastUserMove = CACurrentMediaTime()
+        return true
+    }
+
+    /// Runs the coast's frames: a display link calls `advanceCoast` until it ends.
+    func runCoast() {
+        guard coast != nil, coastLink == nil else { return }
+        // The link holds the scroller until the coast ends: a few seconds at most, and sooner
+        // once the view leaves its window.
+        let link = CADisplayLink(target: self, selector: #selector(coastFrame(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+        coastStamp = CACurrentMediaTime()
+        link.add(to: .main, forMode: .common)
+        coastLink = link
+    }
+
+    @objc private func coastFrame(_ link: CADisplayLink) {
+        let elapsed = link.timestamp - coastStamp
+        coastStamp = link.timestamp
+        // Frames that stopped (a hitch, the app going away) end it.
+        guard elapsed < 0.25 else { return stopCoast() }
+        advanceCoast(seconds: elapsed)
+    }
+
+    /// The coast's next `seconds`: the lines they cover, to the program, as the drag sent them.
+    /// It ends where the program stopped taking drags that way (another route), where the pane
+    /// can't be seen or the stream is catching up (`programCoastMayRun`), and once slow.
+    /// Returns what was sent.
+    @discardableResult
+    func advanceCoast(seconds: CFTimeInterval) -> [UInt8] {
+        guard var c = coast else { return [] }
+        // Checked before every step, not only where the pane says it changed.
+        guard view?.programCoastMayRun == true else {
+            stopCoast()
+            return []
+        }
+        let route = wheelRoute(flags: coastFlags)
+        guard route == coastRoute else {
+            stopCoast()
+            return []
+        }
+        let distance = c.step(seconds: seconds)
+        coast = c
+        lastUserMove = CACurrentMediaTime()
+        let bytes = forwardWheel(distance: distance, at: coastPoint, flags: coastFlags, accumulator: &dragAccumulator,
+                                 precise: true, route: route)
+        if c.finished { stopCoast() }
+        return bytes
+    }
+
+    /// Ends a coast. A touch that ends one counts as catching a scroll (`TerminalScrollTouch`).
+    func stopCoast(resetting: Bool = true) {
+        coastLink?.invalidate()
+        coastLink = nil
+        if coast != nil {
+            coast = nil
+            lastUserMove = CACurrentMediaTime()
+        }
+        if resetting { dragAccumulator.reset() }
     }
 
     @objc private func pointerScrolled(_ g: UIPanGestureRecognizer) {
@@ -417,11 +518,21 @@ final class GhosttyScroller: NSObject, UIScrollViewDelegate {
     @discardableResult
     func forwardWheel(distance: CGFloat, at point: CGPoint, flags: UIKeyModifierFlags = [],
                       accumulator: inout GhosttyWheelAccumulator, precise: Bool = true) -> [UInt8] {
+        forwardWheel(distance: distance, at: point, flags: flags, accumulator: &accumulator, precise: precise,
+                     route: wheelRoute(flags: flags))
+    }
+
+    /// Where a scroll with `flags` goes now, from the terminal's modes.
+    private func wheelRoute(flags: UIKeyModifierFlags) -> GhosttyScrollRoute {
+        let modes = core.programScrollModes()
+        return GhosttyScrollRouting.route(mouseTracking: modes.mouseTracking, alternateScreen: modes.alternateScreen,
+                                          alternateScroll: modes.alternateScroll, shiftBypass: flags.contains(.shift))
+    }
+
+    private func forwardWheel(distance: CGFloat, at point: CGPoint, flags: UIKeyModifierFlags,
+                              accumulator: inout GhosttyWheelAccumulator, precise: Bool, route: GhosttyScrollRoute) -> [UInt8] {
         guard let view else { return [] }
         let cellHeight = view.cellSize.height
-        let modes = core.programScrollModes()
-        let route = GhosttyScrollRouting.route(mouseTracking: modes.mouseTracking, alternateScreen: modes.alternateScreen,
-                                               alternateScroll: modes.alternateScroll, shiftBypass: flags.contains(.shift))
         guard route != .none, cellHeight > 0 else {
             accumulator.reset()
             return []

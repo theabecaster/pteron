@@ -874,6 +874,150 @@ final class GhosttyScrollViewTests: XCTestCase {
         XCTAssertEqual(view.scroller.forwardWheel(distance: cell.height * 3, at: point, accumulator: &accumulator), [])
     }
 
+    /// Puts `view` on screen, as a pane is: a coast runs only there.
+    private func show(_ view: GhosttyTerminalView) -> UIWindow {
+        let window = UIWindow(frame: CGRect(origin: .zero, size: CGSize(width: max(view.bounds.width, 1), height: max(view.bounds.height, 1))))
+        if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first { window.windowScene = scene }
+        window.isHidden = false
+        window.addSubview(view)
+        return window
+    }
+
+    private func hide(_ view: GhosttyTerminalView, _ window: UIWindow) {
+        view.removeFromSuperview()
+        window.isHidden = true
+    }
+
+    /// A pane on the alternate screen (alternate scroll on unless the program turns it off, as
+    /// in Ghostty), on screen.
+    private func coastingPane(_ modes: String = "\u{1b}[?1049h") -> (GhosttyTerminalView, Sink, UIWindow) {
+        let view = make(5)
+        let sink = Sink()
+        view.engineDelegate = sink
+        view.feed(text: modes)
+        frame(view)
+        return (view, sink, show(view))
+    }
+
+    private func arrowsDown(_ n: Int) -> [UInt8] { Array(String(repeating: "\u{1b}[B", count: n).utf8) }
+
+    func testAFlickCoastsOnAsArrowKeysUntilTheProgramStopsTakingThem() {
+        let view = make(5)
+        let sink = Sink()
+        view.engineDelegate = sink
+        view.feed(text: "\u{1b}[?1049h")
+        frame(view)
+        let scroller = view.scroller
+        let cell = view.cellSize.height
+        XCTAssertFalse(scroller.startCoast(velocity: -cell * 20, at: CGPoint(x: 2, y: 2)), "off screen: no coast")
+        let window = show(view)
+        defer { hide(view, window) }
+        XCTAssertFalse(scroller.startCoast(velocity: -5, at: CGPoint(x: 2, y: 2)), "too slow to coast")
+        XCTAssertTrue(scroller.startCoast(velocity: -cell * 20, at: CGPoint(x: 2, y: 2)))
+        XCTAssertTrue(scroller.coasting)
+        XCTAssertTrue(view.touchStopsScroll(now: CACurrentMediaTime()), "a tap catches the coast")
+        // Half a second of a 20-line-a-second flick: 6.3 lines, slowing down.
+        var sent: [UInt8] = []
+        for _ in 0..<10 { sent += scroller.advanceCoast(seconds: 0.05) }
+        XCTAssertEqual(sent, arrowsDown(6))
+        XCTAssertTrue(scroller.coasting)
+        // The program leaves the alternate screen: the coast ends and sends nothing more.
+        view.feed(text: "\u{1b}[?1049l")
+        view.core.sync()
+        XCTAssertEqual(scroller.advanceCoast(seconds: 0.05), [])
+        XCTAssertFalse(scroller.coasting)
+        XCTAssertFalse(scroller.startCoast(velocity: cell * 20, at: CGPoint(x: 2, y: 2)), "the scrollback coasts by itself")
+    }
+
+    func testAFlickCoastsOnAsWheelReportsAndATouchStopsIt() {
+        let (view, _, window) = coastingPane("\u{1b}[?1000h\u{1b}[?1006h")
+        defer { hide(view, window) }
+        let scroller = view.scroller
+        let cell = view.cellSize
+        let point = CGPoint(x: cell.width * 2.5, y: cell.height * 1.5)
+        XCTAssertFalse(scroller.startCoast(velocity: cell.height * 20, at: point, flags: .shift), "Shift keeps it local")
+        XCTAssertTrue(scroller.startCoast(velocity: cell.height * 20, at: point))
+        var sent: [UInt8] = []
+        for _ in 0..<10 { sent += scroller.advanceCoast(seconds: 0.05) }
+        XCTAssertEqual(sent, Array(String(repeating: "\u{1b}[<64;3;2M", count: 6).utf8))
+        // A touch on the pane stops it, and counts as catching a scroll: no click.
+        scroller.surface.touchesBegan([], with: nil)
+        XCTAssertFalse(scroller.coasting)
+        XCTAssertTrue(view.touchStopsScroll(now: CACurrentMediaTime()))
+        XCTAssertEqual(scroller.advanceCoast(seconds: 0.05), [])
+    }
+
+    /// Every reconnect, wake and re-read raises the catch-up fence first: a flick made on the
+    /// screen before never resumes on the screen caught up to.
+    func testAFlickNeverOutlivesACatchUp() {
+        let (view, sink, window) = coastingPane()
+        defer { hide(view, window) }
+        let scroller = view.scroller
+        let cell = view.cellSize.height
+        XCTAssertTrue(scroller.startCoast(velocity: -cell * 20, at: CGPoint(x: 2, y: 2)))
+        scroller.runCoast()
+        XCTAssertTrue(scroller.coastFramesRunning)
+        view.setCatchingUp(true, hold: false)
+        XCTAssertFalse(scroller.coasting)
+        XCTAssertFalse(scroller.coastFramesRunning)
+        XCTAssertFalse(scroller.startCoast(velocity: -cell * 20, at: CGPoint(x: 2, y: 2)), "no new coast while catching up")
+        view.setCatchingUp(false, hold: false)
+        for _ in 0..<10 { XCTAssertEqual(scroller.advanceCoast(seconds: 0.05), []) }
+        XCTAssertEqual(sink.sent, [])
+        // A new flick on the caught-up screen coasts again.
+        XCTAssertTrue(scroller.startCoast(velocity: -cell * 20, at: CGPoint(x: 2, y: 2)))
+        scroller.stopCoast()
+    }
+
+    func testAFlickStopsWhenThePaneIsCoveredHiddenOrTheAppLeaves() {
+        let (view, sink, window) = coastingPane()
+        defer { hide(view, window) }
+        let scroller = view.scroller
+        let cell = view.cellSize.height
+        let point = CGPoint(x: 2, y: 2)
+        let leaving: [(String, () -> Void, () -> Void)] = [
+            ("covered by the agent board", { view.covered = true }, { view.covered = false }),
+            ("Control Center or the app switcher",
+             { NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil) },
+             { NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil) }),
+            ("the background",
+             { NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil) },
+             { NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil) }),
+            ("off screen (parked)", { view.removeFromSuperview() }, { window.addSubview(view) }),
+        ]
+        for (name, leave, back) in leaving {
+            XCTAssertTrue(scroller.startCoast(velocity: -cell * 20, at: point), name)
+            scroller.runCoast()
+            leave()
+            XCTAssertFalse(scroller.coasting, name)
+            XCTAssertFalse(scroller.coastFramesRunning, name)
+            XCTAssertFalse(scroller.startCoast(velocity: -cell * 20, at: point), "\(name): no new coast")
+            back()
+            XCTAssertEqual(scroller.advanceCoast(seconds: 0.5), [], name)
+        }
+        XCTAssertEqual(sink.sent, [])
+    }
+
+    /// The real frames: a display link steps the coast until it slows to a stop, or until a late
+    /// frame ends it (a loaded machine may send nothing). The whole coast of a 20-line-a-second
+    /// flick is about 10 lines; the deterministic tests above check the movement.
+    func testAFlickCoastsOnItsOwnFramesAndEnds() {
+        let (view, sink, window) = coastingPane()
+        defer { hide(view, window) }
+        let scroller = view.scroller
+        let cell = view.cellSize.height
+        XCTAssertTrue(scroller.startCoast(velocity: -cell * 20, at: CGPoint(x: 2, y: 2)))
+        scroller.runCoast()
+        let deadline = Date().addingTimeInterval(5)
+        while scroller.coasting, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        XCTAssertFalse(scroller.coasting, "the coast ends by itself")
+        XCTAssertFalse(scroller.coastFramesRunning)
+        let sent = sink.sent.flatMap { $0 }
+        XCTAssertLessThanOrEqual(sent.count, arrowsDown(10).count)
+        XCTAssertEqual(sent.count % 3, 0)
+        XCTAssertEqual(sent, arrowsDown(sent.count / 3))
+    }
+
     func testTapSendsPressAndReleaseAtTheCell() {
         let view = make(5)
         let sink = Sink()
