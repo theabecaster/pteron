@@ -16,6 +16,9 @@ final class GoToModel {
         enum Badge: Equatable {
             case window(UUID, String, String)
             case block(UUID, String)
+            /// A session's agents' top state, from the copy: drawn in a slot that is always
+            /// there, empty when idle or not known.
+            case session(state: String?)
         }
 
         var id: GoToItemID
@@ -155,13 +158,18 @@ final class GoToModel {
         }
     }
 
-    /// Watches only what changes the list: servers, their phase, sessions, tabs, agents and ports.
-    /// Titles and directories live in the metadata boxes, which the copy reads outside this.
+    /// Watches only what changes the list: servers, their phase, sessions, tabs, agents and ports,
+    /// and whether their agents' states are known (`ServerConnection.agentStatesKnown`), which
+    /// can change with the agents as they were. Titles and directories live in the metadata
+    /// boxes, which the copy reads outside this.
     private func track() {
         guard let model else { return }
         withObservationTracking {
             for s in model.servers {
                 _ = s.phase
+                _ = s.synced
+                _ = s.waking
+                _ = s.statesLoaded
                 _ = s.sessions
                 _ = s.views
                 _ = s.agentKeys
@@ -312,6 +320,7 @@ final class GoToModel {
         let badge: Row.Badge? = switch item.id {
         case .tab(let s, let sid, let wid): .window(s, sid, wid)
         case .pane(let s, _, _, let bid): .block(s, bid)
+        case .session: .session(state: item.state?.top)
         default: nil
         }
         let kind = switch item.kind {

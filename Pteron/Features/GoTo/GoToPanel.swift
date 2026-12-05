@@ -405,8 +405,10 @@ struct GoToRowView: View, Equatable {
     }
 }
 
-/// A tab's or pane's live status: the only part of a row that reads live metadata.
-private struct GoToBadge: View {
+/// A tab's or pane's live status: the only part of a row that reads live metadata. A
+/// session's state comes with the row instead, in a slot of fixed width that is there with or
+/// without a badge, so the title's room doesn't change as a state comes or goes.
+struct GoToBadge: View {
     @Environment(AppModel.self) private var model
     let badge: GoToModel.Row.Badge
     let theme: TermTheme
@@ -421,6 +423,14 @@ private struct GoToBadge: View {
             if let server = model.server(s) {
                 BlockBadge(server: server, block: bid, theme: theme)
             }
+        case .session(let state):
+            Color.clear
+                .frame(width: Self.slot, height: Self.slot)
+                .overlay { StatusBadge(state: state, theme: theme) }
+                .accessibilityHidden(true)
         }
     }
+
+    /// A session's badge slot: a little wider than the badge's 10 pt glyph.
+    static let slot: CGFloat = 12
 }

@@ -108,7 +108,13 @@ tall enough.
     (`PortsSheet`);
   - its sessions: a tap shows the session's front tab; touch and hold for Rename Session… and
     Close Session (none on a computer that is down). Close Session asks from the session chip,
-    once the popover has gone;
+    once the popover has gone. Each row ends with its agents' top state, as a tab's badge
+    shows its panes' (`StatusBadge`: waiting, error, working, done; nothing when idle), in a
+    12 pt slot that is there with or without a badge, so the name never gains or loses room.
+    VoiceOver reads it after the name ("work, needs your permission"). A computer's states
+    show only while they are known: online, synced, not waking, and read since the latest
+    connect (`ServerConnection.agentStatesKnown`); a resync while connected keeps them. The
+    Agents row's count is every waiting agent's, as before;
   - the computers that aren't added, each with Add;
   - a footer: Go to Anything…, Agents, Settings.
   - From iOS 26 it stands on the system's glass, arrow and all, with no fill of its own: the
@@ -204,6 +210,7 @@ posture on one simulator.
 | --- | --- |
 | The strip's frames, compact rules, crease, postures | `StripLayoutTests` |
 | Chips, the session chip and the popover's rows | `TabStripModelTests` |
+| A session row's state, its words, no jump of the name | `SessionStateTests`, `SessionStateRenderTests` |
 | What each row and chip action runs | `StripRoutesTests` |
 | The measured session chip, text sizes, fifty tabs, taps | `StripViewTests` |
 | The dismissal wait and its cap | `DismissalWaitTests` |

@@ -46,7 +46,9 @@ struct MetaTable {
             box.value = newValue
             server.paneNames.set(id, PaneNameParts(newValue))
             server.typingAids.metaChanged(id, from: old, to: newValue)
-            if old?.agentKind != newValue?.agentKind || old?.topStatus?.state != newValue?.topStatus?.state {
+            // A reason alone counts too: a permission that becomes a question reaches the pickers.
+            if old?.agentKind != newValue?.agentKind || old?.topStatus?.state != newValue?.topStatus?.state
+                || old?.waitingWhy != newValue?.waitingWhy {
                 server.agentsMayHaveChanged()
             }
         }
@@ -67,6 +69,8 @@ struct AgentKey: Equatable, Identifiable {
     var blockID: String
     var kind: AgentKind?
     var state: String?
+    /// What it waits for while blocked (`BlockMeta.waitingWhy`): "permission", "question", "auth".
+    var why: String? = nil
 }
 
 /// A computer from a server's host list that isn't saved in the app, for the sidebar.
@@ -206,6 +210,15 @@ final class ServerConnection: Identifiable {
     /// the tabs are in and the states are not. Until this is true, "no agent is waiting here" is
     /// not known. Read by `AppModel.openWaiting`, which polls it; no view observes it.
     @ObservationIgnored private(set) var agentsCurrent = false
+    /// Every agent's state has been read on this connection: false from the moment a connection
+    /// starts, is made or drops until the first full read after it (`agentsWereRead`). A resync
+    /// while connected leaves it as it is, so the pickers' state badges don't blink off and on
+    /// at every resync, as the sidebar's tab badges don't. Observed, unlike `agentsCurrent`:
+    /// the pickers show a session's state only while it is true (`agentStatesKnown`).
+    private(set) var statesLoaded = false
+    /// Whether the sessions' agent states can be shown as they are: online, synced, not waking,
+    /// and read since the latest connect. Otherwise the keys may be from before a drop.
+    var agentStatesKnown: Bool { phase == .online && synced && !waking && statesLoaded }
     /// Every agent's state has just been read, or one changed while they were all known.
     /// AppModel sets it, to clear notifications that no longer hold (`NotificationTidier`).
     @ObservationIgnored var agentsKnown: (@MainActor () -> Void)?
@@ -435,7 +448,7 @@ final class ServerConnection: Identifiable {
                     let m = metaBoxes[b.id]?.value ?? BlockMeta()
                     guard m.agentKind != nil || m.topStatus != nil else { continue }
                     keys.append(AgentKey(sessionID: s.id, windowID: w.id, blockID: b.id, kind: m.agentKind,
-                                         state: m.topStatus?.state))
+                                         state: m.topStatus?.state, why: m.waitingWhy))
                 }
             }
         }
@@ -513,6 +526,8 @@ final class ServerConnection: Identifiable {
     /// Turns the socket's state into the phase on screen. Called for every attempt, so it must stay
     /// cheap and must not change `phase` unless the screen should change.
     private func controlChanged(_ st: RexControl.State) {
+        // A connection that starts, is made or drops: the states known are from before it.
+        if statesLoaded { statesLoaded = false }
         switch st {
         case .connected:
             connectionSerial += 1
@@ -591,6 +606,7 @@ final class ServerConnection: Identifiable {
         if waking { waking = false }
         if p != .online {
             synced = false
+            if statesLoaded { statesLoaded = false }
             agentsWentStale()
         }
         if p.problem != nil, !recovering { recovering = true }
@@ -868,6 +884,7 @@ final class ServerConnection: Identifiable {
         let keys = currentAgentKeys()
         if keys != agentKeys { agentKeys = keys }
         agentsCurrent = true
+        if !statesLoaded { statesLoaded = true }
         agentsKnown?()
     }
 

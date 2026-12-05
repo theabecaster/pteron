@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import RexKit
 import Testing
 @testable import Pteron
@@ -260,7 +261,8 @@ struct TabChipTests {
         }
         // A session's row opens the tab the session has in front.
         #expect(work.current && work.open == .open(Selection(serverID: desk.id, sessionID: "work", windowID: "web")))
-        #expect(!play.current && play.waiting == 1)
+        #expect(!play.current && play.state == SessionState(top: "blocked", waiting: 1, why: nil))
+        #expect(work.state == SessionState())
         // Any session that isn't down renames and closes from its row, as in the sidebar.
         #expect(play.menu == [.renameSession(desk.id, session: "play", name: "play"), .closeSession(desk.id, session: "play", name: "play")])
         #expect(down.status == .down("Not answering") && down.reconnect == .reconnect(attic.id) && down.newSession == nil)
@@ -269,6 +271,122 @@ struct TabChipTests {
         #expect(old.retries && !work.retries && !play.retries)
         #expect(agents.count == 1)
     }
+
+    private func meta(_ state: String, why: String? = nil) -> BlockMeta {
+        var o: JSONObject = ["id": "claude", "app": "claude", "state": state]
+        if let why { o["kind"] = why }
+        var m = BlockMeta()
+        m.statuses = ["claude": ProgramStatus(o)]
+        return m
+    }
+
+    private func states(_ m: AppModel) -> [String: SessionState] {
+        var out: [String: SessionState] = [:]
+        for row in SessionPopover(m).rows {
+            if case .session(let s) = row { out["\(m.servers.first { $0.id == s.machine }!.config.name):\(s.session)"] = s.state }
+        }
+        return out
+    }
+
+    private func eventually(_ condition: () -> Bool) async -> Bool {
+        for _ in 0..<150 {
+            if condition() { return true }
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        return condition()
+    }
+
+    /// Each session row carries its agents' top state, with the reason of one waiting agent.
+    @Test func popoverSessionsCarryTheirState() throws {
+        let m = try model()
+        let s = server(m, "desk")
+        s.meta["desk-api-0"] = meta("blocked", why: "permission")
+        load(s, [("work", [("api", 2)]), ("play", [("game", 1)]), ("idle", [("sh", 1)])],
+             agents: ["desk-api-1": "working", "desk-game-0": "done"])
+        let st = states(m)
+        #expect(st["desk:work"] == SessionState(top: "blocked", waiting: 1, why: "permission"))
+        #expect(st["desk:work"]?.words == "Needs your permission")
+        #expect(st["desk:play"] == SessionState(top: "done"))
+        #expect(st["desk:idle"] == SessionState())
+    }
+
+    /// A machine's states show only while they are known: online, synced, not waking, and read
+    /// since the latest connect. A resync while connected keeps them.
+    @Test func popoverStatesShowOnlyWhileFresh() throws {
+        let m = try model()
+        let s = server(m, "desk")
+        load(s, [("work", [("api", 1)])], agents: ["desk-api-0": "blocked"])
+        let shown = SessionState(top: "blocked", waiting: 1)
+        #expect(states(m)["desk:work"] == shown)
+
+        s.waking = true
+        #expect(states(m)["desk:work"] == SessionState())
+        // The footer's count is the agents', not the rows': it stays.
+        #expect(SessionPopover(m).rows.contains { if case .footer(let f) = $0 { f.action == .agents && f.count == 1 } else { false } })
+        s.waking = false
+        s.synced = false
+        #expect(states(m)["desk:work"] == SessionState())
+        s.synced = true
+        s.phase = .connecting
+        #expect(states(m)["desk:work"] == SessionState())
+        s.phase = .offline(ConnectionProblem(kind: .notAnswering, detail: "test"))
+        #expect(states(m)["desk:work"] == SessionState())
+        s.phase = .online
+        #expect(states(m)["desk:work"] == shown)
+
+        // A connection that starts again: the agents are from before it until they are read.
+        s.control.onStateChange?(.connecting)
+        #expect(!s.statesLoaded && s.phase == .online && s.synced)
+        #expect(states(m)["desk:work"] == SessionState())
+        s.agentsWereRead()
+        #expect(states(m)["desk:work"] == shown)
+
+        // A resync while connected (an event gap, a return to the foreground) doesn't blink them.
+        s.agentsWentStale()
+        #expect(s.statesLoaded)
+        #expect(states(m)["desk:work"] == shown)
+    }
+
+    /// The same session id on two computers is two sessions, each with its own state.
+    @Test func equalSessionIDsOnTwoComputersStayApart() throws {
+        let m = try model()
+        let desk = server(m, "desk"), cloud = server(m, "cloud")
+        load(desk, [("work", [("api", 1)])], agents: ["desk-api-0": "blocked"])
+        load(cloud, [("work", [("api", 1)])], agents: ["cloud-api-0": "working"])
+        let st = states(m)
+        #expect(st["desk:work"]?.top == "blocked")
+        #expect(st["cloud:work"]?.top == "working")
+        // The footer counts every waiting agent, from `waitingAgentIDs`.
+        #expect(SessionPopover(m).rows.contains { if case .footer(let f) = $0 { f.action == .agents && f.count == 1 } else { false } })
+    }
+
+    /// A permission that becomes a question changes the row's words, though the state stays
+    /// blocked. A title alone changes no agent.
+    @Test func aReasonAloneReachesThePopover() async throws {
+        let m = try model()
+        let s = server(m, "desk")
+        s.meta["desk-api-0"] = meta("blocked", why: "permission")
+        load(s, [("work", [("api", 1)])])
+        #expect(states(m)["desk:work"]?.words == "Needs your permission")
+        s.meta["desk-api-0"] = meta("blocked", why: "question")
+        #expect(await eventually { s.agentKeys.first?.why == "question" })
+        #expect(states(m)["desk:work"]?.words == "Has a question")
+
+        let touched = Touched()
+        withObservationTracking { _ = s.agentKeys } onChange: { touched.yes = true }
+        var titled = meta("blocked", why: "question")
+        titled.title = "Claude Code"
+        titled.pwd = "/tmp"
+        s.meta["desk-api-0"] = titled
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        #expect(!touched.yes, "a title or directory change leaves the agents as they are")
+    }
+}
+
+/// Whether an observed value changed.
+private final class Touched: @unchecked Sendable {
+    // Set once from the observation's change handler and read after a wait on the main actor.
+    var yes = false
 }
 
 /// The session chip's popover as rows (`SessionPopover`).
@@ -281,8 +399,8 @@ struct SessionPopoverTests {
                               ports: ports)
     }
 
-    private func session(_ id: String, tab: String? = "w1", waiting: Int = 0) -> SessionPopover.Source.Session {
-        .init(id: id, name: id, tab: tab, waiting: waiting)
+    private func session(_ id: String, tab: String? = "w1", state: SessionState = SessionState()) -> SessionPopover.Source.Session {
+        .init(id: id, name: id, tab: tab, state: state)
     }
 
     private func sessions(_ p: SessionPopover) -> [SessionPopover.Session] {
@@ -414,7 +532,7 @@ struct SessionPopoverTests {
     /// Session… and Close Session.
     @Test func sessionRowsSwitchAndEachHasAMenu() {
         let current = Selection(serverID: desk, sessionID: "work", windowID: "w9")
-        let p = SessionPopover(machines: [machine(desk, "desk", [session("work", tab: "w2", waiting: 2), session("play"),
+        let p = SessionPopover(machines: [machine(desk, "desk", [session("work", tab: "w2", state: SessionState(top: "blocked", waiting: 2)), session("play"),
                                                                  session("new", tab: nil)]),
                                           machine(cloud, "cloud", [session("work")])], current: current)
         let s = sessions(p)
@@ -431,7 +549,7 @@ struct SessionPopoverTests {
         // The same session id on another machine is another session, with its own menu.
         #expect(!s[3].current && s[3].menu == [.renameSession(cloud, session: "work", name: "work"),
                                                .closeSession(cloud, session: "work", name: "work")] && s[3].id != s[0].id)
-        #expect(s.map(\.waiting) == [2, 0, 0, 0])
+        #expect(s.map(\.state.waiting) == [2, 0, 0, 0])
     }
 
     /// A down machine keeps its last known sessions, dimmed: they open read-only, and nothing

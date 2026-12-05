@@ -45,6 +45,14 @@ from the field too (its ⌘ and ⌃ keys arrive as menu items, `AppShortcutComma
   more than one tiled pane; a pane's name is the one its menu uses (`PaneName`). An offline
   server stays listed, ranked lower, "offline" in the subtitle; opening it shows the offline
   screen, as a sidebar tap does. A server on its first connect gets a footer line.
+- A session's row, in Go to Anything, Change Session and Move Tab to Session alike, shows its
+  agents' top state as a badge at its end (`StatusBadge`, in a fixed slot that is empty when
+  idle) and in words after the tab count: one waiting agent's reason ("2 tabs · Needs your
+  permission", "Has a question", "Needs your password", "Waiting for you"), "2 waiting" for
+  several, "Error", "Working", "Done". Only while the computer's states are known
+  (`ServerConnection.agentStatesKnown`: online, synced, not waking, read since the latest
+  connect); the palette rebuilds when that changes, and when only a reason does. The state
+  adds nothing to the ranking (`SessionState`).
 - The app's commands that apply now, as the Rex Mac app's palette names, groups and orders them
   (below, "The commands"). Pane and tab commands need a tab on screen; Zoom only when the tab can
   zoom; Arrange's commands follow `PaneArrange.isAvailable`, the pane menu's gate.

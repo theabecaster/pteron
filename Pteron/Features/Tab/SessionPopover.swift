@@ -78,8 +78,9 @@ struct SessionPopover: Equatable {
         var name: String
         /// The session on screen.
         var current: Bool
-        /// Agents waiting for the user there: the row's dot.
-        var waiting: Int
+        /// Its agents' top state, for the row's badge: empty while the machine's states aren't
+        /// known (`ServerConnection.agentStatesKnown`).
+        var state: SessionState
         /// Last known from a machine that is down: it opens read-only.
         var dim: Bool
         /// The tap asks that machine to try again: it is down and not the one on screen.
@@ -143,7 +144,7 @@ struct SessionPopover: Equatable {
             var name: String
             /// The tab the session has in front; nil while its tabs aren't known.
             var tab: String?
-            var waiting = 0
+            var state = SessionState()
         }
 
         var id: UUID
@@ -184,7 +185,7 @@ struct SessionPopover: Equatable {
                 let name = s.name.isEmpty ? "session" : s.name
                 let isCurrent = current?.serverID == m.id && current?.sessionID == s.id
                 rows.append(.session(Session(
-                    session: s.id, machine: m.id, name: name, current: isCurrent, waiting: s.waiting, dim: down,
+                    session: s.id, machine: m.id, name: name, current: isCurrent, state: s.state, dim: down,
                     retries: down && current?.serverID != m.id,
                     open: s.tab.map { .open(Selection(serverID: m.id, sessionID: s.id, windowID: $0)) },
                     menu: !down ? [.renameSession(m.id, session: s.id, name: name),
@@ -226,14 +227,16 @@ extension SessionPopover {
     @MainActor
     init(_ model: AppModel) {
         let machines = model.servers.map { s in
-            Source(id: s.id, name: s.config.name, platform: s.platform, status: Self.status(s),
-                   synced: s.synced,
-                   sessions: s.orderedSessions.map { e in
-                       Source.Session(id: e.id, name: e.label, tab: s.views[e.id]?.activeWindow?.id,
-                                      waiting: s.agentKeys.filter { $0.sessionID == e.id && $0.state == "blocked" }.count)
-                   },
-                   // Read only while the popover is up, as everything here.
-                   ports: s.hasPortRows ? s.portRowIDs.count : 0)
+            // One pass over the machine's agents; nothing while their states may be stale.
+            let states = s.agentStatesKnown ? SessionState.bySession(s.agentKeys) : [:]
+            return Source(id: s.id, name: s.config.name, platform: s.platform, status: Self.status(s),
+                          synced: s.synced,
+                          sessions: s.orderedSessions.map { e in
+                              Source.Session(id: e.id, name: e.label, tab: s.views[e.id]?.activeWindow?.id,
+                                             state: states[e.id] ?? SessionState())
+                          },
+                          // Read only while the popover is up, as everything here.
+                          ports: s.hasPortRows ? s.portRowIDs.count : 0)
         }
         self.init(machines: machines, hosts: KnownHost.unsaved(model.servers.map { ($0.config, $0.hosts) }),
                   current: model.selection, waiting: model.waitingAgentIDs.count)

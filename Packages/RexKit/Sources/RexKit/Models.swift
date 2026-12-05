@@ -269,6 +269,18 @@ public struct ProgramStatus: Equatable, Sendable {
         waitingFor = o.str("kind")
         progress = o.int("progress")
     }
+
+    /// How urgent a state is: blocked 5, error 4, working 3, done 2, idle 1, any other (or none) 0.
+    public static func rank(_ state: String?) -> Int {
+        switch state {
+        case "blocked": 5
+        case "error": 4
+        case "working": 3
+        case "done": 2
+        case "idle": 1
+        default: 0
+        }
+    }
 }
 
 /// Live, per-block metadata gathered from events.
@@ -286,8 +298,16 @@ public struct BlockMeta: Equatable, Sendable {
 
     /// The most important status among the records (blocked > error > working > done > idle).
     public var topStatus: ProgramStatus? {
-        let rank = ["blocked": 5, "error": 4, "working": 3, "done": 2, "idle": 1]
-        return statuses.values.max { (rank[$0.state] ?? 0) < (rank[$1.state] ?? 0) }
+        statuses.values.max { ProgramStatus.rank($0.state) < ProgramStatus.rank($1.state) }
+    }
+
+    /// What the pane waits for ("permission", "question", "auth"), when its top status is
+    /// blocked and every blocked record names the same reason. Nil when none is blocked, when
+    /// they name different reasons, or when one names none: no record is picked over another.
+    public var waitingWhy: String? {
+        let blocked = statuses.values.filter { $0.state == "blocked" }
+        guard let why = blocked.first?.waitingFor else { return nil }
+        return blocked.allSatisfy { $0.waitingFor == why } ? why : nil
     }
 
     /// The agent in this pane: by the OSC 7501 app it reports, then by its foreground program,

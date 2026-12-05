@@ -42,8 +42,12 @@ enum StripStyle {
     static var stackFade: Animation { .easeInOut(duration: 0.2) }
     /// The close button's glyph. Its hit target is `StripLayout.hit` wide.
     static let closeGlyph: CGFloat = 10
-    /// The session chip's and the popover rows' waiting dot.
+    /// The session chip's waiting dot.
     static let waitingDot: CGFloat = 6
+    /// A popover session row's state badge (`StatusBadge`), and the slot it sits in. The slot
+    /// is there with or without a badge, so the name never gains or loses room.
+    static let stateBadge: CGFloat = 11
+    static let stateSlot: CGFloat = 12
     /// The hairline that ends the session chip, so it reads apart from the first tab.
     static let separatorHeight: CGFloat = 16
 

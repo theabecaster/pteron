@@ -158,6 +158,45 @@ struct StatusTests {
         #expect(m.topStatus?.state == "working")
     }
 
+    @Test func rankOrdersTheStates() {
+        #expect(["blocked", "error", "working", "done", "idle"].map { ProgramStatus.rank($0) } == [5, 4, 3, 2, 1])
+        #expect(ProgramStatus.rank("paused") == 0)
+        #expect(ProgramStatus.rank(nil) == 0)
+    }
+
+    private func blocked(_ why: String?) -> ProgramStatus {
+        var o: JSONObject = ["state": "blocked"]
+        if let why { o["kind"] = why }
+        return ProgramStatus(o)
+    }
+
+    @Test func waitingWhyIsTheReasonEveryBlockedRecordShares() {
+        var m = BlockMeta()
+        #expect(m.waitingWhy == nil)
+        m.statuses = ["a": blocked("permission"), "b": status("working")]
+        #expect(m.waitingWhy == "permission")
+        m.statuses["c"] = blocked("permission")
+        #expect(m.waitingWhy == "permission")
+        // Two reporters that wait for different things: neither is picked.
+        m.statuses["c"] = blocked("question")
+        #expect(m.waitingWhy == nil)
+        // One goes: the other's reason.
+        m.statuses["a"] = nil
+        #expect(m.waitingWhy == "question")
+        // A blocked record that names no reason leaves none shared.
+        m.statuses["d"] = blocked(nil)
+        #expect(m.waitingWhy == nil)
+        m.statuses = ["d": blocked(nil)]
+        #expect(m.waitingWhy == nil)
+    }
+
+    @Test func waitingWhyIsNilWhenTheTopIsntBlocked() {
+        var m = BlockMeta()
+        m.statuses = ["a": ProgramStatus(["state": "error", "kind": "permission"]), "b": status("working")]
+        #expect(m.topStatus?.state == "error")
+        #expect(m.waitingWhy == nil)
+    }
+
     @Test func effectiveAppWins() {
         let s = ProgramStatus(["state": "working", "app": "node", "effective_app": "claude", "kind": "question"])
         #expect(s.app == "claude")

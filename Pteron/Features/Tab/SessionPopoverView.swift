@@ -116,25 +116,10 @@ struct SessionPopoverView: View {
     }
 
     private func session(_ s: SessionPopover.Session) -> some View {
-        let shape = RoundedRectangle(cornerRadius: StripStyle.highlightRadius, style: .continuous)
+        let shape = SessionRowLabel.shape
         return Button { if let open = s.open { onAction(open) } } label: {
-            HStack(spacing: 8) {
-                Text(s.name)
-                    .font(.subheadline.weight(s.current ? .semibold : .regular))
-                    .lineLimit(lines)
-                if s.waiting > 0 {
-                    Circle().fill(theme.chrome.blocked)
-                        .frame(width: StripStyle.waitingDot, height: StripStyle.waitingDot)
-                        .accessibilityHidden(true)
-                }
-                Spacer(minLength: 4)
-            }
-            .padding(.leading, StripStyle.sessionInset - StripStyle.highlightInset)
-            .padding(.trailing, StripStyle.rowInset - StripStyle.highlightInset)
-            .frame(minHeight: StripStyle.rowHeight)
-            .background(shape.fill(s.current ? theme.chrome.rowSelected : .clear))
-            .contentShape(shape)
-            .opacity(s.dim ? 0.55 : 1)
+            SessionRowLabel(session: s, theme: theme, lines: lines)
+                .contentShape(shape)
         }
         .buttonStyle(.plain)
         .padding(.horizontal, StripStyle.highlightInset)
@@ -145,7 +130,7 @@ struct SessionPopoverView: View {
                 menuButton(action)
             }
         }
-        .accessibilityLabel(spoken(s))
+        .accessibilityLabel(SessionRowLabel.spoken(s))
         .accessibilityHint(OfflineCopy.tapHint(down: s.dim, otherComputer: s.retries) ?? "")
         .accessibilityAddTraits(s.current ? .isSelected : [])
         .accessibilityActions {
@@ -153,13 +138,6 @@ struct SessionPopoverView: View {
                 Button(SessionPopover.title(action) ?? "") { onAction(action) }
             }
         }
-    }
-
-    private func spoken(_ s: SessionPopover.Session) -> String {
-        var parts = [s.name]
-        if s.waiting > 0 { parts.append(s.waiting == 1 ? "1 agent waiting" : "\(s.waiting) agents waiting") }
-        if s.dim { parts.append("offline") }
-        return parts.joined(separator: ", ")
     }
 
     @ViewBuilder
@@ -254,6 +232,44 @@ struct SessionPopoverView: View {
     }
 }
 
+/// A session row's name, then its agents' state (`StatusBadge`) in a slot that is always there:
+/// the name's room and where it truncates don't change as a state comes or goes.
+struct SessionRowLabel: View {
+    let session: SessionPopover.Session
+    let theme: TermTheme
+    /// The name's lines: two at the accessibility sizes.
+    var lines = 1
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(session.name)
+                .font(.subheadline.weight(session.current ? .semibold : .regular))
+                .lineLimit(lines)
+            Spacer(minLength: 4)
+            Color.clear
+                .frame(width: StripStyle.stateSlot, height: StripStyle.stateSlot)
+                .overlay { StatusBadge(state: session.state.top, theme: theme, size: StripStyle.stateBadge) }
+                .accessibilityHidden(true)
+        }
+        .padding(.leading, StripStyle.sessionInset - StripStyle.highlightInset)
+        .padding(.trailing, StripStyle.rowInset - StripStyle.highlightInset)
+        .frame(minHeight: StripStyle.rowHeight)
+        .background(Self.shape.fill(session.current ? theme.chrome.rowSelected : .clear))
+        .opacity(session.dim ? 0.55 : 1)
+    }
+
+    /// The current row's highlight, and the row's tap and preview shape.
+    static var shape: RoundedRectangle { RoundedRectangle(cornerRadius: StripStyle.highlightRadius, style: .continuous) }
+
+    /// What VoiceOver reads for the row: "work, needs your permission, offline".
+    static func spoken(_ s: SessionPopover.Session) -> String {
+        var parts = [s.name]
+        if let state = s.state.spoken { parts.append(state) }
+        if s.dim { parts.append("offline") }
+        return parts.joined(separator: ", ")
+    }
+}
+
 /// The popover has no bar for its rows to pass under, so the system's soft edge would only blur
 /// the first heading.
 private struct NoScrollEdgeEffect: ViewModifier {
@@ -316,7 +332,8 @@ private struct StatusMark: View {
     let a = UUID(), b = UUID()
     let popover = SessionPopover(machines: [
         .init(id: a, name: "studio", platform: "darwin", status: .connected,
-              sessions: [.init(id: "1", name: "pteron", tab: "w1", waiting: 1), .init(id: "2", name: "rex", tab: "w2")]),
+              sessions: [.init(id: "1", name: "pteron", tab: "w1", state: SessionState(top: "blocked", waiting: 1, why: "question")),
+                         .init(id: "2", name: "rex", tab: "w2", state: SessionState(top: "working"))]),
         .init(id: b, name: "workdesk", platform: "linux", status: .down("Not answering"),
               sessions: [.init(id: "3", name: "agents", tab: "w3")]),
     ], current: Selection(serverID: a, sessionID: "1", windowID: "w1"), waiting: 1)

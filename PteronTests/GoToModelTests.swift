@@ -364,6 +364,136 @@ final class GoToModelTests: XCTestCase {
         XCTAssertFalse(commands(m, target: t, navigation: .tabs).items.contains { $0.title == "Show/Hide Sidebar" })
     }
 
+    // MARK: Session state
+
+    private func agent(_ s: ServerConnection, _ block: String, _ state: String, why: String? = nil) {
+        var o: JSONObject = ["id": "claude", "app": "claude", "state": state]
+        if let why { o["kind"] = why }
+        var meta = BlockMeta()
+        meta.statuses = ["claude": ProgramStatus(o)]
+        s.meta[block] = meta
+    }
+
+    /// Three sessions: api waits for a permission and works, web has an error, ops is idle.
+    private func agents(_ m: AppModel) -> ServerConnection {
+        let s = server(m)
+        load(s, [("api", [("w1", ["b1"]), ("w2", ["b2"])]), ("web", [("w3", ["b3"])]), ("ops", [("w4", ["b4"])])])
+        agent(s, "b1", "blocked", why: "permission")
+        agent(s, "b2", "working")
+        agent(s, "b3", "error")
+        s.agentsWereRead()
+        return s
+    }
+
+    func testASessionRowSaysItsAgentsState() throws {
+        let m = model()
+        let s = agents(m)
+        let items = copy(m).items
+        let api = try XCTUnwrap(items.first { $0.id == .session(s.id, "api") })
+        XCTAssertEqual(api.subtitle, "2 tabs · Needs your permission")
+        XCTAssertEqual(api.state, SessionState(top: "blocked", waiting: 1, why: "permission"))
+        let web = try XCTUnwrap(items.first { $0.id == .session(s.id, "web") })
+        XCTAssertEqual(web.subtitle, "1 tab · Error")
+        let ops = try XCTUnwrap(items.first { $0.id == .session(s.id, "ops") })
+        XCTAssertEqual(ops.subtitle, "1 tab")
+        XCTAssertEqual(ops.state, SessionState(), "idle: a slot with nothing in it")
+        XCTAssertNil(items.first { $0.id == .tab(s.id, "api", "w1") }?.state, "tabs keep their own live badge")
+        // Two waiting: counted.
+        agent(s, "b2", "blocked", why: "permission")
+        s.agentsWereRead()
+        XCTAssertEqual(copy(m).items.first { $0.id == .session(s.id, "api") }?.subtitle, "2 tabs · 2 waiting")
+    }
+
+    func testASessionsStateShowsOnlyWhileItIsKnown() throws {
+        let m = model()
+        let s = agents(m)
+        func api() -> GoToItem? { copy(m).items.first { $0.id == .session(s.id, "api") } }
+        s.waking = true
+        XCTAssertNil(api()?.state)
+        XCTAssertEqual(api()?.subtitle, "2 tabs")
+        s.waking = false
+        s.phase = .offline(ConnectionProblem(kind: .notAnswering, detail: "test"))
+        XCTAssertNil(api()?.state)
+        XCTAssertEqual(api()?.subtitle, "2 tabs · offline")
+        s.phase = .online
+        s.synced = false
+        XCTAssertNil(api()?.state)
+        s.synced = true
+        s.control.onStateChange?(.connecting)
+        XCTAssertNil(api()?.state, "after a connect starts, until the agents are read")
+        s.agentsWereRead()
+        XCTAssertEqual(api()?.subtitle, "2 tabs · Needs your permission")
+    }
+
+    /// The state adds no input to the ranking: the same items in the same order, waiting as
+    /// before, known or not.
+    func testTheStateLeavesTheRankingAsItWas() {
+        let m = model()
+        let s = agents(m)
+        func ranked() -> [String] {
+            copy(m).items.filter { $0.kind != .command }.map { "\($0.id) \($0.order) \($0.waiting) \($0.offline) \($0.current)" }
+        }
+        let known = ranked()
+        s.waking = true
+        XCTAssertEqual(ranked(), known)
+    }
+
+    /// Change Session, Go to Anything and Move Tab to Session draw a session's row the same:
+    /// its badge and its words.
+    func testEveryScopeDrawsASessionsStateTheSame() async throws {
+        let m = model()
+        let s = agents(m)
+        let sessions = try open(m, .sessions)
+        let row = try XCTUnwrap(sessions.rows.first { $0.id == .session(s.id, "api") })
+        XCTAssertEqual(row.badge, .session(state: "blocked"))
+        XCTAssertEqual(row.subtitle, "2 tabs · Needs your permission")
+        XCTAssertEqual(sessions.rows.first { $0.id == .session(s.id, "ops") }?.badge, .session(state: nil))
+        m.palette.close()
+
+        let anything = try open(m)
+        anything.setQuery("api")
+        let found = await eventually { anything.rows.contains { $0.id == .session(s.id, "api") } }
+        XCTAssertTrue(found)
+        let a = try XCTUnwrap(anything.rows.first { $0.id == .session(s.id, "api") })
+        XCTAssertEqual(a.badge, row.badge)
+        XCTAssertEqual(a.subtitle, row.subtitle)
+        m.palette.close()
+
+        let move = try open(m, .moveTab(server: s.id, from: "web"),
+                            target: GoToTarget(serverID: s.id, sessionID: "web", windowID: "w3", blockID: "b3"))
+        let listed = await eventually { move.rows.contains { $0.id == .session(s.id, "api") } }
+        XCTAssertTrue(listed)
+        let mv = try XCTUnwrap(move.rows.first { $0.id == .session(s.id, "api") })
+        XCTAssertEqual(mv.badge, row.badge)
+        XCTAssertEqual(mv.subtitle, row.subtitle)
+    }
+
+    /// An open palette follows the state: when the agents' states stop or start being known
+    /// with the agents unchanged, and when only a reason changes.
+    func testAnOpenPaletteFollowsTheState() async throws {
+        let m = model()
+        let s = agents(m)
+        let p = try open(m, .sessions)
+        func api() -> GoToModel.Row? { p.rows.first { $0.id == .session(s.id, "api") } }
+        XCTAssertEqual(api()?.badge, .session(state: "blocked"))
+        s.control.onStateChange?(.connecting)
+        let hidden = await eventually { self.rowState(api()) == .some(nil) }
+        XCTAssertTrue(hidden, "a connect that starts hides it: \(String(describing: api()))")
+        s.agentsWereRead()
+        let back = await eventually { self.rowState(api()) == "blocked" }
+        XCTAssertTrue(back)
+
+        agent(s, "b1", "blocked", why: "question")
+        let asked = await eventually { api()?.subtitle == "2 tabs · Has a question" }
+        XCTAssertTrue(asked, "a reason alone reaches the open palette: \(String(describing: api()?.subtitle))")
+    }
+
+    /// The badge's state of a session row; nil when there's no row.
+    private func rowState(_ row: GoToModel.Row?) -> String?? {
+        guard case .session(let state)? = row?.badge else { return nil }
+        return .some(state)
+    }
+
     // MARK: Navigate Back and Forward
 
     /// The rows show only where there is somewhere to go, with the Mac's keys, ⌥⌘[ and ⌥⌘].

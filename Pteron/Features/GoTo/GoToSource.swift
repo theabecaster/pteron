@@ -86,6 +86,9 @@ struct GoToItem: Sendable, Identifiable {
     var order: Int
     var offline = false
     var waiting = false
+    /// A session's agents' state, for its row's badge; nil for other rows, and for a session
+    /// whose computer's states aren't known now (`ServerConnection.agentStatesKnown`).
+    var state: SessionState?
     /// The tab on screen when the palette opened (or a pane of it).
     var current = false
     /// Closes or clears: never row 1 in Go to Anything.
@@ -203,6 +206,8 @@ enum GoToSource {
             let machine = s.config.name
             let hidden = s.hiddenSessions()
             let views = s.views, pending = s.pendingOrder.tabs
+            // One pass over the computer's agents; none while their states may be stale.
+            let states = s.agentStatesKnown ? SessionState.bySession(s.agentKeys) : nil
             for e in s.orderedSessions where !hidden.contains(e.id) {
                 let v = views[e.id]
                 let label = (v?.label).flatMap { $0.isEmpty ? nil : $0 } ?? (e.label.isEmpty ? "session" : e.label)
@@ -215,11 +220,13 @@ enum GoToSource {
                 if several { sub.append(machine) }
                 sub.append(windows.count == 1 ? "1 tab" : "\(windows.count) tabs")
                 if !online { sub.append("offline") }
+                let state = states.map { $0[e.id] ?? SessionState() }
+                if let words = state?.words { sub.append(words) }
                 let waits = !waiting.isEmpty && windows.contains { $0.allBlocks.contains { waiting.contains($0.id) } }
                 copy.items.append(GoToItem(
                     id: sid, kind: .session, title: label, subtitle: sub.joined(separator: " · "),
                     fields: [.init(text: machine, weight: GoToRanker.Weight.machine)],
-                    shortIDs: [shortID(e.id)], order: order, offline: !online, waiting: waits,
+                    shortIDs: [shortID(e.id)], order: order, offline: !online, waiting: waits, state: state,
                     current: target?.serverID == s.id && target?.sessionID == e.id, symbol: "rectangle.stack"))
                 guard scope != .sessions else { continue }
                 for (i, w) in windows.enumerated() {
