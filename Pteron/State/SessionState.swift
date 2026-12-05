@@ -30,6 +30,17 @@ struct SessionState: Equatable, Sendable {
         return out
     }
 
+    /// What the pickers show for a computer's sessions: nil while its states aren't known
+    /// (`ServerConnection.agentStatesKnown`), and without the panes whose statuses weren't read
+    /// since the latest connect (`ServerConnection.unreadStates`), whose last known state may
+    /// be from before it.
+    @MainActor
+    static func shown(_ server: ServerConnection) -> [String: SessionState]? {
+        guard server.agentStatesKnown else { return nil }
+        let unread = server.unreadStates
+        return bySession(unread.isEmpty ? server.agentKeys : server.agentKeys.filter { !unread.contains($0.blockID) })
+    }
+
     /// The state in the app's words: one waiting agent's reason ("Needs your permission"), a
     /// count of several ("2 waiting"), "Error", "Working", "Done". Nil when idle or unknown.
     var words: String? {

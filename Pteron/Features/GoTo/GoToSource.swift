@@ -207,7 +207,7 @@ enum GoToSource {
             let hidden = s.hiddenSessions()
             let views = s.views, pending = s.pendingOrder.tabs
             // One pass over the computer's agents; none while their states may be stale.
-            let states = s.agentStatesKnown ? SessionState.bySession(s.agentKeys) : nil
+            let states = SessionState.shown(s)
             for e in s.orderedSessions where !hidden.contains(e.id) {
                 let v = views[e.id]
                 let label = (v?.label).flatMap { $0.isEmpty ? nil : $0 } ?? (e.label.isEmpty ? "session" : e.label)

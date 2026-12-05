@@ -26,6 +26,12 @@ final class ServerEventsTests: XCTestCase {
             private var ids = ["session:1", "session:2"]
             private var process = "instance-1"
             private var more: [String] = []
+            private var failing: Set<String> = []
+            /// Blocks whose status read fails.
+            var failStatus: Set<String> {
+                get { lock.withLock { failing } }
+                set { lock.withLock { failing = newValue } }
+            }
             /// Blocks added to session 1's view, newest last.
             var extra: [String] {
                 get { lock.withLock { more } }
@@ -72,6 +78,8 @@ final class ServerEventsTests: XCTestCase {
                     return .result(ServerEventsTests.bootstrap(listed.value, instance: listed.instance))
                 case "session.list":
                     return .result(["sessions": listed.value.map { ["session_id": $0, "label": "label \($0)"] }])
+                case "\(ServerEventsTests.terminal).program_status" where listed.failStatus.contains(r.payload.str("block_id") ?? ""):
+                    return .error(code: "internal", status: 500)
                 default:
                     return nil
                 }
@@ -88,6 +96,8 @@ final class ServerEventsTests: XCTestCase {
         }
 
         func setSessions(_ ids: [String]) { listed.value = ids }
+        /// Makes these blocks' status reads fail.
+        func failStatus(_ blocks: Set<String>) { listed.failStatus = blocks }
         /// Places another pane in session 1's first tab, in a newer view.
         func setViewExtra(_ block: String) { listed.extra.append(block) }
         /// The server process the next bootstrap names (`instance_id`).
@@ -265,6 +275,67 @@ final class ServerEventsTests: XCTestCase {
 
         rig.server.stop()
         XCTAssertFalse(rig.server.agentsCurrent)
+    }
+
+    /// After a reconnect, a pane whose status read fails keeps its old status in `meta`, but the
+    /// pickers don't show it until its statuses are known again: a read that answers or a live
+    /// event. A read that fails while the states are loaded hides nothing, and a pane that
+    /// closed leaves the set.
+    func testAPaneWhoseStatusWasntReadAfterAReconnectShowsNoState() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        let s = rig.server
+        func shown() -> [String: SessionState]? { SessionState.shown(s) }
+        await rig.connect()
+        XCTAssertTrue(s.statesLoaded && s.unreadStates.isEmpty)
+        XCTAssertEqual(shown()?["session:2"]?.top, "working")
+
+        // Reconnect with session 2's panes unreadable: their old "working" stays in meta.
+        rig.failStatus(["block:2a", "block:2b"])
+        rig.fake.dropAll()
+        _ = await eventually { s.connectionSerial == 2 }
+        await rig.settle(keymapLoads: 2)
+        _ = await eventually { s.statesLoaded }
+        XCTAssertTrue(s.statesLoaded, snapshot(s))
+        XCTAssertEqual(s.unreadStates, ["block:2a", "block:2b"])
+        XCTAssertEqual(s.meta["block:2a"]?.topStatus?.state, "working", "meta keeps it: nothing else guesses")
+        XCTAssertNil(shown()?["session:2"], "not shown as fresh")
+        XCTAssertEqual(shown()?["session:1"]?.top, "working", "the panes that were read show")
+
+        // A later read that answers shows that pane again.
+        rig.failStatus(["block:2b"])
+        s.scheduleResync(after: 0)
+        await rig.settle(keymapLoads: 3)
+        XCTAssertEqual(s.unreadStates, ["block:2b"], "a failure while loaded adds nothing; the answer removes 2a")
+        XCTAssertEqual(shown()?["session:2"]?.top, "working")
+
+        // A live status event shows the other.
+        rig.fake.send(session: "session:2", event: "block_event", [
+            "block_id": "block:2b", "name": "program_status_changed",
+            "payload": ["id": "claude", "record": ["id": "claude", "app": "claude", "state": "blocked", "kind": "question"] as JSONObject] as JSONObject,
+        ])
+        let heard = await eventually { s.unreadStates.isEmpty }
+        XCTAssertTrue(heard, snapshot(s))
+        XCTAssertEqual(shown()?["session:2"], SessionState(top: "blocked", waiting: 1, why: "question"))
+
+        // Failing in a resync on the same connection: still shown.
+        rig.failStatus(["block:1a"])
+        s.scheduleResync(after: 0)
+        await rig.settle(keymapLoads: 4)
+        XCTAssertTrue(s.unreadStates.isEmpty)
+        XCTAssertEqual(shown()?["session:1"]?.top, "working")
+
+        // A pane that closed leaves the set at the next sync.
+        rig.failStatus(["block:2a"])
+        rig.fake.dropAll()
+        _ = await eventually { s.connectionSerial == 3 }
+        await rig.settle(keymapLoads: 5)
+        _ = await eventually { s.statesLoaded }
+        XCTAssertEqual(s.unreadStates, ["block:2a"])
+        rig.setSessions(["session:1"])
+        s.scheduleResync(after: 0)
+        await rig.settle(keymapLoads: 6)
+        XCTAssertTrue(s.unreadStates.isEmpty, "session 2 is gone")
     }
 
     func testCapabilitiesFollowTheServer() async throws {

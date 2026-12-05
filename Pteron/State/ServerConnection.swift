@@ -219,6 +219,20 @@ final class ServerConnection: Identifiable {
     /// Whether the sessions' agent states can be shown as they are: online, synced, not waking,
     /// and read since the latest connect. Otherwise the keys may be from before a drop.
     var agentStatesKnown: Bool { phase == .online && synced && !waking && statesLoaded }
+    /// Panes whose status read failed in the first full read after a connect: `meta` still
+    /// holds what they had before it, which may be stale. The pickers leave them out
+    /// (`SessionState.shown`) until their statuses are known again: a read that answers, or a
+    /// live status event once it is applied. Emptied when a connection starts, is made or
+    /// drops; a sync drops the panes that are gone. A read that fails later, while the states
+    /// are loaded, adds nothing: the pane's statuses were read on this connection and events
+    /// keep them. Observed; only the pickers read it.
+    private(set) var unreadStates: Set<String> = []
+    /// Panes with a live status event that `flush` hasn't applied yet: applying it makes their
+    /// statuses known.
+    @ObservationIgnored var statusesHeard: Set<String> = []
+    /// Panes of `unreadStates` whose statuses are known again, taken out of it together with
+    /// the `agentKeys` that holds them, so a picker never shows a pane's old key as new.
+    @ObservationIgnored private var statusesKnown: Set<String> = []
     /// Every agent's state has just been read, or one changed while they were all known.
     /// AppModel sets it, to clear notifications that no longer hold (`NotificationTidier`).
     @ObservationIgnored var agentsKnown: (@MainActor () -> Void)?
@@ -432,9 +446,11 @@ final class ServerConnection: Identifiable {
             guard let self else { return }
             self.agentKeysPending = false
             let keys = self.currentAgentKeys()
-            guard keys != self.agentKeys else { return }
-            self.agentKeys = keys
-            if self.agentsCurrent { self.agentsKnown?() }
+            if keys != self.agentKeys {
+                self.agentKeys = keys
+                if self.agentsCurrent { self.agentsKnown?() }
+            }
+            self.applyStatusesKnown()
         }
     }
 
@@ -527,7 +543,7 @@ final class ServerConnection: Identifiable {
     /// cheap and must not change `phase` unless the screen should change.
     private func controlChanged(_ st: RexControl.State) {
         // A connection that starts, is made or drops: the states known are from before it.
-        if statesLoaded { statesLoaded = false }
+        statesWentStale()
         switch st {
         case .connected:
             connectionSerial += 1
@@ -606,7 +622,7 @@ final class ServerConnection: Identifiable {
         if waking { waking = false }
         if p != .online {
             synced = false
-            if statesLoaded { statesLoaded = false }
+            statesWentStale()
             agentsWentStale()
         }
         if p.problem != nil, !recovering { recovering = true }
@@ -872,6 +888,37 @@ final class ServerConnection: Identifiable {
         }
     }
 
+    /// The pickers' states wait for the first full read on the next connection, which fills
+    /// `unreadStates` again with the panes it can't read.
+    private func statesWentStale() {
+        if statesLoaded { statesLoaded = false }
+        if !unreadStates.isEmpty { unreadStates = [] }
+        statusesHeard.removeAll()
+        statusesKnown.removeAll()
+    }
+
+    /// A pane's statuses were read (`answered`), or its read failed. A failure counts only in
+    /// the first full read after a connect (`unreadStates`).
+    /// A pane known again leaves the set when `agentKeys` is next brought up to date.
+    func statusesRead(_ bid: String, answered: Bool) {
+        if answered {
+            guard unreadStates.contains(bid) else { return }
+            statusesKnown.insert(bid)
+            agentsMayHaveChanged()
+        } else {
+            statusesKnown.remove(bid)
+            if !statesLoaded, !unreadStates.contains(bid) { unreadStates.insert(bid) }
+        }
+    }
+
+    /// Takes the panes known again out of `unreadStates`, right after `agentKeys` was updated.
+    private func applyStatusesKnown() {
+        guard !statusesKnown.isEmpty else { return }
+        let next = unreadStates.subtracting(statusesKnown)
+        statusesKnown = []
+        if next != unreadStates { unreadStates = next }
+    }
+
     /// The agent states may be out of date until the next full read ends.
     func agentsWentStale() {
         agentsStale += 1
@@ -883,6 +930,7 @@ final class ServerConnection: Identifiable {
     func agentsWereRead() {
         let keys = currentAgentKeys()
         if keys != agentKeys { agentKeys = keys }
+        applyStatusesKnown()
         agentsCurrent = true
         if !statesLoaded { statesLoaded = true }
         agentsKnown?()
@@ -946,6 +994,7 @@ final class ServerConnection: Identifiable {
             views = held(fresh, server: Set(fresh.keys))
             let live = Set(fresh.values.flatMap { $0.windows.flatMap(\.allBlocks).map(\.id) })
             paneNames.removeAll { !live.contains($0) }
+            if !unreadStates.isSubset(of: live) { unreadStates.formIntersection(live) }
             // A sync means events may have been missed, a bar's removal among them: bars with
             // no report since the sync began go. A bar reported during the sync is live and stays.
             clearProgressBoxes(notSeenSince: progressMark)
@@ -1172,7 +1221,12 @@ final class ServerConnection: Identifiable {
     }
 
     private func applyMeta(_ bid: String, _ a: MetaAnswer, read: Int) {
-        guard !touchedBlocks.contains(bid) else { return }
+        guard !touchedBlocks.contains(bid) else {
+            // An event during the sync: its answer isn't applied. Unless that event was a
+            // status (applied by `flush`), the pane's statuses weren't read.
+            if !statusesHeard.contains(bid) { statusesRead(bid, answered: false) }
+            return
+        }
         let live = metaReads[read]?[bid] ?? []
         var cur = pendingMeta[bid] ?? meta[bid] ?? BlockMeta()
         if let statuses = a.statuses, !live.contains(.statuses) { cur.statuses = statuses.statuses }
@@ -1181,9 +1235,12 @@ final class ServerConnection: Identifiable {
             cur.foreground = fg.name
             cur.foregroundPID = fg.pid
         }
+        // A live status event that was waiting in `pendingMeta` is applied with the answer.
+        let heard = statusesHeard.remove(bid) != nil
         pendingMeta[bid] = nil
         statusShownAt[bid] = Date()
         meta[bid] = cur
+        statusesRead(bid, answered: a.statuses != nil || heard)
     }
 
     // MARK: Actions

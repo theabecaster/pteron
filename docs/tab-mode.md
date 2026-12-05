@@ -113,7 +113,8 @@ tall enough.
     12 pt slot that is there with or without a badge, so the name never gains or loses room.
     VoiceOver reads it after the name ("work, needs your permission"). A computer's states
     show only while they are known: online, synced, not waking, and read since the latest
-    connect (`ServerConnection.agentStatesKnown`); a resync while connected keeps them. The
+    connect (`ServerConnection.agentStatesKnown`), without a pane whose status that read
+    couldn't get (`unreadStates`); a resync while connected keeps them. The
     Agents row's count is every waiting agent's, as before;
   - the computers that aren't added, each with Add;
   - a footer: Go to Anything…, Agents, Settings.

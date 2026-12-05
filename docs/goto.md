@@ -51,8 +51,10 @@ from the field too (its ⌘ and ⌃ keys arrive as menu items, `AppShortcutComma
   permission", "Has a question", "Needs your password", "Waiting for you"), "2 waiting" for
   several, "Error", "Working", "Done". Only while the computer's states are known
   (`ServerConnection.agentStatesKnown`: online, synced, not waking, read since the latest
-  connect); the palette rebuilds when that changes, and when only a reason does. The state
-  adds nothing to the ranking (`SessionState`).
+  connect); the palette rebuilds when that changes, and when only a reason does. A pane whose
+  status read failed in that first read is left out until its statuses are read or an event
+  gives them (`ServerConnection.unreadStates`). The state adds nothing to the ranking
+  (`SessionState`).
 - The app's commands that apply now, as the Rex Mac app's palette names, groups and orders them
   (below, "The commands"). Pane and tab commands need a tab on screen; Zoom only when the tab can
   zoom; Arrange's commands follow `PaneArrange.isAvailable`, the pane menu's gate.

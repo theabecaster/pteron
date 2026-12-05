@@ -159,8 +159,8 @@ final class GoToModel {
     }
 
     /// Watches only what changes the list: servers, their phase, sessions, tabs, agents and ports,
-    /// and whether their agents' states are known (`ServerConnection.agentStatesKnown`), which
-    /// can change with the agents as they were. Titles and directories live in the metadata
+    /// and whether their agents' states are known (`ServerConnection.agentStatesKnown`,
+    /// `unreadStates`), which can change with the agents as they were. Titles and directories live in the metadata
     /// boxes, which the copy reads outside this.
     private func track() {
         guard let model else { return }
@@ -170,6 +170,7 @@ final class GoToModel {
                 _ = s.synced
                 _ = s.waking
                 _ = s.statesLoaded
+                _ = s.unreadStates
                 _ = s.sessions
                 _ = s.views
                 _ = s.agentKeys

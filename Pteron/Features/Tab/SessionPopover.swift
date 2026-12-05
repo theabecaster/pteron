@@ -228,7 +228,7 @@ extension SessionPopover {
     init(_ model: AppModel) {
         let machines = model.servers.map { s in
             // One pass over the machine's agents; nothing while their states may be stale.
-            let states = s.agentStatesKnown ? SessionState.bySession(s.agentKeys) : [:]
+            let states = SessionState.shown(s) ?? [:]
             return Source(id: s.id, name: s.config.name, platform: s.platform, status: Self.status(s),
                           synced: s.synced,
                           sessions: s.orderedSessions.map { e in
