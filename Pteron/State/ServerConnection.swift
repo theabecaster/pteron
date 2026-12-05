@@ -232,9 +232,17 @@ final class ServerConnection: Identifiable {
     /// Panes of `unreadStates` whose statuses were read, taken out of it together with the
     /// `agentKeys` that holds them, so a picker never shows a pane's old key as new.
     @ObservationIgnored private var statusesKnown: Set<String> = []
-    /// Panes with a status read of their own under way (`rereadStatuses`), and whether an
-    /// event asked for another meanwhile.
-    @ObservationIgnored private var statusRereads: [String: Bool] = [:]
+    /// Panes with a status read of their own under way (`rereadStatuses`).
+    @ObservationIgnored private var statusRereads: [String: StatusReread] = [:]
+    @ObservationIgnored private var nextReread = 0
+
+    /// A pane's status read of its own: the connection it belongs to, its token, and whether a
+    /// status event came while it was out, which makes its answer older than that event.
+    private struct StatusReread {
+        let serial: Int
+        let token: Int
+        var superseded = false
+    }
     /// Every agent's state has just been read, or one changed while they were all known.
     /// AppModel sets it, to clear notifications that no longer hold (`NotificationTidier`).
     @ObservationIgnored var agentsKnown: (@MainActor () -> Void)?
@@ -896,6 +904,8 @@ final class ServerConnection: Identifiable {
         if statesLoaded { statesLoaded = false }
         if !unreadStates.isEmpty { unreadStates = [] }
         statusesKnown.removeAll()
+        // Reads under way belong to the old connection: none of them counts now.
+        statusRereads.removeAll()
     }
 
     /// A status read of the pane answered and was applied: every record is known. It leaves
@@ -918,38 +928,61 @@ final class ServerConnection: Identifiable {
     }
 
     /// Reads a pane of `unreadStates` again, statuses only: asked by a status event for it, or
-    /// by an answer that gave way. At most one is under way per pane; one asked meanwhile runs
-    /// after it. Only while connected, and only once per ask: a failure leaves the pane unread.
+    /// by an answer that gave way. At most one is under way per pane: an event meanwhile marks
+    /// it superseded, and only an answer that came then asks for one more. A failure, or a
+    /// connection that changed, ends it: the pane stays unread until a sync reads it. On
+    /// cellular it waits its turn behind the sync's reads (`syncCalls`).
     func rereadStatuses(_ sid: String, _ bid: String) {
         guard unreadStates.contains(bid), control.state == .connected else { return }
         if statusRereads[bid] != nil {
-            statusRereads[bid] = true
+            statusRereads[bid]?.superseded = true
             return
         }
-        statusRereads[bid] = false
-        nextMetaRead += 1
-        let read = nextMetaRead
-        metaReads[read] = [:]
-        let serial = connectionSerial
+        nextReread += 1
+        let reread = StatusReread(serial: connectionSerial, token: nextReread)
+        statusRereads[bid] = reread
+        let gated = gatesSync
         Task { [weak self] in
             guard let self else { return }
-            let answer = await self.readStatuses(sid, bid)
-            let live = self.metaReads[read]?[bid] ?? []
-            self.metaReads[read] = nil
-            let again = self.statusRereads.removeValue(forKey: bid) ?? false
-            // A status event while it was out is newer than its answer: the read asked for
-            // then gives the pane's records.
-            if serial == self.connectionSerial, let answer, !live.contains(.statuses) {
-                var cur = self.pendingMeta[bid] ?? self.meta[bid] ?? BlockMeta()
-                cur.statuses = answer.statuses
-                self.pendingMeta[bid] = nil
-                self.statusShownAt[bid] = Date()
-                self.meta[bid] = cur
-                self.statusesApplied(bid)
-            } else if again {
-                self.rereadStatuses(sid, bid)
+            let sent: BlockMeta?? = if gated {
+                await self.syncCalls.run { await self.sendReread(sid, bid, reread) }
+            } else {
+                await self.sendReread(sid, bid, reread)
             }
+            self.finishReread(sid, bid, reread, sent)
         }
+    }
+
+    /// Whether the read is still the pane's own, on this connection.
+    private func isCurrent(_ reread: StatusReread, _ bid: String) -> Bool {
+        reread.serial == connectionSerial && statusRereads[bid]?.token == reread.token
+    }
+
+    /// The read's answer: nil when it wasn't sent (its connection or its turn is gone), `.some(nil)`
+    /// when it failed.
+    private func sendReread(_ sid: String, _ bid: String, _ reread: StatusReread) async -> BlockMeta?? {
+        guard isCurrent(reread, bid), control.state == .connected else { return nil }
+        return .some(await readStatuses(sid, bid))
+    }
+
+    private func finishReread(_ sid: String, _ bid: String, _ reread: StatusReread, _ sent: BlockMeta??) {
+        // From an earlier connection, or no longer the pane's: nothing of it counts and nothing
+        // follows it.
+        guard isCurrent(reread, bid) else { return }
+        let superseded = statusRereads.removeValue(forKey: bid)?.superseded ?? false
+        // Not sent, or failed: the pane stays unread, and nothing is tried again.
+        guard case .some(let answer?) = sent else { return }
+        // An event came while it was out: the answer is older than the event.
+        if superseded {
+            rereadStatuses(sid, bid)
+            return
+        }
+        var cur = pendingMeta[bid] ?? meta[bid] ?? BlockMeta()
+        cur.statuses = answer.statuses
+        pendingMeta[bid] = nil
+        statusShownAt[bid] = Date()
+        meta[bid] = cur
+        statusesApplied(bid)
     }
 
     /// Takes the panes known again out of `unreadStates`, right after `agentKeys` was updated.

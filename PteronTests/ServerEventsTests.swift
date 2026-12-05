@@ -431,6 +431,91 @@ final class ServerEventsTests: XCTestCase {
         XCTAssertEqual(SessionState.shown(s)?["session:1"]?.top, "working", "the server's records, read")
     }
 
+    private func statusReads(_ rig: Rig, _ block: String? = nil) -> Int {
+        let calls = rig.fake.calls("\(Self.terminal).program_status")
+        guard let block else { return calls.count }
+        return calls.filter { $0.str("block_id") == block }.count
+    }
+
+    /// Drops the connection with these panes' status reads failing, and waits for the new one's
+    /// first read: they are unread then.
+    private func reconnectUnread(_ rig: Rig, _ blocks: Set<String>, serial: Int) async {
+        rig.failStatus(blocks)
+        rig.fake.dropAll()
+        _ = await eventually { rig.server.connectionSerial == serial }
+        await rig.settle(keymapLoads: serial)
+        _ = await eventually { rig.server.statesLoaded }
+    }
+
+    private static let working: JSONObject = ["id": "claude", "app": "claude", "state": "working"]
+
+    /// Events while a pane's own read is out, then the read fails: nothing more is read.
+    func testAReadThatFailsAfterEventsAsksForNoMore() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        let s = rig.server
+        await rig.connect()
+        await reconnectUnread(rig, ["block:2a"], serial: 2)
+        XCTAssertEqual(s.unreadStates, ["block:2a"], snapshot(s))
+        rig.fake.delay("\(Self.terminal).program_status", seconds: 0.5)
+        let before = statusReads(rig, "block:2a")
+        statusEvent(rig, "block:2a", session: "session:2", Self.working)
+        let out = await eventually { self.statusReads(rig, "block:2a") == before + 1 }
+        XCTAssertTrue(out)
+        statusEvent(rig, "block:2a", session: "session:2", Self.working)
+        statusEvent(rig, "block:2a", session: "session:2", Self.working)
+        try? await Task.sleep(for: .milliseconds(1500))
+        XCTAssertEqual(statusReads(rig, "block:2a"), before + 1, "a failure ends it, events or not")
+        XCTAssertEqual(s.unreadStates, ["block:2a"])
+    }
+
+    /// A pane's read is out when the connection drops: whatever it answers counts for nothing on
+    /// the new connection and starts nothing there.
+    func testAReadFromAnEarlierConnectionChangesNothing() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        let s = rig.server
+        await rig.connect()
+        await reconnectUnread(rig, ["block:2a"], serial: 2)
+        rig.fake.delay("\(Self.terminal).program_status", seconds: 1)
+        let before = statusReads(rig, "block:2a")
+        statusEvent(rig, "block:2a", session: "session:2", Self.working)
+        let out = await eventually { self.statusReads(rig, "block:2a") == before + 1 }
+        XCTAssertTrue(out)
+        // An event marks it superseded, which would ask for another read if it counted.
+        statusEvent(rig, "block:2a", session: "session:2", Self.working)
+        await reconnectUnread(rig, ["block:2a"], serial: 3)
+        XCTAssertEqual(s.unreadStates, ["block:2a"], snapshot(s))
+        let afterSync = statusReads(rig, "block:2a")
+        try? await Task.sleep(for: .milliseconds(2500))
+        XCTAssertEqual(statusReads(rig, "block:2a"), afterSync, "nothing started on the new connection")
+        XCTAssertEqual(s.unreadStates, ["block:2a"])
+    }
+
+    /// Fifty unread panes, three events each: one read per pane, and no table of reads for
+    /// every event to walk.
+    func testManyUnreadPanesWithEventsReadEachOnce() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        let s = rig.server
+        let extra = (0..<48).map { "block:1x\($0)" }
+        for b in extra { rig.setViewExtra(b) }
+        await rig.connect()
+        let panes = ["block:1a", "block:1b"] + extra
+        await reconnectUnread(rig, Set(panes), serial: 2)
+        XCTAssertEqual(s.unreadStates.count, 50, snapshot(s))
+        rig.fake.delay("\(Self.terminal).program_status", seconds: 0.5)
+        let before = statusReads(rig)
+        for _ in 0..<3 {
+            for p in panes { statusEvent(rig, p, session: "session:1", Self.working) }
+        }
+        let out = await eventually { self.statusReads(rig) >= before + 50 }
+        XCTAssertTrue(out, "\(self.statusReads(rig) - before) reads")
+        XCTAssertTrue(s.metaReads.isEmpty, "a pane's own read keeps no entry that every event updates")
+        try? await Task.sleep(for: .milliseconds(1500))
+        XCTAssertEqual(statusReads(rig), before + 50, "one read per pane however many events")
+    }
+
     func testCapabilitiesFollowTheServer() async throws {
         let rig = try await Rig(revision: 18)
         defer { rig.stop() }
