@@ -397,12 +397,19 @@ as it was:
 7. Swap. Linux: the current binary stays as `rex-duo-helper.previous` and the new one is
    renamed into place. Mac: the current app, under any of its names, moves to
    `Pteron Beacon.previous.app` beside it and the new one becomes `Pteron Beacon.app`,
-   whatever folder name the zip gave it. Windows: each installed program is renamed to
-   `<name>.previous` (Windows lets a running program's file be renamed, not replaced), then
-   each new one is moved into place (`MoveFileExW`, replace and write-through, waiting up to
-   5 s while another program holds the file open). If any of the four moves fails, the ones
-   done are undone, so both programs stay of one version. A `.previous` that an earlier update
-   left stops it before anything moves. The
+   whatever folder name the zip gave it. Windows: neither program's name may be left without
+   a program, nor the two be of different versions, whatever ends the update (a logoff, a
+   killed process). First a record, `update_pair.json` in the state folder (written whole,
+   this user's alone), names the folder, the version and each program's SHA-256 before and
+   after. Then each installed program is copied to `<name>.previous` and the copy checked by
+   its hash, and the new console program takes its name in one step (`MoveFileExW`, replace
+   and write-through; another program holding a file is waited out up to 5 s). The new
+   background program waits as `rex-duo-helperw.exe.new` for step 8, which replaces it the same
+   way once the old one has stopped. Windows replaces no program that runs: when the program
+   still runs (the console program of `rex-duo-helper update`, or a background run the task
+   started again meanwhile), it is renamed to `.previous` and the new one takes the name at
+   once, the one moment a name holds no program, which the record covers (Recovering an
+   update on Windows). The
    previous version stays there until step 8 has
    confirmed the new one. Nothing downloaded has run up to here.
 8. Restart the background service (`systemctl --user restart`, `launchctl kickstart -k`; when
@@ -420,15 +427,33 @@ as it was:
    **Windows:** the new console program does this step, started outside Beacon's job (as
    `start_detached`) with only plain words for arguments: `finish-update --version V --old-pid
    P --old-created C`. It holds the old background program by its process id and creation
-   time, asks it to stop (its stop event), ends it if it has not after 15 s, then starts the
-   background run the way logon does (the task, or the `Run` entry as written) and waits up
-   to 20 s for the new version in `status.json`. If it doesn't come, both programs are put
-   back: each new one moves to `<name>.failed-<pid>`, each `.previous` back to its name, and
-   the old version is started again. The finisher can't delete files it runs from, so the
-   background run removes `.previous` and `.failed-*` once it is up and no update holds
-   `update.lock` (at once, then after 1, 5 and 30 minutes). Windows names a renamed running
-   program by its new file name, so `stop` and `uninstall` look for the background program
-   under those names too (`logon::runner_file`).
+   time, asks it to stop (its stop event), ends it if it has not after 15 s, puts the new
+   background program in place, then starts the background run the way logon does (the task,
+   or the `Run` entry as written) and waits up to 20 s for the new version in `status.json`.
+   Then the record goes, and the copies with it. If the version doesn't come, the record says
+   so first, the background run is stopped, and both previous programs come back from copies
+   of `.previous` (checked by hash), the background run's first; a new program that still
+   runs, such as the finisher itself, is renamed to `<name>.failed-<pid>` first. The copies
+   stay until both are back, and the old version is started again. `rex-duo-helper update`
+   does the same in its own process. What the finisher can't delete (a file a program runs
+   from) the background run removes once it is up (at once, then after 1, 5 and 30 minutes),
+   holding `update.lock` while it looks and removes, and never while a record is there.
+   Windows names a renamed running program by its new file name, so `stop` and `uninstall`
+   look for the background program under those names too (`logon::runner_file`).
+
+   **Recovering an update on Windows.** Every start of either program, any command but the
+   finisher's, first looks for the record. When one is there and no live process holds
+   `update.lock`, the update was ended half-way, and the two names are made a pair from what
+   they hold now, by hash: both new during the update, they stay; anything else, or a version
+   that did not start, and the previous programs come back from `.previous`, the background
+   run's first. A name that holds neither version means the programs were installed again,
+   and the record is dropped. Each step can be done again, so a recovery that is ended is
+   finished by the next start. A background run that finds its own program put back starts
+   the installed one with its arguments and ends. The log says what was done. The logon task
+   keeps starting `rex-duo-helperw.exe` directly: a task that ran the console program to
+   recover first would open a console window at every logon and every five minutes. The
+   background program's name is left empty only in the one rename above, and then any
+   command of the console program, which the user or the app's setup can run, puts it back.
 
 One update runs at a time (`update.lock` in the state folder holds the pid; a lock whose
 process is gone is taken over). An update that failed or timed out leaves no lock behind, so
@@ -637,7 +662,7 @@ set `ZIG=/path/to/zig` if zig isn't on PATH). The script:
 | `install --setup-nonce-file <path>` | For Pteron's setup: reads the setup code from that file, removes the file, and keeps the code for 30 minutes to answer `setup_challenge` ("What the app must do", 2). The file is a regular file of this user that no one else can open (no group or other permissions), at most 128 bytes: 64 lowercase hex digits, with or without one newline after them. Any other file is removed too, and the command is refused with exit status 2 before anything else changes. The code is never an argument. |
 | `install --setup-nonce-console` | Windows, for Pteron's setup, in place of `--setup-nonce-file`: prints `Setup code: ` to the error stream and reads the code typed into the console (`CONIN$`, even when the input is redirected) with the console's echo, line editing and Ctrl-C handling off, so nothing typed is shown. Enter ends it; Backspace takes a character back; Ctrl-C or Ctrl-Z cancels. Anything but 64 lowercase hex digits is refused with exit status 2 before anything changes, and the console's mode is put back however it ends (Ctrl-Break and closing the console too). Rex for Windows can't report a console's echo (`input_mode` is unsupported there), so the app types the code only while Rex reports `rex-duo-helper.exe` as the pane's foreground program. The code is kept as from a file. |
 | `install --dry-run [--session ID]…` | Windows: the background run is a dry run (`run --dry-run`), watching only those Rex sessions when `--session` is given. For trying the task on a computer: it sends nothing. |
-| `doctor` | Windows: checks Rex's pipe, how Beacon starts at logon, the state folder and the background program (Running in the background), and updates: whether this copy can update itself, a version that did not start, what an earlier update left, and the last `update --check`. |
+| `doctor` | Windows: checks Rex's pipe, how Beacon starts at logon, the state folder and the background program (Running in the background), and updates: whether this copy can update itself, a version that did not start, an update that was ended and is not settled yet, what an earlier update left, and the last `update --check`. |
 | `version` | Print the version. `version --json` prints `{"version":"x.y.z"}` and nothing else. Every installer that shipped reads that by its exact shape, so it never gains a field. |
 | `brand` | Print what the program is called, on one line (`brand::BEACON` in `src/brand.rs`). `package.sh` and `release.sh` name the Mac app and the release from it. |
 | `run` | Run in the foreground (what the service runs). |
