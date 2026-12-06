@@ -765,6 +765,9 @@ final class HelperSetupCenter {
     struct PreparedRemoval: Equatable {
         var command: [String]
         var timeout: TimeInterval
+        /// When the phone's secret is taken back (`HelperRemoval.Order`): on Windows only once the
+        /// removal ended well, since the computer downloads the installer first.
+        var order: HelperRemoval.Order = .revokeFirst
     }
 
     /// Whether the installer can remove Beacon from this server now, before anything is taken
@@ -782,7 +785,7 @@ final class HelperSetupCenter {
         guard target == .windows else { return PreparedRemoval(command: SetupArgs.removeCommand(script: script), timeout: Self.removeTimeout) }
         guard case .success(let release) = await fetcher.verified(for: .windowsRemoval), let installer = release.installScript,
               let command = WindowsBootstrap.command(template: script, script: installer, args: WindowsBootstrap.removeArgs) else { return nil }
-        return PreparedRemoval(command: command, timeout: Self.windowsRemoveTimeout)
+        return PreparedRemoval(command: command, timeout: Self.windowsRemoveTimeout, order: .revokeAfter)
     }
 
     /// Runs a prepared removal on a server, in a tab of its own, as an install runs, and closes

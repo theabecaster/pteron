@@ -574,10 +574,10 @@ final class PushRegistrar {
     }
 
     /// "Remove Beacon…", once the person confirmed: once the installer can run its removal there,
-    /// this phone's secret for the helper is taken back and the helper is told, then the
-    /// installer removes the helper from the computer, then the phone forgets the helper and the
-    /// computer's switch goes off (`HelperRemoval`). A removal that can't run or fails leaves the
-    /// row at "Couldn't remove Beacon".
+    /// this phone's secret for the helper is taken back (on Windows only once the removal ended
+    /// well) and the helper is told, then the installer removes the helper from the computer,
+    /// then the phone forgets the helper and the computer's switch goes off (`HelperRemoval`). A
+    /// removal that can't run or fails leaves the row at "Couldn't remove Beacon".
     func removeHelper(from id: UUID) {
         // The secret is taken back only where the installer can then stop and remove the helper:
         // on another system the helper would keep running without it.
@@ -590,6 +590,7 @@ final class PushRegistrar {
         Task {
             let removed = await HelperRemoval.run(HelperRemoval.Steps(
                 prepare: { await self.setup?.prepareRemoval(on: s) },
+                order: { $0.order },
                 revoke: { await self.reconciler.revoke(id, keepPin: true) },
                 unregister: { await self.sayGoodbye(id) },
                 script: { await self.setup?.runRemoval($0, on: s) },

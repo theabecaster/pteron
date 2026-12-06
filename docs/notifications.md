@@ -267,7 +267,8 @@ them again.
   `helper_status.other_phones` or, from a helper that does not give it,
   `helper_status.devices - 1`; "and to any other phone that uses Beacon" when the helper gives
   neither. Remove, Cancel. Then, in this order (`HelperRemoval`): the phone's secret for that
-  helper is deleted at the gateway and the helper hears `unregister_push`; the installer runs in
+  helper is deleted at the gateway (on Windows only after the installer ended well, below) and
+  the helper hears `unregister_push`; the installer runs in
   its remove mode in a tab of its own (`SetupArgs.removeCommand`: `/bin/sh -c <setup.sh>
   rexduo-setup 3 -`; on Windows the bootstrap with `-Uninstall`, for which the phone first reads
   the release list for the installer's address and hash; created as an install's tab is, closed
@@ -276,7 +277,14 @@ them again.
   can't, the phone stays registered and the row reads "Couldn't remove Beacon" with Retry. On
   exit code 0 the phone forgets the helper's key, the secret's
   entry and `helperSeen`, and the computer's switch goes off. Any other exit leaves the phone
-  unregistered and the row at "Couldn't remove Beacon" with Retry.
+  unregistered and the row at "Couldn't remove Beacon" with Retry. On a Mac and on Linux the
+  secret goes first, so the computer stops reaching this phone even when the script fails: the
+  script travels in the command, so only the computer itself can stop it. On Windows the computer
+  first downloads the installer, which fails while Beacon still runs when it can't reach GitHub
+  (exit 13) or an antivirus program blocks it, so the secret is taken back only on exit 0
+  (`HelperRemoval.Order.revokeAfter`, by `clear`; a delete the gateway doesn't confirm is sent
+  again later). A failed Windows removal keeps the secret, and Retry runs the whole removal
+  again.
 
 ## While the app is closed: Pteron Beacon
 
@@ -414,7 +422,9 @@ must name both Windows programs, each with its own signature, and the installer
 reads "isn't available for this computer yet", and a bad Windows entry never affects a Mac or
 Linux install (`HelperRelease.verified(for:)`). The tab runs Windows PowerShell with the
 bootstrap (`WindowsBootstrap`, docs/helper.md, "The app's bootstrap"). Beacon asks for the code
-itself once its echo is off, and the app types it only while `WindowsCodeGate` allows it. No
+itself once its echo is off, and the app types it only into that Beacon (the record's `owner`, as
+Rex names it), while `WindowsCodeGate.Request` allows it (docs/helper.md, "The app's
+bootstrap"). No
 card asks anyone to click Allow or for a password. The exit codes are install.ps1's
 (`SetupError(exitCode:computer:)`): as on a Mac, except that 21 is an unexpected stop, 22
 "Windows Security on <name> blocked Pteron Beacon" (Try Again) and 23 "<name>'s security settings

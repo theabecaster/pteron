@@ -675,6 +675,37 @@ struct NotificationStatusTests {
         // The row then says so, with Retry.
         let s = row { $0.removal = .failed }
         #expect(s.line?.text == "Couldn't remove Beacon" && s.fix == .retry)
+    }
+
+    /// On Windows the computer downloads the installer before it removes anything, which can fail
+    /// while Beacon still runs (no way to GitHub: the bootstrap exits 13). The secret is taken
+    /// back only once the removal ended well; the helper still hears first that this phone is gone.
+    @MainActor @Test func aWindowsRemovalTakesTheSecretBackOnlyOnceBeaconIsGone() async {
+        for code in [13, 14, 15, 16, 22, 21, nil] as [Int?] {
+            var order: [String] = []
+            let removed = await HelperRemoval.run(HelperRemoval.Steps(
+                prepare: { order.append("prepare"); return HelperSetupCenter.PreparedRemoval(command: ["ps"], timeout: 180, order: .revokeAfter) },
+                order: { $0.order },
+                revoke: { order.append("revoke") },
+                unregister: { order.append("unregister") },
+                script: { _ in order.append("script"); return code },
+                clear: { order.append("clear") }))
+            #expect(!removed)
+            #expect(order == ["prepare", "unregister", "script"], "exit \(String(describing: code))")
+        }
+        var order: [String] = []
+        let removed = await HelperRemoval.run(HelperRemoval.Steps(
+            prepare: { order.append("prepare"); return HelperSetupCenter.PreparedRemoval(command: ["ps"], timeout: 180, order: .revokeAfter) },
+            order: { $0.order },
+            revoke: { order.append("revoke") },
+            unregister: { order.append("unregister") },
+            script: { _ in order.append("script"); return 0 },
+            clear: { order.append("clear") }))
+        #expect(removed)
+        // `clear` takes the secret back.
+        #expect(order == ["prepare", "unregister", "script", "clear"])
+        // A Mac's or Linux's prepared removal keeps the order it had.
+        #expect(HelperSetupCenter.PreparedRemoval(command: ["/bin/sh"], timeout: 90).order == .revokeFirst)
         #expect(HelperRemoval.succeeded(exitCode: 0) && !HelperRemoval.succeeded(exitCode: nil))
     }
 

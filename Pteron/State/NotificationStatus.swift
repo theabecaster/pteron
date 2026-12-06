@@ -764,16 +764,30 @@ enum NotificationCopy {
 
 // MARK: - The order of a removal
 
-/// Remove Beacon, step by step. The phone's side goes first, so the computer stops reaching this
-/// phone even when the rest does not finish; what the phone remembers of the helper is cleared
-/// only once the helper is gone. This is one of the three things that take a secret back; a
-/// switch never does.
+/// Remove Beacon, step by step. On a Mac and on Linux the phone's side goes first, so the
+/// computer stops reaching this phone even when the rest does not finish: the installer travels
+/// in the command there, so once the removal can start, only the computer itself can stop it.
+/// On Windows the computer first downloads the installer, which can fail while Beacon still runs
+/// (no way to GitHub, an antivirus program), so the secret is taken back only once Beacon is
+/// gone; the helper still hears first that this phone is gone, so it stops sending here either
+/// way. What the phone remembers of the helper is cleared only once the helper is gone. This
+/// is one of the three things that take a secret back; a switch never does.
 enum HelperRemoval {
+    /// When the secret is taken back.
+    enum Order: Equatable {
+        /// Before the removal runs (a Mac, Linux).
+        case revokeFirst
+        /// Only once it ended well (Windows); the helper is told before it runs all the same.
+        case revokeAfter
+    }
+
     struct Steps<Prepared> {
         /// Whether the installer can run its removal there now, and what it needs: nil when it
         /// can't, and then nothing is taken back, so a helper is never left running without its
         /// secret.
         var prepare: @MainActor () async -> Prepared?
+        /// When the secret is taken back for this removal.
+        var order: @MainActor (Prepared) -> Order = { _ in .revokeFirst }
         /// This phone's link with the computer's helper stops working at the notification service.
         var revoke: @MainActor () async -> Void
         /// The helper is told this phone is gone.
@@ -781,19 +795,21 @@ enum HelperRemoval {
         /// The installer script in remove mode; its exit code, or nil when it could not run.
         var script: @MainActor (Prepared) async -> Int?
         /// The helper's key, this phone's link and "a helper was here" are forgotten, and the
-        /// computer's switch goes off.
+        /// computer's switch goes off. It takes the secret back too.
         var clear: @MainActor () async -> Void
     }
 
     /// True when the helper was removed. False leaves everything it remembers of the helper in
     /// place, for another try: the phone registered still when the removal couldn't run, else
-    /// unregistered.
+    /// unregistered from the helper, and on Windows with its secret kept.
     @MainActor
     static func run<Prepared>(_ steps: Steps<Prepared>) async -> Bool {
         guard let prepared = await steps.prepare() else { return false }
-        await steps.revoke()
+        if steps.order(prepared) == .revokeFirst { await steps.revoke() }
         await steps.unregister()
         guard succeeded(exitCode: await steps.script(prepared)) else { return false }
+        // `clear` takes the secret back, after a removal that kept it too; a delete the gateway
+        // doesn't confirm is sent again later (`PushReconciler.deleteRetired`).
         await steps.clear()
         return true
     }
