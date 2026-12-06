@@ -434,3 +434,44 @@ How the runner uses it:
 4. Windows on Arm (open question 5): no app offer on `windows_arm64` in v1 (clear "can't run here" text). The How sheet's `irm` line is shown on all Windows; install.ps1 itself refuses Windows 10 on Arm.
 5. `prepare` before `revoke` applies to all platforms; on Mac/Linux it only checks what the command needs today (connected, supported block), so their removal behaves the same when it can run.
 6. Base: rebase `windows-beacon` onto current main before building slice E.
+
+## Review fixes (2026-12-06, after Codex's review of slice E)
+
+- **Rex names a record's writer.** Probe on gamedesk (own `zz-winfix-probe` session, Rex
+  1.0.2-preview.1): `program_status` and `program_status_changed` carry `owner: {pid, name}`, the
+  program in front when the record arrived (a PowerShell grandchild of the block's program was
+  named by its own pid, before Rex's `process_changed` for it). Rex drops fields it doesn't know
+  (`pid=`, `owner=` written in the record never reach the app), so a writer can't set it.
+- **The gate is bound to the Beacon that asked** (finding 1, high). `WindowsCodeGate.Request`
+  takes the `code` record's owner (it must be `rex-duo-helper.exe`) and types only when two
+  `process` looks in a row show that pid in front with the fitted shape. Once seen, anything else
+  in front, a `process_changed` to another pid or `program_status_removed` of the record ends it
+  for good; one request per run, never re-armed. Before it was seen, another program in front
+  only waits (Rex may lag), and never gets the code. A refused run leaves the installer 60 s to
+  end by itself (`WindowsCodeGate.settle`) before the tab closes, so a rollback after a wrong code
+  isn't cut off; it closes at once when the Beacon that asked still waits in front. install.ps1's
+  restore path runs `uninstall` and `install` without `--setup-nonce-console` (now tested).
+  No Beacon change: Rex's `owner` already gives the pid.
+- **Windows removal takes the secret back only after exit 0** (finding 2, medium). Mac and Linux
+  revoke first so the confirm's promise ("will stop sending notifications to this phone") holds
+  even when the script fails; the script travels in the command there, so the computer can always
+  start it. On Windows the bootstrap downloads install.ps1 first and can fail while Beacon runs
+  (no GitHub: exit 13; Defender: 22), so `PreparedRemoval.order` is `.revokeAfter`: prepare,
+  `unregister_push`, the script, then `clear` (which revokes; `retired` retries a lost delete).
+  A failed Windows removal keeps the secret. Mac and Linux are unchanged; their remaining gap is a
+  script that fails after the revoke (exit 15 or 16), which leaves Beacon running without this
+  phone until Retry.
+- **End-to-end on gamedesk** (the app's command array in an own `zz-winfix-e2e` session, files
+  from 127.0.0.1, a list signed by a throwaway key, `-DryRun -Session`; a script applied the
+  gate's rules to Rex's real replies and events):
+  - install: Beacon's `code` record came with `owner {pid, name: rex-duo-helper.exe}` equal to
+    the `process` foreground pid in the gate's shape; install.ps1's own `start` and `done` came
+    with PowerShell as owner. Two looks, one write, exit 0.
+  - reinstall, a person typing a wrong code at the request: the next look already showed
+    another `rex-duo-helper.exe` (the put-back's `uninstall`) in front in the full allowed shape,
+    which the old count-based gate would have typed into had it stayed for one more look. The bound request
+    waited on it, then `program_status_removed {ids: [rexduo-setup], reason: foreground}` ended
+    it: nothing typed, exit 10, the earlier Beacon running again.
+  - removal with the installer's address unreachable: exit 13, Beacon still installed and
+    running (the phone side, nothing revoked, is `aWindowsRemovalTakesTheSecretBackOnlyOnceBeaconIsGone`).
+  - removal: exit 0, programs, state, task and Run value gone.
