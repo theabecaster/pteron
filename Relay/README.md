@@ -600,13 +600,17 @@ computer switched off; an entry without the field is not paused). It is written 
 can't use (written by an older helper: an APNs token and no secret, or no owner) is dropped
 when the file is read; that phone registers again the next time its app connects.
 
-Beacon reads `identity.key`, `devices.json`, `config.json`, `setup_nonce.json` and its other
-files about phones, held questions and update keys (`platform::read_secret`) only when each is a regular
-file of its own user, not a link (on Windows not a reparse point; a file the administrators own
-is taken there, as for the folder). A file that others could read, copied in with wider
-permissions, is made private through the open file before what it holds is used: mode 0600,
-or on Windows an access list of this user alone that takes nothing from the folder. A link or
-a file of another user's is refused with a message and left as it is.
+On Windows Beacon reads `identity.key`, `devices.json`, `config.json`, `setup_nonce.json` and
+its other files about phones, held questions and update keys (`platform::read_secret`) only
+when each is a regular file of its own user, not a link or another reparse point (a file the
+administrators own is taken, as for the folder). A file that others could read, copied in with
+wider permissions, is made private through the open file before what it holds is used: an
+access list of this user alone that takes nothing from the folder. A link or a file of another
+user's is refused with a message and left as it is, and a `config.json` refused this way stops
+Beacon rather than run it without the file's settings. On macOS and Linux these files are read
+as they always were: a link is followed, a readable file another user owns is read, a
+`config.json` that can't be read gives the defaults, and `identity.key` is set to mode 0600
+once it is read.
 
 What the gateway's answer to a push does:
 

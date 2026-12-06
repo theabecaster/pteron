@@ -27,12 +27,15 @@ pub struct Config {
 }
 
 impl Config {
-    /// Reads the file through `read_secret`: a link, or a file of another user's, is refused.
+    /// Reads the file through `read_secret`. On macOS and Linux a file that can't be read gives
+    /// the defaults, as it always has. On Windows a file that is there but refused (a link, or
+    /// another user's) stops Beacon instead: the defaults would turn back on what the file may
+    /// turn off (`port_share`, `auto_update`) and drop its list of servers.
     pub fn load(path: &Path) -> Result<Config, String> {
         match crate::platform::read_secret(path) {
             Ok(data) => serde_json::from_slice(&data).map_err(|e| format!("could not read {}: {e}", path.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
-            Err(e) => Err(format!("could not read {}: {e}", path.display())),
+            Err(e) if OS == Os::Windows && e.kind() != std::io::ErrorKind::NotFound => Err(format!("could not read {}: {e}", path.display())),
+            Err(_) => Ok(Config::default()),
         }
     }
 
@@ -145,6 +148,30 @@ mod tests {
             watch(r#"{"servers": ["https://rex-a.example.ts.net", "discover", "nonsense", "https://REX-A.example.ts.net:443", "discover", "unix:///run/user/1000/rex-b/server.sock"]}"#),
             [a, None, b]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_config_is_read_and_one_that_cant_be_read_gives_the_defaults() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("config-load-{}-{}", std::process::id(), crate::util::now()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        // A link into a dotfiles folder is followed.
+        let kept = dir.join("dotfiles-config.json");
+        std::fs::write(&kept, r#"{"port_share": false}"#).unwrap();
+        std::os::unix::fs::symlink(&kept, &path).unwrap();
+        assert_eq!(Config::load(&path).unwrap().port_share, Some(false));
+        // A file that can't be read, or a folder in its place, gives the defaults.
+        std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&kept).is_err() {
+            assert_eq!(Config::load(&path).unwrap().port_share, None);
+        }
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert_eq!(Config::load(&path).unwrap().port_share, None);
+        assert_eq!(Config::load(&dir.join("missing.json")).unwrap().port_share, None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(windows)]

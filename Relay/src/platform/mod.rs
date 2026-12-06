@@ -1,7 +1,8 @@
 //! What Beacon asks of the operating system, in one place. The rest of the program names no
 //! system type or call: it asks here for a file only this user can read, a state file that
-//! holds a secret checked and made private before it is read, whether a process is alive and what started it, the connection to Rex's local server, a listener, and the signal
-//! to stop.
+//! holds a secret (on Windows checked and made private before it is read), whether a process
+//! is alive and what started it, the connection to Rex's local server, a listener, and the
+//! signal to stop.
 //!
 //! `unix.rs` answers for macOS and Linux, `windows.rs` for Windows. A system without a file
 //! here does not build: each
@@ -24,8 +25,9 @@ pub use windows::*;
 mod netstat;
 
 /// What the state file at `path` that holds a secret holds, read through `open_secret`, which
-/// each system gives: the file is refused unless it is a regular file of this user's, not a
-/// link, and made this user's alone before it is read.
+/// each system gives. On Windows the file is refused unless it is a regular file of this
+/// user's, not a link, and made this user's alone before it is read; macOS and Linux open it
+/// as they always have.
 pub fn read_secret(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     let mut data = vec![];

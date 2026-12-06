@@ -130,7 +130,12 @@ pub fn merge_server(config: Option<&str>, addr: &str, discovered: bool) -> Resul
 /// Adds `addr` to the config file. True when the file changed, which is when a running helper
 /// has to start again to see it.
 pub fn add_server(config: &Path, addr: &str) -> Result<bool, String> {
-    let current = match crate::platform::read_secret(config).and_then(|data| String::from_utf8(data).map_err(std::io::Error::other)) {
+    let read = |mut f: std::fs::File| {
+        use std::io::Read;
+        let mut text = String::new();
+        f.read_to_string(&mut text).map(|_| text)
+    };
+    let current = match crate::platform::open_secret(config).and_then(read) {
         Ok(text) => Some(text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("could not read config.json: {e}")),
