@@ -92,6 +92,35 @@ d1e43955a1b3265e765b2f4a68b7092073456e1dad63c2dacb8632250e884b1e  install.sh
 ```
 <!-- /install-sha -->
 
+## Windows (in progress)
+
+No release ships Beacon for Windows yet, and the phone does not offer it there. What follows is
+how it runs once it does; the release and the installer come in a later step.
+
+Beacon for Windows is two programs that stay in one folder: `rex-duo-helper.exe`, which you run
+in PowerShell or a Rex tab, and `rex-duo-helperw.exe`, the one that runs in the background,
+which never opens a window. Nothing runs as an administrator.
+
+```powershell
+.\rex-duo-helper.exe install     # start it now and at every logon
+.\rex-duo-helper.exe status      # is it running, and how does it start
+.\rex-duo-helper.exe doctor      # check Rex, the logon task and the state folder
+.\rex-duo-helper.exe uninstall   # stop it and remove the logon task
+```
+
+`install` adds a task named `Pteron Beacon-<your SID>` to Task Scheduler (Task Scheduler
+Library, the top folder). It starts Beacon when you log on and checks every five minutes that
+it still runs, on battery too and with no time limit. Where Task Scheduler refuses the task,
+`install` adds a `Pteron Beacon` entry to your Startup programs (the `Run` key of your
+registry) instead, as Rex's own `install --user` does; `status` says which one is in use.
+
+Beacon runs while you are logged on. After a restart, pushes start again once you log in, as
+with Rex itself when it was set up with `install --user`.
+
+Its log is `%LOCALAPPDATA%\Pteron Beacon\helper.log`, next to the registered phones and its
+other files. `uninstall` stops Beacon and removes the task and the Startup entry; it leaves the
+two programs and that folder, so delete them to remove Beacon completely and forget the phones.
+
 ## On the phone
 
 Settings → Notifications: one switch for notifications and one per computer. A computer's row
@@ -223,6 +252,9 @@ The state folder holds the phones registered on that computer, so they are forgo
 Beacon again starts fresh. Lingering on Linux stays as it is. On a Mac an app folder is deleted
 only after it passes the code signature check; one that does not pass stays where it is. If
 something can't be stopped or deleted, or stays, the script names it and ends with code 15.
+
+On Windows, run `rex-duo-helper.exe uninstall` (Windows, above), then delete the two programs
+and `%LOCALAPPDATA%\Pteron Beacon`.
 
 Without the script: on a Mac run
 `"/Applications/Pteron Beacon.app/Contents/MacOS/rex-duo-helper" uninstall`, then move the app

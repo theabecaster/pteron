@@ -170,6 +170,21 @@ Logs: `journalctl --user -u rex-duo-helper`.
 The same three commands work on a Mac (from
 `/Applications/Pteron Beacon.app/Contents/MacOS/rex-duo-helper`).
 
+**By hand, Windows (in progress: no release ships it yet)**
+
+Keep the two programs, `rex-duo-helper.exe` and `rex-duo-helperw.exe`, in one folder of your
+own, then in PowerShell or a Rex tab:
+
+```powershell
+.\rex-duo-helper.exe install
+```
+
+`install` registers a scheduled task for this user and starts Beacon now (Running in the
+background); nothing runs as an administrator, and the programs stay where they are.
+`rex-duo-helper.exe status` says whether it runs and how it starts at logon,
+`rex-duo-helper.exe doctor` checks what it needs on this PC, and `rex-duo-helper.exe uninstall`
+removes the task and stops Beacon. Log: `%LOCALAPPDATA%\Pteron Beacon\helper.log`.
+
 ## How it finds Rex
 
 Before each connection attempt, in order:
@@ -181,7 +196,7 @@ Before each connection attempt, in order:
 3. `rex --autostart=false server status --json` (never starts a server): its `endpoint`, else
    its Tailscale HTTPS URL (over TLS).
 
-Windows (in progress, foreground only so far) has no socket file to look for. After
+Windows (in progress) has no socket file to look for. After
 `REX_SERVER` it asks `rex.com --autostart=false --timeout 3s server status --json` (`rex.com`
 is the console CLI, `rex.exe` the app; looked for on `PATH`, in
 `%LOCALAPPDATA%\Superlogical\Rex`, in WinGet's Links and in `%ProgramFiles%\Rex Server`), then
@@ -203,6 +218,44 @@ how Pteron knows it.
   helper. A LaunchAgent under an earlier label, `….rexduo.beacon` or `….rexduo.helper`, is moved
   to this one (`src/label.rs`; docs/helper.md, Mac). Log: `~/Library/Logs/Rex DUO Helper.log` (rotated at 1 MB).
 - **Linux:** `~/.config/systemd/user/rex-duo-helper.service`, `Restart=on-failure`, `Nice=5`.
+- **Windows (in progress):** two programs from one crate. `rex-duo-helper.exe` is the console
+  program: the commands, `install`, `status`, `uninstall`, `doctor`. `rex-duo-helperw.exe`
+  (`src/bin/rex-duo-helperw.rs`) is the same `run` built as a windows-subsystem program, so
+  Windows never gives it a console window; it always logs to
+  `%LOCALAPPDATA%\Pteron Beacon\helper.log` (rotated at 1 MB), and starts the console tools it
+  runs (`rex.com`) with no window either. On macOS and Linux it is a stub that says what it is
+  for; no script packages it.
+  - `install` registers, with `schtasks /create /xml`, the task `Pteron Beacon-<SID>` in Task
+    Scheduler's root folder (a task's name is the computer's, so it carries the user's SID). It
+    runs `rex-duo-helperw.exe run --log-file` from the folder `install` ran from, with the
+    program and its arguments in separate elements, so a path with spaces or other letters
+    needs no quoting. It starts at this user's logon and every five minutes (the repetition is
+    what brings Beacon back after it ended), only while the user is logged on, with the
+    user's own rights (least privilege), on battery too, with no time limit, one run at a time
+    (`IgnoreNew`) and a new start a minute after a failed one. Registering needs no
+    administrator. Then `schtasks /run` starts it now.
+  - If Task Scheduler refuses the task, `install` writes the value `Pteron Beacon` under
+    `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` instead (the program in quotes,
+    then its arguments), as Rex's own `install --user` does, and starts the program itself,
+    out of the terminal's job, so closing the tab leaves it running. Nothing brings it back
+    if it ends before the next logon. Only one of the two is ever set up; `status` and
+    `doctor` say which.
+  - Either way Beacon runs while its user is logged on: after a restart, pushes start again
+    once the user logs in, as with Rex's `install --user`.
+  - **Stopping:** the running Beacon waits, on a thread that costs nothing until then, on the
+    event `Local\PteronBeacon-<SID>-stop` (this user alone may open it). `install` and
+    `uninstall` set it, which ends the run as Ctrl-C does, wait up to 10 s, then end what
+    still runs. The event is in the logon session's namespace: from another session (an SSH
+    login) Beacon is ended at once. `uninstall` removes the task and the Run value first, so
+    nothing starts Beacon again meanwhile; the programs and the state folder stay.
+  - A start while Beacon runs ends at once and says nothing: Task Scheduler starts no second
+    copy of its own run, and any other copy finds the lock in the state folder.
+  - `doctor` prints one line each, `ok` or `problem`: Rex's pipe and that its server runs as
+    this user, the task or the Run value, that the state folder is this user's alone (it only
+    reads it), that `rex-duo-helperw.exe` is beside it, and whether Beacon runs. It exits 1
+    when any is a problem.
+  - The task, the Run value and the event are names installed computers keep: they don't
+    change with the brand.
 - **From Pteron's setup** the Mac app is opened with `open -g -a "Pteron Beacon" --args
   phone-setup`. That starts Beacon as above and asks for the notification permission, and
   shows no dialog of its own: the person is at their phone.
@@ -507,8 +560,10 @@ cargo xwin build --release --locked --target x86_64-pc-windows-msvc   # target/x
 cargo xwin test --no-run --target x86_64-pc-windows-msvc              # the test program, to copy to a Windows computer
 ```
 
-On Windows `run` works in the foreground (`--dry-run` as everywhere); `install`, `uninstall`,
-updates and the setup script say they are not supported there yet, and the port share is off
+`cargo xwin build` makes both programs, `rex-duo-helper.exe` and `rex-duo-helperw.exe`. On
+Windows `run` works in the foreground (`--dry-run` as everywhere) and `install`, `status`,
+`uninstall` and `doctor` run Beacon in the background (Running in the background); updates
+and the setup script say they are not supported there yet, and the port share is off
 (`platform::SHARES`). A test program built on a Mac and run elsewhere can't read the source
 tree (tests that read `env!("CARGO_MANIFEST_DIR")`); run them with `--skip` there, or natively.
 
@@ -535,6 +590,9 @@ set `ZIG=/path/to/zig` if zig isn't on PATH). The script:
 | `install` / `status` / `uninstall` | Run in the background, report, or stop and remove it. |
 | `install --server <addr>` | Also adds that Rex server to `config.json`'s `servers` (Config). It takes the `unix://` address of a socket that is there and belongs to this user, or an `https://` address; anything else is refused before anything changes, with exit status 2. |
 | `install --setup-nonce-file <path>` | For Pteron's setup: reads the setup code from that file, removes the file, and keeps the code for 30 minutes to answer `setup_challenge` ("What the app must do", 2). The file is a regular file of this user that no one else can open (no group or other permissions), at most 128 bytes: 64 lowercase hex digits, with or without one newline after them. Any other file is removed too, and the command is refused with exit status 2 before anything else changes. The code is never an argument. |
+| `install --setup-nonce-console` | Windows, for Pteron's setup, in place of `--setup-nonce-file`: prints `Setup code: ` to the error stream and reads the code typed into the console (`CONIN$`, even when the input is redirected) with the console's echo, line editing and Ctrl-C handling off, so nothing typed is shown. Enter ends it; Backspace takes a character back; Ctrl-C or Ctrl-Z cancels. Anything but 64 lowercase hex digits is refused with exit status 2 before anything changes, and the console's mode is put back however it ends (Ctrl-Break and closing the console too). Rex for Windows can't report a console's echo (`input_mode` is unsupported there), so the app types the code only while Rex reports `rex-duo-helper.exe` as the pane's foreground program. The code is kept as from a file. |
+| `install --dry-run [--session ID]…` | Windows: the background run is a dry run (`run --dry-run`), watching only those Rex sessions when `--session` is given. For trying the task on a computer: it sends nothing. |
+| `doctor` | Windows: checks Rex's pipe, how Beacon starts at logon, the state folder and the background program (Running in the background). |
 | `version` | Print the version. `version --json` prints `{"version":"x.y.z"}` and nothing else. Every installer that shipped reads that by its exact shape, so it never gains a field. |
 | `brand` | Print what the program is called, on one line (`brand::BEACON` in `src/brand.rs`). `package.sh` and `release.sh` name the Mac app and the release from it. |
 | `run` | Run in the foreground (what the service runs). |
