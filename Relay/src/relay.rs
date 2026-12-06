@@ -505,6 +505,13 @@ impl Relay {
         {
             v["label"] = json!(crate::service::own_label());
         }
+        // When this process was created, so that `stop` tells it from a later process given
+        // the same id once this one has ended (`logon::wrote_status`). Readers that don't
+        // know the field pass it by.
+        #[cfg(windows)]
+        {
+            v["process_created"] = json!(crate::platform::own_creation_time());
+        }
         v["updated_at"] = json!(now_iso());
         let tmp = self.status_path.with_extension("json.tmp");
         if std::fs::write(&tmp, v.to_string()).is_ok() {

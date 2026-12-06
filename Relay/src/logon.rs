@@ -194,23 +194,37 @@ pub struct Installed {
     pub notes: Vec<String>,
 }
 
-/// Sets Beacon up to start at logon and starts it now: the task, else the Run value. A
-/// Beacon that runs is stopped first, so the one that starts reads the program and the
-/// settings that are there now. The way not taken is removed, so only one is set up: a
-/// Run value that can't be removed beside the task is a note, as both start the same run
-/// and only one copy runs; a task that can't be removed is an error, before the Run value
-/// is written, as it would start the earlier run.
+/// Sets Beacon up to start at logon and starts it now: the task, else the Run value.
+///
+/// The earlier setup goes first, the task and then the Run value, so that nothing starts the
+/// earlier run again while it stops: a task left in place would start it within five minutes
+/// with its earlier arguments, and that copy, holding the lock, would keep the new one from
+/// running. A task that can't be removed stops the install there, with nothing changed. Then
+/// the Beacon that runs is stopped, so the one that starts reads the program and the
+/// settings that are there now, and the new task is registered and started. A Run value that
+/// can't be removed beside the task is a note, as both start the same run and only one copy
+/// runs. Each error after the earlier setup was removed says that nothing starts Beacon now.
 pub fn install(host: &mut dyn Logon, runner: &Path, args: &[String], sid: &str) -> Result<Installed, String> {
     let (Some(task), Some(value)) = (task_xml(runner, args, sid), run_value(runner, args)) else {
         return Err(format!("a task can't name the program {}", runner.display()));
     };
+    if let Err(e) = host.remove_task() {
+        return Err(format!(
+            "the task already there could not be removed ({e}), so nothing was changed: the earlier setup runs on. Remove the task in Task Scheduler, then install again."
+        ));
+    }
+    let value_left = host.remove_run_value().err();
     if let Stopped::Left(pids) = host.stop() {
-        return Err(format!("the running copy (process {}) did not stop", list(&pids)));
+        return Err(format!(
+            "the running copy (process {}) did not stop. The earlier setup is removed, so nothing starts {} at logon now: end that process in Task Manager, then install again.",
+            list(&pids),
+            crate::brand::BEACON
+        ));
     }
     let mut notes = vec![];
     match host.register_task(&task) {
         Ok(()) => {
-            if let Err(e) = host.remove_run_value() {
+            if let Some(e) = value_left {
                 notes.push(format!(
                     "The Run value \"{RUN_VALUE}\" from an earlier install could not be removed ({e}): it starts {} at logon as well as the task. Remove it in Registry Editor under HKCU\\{RUN_KEY}.",
                     crate::brand::BEACON
@@ -225,12 +239,12 @@ pub fn install(host: &mut dyn Logon, runner: &Path, args: &[String], sid: &str) 
             Ok(Installed { by: StartsBy::Task, notes })
         }
         Err(why) => {
-            if let Err(e) = host.remove_task() {
-                return Err(format!(
-                    "Task Scheduler refused the task ({why}), and the task already there could not be removed ({e}): it would start the earlier setup. Remove it in Task Scheduler, then install again."
-                ));
-            }
-            host.set_run_value(&value).map_err(|e| format!("Task Scheduler refused the task ({why}), and the Run value could not be written: {e}"))?;
+            host.set_run_value(&value).map_err(|e| {
+                format!(
+                    "Task Scheduler refused the task ({why}), and the Run value could not be written ({e}). {} is stopped and nothing starts it: install again.",
+                    crate::brand::BEACON
+                )
+            })?;
             if host.start(runner, args)? == Started::WithThisWindow {
                 notes.push(format!("{} could not be started apart from this window: it stops when the window closes, and starts again at your next logon.", crate::brand::BEACON));
             }
@@ -268,6 +282,18 @@ pub fn uninstall(host: &mut dyn Logon) -> Removed {
 /// to have ended, so that waiting for it and ending it reach that process and no other.
 pub trait Running {
     fn pid(&self) -> u32;
+    /// When the process was created, as the system tells it through the held process: None
+    /// when it won't say.
+    fn created(&self) -> Option<u64>;
+}
+
+/// The process a status.json names, held, kept only when it is the Beacon that wrote that
+/// file: created when the file says its writer was. A process id is free again once its
+/// process ends, so after a Beacon that ended without removing its status.json, the id there
+/// may name another process of this user's with the same program (an `install` waiting for
+/// its setup code), which `stop` must not end. A file with no creation time names nothing.
+pub fn wrote_status<P: Running>(found: Option<P>, recorded: Option<u64>) -> Option<P> {
+    found.filter(|p| recorded.is_some() && p.created() == recorded)
 }
 
 /// What `stop` does to the computer, on the processes it was given.
@@ -453,15 +479,36 @@ mod tests {
         let program = runner(r"C:\Beacon");
         let mut fake = Fake::default();
         assert_eq!(install(&mut fake, &program, &run_args(&dry()), SID), Ok(task_only()));
-        assert_eq!(fake.did, ["stop", "register run --log-file --dry-run", "remove value", "start task"]);
+        assert_eq!(fake.did, ["remove task", "remove value", "stop", "register run --log-file --dry-run", "start task"]);
         // Task Scheduler took the task but did not start it: started directly.
         let mut lazy = Fake { refuse_start_task: true, ..Fake::default() };
         assert_eq!(install(&mut lazy, &program, &run_args(&[]), SID), Ok(task_only()));
-        assert_eq!(lazy.did[3..], ["start task", "start run --log-file"]);
+        assert_eq!(lazy.did[4..], ["start task", "start run --log-file"]);
         // ... in this window, which install says, and that the task brings it back.
         let mut tied = Fake { refuse_start_task: true, start_in_window: true, ..Fake::default() };
         let notes = install(&mut tied, &program, &run_args(&[]), SID).unwrap().notes;
         assert!(notes.len() == 1 && notes[0].contains("closing the window ends it") && notes[0].contains("five minutes"), "{notes:?}");
+    }
+
+    /// The earlier task, with its earlier arguments, is gone before Beacon is stopped: one
+    /// that still stood could start the earlier run between the stop and the new task, and
+    /// that copy would hold the lock (a production run left behind a dry-run install).
+    #[test]
+    fn the_earlier_setup_is_removed_before_beacon_stops() {
+        let program = runner(r"C:\Beacon");
+        let refused = || Fake { refuse_task: Some("Access is denied.".into()), ..Fake::default() };
+        for mut fake in [Fake::default(), Fake { refuse_start_task: true, ..Fake::default() }, refused()] {
+            install(&mut fake, &program, &run_args(&dry()), SID).unwrap();
+            let at = |what: &str| fake.did.iter().position(|d| d == what).unwrap_or_else(|| panic!("no {what}: {:?}", fake.did));
+            assert!(at("remove task") < at("stop") && at("remove value") < at("stop"), "{:?}", fake.did);
+            // Nothing new is registered, written or started until it has stopped.
+            assert!(fake.did[..at("stop")].iter().all(|d| d.starts_with("remove")), "{:?}", fake.did);
+        }
+        // Nothing starts Beacon after a refused task and a refused Run value: said.
+        let mut neither = Fake { refuse_value: true, ..refused() };
+        let e = install(&mut neither, &program, &run_args(&[]), SID).unwrap_err();
+        assert!(e.contains("is stopped and nothing starts it") && e.contains("install again"), "{e}");
+        assert_eq!(neither.did[..3], ["remove task", "remove value", "stop"]);
     }
 
     #[test]
@@ -481,7 +528,7 @@ mod tests {
         let mut fake = Fake { refuse_task: Some("Access is denied.".into()), task_there: Some(Ok(false)), ..Fake::default() };
         assert_eq!(install(&mut fake, &program, &run_args(&[]), SID), Ok(Installed { by: StartsBy::RunValue("Access is denied.".into()), notes: vec![] }));
         let value = run_value(&program, &run_args(&[])).unwrap();
-        assert_eq!(fake.did, ["stop".into(), "register run --log-file".into(), "remove task".into(), format!("set value {value}"), "start run --log-file".into()]);
+        assert_eq!(fake.did, ["remove task".into(), "remove value".into(), "stop".into(), "register run --log-file".into(), format!("set value {value}"), "start run --log-file".into()]);
         // Neither way works: nothing is started, and the error says both.
         let mut neither = Fake { refuse_task: Some("Access is denied.".into()), refuse_value: true, ..Fake::default() };
         let e = install(&mut neither, &program, &run_args(&[]), SID).unwrap_err();
@@ -494,19 +541,20 @@ mod tests {
     }
 
     #[test]
-    fn a_task_that_cannot_be_removed_is_not_joined_by_a_run_value() {
-        let mut stuck = Fake { refuse_task: Some("Access is denied.".into()), task_there: Some(Err("Access is denied. (os error 5)".into())), ..Fake::default() };
+    fn a_task_that_cannot_be_removed_changes_nothing() {
+        let mut stuck = Fake { task_there: Some(Err("Access is denied. (os error 5)".into())), running: Some(Stopped::Ended), ..Fake::default() };
         let e = install(&mut stuck, &runner(r"C:\b"), &run_args(&[]), SID).unwrap_err();
-        assert!(e.contains("could not be removed (Access is denied. (os error 5))") && e.contains("Task Scheduler"), "{e}");
-        assert_eq!(stuck.did, ["stop", "register run --log-file", "remove task"]);
+        assert!(e.contains("could not be removed (Access is denied. (os error 5))") && e.contains("nothing was changed") && e.contains("Task Scheduler"), "{e}");
+        // Not stopped, and no Run value removed or written: the earlier setup runs on as it was.
+        assert_eq!(stuck.did, ["remove task"]);
     }
 
     #[test]
     fn install_goes_no_further_when_the_running_copy_does_not_stop() {
         let mut stuck = Fake { running: Some(Stopped::Left(vec![4242, 77])), ..Fake::default() };
         let e = install(&mut stuck, &runner(r"C:\b"), &run_args(&[]), SID).unwrap_err();
-        assert!(e.contains("4242, 77"), "{e}");
-        assert_eq!(stuck.did, ["stop"]);
+        assert!(e.contains("4242, 77") && e.contains("nothing starts") && e.contains("Task Manager"), "{e}");
+        assert_eq!(stuck.did, ["remove task", "remove value", "stop"]);
         // A path a task can't hold stops it before anything is done.
         let mut fake = Fake::default();
         assert!(install(&mut fake, &runner("C:\\a\"b"), &run_args(&[]), SID).is_err());
@@ -549,12 +597,30 @@ mod tests {
     struct Proc {
         pid: u32,
         handle: u32,
+        created: Option<u64>,
     }
 
     impl Running for Proc {
         fn pid(&self) -> u32 {
             self.pid
         }
+        fn created(&self) -> Option<u64> {
+            self.created
+        }
+    }
+
+    #[test]
+    fn a_status_file_names_only_the_process_that_wrote_it() {
+        let found = |created| Some(Proc { pid: 4242, handle: 1, created });
+        // The Beacon that wrote it: created when the file says.
+        assert_eq!(wrote_status(found(Some(133_000_000_000_000_000)), Some(133_000_000_000_000_000)).map(|p| p.handle), Some(1));
+        // The id given to another process since: another creation time.
+        assert_eq!(wrote_status(found(Some(133_000_000_000_000_777)), Some(133_000_000_000_000_000)), None);
+        // A file with no time (or a process that won't say) names nothing.
+        assert_eq!(wrote_status(found(Some(133_000_000_000_000_000)), None), None);
+        assert_eq!(wrote_status(found(None), Some(133_000_000_000_000_000)), None);
+        assert_eq!(wrote_status(found(None), None), None);
+        assert_eq!(wrote_status::<Proc>(None, Some(1)), None);
     }
 
     /// Answers as it is told: whether the ask is heard, and which handles end when asked or
@@ -589,7 +655,7 @@ mod tests {
 
     #[test]
     fn stop_acts_on_the_processes_it_was_given_throughout() {
-        let held = || vec![Proc { pid: 10, handle: 1 }, Proc { pid: 20, handle: 2 }];
+        let held = || vec![Proc { pid: 10, handle: 1, created: None }, Proc { pid: 20, handle: 2, created: None }];
         let wait = std::time::Duration::from_secs(10);
         assert_eq!(stop::<Proc>(vec![], &mut Machine::default(), wait), Stopped::Nothing);
         // Both end when asked: nothing is ended.

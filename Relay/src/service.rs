@@ -54,6 +54,10 @@ pub struct Running {
     pub update: Option<String>,
     /// Why the last update check or update failed.
     pub update_error: Option<String>,
+    /// When the helper's process was created, as Windows keeps it (`process_created`, written
+    /// only there): `stop` checks it against the process `pid` names now.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub created: Option<u64>,
 }
 
 pub fn status_path() -> PathBuf {
@@ -79,6 +83,7 @@ fn read_status(v: &Value) -> Option<Running> {
         label: v["label"].as_str().map(String::from),
         update: v["latest_version"].as_str().filter(|_| v["update_available"].as_bool() == Some(true)).map(String::from),
         update_error: v["last_error"].as_str().map(String::from),
+        created: v["process_created"].as_u64(),
     })
 }
 
@@ -483,14 +488,16 @@ impl crate::logon::Logon for System {
 
 /// This user's Beacons that run: every `rex-duo-helperw.exe`, and the `run` status.json
 /// names, which may be the console program in a terminal. Not this process. Each is held from
-/// the moment its program and user were checked, through that same handle.
+/// the moment its program and user were checked, through that same handle. The one status.json
+/// names counts only when it was created when the file says (`logon::wrote_status`): its id
+/// may have been given to another process since.
 #[cfg(windows)]
 fn running_beacons() -> Vec<crate::platform::Held> {
     use crate::platform::{hold_processes, Held};
     let mut held = hold_processes(crate::logon::RUNNER);
-    let named_in_status = running().and_then(|r| u32::try_from(r.pid).ok()).filter(|pid| *pid != std::process::id());
-    if let Some(pid) = named_in_status.filter(|pid| !held.iter().any(|h| h.pid() == *pid)) {
-        held.extend(Held::open(pid, &[crate::logon::RUNNER, "rex-duo-helper.exe"]));
+    let named_in_status = running().and_then(|r| Some((u32::try_from(r.pid).ok()?, r.created))).filter(|(pid, _)| *pid != std::process::id());
+    if let Some((pid, created)) = named_in_status.filter(|(pid, _)| !held.iter().any(|h| h.pid() == *pid)) {
+        held.extend(crate::logon::wrote_status(Held::open(pid, &[crate::logon::RUNNER, "rex-duo-helper.exe"]), created));
     }
     held
 }
@@ -499,6 +506,9 @@ fn running_beacons() -> Vec<crate::platform::Held> {
 impl crate::logon::Running for crate::platform::Held {
     fn pid(&self) -> u32 {
         crate::platform::Held::pid(self)
+    }
+    fn created(&self) -> Option<u64> {
+        crate::platform::Held::created(self)
     }
 }
 
@@ -1179,6 +1189,7 @@ mod tests {
             label: None,
             update: update.map(String::from),
             update_error: error.map(String::from),
+            created: None,
         })
     }
 
@@ -1203,6 +1214,15 @@ mod tests {
         null["label"] = Value::Null;
         assert_eq!((read_status(&unnamed).unwrap().label, read_status(&null).unwrap().label), (None, None));
         assert!(read_status(&serde_json::json!({"version": "0.3.1"})).is_none());
+        // The creation time a Windows helper writes; a file from any other, or from before
+        // it was written, has none, and reads as it always did.
+        let mut windows = v.clone();
+        windows["process_created"] = serde_json::json!(133_769_000_123_456_789u64);
+        let r = read_status(&windows).unwrap();
+        assert_eq!((r.pid, r.created, r.label.as_deref()), (4242, Some(133_769_000_123_456_789), Some(LABEL)));
+        assert_eq!(read_status(&v).unwrap().created, None);
+        windows["process_created"] = Value::Null;
+        assert_eq!(read_status(&windows).unwrap().created, None);
         // `status` names the label in use and whether launchd has its job.
         assert_eq!(login_line(LABEL, true, "~/Library/Logs/x.log"), "Starts at login (dev.abrahamgonzalez.rexduo.agent, loaded). Log: ~/Library/Logs/x.log");
         assert_eq!(login_line(EARLIER_LABELS[1], false, "x"), "Starts at login (dev.abrahamgonzalez.rexduo.helper, not loaded). Log: x");

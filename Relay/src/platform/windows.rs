@@ -1035,12 +1035,40 @@ impl Held {
         unsafe { WaitForSingleObject(self.handle.as_raw_handle(), wait) != WAIT_TIMEOUT }
     }
 
+    /// When the process was created (`creation_time`), asked through the handle that was
+    /// checked.
+    pub fn created(&self) -> Option<u64> {
+        creation_time(self.handle.as_raw_handle())
+    }
+
     /// Ends the process at once. False when it can't be.
     pub fn terminate(&self) -> bool {
         use windows_sys::Win32::System::Threading::TerminateProcess;
         // Safe: the handle is open with PROCESS_TERMINATE and names the process that was checked.
         unsafe { TerminateProcess(self.handle.as_raw_handle(), 1) != 0 }
     }
+}
+
+/// When the process behind `process` (a handle open with PROCESS_QUERY_LIMITED_INFORMATION)
+/// was created, as Windows keeps it: 100-nanosecond ticks since 1601 (a FILETIME). Two
+/// processes that had the same id one after the other were created at different times.
+fn creation_time(process: HANDLE) -> Option<u64> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::GetProcessTimes;
+    let mut times = [FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }; 4];
+    let [created, exited, kernel, user] = &mut times;
+    // Safe: each pointer is to a FILETIME of ours.
+    if unsafe { GetProcessTimes(process, created, exited, kernel, user) } == 0 {
+        return None;
+    }
+    Some((u64::from(times[0].dwHighDateTime) << 32) | u64::from(times[0].dwLowDateTime)).filter(|t| *t != 0)
+}
+
+/// When this process was created, for status.json: `stop` checks it against the process the
+/// file's id names (`logon::wrote_status`).
+pub fn own_creation_time() -> Option<u64> {
+    // Safe: the pseudo handle of this process needs no closing and is always valid.
+    creation_time(unsafe { GetCurrentProcess() })
 }
 
 /// The full path of the program behind a process handle open with
@@ -1728,9 +1756,17 @@ mod tests {
         assert!(began.elapsed() >= Duration::from_millis(150));
         assert!(held[0].terminate());
         child.wait().unwrap();
+        // Its creation time, through the handle, is its own: later than this process's,
+        // which reads the same through a handle as by itself.
+        let created = held[0].created().unwrap();
+        assert!(created > own_creation_time().unwrap());
+        let me = std::env::current_exe().unwrap();
+        let me = Held::open(std::process::id(), &[me.file_name().unwrap().to_str().unwrap()]).unwrap();
+        assert_eq!(me.created(), own_creation_time());
         // Ended, and still held: its id is not given to another process meanwhile, and the
         // handle that was checked says it ended.
         assert!(Held::open(child.id(), &["PING.EXE"]).is_none());
+        assert_eq!(held[0].created(), Some(created), "an ended process keeps its creation time");
         assert!(wait_for_exit(held, Duration::from_secs(5)).is_empty());
     }
 
