@@ -416,8 +416,9 @@ impl System {
         Some(System { task: crate::logon::task_name(&sid), sid })
     }
 
+    /// Whether the task is there. One Task Scheduler won't say about counts as not there.
     fn has_task(&self) -> bool {
-        quiet("schtasks.exe", &["/query", "/tn", &self.task])
+        crate::platform::task_exists(&self.task).unwrap_or(false)
     }
 
     fn has_run_value(&self) -> bool {
@@ -453,20 +454,26 @@ impl crate::logon::Logon for System {
         if quiet("schtasks.exe", &["/run", "/tn", &self.task]) { Ok(()) } else { Err("schtasks /run failed".into()) }
     }
 
-    fn remove_task(&mut self) -> bool {
-        self.has_task() && quiet("schtasks.exe", &["/delete", "/tn", &self.task, "/f"])
+    fn remove_task(&mut self) -> Result<bool, String> {
+        crate::platform::delete_task(&self.task).map_err(|e| e.to_string())
     }
 
     fn set_run_value(&mut self, text: &str) -> Result<(), String> {
         crate::platform::set_user_value(crate::logon::RUN_KEY, crate::logon::RUN_VALUE, text).map_err(|e| e.to_string())
     }
 
-    fn remove_run_value(&mut self) -> bool {
-        crate::platform::delete_user_value(crate::logon::RUN_KEY, crate::logon::RUN_VALUE).unwrap_or(false)
+    fn remove_run_value(&mut self) -> Result<bool, String> {
+        crate::platform::delete_user_value(crate::logon::RUN_KEY, crate::logon::RUN_VALUE).map_err(|e| e.to_string())
     }
 
-    fn start(&mut self, runner: &Path, args: &[String]) -> Result<(), String> {
-        crate::platform::start_detached(runner, args).map_err(|e| format!("could not start {}: {e}", runner.display()))
+    fn start(&mut self, runner: &Path, args: &[String]) -> Result<crate::logon::Started, String> {
+        use crate::logon::Started;
+        use crate::platform::Detached;
+        match crate::platform::start_detached(runner, args) {
+            Ok(Detached::Apart | Detached::ThroughWmi) => Ok(Started::Apart),
+            Ok(Detached::InThisJob) => Ok(Started::WithThisWindow),
+            Err(e) => Err(format!("could not start {}: {e}", runner.display())),
+        }
     }
 
     fn stop(&mut self) -> crate::logon::Stopped {
@@ -475,19 +482,41 @@ impl crate::logon::Logon for System {
 }
 
 /// This user's Beacons that run: every `rex-duo-helperw.exe`, and the `run` status.json
-/// names, which may be the console program in a terminal. Not this process.
+/// names, which may be the console program in a terminal. Not this process. Each is held from
+/// the moment its program and user were checked, through that same handle.
 #[cfg(windows)]
-fn beacon_pids() -> Vec<u32> {
-    use crate::platform::{process, processes_named, user_id};
-    let mut pids = processes_named(crate::logon::RUNNER);
-    if let Some(pid) = running().and_then(|r| u32::try_from(r.pid).ok()) {
-        let named = |p: &crate::platform::Process| [crate::logon::RUNNER, "rex-duo-helper.exe"].iter().any(|n| p.name.eq_ignore_ascii_case(n));
-        if !pids.contains(&pid) && process(pid).is_some_and(|p| p.uid == user_id() && named(&p)) {
-            pids.push(pid);
-        }
+fn running_beacons() -> Vec<crate::platform::Held> {
+    use crate::platform::{hold_processes, Held};
+    let mut held = hold_processes(crate::logon::RUNNER);
+    let named_in_status = running().and_then(|r| u32::try_from(r.pid).ok()).filter(|pid| *pid != std::process::id());
+    if let Some(pid) = named_in_status.filter(|pid| !held.iter().any(|h| h.pid() == *pid)) {
+        held.extend(Held::open(pid, &[crate::logon::RUNNER, "rex-duo-helper.exe"]));
     }
-    pids.retain(|pid| *pid != std::process::id());
-    pids
+    held
+}
+
+#[cfg(windows)]
+impl crate::logon::Running for crate::platform::Held {
+    fn pid(&self) -> u32 {
+        crate::platform::Held::pid(self)
+    }
+}
+
+/// Stopping held Beacons on this computer.
+#[cfg(windows)]
+struct Ending;
+
+#[cfg(windows)]
+impl crate::logon::Ending<crate::platform::Held> for Ending {
+    fn ask(&mut self) -> bool {
+        crate::platform::ask_to_stop()
+    }
+    fn wait(&mut self, running: Vec<crate::platform::Held>, limit: Duration) -> Vec<crate::platform::Held> {
+        crate::platform::wait_for_exit(running, limit)
+    }
+    fn end(&mut self, running: &crate::platform::Held) -> bool {
+        running.terminate()
+    }
 }
 
 /// Stops this user's Beacon: asks it through its stop event, which ends its run as Ctrl-C
@@ -496,23 +525,7 @@ fn beacon_pids() -> Vec<u32> {
 /// ended at once.
 #[cfg(windows)]
 fn stop_running() -> crate::logon::Stopped {
-    use crate::logon::Stopped;
-    use crate::platform::{ask_to_stop, terminate, wait_for_exit};
-    let pids = beacon_pids();
-    if pids.is_empty() {
-        return Stopped::Nothing;
-    }
-    let left = if ask_to_stop() { wait_for_exit(&pids, STOP_WAIT) } else { pids };
-    if left.is_empty() {
-        return Stopped::Asked;
-    }
-    for pid in &left {
-        terminate(*pid);
-    }
-    match wait_for_exit(&left, Duration::from_secs(3)) {
-        still if still.is_empty() => Stopped::Ended,
-        still => Stopped::Left(still),
-    }
+    crate::logon::stop(running_beacons(), &mut Ending, STOP_WAIT)
 }
 
 /// The background run's program: `rex-duo-helperw.exe`, beside this one.
@@ -589,8 +602,8 @@ pub fn install(_config_changed: bool, background: &[String]) -> i32 {
         return 1;
     }
     let sid = system.sid.clone();
-    let by = match crate::logon::install(&mut system, &runner, &crate::logon::run_args(background), &sid) {
-        Ok(by) => by,
+    let installed = match crate::logon::install(&mut system, &runner, &crate::logon::run_args(background), &sid) {
+        Ok(installed) => installed,
         Err(e) => {
             eprintln!("Could not install: {e}");
             return 1;
@@ -599,12 +612,15 @@ pub fn install(_config_changed: bool, background: &[String]) -> i32 {
     let r = wait_for_start(Duration::from_secs(6));
     say!("{}", describe(&r));
     let log = crate::config::default_log_file().display().to_string();
-    match &by {
+    match &installed.by {
         StartsBy::Task => say!("{}", logon_line(Some(&system.task), false, &log)),
         StartsBy::RunValue(why) => {
             say!("{}", logon_line(None, true, &log));
             say!("Task Scheduler refused the task ({why}): nothing starts {BEACON} again if it ends before you next log on.");
         }
+    }
+    for note in &installed.notes {
+        say!("{note}");
     }
     say!("{LOGON_ONLY}");
     if r.is_some() { 0 } else { 1 }
@@ -635,11 +651,19 @@ pub fn uninstall() -> i32 {
         return 1;
     };
     let removed = crate::logon::uninstall(&mut system);
-    if removed.task {
-        say!("Removed the scheduled task \"{}\".", system.task);
+    match &removed.task {
+        Ok(true) => say!("Removed the scheduled task \"{}\".", system.task),
+        Ok(false) => {}
+        Err(e) => eprintln!("Could not remove the scheduled task \"{}\" ({e}): it starts {BEACON} again within five minutes. Remove it in Task Scheduler.", system.task),
     }
-    if removed.run_value {
-        say!("Removed the Run value \"{}\".", crate::logon::RUN_VALUE);
+    match &removed.run_value {
+        Ok(true) => say!("Removed the Run value \"{}\".", crate::logon::RUN_VALUE),
+        Ok(false) => {}
+        Err(e) => eprintln!(
+            "Could not remove the Run value \"{}\" ({e}): it starts {BEACON} at your next logon. Remove it in Registry Editor under HKCU\\{}.",
+            crate::logon::RUN_VALUE,
+            crate::logon::RUN_KEY
+        ),
     }
     match &removed.stopped {
         Stopped::Left(pids) => {
@@ -648,6 +672,10 @@ pub fn uninstall() -> i32 {
         }
         Stopped::Ended => say!("{BEACON} was ended: it could not be asked to stop from this logon session, or did not stop in time."),
         Stopped::Asked | Stopped::Nothing => {}
+    }
+    if !removed.complete() {
+        eprintln!("{BEACON} is stopped for now, but is still set up to start again: see above.");
+        return 1;
     }
     say!("{BEACON} is stopped and won't start at logon. Registered phones stay in {}; delete that folder to forget them.", default_state_dir().display());
     0

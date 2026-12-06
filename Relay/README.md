@@ -237,17 +237,25 @@ how Pteron knows it.
   - If Task Scheduler refuses the task, `install` writes the value `Pteron Beacon` under
     `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` instead (the program in quotes,
     then its arguments), as Rex's own `install --user` does, and starts the program itself,
-    out of the terminal's job, so closing the tab leaves it running. Nothing brings it back
-    if it ends before the next logon. Only one of the two is ever set up; `status` and
-    `doctor` say which.
+    out of the terminal's job, so closing the tab leaves it running. Rex's job lets a child
+    break away; a job that does not is left through WMI (`Win32_Process.Create`, which any
+    user may call), and if that fails too `install` says Beacon stops when the window closes.
+    Nothing brings it back if it ends before the next logon. Only one of the two is set up:
+    a task that is there and can't be removed stops `install` before it writes the Run value,
+    and a Run value that can't be removed beside a new task is said. `status` and `doctor`
+    say which is in use.
   - Either way Beacon runs while its user is logged on: after a restart, pushes start again
     once the user logs in, as with Rex's `install --user`.
   - **Stopping:** the running Beacon waits, on a thread that costs nothing until then, on the
     event `Local\PteronBeacon-<SID>-stop` (this user alone may open it). `install` and
     `uninstall` set it, which ends the run as Ctrl-C does, wait up to 10 s, then end what
     still runs. The event is in the logon session's namespace: from another session (an SSH
-    login) Beacon is ended at once. `uninstall` removes the task and the Run value first, so
-    nothing starts Beacon again meanwhile; the programs and the state folder stay.
+    login) Beacon is ended at once. Each process is checked (its program and its user) and
+    then held by one handle until it is known to have ended, so the wait and the end reach
+    that process even if its id is given to another. `uninstall` removes the task and the
+    Run value first, so nothing starts Beacon again meanwhile; Task Scheduler's COM interface
+    tells a task that is not there from one that could not be removed, and `uninstall` exits
+    1, naming what is left, when either could not be. The programs and the state folder stay.
   - A start while Beacon runs ends at once and says nothing: Task Scheduler starts no second
     copy of its own run, and any other copy finds the lock in the state folder.
   - `doctor` prints one line each, `ok` or `problem`: Rex's pipe and that its server runs as

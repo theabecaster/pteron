@@ -159,66 +159,144 @@ pub enum Stopped {
     Left(Vec<u32>),
 }
 
+/// Where `Logon::start` started the background run.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Started {
+    /// Apart from this program: it runs on when the terminal `install` ran in closes.
+    Apart,
+    /// In this terminal's job, which let it go no other way: it ends when the terminal closes.
+    WithThisWindow,
+}
+
 /// What installing and removing do to the computer: the real one is in `service.rs`.
 pub trait Logon {
     /// Registers the task from its XML, in place of one of the same name. The error says why not.
     fn register_task(&mut self, xml: &str) -> Result<(), String>;
     /// Asks Task Scheduler to run the task now.
     fn start_task(&mut self) -> Result<(), String>;
-    /// Removes the task; true when there was one.
-    fn remove_task(&mut self) -> bool;
+    /// Removes the task: true when there was one, false when there was none, an error when
+    /// it is there and could not be removed.
+    fn remove_task(&mut self) -> Result<bool, String>;
     fn set_run_value(&mut self, text: &str) -> Result<(), String>;
-    /// Removes the Run value; true when there was one.
-    fn remove_run_value(&mut self) -> bool;
-    /// Starts the background run now, apart from this program.
-    fn start(&mut self, runner: &Path, args: &[String]) -> Result<(), String>;
+    /// Removes the Run value, as `remove_task` does the task.
+    fn remove_run_value(&mut self) -> Result<bool, String>;
+    /// Starts the background run now, apart from this program where it can.
+    fn start(&mut self, runner: &Path, args: &[String]) -> Result<Started, String>;
     /// Stops the Beacon that runs, if one does: asks it, then ends it after a while.
     fn stop(&mut self) -> Stopped;
 }
 
+/// What `install` set up, and what `install` has to say about it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Installed {
+    pub by: StartsBy,
+    /// Lines that say what is not as it should be, though Beacon is installed.
+    pub notes: Vec<String>,
+}
+
 /// Sets Beacon up to start at logon and starts it now: the task, else the Run value. A
 /// Beacon that runs is stopped first, so the one that starts reads the program and the
-/// settings that are there now. The way not taken is removed, so only one is ever set up.
-pub fn install(host: &mut dyn Logon, runner: &Path, args: &[String], sid: &str) -> Result<StartsBy, String> {
+/// settings that are there now. The way not taken is removed, so only one is set up: a
+/// Run value that can't be removed beside the task is a note, as both start the same run
+/// and only one copy runs; a task that can't be removed is an error, before the Run value
+/// is written, as it would start the earlier run.
+pub fn install(host: &mut dyn Logon, runner: &Path, args: &[String], sid: &str) -> Result<Installed, String> {
     let (Some(task), Some(value)) = (task_xml(runner, args, sid), run_value(runner, args)) else {
         return Err(format!("a task can't name the program {}", runner.display()));
     };
     if let Stopped::Left(pids) = host.stop() {
         return Err(format!("the running copy (process {}) did not stop", list(&pids)));
     }
+    let mut notes = vec![];
     match host.register_task(&task) {
         Ok(()) => {
-            host.remove_run_value();
-            // Should Task Scheduler not start it now, it starts as the Run value would.
-            if host.start_task().is_err() {
-                host.start(runner, args)?;
+            if let Err(e) = host.remove_run_value() {
+                notes.push(format!(
+                    "The Run value \"{RUN_VALUE}\" from an earlier install could not be removed ({e}): it starts {} at logon as well as the task. Remove it in Registry Editor under HKCU\\{RUN_KEY}.",
+                    crate::brand::BEACON
+                ));
             }
-            Ok(StartsBy::Task)
+            // Task Scheduler starts it apart from this terminal. Should it not start it now,
+            // it starts as the Run value would, and the task brings it back within five
+            // minutes of whatever ends it.
+            if host.start_task().is_err() && host.start(runner, args)? == Started::WithThisWindow {
+                notes.push(format!("{} runs in this window for now: closing the window ends it, and the task starts it again within five minutes.", crate::brand::BEACON));
+            }
+            Ok(Installed { by: StartsBy::Task, notes })
         }
         Err(why) => {
-            host.remove_task();
+            if let Err(e) = host.remove_task() {
+                return Err(format!(
+                    "Task Scheduler refused the task ({why}), and the task already there could not be removed ({e}): it would start the earlier setup. Remove it in Task Scheduler, then install again."
+                ));
+            }
             host.set_run_value(&value).map_err(|e| format!("Task Scheduler refused the task ({why}), and the Run value could not be written: {e}"))?;
-            host.start(runner, args)?;
-            Ok(StartsBy::RunValue(why))
+            if host.start(runner, args)? == Started::WithThisWindow {
+                notes.push(format!("{} could not be started apart from this window: it stops when the window closes, and starts again at your next logon.", crate::brand::BEACON));
+            }
+            Ok(Installed { by: StartsBy::RunValue(why), notes })
         }
     }
 }
 
-/// What `uninstall` did: whether there was a task and a Run value to remove, and how the
-/// running Beacon stopped.
+/// What `uninstall` did: what became of the task and the Run value (true for one that was
+/// removed, false where there was none, the reason one could not be), and how the running
+/// Beacon stopped.
 #[derive(Debug, PartialEq)]
 pub struct Removed {
-    pub task: bool,
-    pub run_value: bool,
+    pub task: Result<bool, String>,
+    pub run_value: Result<bool, String>,
     pub stopped: Stopped,
 }
 
+impl Removed {
+    /// True when nothing that starts Beacon is left.
+    pub fn complete(&self) -> bool {
+        self.task.is_ok() && self.run_value.is_ok()
+    }
+}
+
 /// Takes both ways to start away first, so nothing starts Beacon again while it stops, then
-/// stops it.
+/// stops it, whether or not they could be.
 pub fn uninstall(host: &mut dyn Logon) -> Removed {
     let task = host.remove_task();
     let run_value = host.remove_run_value();
     Removed { task, run_value, stopped: host.stop() }
+}
+
+/// A running Beacon that `stop` acts on: held from the moment it was found until it is known
+/// to have ended, so that waiting for it and ending it reach that process and no other.
+pub trait Running {
+    fn pid(&self) -> u32;
+}
+
+/// What `stop` does to the computer, on the processes it was given.
+pub trait Ending<P: Running> {
+    /// Asks every Beacon of this logon session to stop. False when none listens.
+    fn ask(&mut self) -> bool;
+    /// Waits up to `limit` for `running` to end; gives back the ones that did not.
+    fn wait(&mut self, running: Vec<P>, limit: std::time::Duration) -> Vec<P>;
+    /// Ends one at once.
+    fn end(&mut self, running: &P) -> bool;
+}
+
+/// Stops the Beacons `running`: asks them, waits `patience`, then ends what still runs and
+/// waits for that a little. Each is the same held process throughout, never looked up again.
+pub fn stop<P: Running>(running: Vec<P>, how: &mut dyn Ending<P>, patience: std::time::Duration) -> Stopped {
+    if running.is_empty() {
+        return Stopped::Nothing;
+    }
+    let left = if how.ask() { how.wait(running, patience) } else { running };
+    if left.is_empty() {
+        return Stopped::Asked;
+    }
+    for p in &left {
+        how.end(p);
+    }
+    match how.wait(left, std::time::Duration::from_secs(3)) {
+        still if still.is_empty() => Stopped::Ended,
+        still => Stopped::Left(still.iter().map(Running::pid).collect()),
+    }
 }
 
 /// Process ids as a list to read.
@@ -326,6 +404,11 @@ mod tests {
         refuse_task: Option<String>,
         refuse_start_task: bool,
         refuse_value: bool,
+        /// What removing the task and the value answer: there was one (default), none, or
+        /// it could not be removed.
+        task_there: Option<Result<bool, String>>,
+        value_there: Option<Result<bool, String>>,
+        start_in_window: bool,
         running: Option<Stopped>,
         did: Vec<String>,
     }
@@ -339,21 +422,21 @@ mod tests {
             self.did.push("start task".into());
             if self.refuse_start_task { Err("no".into()) } else { Ok(()) }
         }
-        fn remove_task(&mut self) -> bool {
+        fn remove_task(&mut self) -> Result<bool, String> {
             self.did.push("remove task".into());
-            true
+            self.task_there.clone().unwrap_or(Ok(true))
         }
         fn set_run_value(&mut self, text: &str) -> Result<(), String> {
             self.did.push(format!("set value {text}"));
             if self.refuse_value { Err("access denied".into()) } else { Ok(()) }
         }
-        fn remove_run_value(&mut self) -> bool {
+        fn remove_run_value(&mut self) -> Result<bool, String> {
             self.did.push("remove value".into());
-            false
+            self.value_there.clone().unwrap_or(Ok(false))
         }
-        fn start(&mut self, _runner: &Path, args: &[String]) -> Result<(), String> {
+        fn start(&mut self, _runner: &Path, args: &[String]) -> Result<Started, String> {
             self.did.push(format!("start {}", args.join(" ")));
-            Ok(())
+            Ok(if self.start_in_window { Started::WithThisWindow } else { Started::Apart })
         }
         fn stop(&mut self) -> Stopped {
             self.did.push("stop".into());
@@ -361,23 +444,42 @@ mod tests {
         }
     }
 
+    fn task_only() -> Installed {
+        Installed { by: StartsBy::Task, notes: vec![] }
+    }
+
     #[test]
     fn install_stops_the_running_copy_registers_the_task_and_starts_it() {
         let program = runner(r"C:\Beacon");
         let mut fake = Fake::default();
-        assert_eq!(install(&mut fake, &program, &run_args(&dry()), SID), Ok(StartsBy::Task));
+        assert_eq!(install(&mut fake, &program, &run_args(&dry()), SID), Ok(task_only()));
         assert_eq!(fake.did, ["stop", "register run --log-file --dry-run", "remove value", "start task"]);
         // Task Scheduler took the task but did not start it: started directly.
         let mut lazy = Fake { refuse_start_task: true, ..Fake::default() };
-        assert_eq!(install(&mut lazy, &program, &run_args(&[]), SID), Ok(StartsBy::Task));
+        assert_eq!(install(&mut lazy, &program, &run_args(&[]), SID), Ok(task_only()));
         assert_eq!(lazy.did[3..], ["start task", "start run --log-file"]);
+        // ... in this window, which install says, and that the task brings it back.
+        let mut tied = Fake { refuse_start_task: true, start_in_window: true, ..Fake::default() };
+        let notes = install(&mut tied, &program, &run_args(&[]), SID).unwrap().notes;
+        assert!(notes.len() == 1 && notes[0].contains("closing the window ends it") && notes[0].contains("five minutes"), "{notes:?}");
+    }
+
+    #[test]
+    fn a_run_value_left_beside_the_task_is_said() {
+        let mut stuck = Fake { value_there: Some(Err("Access is denied. (os error 5)".into())), ..Fake::default() };
+        let done = install(&mut stuck, &runner(r"C:\b"), &run_args(&[]), SID).unwrap();
+        assert_eq!(done.by, StartsBy::Task);
+        assert!(done.notes.len() == 1 && done.notes[0].contains("could not be removed (Access is denied. (os error 5))"), "{:?}", done.notes);
+        assert!(done.notes[0].contains(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"), "{:?}", done.notes);
+        // Still started: both start the same run.
+        assert_eq!(stuck.did.last().unwrap(), "start task");
     }
 
     #[test]
     fn a_refused_task_falls_back_to_the_run_value() {
         let program = runner(r"C:\zz beacon");
-        let mut fake = Fake { refuse_task: Some("Access is denied.".into()), ..Fake::default() };
-        assert_eq!(install(&mut fake, &program, &run_args(&[]), SID), Ok(StartsBy::RunValue("Access is denied.".into())));
+        let mut fake = Fake { refuse_task: Some("Access is denied.".into()), task_there: Some(Ok(false)), ..Fake::default() };
+        assert_eq!(install(&mut fake, &program, &run_args(&[]), SID), Ok(Installed { by: StartsBy::RunValue("Access is denied.".into()), notes: vec![] }));
         let value = run_value(&program, &run_args(&[])).unwrap();
         assert_eq!(fake.did, ["stop".into(), "register run --log-file".into(), "remove task".into(), format!("set value {value}"), "start run --log-file".into()]);
         // Neither way works: nothing is started, and the error says both.
@@ -385,6 +487,18 @@ mod tests {
         let e = install(&mut neither, &program, &run_args(&[]), SID).unwrap_err();
         assert!(e.contains("Access is denied.") && e.contains("access denied"), "{e}");
         assert!(!neither.did.iter().any(|d| d.starts_with("start")));
+        // Started in the window only: said, with when it comes back.
+        let mut tied = Fake { refuse_task: Some("no".into()), start_in_window: true, ..Fake::default() };
+        let notes = install(&mut tied, &program, &run_args(&[]), SID).unwrap().notes;
+        assert!(notes.len() == 1 && notes[0].contains("stops when the window closes") && notes[0].contains("next logon"), "{notes:?}");
+    }
+
+    #[test]
+    fn a_task_that_cannot_be_removed_is_not_joined_by_a_run_value() {
+        let mut stuck = Fake { refuse_task: Some("Access is denied.".into()), task_there: Some(Err("Access is denied. (os error 5)".into())), ..Fake::default() };
+        let e = install(&mut stuck, &runner(r"C:\b"), &run_args(&[]), SID).unwrap_err();
+        assert!(e.contains("could not be removed (Access is denied. (os error 5))") && e.contains("Task Scheduler"), "{e}");
+        assert_eq!(stuck.did, ["stop", "register run --log-file", "remove task"]);
     }
 
     #[test]
@@ -402,9 +516,97 @@ mod tests {
     #[test]
     fn uninstall_removes_both_ways_to_start_before_it_stops_beacon() {
         let mut fake = Fake { running: Some(Stopped::Ended), ..Fake::default() };
-        assert_eq!(uninstall(&mut fake), Removed { task: true, run_value: false, stopped: Stopped::Ended });
+        let removed = uninstall(&mut fake);
+        assert_eq!(removed, Removed { task: Ok(true), run_value: Ok(false), stopped: Stopped::Ended });
+        assert!(removed.complete());
         assert_eq!(fake.did, ["remove task", "remove value", "stop"]);
         let mut asked = Fake { running: Some(Stopped::Asked), ..Fake::default() };
         assert_eq!(uninstall(&mut asked).stopped, Stopped::Asked);
+    }
+
+    #[test]
+    fn uninstall_tells_what_was_not_there_from_what_could_not_be_removed() {
+        // Nothing there: complete.
+        let mut none = Fake { task_there: Some(Ok(false)), ..Fake::default() };
+        let removed = uninstall(&mut none);
+        assert_eq!((removed.task.clone(), removed.run_value.clone()), (Ok(false), Ok(false)));
+        assert!(removed.complete());
+        // A task that stays: not complete, with the reason, and the value is still removed
+        // and Beacon still stopped.
+        let mut stuck = Fake { task_there: Some(Err("Access is denied. (os error 5)".into())), value_there: Some(Ok(true)), ..Fake::default() };
+        let removed = uninstall(&mut stuck);
+        assert_eq!(removed.task, Err("Access is denied. (os error 5)".into()));
+        assert_eq!(removed.run_value, Ok(true));
+        assert!(!removed.complete());
+        assert_eq!(stuck.did, ["remove task", "remove value", "stop"]);
+        let mut value = Fake { value_there: Some(Err("denied".into())), ..Fake::default() };
+        assert!(!uninstall(&mut value).complete());
+    }
+
+    /// A held process: its id, and which one of the held it is, which a lookup by id could
+    /// not tell apart from a newer process given the same id.
+    #[derive(Debug, PartialEq)]
+    struct Proc {
+        pid: u32,
+        handle: u32,
+    }
+
+    impl Running for Proc {
+        fn pid(&self) -> u32 {
+            self.pid
+        }
+    }
+
+    /// Answers as it is told: whether the ask is heard, and which handles end when asked or
+    /// when ended. Records the handles it acted on.
+    #[derive(Default)]
+    struct Machine {
+        listens: bool,
+        end_when_asked: Vec<u32>,
+        cannot_end: Vec<u32>,
+        asked: bool,
+        ended: Vec<u32>,
+        waited: Vec<Vec<u32>>,
+    }
+
+    impl Ending<Proc> for Machine {
+        fn ask(&mut self) -> bool {
+            self.asked = true;
+            self.listens
+        }
+        fn wait(&mut self, running: Vec<Proc>, _limit: std::time::Duration) -> Vec<Proc> {
+            self.waited.push(running.iter().map(|p| p.handle).collect());
+            running
+                .into_iter()
+                .filter(|p| !(self.asked && self.listens && self.end_when_asked.contains(&p.handle)) && !(self.ended.contains(&p.handle) && !self.cannot_end.contains(&p.handle)))
+                .collect()
+        }
+        fn end(&mut self, running: &Proc) -> bool {
+            self.ended.push(running.handle);
+            !self.cannot_end.contains(&running.handle)
+        }
+    }
+
+    #[test]
+    fn stop_acts_on_the_processes_it_was_given_throughout() {
+        let held = || vec![Proc { pid: 10, handle: 1 }, Proc { pid: 20, handle: 2 }];
+        let wait = std::time::Duration::from_secs(10);
+        assert_eq!(stop::<Proc>(vec![], &mut Machine::default(), wait), Stopped::Nothing);
+        // Both end when asked: nothing is ended.
+        let mut m = Machine { listens: true, end_when_asked: vec![1, 2], ..Machine::default() };
+        assert_eq!(stop(held(), &mut m, wait), Stopped::Asked);
+        assert!(m.ended.is_empty());
+        // One ends when asked; the other is ended through the handle it was found with.
+        let mut m = Machine { listens: true, end_when_asked: vec![1], ..Machine::default() };
+        assert_eq!(stop(held(), &mut m, wait), Stopped::Ended);
+        assert_eq!(m.ended, [2]);
+        assert_eq!(m.waited, [vec![1, 2], vec![2]]);
+        // No one listens: both are ended at once, with no wait first.
+        let mut m = Machine::default();
+        assert_eq!(stop(held(), &mut m, wait), Stopped::Ended);
+        assert_eq!((m.ended.clone(), m.waited.clone()), (vec![1, 2], vec![vec![1, 2]]));
+        // One can't be ended: its id is given back.
+        let mut m = Machine { cannot_end: vec![2], ..Machine::default() };
+        assert_eq!(stop(held(), &mut m, wait), Stopped::Left(vec![20]));
     }
 }

@@ -206,5 +206,7 @@ These facts override the plan where they conflict.
 - **Security state:** Defender real-time + tamper on; Smart App Control off; CurrentUser execution policy RemoteSigned; FullLanguage; FIPS off. Unsigned exes are not blocked by SAC here; Authenticode stays deferred.
 - **GitHub assets** served as `application/octet-stream`; `irm` on a text asset returns a String: keep `install.ps1` pure ASCII.
 - **Scheduled task without admin works** (from a Medium Rex pane): `Register-ScheduledTask -Xml` and `schtasks /create /xml` both, with PT5M repetition, PT0S limit, IgnoreNew, restart on failure.
+- **Jobs (2026-12-06):** a Rex pane's job has limit flags `0x2800` (kill on job close, breakaway allowed), so `CREATE_BREAKAWAY_FROM_JOB` works there. A job without breakaway is left through WMI `Win32_Process.Create` from a Medium process: the child's parent is `WmiPrvSE`, it is in no job, Medium, and it outlives the caller's job.
+- **Task security:** a Medium user can't `SetSecurityDescriptor` on their own task (E_ACCESSDENIED), but Task Scheduler honours the task file's ACL under `C:\Windows\System32\Tasks`: a deny of `WD` for the user refuses `schtasks /create /f` and allows delete; a deny of `W` refuses both. An elevated admin still deletes it.
 - **Clock:** Windows Time not syncing (Local CMOS Clock), ~1 s behind. Expiry checks need slack and a clear message.
 - **Build:** no cargo-xwin/lld-link/clang-cl/zig on this Mac; `cargo-zigbuild` exists. Choose and document the cross-build toolchain in slice A.

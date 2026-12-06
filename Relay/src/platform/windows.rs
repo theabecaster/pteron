@@ -995,60 +995,78 @@ pub fn ask_to_stop() -> bool {
     unsafe { SetEvent(event.as_raw_handle()) != 0 }
 }
 
-/// The ids of this user's processes whose program is called `name` (`rex-duo-helperw.exe`).
-pub fn processes_named(name: &str) -> Vec<u32> {
-    let me = own_sid();
-    snapshot()
-        .into_iter()
-        .filter(|(pid, _, program)| program.eq_ignore_ascii_case(name) && me.is_some() && process_sid(*pid).as_deref() == me)
-        .map(|(pid, _, _)| pid)
-        .collect()
+/// A process of this user's whose program is one of the names it was looked for by, held
+/// open from the moment it was checked: Windows gives no other process its id while this
+/// handle is open, so waiting for it and ending it act on the process that was checked, even
+/// once it has ended. The handle may wait for it, query it and end it.
+pub struct Held {
+    pid: u32,
+    handle: OwnedHandle,
 }
 
-/// The SID a process runs as, when this user may look.
-fn process_sid(pid: u32) -> Option<Vec<u8>> {
-    // Safe: a plain call; the handle is closed by the OwnedHandle below.
-    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-    if handle.is_null() {
+impl Held {
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// Opens the process `pid` and checks, through that one handle, that it runs as this user,
+    /// runs still, and that its program's file is called one of `names`. None for any other.
+    pub fn open(pid: u32, names: &[&str]) -> Option<Held> {
+        use windows_sys::Win32::System::Threading::PROCESS_TERMINATE;
+        // Safe: a plain call; the handle is closed by the OwnedHandle below.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, pid) };
+        if handle.is_null() {
+            return None;
+        }
+        // Safe: OpenProcess gave a handle that nothing else owns.
+        let held = Held { pid, handle: unsafe { OwnedHandle::from_raw_handle(handle) } };
+        let raw = held.handle.as_raw_handle();
+        let mine = own_sid().is_some_and(|me| token_sid(raw).as_deref() == Some(me));
+        let named = image_path(raw).as_deref().and_then(|p| p.file_name()).and_then(OsStr::to_str).is_some_and(|f| names.iter().any(|n| f.eq_ignore_ascii_case(n)));
+        // Safe: the handle is open with SYNCHRONIZE. A process that ended is signalled.
+        let running = unsafe { WaitForSingleObject(raw, 0) } == WAIT_TIMEOUT;
+        (mine && named && running).then_some(held)
+    }
+
+    /// True once the process has ended, waiting up to `limit` for it.
+    fn ended_within(&self, limit: Duration) -> bool {
+        let wait = limit.as_millis().min(u128::from(u32::MAX - 1)) as u32;
+        // Safe: the handle is open with SYNCHRONIZE.
+        unsafe { WaitForSingleObject(self.handle.as_raw_handle(), wait) != WAIT_TIMEOUT }
+    }
+
+    /// Ends the process at once. False when it can't be.
+    pub fn terminate(&self) -> bool {
+        use windows_sys::Win32::System::Threading::TerminateProcess;
+        // Safe: the handle is open with PROCESS_TERMINATE and names the process that was checked.
+        unsafe { TerminateProcess(self.handle.as_raw_handle(), 1) != 0 }
+    }
+}
+
+/// The full path of the program behind a process handle open with
+/// PROCESS_QUERY_LIMITED_INFORMATION.
+fn image_path(process: HANDLE) -> Option<PathBuf> {
+    let mut buf = vec![0u16; 32 * 1024];
+    let mut len = buf.len() as u32;
+    // Safe: the buffer holds `len` characters.
+    if unsafe { QueryFullProcessImageNameW(process, 0, buf.as_mut_ptr(), &mut len) } == 0 {
         return None;
     }
-    // Safe: OpenProcess gave a handle that nothing else owns.
-    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
-    token_sid(handle.as_raw_handle())
+    Some(PathBuf::from(OsString::from_wide(&buf[..len as usize])))
 }
 
-/// Waits up to `limit`, in all, for the processes `pids` to end. Gives back the ones still
-/// running.
-pub fn wait_for_exit(pids: &[u32], limit: Duration) -> Vec<u32> {
+/// This user's processes whose program is called `name` (`rex-duo-helperw.exe`), each held
+/// from the moment it was checked. Not this process.
+pub fn hold_processes(name: &str) -> Vec<Held> {
+    let me = std::process::id();
+    snapshot().into_iter().filter(|(pid, _, program)| *pid != me && program.eq_ignore_ascii_case(name)).filter_map(|(pid, _, _)| Held::open(pid, &[name])).collect()
+}
+
+/// Waits up to `limit`, in all, for the processes `held` to end. Gives back the ones still
+/// running, still held.
+pub fn wait_for_exit(held: Vec<Held>, limit: Duration) -> Vec<Held> {
     let end = std::time::Instant::now() + limit;
-    pids.iter()
-        .copied()
-        .filter(|&pid| {
-            // Safe: a plain call; the handle is closed by the OwnedHandle below.
-            let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
-            if handle.is_null() {
-                return false;
-            }
-            // Safe: OpenProcess gave a handle that nothing else owns.
-            let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
-            let wait = end.saturating_duration_since(std::time::Instant::now()).as_millis().min(u128::from(u32::MAX - 1)) as u32;
-            // Safe: the handle is open with SYNCHRONIZE.
-            unsafe { WaitForSingleObject(handle.as_raw_handle(), wait) == WAIT_TIMEOUT }
-        })
-        .collect()
-}
-
-/// Ends the process `pid` at once. False when it can't be.
-pub fn terminate(pid: u32) -> bool {
-    use windows_sys::Win32::System::Threading::{TerminateProcess, PROCESS_TERMINATE};
-    // Safe: a plain call; the handle is closed by the OwnedHandle below.
-    let handle = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
-    if handle.is_null() {
-        return false;
-    }
-    // Safe: OpenProcess gave a handle that nothing else owns, open to end the process.
-    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
-    unsafe { TerminateProcess(handle.as_raw_handle(), 1) != 0 }
+    held.into_iter().filter(|h| !h.ended_within(end.saturating_duration_since(std::time::Instant::now()))).collect()
 }
 
 /// The creation flag that gives a console program that this one starts no window of its own
@@ -1056,19 +1074,39 @@ pub fn terminate(pid: u32) -> bool {
 /// flash it on the screen.
 pub const NO_WINDOW: u32 = 0x0800_0000;
 
+/// Where `start_detached` started a program.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Detached {
+    /// Out of this process's job, or there was none.
+    Apart,
+    /// By WMI (`Win32_Process.Create`), out of every job of this process's: the job refused
+    /// to let a child break away.
+    ThroughWmi,
+    /// In this process's job, which refused both: whatever ends the job (a terminal that
+    /// closes) ends the program too.
+    InThisJob,
+}
+
 /// Starts `program` with `args` in its own folder, apart from this process: in a process
-/// group of its own, with no console, and out of this process's job where the job allows it
-/// (Rex runs a pane's programs in one, which ends them with the pane). Nothing waits for it.
+/// group of its own, with no console, and out of this process's job (Rex runs a pane's
+/// programs in one, which ends them with the pane). Nothing waits for it.
+///
+/// Rex's job lets a child break away. A job that does not is left through WMI, which starts
+/// the program from its own service, as this user, in this logon session, in no job of this
+/// process's. Only when that fails too does the program start in the job: the answer says so.
 ///
 /// It gets none of this process's handles. Windows passes every handle a parent may pass on
 /// to the child, and the standard handles this process was given usually may be: one that is
 /// a pipe whose end a script waits for (PowerShell reading `install`'s output) would stay open
 /// for as long as the background run runs. So this process's own standard handles stop being
 /// passed on first; it ends soon after.
-pub fn start_detached<S: AsRef<OsStr>>(program: &Path, args: &[S]) -> std::io::Result<()> {
+pub fn start_detached<S: AsRef<OsStr>>(program: &Path, args: &[S]) -> std::io::Result<Detached> {
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
     use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
+    if !program.is_absolute() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a full path"));
+    }
     for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
         // Safe: plain calls on this process's own standard handles, which stay open.
         unsafe {
@@ -1082,9 +1120,8 @@ pub fn start_detached<S: AsRef<OsStr>>(program: &Path, args: &[S]) -> std::io::R
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
     let start = |flags: u32| {
-        let not_absolute = || std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a full path");
         // The flags below take the place of the ones `command` sets.
-        let mut command = crate::tools::command(program).filter(|_| program.is_absolute()).ok_or_else(not_absolute)?;
+        let mut command = crate::tools::command(program).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a full path"))?;
         if let Some(folder) = program.parent() {
             command.current_dir(folder);
         }
@@ -1093,10 +1130,272 @@ pub fn start_detached<S: AsRef<OsStr>>(program: &Path, args: &[S]) -> std::io::R
     };
     let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
     match start(flags | CREATE_BREAKAWAY_FROM_JOB) {
-        Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => start(flags),
-        started => started,
+        Ok(_) => Ok(Detached::Apart),
+        Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
+            if start_through_wmi(program, args).is_ok() {
+                Ok(Detached::ThroughWmi)
+            } else {
+                start(flags).map(|_| Detached::InThisJob)
+            }
+        }
+        Err(e) => Err(e),
     }
-    .map(drop)
+}
+
+/// How long WMI has to start a program before it is given up on.
+const WMI_WAIT: Duration = Duration::from_secs(30);
+
+/// The command line Windows parses back into `program` and `args`: the program in quotes,
+/// then the arguments, each a word with no space, quote or control character. None for any
+/// other, which this does not quote.
+fn plain_command_line<S: AsRef<OsStr>>(program: &Path, args: &[S]) -> Option<String> {
+    let program = program.to_str().filter(|t| !t.is_empty() && !t.chars().any(|c| c.is_control() || c == '"'))?;
+    let word = |a: &S| a.as_ref().to_str().filter(|t| !t.is_empty() && !t.chars().any(|c| c.is_control() || c.is_whitespace() || c == '"')).map(str::to_owned);
+    let args = args.iter().map(word).collect::<Option<Vec<_>>>()?;
+    Some(std::iter::once(format!("\"{program}\"")).chain(args).collect::<Vec<_>>().join(" "))
+}
+
+/// Starts `program` with `args` in its own folder through WMI's `Win32_Process.Create`, which
+/// any user may call on this computer: the process is WMI's child, in none of this process's
+/// jobs, and runs as this user in this logon session. Windows PowerShell makes the call; the
+/// command line and the folder reach it in its environment, so nothing in them is quoted for it.
+fn start_through_wmi<S: AsRef<OsStr>>(program: &Path, args: &[S]) -> std::io::Result<()> {
+    const SCRIPT: &str = "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; \
+        $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create \
+        -Arguments @{ CommandLine = $env:PTERON_START_LINE; CurrentDirectory = $env:PTERON_START_FOLDER }; \
+        exit [int]$r.ReturnValue";
+    let line = plain_command_line(program, args).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "a command line WMI can't be given as it is"))?;
+    let folder = program.parent().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no folder"))?;
+    let powershell = tool_dirs()[0].join(r"WindowsPowerShell\v1.0\powershell.exe");
+    let mut command = crate::tools::command(&powershell).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "Windows PowerShell is missing"))?;
+    let null = std::process::Stdio::null;
+    let mut child = command
+        .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+        .env("PTERON_START_LINE", &line)
+        .env("PTERON_START_FOLDER", folder)
+        .stdin(null())
+        .stdout(null())
+        .stderr(null())
+        .spawn()?;
+    let end = std::time::Instant::now() + WMI_WAIT;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return if status.success() { Ok(()) } else { Err(std::io::Error::other(format!("WMI did not start it ({status})"))) };
+        }
+        if std::time::Instant::now() >= end {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "WMI did not answer"));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+// MARK: Task Scheduler
+
+/// Task Scheduler's own answers, through its COM interfaces, where `schtasks` says only that
+/// it failed, in the user's language: whether a task is there, and removing one, which tells
+/// a task that is not there from one that could not be removed.
+mod tasks {
+    use std::ffi::c_void;
+    use std::ptr::{null, null_mut};
+    use windows_sys::core::{BSTR, GUID, HRESULT};
+    use windows_sys::Win32::Foundation::{SysAllocString, SysFreeString, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, RPC_E_CHANGED_MODE};
+    use windows_sys::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+
+    /// `TaskScheduler` and `ITaskService`, from taskschd.h.
+    const CLSID_TASK_SCHEDULER: GUID = GUID::from_u128(0x0f87369f_a4e5_4cfc_bd3e_73e6154572dd);
+    const IID_ITASK_SERVICE: GUID = GUID::from_u128(0x2faba4c7_4da9_4013_9697_20cc3fd40f85);
+    /// Places in the interfaces' tables of methods (taskschd.h), after IUnknown's three and
+    /// IDispatch's four.
+    const RELEASE: usize = 2;
+    const SERVICE_GET_FOLDER: usize = 7;
+    const SERVICE_CONNECT: usize = 10;
+    const FOLDER_GET_TASK: usize = 13;
+    const FOLDER_DELETE_TASK: usize = 15;
+
+    /// An empty VARIANT, as `ITaskService::Connect` takes four of them by value: its type
+    /// (VT_EMPTY, 0), three reserved words and the value's room, 24 bytes on a 64-bit system.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Empty {
+        vt: u16,
+        reserved: [u16; 3],
+        value: [usize; 2],
+    }
+    const _: () = assert!(size_of::<Empty>() == 8 + 2 * size_of::<usize>());
+    const EMPTY: Empty = Empty { vt: 0, reserved: [0; 3], value: [0; 2] };
+
+    /// HRESULT_FROM_WIN32's facility: the low word is a Win32 error.
+    fn error(hr: HRESULT) -> std::io::Error {
+        if (hr as u32) & 0xffff_0000 == 0x8007_0000 {
+            std::io::Error::from_raw_os_error((hr as u32 & 0xffff) as i32)
+        } else {
+            std::io::Error::other(format!("Task Scheduler answered 0x{:08X}", hr as u32))
+        }
+    }
+
+    /// Not there: the task, or a folder on its way.
+    fn not_found(hr: HRESULT) -> bool {
+        (hr as u32) & 0xffff_0000 == 0x8007_0000 && matches!(hr as u32 & 0xffff, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND)
+    }
+
+    /// COM on this thread, from `CoInitializeEx` to `CoUninitialize`. A thread that has COM
+    /// already, of the other kind, keeps it and is not uninitialized.
+    struct Apartment(bool);
+
+    impl Apartment {
+        fn enter() -> std::io::Result<Apartment> {
+            // Safe: a plain call; the matching CoUninitialize is in Drop.
+            match unsafe { CoInitializeEx(null(), COINIT_MULTITHREADED as u32) } {
+                hr if hr >= 0 => Ok(Apartment(true)),
+                RPC_E_CHANGED_MODE => Ok(Apartment(false)),
+                hr => Err(error(hr)),
+            }
+        }
+    }
+
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            if self.0 {
+                // Safe: this thread's CoInitializeEx succeeded.
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    /// An interface pointer this program holds a reference to, released when dropped.
+    struct Object(*mut c_void);
+
+    impl Object {
+        /// The method at `index` of the interface's table, as the function type `F`.
+        ///
+        /// Safety: `F` must be that method's signature.
+        unsafe fn method<F: Copy>(&self, index: usize) -> F {
+            // Safe: a live interface pointer points at its table of methods.
+            unsafe {
+                let table = *(self.0 as *const *const usize);
+                std::mem::transmute_copy(&*table.add(index))
+            }
+        }
+    }
+
+    impl Drop for Object {
+        fn drop(&mut self) {
+            // Safe: IUnknown::Release, third in every interface's table.
+            unsafe { self.method::<unsafe extern "system" fn(*mut c_void) -> u32>(RELEASE)(self.0) };
+        }
+    }
+
+    /// A BSTR this program allocated, freed when dropped.
+    struct Text(BSTR);
+
+    impl Text {
+        fn new(s: &str) -> std::io::Result<Text> {
+            let wide: Vec<u16> = s.encode_utf16().chain(Some(0)).collect();
+            // Safe: the string ends in NUL.
+            let b = unsafe { SysAllocString(wide.as_ptr()) };
+            if b.is_null() { Err(std::io::ErrorKind::OutOfMemory.into()) } else { Ok(Text(b)) }
+        }
+    }
+
+    impl Drop for Text {
+        fn drop(&mut self) {
+            // Safe: SysAllocString gave it.
+            unsafe { SysFreeString(self.0) };
+        }
+    }
+
+    /// Task Scheduler's root folder, connected as this user. The fields drop in order: the
+    /// folder, the service, then COM.
+    struct Root {
+        folder: Object,
+        _service: Object,
+        _apartment: Apartment,
+    }
+
+    type GetFn = unsafe extern "system" fn(*mut c_void, BSTR, *mut *mut c_void) -> HRESULT;
+
+    impl Root {
+        fn open() -> std::io::Result<Root> {
+            let apartment = Apartment::enter()?;
+            let mut raw = null_mut();
+            // Safe: the GUIDs are Task Scheduler's; `raw` is ours to write.
+            let hr = unsafe { CoCreateInstance(&CLSID_TASK_SCHEDULER, null_mut(), CLSCTX_INPROC_SERVER, &IID_ITASK_SERVICE, &mut raw) };
+            if hr < 0 {
+                return Err(error(hr));
+            }
+            let service = Object(raw);
+            // Safe: ITaskService::Connect, with empty VARIANTs: this computer, this user.
+            let hr = unsafe { service.method::<unsafe extern "system" fn(*mut c_void, Empty, Empty, Empty, Empty) -> HRESULT>(SERVICE_CONNECT)(service.0, EMPTY, EMPTY, EMPTY, EMPTY) };
+            if hr < 0 {
+                return Err(error(hr));
+            }
+            let root = Text::new("\\")?;
+            let mut raw = null_mut();
+            // Safe: ITaskService::GetFolder; `raw` is ours to write.
+            let hr = unsafe { service.method::<GetFn>(SERVICE_GET_FOLDER)(service.0, root.0, &mut raw) };
+            if hr < 0 {
+                return Err(error(hr));
+            }
+            Ok(Root { folder: Object(raw), _service: service, _apartment: apartment })
+        }
+    }
+
+    /// Whether the task `name` is in the root folder. An error when Task Scheduler can't be
+    /// asked, or won't say.
+    pub fn exists(name: &str) -> std::io::Result<bool> {
+        let root = Root::open()?;
+        let name = Text::new(name)?;
+        let mut raw = null_mut();
+        // Safe: ITaskFolder::GetTask; `raw` is ours to write.
+        let hr = unsafe { root.folder.method::<GetFn>(FOLDER_GET_TASK)(root.folder.0, name.0, &mut raw) };
+        match hr {
+            hr if hr >= 0 => {
+                drop(Object(raw));
+                Ok(true)
+            }
+            hr if not_found(hr) => Ok(false),
+            hr => Err(error(hr)),
+        }
+    }
+
+    /// Removes the task `name` from the root folder. False when there was none; an error when
+    /// it is there and could not be removed, or Task Scheduler can't be asked.
+    pub fn delete(name: &str) -> std::io::Result<bool> {
+        let root = Root::open()?;
+        let name = Text::new(name)?;
+        // Safe: ITaskFolder::DeleteTask; its flags must be 0.
+        let hr = unsafe { root.folder.method::<unsafe extern "system" fn(*mut c_void, BSTR, i32) -> HRESULT>(FOLDER_DELETE_TASK)(root.folder.0, name.0, 0) };
+        match hr {
+            hr if hr >= 0 => Ok(true),
+            hr if not_found(hr) => Ok(false),
+            hr => Err(error(hr)),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn task_scheduler_says_not_found_apart_from_failed() {
+            assert!(not_found(0x8007_0002_u32 as i32) && not_found(0x8007_0003_u32 as i32));
+            assert!(!not_found(0x8007_0005_u32 as i32) && !not_found(0x8004_1318_u32 as i32) && !not_found(0));
+            assert_eq!(error(0x8007_0005_u32 as i32).raw_os_error(), Some(5));
+            assert!(error(0x8004_1318_u32 as i32).to_string().contains("0x80041318"));
+        }
+    }
+}
+
+/// Whether this user's task `name` is in Task Scheduler's root folder.
+pub fn task_exists(name: &str) -> std::io::Result<bool> {
+    tasks::exists(name)
+}
+
+/// Removes the task `name` from Task Scheduler's root folder. False when there was none.
+pub fn delete_task(name: &str) -> std::io::Result<bool> {
+    tasks::delete(name)
 }
 
 // MARK: The registry
@@ -1415,18 +1714,24 @@ mod tests {
     }
 
     #[test]
-    fn a_process_is_waited_for_and_ended() {
+    fn a_process_is_held_from_its_check_to_its_end() {
         let ping = tool_dirs()[0].join("PING.EXE");
         let mut child = crate::tools::command(&ping).unwrap().args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
-        assert!(processes_named("PING.EXE").contains(&child.id()));
-        assert!(!processes_named("zz-nothing.exe").contains(&child.id()));
+        let held = hold_processes("PING.EXE");
+        assert!(held.iter().any(|h| h.pid() == child.id()));
+        assert!(Held::open(child.id(), &["zz-nothing.exe"]).is_none(), "the program's name is checked through the handle");
+        assert!(Held::open(std::process::id(), &["PING.EXE"]).is_none());
+        let held: Vec<Held> = held.into_iter().filter(|h| h.pid() == child.id()).collect();
         let began = std::time::Instant::now();
-        assert_eq!(wait_for_exit(&[child.id()], Duration::from_millis(200)), [child.id()]);
+        let held = wait_for_exit(held, Duration::from_millis(200));
+        assert_eq!(held.len(), 1);
         assert!(began.elapsed() >= Duration::from_millis(150));
-        assert!(terminate(child.id()));
-        assert_eq!(wait_for_exit(&[child.id()], Duration::from_secs(5)), Vec::<u32>::new());
+        assert!(held[0].terminate());
         child.wait().unwrap();
-        assert!(!terminate(child.id()) || !process_alive(u64::from(child.id())));
+        // Ended, and still held: its id is not given to another process meanwhile, and the
+        // handle that was checked says it ended.
+        assert!(Held::open(child.id(), &["PING.EXE"]).is_none());
+        assert!(wait_for_exit(held, Duration::from_secs(5)).is_empty());
     }
 
     #[test]
@@ -1434,13 +1739,55 @@ mod tests {
         let dir = temp("detached");
         let ping = dir.join("zz ping.exe");
         std::fs::copy(tool_dirs()[0].join("PING.EXE"), &ping).unwrap();
-        start_detached(&ping, &["-n", "30", "127.0.0.1"]).unwrap();
-        let started = processes_named("zz ping.exe");
+        assert_eq!(start_detached(&ping, &["-n", "30", "127.0.0.1"]).unwrap(), Detached::Apart);
+        let started = hold_processes("zz ping.exe");
         assert_eq!(started.len(), 1);
-        assert!(terminate(started[0]));
-        assert!(wait_for_exit(&started, Duration::from_secs(5)).is_empty());
+        assert!(started[0].terminate());
+        assert!(wait_for_exit(started, Duration::from_secs(5)).is_empty());
         assert!(start_detached::<&str>(Path::new("ping.exe"), &[]).is_err(), "a bare name is no program to start");
+        // Through WMI, as when the job refuses a breakaway.
+        start_through_wmi(&ping, &["-n", "30", "127.0.0.1"]).unwrap();
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        let started = loop {
+            let found = hold_processes("zz ping.exe");
+            if !found.is_empty() || std::time::Instant::now() > end {
+                break found;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        assert_eq!(started.len(), 1);
+        assert!(started[0].terminate());
+        assert!(wait_for_exit(started, Duration::from_secs(5)).is_empty());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_command_line_for_wmi_is_plain_or_none() {
+        let p = Path::new(r"C:\Users\Zoë A\zz beacon\rex-duo-helperw.exe");
+        assert_eq!(plain_command_line(p, &["run", "--log-file", "--session", "session:01a2"]).unwrap(), r#""C:\Users\Zoë A\zz beacon\rex-duo-helperw.exe" run --log-file --session session:01a2"#);
+        assert_eq!(plain_command_line(p, &["a b"]), None);
+        assert_eq!(plain_command_line(p, &["a\"b"]), None);
+        assert_eq!(plain_command_line(p, &[""]), None);
+        assert_eq!(plain_command_line::<&str>(Path::new("C:\\a\"b.exe"), &[]), None);
+    }
+
+    /// Makes, finds and removes a task of this test's own in the root folder. Task Scheduler
+    /// tells a task that is not there from one that is.
+    #[test]
+    fn a_task_is_found_and_removed() {
+        let name = format!("zz-beacon-test-{}", std::process::id());
+        assert!(!task_exists(&name).unwrap());
+        assert!(!delete_task(&name).unwrap());
+        let made = crate::tools::command("schtasks.exe")
+            .unwrap()
+            .args(["/create", "/tn", &name, "/tr", "cmd.exe /c exit", "/sc", "once", "/st", "23:59", "/f"])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        assert!(task_exists(&name).unwrap());
+        assert!(delete_task(&name).unwrap());
+        assert!(!task_exists(&name).unwrap());
+        assert!(!delete_task(&name).unwrap());
     }
 
     #[test]
