@@ -187,13 +187,13 @@ struct HelperSetupSheet: View {
                 .frame(width: 56, height: 44)
                 .padding(.bottom, 14)
                 .accessibilityHidden(true)
-            Text(error.message(name: run.name))
+            Text(error.message(name: run.name, computer: state.computer))
                 .font(.subheadline)
                 .foregroundStyle(theme.fg)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
             if error == .manual {
-                CommandChip(command: NotificationCopy.linuxInstall, theme: theme)
+                CommandChip(command: NotificationCopy.manualCommand(for: state.computer), theme: theme)
                     .padding(.top, 12)
             }
             VStack(spacing: 4) {

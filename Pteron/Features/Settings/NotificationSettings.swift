@@ -304,9 +304,9 @@ private struct ManualStepsSheet: View {
     var body: some View {
         SmallSettingsSheet(title: NotificationCopy.manualTitle, theme: theme) {
             ForEach(NotificationCopy.manualSteps, id: \.self) { step in
-                Text(step).fixedSize(horizontal: false, vertical: true)
+                Text(step.text).fixedSize(horizontal: false, vertical: true)
+                if let command = step.command { CommandChip(command: command, theme: theme) }
             }
-            CommandChip(command: NotificationCopy.linuxInstall, theme: theme)
         }
     }
 }

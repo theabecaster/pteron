@@ -454,12 +454,12 @@ extension ComputerFacts.Setup {
         case .network, .noDownloader, .release: self = .failed(.download)
         case .verify: self = .failed(.check)
         case .write: self = .failed(.noRoom)
-        case .appManagement: self = .failed(.notAllowed)
-        case .unsupportedComputer, .oldMacOS: self = .failed(.cantRun)
+        case .appManagement, .blocked: self = .failed(.notAllowed)
+        case .unsupportedComputer, .oldMacOS, .windowsOnArm: self = .failed(.cantRun)
         case .noGUI: self = .failed(.notLoggedIn)
         case .busy: self = .failed(.busy)
         case .notStarted, .noSystemd, .interrupted: self = .failed(.notStarted)
-        case .manual: self = .manual
+        case .manual, .restricted: self = .manual
         case .identityChanged, .notificationsOff: return nil
         }
     }
@@ -733,14 +733,30 @@ enum NotificationCopy {
     /// "Show Details" on a computer where no helper answers.
     static func noDetails(name: String) -> String { "\(Brand.beaconName) on \(name) isn't answering." }
 
-    /// "How": installing the helper by hand, one step per line; `linuxInstall` follows the last.
+    /// One step of "How": its line, and the command to copy under it, if any.
+    struct ManualStep: Hashable, Sendable {
+        var text: String
+        var command: String?
+    }
+
+    /// "How": installing the helper by hand, one step per system.
     static let manualSteps = [
-        "Mac: download \(Brand.beaconName) from github.com/theabecaster/pteron/releases, drag it to Applications and open it once.",
-        "Linux: run this command, which downloads and installs \(Brand.beaconName):",
+        ManualStep(text: "Mac: download \(Brand.beaconName) from github.com/theabecaster/pteron/releases, drag it to Applications and open it once."),
+        ManualStep(text: "Linux: run this command, which downloads and installs \(Brand.beaconName):", command: linuxInstall),
+        ManualStep(text: "Windows: run this command in a Rex tab:", command: windowsInstall),
     ]
 
     /// The Linux install line (docs/helper.md, Linux), shown as a command to copy.
     static let linuxInstall = "curl -fsSL https://github.com/theabecaster/pteron/releases/download/helper-latest/install.sh | sh"
+
+    /// The Windows install line (docs/helper.md, Windows), shown as a command to copy.
+    static let windowsInstall = "irm https://github.com/theabecaster/pteron/releases/download/helper-latest/install.ps1 | iex"
+
+    /// The command a failed install's sheet shows under "install Beacon by hand": Windows's on a
+    /// Windows computer, else Linux's.
+    static func manualCommand(for computer: SetupState.Computer) -> String {
+        computer == .windows ? windowsInstall : linuxInstall
+    }
 
     /// Added to the install sheet's last screen while iOS has notifications turned off.
     static let turnOnInSettings = "Turn on notifications in iOS Settings to be notified."
@@ -753,25 +769,31 @@ enum NotificationCopy {
 /// only once the helper is gone. This is one of the three things that take a secret back; a
 /// switch never does.
 enum HelperRemoval {
-    struct Steps {
+    struct Steps<Prepared> {
+        /// Whether the installer can run its removal there now, and what it needs: nil when it
+        /// can't, and then nothing is taken back, so a helper is never left running without its
+        /// secret.
+        var prepare: @MainActor () async -> Prepared?
         /// This phone's link with the computer's helper stops working at the notification service.
         var revoke: @MainActor () async -> Void
         /// The helper is told this phone is gone.
         var unregister: @MainActor () async -> Void
         /// The installer script in remove mode; its exit code, or nil when it could not run.
-        var script: @MainActor () async -> Int?
+        var script: @MainActor (Prepared) async -> Int?
         /// The helper's key, this phone's link and "a helper was here" are forgotten, and the
         /// computer's switch goes off.
         var clear: @MainActor () async -> Void
     }
 
-    /// True when the helper was removed. False leaves the phone unregistered and everything it
-    /// remembers of the helper in place, for another try.
+    /// True when the helper was removed. False leaves everything it remembers of the helper in
+    /// place, for another try: the phone registered still when the removal couldn't run, else
+    /// unregistered.
     @MainActor
-    static func run(_ steps: Steps) async -> Bool {
+    static func run<Prepared>(_ steps: Steps<Prepared>) async -> Bool {
+        guard let prepared = await steps.prepare() else { return false }
         await steps.revoke()
         await steps.unregister()
-        guard succeeded(exitCode: await steps.script()) else { return false }
+        guard succeeded(exitCode: await steps.script(prepared)) else { return false }
         await steps.clear()
         return true
     }

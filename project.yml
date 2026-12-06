@@ -103,6 +103,28 @@ targets:
           - $(SRCROOT)/Relay/setup.sh
         outputFiles:
           - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/setup.sh
+      # Windows's bootstrap, with which the app runs install.ps1 on a Windows computer
+      # (docs/helper.md, "The app's bootstrap"), the same way from Relay/install-bootstrap.ps1.
+      - name: Copy the Windows bootstrap
+        script: |
+          src="$SCRIPT_INPUT_FILE_0"
+          dst="$SCRIPT_OUTPUT_FILE_0"
+          if [ -f "$src" ]; then
+            /bin/cp -f "$src" "$dst"
+            /bin/chmod 0644 "$dst"
+          elif [ "$CONFIGURATION" = "Debug" ]; then
+            /bin/rm -f "$dst"
+            echo "note: Relay/install-bootstrap.ps1 is missing, so this build can't install Beacon on Windows"
+          else
+            echo "error: Relay/install-bootstrap.ps1 is missing; the app can't ship without Windows's bootstrap"
+            exit 1
+          fi
+        shell: /bin/sh
+        basedOnDependencyAnalysis: false
+        inputFiles:
+          - $(SRCROOT)/Relay/install-bootstrap.ps1
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/install-bootstrap.ps1
     # Push from Beacon. Development signing keeps "development" (sandbox tokens);
     # exporting for App Store Connect switches it to production. Blocked-agent pushes use the
     # time-sensitive interruption level, which needs its own entitlement.

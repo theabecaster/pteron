@@ -22,8 +22,9 @@ final class HelperSetupRun: Identifiable {
         /// Closes the tabs this app made, and keeps the list of them.
         var tabs: SetupSessionCloser
         var theme: @MainActor () -> TermTheme
-        /// The installer's text, from the app bundle. Nil when the bundle has none.
-        var script: @MainActor () -> String?
+        /// The installer's text for a computer, from the app bundle: `setup.sh`, or Windows's
+        /// bootstrap. Nil when the bundle has none.
+        var script: @MainActor (SetupTarget) -> String?
         /// The session on this server the app last showed, for a server at its session limit.
         var shownSession: @MainActor (ServerConnection) -> String?
         /// The run reached an end: connected, failed or stopped.
@@ -53,6 +54,9 @@ final class HelperSetupRun: Identifiable {
     @ObservationIgnored private var code: String?
     /// The installer's request for the code was taken up. It is answered once.
     @ObservationIgnored private var codeAnswered = false
+    /// How many times Rex said the program in front of the installer's tab changed
+    /// (`process_changed`), for Windows's gate (`WindowsCodeGate.Watch`).
+    @ObservationIgnored private var processChanges = 0
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private var watch: Task<Void, Never>?
     @ObservationIgnored private var exitRead: Task<Void, Never>?
@@ -75,7 +79,9 @@ final class HelperSetupRun: Identifiable {
         self.env = env
         name = server.config.name
         account = server.identity?.account
-        state = SetupState(kind: kind, computer: server.platform?.lowercased().hasPrefix("linux") == true ? .linux : .mac)
+        // A guess until `server.version` answers (`SetupState.Event.target`).
+        let guess: SetupState.Computer = if case .target(let target) = SetupTarget.decide(platform: server.platform) { target.computer } else { .mac }
+        state = SetupState(kind: kind, computer: guess)
     }
 
     #if DEBUG
@@ -120,19 +126,38 @@ final class HelperSetupRun: Identifiable {
         } catch {
             return send(.fail(.interrupted))
         }
-        // The installer is a shell script: on any other system nothing is typed there.
-        guard HelperOffer.installable(platform: version.str("platform")) else { return send(.fail(.unsupportedComputer)) }
+        // The installer is `setup.sh` or, on Windows, `install.ps1`: on any other system nothing is
+        // typed there.
+        let target: SetupTarget
+        switch SetupTarget.decide(platform: version.str("platform")) {
+        case .target(let t): target = t
+        case .windowsOnArm: return send(.fail(.windowsOnArm))
+        case .unknown: return send(.fail(.unsupportedComputer))
+        }
+        send(.target(target.computer))
         guard SetupBlock.supported(version: version, creators: creators) else { return send(.fail(.manual)) }
-        guard let script = env.script() else { return send(.fail(.release)) }
+        guard let script = env.script(target) else { return send(.fail(.release)) }
 
         let release: VerifiedRelease
-        switch await env.fetcher.verified() {
+        switch await env.fetcher.verified(for: target == .windows ? .windows : .unix) {
         case .success(let r): release = r
+        // A release list from before Windows's builds.
+        case .failure(.noBuild): return send(.fail(.unsupportedComputer))
         case .failure: return send(.fail(.release))
         }
         send(.release(version: release.version.description))
-        guard let args = SetupArgs(release: release, linger: state.computer == .linux ? .ask : .skip) else {
-            return send(.fail(.release))
+        let command: [String]
+        if target == .windows {
+            guard let args = WindowsBootstrap.installArgs(release: release), let installer = release.installScript,
+                  let windows = WindowsBootstrap.command(template: script, script: installer, args: args) else {
+                return send(.fail(.release))
+            }
+            command = windows
+        } else {
+            guard let args = SetupArgs(release: release, linger: state.computer == .linux ? .ask : .skip) else {
+                return send(.fail(.release))
+            }
+            command = args.command(script: script)
         }
         guard !state.isFinished else { return }
         // The setup code is in nothing sent here. It is typed into the terminal when the
@@ -142,7 +167,7 @@ final class HelperSetupRun: Identifiable {
         // A tab an earlier run on this server left in the app's list is this app's own: close it first.
         for old in env.tabs.tabs(on: server.id) { await env.tabs.handle(.retry, old, on: server.id) }
 
-        guard let made = await HelperSetupCenter.openTab(args.command(script: script), on: server, theme: env.theme(),
+        guard let made = await HelperSetupCenter.openTab(command, on: server, theme: env.theme(),
                                                          shownSession: env.shownSession(server)) else {
             return send(.fail(.interrupted))
         }
@@ -190,6 +215,8 @@ final class HelperSetupRun: Identifiable {
                 let code = payload.int("exit_code") ?? -1
                 send(.exited(code: code))
                 tabEnded(.exited(code: code))
+            case "process_changed":
+                processChanges += 1
             default:
                 break
             }
@@ -216,6 +243,7 @@ final class HelperSetupRun: Identifiable {
     private func typeCode() async {
         guard let server, let env, let entry, let code else { return }
         let control = server.control
+        if state.computer == .windows { return await typeCodeOnWindows() }
         var allowed = false
         for check in 0..<Self.codeChecks where !allowed {
             if check > 0 { try? await Task.sleep(nanoseconds: 300_000_000) }
@@ -230,6 +258,35 @@ final class HelperSetupRun: Identifiable {
         self.code = nil
         do {
             // One write, straight to the block, as for the password.
+            _ = try await control.blockCall("com.superlogical.terminal.write", session: entry.sessionID, block: entry.blockID,
+                                            args: ["data": SetupCode.input(code)])
+        } catch {
+            await refuseCode()
+        }
+    }
+
+    /// Windows: Rex can't say whether the tab echoes, so Beacon reads the code itself with the
+    /// echo off and asked for it only once it did. The code is typed while `WindowsCodeGate`
+    /// allows it: two looks in a row show the same Beacon in front, as the block's PowerShell's
+    /// child, with no change of the foreground between them or before the one write. Otherwise,
+    /// or when the write fails, nothing is typed, the tab closes and the run ends.
+    private func typeCodeOnWindows() async {
+        guard let server, let env, let entry, let code else { return }
+        let control = server.control
+        var watch = WindowsCodeGate.Watch()
+        var allowed = false
+        let end = Date().addingTimeInterval(WindowsCodeGate.timeout)
+        while !allowed, Date() < end, state.phase == .running, !Task.isCancelled {
+            let process = try? await control.blockCall("com.superlogical.terminal.process", session: entry.sessionID, block: entry.blockID)
+            allowed = watch.look(process, changes: processChanges)
+            if !allowed { try? await Task.sleep(nanoseconds: UInt64(WindowsCodeGate.pause * 1_000_000_000)) }
+        }
+        guard state.phase == .running else { return }
+        // Nothing between this check and the write waits, so no event comes between them.
+        guard allowed, watch.steady(changes: processChanges) else { return await refuseCode() }
+        env.push.beginSetup(server.id, code: code)
+        self.code = nil
+        do {
             _ = try await control.blockCall("com.superlogical.terminal.write", session: entry.sessionID, block: entry.blockID,
                                             args: ["data": SetupCode.input(code)])
         } catch {
@@ -569,6 +626,12 @@ final class HelperSetupCenter {
         failures[id] = .manual
     }
 
+    /// Beacon can't run on this computer (`SetupError.windowsOnArm`): its row says so.
+    func noteUnsupported(_ id: UUID, _ error: SetupError) {
+        guard !isRunning(id) else { return }
+        failures[id] = error
+    }
+
     /// Stops the server's install, wherever it stands, and forgets how an earlier one ended.
     func cancel(_ id: UUID) {
         if pending?.server == id { pending = nil }
@@ -659,7 +722,7 @@ final class HelperSetupCenter {
 
     private var environment: HelperSetupRun.Environment {
         HelperSetupRun.Environment(push: push, fetcher: fetcher, tabs: tabs, theme: { [prefs] in prefs.theme },
-                                   script: { SetupScript.bundled() }, shownSession: { [weak self] in self?.shownSession($0) },
+                                   script: { SetupScript.bundled(for: $0) }, shownSession: { [weak self] in self?.shownSession($0) },
                                    finished: { [weak self] in self?.ended($0) })
     }
 
@@ -668,28 +731,47 @@ final class HelperSetupCenter {
     /// How long the remove script gets. It waits up to 30 s by itself for a helper update that
     /// is under way.
     static let removeTimeout: TimeInterval = 90
+    /// On Windows the bootstrap's download of the installer alone may take up to 120 s.
+    static let windowsRemoveTimeout: TimeInterval = 180
 
-    /// Runs the installer script in its remove mode on a server, in a tab of its own, as an
-    /// install runs it, and closes the tab. The script's exit code; nil when it could not run
-    /// there or did not finish in time.
-    func remove(on server: ServerConnection) async -> Int? {
+    /// A removal that can run: the command for its tab, and how long it gets.
+    struct PreparedRemoval: Equatable {
+        var command: [String]
+        var timeout: TimeInterval
+    }
+
+    /// Whether the installer can remove Beacon from this server now, before anything is taken
+    /// back (`HelperRemoval`): the server is connected, runs a system the installer runs on, and
+    /// its Rex can start the installer; on Windows the release list names the installer too. The
+    /// command for the tab, or nil when it can't run.
+    func prepareRemoval(on server: ServerConnection) async -> PreparedRemoval? {
         let control = server.control
         guard control.state == .connected, !isRunning(server.id),
               let version = try? await control.call("server.version"),
-              HelperOffer.installable(platform: version.str("platform")),
+              case .target(let target) = SetupTarget.decide(platform: version.str("platform")),
               let creators = try? await control.call("block_creator.list"),
               SetupBlock.supported(version: version, creators: creators),
-              let script = SetupScript.bundled() else { return nil }
+              let script = SetupScript.bundled(for: target) else { return nil }
+        guard target == .windows else { return PreparedRemoval(command: SetupArgs.removeCommand(script: script), timeout: Self.removeTimeout) }
+        guard case .success(let release) = await fetcher.verified(for: .windowsRemoval), let installer = release.installScript,
+              let command = WindowsBootstrap.command(template: script, script: installer, args: WindowsBootstrap.removeArgs) else { return nil }
+        return PreparedRemoval(command: command, timeout: Self.windowsRemoveTimeout)
+    }
+
+    /// Runs a prepared removal on a server, in a tab of its own, as an install runs, and closes
+    /// the tab. The installer's exit code; nil when it could not run there or did not finish in
+    /// time.
+    func runRemoval(_ prepared: PreparedRemoval, on server: ServerConnection) async -> Int? {
         // A tab an earlier run on this server left in the app's list is this app's own: close it first.
         for old in tabs.tabs(on: server.id) { await tabs.handle(.retry, old, on: server.id) }
-        guard let entry = await Self.openTab(SetupArgs.removeCommand(script: script), on: server, theme: prefs.theme,
+        guard let entry = await Self.openTab(prepared.command, on: server, theme: prefs.theme,
                                              shownSession: shownSession(server)) else { return nil }
         tabs.made(entry, on: server.id)
         // A reconnect while the script runs leaves its tab alone.
         removing[server.id] = entry.blockID
         defer { removing[server.id] = nil }
         server.dropHiddenSessions()
-        let code = await Self.exitCode(of: entry, on: server, within: Self.removeTimeout)
+        let code = await Self.exitCode(of: entry, on: server, within: prepared.timeout)
         // A script that ended well closes its tab at once. One that failed keeps it until the
         // next try on this computer.
         if let code { await tabs.handle(.exited(code: code), entry, on: server.id) }
@@ -784,7 +866,8 @@ final class HelperSetupCenter {
     }
 }
 
-/// The installer's text: `Relay/setup.sh`, copied into the app when it is built.
+/// The installers' text, copied into the app when it is built: `Relay/setup.sh` for a Mac and
+/// Linux, `Relay/install-bootstrap.ps1` for Windows.
 enum SetupScript {
     /// Linux passes one argument of at most 128 KiB; half of that leaves room to spare.
     static let maxBytes = 64 << 10
@@ -793,5 +876,17 @@ enum SetupScript {
         guard let url = bundle.url(forResource: "setup", withExtension: "sh"), let data = try? Data(contentsOf: url),
               !data.isEmpty, data.count < maxBytes else { return nil }
         return String(data: data, encoding: .utf8)
+    }
+
+    /// Windows's bootstrap, when it is one (`WindowsBootstrap.template`).
+    static func bootstrap(_ bundle: Bundle = .main) -> String? {
+        guard let url = bundle.url(forResource: "install-bootstrap", withExtension: "ps1"), let data = try? Data(contentsOf: url),
+              data.count <= WindowsBootstrap.maxTemplate, let text = String(data: data, encoding: .ascii) else { return nil }
+        return WindowsBootstrap.template(text)
+    }
+
+    /// The installer's text for this computer: the script, or Windows's bootstrap.
+    static func bundled(for target: SetupTarget, _ bundle: Bundle = .main) -> String? {
+        target == .windows ? bootstrap(bundle) : bundled(bundle)
     }
 }

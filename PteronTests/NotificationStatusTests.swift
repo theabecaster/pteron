@@ -152,6 +152,11 @@ struct NotificationStatusTests {
         #expect(ComputerFacts.Setup(SetupError.noGUI) == .failed(.notLoggedIn))
         #expect(ComputerFacts.Setup(SetupError.busy) == .failed(.busy))
         #expect(ComputerFacts.Setup(SetupError.appManagement) == .failed(.notAllowed))
+        // Windows's: security software that blocked a download, a policy that keeps the
+        // installer from running (install by hand), Windows on Arm.
+        #expect(ComputerFacts.Setup(SetupError.blocked) == .failed(.notAllowed))
+        #expect(ComputerFacts.Setup(SetupError.restricted) == .manual)
+        #expect(ComputerFacts.Setup(SetupError.windowsOnArm) == .failed(.cantRun))
     }
 
     @Test func helperTooOld() {
@@ -533,7 +538,7 @@ struct NotificationStatusTests {
         let name = "Studio"
         var out = [MasterStatus.title, MasterStatus.computersHeader, MasterStatus.footer, ComputerStatus.fullLine,
                    ComputerStatus.connectingLine.text, NotificationCopy.manualTitle, NotificationCopy.turnOnInSettings,
-                   NotificationCopy.noDetails(name: name)] + NotificationCopy.manualSteps
+                   NotificationCopy.noDetails(name: name)] + NotificationCopy.manualSteps.map(\.text)
         for confirm in [NotificationCopy.removeConfirm(name: name, devices: nil), NotificationCopy.removeConfirm(name: name, devices: 3),
                         NotificationCopy.removeConfirm(name: name, devices: 3, otherPhones: 1), NotificationCopy.trustConfirm(name: name)] {
             out += [confirm.title, confirm.message, confirm.confirm, confirm.cancel]
@@ -601,12 +606,13 @@ struct NotificationStatusTests {
         for sentence in sentences {
             // The command-line program keeps its file name, shown only inside the command to run.
             let words = sentence.replacingOccurrences(of: NotificationCopy.linuxInstall, with: "")
+                .replacingOccurrences(of: NotificationCopy.windowsInstall, with: "")
             for old in ["add-on", "Add-on", "add\u{2011}on", "helper", "Helper"] {
                 #expect(!words.contains(old), "\(sentence)")
             }
         }
         // The program is named in full where a screen first says it.
-        #expect(MasterStatus.footer.contains(Brand.beaconName) && NotificationCopy.manualSteps[0].contains(Brand.beaconName))
+        #expect(MasterStatus.footer.contains(Brand.beaconName) && NotificationCopy.manualSteps[0].text.contains(Brand.beaconName))
         #expect(sentences.filter { $0.contains("Beacon") }.count > 30)
     }
 
@@ -630,24 +636,41 @@ struct NotificationStatusTests {
     @MainActor @Test func aRemovalRevokesAndUnregistersThenRunsTheScriptThenForgets() async {
         var order: [String] = []
         let removed = await HelperRemoval.run(HelperRemoval.Steps(
+            prepare: { order.append("prepare"); return "command" },
             revoke: { order.append("revoke") },
             unregister: { order.append("unregister") },
-            script: { order.append("script"); return 0 },
+            script: { order.append("script \($0)"); return 0 },
             clear: { order.append("clear") }))
         #expect(removed)
-        #expect(order == ["revoke", "unregister", "script", "clear"])
+        #expect(order == ["prepare", "revoke", "unregister", "script command", "clear"])
+    }
+
+    /// A removal that can't run (no connection, an old Rex, no installer in the release list, a
+    /// system it doesn't run on) takes nothing back: the helper keeps its secret and goes on
+    /// working, and the row says the removal failed, with Retry.
+    @MainActor @Test func aRemovalThatCannotRunTakesNothingBack() async {
+        var order: [String] = []
+        let removed = await HelperRemoval.run(HelperRemoval.Steps<String>(
+            prepare: { order.append("prepare"); return nil },
+            revoke: { order.append("revoke") },
+            unregister: { order.append("unregister") },
+            script: { _ in order.append("script"); return 0 },
+            clear: { order.append("clear") }))
+        #expect(!removed)
+        #expect(order == ["prepare"])
     }
 
     @MainActor @Test func aFailedScriptLeavesThePhoneUnregisteredAndForgetsNothing() async {
         for code in [10, 15, 16, 1, nil] as [Int?] {
             var order: [String] = []
             let removed = await HelperRemoval.run(HelperRemoval.Steps(
+                prepare: { order.append("prepare"); return true },
                 revoke: { order.append("revoke") },
                 unregister: { order.append("unregister") },
-                script: { order.append("script"); return code },
+                script: { _ in order.append("script"); return code },
                 clear: { order.append("clear") }))
             #expect(!removed)
-            #expect(order == ["revoke", "unregister", "script"])
+            #expect(order == ["prepare", "revoke", "unregister", "script"])
         }
         // The row then says so, with Retry.
         let s = row { $0.removal = .failed }
@@ -667,18 +690,20 @@ struct NotificationStatusTests {
          facts { $0.removal = .failed }, facts { $0.removal = .removing }]
     }
 
-    @Test func onlyMacAndLinuxComputersCanRunTheInstaller() {
+    @Test func onlyMacLinuxAndWindowsOnIntelComputersCanRunTheInstaller() {
         #expect(HelperOffer.installable(platform: "darwin_arm64") && HelperOffer.installable(platform: "linux_amd64"))
         #expect(HelperOffer.installable(platform: "Linux_arm64"))
-        for other in ["windows_amd64", "windows_arm64", "freebsd_amd64", "darwin", "", nil] {
+        #expect(HelperOffer.installable(platform: "windows_amd64") && HelperOffer.installable(platform: "WINDOWS_AMD64"))
+        #expect(HelperOffer.decide(platform: "windows_amd64", hasHelper: false, owner: nil, viewer: nil, running: false) == .install)
+        for other in ["windows_arm64", "windows_386", "windows", "freebsd_amd64", "darwin", "", nil] {
             #expect(!HelperOffer.installable(platform: other))
             // The same rule as the install offer.
             #expect(HelperOffer.decide(platform: other, hasHelper: false, owner: nil, viewer: nil, running: false) == .none)
         }
     }
 
-    @Test func aMacOrLinuxRowOffersReinstallAndRemove() {
-        for platform in ["darwin_arm64", "linux_amd64"] {
+    @Test func aMacLinuxOrWindowsRowOffersReinstallAndRemove() {
+        for platform in ["darwin_arm64", "linux_amd64", "windows_amd64"] {
             let installable = HelperOffer.installable(platform: platform)
             #expect(ComputerStatus.make(facts { $0.installable = installable }).menu == [.sendTest, .showDetails, .reinstall, .remove])
             #expect(ComputerStatus.make(facts { $0.installable = installable; $0.helper = .notRunning }).fix == .repair)
@@ -692,7 +717,7 @@ struct NotificationStatusTests {
     }
 
     @Test func anotherSystemsRowShowsBeaconButOffersNothingThatRunsTheInstaller() {
-        for platform in ["windows_amd64", "plan9_386", nil] {
+        for platform in ["windows_arm64", "plan9_386", nil] {
             let installable = HelperOffer.installable(platform: platform)
             #expect(!installable)
             for f in everyState {
@@ -930,7 +955,7 @@ struct NotificationStatusTests {
     #if DEBUG
     @Test func noLineOfTheScreenSaysUpToDate() throws {
         // The version stands alone: nothing in any state of the screen says more about it.
-        var words = [MasterStatus.footer, NotificationCopy.manualTitle, NotificationCopy.turnOnInSettings] + NotificationCopy.manualSteps
+        var words = [MasterStatus.footer, NotificationCopy.manualTitle, NotificationCopy.turnOnInSettings] + NotificationCopy.manualSteps.map(\.text)
         for name in NotificationSimulation.names {
             let s = try #require(NotificationSimulation(name: name))
             words += [s.master.line?.text ?? ""] + s.rows.compactMap(\.status.line?.text)
@@ -1026,12 +1051,22 @@ struct NotificationStatusTests {
         // install command of docs/helper.md, to copy.
         #expect(NotificationCopy.manualTitle == "Install by Hand")
         #expect(NotificationCopy.manualSteps == [
-            "Mac: download \(Brand.beaconName) from github.com/theabecaster/pteron/releases, drag it to Applications and open it once.",
-            "Linux: run this command, which downloads and installs \(Brand.beaconName):",
+            .init(text: "Mac: download \(Brand.beaconName) from github.com/theabecaster/pteron/releases, drag it to Applications and open it once."),
+            .init(text: "Linux: run this command, which downloads and installs \(Brand.beaconName):", command: NotificationCopy.linuxInstall),
+            .init(text: "Windows: run this command in a Rex tab:", command: NotificationCopy.windowsInstall),
         ])
         #expect(NotificationCopy.linuxInstall
             == "curl -fsSL https://github.com/theabecaster/pteron/releases/download/helper-latest/install.sh | sh")
+        // docs/helper.md, Windows.
+        #expect(NotificationCopy.windowsInstall
+            == "irm https://github.com/theabecaster/pteron/releases/download/helper-latest/install.ps1 | iex")
         #expect(SetupError.manual.message(name: "Studio").hasSuffix("Linux: run the command below."))
+        #expect(SetupError.manual.message(name: "Studio", computer: .linux) == SetupError.manual.message(name: "Studio"))
+        // A failed install on Windows shows Windows's command, and says where to run it.
+        #expect(SetupError.manual.message(name: "Studio", computer: .windows).hasSuffix("run the command below in a Rex tab on Studio."))
+        #expect(NotificationCopy.manualCommand(for: .windows) == NotificationCopy.windowsInstall)
+        #expect(NotificationCopy.manualCommand(for: .mac) == NotificationCopy.linuxInstall)
+        #expect(NotificationCopy.manualCommand(for: .linux) == NotificationCopy.linuxInstall)
         #expect(NotificationCopy.noDetails(name: "Studio") == "\(Brand.beaconName) on Studio isn't answering.")
     }
 }

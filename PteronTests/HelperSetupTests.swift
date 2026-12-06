@@ -933,7 +933,9 @@ struct HelperSetupTests {
         #expect(decide("darwin_arm64") == .install)
         #expect(decide("linux_amd64") == .install)
         #expect(decide("Linux_arm64") == .install)
-        for other in ["windows_amd64", "freebsd_amd64", "darwin", "", nil] { #expect(decide(other) == .none) }
+        #expect(decide("windows_amd64") == .install)
+        // Beacon has no build for Windows on Arm yet.
+        for other in ["windows_arm64", "freebsd_amd64", "darwin", "", nil] { #expect(decide(other) == .none) }
         #expect(decide("darwin_arm64", helper: true) == .none)
         #expect(decide("darwin_arm64", running: true) == .none)
         #expect(decide("linux_amd64", owner: "sam@x.com", viewer: "me@x.com") == .askOwner)
@@ -947,6 +949,11 @@ struct HelperSetupTests {
         #expect(HelperOffer.decide(ServerIdentity(platform: .mac, hasHelper: true)) == .none)
         #expect(HelperOffer.decide(ServerIdentity(platform: .mac, hasHelper: nil)) == .none)
         #expect(HelperOffer.decide(ServerIdentity(platform: .other, hasHelper: false)) == .none)
+        // Right after pairing, from the server's own platform name.
+        #expect(HelperOffer.decide(ServerIdentity(platform: .windows, platformName: "windows_amd64", hasHelper: false)) == .install)
+        #expect(HelperOffer.decide(ServerIdentity(platform: .windows, platformName: "windows_arm64", hasHelper: false)) == .none)
+        #expect(HelperOffer.decide(ServerIdentity(platform: .windows, hasHelper: false)) == .none)
+        #expect(HelperOffer.decide(ServerIdentity(platform: .mac, platformName: "darwin_arm64", hasHelper: false)) == .install)
         #expect(HelperOffer.decide(ServerIdentity(platform: nil, hasHelper: false)) == .none)
         #expect(HelperOffer.decide(nil) == .none)
     }

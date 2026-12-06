@@ -388,12 +388,12 @@ enum HelperOffer: Equatable {
     case none
 
     /// Whether the app can run Beacon's installer on a computer of this platform
-    /// (`server.version`'s, such as `darwin_arm64`): macOS and Linux. The installer is a shell
-    /// script, so install, repair, reinstall and removal are each offered and run only where this
-    /// holds. A platform not known yet is a no.
+    /// (`server.version`'s, such as `darwin_arm64`): macOS and Linux (`setup.sh`), and 64-bit
+    /// Windows on Intel or AMD (`install.ps1`; `SetupTarget`). Install, repair, reinstall and
+    /// removal are each offered and run only where this holds. A platform not known yet is a no.
     static func installable(platform: String?) -> Bool {
-        guard let platform = platform?.lowercased() else { return false }
-        return platform.hasPrefix("darwin_") || platform.hasPrefix("linux_")
+        if case .target = SetupTarget.decide(platform: platform) { return true }
+        return false
     }
 
     /// - `platform`: `server.version`'s, such as `darwin_arm64`.
@@ -412,12 +412,14 @@ enum HelperOffer: Equatable {
     /// didn't say (no answer, an unknown system) offers nothing.
     static func decide(_ identity: ServerIdentity?) -> HelperOffer {
         guard let identity, identity.hasHelper == false else { return .none }
-        let platform: String? = switch identity.platform {
+        // The server's own name for its platform, which tells Windows's processors apart. An
+        // identity without it says only the system: a Mac or Linux, or nothing for Windows.
+        let system: String? = switch identity.platform {
         case .mac: "darwin_"
         case .linux: "linux_"
         default: nil
         }
-        return decide(platform: platform, hasHelper: false, owner: identity.owner, viewer: identity.viewer, running: false)
+        return decide(platform: identity.platformName ?? system, hasHelper: false, owner: identity.owner, viewer: identity.viewer, running: false)
     }
 }
 
@@ -464,6 +466,12 @@ enum SetupError: Equatable {
     /// Installed, but the helper didn't start or didn't connect in time.
     case notStarted
     case noGUI, noSystemd, appManagement, interrupted
+    /// Windows: Microsoft Defender or another antivirus program blocked or removed a download.
+    case blocked
+    /// Windows: a policy keeps PowerShell from running the installer (Constrained Language mode).
+    case restricted
+    /// Windows on an Arm processor, which Beacon has no build for yet.
+    case windowsOnArm
     /// iOS doesn't let the app show notifications.
     case notificationsOff
     /// The helper there didn't show that this install started it.
@@ -493,8 +501,17 @@ enum SetupError: Equatable {
         }
     }
 
-    func message(name: String) -> String {
-        switch self {
+    /// `computer` words what differs on Windows; a Mac's words are the default.
+    func message(name: String, computer: SetupState.Computer = .mac) -> String {
+        if computer == .windows {
+            switch self {
+            case .write: return "\(name) couldn't put \(Brand.beaconName) in place. Show Details says why."
+            case .manual:
+                return "Rex on \(name) is too old to install \(Brand.beaconName) from here. Update Rex on \(name), or install Beacon by hand: run the command below in a Rex tab on \(name)."
+            default: break
+            }
+        }
+        return switch self {
         case .network: "\(name) couldn't download \(Brand.beaconName). Check the internet connection on \(name), then try again."
         case .noDownloader: "\(name) needs curl to download \(Brand.beaconName). Install curl on \(name), then try again."
         case .verify: "The download didn't pass its security check, so nothing was installed. Try again later."
@@ -508,6 +525,9 @@ enum SetupError: Equatable {
         case .noSystemd: "\(name) doesn't start background services the usual way. Show Details says how to start \(Brand.beaconName)."
         case .appManagement: "\(name) didn't let Rex replace the old \(Brand.beaconName). On \(name), drag \(Brand.beaconName) from Applications to the Trash, then try again."
         case .interrupted: "The install stopped before it finished."
+        case .blocked: "Windows Security on \(name) blocked \(Brand.beaconName). Nothing was installed."
+        case .restricted: "\(name)'s security settings don't let \(Brand.beaconName) install from here. Show Details says how to install it by hand."
+        case .windowsOnArm: "\(Brand.beaconName) isn't available for Windows on Arm yet."
         case .notificationsOff: "Notifications are off for \(Brand.appName)."
         case .identityChanged: "\(Brand.beaconName) on \(name) has changed. Only trust Beacon if you reinstalled it on \(name)."
         case .manual: "Rex on \(name) is too old to install \(Brand.beaconName) from here. Update Rex on \(name), or install Beacon by hand.\nMac: drag \(Brand.beaconName) to Applications and open it once.\nLinux: run the command below."
@@ -518,10 +538,10 @@ enum SetupError: Equatable {
     /// there are no details to show.
     func actions(hasTab: Bool) -> [Action] {
         let first: [Action] = switch self {
-        case .network, .noDownloader, .verify, .release, .write, .noGUI, .appManagement, .interrupted: [.tryAgain]
+        case .network, .noDownloader, .verify, .release, .write, .noGUI, .appManagement, .interrupted, .blocked: [.tryAgain]
         case .notStarted: [.repair]
         case .notificationsOff: [.openSettings]
-        case .unsupportedComputer, .oldMacOS, .busy, .noSystemd, .identityChanged, .manual: []
+        case .unsupportedComputer, .oldMacOS, .busy, .noSystemd, .identityChanged, .manual, .restricted, .windowsOnArm: []
         }
         return first + (hasTab ? [.showDetails] : []) + [.close]
     }
@@ -542,7 +562,7 @@ enum SetupError: Equatable {
 /// helper shows none, or a wrong one, ends as `identityChanged`.
 struct SetupState: Equatable {
     enum Kind: Equatable { case install, repair, reinstall }
-    enum Computer: Equatable { case mac, linux }
+    enum Computer: Equatable { case mac, linux, windows }
 
     /// The four rows of the sheet.
     enum Step: Int, CaseIterable, Comparable {
@@ -614,10 +634,13 @@ struct SetupState: Equatable {
         case cancel
         /// The tab on the computer is closed: there are no details to show any more.
         case tabClosed
+        /// `server.version` said which computer this is. The run guesses before it answers, so
+        /// this counts only while the run prepares.
+        case target(Computer)
     }
 
     let kind: Kind
-    let computer: Computer
+    private(set) var computer: Computer
     private(set) var phase = Phase.preparing
     /// The row in progress while the installer runs.
     private(set) var step = Step.downloading
@@ -761,6 +784,8 @@ struct SetupState: Equatable {
             phase = .cancelled
         case .tabClosed:
             break
+        case .target(let computer):
+            if phase == .preparing { self.computer = computer }
         }
     }
 
@@ -796,7 +821,7 @@ struct SetupState: Equatable {
 
     private mutating func exited(_ code: Int) {
         guard phase == .running || phase == .preparing else { return }
-        if let error = SetupError(exitCode: code) {
+        if let error = SetupError(exitCode: code, computer: computer) {
             phase = .failed(error)
             return
         }

@@ -573,10 +573,11 @@ final class PushRegistrar {
         return NotificationCopy.removeConfirm(name: name, devices: details?.devices, otherPhones: details?.otherPhones)
     }
 
-    /// "Remove Beacon…", once the person confirmed: this phone's secret for the helper is taken
-    /// back and the helper is told, then the installer script removes the helper from the
-    /// computer, then the phone forgets the helper and the computer's switch goes off
-    /// (`HelperRemoval`). A script that fails leaves the row at "Couldn't remove Beacon".
+    /// "Remove Beacon…", once the person confirmed: once the installer can run its removal there,
+    /// this phone's secret for the helper is taken back and the helper is told, then the
+    /// installer removes the helper from the computer, then the phone forgets the helper and the
+    /// computer's switch goes off (`HelperRemoval`). A removal that can't run or fails leaves the
+    /// row at "Couldn't remove Beacon".
     func removeHelper(from id: UUID) {
         // The secret is taken back only where the installer can then stop and remove the helper:
         // on another system the helper would keep running without it.
@@ -588,9 +589,10 @@ final class PushRegistrar {
         forgetShown(id, version: true)
         Task {
             let removed = await HelperRemoval.run(HelperRemoval.Steps(
+                prepare: { await self.setup?.prepareRemoval(on: s) },
                 revoke: { await self.reconciler.revoke(id, keepPin: true) },
                 unregister: { await self.sayGoodbye(id) },
-                script: { await self.setup?.remove(on: s) },
+                script: { await self.setup?.runRemoval($0, on: s) },
                 clear: {
                     await self.reconciler.revoke(id, keepPin: false)
                     self.reconciler.clear(id)
@@ -644,7 +646,13 @@ final class PushRegistrar {
         // says to install it on the computer.
         guard case .on = intent(for: id), helpers[id] == .missing, !prefs.helperSeen.contains(id), let s = server(id),
               let setup, !setup.isRunning(id) else { return }
-        if setup.offer(for: s) == .install { presentSetup(id, .install) } else { setup.noteManual(id) }
+        if setup.offer(for: s) == .install {
+            presentSetup(id, .install)
+        } else if SetupTarget.decide(platform: s.platform) == .windowsOnArm {
+            setup.noteUnsupported(id, .windowsOnArm)
+        } else {
+            setup.noteManual(id)
+        }
     }
 
     /// The computer is turned off: its helper holds this phone's notifications back from now
