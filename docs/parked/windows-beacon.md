@@ -187,3 +187,24 @@ Windows testing happens on gamedesk (real x64): the owner reboots workdesk into 
 
 ## Status (2026-11-20)
 Paused after the seam slice: the owner has no access to Rex for Windows yet (tester-only build). gamedesk checked: Windows 11 Pro 26300, x64, PowerShell 5.1, no rex.exe, no rex pipe. Resume with the probe once the owner has Rex for Windows on gamedesk.
+
+---
+
+# Probe results (gamedesk, 2026-12-06; Rex 1.0.2-preview.1, api revision 37)
+
+These facts override the plan where they conflict.
+
+- **CLI:** `%LOCALAPPDATA%\Superlogical\Rex\rex.com` is the console CLI; `rex.exe` is the GUI. `rex version` (no `--version`). Discovery: `rex.com --autostart=false --timeout 3s server status --json` (listeners[].transport `named_pipe`, admission `peer_credentials`).
+- **Endpoint:** `REX_SERVER` and the status JSON say `npipe:////./pipe/rex-<SID>`; open `\\.\pipe\rex-<SID>`. `Endpoint::parse` needs an `npipe` variant.
+- **Handshake unchanged:** `GET /api/control`, `Sec-WebSocket-Protocol: rex.control.v1`, hello `api_revision:14` all work over the pipe. Welcome has `api_server_revision:37`, `limits.max_message_bytes:1048576`.
+- **The pipe must be opened OVERLAPPED** (tokio `named_pipe::ClientOptions`): with a synchronous handle a pending read blocks the hello write and the server drops the connection.
+- `server.version`: `"platform":"windows_amd64"`. `server.whoami`: principal `{kind:"windows_peer", transport:"named_pipe", sid, pid}`, `account:"THEABECASTER\\Abraham"`.
+- **Events work:** OSC 7501 (ESC\ or BEL terminator) gives `program_status_changed` with the same fields; `updated_at` has a local offset (`-05:00`), not `Z`. `program_status_removed {"ids":[…],"reason":"foreground"}` when the writer exits. Bell → block_event `bell {}`; OSC 9 / 777 → `desktop_notification {title, body}`.
+- **`input_mode` is unsupported on Windows:** always `404 not_found … reading the console input mode: unsupported operation`. `process` works (foreground name + pid, `ancestors`, `process_changed` with `generation`). App-flow design: Beacon's exe reads the setup code itself from the console with echo off (`SetConsoleMode` without ENABLE_ECHO_INPUT), and the app types the code only while `process` reports `rex-duo-helper.exe` as the block's foreground program.
+- **Command array:** standard Windows command-line quoting (`x"y` → `x\"y`); empty `shell` = no wrapper on Windows; exit arrives as `child_exited {exit_code}`. Pane default shell: Windows PowerShell 5.1.
+- **Pipe security:** SD `O:<userSID>G:<user>-513D:P(A;;FA;;;<userSID>)`; `GetNamedPipeServerProcessId` → `rex-server.exe`, the user's SID, Medium, session 1. Start mode in use: Run key `Rex` = `"…\Rex\rex.exe" --tray --start-server`. A service `RexServer-<SID>` (delayed auto, runs as the user) also exists, stopped: the server may run in session 0 as the same SID after a boot. The SID check must accept that.
+- **Security state:** Defender real-time + tamper on; Smart App Control off; CurrentUser execution policy RemoteSigned; FullLanguage; FIPS off. Unsigned exes are not blocked by SAC here; Authenticode stays deferred.
+- **GitHub assets** served as `application/octet-stream`; `irm` on a text asset returns a String: keep `install.ps1` pure ASCII.
+- **Scheduled task without admin works** (from a Medium Rex pane): `Register-ScheduledTask -Xml` and `schtasks /create /xml` both, with PT5M repetition, PT0S limit, IgnoreNew, restart on failure.
+- **Clock:** Windows Time not syncing (Local CMOS Clock), ~1 s behind. Expiry checks need slack and a clear message.
+- **Build:** no cargo-xwin/lld-link/clang-cl/zig on this Mac; `cargo-zigbuild` exists. Choose and document the cross-build toolchain in slice A.
