@@ -3005,7 +3005,7 @@ mod tests {
         let mut v: Value = serde_json::from_str(&manifest_json("0.8.0")).unwrap();
         v["assets"]["macos-app"] = json!({"url": format!("{base}/Beacon-macOS.zip"), "sha256": "12".repeat(32), "size": 4_000_000});
         v["assets"]["windows-x86_64"] = json!({"url": format!("{base}/rex-duo-helper-windows-x86_64.exe"), "sha256": "a1".repeat(32), "size": 5_000_000});
-        v["assets"]["windows-x86_64-run"] = json!({"url": format!("{base}/rex-duo-helperw-windows-x86_64.exe"), "sha256": "b2".repeat(32), "size": 5_000_001});
+        v["assets"]["windows-x86_64-run"] = json!({"url": format!("{base}/rex-duo-helper-windows-x86_64-run.exe"), "sha256": "b2".repeat(32), "size": 5_000_001});
         let data = format!("{}\n", serde_json::to_string_pretty(&v).unwrap()).into_bytes();
         let sig = sign(&pair, &data);
         let old = released::Manifest::parse(&data).expect("a released Beacon reads the list");
@@ -3031,7 +3031,7 @@ mod tests {
         let Ok(Plan::Update { asset, .. }) = plan(&new, "0.7.0", platform_key("windows", "x86_64")) else { panic!("expected an update") };
         assert!(asset.url.ends_with("/rex-duo-helper-windows-x86_64.exe") && asset.size == 5_000_000);
         let runner = asset.companion.expect("the background run's program");
-        assert!(runner.url.ends_with("/rex-duo-helperw-windows-x86_64.exe") && runner.sha256 == "b2".repeat(32) && runner.companion.is_none());
+        assert!(runner.url.ends_with("/rex-duo-helper-windows-x86_64-run.exe") && runner.sha256 == "b2".repeat(32) && runner.companion.is_none());
         // One without the other is no build for Windows; the rest of the list stands.
         assert!(plan(&before, "0.7.0", Some(WINDOWS_KEY)).unwrap_err().contains("no build"));
         // An entry off in any way spoils the list for every Beacon, the released ones as
@@ -3040,6 +3040,43 @@ mod tests {
         bad["assets"]["windows-x86_64-run"]["url"] = json!("https://example.com/rex-duo-helperw.exe");
         assert!(released::Manifest::parse(bad.to_string().as_bytes()).is_err());
         assert!(Manifest::parse(bad.to_string().as_bytes()).is_err());
+    }
+
+    /// The check Relay/release.sh runs on every list it writes, before anything is signed or
+    /// published (`PTERON_RELEASE_LIST`: the list's path). Every released Beacon reads it, as
+    /// `released` reads it (Relay/released-readers.py holds that reader to each tag's), and so
+    /// does this one, entry for entry; the entries released Beacons take are there and lead each
+    /// macOS and Linux Beacon to a file; Windows's two come as a pair; and the installer for
+    /// Windows the list names is a file of the release, under the releases' address.
+    #[test]
+    #[ignore = "Relay/release.sh runs it on the list it writes"]
+    fn released_beacons_take_the_release_list() {
+        let path = std::env::var("PTERON_RELEASE_LIST").expect("PTERON_RELEASE_LIST names the list to check");
+        let data = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let old = released::Manifest::parse(&data).unwrap_or_else(|e| panic!("released Beacons (0.3.0 to 0.7.0) refuse the list: {e}"));
+        let new = Manifest::parse(&data).unwrap_or_else(|e| panic!("this Beacon refuses the list: {e}"));
+        assert_eq!((&new.version, &new.min_version, new.expires_at, new.next_key), (&old.version, &old.min_version, old.expires_at, old.next_key));
+        assert_eq!(as_released(&new.assets), old.assets, "released Beacons read other entries than this one");
+        for key in [MAC_KEY, MAC_BEACON_KEY, MAC_APP_KEY, "linux-x86_64", "linux-aarch64"] {
+            assert!(old.assets.contains_key(key), "the list has no {key} entry, which released Beacons take");
+        }
+        for (os, arch) in [("macos", "aarch64"), ("linux", "x86_64"), ("linux", "aarch64")] {
+            assert!(matches!(plan(&new, "0.0.1", platform_key(os, arch)), Ok(Plan::Update { .. })), "no build for {os} {arch}");
+        }
+        // Lists from before Windows (one that --resign signs again) have neither of what follows.
+        let windows = new.assets.contains_key(WINDOWS_KEY);
+        assert_eq!(windows, new.assets.contains_key(WINDOWS_RUN_KEY), "one of Windows's two programs without the other");
+        if windows {
+            assert!(matches!(plan(&new, "0.0.1", platform_key("windows", "x86_64")), Ok(Plan::Update { .. })), "no build for Windows");
+        }
+        let v: Value = serde_json::from_slice(&data).unwrap();
+        let (url, sha) = (v.str("windows_install_url"), v.str("windows_install_sha256"));
+        assert_eq!(url.is_some(), windows, "Windows's programs and installer come together");
+        assert_eq!(sha.is_some(), windows, "Windows's programs and installer come together");
+        if let (Some(url), Some(sha)) = (url, sha) {
+            assert!(release_url_ok(url) && url.ends_with(&format!("/helper-v{}/install.ps1", new.version)), "windows_install_url is not install.ps1 of this release: {url}");
+            assert!(sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)), "windows_install_sha256 is no SHA-256: {sha}");
+        }
     }
 
     #[test]
@@ -4268,7 +4305,7 @@ mod tests {
         ])
         .await;
         let entry = |name: &str, data: &str, sha: &str| Asset { url: format!("{base}/{name}"), sha256: sha.into(), size: data.len() as u64, companion: None };
-        let asset = Asset { companion: Some(Box::new(entry("rex-duo-helperw-windows-x86_64.exe", runner, &r_sha))), ..entry("rex-duo-helper-windows-x86_64.exe", console, &c_sha) };
+        let asset = Asset { companion: Some(Box::new(entry("rex-duo-helper-windows-x86_64-run.exe", runner, &r_sha))), ..entry("rex-duo-helper-windows-x86_64.exe", console, &c_sha) };
         let (place, state) = (&place, &state);
         let stage = |asset: Asset| async move { stage_windows(loopback_origin(), place, state, vec![public], "0.8.1", "windows-x86_64", &asset).await };
         let record = state.join(pair::RECORD_FILE);
@@ -4293,7 +4330,7 @@ mod tests {
         // replaces it once the old one has stopped.
         stage(asset.clone()).await.unwrap();
         assert_eq!((read(dir.join(WINDOWS_CONSOLE)), read(dir.join(WINDOWS_RUNNER))), (console.into(), "old runner".into()));
-        assert_eq!(seen.lock().unwrap()[asked + 3].path, "/rex-duo-helperw-windows-x86_64.exe.sig");
+        assert_eq!(seen.lock().unwrap()[asked + 3].path, "/rex-duo-helper-windows-x86_64-run.exe.sig");
         assert_eq!(names_in(&dir), ["rex-duo-helper.exe", "rex-duo-helper.exe.previous", "rex-duo-helperw.exe", "rex-duo-helperw.exe.new", "rex-duo-helperw.exe.previous"]);
         assert_eq!((read(dir.join("rex-duo-helper.exe.previous")), read(dir.join("rex-duo-helperw.exe.previous"))), ("old console".into(), "old runner".into()));
         let rec = pair::Record::parse(&std::fs::read(&record).unwrap()).unwrap();
@@ -4588,7 +4625,7 @@ mod tests {
         let sig = |platform: &str, sha: &str| canned(200, &String::from_utf8(sign(&key, binary_message(&version, platform, sha).as_bytes())).unwrap());
         let (base, _) = serve(vec![file(&console), sig("windows-x86_64", &c_sha), file(&runner), sig("windows-x86_64-run", &r_sha)]).await;
         let entry = |name: &str, bytes: &[u8], sha: &str| Asset { url: format!("{base}/{name}"), sha256: sha.into(), size: bytes.len() as u64, companion: None };
-        let asset = Asset { companion: Some(Box::new(entry("rex-duo-helperw-windows-x86_64.exe", &runner, &r_sha))), ..entry("rex-duo-helper-windows-x86_64.exe", &console, &c_sha) };
+        let asset = Asset { companion: Some(Box::new(entry("rex-duo-helper-windows-x86_64-run.exe", &runner, &r_sha))), ..entry("rex-duo-helper-windows-x86_64.exe", &console, &c_sha) };
         stage_windows(loopback_origin(), &place, &state, vec![public], &version, "windows-x86_64", &asset).await.unwrap();
         // The old background run starts the finisher after it staged, with its own id.
         let args = windows_finisher_args(&version, None, u32::try_from(old.pid).unwrap(), old.created);
@@ -5080,15 +5117,17 @@ mod tests {
         assert_eq!(accept_manifest(&data, &sig, &keys, None, m.expires_at).unwrap_err().problem, Problem::Expired);
         // Each key alone accepts it or not, and exactly one of the two signed it.
         assert_eq!(keys.iter().filter(|k| accept_manifest(&data, &sig, &[**k], None, now() as i64).is_ok()).count(), 1);
-        for platform in ["linux-x86_64", "linux-aarch64"] {
+        let signed = ["linux-x86_64", "linux-aarch64", WINDOWS_KEY, WINDOWS_RUN_KEY];
+        for platform in signed {
             let asset = &m.assets[platform];
             let name = asset.url.rsplit('/').next().unwrap();
             let (file, sig) = (read(name), read(&format!("{name}.sig")));
             assert_eq!((file.len() as u64, sha256(&file)), (asset.size, asset.sha256.clone()), "{platform}");
             assert_eq!(verify_signatures(&keys, binary_message(&m.version, platform, &asset.sha256).as_bytes(), &sig), Ok(()), "{platform}");
-            // Not for the other platform, another version, or the bytes alone.
-            let other = if platform == "linux-x86_64" { "linux-aarch64" } else { "linux-x86_64" };
-            assert!(verify_signatures(&keys, binary_message(&m.version, other, &asset.sha256).as_bytes(), &sig).is_err());
+            // Not for another platform, another version, or the bytes alone.
+            for other in signed.iter().filter(|o| **o != platform) {
+                assert!(verify_signatures(&keys, binary_message(&m.version, other, &asset.sha256).as_bytes(), &sig).is_err(), "{platform} as {other}");
+            }
             assert!(verify_signatures(&keys, binary_message("0.0.1", platform, &asset.sha256).as_bytes(), &sig).is_err());
             assert!(verify_signatures(&keys, &file, &sig).is_err());
         }
@@ -5104,8 +5143,16 @@ mod tests {
             let file = read(asset.url.rsplit('/').next().unwrap());
             assert_eq!((file.len() as u64, sha256(&file)), (asset.size, asset.sha256.clone()), "{}", asset.url);
         }
-        assert_eq!(m.assets.len(), 5);
+        assert_eq!(m.assets.len(), 7);
         assert_eq!(plan(&m, "0.0.1", mac), Ok(Plan::Update { version: m.version.clone(), asset: third.clone() }));
+        // Windows's two programs, as one update, and the installer the list names beside them.
+        let Ok(Plan::Update { asset: console, .. }) = plan(&m, "0.0.1", platform_key("windows", "x86_64")) else { panic!("no build for Windows") };
+        assert!(console.url.ends_with(&format!("/helper-v{}/rex-duo-helper-windows-x86_64.exe", m.version)), "{}", console.url);
+        assert!(console.companion.as_ref().is_some_and(|run| run.url.ends_with(&format!("/helper-v{}/rex-duo-helper-windows-x86_64-run.exe", m.version))));
+        let listed: Value = serde_json::from_slice(&data).unwrap();
+        let script = read("install.ps1");
+        assert_eq!(listed.str("windows_install_url"), Some(format!("{RELEASE_PREFIX}helper-v{}/install.ps1", m.version).as_str()));
+        assert_eq!(listed.str("windows_install_sha256"), Some(sha256(&script).as_str()));
     }
 
     #[test]

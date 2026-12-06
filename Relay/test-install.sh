@@ -25,7 +25,9 @@
 #
 # Runs on a Mac (release.sh needs ditto and plutil) with openssl 3 (OPENSSL, or Homebrew's) and
 # python3. With cargo on PATH, the helper's own code checks the same release too
-# (SKIP_HELPER_CHECK=1 leaves that out). With a Developer ID build in dist/release, the real
+# (SKIP_HELPER_CHECK=1 leaves that out), and release.sh's own check of each list with the
+# readers of released Beacons runs (it needs the helper-v tags). With a Developer ID build in
+# dist/release, the real
 # codesign and spctl judge it. KEEP_BOX=1 keeps the temporary folder to look at.
 set -euo pipefail
 
@@ -147,6 +149,9 @@ NEXT="$(public next)"
 # Copies of the scripts that trust those keys instead of the published ones.
 cp "$here/release.sh" "$relay/release.sh"
 cp "$here/release-list.py" "$relay/release-list.py"
+# install.ps1 with the same keys, as release.sh requires; the address stays the published one.
+sed -e "s|^    \$PrimaryKey = .*|    \$PrimaryKey = '$PRIMARY'|" -e "s|^    \$RecoveryKey = .*|    \$RecoveryKey = '$RECOVERY'|" "$here/install.ps1" > "$relay/install.ps1"
+[[ "$(diff "$here/install.ps1" "$relay/install.ps1" | grep -c '^>')" == 2 ]] || fail "install.ps1 does not have the two key lines release.sh reads"
 sed -e "s|^PRIMARY_KEY=.*|PRIMARY_KEY=\"$PRIMARY\"|" -e "s|^RECOVERY_KEY=.*|RECOVERY_KEY=\"$RECOVERY\"|" "$setup" > "$relay/setup.sh"
 printf '# test keys\nprimary  %s\nrecovery %s\n' "$PRIMARY" "$RECOVERY" > "$relay/update-key.pub"
 printf '[package]\nname = "rex-duo-helper"\nversion = "9.8.7"\n' > "$relay/Cargo.toml"
@@ -196,6 +201,9 @@ fake_helper 9.8.7 "$relay/dist/rex-duo-helper-linux-x86_64" "for x86_64"
 fake_helper 9.8.7 "$relay/dist/rex-duo-helper-linux-aarch64" "for aarch64, a little longer"
 fake_app "$box/app" 9.8.7
 zip_app "$box/app" "$relay/dist/Beacon-macOS.zip"
+# Windows's two programs: anything that starts as a Windows program does.
+printf 'MZ console program 9.8.7\n' > "$relay/dist/rex-duo-helper-windows-x86_64.exe"
+printf 'MZ background run 9.8.7, a little longer\n' > "$relay/dist/rex-duo-helper-windows-x86_64-run.exe"
 
 # A setting for one run is exported in a subshell around the call: placed before the call
 # itself it would stay set afterwards when sh runs this file.
@@ -206,7 +214,11 @@ release() { # release <key name> [options]: runs the copy of release.sh; other s
   # one: nothing is downloaded here. Before the first there is none.
   local list="$relay/dist/release/manifest.json"
   [[ -f "$list" ]] || list=none
-  (cd "$relay" && PTERON_TEST_HOME="$box/h/release" UPDATE_KEY="$box/$key.key" PUBLISHED_LIST="${PUBLISHED_LIST:-$list}" ./release.sh "$@")
+  # The check with the readers of released Beacons runs on this crate, with cargo.
+  local readers=1
+  if [[ "${SKIP_HELPER_CHECK:-}" == 1 ]] || ! command -v cargo >/dev/null 2>&1; then readers=0; fi
+  (cd "$relay" && PTERON_TEST_HOME="$box/h/release" UPDATE_KEY="$box/$key.key" PUBLISHED_LIST="${PUBLISHED_LIST:-$list}" \
+    BEACON_CRATE="$here" READERS_CHECK="$readers" ./release.sh "$@")
 }
 sign_with() { # sign_with <key name> <file> <signature file>
   "$OPENSSL" pkeyutl -sign -inkey "$box/$1.key" -rawin -in "$2" | "$OPENSSL" base64 -A > "$3"
@@ -224,8 +236,12 @@ verifies() { # verifies <base64 key> <file> <signature file>: the first line of 
 # release.sh: builds the release (nothing is published without --publish).
 release primary --skip-build > "$box/release.log" 2>&1 || { cat "$box/release.log" >&2; fail "release.sh --skip-build"; }
 grep -q "Nothing was published" "$box/release.log" || fail "release.sh did not say it published nothing"
+if [[ "${SKIP_HELPER_CHECK:-}" != 1 ]] && command -v cargo >/dev/null 2>&1; then
+  grep -qF "Every released Beacon and this one read it." "$box/release.log" || fail "release.sh did not check the list with the readers of released Beacons: $(cat "$box/release.log")"
+  ok "release.sh: the readers of released Beacons and this one read the list before it is signed"
+fi
 out="$relay/dist/release"
-for f in manifest.json manifest.json.sig install.sh THIRD_PARTY_LICENSES.txt Beacon-macOS.zip Rex-DUO-Beacon.zip Rex-DUO-Helper.zip rex-duo-helper-linux-x86_64 rex-duo-helper-linux-x86_64.sig rex-duo-helper-linux-aarch64 rex-duo-helper-linux-aarch64.sig; do
+for f in manifest.json manifest.json.sig install.sh install.ps1 THIRD_PARTY_LICENSES.txt Beacon-macOS.zip Rex-DUO-Beacon.zip Rex-DUO-Helper.zip rex-duo-helper-linux-x86_64 rex-duo-helper-linux-x86_64.sig rex-duo-helper-linux-aarch64 rex-duo-helper-linux-aarch64.sig rex-duo-helper-windows-x86_64.exe rex-duo-helper-windows-x86_64.exe.sig rex-duo-helper-windows-x86_64-run.exe rex-duo-helper-windows-x86_64-run.exe.sig; do
   [[ -s "$out/$f" ]] || fail "release.sh did not write $f"
 done
 # install.sh is setup.sh with the two values for a run by hand on a Mac, and nothing else.
@@ -257,16 +273,19 @@ assert marked.sub("", before) == marked.sub("", after)
 PY
 }
 manifest_check() { # manifest_check <days>
-  python3 - "$out/manifest.json" "$1" <<'PY'
+  python3 - "$out/manifest.json" "$1" "$(sha "$out/install.ps1")" <<'PY'
 import datetime, json, re, sys
 m = json.load(open(sys.argv[1]))
 days = int(sys.argv[2])
-assert list(m) == ["version", "min_version", "released_at", "expires_at", "next_key", "assets"], list(m)
+assert list(m) == ["version", "min_version", "released_at", "expires_at", "next_key", "windows_install_url", "windows_install_sha256", "assets"], list(m)
+# Windows's installer: this release's copy, by its SHA-256, and no entry of "assets".
+assert m["windows_install_url"] == "https://github.com/theabecaster/rexduo/releases/download/helper-v9.8.7/install.ps1", m
+assert m["windows_install_sha256"] == sys.argv[3], m
 assert m["version"] == "9.8.7" and m["min_version"] == "9.8.7" and m["next_key"] is None, m
 stamp = "%Y-%m-%dT%H:%M:%SZ"
 life = datetime.datetime.strptime(m["expires_at"], stamp) - datetime.datetime.strptime(m["released_at"], stamp)
 assert datetime.timedelta(days=days - 1, hours=23) < life <= datetime.timedelta(days=days, minutes=5), life
-assert set(m["assets"]) == {"macos-universal", "macos-universal-beacon", "macos-app", "linux-x86_64", "linux-aarch64"}
+assert set(m["assets"]) == {"macos-universal", "macos-universal-beacon", "macos-app", "linux-x86_64", "linux-aarch64", "windows-x86_64", "windows-x86_64-run"}
 for a in m["assets"].values():
     assert set(a) == {"url", "sha256", "size"} and re.fullmatch(r"[0-9a-f]{64}", a["sha256"]) and a["size"] > 0, a
 # The entries the updaters of versions 0.3.0 and 0.3.1 read name the zips with the folders they
@@ -274,11 +293,14 @@ for a in m["assets"].values():
 assert m["assets"]["macos-universal"]["url"].endswith("/helper-v9.8.7/Rex-DUO-Helper.zip"), m["assets"]
 assert m["assets"]["macos-universal-beacon"]["url"].endswith("/helper-v9.8.7/Rex-DUO-Beacon.zip"), m["assets"]
 assert m["assets"]["macos-app"]["url"].endswith("/helper-v9.8.7/Beacon-macOS.zip"), m["assets"]
-assert len({a["sha256"] for a in m["assets"].values()}) == 5, m["assets"]
+assert m["assets"]["windows-x86_64"]["url"].endswith("/helper-v9.8.7/rex-duo-helper-windows-x86_64.exe"), m["assets"]
+assert m["assets"]["windows-x86_64-run"]["url"].endswith("/helper-v9.8.7/rex-duo-helper-windows-x86_64-run.exe"), m["assets"]
+assert len({a["sha256"] for a in m["assets"].values()}) == 7, m["assets"]
 PY
 }
 manifest_check 180 || fail "the manifest does not have the agreed fields"
-ok "release.sh: manifest has version, min_version, expires_at (180 days), next_key and five assets, the Mac app under its three entries"
+cmp -s "$relay/install.ps1" "$out/install.ps1" || fail "release.sh changed install.ps1 on its way into the release"
+ok "release.sh: manifest has version, min_version, expires_at (180 days), next_key, Windows's installer and seven assets, the Mac app under its three entries"
 # The three zips hold one app, each alone, under the folder name its entry stands for.
 zips_check() {
   local zip folder
@@ -306,7 +328,14 @@ x86_sha="$(sha "$x86")"
 printf 'rex-duo-helper|9.8.7|linux-x86_64|%s' "$x86_sha" > "$box/text"
 verifies "$PRIMARY" "$box/text" "$x86.sig" || fail "the binary signature is not over rex-duo-helper|<version>|<platform>|<sha256>"
 if verifies "$PRIMARY" "$x86" "$x86.sig"; then fail "the binary signature still verifies over the file's bytes"; fi
-ok "release.sh: a Linux signature covers version, platform and hash"
+# A Windows program's signature names its entry: the file's name without rex-duo-helper- and .exe.
+for entry in windows-x86_64 windows-x86_64-run; do
+  printf 'rex-duo-helper|9.8.7|%s|%s' "$entry" "$(sha "$out/rex-duo-helper-$entry.exe")" > "$box/text-$entry"
+  verifies "$PRIMARY" "$box/text-$entry" "$out/rex-duo-helper-$entry.exe.sig" || fail "the signature of rex-duo-helper-$entry.exe is not over rex-duo-helper|9.8.7|$entry|<sha256>"
+done
+printf 'rex-duo-helper|9.8.7|windows-x86_64.exe|%s' "$(sha "$out/rex-duo-helper-windows-x86_64.exe")" > "$box/text-exe"
+if verifies "$PRIMARY" "$box/text-exe" "$out/rex-duo-helper-windows-x86_64.exe.sig"; then fail "a Windows signature names the file, .exe and all, not its entry"; fi
+ok "release.sh: a Linux or Windows signature covers version, entry and hash"
 
 # The fixtures for the app's tests: the same list, signed by a key that is not a release key.
 fx="$out/fixtures"
@@ -407,7 +436,7 @@ ok "release.sh: MIN_VERSION sets min_version and EXPIRES_DAYS the expiry"
 python3 - "$out/manifest.json" <<'PY' || fail "a release list has more fields than it should"
 import json, sys
 m = json.load(open(sys.argv[1]))
-assert list(m) == ["version", "min_version", "released_at", "expires_at", "next_key", "assets"], list(m)
+assert list(m) == ["version", "min_version", "released_at", "expires_at", "next_key", "windows_install_url", "windows_install_sha256", "assets"], list(m)
 PY
 ok "release.sh: a new release list has no desk switch"
 # The app in the zip must be in a folder of the name it gives itself, which its Info.plist
@@ -437,7 +466,24 @@ ok "release.sh: refuses an app that is not alone in its zip, or not called what 
 sed "s|^RECOVERY_KEY=.*|RECOVERY_KEY=\"$NEXT\"|" "$relay/setup.sh" > "$box/setup.other" && cp "$box/setup.other" "$relay/setup.sh"
 if release primary --skip-build > "$box/refused.log" 2>&1; then fail "release.sh released a setup.sh with other keys than update-key.pub"; fi
 grep -q "setup.sh carries a different recovery key" "$box/refused.log" || fail "release.sh refused setup.sh for another reason: $(cat "$box/refused.log")"
-ok "release.sh: refuses when setup.sh and update-key.pub disagree"
+cp "$box/setup.before" "$relay/setup.sh"
+cp "$relay/install.ps1" "$box/install.ps1.before"
+sed "s|^    \$PrimaryKey = .*|    \$PrimaryKey = '$NEXT'|" "$box/install.ps1.before" > "$relay/install.ps1"
+if release primary --skip-build > "$box/refused.log" 2>&1; then fail "release.sh released an install.ps1 with other keys than update-key.pub"; fi
+grep -q "install.ps1 carries a different primary key" "$box/refused.log" || fail "release.sh refused install.ps1 for another reason: $(cat "$box/refused.log")"
+sed "s|github.com/theabecaster/rexduo/releases|github.com/someone/else/releases|" "$box/install.ps1.before" > "$relay/install.ps1"
+if release primary --skip-build > "$box/refused.log" 2>&1; then fail "release.sh released an install.ps1 that downloads from elsewhere"; fi
+grep -q "install.ps1 names another address" "$box/refused.log" || fail "release.sh refused install.ps1 for another reason: $(cat "$box/refused.log")"
+{ cat "$box/install.ps1.before"; printf '# caf\303\251\n'; } > "$relay/install.ps1"
+if release primary --skip-build > "$box/refused.log" 2>&1; then fail "release.sh released an install.ps1 that is not pure ASCII"; fi
+grep -q "install.ps1 must be pure ASCII" "$box/refused.log" || fail "release.sh refused install.ps1 for another reason: $(cat "$box/refused.log")"
+cp "$box/install.ps1.before" "$relay/install.ps1"
+cp "$relay/dist/rex-duo-helper-windows-x86_64-run.exe" "$box/run.before"
+printf 'not a program\n' > "$relay/dist/rex-duo-helper-windows-x86_64-run.exe"
+if release primary --skip-build > "$box/refused.log" 2>&1; then fail "release.sh released a Windows file that is no Windows program"; fi
+grep -q "is not a Windows program" "$box/refused.log" || fail "release.sh refused the Windows file for another reason: $(cat "$box/refused.log")"
+cp "$box/run.before" "$relay/dist/rex-duo-helper-windows-x86_64-run.exe"
+ok "release.sh: refuses when setup.sh or install.ps1 and update-key.pub disagree, an install.ps1 that is not pure ASCII or downloads from elsewhere, and a Windows file that is no program"
 
 # MARK: The committed fixtures (Relay/fixtures, written by tests-setup/make-fixtures.sh)
 

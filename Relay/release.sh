@@ -13,7 +13,10 @@
 #
 # What a release is (the helper's updater, the phone app and setup.sh rely on every part):
 #   - a GitHub release tagged helper-v<version> with the Mac app (zipped, three times), the two
-#     Linux binaries and a signature beside each Linux binary. The Mac app is one signed,
+#     Linux binaries, Windows's two programs (rex-duo-helper-windows-x86_64.exe, the console
+#     program, and rex-duo-helper-windows-x86_64-run.exe, the background run), a signature beside
+#     each Linux and Windows file, and install.ps1, Windows's installer (Relay/install.ps1,
+#     unchanged). The Mac app is one signed,
 #     notarized bundle in three zips, one for each folder name it has had:
 #       Beacon-macOS.zip    holds it as "<name>.app", the manifest's macos-app entry, which the
 #                           installer, the phone app and the helper's updater take;
@@ -25,17 +28,19 @@
 #     them by name. A bundle's folder name is no part of its code signature, and the app gives
 #     itself its name once it runs (src/rename.rs). What it is called is asked of the bundle's
 #     own binary (`rex-duo-helper brand`), which runs nothing else;
-#   - the release tagged helper-latest, which only ever holds manifest.json, manifest.json.sig and
-#     install.sh, so their addresses never change. install.sh is Relay/setup.sh under the name
+#   - the release tagged helper-latest, which only ever holds manifest.json, manifest.json.sig,
+#     install.sh and install.ps1, so their addresses never change. install.sh is Relay/setup.sh under the name
 #     people run it by, with two values written in: the release's version and the list's expiry
 #     date. Run by hand on a Mac, it installs nothing older and nothing after that date. They
 #     go into that copy only: Relay/setup.sh, which the app carries, is read and never changed.
 #     The copy's SHA-256 is printed and written into docs/helper.md between the install-sha
 #     markers, for people who check the script before they run it. Commit that with the release.
 #
-# The manifest (the release list) is signed as a file. A Linux binary's signature covers the text
+# The manifest (the release list) is signed as a file. A Linux or Windows file's signature covers
+# the text
 #   rex-duo-helper|<version>|<platform>|<sha256 of the file>
-# so a signed file can't be served as another version or for another architecture. Both are made
+# so a signed file can't be served as another version or for another architecture. <platform>
+# is the file's entry in the list: its name without `rex-duo-helper-` and `.exe`. Both are made
 # with the ed25519 key at UPDATE_KEY (default ~/.config/rexduo/helper-update.key), which must be
 # one of the two in Relay/update-key.pub: the primary key, or the recovery key. The Mac app is
 # signed and notarized by package.sh; the helper checks that with macOS's own tools.
@@ -54,6 +59,12 @@
 #                <name> takes one out (each may be given more than once); --enable of the last
 #                name leaves an empty list, which is what turns it back on. Beacons before
 #                0.7.0, the app and setup.sh don't read it. release-list.py writes it.
+#   windows_install_url, windows_install_sha256
+#                the address of this release's install.ps1 (under helper-v<version>, never
+#                helper-latest, so it can't change under the list) and its SHA-256. The phone
+#                app's bootstrap checks the script against them before it runs it. Top-level
+#                fields, not entries of "assets": released Beacons would take an entry as a
+#                file of theirs. Every older reader leaves a field it doesn't know.
 #   signed_at    beside disabled: when the list was signed, always later than the published
 #                list says. A Beacon takes `disabled` only from a list signed after the one it
 #                last took it from, so an older signed list played back can't turn anything
@@ -71,14 +82,26 @@
 #                key, signed with a key helpers already trust (the recovery key, if the primary
 #                is the one being replaced), then sign with the new key.
 #
+# Before a list is signed, the readers of the Beacons in the field read it (check_readers):
+# released-readers.py holds the reader the tests run to each released tag's, and
+# `cargo test released_beacons_take_the_release_list` runs the list through it and through this
+# Beacon's own. Either failing stops the run. READERS_CHECK=0 leaves it out of a run that
+# publishes nothing; --publish always runs it. BEACON_CRATE (default: this folder) is the crate
+# whose tests run it.
+#
 # Beside the release it writes Relay/dist/release/fixtures: the same list and one Linux
 # signature, signed by a key made on the spot and thrown away, with that key's public half in
 # test-key.pub. Tests of the app read them; they are never published.
 #
-# Needs: what package.sh needs, openssl 3 (OPENSSL, or Homebrew's), python3, and gh for --publish.
+# Needs: what package.sh needs, openssl 3 (OPENSSL, or Homebrew's), python3, git with the
+# helper-v tags, cargo, and gh for --publish.
 set -euo pipefail
 
 cd "$(dirname "$0")"
+# rustup's proxies, if cargo isn't already on PATH.
+command -v cargo >/dev/null || export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"
+BEACON_CRATE="${BEACON_CRATE:-$PWD}"
+READERS_CHECK="${READERS_CHECK:-1}"
 
 REPO="${REPO:-theabecaster/pteron}"
 UPDATE_KEY="${UPDATE_KEY:-$HOME/.config/rexduo/helper-update.key}"
@@ -152,6 +175,11 @@ case "$public" in
 esac
 grep -q "^PRIMARY_KEY=\"$PRIMARY\"$" setup.sh || die "setup.sh carries a different primary key than update-key.pub"
 grep -q "^RECOVERY_KEY=\"$RECOVERY\"$" setup.sh || die "setup.sh carries a different recovery key than update-key.pub"
+# install.ps1 carries them too, and the address releases are under, and is published as it is.
+grep -qxF "    \$PrimaryKey = '$PRIMARY'" install.ps1 || die "install.ps1 carries a different primary key than update-key.pub"
+grep -qxF "    \$RecoveryKey = '$RECOVERY'" install.ps1 || die "install.ps1 carries a different recovery key than update-key.pub"
+grep -qxF "function Get-BeaconBase { '$BASE' }" install.ps1 || die "install.ps1 names another address for releases than $BASE"
+! LC_ALL=C grep -q '[^[:print:][:space:]]' install.ps1 || die "install.ps1 must be pure ASCII: irm hands it to PowerShell as text"
 if [[ -n "$NEXT_KEY" ]]; then
   [[ "$(printf '%s' "$NEXT_KEY" | "$OPENSSL" base64 -d -A 2>/dev/null | wc -c | tr -d ' ')" == "32" && ${#NEXT_KEY} -eq 44 ]] \
     || die "NEXT_KEY must be the base64 of a 32-byte ed25519 public key"
@@ -182,9 +210,30 @@ verify() { # verify <file> <signature file>: against the committed public keys, 
   return 1
 }
 sha256_of() { "$OPENSSL" dgst -sha256 -r "$1" | cut -c 1-64; }
-# What a Linux binary's signature covers. No newline at the end.
+# What a Linux or Windows file's signature covers. No newline at the end.
 binary_text() { # binary_text <file> <platform> <out>
   printf 'rex-duo-helper|%s|%s|%s' "$VERSION" "$2" "$(sha256_of "$1")" > "$3"
+}
+# A signed file's entry in the list: its name without rex-duo-helper- and .exe.
+entry_of() { # entry_of <file name>
+  local entry="${1#rex-duo-helper-}"
+  printf '%s' "${entry%.exe}"
+}
+
+# check_readers <list>: what the Beacons in the field make of the list (see the top).
+check_readers() {
+  if [[ "$READERS_CHECK" == 0 && $PUBLISH -eq 0 ]]; then
+    echo "    Not checked with the readers of released Beacons (READERS_CHECK=0)."
+    return 0
+  fi
+  echo "==> Checking the list with the readers of released Beacons"
+  python3 "$BEACON_CRATE/released-readers.py" "$BEACON_CRATE" || die "the readers the check runs are not the released ones (above)"
+  command -v cargo >/dev/null 2>&1 || die "cargo is needed to check the list with the readers of released Beacons"
+  PTERON_RELEASE_LIST="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")" \
+    cargo test --quiet --locked --manifest-path "$BEACON_CRATE/Cargo.toml" --lib released_beacons_take_the_release_list -- --ignored > "$work/readers.log" 2>&1 \
+    || { cat "$work/readers.log" >&2; die "a released Beacon, or this one, would refuse the list (above). Nothing was signed."; }
+  grep -q '1 passed' "$work/readers.log" || { cat "$work/readers.log" >&2; die "the check of the list with the readers of released Beacons did not run"; }
+  echo "    Every released Beacon and this one read it."
 }
 
 OUT="dist/release"
@@ -297,6 +346,7 @@ with open(path, "w") as f:
     json.dump(manifest, f, indent=2)
     f.write("\n")
 PY
+  check_readers "$OUT/manifest.json"
   sign "$OUT/manifest.json" "$OUT/manifest.json.sig"
   verify "$OUT/manifest.json" "$OUT/manifest.json.sig" || die "the new signature of manifest.json does not verify"
   write_fixtures
@@ -327,8 +377,15 @@ fi
 
 ZIP_SRC="dist/Beacon-macOS.zip"
 LINUX=(rex-duo-helper-linux-x86_64 rex-duo-helper-linux-aarch64)
+# Windows's console program and its background run, in this order (the manifest's entries
+# windows-x86_64 and windows-x86_64-run).
+WINDOWS=(rex-duo-helper-windows-x86_64.exe rex-duo-helper-windows-x86_64-run.exe)
+SIGNED=("${LINUX[@]}" "${WINDOWS[@]}")
+INSTALLER_PS1="install.ps1"
 [[ -f "$ZIP_SRC" ]] || die "missing $ZIP_SRC (run without --skip-build)"
-for f in "${LINUX[@]}"; do [[ -f "dist/$f" ]] || die "missing dist/$f"; done
+for f in "${SIGNED[@]}"; do [[ -f "dist/$f" ]] || die "missing dist/$f"; done
+# A Windows program starts with MZ; anything else in its place would never run there.
+for f in "${WINDOWS[@]}"; do [[ "$(head -c 2 "dist/$f")" == MZ ]] || die "dist/$f is not a Windows program"; done
 
 rm -rf "$OUT"
 mkdir -p "$OUT"
@@ -355,7 +412,9 @@ for i in "${!EARLIER_ZIPS[@]}"; do
   /usr/bin/ditto "$work/app/$APP_DIR" "$work/old-$i/${EARLIER_APP_DIRS[$i]}"
   /usr/bin/ditto -c -k --keepParent "$work/old-$i/${EARLIER_APP_DIRS[$i]}" "$OUT/${EARLIER_ZIPS[$i]}"
 done
-for f in "${LINUX[@]}"; do cp "dist/$f" "$OUT/$f"; done
+for f in "${SIGNED[@]}"; do cp "dist/$f" "$OUT/$f"; done
+# Windows's installer goes out as it is, under the release's own tag.
+cp "$INSTALLER_PS1" "$OUT/$INSTALLER_PS1"
 # The notices of the crates in the binaries, and a stop for a crate whose terms are not listed.
 NOTICES="THIRD_PARTY_LICENSES.txt"
 python3 ./third-party-licenses.py "$OUT/$NOTICES" "$BEACON" || die "the crate licences could not be listed"
@@ -383,15 +442,15 @@ if /usr/bin/codesign --verify --deep --strict "${APPS[0]}" >/dev/null 2>&1; then
   done
 fi
 
-for f in "${LINUX[@]}"; do
-  binary_text "$OUT/$f" "${f#rex-duo-helper-}" "$work/$f.txt"
+for f in "${SIGNED[@]}"; do
+  binary_text "$OUT/$f" "$(entry_of "$f")" "$work/$f.txt"
   sign "$work/$f.txt" "$OUT/$f.sig"
 done
 
 # One field per line (indent=2): setup.sh reads this file with sed and awk.
-python3 - "$OUT" "$VERSION" "$BASE/$TAG" "$ZIP" "${EARLIER_ZIPS[0]}" "${EARLIER_ZIPS[1]}" "$MIN_VERSION" "$EXPIRES_AT" "$NEXT_KEY" "${LINUX[@]}" <<'PY'
+python3 - "$OUT" "$VERSION" "$BASE/$TAG" "$ZIP" "${EARLIER_ZIPS[0]}" "${EARLIER_ZIPS[1]}" "$MIN_VERSION" "$EXPIRES_AT" "$NEXT_KEY" "$INSTALLER_PS1" "${SIGNED[@]}" <<'PY'
 import datetime, hashlib, json, os, sys
-out, version, base, zip_name, beacon_zip_name, helper_zip_name, min_version, expires_at, next_key, *linux = sys.argv[1:]
+out, version, base, zip_name, beacon_zip_name, helper_zip_name, min_version, expires_at, next_key, installer, *signed = sys.argv[1:]
 
 def number(v):
     return tuple(int(part) for part in v.split("."))
@@ -410,14 +469,20 @@ def asset(name):
 # updater looks for. Both take every entry of "assets" that has these three fields, so the
 # entries sit side by side. macos-app is the one everything newer takes.
 assets = {"macos-universal": asset(helper_zip_name), "macos-universal-beacon": asset(beacon_zip_name), "macos-app": asset(zip_name)}
-for name in linux:
-    assets[name.removeprefix("rex-duo-helper-")] = asset(name)
+# Linux's and Windows's files under their entry: the name without rex-duo-helper- and .exe.
+for name in signed:
+    assets[name.removeprefix("rex-duo-helper-").removesuffix(".exe")] = asset(name)
+script = asset(installer)
 manifest = {
     "version": version,
     "min_version": min_version,
     "released_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     "expires_at": expires_at,
     "next_key": next_key or None,
+    # Windows's installer, which the app's bootstrap checks before it runs it. Not an entry of
+    # "assets": a released Beacon would take any entry there as a file of its own.
+    "windows_install_url": script["url"],
+    "windows_install_sha256": script["sha256"],
 }
 manifest["assets"] = assets
 with open(os.path.join(out, "manifest.json"), "w") as f:
@@ -430,15 +495,18 @@ python3 ./release-list.py release "$OUT/manifest.json" "$carried" "$DISABLE" "$E
 if grep -q '^  "disabled": ' "$OUT/manifest.json"; then
   echo "    Turned off in every Beacon that reads it: $(python3 -c 'import json, sys; print(", ".join(json.load(open(sys.argv[1]))["disabled"]) or "nothing")' "$OUT/manifest.json")."
 fi
+check_readers "$OUT/manifest.json"
 sign "$OUT/manifest.json" "$OUT/manifest.json.sig"
 
 # Everything again, from the files as they will be published and the committed public keys.
 verify "$OUT/manifest.json" "$OUT/manifest.json.sig" || die "the signature of manifest.json does not verify"
-for f in "${LINUX[@]}"; do
-  binary_text "$OUT/$f" "${f#rex-duo-helper-}" "$work/$f.check"
+for f in "${SIGNED[@]}"; do
+  binary_text "$OUT/$f" "$(entry_of "$f")" "$work/$f.check"
   verify "$work/$f.check" "$OUT/$f.sig" || die "the signature of $f does not verify"
   grep -q "\"sha256\": \"$(sha256_of "$OUT/$f")\"" "$OUT/manifest.json" || die "manifest.json does not name the hash of $f"
 done
+grep -qxF "  \"windows_install_sha256\": \"$(sha256_of "$OUT/$INSTALLER_PS1")\"," "$OUT/manifest.json" || die "manifest.json does not name the hash of $INSTALLER_PS1"
+cmp -s "$INSTALLER_PS1" "$OUT/$INSTALLER_PS1" || die "$INSTALLER_PS1 changed on its way into the release"
 for f in "$ZIP" "${EARLIER_ZIPS[@]}"; do
   grep -q "\"sha256\": \"$(sha256_of "$OUT/$f")\"" "$OUT/manifest.json" || die "manifest.json does not name the hash of $f"
 done
@@ -461,18 +529,23 @@ done
 if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
   die "$TAG is already released. Raise the version in Cargo.toml."
 fi
+# Every file of the release: the three zips, each signed file and its signature, Windows's
+# installer and the notices.
+UPLOAD=("$OUT/$ZIP" "$OUT/${EARLIER_ZIPS[0]}" "$OUT/${EARLIER_ZIPS[1]}")
+for f in "${SIGNED[@]}"; do UPLOAD+=("$OUT/$f" "$OUT/$f.sig"); done
+UPLOAD+=("$OUT/$INSTALLER_PS1" "$OUT/$NOTICES")
 
 echo "==> Publishing $TAG to $REPO"
 # The files first. Helpers only learn of them from the manifest, which goes up last.
 gh release create "$TAG" --repo "$REPO" --title "$BEACON $VERSION" --latest \
   --notes "$BEACON $VERSION. Install steps: https://github.com/$REPO/blob/main/docs/helper.md" \
-  "$OUT/$ZIP" "$OUT/${EARLIER_ZIPS[0]}" "$OUT/${EARLIER_ZIPS[1]}" "$OUT/${LINUX[0]}" "$OUT/${LINUX[0]}.sig" "$OUT/${LINUX[1]}" "$OUT/${LINUX[1]}.sig" "$OUT/$NOTICES"
+  "${UPLOAD[@]}"
 
 if ! gh release view helper-latest --repo "$REPO" >/dev/null 2>&1; then
   gh release create helper-latest --repo "$REPO" --title "$BEACON: latest version" --latest=false \
     --notes "Holds only the list of the current $BEACON release and the installer. Installed copies, the ${BEACON% Beacon} app and install.sh read them from here. Downloads are in the newest helper-v release."
 fi
-gh release upload helper-latest --repo "$REPO" --clobber "$OUT/install.sh"
+gh release upload helper-latest --repo "$REPO" --clobber "$OUT/install.sh" "$OUT/$INSTALLER_PS1"
 # The signature before the manifest: a helper that reads the new manifest finds its signature.
 gh release upload helper-latest --repo "$REPO" --clobber "$OUT/manifest.json.sig"
 gh release upload helper-latest --repo "$REPO" --clobber "$OUT/manifest.json"
