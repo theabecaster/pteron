@@ -190,7 +190,7 @@ struct WindowsSetupTests {
     @Test func theCodeIsTypedOnlyWhileBeaconIsInFrontAsTheBlocksPowerShellsChild() {
         #expect(WindowsCodeGate.allows(process: Self.reply()) == 4410)
         // Windows doesn't care about case, nor does the gate.
-        let upper = Self.reply(front: Self.program(4410, "REX-DUO-HELPER.EXE", Self.beaconPath.uppercased()),
+        let upper = Self.reply(front: Self.program(4410, WindowsCodeGate.program.uppercased(), Self.beaconPath.uppercased()),
                                child: Self.program(3120, "PowerShell.exe", Self.shellPath.lowercased()))
         #expect(WindowsCodeGate.allows(process: upper) == 4410)
 
