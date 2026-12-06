@@ -186,7 +186,11 @@ expired list (and suggests checking the clock), downloads `windows-x86_64` and
 `windows-x86_64-run`, checks each one's size, SHA-256 and `.sig`, copies them to
 `%LOCALAPPDATA%\Programs\Pteron Beacon` as `rex-duo-helper.exe` and `rex-duo-helperw.exe`, and
 runs `rex-duo-helper.exe install` there (stopping an installed Beacon first with its own
-`uninstall`). `-Uninstall` removes everything again; `-DryRun [-Session ID]` installs a
+`uninstall`). Before it stops Beacon it takes Beacon's own update lock (`update.lock` in the
+state folder, by Beacon's rules: a lock whose process is gone or that is older than 30 minutes
+is taken over), waiting up to 3 minutes while an update runs or its finisher has yet to take
+the lock over, and it holds the lock until the new Beacon runs, so no update and no recovery of
+one acts on the programs meanwhile. `-Uninstall` removes everything again; `-DryRun [-Session ID]` installs a
 Beacon that sends nothing, for trying it. From the phone the app runs the same script through
 `install-bootstrap.ps1`, with what it verified (docs/helper.md, Windows). Without the script,
 keep the two programs, `rex-duo-helper.exe` and `rex-duo-helperw.exe`, in one folder of your

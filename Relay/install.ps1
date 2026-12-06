@@ -39,7 +39,8 @@
 # records (id and app `rexduo-setup`), as Relay/setup.sh writes them. Exit codes (with -Exit;
 # run by hand it never ends the PowerShell it runs in): 0 done, 10 arguments or setup code,
 # 11 no build for this computer, 13 network, 14 a check failed, 15 could not write, stop or
-# delete something, 16 another install or removal is running, or Beacon is updating itself,
+# delete something, 16 another install or removal is running, or Beacon kept updating itself
+# for 3 minutes (the installer takes Beacon's update lock before it changes anything),
 # 17 installed but not started, 22 Windows security blocked or removed a download, 23 this
 # PowerShell can't run the installer (Constrained Language mode, or older than 5.1).
 #
@@ -87,9 +88,10 @@ function Get-BeaconNames {
         MaxAsset = 67108864
         MaxList = 65536
         MaxSig = 2048
-        # How long Beacon has to report that it runs, and an update of its own to end.
+        # How long Beacon has to report that it runs, and an update of its own to end (a
+        # background run gives the update's finisher 90 s to take over, then it finishes).
         WaitSeconds = 20
-        UpdateSeconds = 30
+        UpdateSeconds = 180
     }
 }
 
@@ -422,22 +424,89 @@ function Enter-BeaconLock {
     $m
 }
 
-# True while Beacon is in the middle of an update: its lock in the state folder names a process
-# that runs, and is younger than 30 minutes.
-function Test-BeaconUpdating([string]$State) {
-    $lock = Join-Path $State 'update.lock'
-    if (-not (Test-Path -LiteralPath $lock -PathType Leaf) -or (Test-BeaconLink $lock)) { return $false }
-    try { $text = [System.IO.File]::ReadAllText($lock).Trim() } catch { return $false }
-    if ($text -notmatch '^[1-9][0-9]{0,9}$') { return $false }
-    if (-not (Get-Process -Id ([int]$text) -ErrorAction SilentlyContinue)) { return $false }
-    ((Get-Date) - (Get-Item -LiteralPath $lock -Force).LastWriteTime).TotalMinutes -lt 30
+# MARK: Beacon's own updates
+
+# Beacon updates itself under update.lock in its state folder (src/update.rs, UpdateLock): a
+# file made only where there is none, which holds the id of the process that updates. One whose
+# process is gone, that holds no id, or that is older than 30 minutes is stale, and the next
+# update takes it over. The installer takes the same lock before it stops Beacon or touches its
+# files, and holds it until the new Beacon runs: meanwhile no update begins, and no Beacon acts
+# on what an update left (its finisher, its record update_pair.json, the copies beside the
+# programs), as each of those takes the lock first.
+
+# What holds the lock at $Path: 'free' (none, or a stale one), 'mine' (this process) or
+# 'other'. Beacon's rule, but that one naming this process was left by an earlier run of the
+# installer in this same PowerShell, and is stale too.
+function Get-BeaconLockHolder([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return 'free' }
+    $text = ''
+    try { $text = [System.IO.File]::ReadAllText($Path).Trim() } catch { $text = '' }
+    if ($text -notmatch '^[0-9]{1,10}$' -or [long]$text -gt [int]::MaxValue) { return 'free' }
+    $age = 0
+    try { $age = ([DateTime]::UtcNow - (Get-Item -LiteralPath $Path -Force -ErrorAction Stop).LastWriteTimeUtc).TotalMinutes } catch { $age = 0 }
+    if ($age -ge 30) { return 'free' }
+    if ([int]$text -eq $PID) { return 'mine' }
+    if ([int]$text -gt 0 -and (Get-Process -Id ([int]$text) -ErrorAction SilentlyContinue)) { return 'other' }
+    'free'
 }
 
-function Wait-BeaconUpdate([string]$State) {
-    for ($left = $names.UpdateSeconds; Test-BeaconUpdating $State; $left--) {
-        if ($left -le 0) { Stop-BeaconSetup BUSY "$($names.Beacon) is updating itself. Try again in a minute." }
-        Start-Sleep -Seconds 1
+# True while an update's finisher runs from the programs' folder (`finish-update`): it takes
+# the lock over from the background run that started it, and may not have yet.
+function Test-BeaconFinishing([string]$Dir) {
+    $folder = [System.IO.Path]::GetFullPath($Dir).TrimEnd('\')
+    $found = @()
+    try { $found = @(Get-CimInstance -ClassName Win32_Process -Filter "Name = '$($names.Console)'" -ErrorAction Stop) } catch { return $false }
+    [bool]($found | Where-Object {
+            $_.ExecutablePath -and [string]::Equals([System.IO.Path]::GetDirectoryName($_.ExecutablePath), $folder, [StringComparison]::OrdinalIgnoreCase) -and $_.CommandLine -match '(^|\s)finish-update(\s|$)'
+        })
+}
+
+# Takes update.lock as an update of Beacon's does, waiting up to $names.UpdateSeconds while an
+# update runs. Its path, or '' when there is no state folder (no Beacon ran here, so none
+# updates).
+function Enter-BeaconUpdateLock($places) {
+    if (-not (Test-Path -LiteralPath $places.State -PathType Container)) { return '' }
+    if (Test-BeaconLink $places.State) { Stop-BeaconSetup WRITE "$($places.State) is a link, not a folder, so it was left as it is. Nothing was changed." }
+    $path = Join-Path $places.State 'update.lock'
+    $until = [DateTime]::UtcNow.AddSeconds($names.UpdateSeconds)
+    $said = $false
+    while ($true) {
+        if ((Get-BeaconLockHolder $path) -ne 'other' -and -not (Test-BeaconFinishing $places.Programs)) {
+            # A stale lock is taken over: removed, then made again, as Beacon does.
+            if (Test-Path -LiteralPath $path) { [void](Remove-BeaconItem $path) }
+            $file = $null
+            try { $file = [System.IO.File]::Open($path, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read) } catch { $file = $null }
+            if ($null -ne $file) {
+                try {
+                    $bytes = [Text.Encoding]::ASCII.GetBytes([string]$PID)
+                    $file.Write($bytes, 0, $bytes.Length)
+                } finally { $file.Dispose() }
+                return $path
+            }
+            # Made meanwhile by an update that started: it is looked at again.
+        }
+        if ([DateTime]::UtcNow -ge $until) { Stop-BeaconSetup BUSY "$($names.Beacon) is updating itself. Nothing was changed. Try again in a few minutes." }
+        if (-not $said) {
+            Write-BeaconStep wait 60 "$($names.Beacon) is updating itself; waiting for that to finish..."
+            $said = $true
+        }
+        Start-Sleep -Milliseconds 500
     }
+}
+
+# Stops the run unless the lock still names this process: an update's finisher started before
+# it was taken, and has made it its own since (it overwrites it). Nothing was stopped yet.
+function Assert-BeaconUpdateLock([string]$Path) {
+    if (-not $Path) { return }
+    $text = ''
+    try { $text = [System.IO.File]::ReadAllText($Path).Trim() } catch { $text = '' }
+    if ($text -ne [string]$PID) { Stop-BeaconSetup BUSY "$($names.Beacon) began to update itself. Nothing was changed. Try again in a few minutes." }
+}
+
+# Lets go of the lock, unless something else has made it its own.
+function Exit-BeaconUpdateLock([string]$Path) {
+    if (-not $Path) { return }
+    try { if ([System.IO.File]::ReadAllText($Path).Trim() -eq [string]$PID) { [System.IO.File]::Delete($Path) } } catch { }
 }
 
 # MARK: Downloads
@@ -772,12 +841,18 @@ function Install-Beacon($places) {
     } catch { Stop-BeaconSetup WRITE "The installer couldn't make its own folder in $([System.IO.Path]::GetTempPath()). Nothing was installed." }
     try {
         if ($run.Mode -ne 'app') { $release = Read-BeaconRelease $stage }
-        Wait-BeaconUpdate $places.State
         $files = Get-BeaconPrograms $release $stage
-        Write-BeaconStep install 70 "Installing $($names.Beacon) $($release.Version) in $($places.Programs)..."
-        Stop-BeaconInstalled $places
-        Install-BeaconPrograms $places $files $release
-        Start-BeaconInstalled $places $release
+        # From here until the new Beacon runs, no update of Beacon's begins or carries on.
+        $lock = Enter-BeaconUpdateLock $places
+        try {
+            Write-BeaconStep install 70 "Installing $($names.Beacon) $($release.Version) in $($places.Programs)..."
+            Assert-BeaconUpdateLock $lock
+            Stop-BeaconInstalled $places
+            Install-BeaconPrograms $places $files $release
+            Start-BeaconInstalled $places $release
+        } finally {
+            Exit-BeaconUpdateLock $lock
+        }
     } finally {
         [void](Remove-BeaconItem $stage)
     }
@@ -790,8 +865,21 @@ function Install-Beacon($places) {
 function Remove-Beacon($places) {
     if (Test-BeaconLink $places.State) { Stop-BeaconSetup WRITE "$($places.State) is a link, not a folder, so it was left as it is. Nothing was removed." }
     if (Test-BeaconLink $places.Programs) { Stop-BeaconSetup WRITE "$($places.Programs) is a link, not a folder, so it was left as it is. Nothing was removed." }
-    Wait-BeaconUpdate $places.State
+    # Held until the state folder, the lock in it included, is deleted.
+    $lock = Enter-BeaconUpdateLock $places
+    try {
+        Remove-BeaconFiles $places $lock
+    } finally {
+        Exit-BeaconUpdateLock $lock
+    }
+    $text = "$($names.Beacon) is removed from this computer."
+    Write-Host $text
+    Write-BeaconRecord done done $text
+}
+
+function Remove-BeaconFiles($places, [string]$Lock) {
     Write-BeaconStep stop 20 "Stopping $($names.Beacon)..."
+    Assert-BeaconUpdateLock $Lock
     Stop-BeaconInstalled $places
     Write-BeaconStep remove 60 "Removing $($names.Beacon)..."
     $stayed = New-Object System.Collections.Generic.List[string]
@@ -807,9 +895,6 @@ function Remove-Beacon($places) {
     # What earlier runs of this installer left in the temporary folder.
     Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Force -Filter 'pteron-beacon-setup-*' -ErrorAction SilentlyContinue | ForEach-Object { [void](Remove-BeaconItem $_.FullName) }
     if ($stayed.Count -gt 0) { Stop-BeaconSetup WRITE "$($names.Beacon) is stopped, but this could not be deleted: $($stayed -join ', ')." }
-    $text = "$($names.Beacon) is removed from this computer."
-    Write-Host $text
-    Write-BeaconRecord done done $text
 }
 
 # MARK: Start

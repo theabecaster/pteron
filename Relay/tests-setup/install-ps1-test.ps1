@@ -165,6 +165,62 @@ try {
     if (Test-Path -LiteralPath $outside) { Remove-Item -LiteralPath $outside -Recurse -Force }
 }
 
+# Beacon's update lock (update.lock, src/update.rs UpdateLock): taken as an update takes it,
+# waited for while a live process holds it or an update's finisher runs, taken over when stale.
+$names = Get-BeaconNames
+$names.UpdateSeconds = 2
+$run = @{ Mode = 'manual'; Records = $false }
+function CodeOf([scriptblock]$Block) { try { & $Block; 'none' } catch { [string]$_.Exception.Data['BeaconCode'] } }
+$box = Join-Path ([System.IO.Path]::GetTempPath()) ('pteron-install-test-' + [guid]::NewGuid().ToString('n'))
+$waiter = $null
+$finisher = $null
+try {
+    $places = @{ Programs = Join-Path $box 'programs'; State = Join-Path $box 'state' }
+    [void](New-Item -ItemType Directory -Path $places.Programs)
+    Check 'with no state folder there is no lock to take' ((Enter-BeaconUpdateLock $places) -eq '')
+    [void](New-Item -ItemType Directory -Path $places.State)
+    $lock = Join-Path $places.State 'update.lock'
+    $got = Enter-BeaconUpdateLock $places
+    Check 'the lock is taken and names this process' ($got -eq $lock -and [System.IO.File]::ReadAllText($lock) -ceq [string]$PID)
+    Check 'a lock that names this process is held' ((CodeOf { Assert-BeaconUpdateLock $lock }) -eq 'none')
+    Exit-BeaconUpdateLock $lock
+    Check 'letting go removes it' (-not (Test-Path -LiteralPath $lock))
+    $waiter = Start-Process -FilePath (Join-Path ([Environment]::SystemDirectory) 'ping.exe') -ArgumentList '-n', '60', '127.0.0.1' -WindowStyle Hidden -PassThru
+    [System.IO.File]::WriteAllText($lock, [string]$waiter.Id)
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    Check 'a lock a live process holds is waited for, then the run stops as busy' ((CodeOf { Enter-BeaconUpdateLock $places }) -eq 'BUSY' -and $clock.Elapsed.TotalSeconds -ge 1.5)
+    Check 'and is left as it was' ([System.IO.File]::ReadAllText($lock) -ceq [string]$waiter.Id)
+    Exit-BeaconUpdateLock $lock
+    Check 'letting go leaves a lock another process holds' (Test-Path -LiteralPath $lock)
+    Check 'a lock another process made its own stops the run' ((CodeOf { Assert-BeaconUpdateLock $lock }) -eq 'BUSY')
+    (Get-Item -LiteralPath $lock).LastWriteTimeUtc = [DateTime]::UtcNow.AddMinutes(-31)
+    Check 'a lock older than 30 minutes is taken over' ((Enter-BeaconUpdateLock $places) -eq $lock -and [System.IO.File]::ReadAllText($lock) -ceq [string]$PID)
+    $waiter.Kill()
+    $waiter.WaitForExit()
+    [System.IO.File]::WriteAllText($lock, [string]$waiter.Id)
+    Check 'a lock whose process is gone is taken over' ((Enter-BeaconUpdateLock $places) -eq $lock -and [System.IO.File]::ReadAllText($lock) -ceq [string]$PID)
+    [System.IO.File]::WriteAllText($lock, 'not a process')
+    Check 'a lock with no process id in it is taken over' ((Enter-BeaconUpdateLock $places) -eq $lock -and [System.IO.File]::ReadAllText($lock) -ceq [string]$PID)
+    Check 'a lock this PowerShell left from an earlier run is taken over' ((Enter-BeaconUpdateLock $places) -eq $lock)
+    Exit-BeaconUpdateLock $lock
+    # An update's finisher, `rex-duo-helper.exe finish-update ...` in the programs' folder,
+    # before it took the lock over: a copy of cmd.exe under that name that waits.
+    $fake = Join-Path $places.Programs $names.Console
+    Copy-Item -LiteralPath (Join-Path ([Environment]::SystemDirectory) 'cmd.exe') -Destination $fake
+    $finisher = Start-Process -FilePath $fake -ArgumentList '/d', '/c', 'ping -n 60 127.0.0.1 >nul & rem', 'finish-update', '--version', '9.9.9' -WindowStyle Hidden -PassThru
+    Start-Sleep -Milliseconds 500
+    Check 'a finisher that runs is seen' (Test-BeaconFinishing $places.Programs)
+    Check 'the lock is not taken while a finisher runs' ((CodeOf { Enter-BeaconUpdateLock $places }) -eq 'BUSY' -and -not (Test-Path -LiteralPath $lock))
+    Check 'a finisher in another folder is not this Beacon''s' (-not (Test-BeaconFinishing $box) -and -not (Test-BeaconFinishing (Join-Path $box 'other')))
+    $finisher.Kill()
+    $finisher.WaitForExit()
+    Check 'once it ended the lock is taken' ((Enter-BeaconUpdateLock $places) -eq $lock)
+    Exit-BeaconUpdateLock $lock
+} finally {
+    foreach ($p in $waiter, $finisher) { if ($null -ne $p -and -not $p.HasExited) { $p.Kill(); $p.WaitForExit() } }
+    if (Test-Path -LiteralPath $box) { Remove-Item -LiteralPath $box -Recurse -Force }
+}
+
 # The bootstrap: with every value filled in at its longest, the command the app sends is far
 # under Windows's 32,767 characters, and it still parses.
 $boot = [System.IO.File]::ReadAllText((Join-Path $relay 'install-bootstrap.ps1'))
