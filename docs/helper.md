@@ -188,7 +188,11 @@ Beacon, such as the earlier one install.ps1 starts again when it puts it back af
 code, never gets the code. Rex for Windows can't say whether a terminal echoes, so the program
 in front stands in for it. If that doesn't hold within 15 s, or the request ends, the app types
 nothing; the installer gets 60 s to end by itself (it may be putting the earlier Beacon back),
-then its tab closes, at once when the Beacon that asked still waits in front. Removal is the
+then its tab closes, at once when the Beacon that asked still waits in front. Rex has no
+conditional write, so the Beacon that asked can still leave between the last look and the write
+(as on a Mac or Linux between `input_mode` and the write); the code then waits unread, since
+nothing else in the tab reads the console, and it is worth nothing: the phone asks for no proof
+once a run failed or was stopped (`PushReconciler.setupFailed`), and every run makes a new code. Removal is the
 same bootstrap with `-Uninstall`, and needs only the installer from the release list. The
 phone takes its secret back only once the removal ended well (docs/notifications.md, Remove
 Beacon), since the computer downloads the installer first. The filled-in command is about 8,400 characters, well under

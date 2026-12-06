@@ -198,6 +198,9 @@ final class HelperStandIn: HelperChannel {
         var key = Curve25519.Signing.PrivateKey()
         /// The secret the helper holds for the phone.
         var secret: String?
+        /// The setup code typed into this helper's install, which it answers a `setup_challenge`
+        /// with (`SetupProof`). Nil: it holds none.
+        var setupCode: String?
         var paused = false
         /// The helper knows `set_push_paused`.
         var pauses = true
@@ -308,7 +311,13 @@ final class HelperStandIn: HelperChannel {
             let message = HelperIdentity.message(challenge: args.str("challenge") ?? "", helper: relay, requester: Self.app,
                                                  device: args.str("device_id") ?? "")
             guard let signature = try? c.key.signature(for: message) else { return refuse("failed") }
-            return .success(["public_key": c.publicKey, "signature": signature.base64EncodedString(), "client_id": relay])
+            var reply: JSONObject = ["public_key": c.publicKey, "signature": signature.base64EncodedString(), "client_id": relay]
+            if let code = c.setupCode, let challenge = args.str("setup_challenge"), let key = SetupProof.bytes(hex: code) {
+                let mac = HMAC<SHA256>.authenticationCode(for: SetupProof.message(challenge: challenge, helper: relay, requester: Self.app),
+                                                          using: SymmetricKey(data: key))
+                reply["setup_proof"] = Data(mac).base64EncodedString()
+            }
+            return .success(reply)
         case "helper_status":
             c.calls.append(action)
             guard c.answersStatus else { return refuse("timeout") }

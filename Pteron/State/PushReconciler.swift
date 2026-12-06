@@ -183,6 +183,9 @@ final class PushReconciler {
     /// Computers where an install of the helper has sent its setup code, with that code. While
     /// one is here, the computer's helper is registered only after it showed that run's proof.
     @ObservationIgnored private var setups: [UUID: String] = [:]
+    /// Computers whose install failed or was stopped: its code makes no more proofs, while the
+    /// hold on other registrations stays until `setupEnded` (`setupFailed`).
+    @ObservationIgnored private var spentSetups: Set<UUID> = []
     /// The key of the helper that showed the proof during a computer's install.
     @ObservationIgnored private var provenKeys: [UUID: String] = [:]
     /// Computers whose install's proven helper holds its secret.
@@ -562,6 +565,7 @@ final class PushReconciler {
         flags[id] = nil
         pending.removeValue(forKey: id)?.cancel()
         setups[id] = nil
+        spentSetups.remove(id)
         provenKeys[id] = nil
         setupRegistered.remove(id)
         heldBack.remove(id)
@@ -584,6 +588,7 @@ final class PushReconciler {
     /// `code`. What this connection knew of a helper is dropped, since the install replaces it.
     func beginSetup(_ id: UUID, code: String) {
         setups[id] = code
+        spentSetups.remove(id)
         provenKeys[id] = nil
         setupRegistered.remove(id)
         if let link = links[id] {
@@ -599,7 +604,7 @@ final class PushReconciler {
     /// of one pinned before, and the helper is signed up. Without one nothing is pinned and
     /// nothing is handed over.
     func prove(_ id: UUID) async -> SetupReply {
-        guard let code = setups[id], !running.contains(id), let serial = channel.connection(id),
+        guard let code = setups[id], !spentSetups.contains(id), !running.contains(id), let serial = channel.connection(id),
               case .on(let token) = intent(id) else { return .notAsked }
         running.insert(id)
         let link = link(id, serial)
@@ -620,7 +625,7 @@ final class PushReconciler {
         let asked = await channel.perform(id, relay: relay, action: "helper_identity",
                                           args: ["challenge": challenge, "device_id": phone.deviceID, "setup_challenge": setupChallenge],
                                           timeout: 5000)
-        guard case .success(let reply) = asked, link === links[id], setups[id] == code else { return .missing }
+        guard case .success(let reply) = asked, link === links[id], setups[id] == code, !spentSetups.contains(id) else { return .missing }
         guard case .success(let key) = HelperIdentity.verify(reply: reply, challenge: challenge, called: relay, requester: me,
                                                              device: phone.deviceID) else { return .wrong }
         // Only the helper this install started can answer the setup challenge: the key of the
@@ -656,9 +661,18 @@ final class PushReconciler {
         }
     }
 
+    /// The install on this computer failed or was stopped. Its code makes no proof from now on,
+    /// so a code that reached anything but the Beacon that asked for it (typed after that Beacon
+    /// left, or read from the tab) wins nothing: only a run that goes on asks for a proof, and
+    /// every run has a code of its own. A helper that showed the proof before keeps its pin.
+    func setupFailed(_ id: UUID) {
+        spentSetups.insert(id)
+    }
+
     /// The install is over, whichever way: sign-up follows the usual rules again.
     func setupEnded(_ id: UUID) {
         setups[id] = nil
+        spentSetups.remove(id)
         provenKeys[id] = nil
         setupRegistered.remove(id)
     }

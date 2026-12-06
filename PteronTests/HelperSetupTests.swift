@@ -645,6 +645,29 @@ struct HelperSetupTests {
         #expect(SetupState.connectedMessage(name: "studio") == "studio will notify this \(DeviceWord.current) when an agent finishes or needs you.")
     }
 
+    /// A run that failed or was stopped never asks for a proof again, whatever comes after, so
+    /// its setup code can't win anything (`PushReconciler.setupFailed`).
+    @Test func aRunThatFailedOrWasStoppedNeverAsksForAProofAgain() {
+        let endings: [SetupState.Event] = [.exited(code: 10), .exited(code: 21), .codeRefused, .fail(.interrupted), .cancel,
+                                           .caughtUp(record: nil, exitCode: nil, gone: true), .proof(.wrong)]
+        for computer in [SetupState.Computer.mac, .linux, .windows] {
+            for ending in endings {
+                var s = state(.install, computer)
+                s.handle(record("notify"))
+                #expect(s.wantsProof)
+                s.handle(ending)
+                #expect(s.isFinished && s.phase != .connected, "\(computer) \(ending)")
+                for later in [record("done", "done"), .exited(code: 0), .started, .proof(.valid), .helperRegistered] { s.handle(later) }
+                #expect(!s.wantsProof && !s.awaitsRegistration && !s.helperRegistered, "\(computer) \(ending)")
+            }
+        }
+        var timedOut = state()
+        timedOut.handle(.exited(code: 0))
+        timedOut.handle(.connectTimeout)
+        timedOut.handle(.proof(.valid))
+        #expect(timedOut.phase == .failed(.notStarted) && !timedOut.wantsProof && !timedOut.awaitsRegistration)
+    }
+
     /// The proof is asked for once the installer's `start` step is over, and not before.
     @Test func theProofIsAskedForAfterTheStartStep() {
         var s = SetupState(kind: .install, computer: .mac)

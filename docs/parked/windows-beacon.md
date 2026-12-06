@@ -475,3 +475,20 @@ How the runner uses it:
   - removal with the installer's address unreachable: exit 13, Beacon still installed and
     running (the phone side, nothing revoked, is `aWindowsRemovalTakesTheSecretBackOnlyOnceBeaconIsGone`).
   - removal: exit 0, programs, state, task and Run value gone.
+
+## Residual risks (2026-12-06)
+
+- **Check, then write.** The code gate is a check and then a separate `terminal.write`, and Rex
+  (not ours) has no conditional write, so the Beacon that asked can leave in the one round trip
+  between the last passing look and the write (a key pressed on the computer ends its read), as
+  a Mac or Linux terminal can turn echo back on between `input_mode` and the write. The write
+  already follows the second look with nothing between them. A code that lands then waits
+  unread: install.ps1 reads no input, Beacon's other commands take no stdin, and the restored
+  Beacon starts with no console, so it is neither shown nor run. It is also worth nothing: the
+  phone asks for a proof only while the run that made the code goes on, stops the moment the run
+  fails or is stopped (`PushReconciler.setupFailed`, which also drops a proof that comes back
+  after), and every run (Try Again, Repair, Reinstall) makes a new code; the code never reaches
+  the gateway, and a Beacon holding an old one only fails the next run's proof. Accepted: closing
+  the window needs a channel bound to the process (not worth a new one), and a leaked code grants
+  nothing. Sending the code without its Return was weighed and left out: it needs a Beacon change
+  and buys nothing while nothing in the tab reads the console.

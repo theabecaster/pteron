@@ -430,6 +430,12 @@ final class HelperSetupRun: Identifiable {
         let before = state.phase
         state.handle(event)
         guard state.phase != before, let server else { return }
+        // A run that failed or was stopped never asks for a proof again: its code is spent, so
+        // one that leaked from it is worth nothing (`PushRegistrar.setupFailed`).
+        switch state.phase {
+        case .failed, .cancelled: env?.push.setupFailed(server.id)
+        default: break
+        }
         if state.isFinished { env?.finished(self) }
         // Step changes and the outcome, by server id. Never a name, an address or a value.
         switch state.phase {

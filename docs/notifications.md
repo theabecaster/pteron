@@ -386,7 +386,9 @@ and a Return with `terminal.write`. It writes only while `input_mode` says echo 
 `process` shows the block's own program in front (`foreground` is `child`, or a shell of the same
 path that `child` started; `SetupCode.allows`). If that doesn't hold, or the write fails, the app
 closes the tab and the sheet reads "Pteron can't get Beacon right now". The installer hands the
-code to the helper it installs.
+code to the helper it installs. The code proves something only to the run that made it, while
+that run goes on: once a run failed or was stopped it asks for no proof (`setupFailed`), and Try
+Again, Repair and Reinstall are new runs with new codes, so a code that leaked wins nothing.
 
 **Progress.** The installer reports one OSC 7501 record (`id` and `app` `rexduo-setup`; `title`
 is the step: `download`, `verify`, `code`, `install`, `start`, `notify`, `linger`, `done`,

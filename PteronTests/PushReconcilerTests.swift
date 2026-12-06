@@ -467,6 +467,40 @@ struct PushReconcilerTests {
         #expect(secret(w, studio)?.helperKey == now && w.helpers[studio].secret == secret(w, studio)?.pushSecret)
     }
 
+    // MARK: An install's setup code
+
+    @Test func aSetupCodeWinsNothingOnceItsRunFailedOrEnded() async throws {
+        let w = world()
+        let r = w.reconciler()
+        // A run typed its code, which reached a Beacon (or was read where the tab shows it),
+        // and then failed or was stopped.
+        let first = SetupCode.make()
+        w.helpers[studio].setupCode = first
+        r.beginSetup(studio, code: first)
+        r.setupFailed(studio)
+        #expect(await r.prove(studio) == .notAsked)
+        await r.run(studio, by: .person)
+        #expect(w.helpers[studio].count("helper_identity") <= 1 && w.helpers[studio].secret == nil && secret(w, studio) == nil)
+        // Its sheet closes: the code is gone.
+        r.setupEnded(studio)
+        #expect(await r.prove(studio) == .notAsked)
+
+        // Try Again, Repair and Reinstall are runs with a code of their own: the old one, held by
+        // whatever Beacon it reached, is a wrong proof, and nothing is pinned or handed over.
+        let second = SetupCode.make()
+        #expect(second != first)
+        r.beginSetup(studio, code: second)
+        #expect(await r.prove(studio) == .wrong)
+        #expect(w.helpers[studio].secret == nil && secret(w, studio) == nil)
+
+        // The Beacon this run installed holds this run's code: it proves it and gets the secret,
+        // so the refusals above are the code's, not the stand-in's.
+        w.helpers[studio].setupCode = second
+        #expect(await r.prove(studio) == .registered)
+        let held = try #require(w.helpers[studio].secret)
+        #expect(held == secret(w, studio)?.pushSecret && secret(w, studio)?.helperKey == w.helpers[studio].publicKey)
+    }
+
     // MARK: A secret the gateway refuses
 
     @Test func aSecretTheGatewayHoldsInAnotherRowIsReplacedByAFreshOneOnce() async throws {

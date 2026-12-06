@@ -760,6 +760,11 @@ final class PushRegistrar {
         reconciler.setupUnproven(s.id)
     }
 
+    /// The install on this server failed or was stopped: its setup code makes no more proofs.
+    func setupFailed(_ id: UUID) {
+        reconciler.setupFailed(id)
+    }
+
     /// The install is over, whichever way: sign-up follows the usual rules again.
     func setupEnded(_ id: UUID) {
         let was = settingUp.remove(id) != nil
