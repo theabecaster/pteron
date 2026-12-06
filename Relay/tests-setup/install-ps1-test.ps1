@@ -148,7 +148,7 @@ $box = Join-Path ([System.IO.Path]::GetTempPath()) ('pteron-install-test-' + [gu
 $outside = "$box-outside"
 try {
     [void](New-Item -ItemType Directory -Path $box, $outside)
-    $ours = 'rex-duo-helper.exe', 'rex-duo-helperw.exe', 'rex-duo-helper.exe.previous', 'rex-duo-helperw.exe.failed-123', 'rex-duo-helperw.exe.new', 'rex-duo-helper.exe.restore', '.rex-duo-helper.exe.download-42', '.rex-duo-helperw.exe.setup-7'
+    $ours = 'rex-duo-helper.exe', 'rex-duo-helperw.exe', 'rex-duo-helper.exe.previous', 'rex-duo-helperw.exe.failed-123', 'rex-duo-helperw.exe.new', 'rex-duo-helper.exe.restore', '.rex-duo-helper.exe.download-42', '.rex-duo-helperw.exe.setup-7', '.rex-duo-helper.exe.kept-9'
     $theirs = 'notes.txt', 'rex-duo-helper.exe.failed-', 'rex-duo-helper.exe.bak', 'other.exe'
     foreach ($f in $ours + $theirs) { [System.IO.File]::WriteAllText((Join-Path $box $f), 'x') }
     $found = @(Get-BeaconProgramFiles $box | ForEach-Object { $_.Name } | Sort-Object)
@@ -218,6 +218,74 @@ try {
     Exit-BeaconUpdateLock $lock
 } finally {
     foreach ($p in $waiter, $finisher) { if ($null -ne $p -and -not $p.HasExited) { $p.Kill(); $p.WaitForExit() } }
+    if (Test-Path -LiteralPath $box) { Remove-Item -LiteralPath $box -Recurse -Force }
+}
+
+# Replacing the programs: the arguments the installed Beacon is set up to start with again, the
+# copies made and checked while it runs, and a failed replacement put back as it was.
+Check 'a run line with no --dry-run gives install nothing' (@(ConvertFrom-BeaconRunLine 'run --log-file').Count -eq 0)
+Check 'a dry run and its sessions are given again' ((@(ConvertFrom-BeaconRunLine 'run --log-file --dry-run --session session:01a2-b --session session:c') -join ' ') -ceq '--dry-run --session session:01a2-b --session session:c')
+Check 'a session that is no session id is left out' ((@(ConvertFrom-BeaconRunLine 'run --log-file --dry-run --session x;y --session') -join ' ') -ceq '--dry-run')
+Check 'sessions without a dry run are left out' (@(ConvertFrom-BeaconRunLine 'run --log-file --session session:c').Count -eq 0)
+$box = Join-Path ([System.IO.Path]::GetTempPath()) ('pteron-install-test-' + [guid]::NewGuid().ToString('n'))
+$held = $null
+try {
+    $dir = Join-Path $box 'programs'
+    $down = Join-Path $box 'download'
+    [void](New-Item -ItemType Directory -Path $dir, $down)
+    $console = Join-Path $dir $names.Console
+    $runner = Join-Path $dir $names.Runner
+    [System.IO.File]::WriteAllText($console, 'old console')
+    [System.IO.File]::WriteAllText($runner, 'old runner')
+    $files = @{ $names.ConsoleEntry = (Join-Path $down 'c.exe'); $names.RunnerEntry = (Join-Path $down 'r.exe') }
+    [System.IO.File]::WriteAllText($files[$names.ConsoleEntry], 'new console')
+    [System.IO.File]::WriteAllText($files[$names.RunnerEntry], 'new runner')
+    $release = @{ Version = '9.9.9'; Entries = @{
+            $names.ConsoleEntry = @{ Sha256 = (Get-BeaconFileSha256 $files[$names.ConsoleEntry]) }
+            $names.RunnerEntry = @{ Sha256 = (Get-BeaconFileSha256 $files[$names.RunnerEntry]) }
+        }
+    }
+    $installed = { ([System.IO.File]::ReadAllText($console) -ceq 'old console') -and ([System.IO.File]::ReadAllText($runner) -ceq 'old runner') }
+    $only = { param($want) ((@(Get-ChildItem -LiteralPath $dir -Force | ForEach-Object { $_.Name } | Sort-Object)) -join '|') -ceq ((@($want) | Sort-Object) -join '|') }
+    # A copy that can't be made: the runner's name is held open by another program.
+    $runnerCopy = Join-Path $dir ".$($names.Runner).setup-$PID"
+    $held = [System.IO.File]::Open($runnerCopy, 'Create', 'ReadWrite', 'None')
+    Check 'a copy that fails stops the run' ((CodeOf { Copy-BeaconStaged $dir $files $release }) -eq 'WRITE')
+    $held.Dispose()
+    $held = $null
+    [void](Remove-BeaconItem $runnerCopy)
+    Check 'and leaves the installed programs, and no copy' ((& $installed) -and (& $only @($names.Console, $names.Runner)))
+    $wrong = @{ Version = '9.9.9'; Entries = @{ $names.ConsoleEntry = @{ Sha256 = '0' * 64 }; $names.RunnerEntry = $release.Entries[$names.RunnerEntry] } }
+    Check 'a copy that is not the file checked stops the run' ((CodeOf { Copy-BeaconStaged $dir $files $wrong }) -eq 'VERIFY' -and (& $installed) -and (& $only @($names.Console, $names.Runner)))
+    $staged = Copy-BeaconStaged $dir $files $release
+    Check 'both copies are made beside the programs, which stay' ((& $installed) -and [System.IO.File]::ReadAllText($staged[$names.Runner]) -ceq 'new runner' -and (Split-Path -Parent $staged[$names.Console]) -eq $dir)
+    # The runner can't be moved aside: its place aside is held open. The console was replaced.
+    $aside = Join-Path $dir ".$($names.Runner).kept-$PID"
+    $held = [System.IO.File]::Open($aside, 'Create', 'ReadWrite', 'None')
+    $kept = @{}
+    Check 'a replacement that fails half way stops the run' ((CodeOf { Switch-BeaconPrograms $dir $staged $kept }) -eq 'WRITE')
+    Check 'the console was replaced, the runner not' ([System.IO.File]::ReadAllText($console) -ceq 'new console' -and [System.IO.File]::ReadAllText($runner) -ceq 'old runner' -and $kept.Count -eq 1)
+    $held.Dispose()
+    $held = $null
+    $problems = @(Restore-BeaconInstalled @{ Programs = $dir; State = $box } $kept @{ Registered = $false; Args = @() })
+    Check 'putting back reports no problem' ($problems.Count -eq 0)
+    Check 'the installed programs are back in their places' (& $installed)
+    foreach ($copy in $staged.Values) { [void](Remove-BeaconItem $copy) }
+    [void](Remove-BeaconItem $aside)
+    Check 'and nothing else is left' (& $only @($names.Console, $names.Runner))
+    # A replacement that goes through, then a put back of both.
+    $staged = Copy-BeaconStaged $dir $files $release
+    $kept = @{}
+    Switch-BeaconPrograms $dir $staged $kept
+    Check 'a replacement puts both copies in place and keeps both programs aside' ([System.IO.File]::ReadAllText($console) -ceq 'new console' -and [System.IO.File]::ReadAllText($runner) -ceq 'new runner' -and $kept.Count -eq 2 -and [System.IO.File]::ReadAllText($kept[$names.Runner]) -ceq 'old runner')
+    $problems = @(Restore-BeaconInstalled @{ Programs = $dir; State = $box } $kept @{ Registered = $false; Args = @() })
+    Check 'both are put back' ($problems.Count -eq 0 -and (& $installed) -and (& $only @($names.Console, $names.Runner)))
+    $message = try { Stop-BeaconRestored (New-Object System.Management.Automation.ErrorRecord ((New-Object System.Exception 'x could not be replaced.')), 'x', 'NotSpecified', $null) @() @{ Registered = $true } '9.9.9' @{ State = $box } } catch { $_.Exception }
+    Check 'a put back says so, with the code of what failed' ($message.Message -like 'Installing Pteron Beacon 9.9.9 failed: the installer stopped: x could not be replaced. * is back in its place and runs again.' -and $message.Data['BeaconCode'] -eq 'OTHER')
+    $message = try { Stop-BeaconRestored (New-Object System.Management.Automation.ErrorRecord ((New-Object System.Exception 'x')), 'x', 'NotSpecified', $null) @('y could not be deleted') @{ Registered = $true } '9.9.9' @{ State = $box } } catch { $_.Exception }
+    Check 'one that could not be put back in full says what and to run the installer again' ($message.Message -like '*could not be put back in full: y could not be deleted. Run the installer again.')
+} finally {
+    if ($null -ne $held) { $held.Dispose() }
     if (Test-Path -LiteralPath $box) { Remove-Item -LiteralPath $box -Recurse -Force }
 }
 

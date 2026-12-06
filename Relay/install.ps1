@@ -646,11 +646,11 @@ function Get-BeaconPrograms($release, [string]$Stage) {
 
 # The files an install, an update or a failed update leaves in the programs' folder: both
 # programs, a version set aside or on its way in or back, one that did not start, a download
-# and the installer's own copies.
+# and the installer's own copies (new ones on their way in, and installed ones moved aside).
 function Get-BeaconProgramFiles([string]$Dir) {
     if (-not (Test-Path -LiteralPath $Dir -PathType Container)) { return @() }
     $programs = '(rex-duo-helper|rex-duo-helperw)\.exe'
-    $pattern = "^($programs(\.previous|\.new|\.restore|\.failed-[0-9]+)?|\.$programs\.(download|setup)-[0-9]+)$"
+    $pattern = "^($programs(\.previous|\.new|\.restore|\.failed-[0-9]+)?|\.$programs\.(download|setup|kept)-[0-9]+)$"
     @(Get-ChildItem -LiteralPath $Dir -Force -ErrorAction SilentlyContinue | Where-Object { -not $_.PSIsContainer -and $_.Name -match $pattern })
 }
 
@@ -751,39 +751,183 @@ function Remove-BeaconLogon {
     $ok
 }
 
-# Puts the two checked programs in their folder under their installed names. Beacon is stopped
-# by then, so no name is held by a program that runs. Each is copied beside its place, checked
-# again there, then takes its name.
-function Install-BeaconPrograms($places, $files, $release) {
+# The way the installed Beacon starts at logon, noted before the installer stops it with its own
+# `uninstall` (which takes the task and the Run value away): whether it was set up to start, and
+# the arguments its `install` takes to set it up so again. Those come from the task's or the Run
+# value's arguments, `run --log-file [--dry-run [--session ID]...]`, which `install` writes.
+function Get-BeaconLogon {
+    $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $task = "$($names.Beacon)-$sid"
+    $schtasks = Join-Path ([Environment]::SystemDirectory) 'schtasks.exe'
+    $line = $null
+    $before = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $xml = @(& $schtasks /query /tn $task /xml 2>$null)
+        if ($LASTEXITCODE -eq 0) {
+            $line = ''
+            if (($xml -join "`n") -match '<Arguments>([^<]*)</Arguments>') { $line = $Matches[1] }
+        }
+    } catch { } finally { $ErrorActionPreference = $before }
+    if ($null -eq $line) {
+        $value = $null
+        try { $value = (Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name $names.Beacon -ErrorAction Stop).($names.Beacon) } catch { $value = $null }
+        if ($null -ne $value) { $line = if ([string]$value -match '^"[^"]*"\s*(.*)$') { $Matches[1] } else { '' } }
+    }
+    @{ Registered = ($null -ne $line); Args = @(ConvertFrom-BeaconRunLine ([string]$line)) }
+}
+
+# What `install` takes again from the background run's arguments: --dry-run and its sessions.
+function ConvertFrom-BeaconRunLine([string]$Line) {
+    $words = @($Line -split '\s+' | Where-Object { $_ })
+    if ($words -cnotcontains '--dry-run') { return }
+    '--dry-run'
+    for ($i = 0; $i -lt $words.Count - 1; $i++) {
+        if ($words[$i] -ceq '--session' -and $words[$i + 1] -cmatch '^session:[A-Za-z0-9-]{1,64}$') {
+            '--session'
+            $words[$i + 1]
+            $i++
+        }
+    }
+}
+
+# Copies the two checked programs into their folder beside their places, under names of their
+# own, and checks each copy again there, while the installed Beacon still runs. A copy that
+# fails is removed with the other and stops the run with nothing else changed. Name to copy.
+function Copy-BeaconStaged([string]$Dir, $files, $release) {
+    $full = "The installer couldn't write to $Dir. Nothing was changed."
+    $staged = @{}
+    try {
+        foreach ($pair in @(@($names.ConsoleEntry, $names.Console), @($names.RunnerEntry, $names.Runner))) {
+            $entry, $name = $pair
+            $copy = Join-Path $Dir ".$name.setup-$PID"
+            $staged[$name] = $copy
+            try { Copy-Item -LiteralPath $files[$entry] -Destination $copy -Force -ErrorAction Stop } catch {
+                if (Test-BeaconVirusError $_) { Stop-BeaconSetup BLOCKED (Get-BeaconBlockedText $name) }
+                Stop-BeaconSetup WRITE $full
+            }
+            $sha = ''
+            try { $sha = Get-BeaconFileSha256 $copy } catch { $sha = '' }
+            if (-not (Test-Path -LiteralPath $copy -PathType Leaf)) { Stop-BeaconSetup BLOCKED (Get-BeaconBlockedText $name) }
+            if ($sha -ne $release.Entries[$entry].Sha256) { Stop-BeaconSetup VERIFY "The copy of $name in $Dir is not the file that was checked. Nothing was changed." }
+        }
+    } catch {
+        foreach ($copy in $staged.Values) { [void](Remove-BeaconItem $copy) }
+        throw
+    }
+    $staged
+}
+
+# Puts the copies in their places. Each installed program is moved aside first, to
+# .<name>.kept-<pid> in the same folder, and $kept says where (name to path) as it goes, so a
+# failure part way can put back what moved.
+function Switch-BeaconPrograms([string]$Dir, $staged, $kept) {
+    foreach ($name in $names.Console, $names.Runner) {
+        $target = Join-Path $Dir $name
+        if (Test-Path -LiteralPath $target) {
+            $aside = Join-Path $Dir ".$name.kept-$PID"
+            if (-not (Remove-BeaconItem $aside)) { Stop-BeaconSetup WRITE "$aside is in the way and could not be deleted." }
+            try { [System.IO.File]::Move($target, $aside) } catch { Stop-BeaconSetup WRITE "$target could not be moved aside: $($_.Exception.GetBaseException().Message)" }
+            $kept[$name] = $aside
+        }
+        try { [System.IO.File]::Move($staged[$name], $target) } catch {
+            if ((Test-BeaconVirusError $_) -or -not (Test-Path -LiteralPath $staged[$name] -PathType Leaf)) { Stop-BeaconSetup BLOCKED (Get-BeaconBlockedText $name) }
+            Stop-BeaconSetup WRITE "$target could not be replaced: $($_.Exception.GetBaseException().Message)"
+        }
+    }
+}
+
+# After a failed replacement: stops whatever of the new Beacon runs, puts the programs that were
+# moved aside back in their places and, when the installed Beacon was set up to start at logon,
+# sets it up so again with its own `install` and the arguments it had, which starts it. What
+# could not be done, as phrases (none when all was).
+function Restore-BeaconInstalled($places, $kept, $logon) {
     $dir = $places.Programs
-    $full = "The installer couldn't write to $dir. Nothing was installed."
+    $console = Join-Path $dir $names.Console
+    # The new program's `uninstall` stops it and takes away the task its `install` may have made.
+    if ($kept.ContainsKey($names.Console) -and (Test-Path -LiteralPath $console -PathType Leaf)) {
+        try { [void](Invoke-BeaconCommand $console @('uninstall') -Quiet) } catch { }
+    }
+    foreach ($p in Get-BeaconProcesses $dir) {
+        try { Stop-Process -Id $p.Id -Force -ErrorAction Stop } catch { }
+    }
+    for ($left = 10; $left -gt 0 -and (Get-BeaconProcesses $dir).Count -gt 0; $left--) { Start-Sleep -Seconds 1 }
+    foreach ($name in $names.Console, $names.Runner) {
+        if (-not $kept.ContainsKey($name)) { continue }
+        $target = Join-Path $dir $name
+        if (-not (Remove-BeaconItem $target)) { "$target could not be deleted"; continue }
+        try { [System.IO.File]::Move($kept[$name], $target) } catch { "$($kept[$name]) could not be moved back to $target" }
+    }
+    if ($logon.Registered -and -not ($kept.Keys | Where-Object { Test-Path -LiteralPath $kept[$_] })) {
+        $done = $null
+        try { $done = Invoke-BeaconCommand $console (@('install') + $logon.Args) -Quiet } catch { $done = $null }
+        if ($null -eq $done -or $done.Code -ne 0) { "it did not start again (to start it: & '$console' install)" }
+    }
+}
+
+# Replaces the installed Beacon with the two checked programs and starts it, so that a failure
+# at any step leaves the Beacon that was installed in its place and running as it ran:
+#   1. both are copied beside their places under names of their own and checked there, while
+#      the installed Beacon still runs (Copy-BeaconStaged); a failure here changes nothing else;
+#   2. how the installed Beacon starts at logon is noted (Get-BeaconLogon), and it is stopped;
+#   3. each installed program is moved aside and its copy takes its name (Switch-BeaconPrograms);
+#   4. the new Beacon is set up to start at logon, and started (Start-BeaconInstalled).
+# After a failure in 2 to 4 the programs moved aside are put back and set up to start as they
+# were (Restore-BeaconInstalled). With no Beacon installed before, a failure in 2 or 3 deletes
+# what it put in place; a Beacon that did not start in 4 stays, for `doctor` to say why.
+# Once the new Beacon runs, what the old programs and earlier updates left is deleted, with the
+# record of an update that was ended half-way, which would make a start put the old ones back.
+function Install-BeaconPrograms($places, $files, $release, [string]$Lock) {
+    $dir = $places.Programs
     if (Test-BeaconLink $dir) { Stop-BeaconSetup WRITE "$dir is a link, not a folder, so it was left as it is. Nothing was installed." }
-    try { [void](New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop) } catch { Stop-BeaconSetup WRITE $full }
-    # What an update left is no use once both programs are replaced, and its record would make
-    # the next start put the old ones back.
+    try { [void](New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop) } catch { Stop-BeaconSetup WRITE "The installer couldn't write to $dir. Nothing was installed." }
+    $staged = Copy-BeaconStaged $dir $files $release
+    try {
+        $had = (Test-Path -LiteralPath (Join-Path $dir $names.Console)) -or (Test-Path -LiteralPath (Join-Path $dir $names.Runner))
+        $logon = Get-BeaconLogon
+        Assert-BeaconUpdateLock $Lock
+        $kept = @{}
+        $started = $false
+        try {
+            Stop-BeaconInstalled $places
+            Switch-BeaconPrograms $dir $staged $kept
+            $started = $true
+            Start-BeaconInstalled $places $release
+        } catch {
+            $failure = $_
+            if ($had) { Stop-BeaconRestored $failure @(Restore-BeaconInstalled $places $kept $logon) $logon $release.Version $places }
+            if (-not $started) {
+                foreach ($name in $names.Console, $names.Runner) { [void](Remove-BeaconItem (Join-Path $dir $name)) }
+            }
+            throw
+        }
+    } finally {
+        foreach ($copy in $staged.Values) { [void](Remove-BeaconItem $copy) }
+    }
     foreach ($f in Get-BeaconProgramFiles $dir) {
         if ($f.Name -ne $names.Console -and $f.Name -ne $names.Runner) { [void](Remove-BeaconItem $f.FullName) }
     }
     [void](Remove-BeaconItem (Join-Path $places.State 'update_pair.json'))
-    foreach ($pair in @(@($names.ConsoleEntry, $names.Console), @($names.RunnerEntry, $names.Runner))) {
-        $entry, $name = $pair
-        $target = Join-Path $dir $name
-        $copy = Join-Path $dir ".$name.setup-$PID"
-        try { Copy-Item -LiteralPath $files[$entry] -Destination $copy -Force -ErrorAction Stop } catch {
-            [void](Remove-BeaconItem $copy)
-            if (Test-BeaconVirusError $_) { Stop-BeaconSetup BLOCKED (Get-BeaconBlockedText $name) }
-            Stop-BeaconSetup WRITE $full
-        }
-        $sha = ''
-        try { $sha = Get-BeaconFileSha256 $copy } catch { }
-        if (-not (Test-Path -LiteralPath $copy -PathType Leaf)) { Stop-BeaconSetup BLOCKED (Get-BeaconBlockedText $name) }
-        if ($sha -ne $release.Entries[$entry].Sha256) {
-            [void](Remove-BeaconItem $copy)
-            Stop-BeaconSetup VERIFY "The copy of $name in $dir is not the file that was checked. Nothing was installed."
-        }
-        if (-not (Remove-BeaconItem $target)) { [void](Remove-BeaconItem $copy); Stop-BeaconSetup WRITE "$target could not be replaced: is $($names.Beacon) still running? Nothing was installed." }
-        try { [System.IO.File]::Move($copy, $target) } catch { [void](Remove-BeaconItem $copy); Stop-BeaconSetup WRITE $full }
+}
+
+# Stops the run after a failed replacement, saying what failed and whether the Beacon that was
+# installed is back, with the failure's exit code.
+function Stop-BeaconRestored($Failure, [string[]]$Problems, $logon, [string]$Version, $places) {
+    $e = $Failure.Exception
+    $code = if ($e.Data.Contains('BeaconCode')) { [string]$e.Data['BeaconCode'] } else { 'OTHER' }
+    $what = switch ($code) {
+        'OTHER' { "the installer stopped: $($e.Message)" }
+        'SERVICE' { "it did not start (its log: $(Join-Path $places.State 'helper.log'))." }
+        default { $e.Message }
     }
+    $back = if ($Problems.Count -gt 0) {
+        "The $($names.Beacon) that was installed before could not be put back in full: $($Problems -join '; '). Run the installer again."
+    } elseif ($logon.Registered) {
+        "The $($names.Beacon) that was installed before is back in its place and runs again."
+    } else {
+        "The $($names.Beacon) that was installed before is back in its place."
+    }
+    Stop-BeaconSetup $code "Installing $($names.Beacon) $Version failed: $what $back"
 }
 
 # True when status.json names a running Beacon of the version or a newer one.
@@ -846,10 +990,7 @@ function Install-Beacon($places) {
         $lock = Enter-BeaconUpdateLock $places
         try {
             Write-BeaconStep install 70 "Installing $($names.Beacon) $($release.Version) in $($places.Programs)..."
-            Assert-BeaconUpdateLock $lock
-            Stop-BeaconInstalled $places
-            Install-BeaconPrograms $places $files $release
-            Start-BeaconInstalled $places $release
+            Install-BeaconPrograms $places $files $release $lock
         } finally {
             Exit-BeaconUpdateLock $lock
         }
