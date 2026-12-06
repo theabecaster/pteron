@@ -130,7 +130,7 @@ pub fn merge_server(config: Option<&str>, addr: &str, discovered: bool) -> Resul
 /// Adds `addr` to the config file. True when the file changed, which is when a running helper
 /// has to start again to see it.
 pub fn add_server(config: &Path, addr: &str) -> Result<bool, String> {
-    let current = match std::fs::read_to_string(config) {
+    let current = match crate::platform::read_secret(config).and_then(|data| String::from_utf8(data).map_err(std::io::Error::other)) {
         Ok(text) => Some(text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("could not read config.json: {e}")),
@@ -231,7 +231,7 @@ fn held(state_dir: &Path, now: i64) -> Option<(std::fs::File, Record)> {
     // Most calls find no code, and they leave the folder as it is.
     std::fs::symlink_metadata(&path).ok()?;
     let lock = lock(state_dir).ok()?;
-    let record = std::fs::read(&path).ok().and_then(|data| Record::parse(&data)).filter(|r| now < r.expires_at);
+    let record = crate::platform::read_secret(&path).ok().and_then(|data| Record::parse(&data)).filter(|r| now < r.expires_at);
     if record.is_none() {
         let _ = std::fs::remove_file(&path);
     }

@@ -18,7 +18,7 @@ use windows_sys::Win32::Foundation::{
     LocalFree, ERROR_ACCESS_DENIED, ERROR_PIPE_BUSY, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SetNamedSecurityInfoW, SetSecurityInfo,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SetSecurityInfo,
     SDDL_REVISION_1, SE_FILE_OBJECT, SE_KERNEL_OBJECT,
 };
 use windows_sys::Win32::Security::{
@@ -241,8 +241,11 @@ pub fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
 }
 
 /// Takes the file at `path` away from everyone but this user: this user owns it, and its
-/// access list becomes this user's alone and no longer takes anything from its folder.
+/// access list becomes this user's alone and no longer takes anything from its folder. Beacon
+/// itself tightens a file as it reads it (`open_secret`).
+#[cfg(test)]
 pub fn make_private(path: &Path) -> std::io::Result<()> {
+    use windows_sys::Win32::Security::Authorization::SetNamedSecurityInfoW;
     use windows_sys::Win32::Security::GetSecurityDescriptorOwner;
     let sd = private_descriptor(false)?;
     let (mut present, mut defaulted, mut dacl, mut owner) = (0, 0, null_mut::<ACL>(), null_mut());
@@ -288,21 +291,23 @@ pub fn create_private_dir(path: &Path) -> std::io::Result<()> {
 /// before anything in it is read. One that is made here is private from the moment it exists
 /// (`create_private_dir`), and so is everything made in it after. One that is there already
 /// has to be a real folder, not a link or another reparse point, that this user owns, or the
-/// administrators (`state_dir_refusal`); any other is refused and left as it is, as a file of
+/// administrators (`refusal`); any other is refused and left as it is, as a file of
 /// another user's is refused on every system. Its access list then becomes this user's
-/// alone and takes nothing from the folder above, as `make_private` tightens a file: what
-/// someone else could do in it before ends here. Everything is checked and changed through
-/// one handle to the folder itself, so a link put in its place meanwhile is not followed.
+/// alone and takes nothing from the folder above: what someone else could do in it before
+/// ends here. A file already in it keeps any entries of its own, so each file that holds a
+/// secret is checked and tightened as it is read (`open_secret`). Everything is checked and
+/// changed through one handle to the folder itself, so a link put in its place meanwhile is
+/// not followed.
 pub fn create_state_dir(path: &Path) -> std::io::Result<()> {
     match open_dir(path) {
-        Ok(dir) => protect_dir(&dir),
+        Ok(dir) => protect(dir.as_raw_handle(), true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
             match create_private_dir(path) {
                 // Made meanwhile by another process: checked as any that was there.
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => protect_dir(&open_dir(path)?),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => protect(open_dir(path)?.as_raw_handle(), true),
                 done => done,
             }
         }
@@ -350,54 +355,73 @@ fn open_dir(path: &Path) -> std::io::Result<OwnedHandle> {
     Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
 }
 
-/// Checks the open state folder (`state_dir_refusal`) and gives it an access list that lets
-/// this user alone in, which what is made in it takes on. Anything that can't be read or
-/// set refuses.
-fn protect_dir(dir: &OwnedHandle) -> std::io::Result<()> {
+/// The state file at `path` that holds a secret, open for reading, once it is this user's
+/// alone. The folder's list (`create_state_dir`) does not reach a file that carries entries
+/// of its own, and anyone may open a file by its path when its own list lets them, whatever
+/// the folders above it say: so the file is checked and tightened by itself before what it
+/// holds is used. It has to be a regular file, not a link or another reparse point, that this
+/// user owns, or the administrators (`refusal`); any other is refused and left as it is. Its
+/// access list then becomes this user's alone and takes nothing from its folder. It is opened
+/// without following a link, and checked and changed through that one handle, so what is read
+/// is what was checked. A file that is not there is `NotFound`.
+pub fn open_secret(path: &Path) -> std::io::Result<File> {
+    let file = std::fs::OpenOptions::new()
+        .access_mode(GENERIC_READ | READ_CONTROL | WRITE_DAC)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    protect(file.as_raw_handle(), false)?;
+    Ok(file)
+}
+
+/// Checks what `handle` has open, the state folder or a file in it (`refusal`), and gives it
+/// an access list that lets this user alone in; a folder's goes on to what is made in it.
+/// Anything that can't be read or set refuses.
+fn protect(handle: HANDLE, folder: bool) -> std::io::Result<()> {
     let refused = |why: String| std::io::Error::new(std::io::ErrorKind::PermissionDenied, why);
     let me = own_sid().ok_or_else(|| refused("this user's SID can't be read".into()))?;
     // Safe: all zeros is a valid value of this plain struct.
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
     // Safe: the handle is open and the struct is ours to write.
-    if unsafe { GetFileInformationByHandle(dir.as_raw_handle(), &mut info) } == 0 {
+    if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0 {
         return Err(std::io::Error::last_os_error());
     }
     let (mut owner, mut sd): (PSID, PSECURITY_DESCRIPTOR) = (null_mut(), null_mut());
     // Safe: the handle is open with READ_CONTROL; the owner points into the descriptor, which
     // is freed after it is copied.
-    let read = unsafe { GetSecurityInfo(dir.as_raw_handle(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &mut owner, null_mut(), null_mut(), null_mut(), &mut sd) };
+    let read = unsafe { GetSecurityInfo(handle, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &mut owner, null_mut(), null_mut(), null_mut(), &mut sd) };
     if read != ERROR_SUCCESS {
         return Err(std::io::Error::from_raw_os_error(read as i32));
     }
     let sd = Descriptor(sd);
     let owner = sid_bytes(owner);
     drop(sd);
-    if let Some(why) = state_dir_refusal(info.dwFileAttributes, owner.as_deref(), me) {
+    if let Some(why) = refusal(info.dwFileAttributes, owner.as_deref(), me, folder) {
         return Err(refused(why));
     }
-    let private = private_descriptor(true)?;
+    let private = private_descriptor(folder)?;
     let (mut present, mut defaulted, mut dacl) = (0, 0, null_mut::<ACL>());
     // Safe: the descriptor is valid; the list points into it, which lives to the end.
     if unsafe { GetSecurityDescriptorDacl(private.0, &mut present, &mut dacl, &mut defaulted) } == 0 || present == 0 {
         return Err(std::io::Error::last_os_error());
     }
     // Safe: the handle is open with WRITE_DAC; the list is valid.
-    match unsafe { SetSecurityInfo(dir.as_raw_handle(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, null_mut(), null_mut(), dacl, null()) } {
+    match unsafe { SetSecurityInfo(handle, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, null_mut(), null_mut(), dacl, null()) } {
         ERROR_SUCCESS => Ok(()),
         e => Err(std::io::Error::from_raw_os_error(e as i32)),
     }
 }
 
-/// Why a state folder with these attributes and this owner is not used, or None. The owner
-/// has to be `me` or the administrators: a folder made from an elevated prompt is theirs by
-/// Windows's default, and they can already do anything this user can. The system is not
-/// taken: no folder this user makes is the system's.
-fn state_dir_refusal(attributes: u32, owner: Option<&[u8]>, me: &[u8]) -> Option<String> {
+/// Why the state folder (`folder`), or a file in it, with these attributes and this owner is
+/// not used, or None. The owner has to be `me` or the administrators: a folder or file made
+/// from an elevated prompt is theirs by Windows's default, and they can already do anything
+/// this user can. The system is not taken: nothing this user makes is the system's.
+fn refusal(attributes: u32, owner: Option<&[u8]>, me: &[u8], folder: bool) -> Option<String> {
+    let what = if folder { "folder" } else { "file" };
     if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return Some("it is a link or another reparse point, not a folder: not using it".into());
+        return Some(format!("it is a link or another reparse point, not a {what}: not using it"));
     }
-    if attributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
-        return Some("it is not a folder".into());
+    if (attributes & FILE_ATTRIBUTE_DIRECTORY != 0) != folder {
+        return Some(format!("it is not a {what}: not using it"));
     }
     match owner {
         None => Some("can't tell who owns it: not using it".into()),
@@ -1049,8 +1073,9 @@ mod tests {
         });
     }
 
-    /// True when the folder at `path` lets this user alone in and takes nothing from the one above.
-    fn private_dir(path: &Path) -> bool {
+    /// True when the folder or file at `path` lets this user alone in and takes nothing from the
+    /// folder above.
+    fn private_alone(path: &Path) -> bool {
         use windows_sys::Win32::Security::{GetSecurityDescriptorControl, SE_DACL_PROTECTED};
         let me = own_sid().unwrap();
         let Ok(dir) = open_dir(path) else { return false };
@@ -1077,11 +1102,11 @@ mod tests {
         std::fs::create_dir(&state).unwrap();
         let everyone = icacls(&state, &["/grant", "*S-1-1-0:(OI)(CI)F"]);
         assert!(everyone.status.success(), "{everyone:?}");
-        assert!(!private_dir(&state));
+        assert!(!private_alone(&state));
         create_state_dir(&state).unwrap();
-        assert!(private_dir(&state));
+        assert!(private_alone(&state));
         create_state_dir(&state).unwrap();
-        assert!(private_dir(&state));
+        assert!(private_alone(&state));
         // A file made in it afterwards takes on its list.
         let file = state.join("config.json");
         std::fs::write(&file, b"{}").unwrap();
@@ -1090,7 +1115,7 @@ mod tests {
         // A folder made here is private from the start.
         let made = dir.join("a").join("made");
         create_state_dir(&made).unwrap();
-        assert!(private_dir(&made));
+        assert!(private_alone(&made));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1106,7 +1131,7 @@ mod tests {
         assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{e}");
         assert!(e.to_string().contains("reparse point"), "{e}");
         // Neither the link nor what it points to was changed.
-        assert!(!private_dir(&target));
+        assert!(!private_alone(&target));
         std::fs::remove_dir(&link).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1115,13 +1140,13 @@ mod tests {
     fn a_state_folder_someone_else_owns_is_refused_and_left_as_it_is() {
         let me = own_sid().unwrap();
         const DIR: u32 = FILE_ATTRIBUTE_DIRECTORY;
-        assert_eq!(state_dir_refusal(DIR, Some(me), me), None);
+        assert_eq!(refusal(DIR, Some(me), me, true), None);
         // What Windows gives a folder made from an elevated prompt.
-        assert_eq!(state_dir_refusal(DIR, Some(&ADMINS_SID), me), None);
-        assert!(state_dir_refusal(DIR, Some(&SYSTEM_SID), me).unwrap().contains("owned by another user (S-1-5-18)"));
-        assert!(state_dir_refusal(DIR, None, me).is_some());
-        assert!(state_dir_refusal(DIR | FILE_ATTRIBUTE_REPARSE_POINT, Some(me), me).is_some());
-        assert!(state_dir_refusal(FILE_ATTRIBUTE_NORMAL, Some(me), me).is_some());
+        assert_eq!(refusal(DIR, Some(&ADMINS_SID), me, true), None);
+        assert!(refusal(DIR, Some(&SYSTEM_SID), me, true).unwrap().contains("owned by another user (S-1-5-18)"));
+        assert!(refusal(DIR, None, me, true).is_some());
+        assert!(refusal(DIR | FILE_ATTRIBUTE_REPARSE_POINT, Some(me), me, true).is_some());
+        assert!(refusal(FILE_ATTRIBUTE_NORMAL, Some(me), me, true).is_some());
         // A real folder of the system's: giving it away takes an elevated process.
         let dir = temp("state-other");
         let state = dir.join("state");
@@ -1135,6 +1160,105 @@ mod tests {
             assert!(listed.contains("Everyone") || listed.contains("S-1-1-0"), "left as it was: {listed}");
         } else {
             eprintln!("not elevated: a folder can't be given to the system here; only the rules are checked");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_folder_leaves_a_files_own_entries_and_reading_the_file_ends_them() {
+        let dir = temp("secret-open");
+        let state = dir.join("state");
+        std::fs::create_dir(&state).unwrap();
+        let file = state.join("devices.json");
+        let phone = r#"[{"device_id":"a1b2c3d4","push_secret":"s","owner":"o"}]"#;
+        std::fs::write(&file, phone).unwrap();
+        // Entries of the file's own, as a copy from elsewhere or an earlier tool may leave.
+        for who in ["*S-1-1-0:R", "*S-1-5-32-545:R"] {
+            let granted = icacls(&file, &["/grant", who]);
+            assert!(granted.status.success(), "{granted:?}");
+        }
+        let listed = || String::from_utf8_lossy(&icacls(&file, &[]).stdout).to_string();
+        // The folder's own list does not reach them.
+        create_state_dir(&state).unwrap();
+        assert!(private_alone(&state));
+        assert!(listed().contains("Everyone") || listed().contains("S-1-1-0"), "{}", listed());
+        assert!(!private_alone(&file));
+        // Loading the phones does, before the secrets are used, and keeps what the file holds.
+        let store = crate::devices::DeviceStore::open_dry_run(file.clone());
+        assert!(private_alone(&file), "{}", listed());
+        assert!(!listed().contains("Everyone") && !listed().contains("S-1-1-0") && !listed().contains(r"BUILTIN\Users") && !listed().contains("S-1-5-32-545"), "{}", listed());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), phone);
+        drop(store);
+        // A file read again is left private.
+        assert_eq!(crate::platform::read_secret(&file).unwrap(), phone.as_bytes());
+        assert!(private_alone(&file));
+        // Not there.
+        assert_eq!(open_secret(&state.join("missing")).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        // A folder is no file.
+        let e = open_secret(&state).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{e}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_secret_file_that_is_a_reparse_point_is_refused_and_left_as_it_is() {
+        let dir = temp("secret-link");
+        let target = dir.join("target");
+        std::fs::create_dir(&target).unwrap();
+        let real = dir.join("real.json");
+        std::fs::write(&real, b"{}").unwrap();
+        assert!(icacls(&real, &["/grant", "*S-1-1-0:R"]).status.success());
+        let mklink = |args: &[&str], link: &Path, to: &Path| {
+            crate::tools::command(tool_dirs()[0].join("cmd.exe")).unwrap().args(["/c", "mklink"]).args(args).arg(link).arg(to).output().unwrap()
+        };
+        // A junction needs no privilege.
+        let junction = dir.join("identity.key");
+        let made = mklink(&["/J"], &junction, &target);
+        assert!(made.status.success(), "{made:?}");
+        let e = open_secret(&junction).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{e}");
+        assert!(e.to_string().contains("reparse point"), "{e}");
+        assert!(!private_alone(&target));
+        let key = crate::identity::HelperKey::load_or_create(&junction).err().expect("refused");
+        assert!(key.contains("reparse point"), "{key}");
+        std::fs::remove_dir(&junction).unwrap();
+        // A file link takes Developer Mode or an elevated process.
+        let link = dir.join("devices.json");
+        if mklink(&[], &link, &real).status.success() {
+            let e = open_secret(&link).unwrap_err();
+            assert!(e.to_string().contains("reparse point"), "{e}");
+            let listed = String::from_utf8_lossy(&icacls(&real, &[]).stdout).to_string();
+            assert!(listed.contains("Everyone") || listed.contains("S-1-1-0"), "what it points to was left as it was: {listed}");
+            std::fs::remove_file(&link).unwrap();
+        } else {
+            eprintln!("no symbolic links here: only the junction is checked");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_secret_file_someone_else_owns_is_refused() {
+        let me = own_sid().unwrap();
+        const FILE: u32 = FILE_ATTRIBUTE_NORMAL;
+        assert_eq!(refusal(FILE, Some(me), me, false), None);
+        assert_eq!(refusal(FILE, Some(&ADMINS_SID), me, false), None);
+        assert!(refusal(FILE, Some(&SYSTEM_SID), me, false).unwrap().contains("owned by another user (S-1-5-18)"));
+        assert!(refusal(FILE, None, me, false).is_some());
+        assert!(refusal(FILE | FILE_ATTRIBUTE_REPARSE_POINT, Some(me), me, false).unwrap().contains("reparse point, not a file"));
+        assert!(refusal(FILE_ATTRIBUTE_DIRECTORY, Some(me), me, false).unwrap().contains("not a file"));
+        // A real file of the system's: giving it away takes an elevated process.
+        let dir = temp("secret-other");
+        let file = dir.join("devices.json");
+        std::fs::write(&file, b"[]").unwrap();
+        assert!(icacls(&file, &["/grant", "*S-1-1-0:R"]).status.success());
+        if icacls(&file, &["/setowner", "*S-1-5-18"]).status.success() {
+            let e = open_secret(&file).unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{e}");
+            assert!(e.to_string().contains("owned by another user (S-1-5-18)"), "{e}");
+            let listed = String::from_utf8_lossy(&icacls(&file, &[]).stdout).to_string();
+            assert!(listed.contains("Everyone") || listed.contains("S-1-1-0"), "left as it was: {listed}");
+        } else {
+            eprintln!("not elevated: a file can't be given to the system here; only the rules are checked");
         }
         std::fs::remove_dir_all(dir).unwrap();
     }

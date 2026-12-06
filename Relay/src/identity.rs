@@ -23,11 +23,11 @@ impl HelperKey {
     /// A file that is there but can't be used is an error for the same reason.
     pub fn load_or_create(path: &Path) -> Result<HelperKey, String> {
         use std::io::Write;
-        match std::fs::read(path) {
+        // A file that was copied around with wider permissions is tightened before it is used;
+        // a link, or a file of another user's, is refused.
+        match crate::platform::read_secret(path) {
             Ok(data) => {
                 let pair = Ed25519KeyPair::from_pkcs8(&data).map_err(|_| format!("{} is not an ed25519 key", path.display()))?;
-                // Tighten a file that was copied around with wider permissions.
-                let _ = crate::platform::make_private(path);
                 Ok(HelperKey { pair })
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -216,6 +216,12 @@ mod tests {
         // Another folder gets another key.
         let other = HelperKey::load_or_create(&dir.join("other/identity.key")).unwrap();
         assert_ne!(other.public_key(), first.public_key());
+
+        // A link in its place is refused, not followed and not replaced.
+        let link = dir.join("link.key");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(HelperKey::load_or_create(&link).err().expect("refused").contains("a link"));
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
 
         // A damaged file is an error and is not replaced: a new key would be a new identity.
         std::fs::write(&path, b"not a key").unwrap();

@@ -146,7 +146,15 @@ pub struct Holds {
 /// entries that don't, is kept beside it as `<name>.bad` and logged; Beacon goes on with what
 /// it could read.
 fn entries<T: serde::de::DeserializeOwned>(path: &Path, ok: impl Fn(&T) -> bool) -> Vec<T> {
-    let Ok(data) = std::fs::read(path) else { return vec![] };
+    let data = match crate::platform::read_secret(path) {
+        Ok(data) => data,
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                info!("could not read {}: {e}", path.display());
+            }
+            return vec![];
+        }
+    };
     let bad = || {
         let keep = path.with_extension("json.bad");
         match std::fs::copy(path, &keep) {

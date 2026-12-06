@@ -150,7 +150,7 @@ fn update_note(r: &Option<Running>) -> Option<String> {
 /// Phones in devices.json that this helper can push to (an entry from before the push gateway
 /// has no secret and doesn't count).
 fn phones() -> usize {
-    std::fs::read(default_state_dir().join("devices.json"))
+    crate::platform::read_secret(&default_state_dir().join("devices.json"))
         .ok()
         .and_then(|d| serde_json::from_slice::<Vec<Value>>(&d).ok())
         .map_or(0, |v| v.iter().filter(|d| d["push_secret"].is_string() && d["owner"].is_string()).count())

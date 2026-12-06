@@ -76,7 +76,9 @@ pub fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
     write_private_with(path, |f| f.write_all(data))
 }
 
-/// Takes the file at `path` away from everyone but its owner.
+/// Takes the file at `path` away from everyone but its owner. Beacon itself tightens a file as
+/// it reads it (`open_secret`).
+#[cfg(test)]
 pub fn make_private(path: &Path) -> std::io::Result<()> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
 }
@@ -115,6 +117,45 @@ pub fn open_owned_private(path: &Path, user: UserId) -> Option<(File, std::fs::M
         return None;
     }
     Some((file, m))
+}
+
+/// The state file at `path` that holds a secret, open for reading, once only this user can
+/// read it. It has to be a regular file, not a link to one, that this user owns
+/// (`secret_refusal`); any other is refused and left as it is. One that others could read or
+/// write (a copy made with wider permissions) is made 0600 through the open file, before what
+/// it holds is used. What is opened is the file that was looked at by name. A file that is not
+/// there is `NotFound`.
+pub fn open_secret(path: &Path) -> std::io::Result<File> {
+    let refused = |why: String| std::io::Error::new(std::io::ErrorKind::PermissionDenied, why);
+    let me = user_id();
+    let named = std::fs::symlink_metadata(path)?;
+    if let Some(why) = secret_refusal(&named, me) {
+        return Err(refused(why));
+    }
+    let file = File::open(path)?;
+    let m = file.metadata()?;
+    if m.dev() != named.dev() || m.ino() != named.ino() {
+        return Err(refused("it was replaced while it was opened: not using it".into()));
+    }
+    if let Some(why) = secret_refusal(&m, me) {
+        return Err(refused(why));
+    }
+    if m.mode() & 0o077 != 0 {
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(file)
+}
+
+/// Why a state file with this metadata (not followed through a link) is not used by the user
+/// `me`, or None.
+fn secret_refusal(m: &std::fs::Metadata, me: UserId) -> Option<String> {
+    if m.file_type().is_symlink() {
+        return Some("it is a link, not a file: not using it".into());
+    }
+    if !m.is_file() {
+        return Some("it is not a file: not using it".into());
+    }
+    (m.uid() != me).then(|| format!("it is owned by another user (uid {}), not by this user: not using it", m.uid()))
 }
 
 /// True when `path` is a file that someone may run.
@@ -1376,6 +1417,38 @@ mod tests {
         assert!(open_owned_private(&link, me).is_none());
         assert!(open_owned_private(&dir, me).is_none());
         assert!(open_owned_private(&dir.join("missing"), me).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_secret_file_of_the_user_is_made_private_as_it_is_read() {
+        let dir = temp("secret");
+        let me = user_id();
+        let file = dir.join("devices.json");
+        std::fs::write(&file, "[]").unwrap();
+        for wide in [0o644, 0o640, 0o604, 0o660, 0o666, 0o610] {
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(wide)).unwrap();
+            assert_eq!(crate::platform::read_secret(&file).unwrap(), b"[]", "{wide:o}");
+            assert_eq!(mode(&file), 0o600, "{wide:o}");
+        }
+        // One that is private already is left as it is.
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o400)).unwrap();
+        let before = std::fs::metadata(&file).unwrap().ctime();
+        drop(open_secret(&file).unwrap());
+        assert_eq!((mode(&file), std::fs::metadata(&file).unwrap().ctime()), (0o400, before));
+        // A link to it, a folder, and another user's file are refused, and nothing is changed.
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let link = dir.join("identity.key");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let e = open_secret(&link).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{e}");
+        assert!(e.to_string().contains("a link"), "{e}");
+        assert_eq!(mode(&file), 0o644);
+        assert!(open_secret(&dir).unwrap_err().to_string().contains("not a file"));
+        assert_eq!(open_secret(&dir.join("missing")).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        let meta = std::fs::symlink_metadata(&file).unwrap();
+        assert_eq!(secret_refusal(&meta, me), None);
+        assert!(secret_refusal(&meta, me + 1).unwrap().contains(&format!("owned by another user (uid {me})")));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

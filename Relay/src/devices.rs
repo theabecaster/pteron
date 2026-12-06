@@ -166,13 +166,20 @@ fn stamp(path: &Path) -> Option<Stamp> {
 /// had a new one.
 pub const DROPPED_LIMIT: usize = 256;
 
+/// A state file written by `write_json`, read through `read_secret`: one that others could
+/// read is made private first, and a link or a file of another user's is refused and logged.
+/// Anything that can't be read is `T::default()`.
 pub(crate) fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
-    match std::fs::read(path) {
+    match crate::platform::read_secret(path) {
         Ok(data) => serde_json::from_slice(&data).unwrap_or_else(|e| {
             info!("could not read {}: {e}", path.display());
             T::default()
         }),
-        Err(_) => T::default(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => T::default(),
+        Err(e) => {
+            info!("could not read {}: {e}", path.display());
+            T::default()
+        }
     }
 }
 
@@ -570,6 +577,28 @@ mod tests {
         assert!(!s.remove("A1B2C3D4").unwrap(), "ids are lowercase");
         assert!(s.remove("a1b2c3d4").unwrap());
         assert_eq!(DeviceStore::open(path.clone()).devices, vec![s.devices[0].clone()]);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_devices_file_others_could_read_is_made_private_as_it_is_loaded_and_a_link_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = temp_store("loose");
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let file = serde_json::to_vec(&vec![dev()]).unwrap();
+        std::fs::write(&path, &file).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let store = DeviceStore::open_dry_run(path.clone());
+        assert_eq!((store.devices.len(), mode(&path)), (1, 0o600));
+        assert_eq!(std::fs::read(&path).unwrap(), file);
+        // A link in its place is not read through, and what it points to is left as it is.
+        let elsewhere = path.with_file_name("elsewhere.json");
+        std::fs::rename(&path, &elsewhere).unwrap();
+        std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+        assert!(DeviceStore::open_dry_run(path.clone()).devices.is_empty());
+        assert_eq!(mode(&elsewhere), 0o644);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

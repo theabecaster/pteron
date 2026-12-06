@@ -1,6 +1,6 @@
 //! What Beacon asks of the operating system, in one place. The rest of the program names no
-//! system type or call: it asks here for a file only this user can read, whether a process is
-//! alive and what started it, the connection to Rex's local server, a listener, and the signal
+//! system type or call: it asks here for a file only this user can read, a state file that
+//! holds a secret checked and made private before it is read, whether a process is alive and what started it, the connection to Rex's local server, a listener, and the signal
 //! to stop.
 //!
 //! `unix.rs` answers for macOS and Linux, `windows.rs` for Windows. A system without a file
@@ -22,6 +22,16 @@ pub use windows::*;
 /// What Windows's `netstat` prints, read apart from running it so it is tested on every system.
 #[cfg(any(windows, test))]
 mod netstat;
+
+/// What the state file at `path` that holds a secret holds, read through `open_secret`, which
+/// each system gives: the file is refused unless it is a regular file of this user's, not a
+/// link, and made this user's alone before it is read.
+pub fn read_secret(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut data = vec![];
+    open_secret(path)?.read_to_end(&mut data)?;
+    Ok(data)
+}
 
 /// The systems Beacon runs on. `OS` is the one this program was built for.
 #[allow(dead_code)] // a build is for one of them, so the others are never made

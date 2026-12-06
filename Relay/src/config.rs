@@ -27,10 +27,12 @@ pub struct Config {
 }
 
 impl Config {
+    /// Reads the file through `read_secret`: a link, or a file of another user's, is refused.
     pub fn load(path: &Path) -> Result<Config, String> {
-        match std::fs::read(path) {
+        match crate::platform::read_secret(path) {
             Ok(data) => serde_json::from_slice(&data).map_err(|e| format!("could not read {}: {e}", path.display())),
-            Err(_) => Ok(Config::default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+            Err(e) => Err(format!("could not read {}: {e}", path.display())),
         }
     }
 
