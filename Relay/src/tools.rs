@@ -24,14 +24,28 @@ pub fn program(program: &Path) -> Option<PathBuf> {
     find_in(&dirs.iter().map(PathBuf::as_path).collect::<Vec<_>>(), program.to_str()?)
 }
 
-/// A command for `program`, to wait for on the calling thread.
+/// A command for `program`, to wait for on the calling thread. On Windows a console program
+/// started this way gets no window: Beacon's background run has no console of its own, and
+/// a child that made one would flash it on the screen (`platform::NO_WINDOW`).
 pub fn command(program: impl AsRef<Path>) -> Option<std::process::Command> {
-    self::program(program.as_ref()).map(std::process::Command::new)
+    self::program(program.as_ref()).map(|p| {
+        #[allow(unused_mut)] // only Windows sets a flag
+        let mut command = std::process::Command::new(p);
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, crate::platform::NO_WINDOW);
+        command
+    })
 }
 
-/// A command for `program`, to wait for on the runtime.
+/// A command for `program`, to wait for on the runtime. No window on Windows, as `command`.
 pub fn async_command(program: impl AsRef<Path>) -> Option<tokio::process::Command> {
-    self::program(program.as_ref()).map(tokio::process::Command::new)
+    self::program(program.as_ref()).map(|p| {
+        #[allow(unused_mut)] // only Windows sets a flag
+        let mut command = tokio::process::Command::new(p);
+        #[cfg(windows)]
+        command.creation_flags(crate::platform::NO_WINDOW);
+        command
+    })
 }
 
 /// Runs `command` and gives what it printed, whatever its exit status. None when it could

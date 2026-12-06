@@ -1,6 +1,8 @@
 //! Running in the background: `install`, `status`, `uninstall`, and the Mac app's
-//! open-once flow. Linux uses a systemd user service; macOS a per-user LaunchAgent. Windows
-//! has no background service yet: there Beacon runs in the foreground (`run`).
+//! open-once flow. Linux uses a systemd user service; macOS a per-user LaunchAgent; Windows a
+//! scheduled task of the user's, or the user's Run key where the task is refused
+//! (src/logon.rs), which start the windows-subsystem `rex-duo-helperw.exe`. Windows also has
+//! `doctor`.
 
 #[cfg(any(unix, test))]
 use crate::brand::APP;
@@ -10,9 +12,7 @@ use crate::config::default_state_dir;
 use crate::config::home;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-#[cfg(unix)]
 use std::process::Stdio;
-#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 /// Prints a line, ignoring a closed pipe (`status | head`).
@@ -93,7 +93,6 @@ pub fn mtime(p: &Path) -> u64 {
 }
 
 /// Runs a system tool (by name) or a program (by full path); true if it succeeded.
-#[cfg(unix)]
 fn quiet(cmd: &str, args: &[&str]) -> bool {
     let Some(mut command) = crate::tools::command(cmd) else { return false };
     command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
@@ -107,7 +106,6 @@ fn output(cmd: &str, args: &[&str]) -> Option<String> {
 }
 
 /// Waits up to `limit` for the helper to start (and connect, if Rex is up).
-#[cfg(unix)]
 fn wait_for_start(limit: Duration) -> Option<Running> {
     let start = Instant::now();
     let mut last = None;
@@ -310,9 +308,9 @@ fn unit_text(bin: &Path) -> Option<String> {
 }
 
 /// `config_changed` is for the Mac, which restarts a running helper only when it has to; here
-/// the service is always restarted.
+/// the service is always restarted. `background` is Windows's (`install --dry-run`).
 #[cfg(target_os = "linux")]
-pub fn install(_config_changed: bool) -> i32 {
+pub fn install(_config_changed: bool, _background: &[String]) -> i32 {
     for note in crate::legacy::migrate() {
         say!("Moving from the old name: {note}");
     }
@@ -394,21 +392,164 @@ pub fn uninstall() -> i32 {
     0
 }
 
-// MARK: Windows (none yet)
+// MARK: Windows (a scheduled task, or the Run key)
 
+/// How long a Beacon that was asked to stop has to end before it is ended.
 #[cfg(windows)]
-const NOT_YET: &str = concat!("Running ", crate::beacon_name!(), " in the background is not supported on Windows yet. To try it, run it in a terminal: rex-duo-helper run");
+const STOP_WAIT: Duration = Duration::from_secs(10);
 
-/// No background service is set up on Windows yet.
+/// What `install` adds about when Beacon runs on Windows.
 #[cfg(windows)]
-pub fn installed() -> bool {
-    false
+const LOGON_ONLY: &str = "It runs while you are logged on: after a restart, pushes start again once you log in.";
+
+/// The computer itself: Task Scheduler through `schtasks`, the registry and the processes.
+#[cfg(windows)]
+struct System {
+    sid: String,
+    task: String,
 }
 
-/// There is no service to restart.
+#[cfg(windows)]
+impl System {
+    fn new() -> Option<System> {
+        let sid = crate::platform::user_sid()?;
+        Some(System { task: crate::logon::task_name(&sid), sid })
+    }
+
+    fn has_task(&self) -> bool {
+        quiet("schtasks.exe", &["/query", "/tn", &self.task])
+    }
+
+    fn has_run_value(&self) -> bool {
+        crate::platform::user_value(crate::logon::RUN_KEY, crate::logon::RUN_VALUE).is_some()
+    }
+}
+
+/// The first line a tool printed about a failure, for a message.
+#[cfg(windows)]
+fn said(o: &std::process::Output) -> String {
+    let text = |b: &[u8]| String::from_utf8_lossy(b).lines().map(str::trim).find(|l| !l.is_empty()).map(String::from);
+    text(&o.stderr).or_else(|| text(&o.stdout)).unwrap_or_else(|| format!("it ended with {}", o.status))
+}
+
+#[cfg(windows)]
+impl crate::logon::Logon for System {
+    fn register_task(&mut self, xml: &str) -> Result<(), String> {
+        // schtasks reads a task's XML from a file, in UTF-16 that says so in its first bytes.
+        let file = default_state_dir().join("logon-task.xml");
+        let bytes: Vec<u8> = std::iter::once(0xfeff).chain(xml.encode_utf16()).flat_map(u16::to_le_bytes).collect();
+        crate::platform::write_private(&file, &bytes).map_err(|e| format!("could not write {}: {e}", file.display()))?;
+        let mut schtasks = crate::tools::command("schtasks.exe").ok_or("schtasks.exe is missing")?;
+        let done = schtasks.args(["/create", "/tn", &self.task, "/f", "/xml"]).arg(&file).stdin(Stdio::null()).output();
+        let _ = std::fs::remove_file(&file);
+        match done {
+            Ok(o) if o.status.success() => Ok(()),
+            Ok(o) => Err(said(&o)),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn start_task(&mut self) -> Result<(), String> {
+        if quiet("schtasks.exe", &["/run", "/tn", &self.task]) { Ok(()) } else { Err("schtasks /run failed".into()) }
+    }
+
+    fn remove_task(&mut self) -> bool {
+        self.has_task() && quiet("schtasks.exe", &["/delete", "/tn", &self.task, "/f"])
+    }
+
+    fn set_run_value(&mut self, text: &str) -> Result<(), String> {
+        crate::platform::set_user_value(crate::logon::RUN_KEY, crate::logon::RUN_VALUE, text).map_err(|e| e.to_string())
+    }
+
+    fn remove_run_value(&mut self) -> bool {
+        crate::platform::delete_user_value(crate::logon::RUN_KEY, crate::logon::RUN_VALUE).unwrap_or(false)
+    }
+
+    fn start(&mut self, runner: &Path, args: &[String]) -> Result<(), String> {
+        crate::platform::start_detached(runner, args).map_err(|e| format!("could not start {}: {e}", runner.display()))
+    }
+
+    fn stop(&mut self) -> crate::logon::Stopped {
+        stop_running()
+    }
+}
+
+/// This user's Beacons that run: every `rex-duo-helperw.exe`, and the `run` status.json
+/// names, which may be the console program in a terminal. Not this process.
+#[cfg(windows)]
+fn beacon_pids() -> Vec<u32> {
+    use crate::platform::{process, processes_named, user_id};
+    let mut pids = processes_named(crate::logon::RUNNER);
+    if let Some(pid) = running().and_then(|r| u32::try_from(r.pid).ok()) {
+        let named = |p: &crate::platform::Process| [crate::logon::RUNNER, "rex-duo-helper.exe"].iter().any(|n| p.name.eq_ignore_ascii_case(n));
+        if !pids.contains(&pid) && process(pid).is_some_and(|p| p.uid == user_id() && named(&p)) {
+            pids.push(pid);
+        }
+    }
+    pids.retain(|pid| *pid != std::process::id());
+    pids
+}
+
+/// Stops this user's Beacon: asks it through its stop event, which ends its run as Ctrl-C
+/// does, waits `STOP_WAIT`, then ends what still runs. The event is in this logon session's
+/// namespace: from another session (an SSH login) there is no event to set, and Beacon is
+/// ended at once.
+#[cfg(windows)]
+fn stop_running() -> crate::logon::Stopped {
+    use crate::logon::Stopped;
+    use crate::platform::{ask_to_stop, terminate, wait_for_exit};
+    let pids = beacon_pids();
+    if pids.is_empty() {
+        return Stopped::Nothing;
+    }
+    let left = if ask_to_stop() { wait_for_exit(&pids, STOP_WAIT) } else { pids };
+    if left.is_empty() {
+        return Stopped::Asked;
+    }
+    for pid in &left {
+        terminate(*pid);
+    }
+    match wait_for_exit(&left, Duration::from_secs(3)) {
+        still if still.is_empty() => Stopped::Ended,
+        still => Stopped::Left(still),
+    }
+}
+
+/// The background run's program: `rex-duo-helperw.exe`, beside this one.
+#[cfg(windows)]
+fn runner() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map(crate::platform::strip_verbatim).map_err(|e| e.to_string())?;
+    let runner = exe.with_file_name(crate::logon::RUNNER);
+    if runner.is_file() {
+        Ok(runner)
+    } else {
+        Err(format!("{} is not beside {}: keep the two programs in one folder", crate::logon::RUNNER, exe.display()))
+    }
+}
+
+/// What `status` says about starting at logon.
+#[cfg(any(windows, test))]
+fn logon_line(task: Option<&str>, run_value: bool, log: &str) -> String {
+    match (task, run_value) {
+        (Some(task), _) => format!("Starts at logon: the scheduled task \"{task}\". Log: {log}"),
+        (None, true) => format!("Starts at logon: the Run value \"{}\" in HKCU\\{}. Log: {log}", crate::logon::RUN_VALUE, crate::logon::RUN_KEY),
+        (None, false) => format!("Not set up to start at logon. Run: {NAME} install"),
+    }
+}
+
+/// True if Beacon is set up to start at logon.
+#[cfg(windows)]
+pub fn installed() -> bool {
+    System::new().is_some_and(|s| s.has_task() || s.has_run_value())
+}
+
+/// Restarts the background run through its task. Updates on Windows come later: until then
+/// nothing calls this there.
 #[cfg(windows)]
 pub fn restart_into(_program: &Path) -> bool {
-    false
+    use crate::logon::Logon;
+    let Some(mut system) = System::new().filter(System::has_task) else { return false };
+    !matches!(system.stop(), crate::logon::Stopped::Left(_)) && system.start_task().is_ok()
 }
 
 /// Lingering is a systemd setting.
@@ -423,28 +564,136 @@ pub fn stop_legacy() -> Vec<String> {
     vec![]
 }
 
+/// Registers the logon task (else the Run value) for `rex-duo-helperw.exe` beside this
+/// program and starts it now, after stopping the one that runs. `background`: what the
+/// background run takes besides `run --log-file` (`--dry-run`, its `--session`s). The programs
+/// stay where they are.
 #[cfg(windows)]
-pub fn install(_config_changed: bool) -> i32 {
-    eprintln!("{NOT_YET}");
-    1
+pub fn install(_config_changed: bool, background: &[String]) -> i32 {
+    use crate::logon::StartsBy;
+    let (runner, mut system) = match (runner(), System::new()) {
+        (Ok(runner), Some(system)) => (runner, system),
+        (Err(e), _) => {
+            eprintln!("Could not install: {e}");
+            return 1;
+        }
+        (_, None) => {
+            eprintln!("Could not install: this user's SID can't be read.");
+            return 1;
+        }
+    };
+    // The log, status.json and the task's file go in the state folder: made, or checked, first.
+    let state_dir = default_state_dir();
+    if let Err(e) = crate::platform::create_state_dir(&state_dir) {
+        eprintln!("Could not install: the state folder {}: {e}", state_dir.display());
+        return 1;
+    }
+    let sid = system.sid.clone();
+    let by = match crate::logon::install(&mut system, &runner, &crate::logon::run_args(background), &sid) {
+        Ok(by) => by,
+        Err(e) => {
+            eprintln!("Could not install: {e}");
+            return 1;
+        }
+    };
+    let r = wait_for_start(Duration::from_secs(6));
+    say!("{}", describe(&r));
+    let log = crate::config::default_log_file().display().to_string();
+    match &by {
+        StartsBy::Task => say!("{}", logon_line(Some(&system.task), false, &log)),
+        StartsBy::RunValue(why) => {
+            say!("{}", logon_line(None, true, &log));
+            say!("Task Scheduler refused the task ({why}): nothing starts {BEACON} again if it ends before you next log on.");
+        }
+    }
+    say!("{LOGON_ONLY}");
+    if r.is_some() { 0 } else { 1 }
 }
 
-/// Says whether a helper is running (in a terminal, on Windows) and connected.
 #[cfg(windows)]
 pub fn status() -> i32 {
     let r = running();
     say!("{}", describe(&r));
+    let system = System::new();
+    let task = system.as_ref().filter(|s| s.has_task()).map(|s| s.task.as_str());
+    let run_value = system.as_ref().is_some_and(System::has_run_value);
+    say!("{}", logon_line(task, run_value, &crate::config::default_log_file().display().to_string()));
+    say!("{}.", plural(phones()));
     if let Some(note) = update_note(&r) {
         say!("{note}");
     }
-    say!("{}", plural(phones()));
-    i32::from(r.is_none())
+    if r.is_some() { 0 } else { 3 }
 }
 
+/// Removes the task and the Run value, then stops Beacon. The programs and the state folder
+/// stay: whoever put the programs there removes them.
 #[cfg(windows)]
 pub fn uninstall() -> i32 {
-    eprintln!("{NOT_YET}");
-    1
+    use crate::logon::Stopped;
+    let Some(mut system) = System::new() else {
+        eprintln!("Could not uninstall: this user's SID can't be read.");
+        return 1;
+    };
+    let removed = crate::logon::uninstall(&mut system);
+    if removed.task {
+        say!("Removed the scheduled task \"{}\".", system.task);
+    }
+    if removed.run_value {
+        say!("Removed the Run value \"{}\".", crate::logon::RUN_VALUE);
+    }
+    match &removed.stopped {
+        Stopped::Left(pids) => {
+            eprintln!("{BEACON} is still running (process {}): end it in Task Manager.", crate::logon::list(pids));
+            return 1;
+        }
+        Stopped::Ended => say!("{BEACON} was ended: it could not be asked to stop from this logon session, or did not stop in time."),
+        Stopped::Asked | Stopped::Nothing => {}
+    }
+    say!("{BEACON} is stopped and won't start at logon. Registered phones stay in {}; delete that folder to forget them.", default_state_dir().display());
+    0
+}
+
+/// `doctor`: what Beacon needs on this PC, one line each, `ok` or `problem`: Rex's pipe and
+/// the user its server runs as, how Beacon starts at logon, its state folder, the background
+/// run's program, and whether Beacon runs. 1 when any is a problem.
+#[cfg(windows)]
+pub fn doctor() -> i32 {
+    use crate::discovery::Endpoint;
+    let mut problems = 0;
+    let mut line = |ok: bool, text: String| {
+        say!("{} {text}", if ok { "ok     " } else { "problem" });
+        problems += usize::from(!ok);
+    };
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
+    match rt.block_on(crate::discovery::find()) {
+        Some(Endpoint::Pipe(name)) => {
+            let pipe = format!(r"\\.\pipe\{name}");
+            match rt.block_on(crate::platform::connect_pipe(&name)) {
+                Ok(_) => line(true, format!("Rex: {pipe} is there, and the Rex server behind it runs as this user.")),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => line(false, format!("Rex: {pipe} is not there. Is Rex running?")),
+                Err(e) => line(false, format!("Rex: {e}")),
+            }
+        }
+        Some(other) => line(true, format!("Rex: {other} (not a pipe on this PC, so not checked here).")),
+        None => line(false, "Rex: not found.".into()),
+    }
+    let system = System::new();
+    let task = system.as_ref().filter(|s| s.has_task()).map(|s| s.task.as_str());
+    let run_value = system.as_ref().is_some_and(System::has_run_value);
+    line(task.is_some() || run_value, logon_line(task, run_value, &crate::config::default_log_file().display().to_string()));
+    let state_dir = default_state_dir();
+    match crate::platform::check_state_dir(&state_dir) {
+        Ok(true) => line(true, format!("State folder: {} is this user's alone.", state_dir.display())),
+        Ok(false) => line(true, format!("State folder: {} is not made yet; Beacon makes it when it first runs.", state_dir.display())),
+        Err(why) => line(false, format!("State folder: {}: {why}", state_dir.display())),
+    }
+    match runner() {
+        Ok(path) => line(true, format!("Background run: {}.", path.display())),
+        Err(e) => line(false, format!("Background run: {e}.")),
+    }
+    let r = running();
+    line(r.is_some(), describe(&r));
+    if problems == 0 { 0 } else { 1 }
 }
 
 // MARK: macOS (LaunchAgent)
@@ -721,8 +970,9 @@ fn stop_agent() {
     agents().stop_all();
 }
 
+/// `background` is Windows's (`install --dry-run`).
 #[cfg(target_os = "macos")]
-pub fn install(config_changed: bool) -> i32 {
+pub fn install(config_changed: bool, _background: &[String]) -> i32 {
     for note in crate::legacy::migrate() {
         say!("Moving from the old name: {note}");
     }
@@ -928,6 +1178,17 @@ mod tests {
         // `status` names the label in use and whether launchd has its job.
         assert_eq!(login_line(LABEL, true, "~/Library/Logs/x.log"), "Starts at login (dev.abrahamgonzalez.rexduo.agent, loaded). Log: ~/Library/Logs/x.log");
         assert_eq!(login_line(EARLIER_LABELS[1], false, "x"), "Starts at login (dev.abrahamgonzalez.rexduo.helper, not loaded). Log: x");
+    }
+
+    #[test]
+    fn status_says_how_beacon_starts_at_logon_on_windows() {
+        let task = crate::logon::task_name("S-1-5-21-1-2-3-1001");
+        assert_eq!(logon_line(Some(&task), true, r"C:\x\helper.log"), format!("Starts at logon: the scheduled task \"{task}\". Log: C:\\x\\helper.log"));
+        assert_eq!(
+            logon_line(None, true, "log"),
+            format!("Starts at logon: the Run value \"{}\" in HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run. Log: log", crate::brand::BEACON)
+        );
+        assert_eq!(logon_line(None, false, "log"), "Not set up to start at logon. Run: rex-duo-helper install");
     }
 
     #[test]

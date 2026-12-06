@@ -6,6 +6,28 @@ license = "AGPL-3.0-only"
 publish = false
 description = "Sends push notifications for the Rex server on this machine to the phone app."
 
+# The program is a library with two thin executables. `rex-duo-helper` is the one every system
+# runs: the command line, and the background run on macOS and Linux. `rex-duo-helperw` is
+# Windows's background run, the same `run` as a windows-subsystem program, so the logon task
+# shows no console window; on macOS and Linux it is a stub that only says what it is for, and
+# no script packages it. The tests are the library's: neither executable has any of its own.
+[lib]
+name = "beacon"
+path = "src/lib.rs"
+doctest = false
+
+[[bin]]
+name = "rex-duo-helper"
+path = "src/main.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "rex-duo-helperw"
+path = "src/bin/rex-duo-helperw.rs"
+test = false
+bench = false
+
 [dependencies]
 # One thread, no polling: everything waits on sockets, signals or the debounce timer.
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "macros", "signal", "io-util", "process", "sync"] }
@@ -32,6 +54,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Pipes",
     "Win32_System_Registry",

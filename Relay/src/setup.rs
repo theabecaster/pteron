@@ -11,6 +11,12 @@
 //!   each requester and ten in all. It is removed when a requester that got one registers
 //!   its phone with a `setup_seal`, which only the holder of the code can make.
 //!
+//! - `--setup-nonce-console` (Windows): the same code, typed into the console `install` runs
+//!   in, which shows nothing of it. Rex for Windows can't say whether a console echoes what is
+//!   typed (its `input_mode` is unsupported there), so the program reads the code itself with
+//!   the console's echo off, and the phone types it only while Rex reports this program as
+//!   the pane's foreground process. What happens to the code after that is the same.
+//!
 //! The code is never logged, never part of an error and never in status.json.
 
 use crate::config::DISCOVER;
@@ -37,28 +43,83 @@ pub const MAX_PROOFS_TOTAL: usize = 10;
 /// The most a file given to `--setup-nonce-file` may hold: the code and a newline fit twice.
 const MAX_NONCE_FILE: u64 = 128;
 const USAGE: &str = "usage: rex-duo-helper install [--server unix:///path/server.sock | https://host] [--setup-nonce-file <path>]";
+const WINDOWS_USAGE: &str = "usage: rex-duo-helper install [--server https://host] [--setup-nonce-file <path> | --setup-nonce-console] [--dry-run [--session ID]...]";
+/// The most characters a typed code may have before what is typed is no code at all.
+const MAX_TYPED: usize = 128;
 
 #[derive(Debug, Default, PartialEq)]
 pub struct InstallOptions {
     pub server: Option<String>,
     /// The path given to `--setup-nonce-file`.
     pub nonce_file: Option<String>,
+    /// `--setup-nonce-console` (Windows): the code is typed into the console.
+    pub nonce_console: bool,
+    /// `--dry-run` (Windows): the background run logs each push instead of sending it.
+    pub dry_run: bool,
+    /// `--session ID` (Windows, with `--dry-run` only): the background run watches only these
+    /// Rex sessions, as `run --session` does.
+    pub sessions: Vec<String>,
+}
+
+impl InstallOptions {
+    /// What the background run is started with besides `run --log-file`: the dry run and its
+    /// sessions, as `run` takes them.
+    pub fn background_args(&self) -> Vec<String> {
+        let sessions = self.sessions.iter().flat_map(|id| ["--session".to_string(), id.clone()]);
+        self.dry_run.then(|| "--dry-run".to_string()).into_iter().chain(sessions).collect()
+    }
+}
+
+/// A Rex session's id as `--session` takes it: `session:` and 1 to 64 letters, digits and `-`.
+pub fn is_session_id(id: &str) -> bool {
+    id.strip_prefix("session:").is_some_and(|rest| (1..=64).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
 }
 
 /// Reads `install`'s arguments. The error is the message to print; it never repeats a value.
 pub fn parse_install(args: &[String]) -> Result<InstallOptions, String> {
+    parse_install_on(args, crate::platform::OS == crate::platform::Os::Windows)
+}
+
+/// `parse_install` as it is on Windows (`windows`), which takes two options more, or on
+/// macOS and Linux.
+fn parse_install_on(args: &[String], windows: bool) -> Result<InstallOptions, String> {
+    let usage = if windows { WINDOWS_USAGE } else { USAGE };
     let mut o = InstallOptions::default();
     let mut it = args.iter();
     while let Some(a) = it.next() {
+        let flag = match a.as_str() {
+            "--setup-nonce-console" if windows => Some(&mut o.nonce_console),
+            "--dry-run" if windows => Some(&mut o.dry_run),
+            _ => None,
+        };
+        if let Some(flag) = flag {
+            if std::mem::replace(flag, true) {
+                return Err(format!("{a} was given twice.\n{usage}"));
+            }
+            continue;
+        }
+        if a == "--session" && windows {
+            match it.next() {
+                Some(id) if is_session_id(id) => o.sessions.push(id.clone()),
+                _ => return Err(format!("--session takes a session id (session:<uuid>).\n{usage}")),
+            }
+            continue;
+        }
         let slot = match a.as_str() {
             "--server" => &mut o.server,
             "--setup-nonce-file" => &mut o.nonce_file,
-            _ => return Err(format!("install takes no such option.\n{USAGE}")),
+            _ => return Err(format!("install takes no such option.\n{usage}")),
         };
-        let Some(value) = it.next() else { return Err(format!("{a} needs a value.\n{USAGE}")) };
+        let Some(value) = it.next() else { return Err(format!("{a} needs a value.\n{usage}")) };
         if slot.replace(value.clone()).is_some() {
-            return Err(format!("{a} was given twice.\n{USAGE}"));
+            return Err(format!("{a} was given twice.\n{usage}"));
         }
+    }
+    if !o.sessions.is_empty() && !o.dry_run {
+        return Err(format!("--session is only for --dry-run.\n{usage}"));
+    }
+    if o.nonce_file.is_some() && o.nonce_console {
+        return Err(format!("--setup-nonce-file and --setup-nonce-console are two ways to give one code: give one.\n{usage}"));
     }
     Ok(o)
 }
@@ -177,6 +238,73 @@ fn nonce_in_file(path: &Path, uid: UserId) -> Option<String> {
     let text = String::from_utf8(data).ok()?;
     let code = text.strip_suffix('\n').unwrap_or(&text);
     is_nonce(code).then(|| code.to_string())
+}
+
+// MARK: --setup-nonce-console
+
+/// What a key typed into the console made of the code so far.
+#[cfg_attr(not(windows), allow(dead_code))] // the console is read on Windows alone
+#[derive(Debug, PartialEq)]
+pub enum Typed {
+    /// Enter, after 64 lowercase hex digits.
+    Code(String),
+    /// Enter, after anything else.
+    NotACode,
+    /// Ctrl-C or Ctrl-Z.
+    Cancelled,
+}
+
+/// The code as it is typed, key by key, with nothing shown: a key adds its character,
+/// Backspace takes the last one away, Enter ends it. Other control keys are let go by, and
+/// what passes `MAX_TYPED` characters is no code whatever follows.
+#[cfg_attr(not(windows), allow(dead_code))] // the console is read on Windows alone
+#[derive(Default)]
+pub struct CodeEntry {
+    text: String,
+    too_long: bool,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))] // the console is read on Windows alone
+impl CodeEntry {
+    /// Takes one key; what the code came to once it ends, else None.
+    pub fn key(&mut self, key: char) -> Option<Typed> {
+        match key {
+            '\r' | '\n' if !self.too_long && is_nonce(&self.text) => Some(Typed::Code(std::mem::take(&mut self.text))),
+            '\r' | '\n' => Some(Typed::NotACode),
+            '\u{3}' | '\u{1a}' => Some(Typed::Cancelled),
+            '\u{8}' | '\u{7f}' => {
+                self.text.pop();
+                None
+            }
+            c if c.is_control() => None,
+            _ if self.text.chars().count() >= MAX_TYPED => {
+                self.too_long = true;
+                None
+            }
+            c => {
+                self.text.push(c);
+                None
+            }
+        }
+    }
+}
+
+/// The setup code typed into this program's console, read with the console's echo off: what
+/// is typed is never shown, and the console's mode is put back however the reading ends
+/// (`platform::read_console_hidden`). The prompt goes to the error stream.
+#[cfg(windows)]
+pub fn read_typed_nonce() -> Result<String, String> {
+    let refused = "--setup-nonce-console takes 64 lowercase hex digits typed into this console, then Enter. Nothing was installed.";
+    eprint!("Setup code: ");
+    let mut entry = CodeEntry::default();
+    let typed = crate::platform::read_console_hidden(|key| entry.key(key));
+    eprintln!();
+    match typed {
+        Ok(Typed::Code(code)) => Ok(code),
+        Ok(Typed::NotACode) => Err(refused.into()),
+        Ok(Typed::Cancelled) => Err("The setup code was not typed. Nothing was installed.".into()),
+        Err(e) => Err(format!("--setup-nonce-console: can't read this console ({e}). Nothing was installed.")),
+    }
 }
 
 // MARK: The stored code
@@ -354,6 +482,60 @@ mod tests {
             // The message says what is wrong without repeating what was typed.
             assert!(!e.contains(&NONCE[..16]), "{e}");
         }
+    }
+
+    #[test]
+    fn install_on_windows_also_takes_a_typed_code_and_a_dry_run() {
+        let o = parse_install_on(&args(&["--setup-nonce-console", "--server", "https://rex.example.ts.net", "--dry-run"]), true).unwrap();
+        assert_eq!(o, InstallOptions { server: Some("https://rex.example.ts.net".into()), nonce_file: None, nonce_console: true, dry_run: true, sessions: vec![] });
+        assert_eq!(o.background_args(), ["--dry-run"]);
+        assert_eq!(InstallOptions::default().background_args(), Vec::<String>::new());
+        // A dry run may watch only some sessions, as `run --dry-run --session` does.
+        let some = parse_install_on(&args(&["--dry-run", "--session", "session:01a24acc-9d78", "--session", "session:b"]), true).unwrap();
+        assert_eq!(some.background_args(), ["--dry-run", "--session", "session:01a24acc-9d78", "--session", "session:b"]);
+        for bad in [&["--session", "session:b"][..], &["--dry-run", "--session"], &["--dry-run", "--session", "b"], &["--dry-run", "--session", "session:a b"]] {
+            assert!(parse_install_on(&args(bad), true).is_err(), "{bad:?}");
+        }
+        assert!(parse_install_on(&args(&["--dry-run", "--session", "session:b"]), false).is_err());
+        assert_eq!(parse_install_on(&args(&["--setup-nonce-file", "C:\\a"]), true).unwrap().nonce_file.as_deref(), Some("C:\\a"));
+        for bad in [
+            &["--setup-nonce-console", "--setup-nonce-console"][..],
+            &["--dry-run", "--dry-run"],
+            &["--setup-nonce-console", "--setup-nonce-file", "C:\\a"],
+            &["--setup-nonce-console", "--session", NONCE],
+            &["--setup-nonce-console", NONCE],
+        ] {
+            let e = parse_install_on(&args(bad), true).unwrap_err();
+            assert!(!e.contains(&NONCE[..16]) && e.contains("--setup-nonce-console"), "{e}");
+        }
+        // Neither is an option on macOS or Linux.
+        for windows_only in [&["--setup-nonce-console"][..], &["--dry-run"]] {
+            assert!(parse_install_on(&args(windows_only), false).unwrap_err().starts_with("install takes no such option."));
+        }
+    }
+
+    fn typed(keys: &str) -> Vec<Typed> {
+        let mut entry = CodeEntry::default();
+        keys.chars().filter_map(|k| entry.key(k)).collect()
+    }
+
+    #[test]
+    fn a_typed_code_ends_with_enter_and_is_a_code_or_not() {
+        assert_eq!(typed(&format!("{NONCE}\r")), [Typed::Code(NONCE.into())]);
+        assert_eq!(typed(&format!("{NONCE}\n")), [Typed::Code(NONCE.into())]);
+        // A slip mended with Backspace (either key), and keys that are no characters.
+        assert_eq!(typed(&format!("{}x\u{8}{}\u{1b}q\u{7f}{}\r", &NONCE[..10], &NONCE[10..63], &NONCE[63..])), [Typed::Code(NONCE.into())]);
+        for not_a_code in [String::new(), NONCE[..63].to_string(), NONCE.to_uppercase(), format!(" {NONCE}"), format!("{NONCE}0")] {
+            assert_eq!(typed(&format!("{not_a_code}\r")), [Typed::NotACode], "{not_a_code:?}");
+        }
+        // What passes the limit is no code, even once it is taken back to one.
+        assert_eq!(typed(&format!("{}{}{NONCE}\r", "a".repeat(MAX_TYPED + 1), "\u{8}".repeat(MAX_TYPED + 1))), [Typed::NotACode]);
+        // Ctrl-C and Ctrl-Z cancel at once; nothing is read after the end.
+        assert_eq!(typed(&format!("{}\u{3}", &NONCE[..20])), [Typed::Cancelled]);
+        assert_eq!(typed("\u{1a}"), [Typed::Cancelled]);
+        let mut entry = CodeEntry::default();
+        assert_eq!(NONCE.chars().find_map(|k| entry.key(k)), None);
+        assert_eq!(entry.key('\r'), Some(Typed::Code(NONCE.into())));
     }
 
     /// A file with these bytes and this mode, as the setup script leaves one.

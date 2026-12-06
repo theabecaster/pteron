@@ -165,7 +165,12 @@ impl Drop for Descriptor {
 fn private_descriptor(folder: bool) -> std::io::Result<Descriptor> {
     let sid = own_sid().and_then(sid_text).ok_or_else(|| std::io::Error::other("this user's SID can't be read"))?;
     let inherit = if folder { "OICI" } else { "" };
-    let sddl = wide(OsStr::new(&format!("O:{sid}D:P(A;{inherit};FA;;;{sid})")));
+    descriptor(&format!("O:{sid}D:P(A;{inherit};FA;;;{sid})"))
+}
+
+/// The security descriptor that `sddl` writes.
+fn descriptor(sddl: &str) -> std::io::Result<Descriptor> {
+    let sddl = wide(OsStr::new(sddl));
     let mut sd: PSECURITY_DESCRIPTOR = null_mut();
     // Safe: the text ends in NUL and `sd` is ours to write; Descriptor frees it.
     if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &mut sd, null_mut()) } == 0 {
@@ -353,6 +358,54 @@ fn open_dir(path: &Path) -> std::io::Result<OwnedHandle> {
     }
     // Safe: CreateFileW gave a handle that nothing else owns.
     Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+}
+
+/// Whether the state folder at `path` is as `create_state_dir` leaves it, for `doctor`, which
+/// changes nothing: a real folder that this user or the administrators own, which no one but
+/// this user, the system and the administrators can open. Ok(false) when it is not there;
+/// otherwise the error says what is wrong.
+pub fn check_state_dir(path: &Path) -> Result<bool, String> {
+    let name = wide(path.as_os_str());
+    // Safe: the name ends in NUL; no security attributes are passed.
+    let handle = unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            READ_CONTROL | FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        let e = std::io::Error::last_os_error();
+        return if e.kind() == std::io::ErrorKind::NotFound { Ok(false) } else { Err(e.to_string()) };
+    }
+    // Safe: CreateFileW gave a handle that nothing else owns.
+    let dir = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let me = own_sid().ok_or("this user's SID can't be read")?;
+    // Safe: all zeros is a valid value of this plain struct.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // Safe: the handle is open and the struct is ours to write.
+    if unsafe { GetFileInformationByHandle(dir.as_raw_handle(), &mut info) } == 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    let (mut owner, mut dacl, mut sd): (PSID, *mut ACL, PSECURITY_DESCRIPTOR) = (null_mut(), null_mut(), null_mut());
+    // Safe: the handle is open with READ_CONTROL; the descriptor is freed below.
+    let read = unsafe { GetSecurityInfo(dir.as_raw_handle(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &mut owner, null_mut(), &mut dacl, null_mut(), &mut sd) };
+    if read != ERROR_SUCCESS {
+        return Err(std::io::Error::from_raw_os_error(read as i32).to_string());
+    }
+    let sd = Descriptor(sd);
+    let why = refusal(info.dwFileAttributes, sid_bytes(owner).as_deref(), me, true);
+    let others = dacl.is_null() || !acl_grants_only(dacl, |sid| sid == me || sid == SYSTEM_SID || sid == ADMINS_SID);
+    drop(sd);
+    match (why, others) {
+        (Some(why), _) => Err(why),
+        (None, true) => Err("others can open it; Beacon makes it this user's alone when it next starts".into()),
+        (None, false) => Ok(true),
+    }
 }
 
 /// The state file at `path` that holds a secret, open for reading, once it is this user's
@@ -695,7 +748,8 @@ fn pipe_refusal(path: &str, owner: Option<Vec<u8>>, server: Option<(u32, Vec<u8>
     }
 }
 
-/// The owner of the open pipe, as its security descriptor names it. None when it can't be read.
+/// The owner of the open pipe, or of another kernel object (the stop event), as its security
+/// descriptor names it. None when it can't be read.
 fn pipe_owner(pipe: HANDLE) -> Option<Vec<u8>> {
     let (mut owner, mut sd): (PSID, PSECURITY_DESCRIPTOR) = (null_mut(), null_mut());
     // Safe: the pipe is open for reading, which carries READ_CONTROL; the owner points into the
@@ -827,8 +881,15 @@ pub fn listener_sockets(output: &str, port: u16) -> Vec<(u32, bool)> {
 // MARK: Stopping
 
 /// What asks this program to stop: Ctrl-C and Ctrl-Break in its console, the console closing,
-/// and the system shutting down.
+/// the system shutting down, and the stop event that `uninstall` and `install` set
+/// (`ask_to_stop`). The background run has no console, so the event is what reaches it; a
+/// thread waits on it, which costs nothing until it is set.
 pub struct StopSignal {
+    console: Option<ConsoleStop>,
+    asked: Option<std::sync::Arc<tokio::sync::Notify>>,
+}
+
+struct ConsoleStop {
     c: tokio::signal::windows::CtrlC,
     brk: tokio::signal::windows::CtrlBreak,
     close: tokio::signal::windows::CtrlClose,
@@ -836,20 +897,340 @@ pub struct StopSignal {
 }
 
 /// Starts listening for them. From then on they no longer end the program by themselves.
-/// Needs the runtime.
+/// Needs the runtime. Either kind alone will do; neither is an error.
 pub fn stop_signal() -> std::io::Result<StopSignal> {
     use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, ctrl_shutdown};
-    Ok(StopSignal { c: ctrl_c()?, brk: ctrl_break()?, close: ctrl_close()?, shutdown: ctrl_shutdown()? })
+    let console = (|| Ok::<_, std::io::Error>(ConsoleStop { c: ctrl_c()?, brk: ctrl_break()?, close: ctrl_close()?, shutdown: ctrl_shutdown()? }))().ok();
+    let asked = listen_for_stop();
+    if console.is_none() && asked.is_none() {
+        return Err(std::io::Error::other("neither the console's signals nor the stop event can be listened for"));
+    }
+    Ok(StopSignal { console, asked })
 }
 
 impl StopSignal {
     /// Returns when any of them came.
     pub async fn wait(&mut self) {
+        let StopSignal { console, asked } = self;
+        let console = async {
+            match console {
+                Some(s) => tokio::select! {
+                    _ = s.c.recv() => {}
+                    _ = s.brk.recv() => {}
+                    _ = s.close.recv() => {}
+                    _ = s.shutdown.recv() => {}
+                },
+                None => std::future::pending().await,
+            }
+        };
+        let asked = async {
+            match asked {
+                Some(notify) => notify.notified().await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
-            _ = self.c.recv() => {}
-            _ = self.brk.recv() => {}
-            _ = self.close.recv() => {}
-            _ = self.shutdown.recv() => {}
+            _ = console => {}
+            _ = asked => {}
+        }
+    }
+}
+
+/// The name of this user's stop event, `Local\<app>Beacon-<SID>-stop`: in the namespace of
+/// this logon session, so only a process of that session can open it. It is a name installed
+/// computers have: it stays as it is.
+fn stop_event_name() -> Option<Vec<u16>> {
+    Some(wide(OsStr::new(&format!(concat!("Local\\", crate::app_name!(), "Beacon-{}-stop"), user_sid()?))))
+}
+
+/// Makes the stop event, which only this user may open, and a thread that waits on it and
+/// wakes `StopSignal` when it is set. An event of that name that is there already is used
+/// only when this user owns it. None when there is no event to wait on.
+fn listen_for_stop() -> Option<std::sync::Arc<tokio::sync::Notify>> {
+    use windows_sys::Win32::Foundation::{GetLastError, SetLastError, ERROR_ALREADY_EXISTS, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE};
+    let name = stop_event_name()?;
+    let sid = user_sid()?;
+    let sd = descriptor(&format!("O:{sid}D:P(A;;GA;;;{sid})")).ok()?;
+    let attributes = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0, bInheritHandle: 0 };
+    // Safe: the name ends in NUL; the attributes and the descriptor outlive the call. The
+    // event resets itself once a wait has seen it.
+    let (event, existed) = unsafe {
+        SetLastError(0);
+        let event = CreateEventW(&attributes, 0, 0, name.as_ptr());
+        (event, GetLastError() == ERROR_ALREADY_EXISTS)
+    };
+    if event.is_null() {
+        return None;
+    }
+    // Safe: CreateEventW gave a handle that nothing else owns.
+    let event = unsafe { OwnedHandle::from_raw_handle(event) };
+    if existed && pipe_owner(event.as_raw_handle()).as_deref() != own_sid() {
+        return None;
+    }
+    let notify = std::sync::Arc::new(tokio::sync::Notify::new());
+    let wake = notify.clone();
+    let waiter = move || {
+        // Safe: the handle is open with SYNCHRONIZE and lives as long as this thread.
+        if unsafe { WaitForSingleObject(event.as_raw_handle(), INFINITE) } == WAIT_OBJECT_0 {
+            wake.notify_one();
+        }
+    };
+    std::thread::Builder::new().name("stop-event".into()).stack_size(64 * 1024).spawn(waiter).ok()?;
+    Some(notify)
+}
+
+/// Sets this user's stop event, which asks the Beacon of this logon session that waits on it
+/// to stop. False when there is no such event: no Beacon of this session waits.
+pub fn ask_to_stop() -> bool {
+    use windows_sys::Win32::System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE};
+    let Some(name) = stop_event_name() else { return false };
+    // Safe: the name ends in NUL.
+    let event = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) };
+    if event.is_null() {
+        return false;
+    }
+    // Safe: OpenEventW gave a handle that nothing else owns; it is open to set the event.
+    let event = unsafe { OwnedHandle::from_raw_handle(event) };
+    unsafe { SetEvent(event.as_raw_handle()) != 0 }
+}
+
+/// The ids of this user's processes whose program is called `name` (`rex-duo-helperw.exe`).
+pub fn processes_named(name: &str) -> Vec<u32> {
+    let me = own_sid();
+    snapshot()
+        .into_iter()
+        .filter(|(pid, _, program)| program.eq_ignore_ascii_case(name) && me.is_some() && process_sid(*pid).as_deref() == me)
+        .map(|(pid, _, _)| pid)
+        .collect()
+}
+
+/// The SID a process runs as, when this user may look.
+fn process_sid(pid: u32) -> Option<Vec<u8>> {
+    // Safe: a plain call; the handle is closed by the OwnedHandle below.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return None;
+    }
+    // Safe: OpenProcess gave a handle that nothing else owns.
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    token_sid(handle.as_raw_handle())
+}
+
+/// Waits up to `limit`, in all, for the processes `pids` to end. Gives back the ones still
+/// running.
+pub fn wait_for_exit(pids: &[u32], limit: Duration) -> Vec<u32> {
+    let end = std::time::Instant::now() + limit;
+    pids.iter()
+        .copied()
+        .filter(|&pid| {
+            // Safe: a plain call; the handle is closed by the OwnedHandle below.
+            let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+            if handle.is_null() {
+                return false;
+            }
+            // Safe: OpenProcess gave a handle that nothing else owns.
+            let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+            let wait = end.saturating_duration_since(std::time::Instant::now()).as_millis().min(u128::from(u32::MAX - 1)) as u32;
+            // Safe: the handle is open with SYNCHRONIZE.
+            unsafe { WaitForSingleObject(handle.as_raw_handle(), wait) == WAIT_TIMEOUT }
+        })
+        .collect()
+}
+
+/// Ends the process `pid` at once. False when it can't be.
+pub fn terminate(pid: u32) -> bool {
+    use windows_sys::Win32::System::Threading::{TerminateProcess, PROCESS_TERMINATE};
+    // Safe: a plain call; the handle is closed by the OwnedHandle below.
+    let handle = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
+    if handle.is_null() {
+        return false;
+    }
+    // Safe: OpenProcess gave a handle that nothing else owns, open to end the process.
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    unsafe { TerminateProcess(handle.as_raw_handle(), 1) != 0 }
+}
+
+/// The creation flag that gives a console program that this one starts no window of its own
+/// (`CREATE_NO_WINDOW`): the background run has no console, and a child that made one would
+/// flash it on the screen.
+pub const NO_WINDOW: u32 = 0x0800_0000;
+
+/// Starts `program` with `args` in its own folder, apart from this process: in a process
+/// group of its own, with no console, and out of this process's job where the job allows it
+/// (Rex runs a pane's programs in one, which ends them with the pane). Nothing waits for it.
+///
+/// It gets none of this process's handles. Windows passes every handle a parent may pass on
+/// to the child, and the standard handles this process was given usually may be: one that is
+/// a pipe whose end a script waits for (PowerShell reading `install`'s output) would stay open
+/// for as long as the background run runs. So this process's own standard handles stop being
+/// passed on first; it ends soon after.
+pub fn start_detached<S: AsRef<OsStr>>(program: &Path, args: &[S]) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
+    for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // Safe: plain calls on this process's own standard handles, which stay open.
+        unsafe {
+            let handle = GetStdHandle(which);
+            if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+    let start = |flags: u32| {
+        let not_absolute = || std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a full path");
+        // The flags below take the place of the ones `command` sets.
+        let mut command = crate::tools::command(program).filter(|_| program.is_absolute()).ok_or_else(not_absolute)?;
+        if let Some(folder) = program.parent() {
+            command.current_dir(folder);
+        }
+        let null = std::process::Stdio::null;
+        command.args(args).stdin(null()).stdout(null()).stderr(null()).creation_flags(flags).spawn()
+    };
+    let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+    match start(flags | CREATE_BREAKAWAY_FROM_JOB) {
+        Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => start(flags),
+        started => started,
+    }
+    .map(drop)
+}
+
+// MARK: The registry
+
+/// The text value `name` under `HKEY_CURRENT_USER\<key>`. None when it is not there.
+pub fn user_value(key: &str, name: &str) -> Option<String> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+    let (key, name) = (wide(OsStr::new(key)), wide(OsStr::new(name)));
+    let mut bytes = 0u32;
+    // Safe: the names end in NUL; this asks for the size only.
+    if unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, null_mut(), null_mut(), &mut bytes) } != ERROR_SUCCESS {
+        return None;
+    }
+    let mut buf = vec![0u16; (bytes as usize).div_ceil(2) + 1];
+    let mut bytes = (buf.len() * 2) as u32;
+    // Safe: the buffer holds `bytes` bytes.
+    if unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr().cast(), &mut bytes) } != ERROR_SUCCESS {
+        return None;
+    }
+    let text = &buf[..(bytes as usize / 2).min(buf.len())];
+    Some(String::from_utf16_lossy(&text[..text.iter().position(|c| *c == 0).unwrap_or(text.len())]))
+}
+
+/// Sets the text value `name` under `HKEY_CURRENT_USER\<key>` to `text`, making the key when
+/// it is not there.
+pub fn set_user_value(key: &str, name: &str, text: &str) -> std::io::Result<()> {
+    use windows_sys::Win32::System::Registry::{RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ};
+    let (key, name, text) = (wide(OsStr::new(key)), wide(OsStr::new(name)), wide(OsStr::new(text)));
+    let mut opened: HKEY = null_mut();
+    // Safe: the name ends in NUL; `opened` is ours to write and is closed below.
+    let made = unsafe { RegCreateKeyExW(HKEY_CURRENT_USER, key.as_ptr(), 0, null(), REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, null(), &mut opened, null_mut()) };
+    if made != ERROR_SUCCESS {
+        return Err(std::io::Error::from_raw_os_error(made as i32));
+    }
+    // Safe: the key is open to set values; the text with its NUL is `len * 2` bytes.
+    let set = unsafe { RegSetValueExW(opened, name.as_ptr(), 0, REG_SZ, text.as_ptr().cast(), (text.len() * 2) as u32) };
+    // Safe: the key was opened above.
+    unsafe { RegCloseKey(opened) };
+    match set {
+        ERROR_SUCCESS => Ok(()),
+        e => Err(std::io::Error::from_raw_os_error(e as i32)),
+    }
+}
+
+/// Removes the value `name` under `HKEY_CURRENT_USER\<key>`. True when there was one.
+pub fn delete_user_value(key: &str, name: &str) -> std::io::Result<bool> {
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
+    use windows_sys::Win32::System::Registry::{RegDeleteKeyValueW, HKEY_CURRENT_USER};
+    let (key, name) = (wide(OsStr::new(key)), wide(OsStr::new(name)));
+    // Safe: the names end in NUL.
+    match unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) } {
+        ERROR_SUCCESS => Ok(true),
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(false),
+        e => Err(std::io::Error::from_raw_os_error(e as i32)),
+    }
+}
+
+// MARK: The console
+
+/// The console's input handle and the mode it had, while `read_console_hidden` has changed
+/// it, for the handler that puts it back when the program is ended from the keyboard.
+static CONSOLE_MODE: std::sync::Mutex<Option<(usize, u32)>> = std::sync::Mutex::new(None);
+
+/// Puts the console's mode back as Ctrl-Break or the console's closing ends the program, then
+/// lets the program end as it would have.
+unsafe extern "system" fn put_mode_back(_event: u32) -> windows_sys::core::BOOL {
+    use windows_sys::Win32::System::Console::SetConsoleMode;
+    if let Ok(Some((handle, mode))) = CONSOLE_MODE.try_lock().map(|saved| *saved) {
+        // Safe: the handle stays open while it is saved here.
+        unsafe { SetConsoleMode(handle as HANDLE, mode) };
+    }
+    0
+}
+
+/// Puts the console's mode back and stops listening, however reading ends.
+struct ModeBack(HANDLE, u32);
+
+impl Drop for ModeBack {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Console::{SetConsoleCtrlHandler, SetConsoleMode};
+        // Safe: the handle is the console's input, still open; the handler was added before.
+        unsafe {
+            SetConsoleMode(self.0, self.1);
+            SetConsoleCtrlHandler(Some(put_mode_back), 0);
+        }
+        *CONSOLE_MODE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+/// Reads keys from this process's console, the console itself even when the input is
+/// redirected, with nothing shown: the console's echo, its line editing and its handling of
+/// Ctrl-C are off while it reads, so each key comes as it is typed, Ctrl-C as a character.
+/// `each` gets every character and says when what it read is complete. The console's mode is
+/// put back however this ends, Ctrl-Break and the console's closing included.
+pub fn read_console_hidden<R>(mut each: impl FnMut(char) -> Option<R>) -> std::io::Result<R> {
+    use windows_sys::Win32::System::Console::{
+        GetConsoleMode, ReadConsoleW, SetConsoleCtrlHandler, SetConsoleMode, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT,
+    };
+    let name = wide(OsStr::new("CONIN$"));
+    // Safe: the name ends in NUL; no security attributes are passed.
+    let input = unsafe { CreateFileW(name.as_ptr(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, null(), OPEN_EXISTING, 0, null_mut()) };
+    if input == INVALID_HANDLE_VALUE {
+        return Err(std::io::Error::last_os_error());
+    }
+    // Safe: CreateFileW gave a handle that nothing else owns.
+    let input = unsafe { OwnedHandle::from_raw_handle(input) };
+    let handle = input.as_raw_handle();
+    let mut mode = 0;
+    // Safe: the handle is the console's input; `mode` is ours to write.
+    if unsafe { GetConsoleMode(handle, &mut mode) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    *CONSOLE_MODE.lock().unwrap_or_else(|e| e.into_inner()) = Some((handle as usize, mode));
+    // Safe: a handler of the right kind; it is removed by ModeBack.
+    unsafe { SetConsoleCtrlHandler(Some(put_mode_back), 1) };
+    let _back = ModeBack(handle, mode);
+    // Safe: the handle is the console's input.
+    if unsafe { SetConsoleMode(handle, mode & !(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT)) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut buf = [0u16; 64];
+    loop {
+        let mut read = 0u32;
+        // Safe: the buffer holds `buf.len()` characters; `read` is ours to write.
+        if unsafe { ReadConsoleW(handle, buf.as_mut_ptr().cast(), buf.len() as u32, &mut read, null()) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if read == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        for key in char::decode_utf16(buf[..read as usize].iter().copied()) {
+            if let Some(done) = each(key.unwrap_or(char::REPLACEMENT_CHARACTER)) {
+                return Ok(done);
+            }
         }
     }
 }
@@ -998,6 +1379,85 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let e = rt.block_on(connect_pipe(&format!("zz-beacon-none-{}", std::process::id()))).unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::NotFound, "{e}");
+    }
+
+    #[test]
+    fn a_value_under_the_users_key_is_written_read_and_removed() {
+        use windows_sys::Win32::System::Registry::{RegDeleteKeyW, HKEY_CURRENT_USER};
+        let key = format!(r"Software\zz-beacon-test-{}", std::process::id());
+        let text = r#""C:\Users\Zoë A\AppData\Local\zz beacon\rex-duo-helperw.exe" run --log-file --dry-run"#;
+        assert_eq!(user_value(&key, "zz value"), None);
+        assert!(!delete_user_value(&key, "zz value").unwrap());
+        set_user_value(&key, "zz value", text).unwrap();
+        assert_eq!(user_value(&key, "zz value").as_deref(), Some(text));
+        set_user_value(&key, "zz value", "x").unwrap();
+        assert_eq!(user_value(&key, "zz value").as_deref(), Some("x"));
+        assert!(delete_user_value(&key, "zz value").unwrap());
+        assert_eq!(user_value(&key, "zz value"), None);
+        // Safe: the name ends in NUL; the key is this test's own, and empty.
+        assert_eq!(unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, wide(OsStr::new(&key)).as_ptr()) }, ERROR_SUCCESS);
+    }
+
+    /// The stop event: `ask_to_stop` reaches a `StopSignal` of this session, once, and finds
+    /// no event when none is listened for. Run it while no Beacon of this user runs in this
+    /// logon session: it would stop that one too.
+    #[test]
+    fn the_stop_event_ends_the_wait_once() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let mut stop = stop_signal().unwrap();
+            assert!(stop.asked.is_some());
+            assert!(ask_to_stop());
+            tokio::time::timeout(Duration::from_secs(5), stop.wait()).await.expect("the event ends the wait");
+            // Seen once: the event set itself back.
+            assert!(tokio::time::timeout(Duration::from_millis(300), stop.wait()).await.is_err());
+        });
+    }
+
+    #[test]
+    fn a_process_is_waited_for_and_ended() {
+        let ping = tool_dirs()[0].join("PING.EXE");
+        let mut child = crate::tools::command(&ping).unwrap().args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        assert!(processes_named("PING.EXE").contains(&child.id()));
+        assert!(!processes_named("zz-nothing.exe").contains(&child.id()));
+        let began = std::time::Instant::now();
+        assert_eq!(wait_for_exit(&[child.id()], Duration::from_millis(200)), [child.id()]);
+        assert!(began.elapsed() >= Duration::from_millis(150));
+        assert!(terminate(child.id()));
+        assert_eq!(wait_for_exit(&[child.id()], Duration::from_secs(5)), Vec::<u32>::new());
+        child.wait().unwrap();
+        assert!(!terminate(child.id()) || !process_alive(u64::from(child.id())));
+    }
+
+    #[test]
+    fn a_program_started_apart_runs_on_its_own() {
+        let dir = temp("detached");
+        let ping = dir.join("zz ping.exe");
+        std::fs::copy(tool_dirs()[0].join("PING.EXE"), &ping).unwrap();
+        start_detached(&ping, &["-n", "30", "127.0.0.1"]).unwrap();
+        let started = processes_named("zz ping.exe");
+        assert_eq!(started.len(), 1);
+        assert!(terminate(started[0]));
+        assert!(wait_for_exit(&started, Duration::from_secs(5)).is_empty());
+        assert!(start_detached::<&str>(Path::new("ping.exe"), &[]).is_err(), "a bare name is no program to start");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn doctor_reads_the_state_folder_without_changing_it() {
+        let dir = temp("check");
+        let state = dir.join("state");
+        assert_eq!(check_state_dir(&state), Ok(false));
+        create_state_dir(&state).unwrap();
+        assert_eq!(check_state_dir(&state), Ok(true));
+        let everyone = icacls(&state, &["/grant", "*S-1-1-0:R"]);
+        assert!(everyone.status.success(), "{everyone:?}");
+        assert!(check_state_dir(&state).unwrap_err().contains("others can open it"));
+        // Read, not changed: the entry is still there until Beacon next starts.
+        assert!(check_state_dir(&state).is_err());
+        create_state_dir(&state).unwrap();
+        assert_eq!(check_state_dir(&state), Ok(true));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A pipe `\\.\pipe\<name>` served by this process, with the security descriptor `sddl`.
