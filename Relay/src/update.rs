@@ -1334,15 +1334,98 @@ fn recover_in(state_dir: &Path, programs: &Path, background: bool) -> Option<Rec
 /// no longer the installed program, so the installed one starts in its place with the same
 /// arguments. When that can't be started this ends with an error, and Task Scheduler starts
 /// the installed program again (restart on failure, then every five minutes).
+///
+/// A recovery while this runs holds helper.lock, which lets one background run run. The one
+/// started here is told which process to wait for (`after_args`), by its id and creation
+/// time, and takes helper.lock only once this one has ended (`wait_for_starter`): started
+/// through WMI it may well get there first, and would end at once, finding the lock held,
+/// with nothing to start it again until the next logon when Beacon starts from the Run
+/// entry. Letting go of the lock before the start instead would leave a moment with two
+/// background runs, or none that holds it.
 #[cfg(windows)]
 pub fn end_into(runner: &Path) -> ! {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = match crate::platform::own_creation_time() {
+        Some(created) => after_args(&args, std::process::id(), created),
+        None => take_after(&args).0,
+    };
     match crate::platform::start_detached(runner, &args) {
         Ok(_) => std::process::exit(0),
         Err(e) => {
             info!("update: could not start {}: {e}", runner.display());
             std::process::exit(1)
         }
+    }
+}
+
+/// The options `end_into` adds to the background run's arguments: the process the new one
+/// waits for, by its id and its creation time. Plain words, as WMI takes them.
+#[cfg(any(windows, test))]
+const AFTER_PID: &str = "--after-pid";
+#[cfg(any(windows, test))]
+const AFTER_CREATED: &str = "--after-created";
+
+/// `args`, without what an earlier `end_into` added, and with the process `pid`, created at
+/// `created`, to wait for.
+#[cfg(any(windows, test))]
+fn after_args(args: &[String], pid: u32, created: u64) -> Vec<String> {
+    let mut args = take_after(args).0;
+    args.extend([AFTER_PID.to_string(), pid.to_string(), AFTER_CREATED.to_string(), created.to_string()]);
+    args
+}
+
+/// `args` without what `after_args` added, and the process it names to wait for, when it
+/// names one whole.
+#[cfg(any(windows, test))]
+pub fn take_after(args: &[String]) -> (Vec<String>, Option<(u32, u64)>) {
+    let (mut kept, mut pid, mut created) = (vec![], None, None);
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            AFTER_PID => pid = words.next().and_then(|w| w.parse::<u32>().ok()),
+            AFTER_CREATED => created = words.next().and_then(|w| w.parse::<u64>().ok()),
+            _ => kept.push(word.clone()),
+        }
+    }
+    (kept, pid.zip(created))
+}
+
+/// How long a background run that `end_into` started waits for the one that started it to
+/// end, and then for Windows to let go of that one's helper.lock (the system unlocks what an
+/// ended process held soon, not at once).
+#[cfg(windows)]
+const STARTER_WAIT: Duration = Duration::from_secs(60);
+#[cfg(windows)]
+const UNLOCK_WAIT: Duration = Duration::from_secs(5);
+
+/// Waits until the background run that started this one (`take_after`) has ended and its
+/// helper.lock in `state_dir` is free, each for a while at most. The process is held by its
+/// id and creation time from the moment it is checked, so another that gets its id later is
+/// never waited for. One that ended already, or never was, is not waited for at all.
+#[cfg(windows)]
+pub fn wait_for_starter(pid: u32, created: u64, state_dir: &Path) {
+    wait_for_starter_within(pid, created, state_dir, STARTER_WAIT, UNLOCK_WAIT);
+}
+
+#[cfg(windows)]
+fn wait_for_starter_within(pid: u32, created: u64, state_dir: &Path, wait: Duration, unlock: Duration) {
+    if let Some(starter) = crate::platform::Held::open_created(pid, created) {
+        if !starter.ended_within(wait) {
+            return;
+        }
+    }
+    let Ok(file) = std::fs::OpenOptions::new().write(true).open(state_dir.join("helper.lock")) else { return };
+    let end = Instant::now() + unlock;
+    loop {
+        if file.try_lock().is_ok() {
+            // Let go of at once, for `run` to take it.
+            let _ = file.unlock();
+            return;
+        }
+        if Instant::now() >= end {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -2339,8 +2422,18 @@ impl Updater {
                     info!("{}", r.message);
                     match r.next {
                         Next::Go => {}
-                        Next::Resumed => return,
+                        Next::Resumed => {
+                            // The finisher takes update.lock over and stops this run. Still here
+                            // well after: it never ran, so the lock is taken back and the update
+                            // is tried again later.
+                            tokio::time::sleep(Duration::from_secs(90)).await;
+                            if !UpdateLock::take_back(&self.state_dir) {
+                                return;
+                            }
+                            continue;
+                        }
                         Next::Restart(runner) => end_into(&runner),
+                        Next::Displaced => std::process::exit(1),
                     }
                 }
             }
@@ -4184,6 +4277,69 @@ mod tests {
         assert!(args.iter().all(|a| a.to_str().is_some_and(|a| !a.contains(' ') && !a.contains('"'))));
         let args = windows_finisher_args("0.8.1", Some(Path::new("D:/state")), 7, None);
         assert_eq!(args, ["finish-update", "--version", "0.8.1", "--old-pid", "7", "--state-dir", "D:/state"].map(os));
+    }
+
+    #[test]
+    fn a_background_run_started_in_anothers_place_is_told_whom_to_wait_for() {
+        let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let run = words(&["run", "--dry-run", "--session", "session:x"]);
+        let told = after_args(&run, 4242, 134_000_000_000_000_000);
+        assert_eq!(told, words(&["run", "--dry-run", "--session", "session:x", "--after-pid", "4242", "--after-created", "134000000000000000"]));
+        assert!(told.iter().all(|a| !a.contains(' ') && !a.contains('"')), "plain words, as WMI takes them");
+        assert_eq!(take_after(&told), (run.clone(), Some((4242, 134_000_000_000_000_000))));
+        // Started in another's place again: only the last one is waited for.
+        let again = after_args(&told, 7, 8);
+        assert_eq!(take_after(&again), (run.clone(), Some((7, 8))));
+        assert_eq!(again.iter().filter(|a| *a == "--after-pid").count(), 1);
+        // A process not named whole is not waited for, and its words go all the same.
+        assert_eq!(take_after(&words(&["run", "--after-pid", "x", "--after-created", "8"])), (words(&["run"]), None));
+        assert_eq!(take_after(&words(&["run", "--after-pid", "7"])), (words(&["run"]), None));
+        assert_eq!(take_after(&run), (run.clone(), None));
+    }
+
+    /// A background run started in another's place (`end_into`) waits for that one to end
+    /// and for its helper.lock to be free, and does not wait for a process that only has its
+    /// id. The one it waits for here holds the lock as `run` does, through Windows PowerShell.
+    #[cfg(windows)]
+    #[test]
+    fn a_background_run_started_in_anothers_place_takes_the_lock_once_that_one_ended() {
+        let state = temp("winafter");
+        let (lock, ready) = (state.join("helper.lock"), state.join("ready"));
+        std::fs::write(&lock, "").unwrap();
+        const SCRIPT: &str = "$f = [IO.File]::Open($env:PTERON_LOCK, 'Open', 'ReadWrite', 'ReadWrite'); $f.Lock(0, 1); \
+            [IO.File]::WriteAllText($env:PTERON_READY, ''); Start-Sleep -Seconds 3";
+        let powershell = crate::platform::tool_dirs()[0].join(r"WindowsPowerShell\v1.0\powershell.exe");
+        let mut starter = crate::tools::command(&powershell)
+            .unwrap()
+            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+            .env("PTERON_LOCK", &lock)
+            .env("PTERON_READY", &ready)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let began = Instant::now();
+        while !ready.exists() {
+            assert!(began.elapsed() < Duration::from_secs(30), "the background run that holds the lock did not start");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let file = std::fs::OpenOptions::new().write(true).open(&lock).unwrap();
+        assert!(file.try_lock().is_err(), "held");
+        let pid = starter.id();
+        let created = crate::platform::Held::open(pid, &["powershell.exe"]).and_then(|h| h.created()).unwrap();
+        // Another process that has its id: not waited for.
+        let began = Instant::now();
+        wait_for_starter_within(pid, created + 1, &state, Duration::from_secs(60), Duration::ZERO);
+        assert!(began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
+        assert!(starter.try_wait().unwrap().is_none());
+        // The one that started it: until it ended and let go of the lock.
+        wait_for_starter_within(pid, created, &state, Duration::from_secs(60), Duration::from_secs(5));
+        assert!(starter.try_wait().unwrap().is_some(), "it ended");
+        assert!(file.try_lock().is_ok(), "the lock is free");
+        file.unlock().unwrap();
+        drop(file);
+        std::fs::remove_dir_all(state).unwrap();
     }
 
     #[tokio::test(start_paused = true)]

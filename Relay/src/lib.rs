@@ -348,12 +348,20 @@ fn forget(args: &[String]) -> i32 {
 #[cfg(windows)]
 pub fn background() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Started in the place of a background run that is no longer the installed program
+    // (`update::end_into`): that one holds helper.lock until it ends, so this one waits for it.
+    let (args, after) = update::take_after(&args);
+    if let Some((pid, created)) = after {
+        update::wait_for_starter(pid, created, &state_dir_of(&args));
+    }
     // When the update that was ended half-way is undone, this program may be the version taken
     // out: the installed one is started in its place, with the same arguments. When a finisher
-    // now confirms an update that was not confirmed, it starts the background run again.
+    // now confirms an update that was not confirmed, it starts the background run again. One
+    // whose name was left with no program ends with an error, for the logon task to try again.
     match recover_update(&args, true).map(|r| r.next) {
         Some(update::Next::Restart(runner)) => update::end_into(&runner),
         Some(update::Next::Resumed) => std::process::exit(0),
+        Some(update::Next::Displaced) => std::process::exit(1),
         Some(update::Next::Go) | None => {}
     }
     let code = match args.split_first() {
@@ -383,8 +391,7 @@ pub fn background() {
 /// to the error stream too.
 #[cfg(windows)]
 fn recover_update(args: &[String], background: bool) -> Option<update::Recovered> {
-    let state_dir = args.windows(2).find(|w| w[0] == "--state-dir").map(|w| expand(&w[1])).unwrap_or_else(default_state_dir);
-    let recovered = update::recover(&state_dir, background)?;
+    let recovered = update::recover(&state_dir_of(args), background)?;
     // As `info!` writes it: the log is set up later, if at all.
     if let Ok(mut log) = std::fs::OpenOptions::new().append(true).open(default_log_file()) {
         let _ = std::io::Write::write_all(&mut log, format!("{} {}\n", util::now_iso(), recovered.message).as_bytes());
@@ -393,6 +400,12 @@ fn recover_update(args: &[String], background: bool) -> Option<update::Recovered
         eprintln!("{BEACON}: {}", recovered.message.trim_start_matches("update: "));
     }
     Some(recovered)
+}
+
+/// The state folder `--state-dir` names in `args`, or the usual one.
+#[cfg(windows)]
+fn state_dir_of(args: &[String]) -> PathBuf {
+    args.windows(2).find(|w| w[0] == "--state-dir").map(|w| expand(&w[1])).unwrap_or_else(default_state_dir)
 }
 
 fn runtime() -> tokio::runtime::Runtime {

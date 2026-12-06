@@ -272,16 +272,44 @@ fn copy_checked(from: &Path, to: &Path, rec: &Record, i: usize, ops: &mut Ops) -
     }
 }
 
+/// Why `put` did not give `from` the name.
+#[derive(Debug)]
+enum NotPut {
+    /// The name holds what it held before.
+    Kept(std::io::Error),
+    /// The name holds no program: its file was renamed aside, and neither `from` nor that
+    /// file could take the name after it. The record covers it, as it covers the rename.
+    Emptied(String),
+}
+
+impl std::fmt::Display for NotPut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NotPut::Kept(e) => write!(f, "{e}"),
+            NotPut::Emptied(why) => write!(f, "{why}"),
+        }
+    }
+}
+
 /// Gives `from` the name `target`: in one step when Windows allows it. When `target` is the
 /// file of a program that runs, which Windows does not replace, that file is renamed to
-/// `aside` and `from` takes the name at once.
-fn put(from: &Path, target: &Path, aside: &Path, ops: &mut Ops) -> std::io::Result<()> {
+/// `aside` and `from` takes the name at once. When `from` can't take it (a virus scanner
+/// holds it), the file at `aside` takes its name back, so the name is left empty only when
+/// that fails too (`NotPut::Emptied`).
+fn put(from: &Path, target: &Path, aside: &Path, ops: &mut Ops) -> Result<(), NotPut> {
     match ops(Op::Replace(from, target)) {
         Ok(()) => Ok(()),
-        Err(e) if !from.exists() || !target.exists() => Err(e),
+        Err(e) if !from.exists() || !target.exists() => Err(NotPut::Kept(e)),
         Err(_) => {
-            ops(Op::Move(target, aside))?;
-            ops(Op::Move(from, target))
+            ops(Op::Move(target, aside)).map_err(NotPut::Kept)?;
+            let e = match ops(Op::Move(from, target)) {
+                Ok(()) => return Ok(()),
+                Err(e) => e,
+            };
+            match ops(Op::Move(aside, target)) {
+                Ok(()) => Err(NotPut::Kept(e)),
+                Err(back) => Err(NotPut::Emptied(format!("{e}, and {} could not take its name back from {} ({back})", target.display(), aside.display()))),
+            }
         }
     }
 }
@@ -456,13 +484,16 @@ pub(super) enum Settled {
     Dropped,
 }
 
-/// A `settle` that could not finish: why, and whether the background run's program was
-/// put back before it stopped (a background run that recovers is then no longer the
-/// installed program). The record stays, and says what is left.
+/// A `settle` that could not finish: why, whether the background run's program was put
+/// back before it stopped (a background run that recovers is then no longer the installed
+/// program), and whether its name was left with no program (`NotPut::Emptied`: a background
+/// run that recovers then runs on under its file's other name, from which it can't recover
+/// again). The record stays, and says what is left.
 #[derive(Debug, PartialEq)]
 pub(super) struct Stuck {
     pub why: String,
     pub runner_back: bool,
+    pub runner_gone: bool,
 }
 
 /// Makes the two names a pair, by what they hold now, and removes the record once they are.
@@ -472,9 +503,9 @@ pub(super) struct Stuck {
 /// left. Each step can be done again: a settle that is ended half-way is finished by the
 /// next. The copies stay until both programs are back. On an error the record stays.
 pub(super) fn settle(record: &Path, rec: &Record, ops: &mut Ops) -> Result<Settled, Stuck> {
-    let read = |i: usize| holds(&rec.target(i), rec, i).map_err(|e| Stuck { why: format!("could not read {}: {e}", rec.target(i).display()), runner_back: false });
+    let read = |i: usize| holds(&rec.target(i), rec, i).map_err(|e| Stuck { why: format!("could not read {}: {e}", rec.target(i).display()), runner_back: false, runner_gone: false });
     let now = [read(CONSOLE)?, read(RUNNER)?];
-    let done = |ops: &mut Ops, settled: Settled, runner_back: bool| ops(Op::Remove(record)).map(|()| settled).map_err(|e| Stuck { why: format!("could not remove {}: {e}", record.display()), runner_back });
+    let done = |ops: &mut Ops, settled: Settled, runner_back: bool| ops(Op::Remove(record)).map(|()| settled).map_err(|e| Stuck { why: format!("could not remove {}: {e}", record.display()), runner_back, runner_gone: false });
     if now.contains(&Holds::Other) {
         return done(ops, Settled::Dropped, false);
     }
@@ -491,13 +522,16 @@ pub(super) fn settle(record: &Path, rec: &Record, ops: &mut Ops) -> Result<Settl
             continue;
         }
         let runner_back = back.contains(&NAMES[RUNNER]);
-        let stuck = |why: String| Stuck { why, runner_back };
+        let stuck = |why: String| Stuck { why, runner_back, runner_gone: false };
         let previous = rec.previous(i);
         if holds(&previous, rec, i).ok() != Some(Holds::Old) {
             return Err(stuck(format!("{} is not the previous {}", previous.display(), NAMES[i])));
         }
         copy_checked(&previous, &rec.restore(i), rec, i, ops).map_err(stuck)?;
-        put(&rec.restore(i), &rec.target(i), &rec.failed(i), ops).map_err(|e| stuck(format!("could not put back {}: {e}", rec.target(i).display())))?;
+        if let Err(e) = put(&rec.restore(i), &rec.target(i), &rec.failed(i), ops) {
+            let runner_gone = i == RUNNER && matches!(e, NotPut::Emptied(_));
+            return Err(Stuck { runner_gone, ..stuck(format!("could not put back {}: {e}", rec.target(i).display())) });
+        }
         back.push(NAMES[i]);
     }
     let runner_back = back.contains(&NAMES[RUNNER]);
@@ -535,6 +569,13 @@ pub enum Next {
     /// and ends; when that can't be started it ends with an error, so that Task Scheduler
     /// starts the installed one. What could not be put back yet is put back by that one.
     Restart(PathBuf),
+    /// This background run's program was renamed aside to put the previous one back, and
+    /// neither could take the name after it: the name holds no program, and this background
+    /// run runs on from a file whose name no recovery acts from. It does not go on: it ends
+    /// with an error, so that the logon task tries again, and the next start of either
+    /// program, or any command of the console program, puts the previous one back from its
+    /// copy.
+    Displaced,
 }
 
 /// What `recover_at` did.
@@ -561,7 +602,7 @@ pub fn recover_at(state_dir: &Path, programs: &Path, role: Role, ops: &mut Ops) 
     if let Err(e) = crate::platform::create_state_dir(state_dir) {
         return say(format!("update: did not look at {}: the state folder can't be used: {e}", path.display()));
     }
-    let _lock = super::UpdateLock::acquire(state_dir, crate::platform::process_alive).ok()?;
+    let lock = super::UpdateLock::acquire(state_dir, crate::platform::process_alive).ok()?;
     let rec = match load(&path, programs) {
         Ok(Some(rec)) => rec,
         Ok(None) => return None,
@@ -606,6 +647,10 @@ pub fn recover_at(state_dir: &Path, programs: &Path, role: Role, ops: &mut Ops) 
                 write(&path, &tried, ops);
                 match finisher(&version) {
                     Ok(()) => {
+                        // The lock is the finisher's from here (`UpdateLock::adopt`), and it may
+                        // have taken it over already: it is left for it, as an update leaves
+                        // it, never removed under it.
+                        lock.hand_over();
                         let message = format!("update: the update to {version} was not confirmed; started a finisher to confirm it or put it back (try {} of {MAX_TRIES})", tried.tries);
                         return Some(Recovered { message, next: Next::Resumed });
                     }
@@ -653,6 +698,9 @@ fn put_back_now(path: &Path, rec: Record, runner: bool, ops: &mut Ops) -> Recove
             (format!("update: the update to {version} was ended half-way; put the previous {} back", names.join(" and ")), next)
         }
         Ok(Settled::Dropped) => (format!("update: the programs were installed again after the update to {version} was ended; its record was removed"), Next::Go),
+        Err(stuck) if runner && stuck.runner_gone => {
+            (format!("update: the update to {version} was ended half-way, and its programs could not be made a pair yet: {}; this background run ends, and the next start puts the previous {WINDOWS_RUNNER} back", stuck.why), Next::Displaced)
+        }
         Err(stuck) => {
             let next = restart(stuck.runner_back);
             (format!("update: the update to {version} was ended half-way, and its programs could not be made a pair yet: {}; tried again later", stuck.why), next)
@@ -728,7 +776,10 @@ mod tests {
             let runner = programs.join(WINDOWS_RUNNER);
             let reports = || (starts && read(&runner) == NEW.1).then(|| version.clone());
             let run = Run { stop: &|| true, start: &|| true, running_version: &reports, wait: ms(20), poll: ms(2) };
+            // The finisher takes the lock over, and lets go of it when it is done.
+            let lock = UpdateLock::adopt(&state);
             let _ = finish(&record, &rec, &run, &mut on_disk);
+            drop(lock);
         }
         recovered
     }
@@ -1077,7 +1128,10 @@ mod tests {
         assert_eq!(*asked.borrow(), ["0.8.1"]);
         let rec = record_in(&dir).unwrap();
         assert_eq!((rec.phase, rec.tries), (Phase::Update, 1));
-        assert!(!state.join("update.lock").exists(), "the finisher takes the lock itself");
+        // The lock is left for the finisher, which takes it over.
+        let lock = state.join("update.lock");
+        assert_eq!(read(&lock), std::process::id().to_string(), "handed over, not removed");
+        let adopted = UpdateLock::adopt(&state);
         // It does not report in: the version counts as failed and both go back.
         let starts = Cell::new(0);
         let run = Run {
@@ -1093,6 +1147,8 @@ mod tests {
         let e = finish(&record, &rec, &run, &mut on_disk).unwrap_err();
         assert!(e.contains("did not start"), "{e}");
         assert_eq!(starts.get(), 2, "once into the new version, once back into the old");
+        drop(adopted);
+        assert!(!lock.exists());
         assert_eq!(pair(&programs), owned(OLD));
         assert!(!record.exists());
         assert_eq!(failed_update(&state, "0.8.0"), Some("0.8.1".into()));
@@ -1153,8 +1209,41 @@ mod tests {
             assert_eq!(pair(&programs), owned(OLD));
             assert!(!state.join(RECORD_FILE).exists());
             assert_eq!(failed_update(&state, "0.8.0"), Some("0.8.1".into()), "{}", r.message);
+            assert!(!state.join("update.lock").exists(), "no finisher took the lock");
             std::fs::remove_dir_all(&dir).unwrap();
         }
+    }
+
+    #[test]
+    fn a_finisher_that_takes_the_lock_over_before_it_is_said_to_have_started_keeps_it() {
+        // Started through WMI, the finisher may run, and take update.lock over, before the
+        // call that started it returns. The lock is then the finisher's: the background run
+        // that started it leaves it, and the next one to start (the one the finisher starts)
+        // finds an update that runs and starts no second finisher.
+        let dir = temp("adopted");
+        let (state, programs) = (dir.join("state"), dir.join("programs"));
+        let lock = state.join("update.lock");
+        unconfirmed(&dir);
+        let finisher_pid = "4242";
+        let finisher = |_: &str| {
+            std::fs::write(&lock, finisher_pid).unwrap();
+            Ok(())
+        };
+        let r = recover_at(&state, &programs, Role::Runner { finisher: &finisher }, &mut on_disk).unwrap();
+        assert_eq!(r.next, Next::Resumed, "{}", r.message);
+        assert_eq!(read(&lock), finisher_pid, "the finisher's lock stays");
+        // While the finisher runs, the background run it starts again leaves the update to it.
+        let none = |_: &str| -> Result<(), String> { panic!("a second finisher") };
+        let running = |pid: u64| pid == 4242;
+        assert!(UpdateLock::busy(&state, running));
+        assert!(UpdateLock::acquire(&state, running).is_err());
+        assert_eq!(record_in(&dir).map(|r| r.tries), Some(1));
+        // `recover_at` asks whether the process is alive itself: here, with this process's id.
+        std::fs::write(&lock, std::process::id().to_string()).unwrap();
+        assert_eq!(recover_at(&state, &programs, Role::Runner { finisher: &none }, &mut on_disk), None);
+        assert_eq!(record_in(&dir).map(|r| r.tries), Some(1));
+        assert_eq!(pair(&programs), owned(NEW));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1236,6 +1325,98 @@ mod tests {
         }
         // Ended before the mark was written, and after, at each step of the put back.
         assert!(put_back >= 4, "{put_back}");
+    }
+
+    #[test]
+    fn a_name_is_left_empty_only_when_neither_file_can_take_it() {
+        // `put` over the file of a program that runs: the replace is refused, the file is
+        // renamed aside, the new one takes the name, and when it can't, the one aside takes
+        // it back. Each move fails in turn.
+        for fails in [vec![1], vec![1, 2], vec![1, 3], vec![1, 3, 4]] {
+            let dir = temp("put");
+            let p = dir.join("programs");
+            let (from, target, aside) = (p.join("x.restore"), p.join("x.exe"), p.join("x.exe.failed-1"));
+            std::fs::write(&from, "previous").unwrap();
+            std::fs::write(&target, "runs").unwrap();
+            let calls = Cell::new(0);
+            let mut ops = |op: Op| {
+                calls.set(calls.get() + 1);
+                if fails.contains(&calls.get()) {
+                    return Err(std::io::Error::other("held for the test"));
+                }
+                on_disk(op)
+            };
+            let r = put(&from, &target, &aside, &mut ops);
+            let now = (read(&from), read(&target), read(&aside));
+            let missing = || "(missing)".to_string();
+            match fails.as_slice() {
+                [1] => {
+                    assert!(r.is_ok());
+                    assert_eq!(now, (missing(), "previous".into(), "runs".into()));
+                }
+                [1, 2] | [1, 3] => {
+                    assert!(matches!(r, Err(NotPut::Kept(_))), "{fails:?}: {r:?}");
+                    assert_eq!(now, ("previous".into(), "runs".into(), missing()), "{fails:?}");
+                }
+                _ => {
+                    let e = r.unwrap_err();
+                    assert!(matches!(e, NotPut::Emptied(_)) && e.to_string().contains("could not take its name back"), "{e}");
+                    assert_eq!(now, ("previous".into(), missing(), "runs".into()));
+                }
+            }
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_background_run_whose_name_was_left_empty_ends_with_an_error() {
+        // A finisher that was ended after it said the version did not start. The background
+        // run, from the new program, puts the previous one back: its own file is renamed aside
+        // and a scanner holds `.restore` without delete sharing, so the previous program can't
+        // take the name.
+        let none = |_: &str| -> Result<(), String> { panic!("no finisher for a version that did not start") };
+        let dir = temp("held-restore");
+        let (state, programs) = (dir.join("state"), dir.join("programs"));
+        let record = state.join(RECORD_FILE);
+        let rec = unconfirmed(&dir);
+        on_disk(Op::Write(&record, &rec.with_phase(Phase::DidNotStart).json().unwrap())).unwrap();
+        let runner = programs.join(WINDOWS_RUNNER);
+        let (restore, aside) = (rec.restore(RUNNER), rec.failed(RUNNER));
+        let sim = Sim::new(usize::MAX, std::slice::from_ref(&runner));
+        let held = || Err(std::io::Error::other("held for the test"));
+        // The file aside takes its name back: the background run is still the installed
+        // program, goes on, and tries again later.
+        let mut inner = sim.ops();
+        let mut ops = |op: Op| match op {
+            Op::Replace(from, _) | Op::Move(from, _) if from == restore => held(),
+            op => inner(op),
+        };
+        let r = recover_at(&state, &programs, Role::Runner { finisher: &none }, &mut ops).unwrap();
+        assert_eq!(r.next, Next::Go, "{}", r.message);
+        assert_eq!(pair(&programs), owned(NEW));
+        assert_eq!(*sim.running.borrow(), [runner.clone()]);
+        assert!(!aside.exists());
+        assert_eq!(record_in(&dir).map(|r| r.phase), Some(Phase::DidNotStart));
+        // It can't take it back either: the name holds no program, and the background run,
+        // which runs on aside, does not go on.
+        let mut inner = sim.ops();
+        let mut ops = |op: Op| match op {
+            Op::Replace(from, _) | Op::Move(from, _) if from == restore || from == aside => held(),
+            op => inner(op),
+        };
+        let r = recover_at(&state, &programs, Role::Runner { finisher: &none }, &mut ops).unwrap();
+        assert_eq!(r.next, Next::Displaced, "{}", r.message);
+        assert!(r.message.contains("could not take its name back"), "{}", r.message);
+        assert_eq!(pair(&programs), (NEW.0.into(), "(missing)".into()));
+        assert_eq!(*sim.running.borrow(), [aside.clone()]);
+        assert_eq!(record_in(&dir).map(|r| r.phase), Some(Phase::DidNotStart));
+        // Once it ended, the next command puts the previous programs back from their copies.
+        sim.running.borrow_mut().clear();
+        let r = command(&dir).unwrap();
+        assert_eq!(r.next, Next::Go, "{}", r.message);
+        assert_eq!(pair(&programs), owned(OLD));
+        assert!(!record.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
