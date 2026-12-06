@@ -211,6 +211,20 @@ These facts override the plan where they conflict.
 - **Clock:** Windows Time not syncing (Local CMOS Clock), ~1 s behind. Expiry checks need slack and a clear message.
 - **Build:** no cargo-xwin/lld-link/clang-cl/zig on this Mac; `cargo-zigbuild` exists. Choose and document the cross-build toolchain in slice A.
 
+## Slice E probe (gamedesk, 2026-12-06; Rex 1.0.2-preview.1, api revision 37)
+
+Own `zz-winE-…` sessions; a block started as `[<absolute powershell.exe>, -NoProfile, -ExecutionPolicy, Bypass, -EncodedCommand, <b64>]` whose script runs `ping.exe` (and `cmd /c ping`) and exits 7.
+
+- **`process` reply** while the script runs: keys `last_exit`, `child`, `foreground`, `ancestors`, `home`. No `generation` in the reply.
+  - `child`: the block's own program, `{pid, user_id, user, name, path, invoked_path, argv0, cwd}`; here `powershell.exe` at its full path.
+  - `foreground`: the same fields. `name` is the file's real case (`PING.EXE`), `path` its full path in the file's case, `invoked_path`/`argv0` as started (case may differ).
+  - `ancestors`: the foreground's parents, nearest first, ending with `child` and never holding the foreground. Ping under PowerShell: `[powershell]`; ping under cmd under PowerShell: `[cmd, powershell]`.
+  - `last_exit`: `null` while running; after the exit `{exit_code: 7, error: "exit status 7"}`, and `child`, `foreground` and `ancestors` are gone.
+- **`process_changed` event** (block event): `{generation, foreground, ancestors}`; `generation` counts up per change (2, 3, 4, 5 here); `ancestors` is left out when the foreground is the child itself; `foreground: null` after the exit. `child_exited {exit_code, error}` arrives before that last `process_changed`.
+- **`shell`:** `"none"`, `""` and no field all start the command with no wrapper on Windows (`child` is the command's program). The schema documents `"none"`: the app keeps it, as on Mac and Linux.
+- **Bare `powershell.exe`** resolves (to `System32`) but through the search path; Rex reports no system root (`server.version`, `block_creator.list` have none). The app keeps the absolute `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe` (Lead decision 2).
+- **The gate, fitted:** `foreground.name` is `rex-duo-helper.exe` (no case), `foreground.path` ends with `\Programs\Pteron Beacon\rex-duo-helper.exe` (no case; required, since Rex always sends it), `child.name` is `powershell.exe` and `child.path` ends with `\WindowsPowerShell\v1.0\powershell.exe`, `ancestors` is exactly one entry with `child`'s pid, `foreground.pid != child.pid`, `last_exit` is null. The reply has no generation: the runner takes it from `process_changed` events instead. Two passing reads in a row with the same foreground pid and no `process_changed` between them, and none again before the one write.
+
 ---
 
 # Slice E plan (the app's Windows flow, 2026-12-06): installing and removing Beacon on Windows from the app
