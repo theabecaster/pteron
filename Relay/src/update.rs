@@ -885,11 +885,39 @@ impl UpdateLock {
     /// Removes a lock this process handed over that nobody adopted (it still names this
     /// process), so the next update is not held up by one that never got going. True if so.
     pub(crate) fn take_back(dir: &Path) -> bool {
-        let path = dir.join(LOCK_FILE);
-        let mine = std::fs::read_to_string(&path).is_ok_and(|s| s.trim() == std::process::id().to_string());
-        mine && std::fs::remove_file(&path).is_ok()
+        UpdateLock::names_this_process(dir) && std::fs::remove_file(dir.join(LOCK_FILE)).is_ok()
+    }
+
+    /// True while the lock names this process.
+    fn names_this_process(dir: &Path) -> bool {
+        std::fs::read_to_string(dir.join(LOCK_FILE)).is_ok_and(|s| s.trim() == std::process::id().to_string())
+    }
+
+    /// After this process handed the lock over to a finisher it started (`hand_over`): waits
+    /// up to `limit`, looking every `poll`, until the lock no longer names this process (the
+    /// finisher took it over, or is done with it already). True then. A finisher that ended
+    /// before it took the lock over, or never ran, leaves it naming this process: it is taken
+    /// back (`take_back`), so that the update can be tried again, and this is false.
+    #[cfg(any(windows, test))]
+    pub(crate) fn taken_over_within(dir: &Path, limit: Duration, poll: Duration) -> bool {
+        let end = Instant::now() + limit;
+        while UpdateLock::names_this_process(dir) {
+            if Instant::now() >= end {
+                UpdateLock::take_back(dir);
+                return false;
+            }
+            std::thread::sleep(poll.min(end.saturating_duration_since(Instant::now())));
+        }
+        true
     }
 }
+
+/// How long a background run that started a finisher gives it to take update.lock over, and
+/// how often it looks (`UpdateLock::taken_over_within`).
+#[cfg(windows)]
+const TAKE_OVER_WAIT: Duration = Duration::from_secs(90);
+#[cfg(windows)]
+const TAKE_OVER_POLL: Duration = Duration::from_millis(500);
 
 impl Drop for UpdateLock {
     fn drop(&mut self) {
@@ -1318,6 +1346,13 @@ pub fn recover(state_dir: &Path, background: bool) -> Option<Recovered> {
         Some(programs) => recover_in(state_dir, programs, background),
         None => Some(Recovered { message: format!("update: left the record of an update as it is: this copy is not {WINDOWS_CONSOLE} or {WINDOWS_RUNNER}"), next: Next::Go }),
     }
+}
+
+/// How the background run recovers as it starts (`pair::recover_starting`): `recover` is its
+/// `recover`, and `note` writes what else it did to the log.
+#[cfg(windows)]
+pub fn recover_starting(state_dir: &Path, recover: &mut dyn FnMut() -> Option<Recovered>, note: &dyn Fn(String)) -> Option<Next> {
+    pair::recover_starting(state_dir, recover, note, TAKE_OVER_WAIT, TAKE_OVER_POLL)
 }
 
 /// `recover` for the programs in `programs`.
@@ -2423,11 +2458,12 @@ impl Updater {
                     match r.next {
                         Next::Go => {}
                         Next::Resumed => {
-                            // The finisher takes update.lock over and stops this run. Still here
-                            // well after: it never ran, so the lock is taken back and the update
-                            // is tried again later.
-                            tokio::time::sleep(Duration::from_secs(90)).await;
-                            if !UpdateLock::take_back(&self.state_dir) {
+                            // The finisher takes update.lock over and stops this run. One that
+                            // never does never ran: the lock is taken back and the update is
+                            // tried again later.
+                            let state_dir = self.state_dir.clone();
+                            let taken = tokio::task::spawn_blocking(move || UpdateLock::taken_over_within(&state_dir, TAKE_OVER_WAIT, TAKE_OVER_POLL));
+                            if taken.await.unwrap_or(true) {
                                 return;
                             }
                             continue;

@@ -457,10 +457,12 @@ as it was:
    - Both new and confirmed: they stay, and the record goes.
    - Both new and not confirmed (the finisher was ended before the new version reported in):
      the background run starts a new finisher (`finish-update`, as above), leaves
-     `update.lock` to it, and ends; the finisher takes the lock over, starts the background
-     run again and confirms the update or puts it back (a background run that is still there
-     90 s later, its lock not taken over, takes the lock back and tries again). After 3 such
-     finishers, or when one can't be started, the version counts as failed and is put back.
+     `update.lock` to it, and ends once the finisher has taken the lock over; the finisher
+     starts the background run again and confirms the update or puts it back. A finisher that
+     ends before it takes the lock over, or never runs, would leave no Beacon running until
+     the next logon: a background run whose lock is not taken over within 90 s (whether it was
+     starting or ran already) takes the lock back and tries again. After 3 such finishers, or
+     when one can't be started, the version counts as failed and is put back.
      A command only says so and changes nothing.
    - Anything else, or a version that did not start: the previous programs come back from
      `.previous`, the background run's first. A command does this only while no background

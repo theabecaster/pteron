@@ -668,6 +668,28 @@ pub fn recover_at(state_dir: &Path, programs: &Path, role: Role, ops: &mut Ops) 
     }
 }
 
+/// How the background run recovers as it starts (`recover`, the background run's
+/// `recover_at`), before it runs. When that started a finisher (`Next::Resumed`), the
+/// background run ends only once the finisher has taken update.lock over, waiting up to
+/// `wait` (`UpdateLock::taken_over_within`): a finisher that ended before it did, or never
+/// ran, would otherwise leave no Beacon running until something starts the background run
+/// again, the next logon when it starts from the Run entry. Its lock is taken back, `note`
+/// says so, and the background run recovers again: the record counts the finishers, so after
+/// `MAX_TRIES` of them the previous programs are put back. Should the record not count them
+/// (it can't be written), the background run goes on after as many rounds (`Next::Go`).
+#[cfg(any(windows, test))]
+pub fn recover_starting(state_dir: &Path, recover: &mut dyn FnMut() -> Option<Recovered>, note: &dyn Fn(String), wait: Duration, poll: Duration) -> Option<Next> {
+    for _ in 0..=MAX_TRIES {
+        let next = recover()?.next;
+        if next != Next::Resumed || super::UpdateLock::taken_over_within(state_dir, wait, poll) {
+            return Some(next);
+        }
+        note(format!("update: the finisher did not take the update over within {} s; took update.lock back", wait.as_secs()));
+    }
+    note("update: no finisher took the update over; this background run goes on, and tries again later".into());
+    Some(Next::Go)
+}
+
 /// Settles `rec` now, under update.lock, after the record says what goes on: a put back
 /// starts with its phase in the record, and a version that did not start is marked failed
 /// first (`mark_failed`). `runner` when the background run recovers: `Next::Restart` once
@@ -1212,6 +1234,84 @@ mod tests {
             assert!(!state.join("update.lock").exists(), "no finisher took the lock");
             std::fs::remove_dir_all(&dir).unwrap();
         }
+    }
+
+    /// The background run as it starts (`recover_starting`), with `finisher` and `ops`, and a
+    /// short wait for the finisher to take the lock over. Gives back what it said besides.
+    fn starting(dir: &Path, finisher: &dyn Fn(&str) -> Result<(), String>, ops: &mut Ops) -> (Option<Next>, Vec<String>) {
+        let (state, programs) = (dir.join("state"), dir.join("programs"));
+        let notes = RefCell::new(vec![]);
+        let mut recover = || recover_at(&state, &programs, Role::Runner { finisher }, ops);
+        let next = recover_starting(&state, &mut recover, &|m| notes.borrow_mut().push(m), ms(60), ms(5));
+        (next, notes.into_inner())
+    }
+
+    #[test]
+    fn a_starting_background_run_ends_only_once_its_finisher_took_the_lock_over() {
+        // The first finisher ends before it takes update.lock over; the second takes it.
+        let dir = temp("took-over");
+        let (state, programs) = (dir.join("state"), dir.join("programs"));
+        let lock = state.join("update.lock");
+        unconfirmed(&dir);
+        let started = Cell::new(0);
+        let finisher = |_: &str| {
+            started.set(started.get() + 1);
+            if started.get() == 2 {
+                std::fs::write(&lock, "4242").unwrap();
+            }
+            Ok(())
+        };
+        let (next, notes) = starting(&dir, &finisher, &mut on_disk);
+        assert_eq!(next, Some(Next::Resumed));
+        assert_eq!(started.get(), 2);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("took update.lock back"), "{notes:?}");
+        assert_eq!(read(&lock), "4242", "the finisher's lock stays");
+        assert_eq!(record_in(&dir).map(|r| r.tries), Some(2));
+        assert_eq!(pair(&programs), owned(NEW));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_starting_background_run_whose_finishers_never_take_the_lock_over_puts_the_previous_version_back() {
+        // Each finisher ends before it takes update.lock over: after three, the background
+        // run puts its own program back, and starts the installed one instead of ending.
+        let dir = temp("never-took-over");
+        let (state, programs) = (dir.join("state"), dir.join("programs"));
+        unconfirmed(&dir);
+        let started = Cell::new(0);
+        let finisher = |_: &str| {
+            started.set(started.get() + 1);
+            Ok(())
+        };
+        let (next, notes) = starting(&dir, &finisher, &mut on_disk);
+        assert_eq!(next, Some(Next::Restart(programs.join(WINDOWS_RUNNER))), "{notes:?}");
+        assert_eq!(started.get(), MAX_TRIES);
+        assert_eq!(notes.len(), MAX_TRIES as usize, "{notes:?}");
+        assert_eq!(pair(&programs), owned(OLD));
+        assert!(!state.join(RECORD_FILE).exists());
+        assert!(!state.join("update.lock").exists());
+        assert_eq!(failed_update(&state, "0.8.0"), Some("0.8.1".into()));
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // A record that can't be written does not count the finishers: the background run
+        // goes on after as many rounds, and runs.
+        let dir = temp("uncounted");
+        let state = dir.join("state");
+        let record = state.join(RECORD_FILE);
+        unconfirmed(&dir);
+        started.set(0);
+        let mut ops = |op: Op| match op {
+            Op::Write(path, _) if path == record => Err(std::io::Error::other("held for the test")),
+            op => on_disk(op),
+        };
+        let (next, notes) = starting(&dir, &finisher, &mut ops);
+        assert_eq!(next, Some(Next::Go), "{notes:?}");
+        assert_eq!(started.get(), MAX_TRIES + 1);
+        assert!(notes.last().is_some_and(|n| n.contains("goes on")), "{notes:?}");
+        assert!(!state.join("update.lock").exists());
+        assert_eq!(record_in(&dir).map(|r| r.tries), Some(0));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

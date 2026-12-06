@@ -356,9 +356,12 @@ pub fn background() {
     }
     // When the update that was ended half-way is undone, this program may be the version taken
     // out: the installed one is started in its place, with the same arguments. When a finisher
-    // now confirms an update that was not confirmed, it starts the background run again. One
-    // whose name was left with no program ends with an error, for the logon task to try again.
-    match recover_update(&args, true).map(|r| r.next) {
+    // now confirms an update that was not confirmed, it starts the background run again: this
+    // one ends once the finisher has taken update.lock over, and recovers again when it never
+    // does. One whose name was left with no program ends with an error, for the logon task to
+    // try again.
+    let next = update::recover_starting(&state_dir_of(&args), &mut || recover_update(&args, true), &|message| log_line(&message));
+    match next {
         Some(update::Next::Restart(runner)) => update::end_into(&runner),
         Some(update::Next::Resumed) => std::process::exit(0),
         Some(update::Next::Displaced) => std::process::exit(1),
@@ -392,14 +395,19 @@ pub fn background() {
 #[cfg(windows)]
 fn recover_update(args: &[String], background: bool) -> Option<update::Recovered> {
     let recovered = update::recover(&state_dir_of(args), background)?;
-    // As `info!` writes it: the log is set up later, if at all.
-    if let Ok(mut log) = std::fs::OpenOptions::new().append(true).open(default_log_file()) {
-        let _ = std::io::Write::write_all(&mut log, format!("{} {}\n", util::now_iso(), recovered.message).as_bytes());
-    }
+    log_line(&recovered.message);
     if !background {
         eprintln!("{BEACON}: {}", recovered.message.trim_start_matches("update: "));
     }
     Some(recovered)
+}
+
+/// Adds `message` to the log as `info!` writes it: the log is set up later, if at all.
+#[cfg(windows)]
+fn log_line(message: &str) {
+    if let Ok(mut log) = std::fs::OpenOptions::new().append(true).open(default_log_file()) {
+        let _ = std::io::Write::write_all(&mut log, format!("{} {message}\n", util::now_iso()).as_bytes());
+    }
 }
 
 /// The state folder `--state-dir` names in `args`, or the usual one.
