@@ -21,6 +21,15 @@ use std::path::Path;
 
 /// The background run's program, which `install` expects beside `rex-duo-helper.exe`.
 pub const RUNNER: &str = "rex-duo-helperw.exe";
+/// True for the name of the background run's file (`RUNNER`), and for the names an update
+/// gives it while that program may still run: `<RUNNER>.previous` (the version replaced) and
+/// `<RUNNER>.failed-<pid>` (a version that did not start). Any case.
+pub fn runner_file(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let Some(rest) = name.strip_prefix(RUNNER) else { return false };
+    rest.is_empty() || rest == ".previous" || rest.strip_prefix(".failed-").is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// The key under `HKEY_CURRENT_USER` that holds the Run value.
 pub const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// The Run value's name. It is a name installed computers have: it stays as it is.
@@ -136,6 +145,14 @@ pub fn task_xml(runner: &Path, args: &[String], sid: &str) -> Option<String> {
 /// then its arguments. None for a path or an argument the value can't hold.
 pub fn run_value(runner: &Path, args: &[String]) -> Option<String> {
     Some(format!("\"{}\" {}", path_text(runner)?, words(args)?))
+}
+
+/// The program and the arguments of a Run value that `run_value` wrote. None for any other.
+pub fn parse_run_value(text: &str) -> Option<(std::path::PathBuf, Vec<String>)> {
+    let (program, rest) = text.strip_prefix('"')?.split_once('"')?;
+    let args: Vec<String> = rest.split_whitespace().map(String::from).collect();
+    let runner = std::path::PathBuf::from(program);
+    (run_value(&runner, &args).as_deref() == Some(text)).then_some((runner, args))
 }
 
 /// How Beacon starts at logon.
@@ -445,6 +462,37 @@ mod tests {
         // A session id is a word as it is.
         let watch = args(&["--dry-run", "--session", "session:01a24acc-9d78"]);
         assert_eq!(between(&task_xml(&odd, &run_args(&watch), SID).unwrap(), "Arguments"), "run --log-file --dry-run --session session:01a24acc-9d78");
+    }
+
+    #[test]
+    fn the_background_run_is_found_under_the_names_an_update_gives_its_file() {
+        for name in [RUNNER, "REX-DUO-HELPERW.EXE", "rex-duo-helperw.exe.previous", "rex-duo-helperw.exe.failed-4242"] {
+            assert!(runner_file(name), "{name}");
+        }
+        for name in ["rex-duo-helper.exe", "rex-duo-helper.exe.previous", "rex-duo-helperw.exe.failed-", "rex-duo-helperw.exe.failed-x", "rex-duo-helperw.exe.old", "xrex-duo-helperw.exe", ""] {
+            assert!(!runner_file(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn an_update_restarts_the_run_value_as_it_was_written() {
+        let odd = runner(r"C:\Users\Zoë Ana\AppData\Local\zz beacon");
+        let args = run_args(&["--dry-run".into(), "--session".into(), "session:01a24acc-9d78".into()]);
+        let value = run_value(&odd, &args).unwrap();
+        assert_eq!(parse_run_value(&value), Some((odd.clone(), args)));
+        // Only what `run_value` writes: anything else names no program to start.
+        let text = odd.to_str().unwrap();
+        for other in [
+            format!("{text} run --log-file"),
+            format!("\"{text}\"run --log-file"),
+            format!("\"{text}\" run  --log-file"),
+            format!("\"{text}\" run --log-file \"x\""),
+            format!("\"{text}"),
+            "\"relative\\rex-duo-helperw.exe\" run --log-file".to_string(),
+            String::new(),
+        ] {
+            assert_eq!(parse_run_value(&other), None, "{other}");
+        }
     }
 
     #[test]

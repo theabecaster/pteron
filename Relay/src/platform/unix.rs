@@ -86,6 +86,17 @@ pub fn make_executable(path: &Path) -> std::io::Result<()> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
 }
 
+/// A path as it is: only Windows's canonical paths start with a prefix to take off.
+pub fn strip_verbatim(path: PathBuf) -> PathBuf {
+    path
+}
+
+/// Gives the file `from` the name `to` on the same volume, in one step (`rename`). Windows
+/// has its own, which waits out a program that holds the file for a moment.
+pub fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::rename(from, to)
+}
+
 /// Lets everyone read the open `file`, and only its owner change it, whatever the umask.
 #[cfg(any(target_os = "macos", test))]
 pub fn make_readable(file: &File) -> std::io::Result<()> {

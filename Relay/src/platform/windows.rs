@@ -273,6 +273,34 @@ pub fn make_executable(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// How long `move_file` keeps trying a move that another program holds up.
+const MOVE_PATIENCE: Duration = Duration::from_secs(5);
+
+/// Gives the file `from` the name `to` on the same volume, in one step, written through to the
+/// disk before this returns (`MoveFileExW`, `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`).
+/// A running program's file may be moved so; a file that is open without delete sharing may
+/// not, and neither may `to` be one. Callers make sure `to` is not there. A virus scanner or
+/// the search indexer may hold a new file open for a moment: a move refused for sharing is
+/// tried again for up to `MOVE_PATIENCE`.
+pub fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    use windows_sys::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
+    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH};
+    let (from_w, to_w) = (wide(from.as_os_str()), wide(to.as_os_str()));
+    let end = std::time::Instant::now() + MOVE_PATIENCE;
+    loop {
+        // Safe: both names end in NUL and outlive the call.
+        if unsafe { MoveFileExW(from_w.as_ptr(), to_w.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) } != 0 {
+            return Ok(());
+        }
+        let e = std::io::Error::last_os_error();
+        let held = [ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION, ERROR_ACCESS_DENIED].map(|c| c as i32).contains(&e.raw_os_error().unwrap_or(0));
+        if !held || std::time::Instant::now() >= end || !from.exists() {
+            return Err(e);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// A file's readers come from its folder on Windows: there is nothing to change.
 #[cfg(test)]
 pub fn make_readable(_file: &File) -> std::io::Result<()> {
@@ -1017,6 +1045,11 @@ impl Held {
     /// runs still, and that its program's file is called one of `names`. None for any other.
     /// It is held whether or not this process may end it.
     pub fn open(pid: u32, names: &[&str]) -> Option<Held> {
+        Held::open_named(pid, &|f| names.iter().any(|n| f.eq_ignore_ascii_case(n)))
+    }
+
+    /// `open`, for a program whose file's name `named` accepts.
+    fn open_named(pid: u32, named: &dyn Fn(&str) -> bool) -> Option<Held> {
         use windows_sys::Win32::System::Threading::PROCESS_TERMINATE;
         // Safe: a plain call; the handle is closed by the OwnedHandle below.
         let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid) };
@@ -1027,7 +1060,7 @@ impl Held {
         let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
         let raw = handle.as_raw_handle();
         let mine = own_sid().is_some_and(|me| token_sid(raw).as_deref() == Some(me));
-        let named = image_path(raw).as_deref().and_then(|p| p.file_name()).and_then(OsStr::to_str).is_some_and(|f| names.iter().any(|n| f.eq_ignore_ascii_case(n)));
+        let named = image_path(raw).as_deref().and_then(|p| p.file_name()).and_then(OsStr::to_str).is_some_and(named);
         // Safe: the handle is open with SYNCHRONIZE. A process that ended is signalled.
         let running = unsafe { WaitForSingleObject(raw, 0) } == WAIT_TIMEOUT;
         if !(mine && named && running) {
@@ -1042,8 +1075,35 @@ impl Held {
         Some(Held { pid, handle, end })
     }
 
+    /// Opens the process `pid` when it runs as this user, runs still, and was created at
+    /// `created` (`creation_time`), whatever its program's file is called now: an update
+    /// renames the program of the Beacon it replaces while that runs. The time tells it from
+    /// another process that was given the same id since. None for any other.
+    pub fn open_created(pid: u32, created: u64) -> Option<Held> {
+        use windows_sys::Win32::System::Threading::PROCESS_TERMINATE;
+        // Safe: a plain call; the handle is closed by the OwnedHandle below.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid) };
+        if handle.is_null() {
+            return None;
+        }
+        // Safe: OpenProcess gave a handle that nothing else owns.
+        let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+        let raw = handle.as_raw_handle();
+        let mine = own_sid().is_some_and(|me| token_sid(raw).as_deref() == Some(me));
+        // Safe: the handle is open with SYNCHRONIZE. A process that ended is signalled.
+        let running = unsafe { WaitForSingleObject(raw, 0) } == WAIT_TIMEOUT;
+        if !(mine && running && creation_time(raw) == Some(created)) {
+            return None;
+        }
+        // Safe: a plain call; the handle is closed by the OwnedHandle below.
+        let end = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
+        // Safe: OpenProcess gave a handle that nothing else owns.
+        let end = (!end.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(end) });
+        Some(Held { pid, handle, end })
+    }
+
     /// True once the process has ended, waiting up to `limit` for it.
-    fn ended_within(&self, limit: Duration) -> bool {
+    pub fn ended_within(&self, limit: Duration) -> bool {
         let wait = limit.as_millis().min(u128::from(u32::MAX - 1)) as u32;
         // Safe: the handle is open with SYNCHRONIZE.
         unsafe { WaitForSingleObject(self.handle.as_raw_handle(), wait) != WAIT_TIMEOUT }
@@ -1098,11 +1158,20 @@ fn image_path(process: HANDLE) -> Option<PathBuf> {
     Some(PathBuf::from(OsString::from_wide(&buf[..len as usize])))
 }
 
-/// This user's processes whose program is called `name` (`rex-duo-helperw.exe`), each held
-/// from the moment it was checked. Not this process.
+/// This user's processes whose program is called `name`, each held from the moment it was
+/// checked. Not this process.
+#[cfg(test)]
 pub fn hold_processes(name: &str) -> Vec<Held> {
+    hold_matching(&|program| program.eq_ignore_ascii_case(name))
+}
+
+/// This user's processes whose program's file has a name `named` accepts
+/// (`logon::runner_file`), each held from the moment it was checked. Not this process.
+/// Windows names a process after its file as the file is called now: one whose file was
+/// moved since it started goes by the new name.
+pub fn hold_matching(named: &dyn Fn(&str) -> bool) -> Vec<Held> {
     let me = std::process::id();
-    snapshot().into_iter().filter(|(pid, _, program)| *pid != me && program.eq_ignore_ascii_case(name)).filter_map(|(pid, _, _)| Held::open(pid, &[name])).collect()
+    snapshot().into_iter().filter(|(pid, _, program)| *pid != me && named(program)).filter_map(|(pid, _, _)| Held::open_named(pid, named)).collect()
 }
 
 /// Waits up to `limit`, in all, for the processes `held` to end. Gives back the ones still
@@ -1144,6 +1213,17 @@ pub enum Detached {
 /// for as long as the background run runs. So this process's own standard handles stop being
 /// passed on first; it ends soon after.
 pub fn start_detached<S: AsRef<OsStr>>(program: &Path, args: &[S]) -> std::io::Result<Detached> {
+    start_program(program, args, true)
+}
+
+/// `start_detached`, but never in this process's job: when neither way out of the job works,
+/// the program is not started and the error says so. For a program that must outlive this
+/// one (an update's finisher, which stops this process).
+pub fn start_apart<S: AsRef<OsStr>>(program: &Path, args: &[S]) -> std::io::Result<Detached> {
+    start_program(program, args, false)
+}
+
+fn start_program<S: AsRef<OsStr>>(program: &Path, args: &[S], in_job: bool) -> std::io::Result<Detached> {
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
     use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
@@ -1174,13 +1254,11 @@ pub fn start_detached<S: AsRef<OsStr>>(program: &Path, args: &[S]) -> std::io::R
     let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
     match start(flags | CREATE_BREAKAWAY_FROM_JOB) {
         Ok(_) => Ok(Detached::Apart),
-        Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
-            if start_through_wmi(program, args).is_ok() {
-                Ok(Detached::ThroughWmi)
-            } else {
-                start(flags).map(|_| Detached::InThisJob)
-            }
-        }
+        Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => match start_through_wmi(program, args) {
+            Ok(()) => Ok(Detached::ThroughWmi),
+            Err(_) if in_job => start(flags).map(|_| Detached::InThisJob),
+            Err(wmi) => Err(std::io::Error::other(format!("this process's job lets no child leave it, and WMI did not start it ({wmi})"))),
+        },
         Err(e) => Err(e),
     }
 }

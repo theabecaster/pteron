@@ -486,15 +486,16 @@ impl crate::logon::Logon for System {
     }
 }
 
-/// This user's Beacons that run: every `rex-duo-helperw.exe`, and the `run` status.json
+/// This user's Beacons that run: every `rex-duo-helperw.exe` (under the names an update gives
+/// its file too: `logon::runner_file`), and the `run` status.json
 /// names, which may be the console program in a terminal. Not this process. Each is held from
 /// the moment its program and user were checked, through that same handle. The one status.json
 /// names counts only when it was created when the file says (`logon::wrote_status`): its id
 /// may have been given to another process since.
 #[cfg(windows)]
 fn running_beacons() -> Vec<crate::platform::Held> {
-    use crate::platform::{hold_processes, Held};
-    let mut held = hold_processes(crate::logon::RUNNER);
+    use crate::platform::{hold_matching, Held};
+    let mut held = hold_matching(&crate::logon::runner_file);
     let named_in_status = running().and_then(|r| Some((u32::try_from(r.pid).ok()?, r.created))).filter(|(pid, _)| *pid != std::process::id());
     if let Some((pid, created)) = named_in_status.filter(|(pid, _)| !held.iter().any(|h| h.pid() == *pid)) {
         held.extend(crate::logon::wrote_status(Held::open(pid, &[crate::logon::RUNNER, "rex-duo-helper.exe"]), created));
@@ -588,13 +589,27 @@ pub fn installed() -> bool {
     System::new().is_some_and(|s| s.has_task() || s.has_run_value())
 }
 
-/// Restarts the background run through its task. Updates on Windows come later: until then
-/// nothing calls this there.
+/// Restarts the background run after an update: stops the one that runs, then starts it the
+/// way it starts at logon, through its task, or with the Run value alone, as the value says.
+/// The programs keep their place on Windows, so `_program` is the one the task names already.
+/// False when it is set up neither way, when a copy did not stop, or when it did not start.
 #[cfg(windows)]
 pub fn restart_into(_program: &Path) -> bool {
-    use crate::logon::Logon;
-    let Some(mut system) = System::new().filter(System::has_task) else { return false };
-    !matches!(system.stop(), crate::logon::Stopped::Left(_) | crate::logon::Stopped::Hidden) && system.start_task().is_ok()
+    use crate::logon::{Logon, Stopped};
+    let Some(mut system) = System::new() else { return false };
+    let task = system.has_task();
+    let value = crate::platform::user_value(crate::logon::RUN_KEY, crate::logon::RUN_VALUE);
+    if !task && value.is_none() {
+        return false;
+    }
+    if matches!(system.stop(), Stopped::Left(_) | Stopped::Hidden) {
+        return false;
+    }
+    if task {
+        return system.start_task().is_ok();
+    }
+    let Some((runner, args)) = value.as_deref().and_then(crate::logon::parse_run_value) else { return false };
+    system.start(&runner, &args).is_ok()
 }
 
 /// Lingering is a systemd setting.
@@ -724,7 +739,8 @@ pub fn uninstall() -> i32 {
 
 /// `doctor`: what Beacon needs on this PC, one line each, `ok` or `problem`: Rex's pipe and
 /// the user its server runs as, how Beacon starts at logon, its state folder, the background
-/// run's program, and whether Beacon runs. 1 when any is a problem.
+/// run's program, whether Beacon runs, and its updates (`Updater::doctor_lines`). 1 when any
+/// is a problem.
 #[cfg(windows)]
 pub fn doctor() -> i32 {
     use crate::discovery::Endpoint;
@@ -762,6 +778,12 @@ pub fn doctor() -> i32 {
     }
     let r = running();
     line(r.is_some(), describe(&r));
+    if let Some(note) = update_note(&r) {
+        line(r.as_ref().is_some_and(|r| r.update_error.is_none()), note);
+    }
+    for (ok, text) in crate::update::Updater::new(false, false, &state_dir).doctor_lines() {
+        line(ok, text);
+    }
     if problems == 0 { 0 } else { 1 }
 }
 

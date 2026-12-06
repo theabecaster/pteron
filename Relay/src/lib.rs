@@ -504,6 +504,9 @@ async fn run(o: RunOptions) -> i32 {
         None => system,
     };
     let updater = update::Updater::new(o.dry_run, cfg.auto_update.unwrap_or(true), &o.state_dir);
+    // What the last update left beside Windows's programs goes once this one runs.
+    #[cfg(windows)]
+    tokio::spawn(updater.clone().clear_leftovers());
     let devices_path = o.state_dir.join("devices.json");
     let store = if o.dry_run { devices::DeviceStore::open_dry_run(devices_path) } else { devices::DeviceStore::open(devices_path) };
     let relay = relay::Relay::new(

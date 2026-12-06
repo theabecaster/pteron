@@ -47,6 +47,9 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const CONFIRM_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long the old helper gets to stop after the service manager was asked to restart it.
 const EXIT_TIMEOUT: Duration = Duration::from_secs(15);
+/// When `Updater::clear_leftovers` tries, each after the one before.
+#[cfg(any(windows, test))]
+const LEFTOVER_TRIES: [Duration; 4] = [Duration::ZERO, Duration::from_secs(60), Duration::from_secs(5 * 60), Duration::from_secs(30 * 60)];
 /// A lock this old belongs to an update that died, whatever its pid says now.
 const LOCK_MAX_AGE: Duration = Duration::from_secs(30 * 60);
 
@@ -209,6 +212,10 @@ pub struct Asset {
     /// Lowercase hex.
     pub sha256: String,
     pub size: u64,
+    /// The file that is installed together with this one: on Windows the background run's
+    /// program (`WINDOWS_RUN_KEY`) beside the console program. Never read from a manifest
+    /// entry, where it is None: `plan` pairs the two entries.
+    pub companion: Option<Box<Asset>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -331,7 +338,7 @@ impl Manifest {
                 .and_then(Value::as_u64)
                 .filter(|n| (1..=MAX_ASSET).contains(n))
                 .ok_or_else(|| format!("the update manifest's {} size is not allowed", clip(name)))?;
-            assets.insert(name.clone(), Asset { url: url.into(), sha256: sha256.to_ascii_lowercase(), size });
+            assets.insert(name.clone(), Asset { url: url.into(), sha256: sha256.to_ascii_lowercase(), size, companion: None });
         }
         // A field this helper doesn't know never spoils the list, and neither does one of
         // these two that is not what it should be: the list is taken without it.
@@ -353,14 +360,33 @@ pub const MAC_APP_KEY: &str = "macos-app";
 /// The entries a Mac takes its file from: the first of these that a list has.
 pub(crate) const MAC_KEYS: [&str; 3] = [MAC_APP_KEY, MAC_BEACON_KEY, MAC_KEY];
 
+/// The manifest's entry for Windows's console program, `rex-duo-helper.exe`: the commands,
+/// `install` and the update's finisher.
+pub const WINDOWS_KEY: &str = "windows-x86_64";
+/// The entry for Windows's background run, `rex-duo-helperw.exe`, which the logon task starts.
+/// The two are one release: an update downloads and checks both before it moves either, and
+/// puts both back together. Each is a flat entry of its own, as every other platform's file
+/// is, so each Beacon and setup.sh that reads the list by name reads it as before.
+pub const WINDOWS_RUN_KEY: &str = "windows-x86_64-run";
+
 /// The manifest's name for the file this computer runs (`std::env::consts::{OS, ARCH}`).
+///
+/// Windows has an x64 build only. The architecture is the build's, not the computer's: on a
+/// Windows on Arm PC the x64 build runs under emulation, says `x86_64` and takes x64 updates.
+/// A build for Arm from source has no release to take.
 pub fn platform_key(os: &str, arch: &str) -> Option<&'static str> {
     match (os, arch) {
         ("macos", _) => Some(MAC_KEY),
         ("linux", "x86_64") => Some("linux-x86_64"),
         ("linux", "aarch64") => Some("linux-aarch64"),
+        ("windows", "x86_64") => Some(WINDOWS_KEY),
         _ => None,
     }
+}
+
+/// The entry of the file that is installed together with `platform`'s, if there is one.
+pub fn companion_key(platform: &str) -> Option<&'static str> {
+    (platform == WINDOWS_KEY).then_some(WINDOWS_RUN_KEY)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -375,12 +401,14 @@ pub fn plan(m: &Manifest, current: &str, platform: Option<&str>) -> Result<Plan,
         return Ok(Plan::UpToDate);
     }
     let asset = match platform {
-        Some(MAC_KEY) => MAC_KEYS.iter().find_map(|key| m.assets.get(*key)),
-        Some(other) => m.assets.get(other),
+        Some(MAC_KEY) => MAC_KEYS.iter().find_map(|key| m.assets.get(*key)).cloned(),
+        // Both of Windows's programs, or no build: one without the other is never installed.
+        Some(WINDOWS_KEY) => m.assets.get(WINDOWS_KEY).zip(m.assets.get(WINDOWS_RUN_KEY)).map(|(console, run)| Asset { companion: Some(Box::new(run.clone())), ..console.clone() }),
+        Some(other) => m.assets.get(other).cloned(),
         None => None,
     }
     .ok_or_else(|| format!("Version {} has no build for this computer.", m.version))?;
-    Ok(Plan::Update { version: m.version.clone(), asset: asset.clone() })
+    Ok(Plan::Update { version: m.version.clone(), asset })
 }
 
 // MARK: Keys and signatures
@@ -478,7 +506,13 @@ pub fn accept_manifest(data: &[u8], signature_file: &[u8], trusted: &[[u8; 32]],
     verify_signatures(trusted, data, signature_file).map_err(rejected)?;
     let m = Manifest::parse(data).map_err(rejected)?;
     if now >= m.expires_at {
-        return Err(Fault::new(Problem::Expired, format!("The update manifest expired at {}.", iso8601(m.expires_at))));
+        // A computer whose clock is wrong sees a list that is valid as one that is not, so the
+        // clock is named: Windows on a PC that also boots Linux keeps local time in the clock,
+        // and may not set it from the internet.
+        return Err(Fault::new(
+            Problem::Expired,
+            format!("The update manifest expired at {}, by this computer's clock, which says it is {}. If that is not the time, set the clock and try again.", iso8601(m.expires_at), iso8601(now)),
+        ));
     }
     if Version::parse(&m.version) < high_water {
         return Err(Fault::new(Problem::Replayed, format!("The update manifest names version {}, older than one already seen.", m.version)));
@@ -607,7 +641,15 @@ pub enum Place {
     MacApp(PathBuf),
     /// `~/.local/bin/rex-duo-helper`
     LinuxBinary(PathBuf),
+    /// Windows's console program, `rex-duo-helper.exe`, wherever it was installed; the
+    /// background run's program, `rex-duo-helperw.exe`, is beside it and updated with it.
+    WindowsPrograms(PathBuf),
 }
+
+/// The file names of Windows's two programs.
+pub const WINDOWS_CONSOLE: &str = "rex-duo-helper.exe";
+/// The background run's, which the logon task starts (`logon::RUNNER` on Windows).
+pub const WINDOWS_RUNNER: &str = "rex-duo-helperw.exe";
 
 impl Place {
     /// Where this program is installed, from its own path, or why it can't update itself.
@@ -631,7 +673,15 @@ impl Place {
             }
             "linux" if exe == linux_install => Ok(Place::LinuxBinary(exe.to_path_buf())),
             "linux" => Err(format!("This copy is not the installed one ({}).", linux_install.display())),
-            "windows" => Err("Updates are not supported on Windows yet.".into()),
+            // Either program may update the two: the background run on its timer, the console
+            // program from `update`. Their folder is where `install` ran them from.
+            "windows" => {
+                let name = exe.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+                if ![WINDOWS_CONSOLE, WINDOWS_RUNNER].iter().any(|n| n.eq_ignore_ascii_case(name)) {
+                    return Err(format!("This copy is not {WINDOWS_CONSOLE} or {WINDOWS_RUNNER}."));
+                }
+                Ok(Place::WindowsPrograms(exe.with_file_name(WINDOWS_CONSOLE)))
+            }
             _ => Err("Updates are not available on this system.".into()),
         }
     }
@@ -642,13 +692,14 @@ impl Place {
         match os {
             "macos" => Some(Place::MacApp(path)),
             "linux" => Some(Place::LinuxBinary(path)),
+            "windows" => Some(Place::WindowsPrograms(path)),
             _ => None,
         }
     }
 
     pub fn path(&self) -> &Path {
         match self {
-            Place::MacApp(p) | Place::LinuxBinary(p) => p,
+            Place::MacApp(p) | Place::LinuxBinary(p) | Place::WindowsPrograms(p) => p,
         }
     }
 
@@ -661,7 +712,7 @@ impl Place {
     pub fn target(&self) -> PathBuf {
         match self {
             Place::MacApp(_) => self.dir().join(APP_NAME),
-            Place::LinuxBinary(p) => p.clone(),
+            Place::LinuxBinary(p) | Place::WindowsPrograms(p) => p.clone(),
         }
     }
 
@@ -674,6 +725,7 @@ impl Place {
                 if target.exists() { target } else { p.clone() }.join("Contents/MacOS").join(service::NAME)
             }
             Place::LinuxBinary(p) => p.clone(),
+            Place::WindowsPrograms(_) => self.dir().join(WINDOWS_RUNNER),
         }
     }
 
@@ -681,7 +733,7 @@ impl Place {
     pub fn previous(&self) -> PathBuf {
         match self {
             Place::MacApp(_) => self.dir().join(PREVIOUS_APP),
-            Place::LinuxBinary(p) => self.dir().join(format!("{}.previous", p.file_name().unwrap_or_default().to_string_lossy())),
+            Place::LinuxBinary(p) | Place::WindowsPrograms(p) => self.dir().join(format!("{}.previous", p.file_name().unwrap_or_default().to_string_lossy())),
         }
     }
 
@@ -689,8 +741,42 @@ impl Place {
     fn previous_binary(&self) -> PathBuf {
         match self {
             Place::MacApp(_) => self.previous().join("Contents/MacOS").join(service::NAME),
-            Place::LinuxBinary(_) => self.previous(),
+            Place::LinuxBinary(_) | Place::WindowsPrograms(_) => self.previous(),
         }
+    }
+
+    /// The program that finishes an update (`finish-update`). On macOS and Linux the old one,
+    /// moved aside. On Windows the new console program: the old programs' files are then
+    /// in no use once the old background run has ended, so the new one can remove them at its
+    /// start, and the file of a program that runs can be moved but never removed.
+    fn finisher(&self) -> PathBuf {
+        match self {
+            Place::WindowsPrograms(p) => p.clone(),
+            _ => self.previous_binary(),
+        }
+    }
+
+    /// Windows's two programs, each as its installed file and the name it has while the new
+    /// one is confirmed: the console program, then the background run's. Empty elsewhere.
+    pub fn windows_files(&self) -> Vec<(PathBuf, PathBuf)> {
+        let Place::WindowsPrograms(_) = self else { return vec![] };
+        [WINDOWS_CONSOLE, WINDOWS_RUNNER].iter().map(|name| (self.dir().join(name), self.dir().join(format!("{name}.previous")))).collect()
+    }
+
+    /// What earlier updates left beside Windows's programs: a version set aside
+    /// (`<name>.previous`) and one that did not start (`<name>.failed-<pid>`).
+    pub fn windows_leftovers(&self) -> Vec<PathBuf> {
+        let Place::WindowsPrograms(_) = self else { return vec![] };
+        let names: Vec<String> = std::fs::read_dir(self.dir()).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
+        let left = |name: &String| {
+            [WINDOWS_CONSOLE, WINDOWS_RUNNER].iter().any(|program| {
+                let lower = name.to_ascii_lowercase();
+                lower == format!("{program}.previous") || lower.strip_prefix(&format!("{program}.failed-")).is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+            })
+        };
+        let mut found: Vec<PathBuf> = names.iter().filter(|n| left(n)).map(|n| self.dir().join(n)).collect();
+        found.sort();
+        found
     }
 }
 
@@ -777,7 +863,7 @@ impl UpdateLock {
 
     /// True while a live process holds the lock: an update, or a move of the Mac app or of
     /// its LaunchAgent's label.
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", windows, test))]
     pub(crate) fn busy(dir: &Path, alive: impl Fn(u64) -> bool) -> bool {
         let path = dir.join(LOCK_FILE);
         let pid = std::fs::read_to_string(&path).ok().and_then(|s| s.trim().parse::<u64>().ok());
@@ -1029,9 +1115,98 @@ fn swap_mac(new_app: &Path, place: &Place) -> Result<(), String> {
     Ok(())
 }
 
+/// Moves a file, as `swap_windows` and `roll_back_windows` do: `crate::platform::move_file`
+/// on the computer, a stand-in that fails a chosen step in the tests.
+type Mover<'a> = dyn FnMut(&Path, &Path) -> std::io::Result<()> + 'a;
+
+/// A file that is not there counts as removed.
+fn gone(removed: std::io::Result<()>) -> std::io::Result<()> {
+    removed.or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
+}
+
+/// Puts Windows's two checked programs, `new` (the console program's, then the background
+/// run's, in the programs' folder), in place of the installed ones, which stay beside them
+/// as `<name>.previous` until the new ones are confirmed.
+///
+/// The file of a program that runs can be given another name, but no file can be given its
+/// name, nor can it be removed. So the installed files move aside first, then the new ones
+/// take their names. A name is never given over a file that is there: a `.previous` an
+/// earlier update left goes first, and one that can't (it runs) stops the update before
+/// anything installed moved. Such a file is left from an update that ended (update.lock
+/// keeps two from overlapping), so nothing needs it. Either both new programs are in place, or, after any step that failed,
+/// both old ones are back under their names and the new ones where they were.
+fn swap_windows(new: [&Path; 2], place: &Place, mv: &mut Mover) -> Result<(), String> {
+    let files = place.windows_files();
+    if files.len() != 2 {
+        return Err("not Windows's programs".into());
+    }
+    for (_, previous) in &files {
+        gone(std::fs::remove_file(previous)).map_err(|e| format!("could not remove {}, left by an earlier update: {e}", previous.display()))?;
+    }
+    let (mut aside, mut placed) = (0, 0);
+    let mut failed = None;
+    for (installed, previous) in &files {
+        if let Err(e) = mv(installed, previous) {
+            failed = Some(format!("could not move {} aside: {e}", installed.display()));
+            break;
+        }
+        aside += 1;
+    }
+    if failed.is_none() {
+        for ((installed, _), new) in files.iter().zip(new) {
+            if let Err(e) = mv(new, installed) {
+                failed = Some(format!("could not install the new {}: {e}", installed.display()));
+                break;
+            }
+            placed += 1;
+        }
+    }
+    let Some(why) = failed else { return Ok(()) };
+    let mut undone = true;
+    for ((installed, _), new) in files.iter().zip(new).take(placed) {
+        undone &= mv(installed, new).is_ok();
+    }
+    for (installed, previous) in files.iter().take(aside) {
+        undone &= mv(previous, installed).is_ok();
+    }
+    Err(if undone { why } else { format!("{why}, and the programs that were installed could not all be put back") })
+}
+
+/// Puts Windows's previous programs back under their names. The new ones, which may still
+/// run (the finisher is the new console program), move aside as `<name>.failed-<pid>`, which
+/// the next start removes. Both previous programs must be there, or nothing is moved.
+fn roll_back_windows(place: &Place, mv: &mut Mover) -> Result<(), String> {
+    let files = place.windows_files();
+    if let Some((_, missing)) = files.iter().find(|(_, previous)| !previous.exists()) {
+        return Err(format!("{} is missing", missing.display()));
+    }
+    let mut errors = vec![];
+    for (installed, previous) in &files {
+        let failed = PathBuf::from(format!("{}.failed-{}", installed.display(), std::process::id()));
+        let _ = std::fs::remove_file(&failed);
+        let moved_aside = installed.exists();
+        if moved_aside {
+            if let Err(e) = mv(installed, &failed) {
+                errors.push(format!("could not move {} aside: {e}", installed.display()));
+                continue;
+            }
+        }
+        if let Err(e) = mv(previous, installed) {
+            if moved_aside {
+                let _ = mv(&failed, installed);
+            }
+            errors.push(format!("could not put {} back: {e}", installed.display()));
+        }
+    }
+    if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
+}
+
 /// Puts the previous version back where it was, under the name it had, and takes the new one
 /// away.
 fn roll_back(place: &Place) -> Result<(), String> {
+    if let Place::WindowsPrograms(_) = place {
+        return roll_back_windows(place, &mut |from, to| crate::platform::move_file(from, to));
+    }
     let (installed, previous) = (place.path(), place.previous());
     if !previous.exists() {
         return Err(format!("{} is missing", previous.display()));
@@ -1050,16 +1225,26 @@ fn roll_back(place: &Place) -> Result<(), String> {
             let _ = std::fs::remove_dir_all(&failed);
             Ok(())
         }
+        Place::WindowsPrograms(_) => unreachable!("put back above"),
     }
 }
 
 /// Removes the previous version, once the new one is confirmed. The program that does this
 /// may be running from that copy: it keeps running after the copy's name is gone.
+///
+/// On Windows that is both programs' `.previous`, and a version that did not start
+/// (`.failed-<pid>`). A file whose program still runs can't be removed: the error says which,
+/// and the next start tries again.
 fn remove_previous(place: &Place) -> std::io::Result<()> {
     let previous = place.previous();
-    let gone = |removed: std::io::Result<()>| removed.or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) });
     match place {
         Place::LinuxBinary(_) => gone(std::fs::remove_file(&previous)),
+        // Each is tried; the first that stays is the error.
+        Place::WindowsPrograms(_) => {
+            let removed: Vec<std::io::Result<()>> =
+                place.windows_leftovers().iter().map(|file| gone(std::fs::remove_file(file)).map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", file.display())))).collect();
+            removed.into_iter().collect()
+        }
         // Under every name.
         Place::MacApp(_) => EARLIER_PREVIOUS_APPS.iter().fold(gone(std::fs::remove_dir_all(&previous)), |so_far, name| so_far.and(gone(std::fs::remove_dir_all(place.dir().join(name))))),
     }
@@ -1081,13 +1266,30 @@ impl Drop for Scratch {
 /// Checks a downloaded Linux binary against the manifest (size, SHA-256) and its detached
 /// signature, then swaps it in. Nothing is swapped unless all three hold.
 fn check_and_swap_linux(new: &Path, signature_file: &[u8], trusted: &[[u8; 32]], version: &str, platform: &str, asset: &Asset, place: &Place) -> Result<(), Fault> {
+    check_binary(new, signature_file, trusted, version, platform, asset)?;
+    swap_linux(new, place).map_err(|e| Fault::new(Problem::Install, e))
+}
+
+/// Checks a downloaded program against the manifest's entry `platform` (size, SHA-256) and its
+/// detached signature, which names the version, the entry and the hash.
+fn check_binary(new: &Path, signature_file: &[u8], trusted: &[[u8; 32]], version: &str, platform: &str, asset: &Asset) -> Result<(), Fault> {
     let failed = |why: String| Fault::new(Problem::Checks, format!("The downloaded file was not accepted: {why}."));
     let bytes = std::fs::read(new).map_err(|e| failed(e.to_string()))?;
     if bytes.len() as u64 != asset.size || !sha256_hex(&bytes).eq_ignore_ascii_case(&asset.sha256) {
         return Err(failed("it is not the file the manifest names".into()));
     }
-    verify_signatures(trusted, binary_message(version, platform, &asset.sha256).as_bytes(), signature_file).map_err(failed)?;
-    swap_linux(new, place).map_err(|e| Fault::new(Problem::Install, e))
+    verify_signatures(trusted, binary_message(version, platform, &asset.sha256).as_bytes(), signature_file).map_err(failed)
+}
+
+/// Checks Windows's two downloaded programs, each against its own entry and signature, and
+/// only when both pass swaps them in together (`swap_windows`).
+#[allow(clippy::too_many_arguments)]
+fn check_and_swap_windows(new: [&Path; 2], signatures: [&[u8]; 2], trusted: &[[u8; 32]], version: &str, platform: &str, assets: [&Asset; 2], place: &Place, mv: &mut Mover) -> Result<(), Fault> {
+    let entries = [platform, companion_key(platform).unwrap_or_default()];
+    for i in 0..2 {
+        check_binary(new[i], signatures[i], trusted, version, entries[i], assets[i])?;
+    }
+    swap_windows(new, place, mv).map_err(|e| Fault::new(Problem::Install, e))
 }
 
 /// Downloads the new version next to the installed one, checks it, and swaps it in. After
@@ -1108,6 +1310,27 @@ async fn stage_and_swap(origin: Origin, place: &Place, trusted: Vec<[u8; 32]>, v
             let sig = fetch_small(origin, &format!("{}.sig", asset.url), MAX_SIGNATURE).await.map_err(|e| download(format!("could not get the file's signature: {e}")))?;
             let new = tmp.0.clone();
             let work = move || check_and_swap_linux(&new, &sig, &trusted, &version, &platform, &asset, &place);
+            tokio::task::spawn_blocking(work).await.map_err(joined)?
+        }
+        Place::WindowsPrograms(_) => {
+            // Both programs are downloaded and checked before either is moved.
+            let runner = asset.companion.as_deref().cloned().ok_or_else(|| Fault::new(Problem::NoBuild, format!("Version {version} has no background run for this computer.")))?;
+            if !(origin.url_ok)(&runner.url) {
+                return Err(download("that address is not one of this project's releases".into()));
+            }
+            let scratch = |name: &str| Scratch(place.dir().join(format!(".{name}.download-{pid}")));
+            let (console_tmp, runner_tmp) = (scratch(WINDOWS_CONSOLE), scratch(WINDOWS_RUNNER));
+            let mut signatures = vec![];
+            for (tmp, file) in [(&console_tmp, &asset), (&runner_tmp, &runner)] {
+                let _ = std::fs::remove_file(&tmp.0);
+                download_to(&file.url, &origin.host_ok, &tmp.0, file.size, &file.sha256).await.map_err(download)?;
+                signatures.push(fetch_small(origin, &format!("{}.sig", file.url), MAX_SIGNATURE).await.map_err(|e| download(format!("could not get the file's signature: {e}")))?);
+            }
+            let work = move || {
+                let (console_tmp, runner_tmp) = (console_tmp, runner_tmp);
+                let mv = &mut |from: &Path, to: &Path| crate::platform::move_file(from, to);
+                check_and_swap_windows([&console_tmp.0, &runner_tmp.0], [&signatures[0], &signatures[1]], &trusted, &version, &platform, [&asset, &runner], &place, mv)
+            };
             tokio::task::spawn_blocking(work).await.map_err(joined)?
         }
         Place::MacApp(_) => {
@@ -1162,7 +1385,11 @@ pub fn finish(place: &Place, version: &str, fx: &Effects) -> Result<(), String> 
             // The update holds either way; a copy that could not be removed is replaced by
             // the next update.
             if let Err(e) = remove_previous(place) {
-                info!("update: could not remove {}: {e}", place.previous().display());
+                match place {
+                    // The error names the file: either program's.
+                    Place::WindowsPrograms(_) => info!("update: could not remove what the previous version left yet: {e}"),
+                    _ => info!("update: could not remove {}: {e}", place.previous().display()),
+                }
             }
             return Ok(());
         }
@@ -1176,15 +1403,44 @@ pub fn finish(place: &Place, version: &str, fx: &Effects) -> Result<(), String> 
     Err(format!("Version {version} did not start, so the previous version was put back."))
 }
 
-/// `old_pid` is the helper that ran when the update began, if one did.
-fn real_finish(place: &Place, version: &str, old_pid: Option<u64>) -> Result<(), String> {
+/// `old_pid` is the helper that ran when the update began, if one did, and `old_created` when
+/// Windows says it was created (`process_created` in status.json), which only Windows uses.
+#[cfg_attr(not(windows), allow(unused_variables))]
+fn real_finish(place: &Place, version: &str, old_pid: Option<u64>, old_created: Option<u64>) -> Result<(), String> {
+    // On Windows the old background run is held from here on, by its id and its creation
+    // time, so that waiting for it and ending it reach that process whatever its file is
+    // called now (`.previous`) and whatever process gets its id after it ends. It is asked to
+    // stop, waited for, and ended if it doesn't. Only then is the task started again: Task
+    // Scheduler starts no second run of the task while the first runs.
+    #[cfg(windows)]
+    let old = old_pid.zip(old_created).and_then(|(pid, created)| crate::platform::Held::open_created(u32::try_from(pid).ok()?, created));
+    #[cfg(windows)]
+    let restart = || {
+        if let Some(old) = &old {
+            if !old.ended_within(Duration::ZERO) {
+                crate::platform::ask_to_stop();
+                if !old.ended_within(EXIT_TIMEOUT) {
+                    info!("update: the previous version did not stop when asked; ending it");
+                    old.terminate();
+                    old.ended_within(Duration::from_secs(3));
+                }
+            }
+        }
+        service::restart_into(&place.program())
+    };
+    #[cfg(windows)]
+    let old_gone = || old.as_ref().is_none_or(|old| old.ended_within(Duration::ZERO));
+    #[cfg(not(windows))]
+    let restart = || service::restart_into(&place.program());
+    #[cfg(not(windows))]
+    let old_gone = || old_pid.is_none_or(|pid| !crate::platform::process_alive(pid));
     finish(
         place,
         version,
         &Effects {
             // After a swap the program is the new version's; after a roll back, the old one's.
-            restart: &|| service::restart_into(&place.program()),
-            old_gone: &|| old_pid.is_none_or(|pid| !crate::platform::process_alive(pid)),
+            restart: &restart,
+            old_gone: &old_gone,
             running_version: &|| service::running().map(|r| r.version),
             exit_wait: EXIT_TIMEOUT,
             wait: CONFIRM_TIMEOUT,
@@ -1221,6 +1477,22 @@ fn failed_update(state_dir: &Path, current: &str) -> Option<String> {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only a Mac loads the finisher through launchd
 fn xml(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+#[cfg(any(windows, test))]
+/// What Windows's new console program is started with to finish an update: no path, because
+/// WMI, the way out of a job that lets no child leave, takes only plain words. The programs'
+/// folder is the finisher's own, and the state folder the usual one unless `state_dir` says.
+/// `old_created` tells the old background run from a process that gets its id later.
+fn windows_finisher_args(version: &str, state_dir: Option<&Path>, old_pid: u32, old_created: Option<u64>) -> Vec<OsString> {
+    let mut args = vec![os("finish-update"), os("--version"), os(version), os("--old-pid"), os(old_pid.to_string())];
+    if let Some(created) = old_created {
+        args.extend([os("--old-created"), os(created.to_string())]);
+    }
+    if let Some(dir) = state_dir {
+        args.extend([os("--state-dir"), os(dir)]);
+    }
+    args
 }
 
 /// What the old program is started with to finish an update.
@@ -1299,8 +1571,24 @@ fn finisher_clear(domain: &str) -> (&'static str, Vec<OsString>) {
 /// separation `systemd-run` gives on Linux. `launchctl submit` would also make one, but it
 /// tells launchd to start the program again whenever it fails, and a finisher that rolled back
 /// must not run twice.
+///
+/// On Windows the new console program finishes (`Place::finisher`), started out of the
+/// background run's job (Task Scheduler's), or through WMI when that job lets no child leave
+/// it, and never inside it: the job may end with the run the finisher stops.
 fn spawn_finisher(place: &Place, version: &str, state_dir: &Path) -> Result<(), String> {
-    spawn_job(&place.previous_binary(), &finisher_args(version, place, state_dir, std::process::id()), state_dir)
+    #[cfg(windows)]
+    if let Place::WindowsPrograms(_) = place {
+        let custom = (state_dir != default_state_dir()).then_some(state_dir);
+        let args = windows_finisher_args(version, custom, std::process::id(), crate::platform::own_creation_time());
+        return match crate::platform::start_apart(&place.finisher(), &args) {
+            Ok(how) => {
+                info!("update: started the restart step ({how:?})");
+                Ok(())
+            }
+            Err(e) => Err(format!("could not start the restart step: {e}")),
+        };
+    }
+    spawn_job(&place.finisher(), &finisher_args(version, place, state_dir, std::process::id()), state_dir)
 }
 
 /// Starts `program` with `args` as the job described above. One such job runs at a time: the
@@ -1324,8 +1612,8 @@ pub(crate) fn spawn_job(program: &Path, args: &[OsString], state_dir: &Path) -> 
         std::fs::write(&plist, finisher_plist(program, args)).map_err(|e| format!("could not write {}: {e}", plist.display()))?;
         (domain, plist)
     };
-    // Only launchd needs a domain and a job file. Windows has no way to start the step yet:
-    // `finisher_start` says so.
+    // Only launchd needs a domain and a job file. Windows starts its step itself
+    // (`spawn_finisher`): `finisher_start` has none for it.
     #[cfg(any(target_os = "linux", windows))]
     let (domain, plist) = (String::new(), PathBuf::new());
     let Some((starter, starter_args)) = finisher_start(std::env::consts::OS, program, args, &domain, &plist) else {
@@ -1348,15 +1636,22 @@ pub(crate) fn forget_job(state_dir: &Path) {
 /// what the old program runs after a swap. Not for people.
 pub fn finish_command(args: &[String]) -> i32 {
     let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
-    let (Some(version), Some(path)) = (value("--version").filter(|v| Version::parse(v).is_some()), value("--place")) else {
+    // Windows's finisher is the new console program, in the programs' folder: it is told no path.
+    let own = || std::env::current_exe().ok().map(|exe| crate::platform::strip_verbatim(exe).to_string_lossy().into_owned()).filter(|_| cfg!(windows));
+    let (Some(version), Some(path)) = (value("--version").filter(|v| Version::parse(v).is_some()), value("--place").or_else(own)) else {
         eprintln!("finish-update is run by {BEACON} itself");
         return 2;
     };
     let state_dir = value("--state-dir").map(PathBuf::from).unwrap_or_else(default_state_dir);
     let old_pid = value("--old-pid").and_then(|p| p.parse::<u64>().ok());
+    let old_created = value("--old-created").and_then(|c| c.parse::<u64>().ok());
     if cfg!(target_os = "macos") {
         let _ = crate::util::log_to_file(crate::config::default_log_file());
         forget_job(&state_dir);
+    }
+    // Windows's finisher has no console: what it does goes to the log, as the background run's.
+    if cfg!(windows) {
+        let _ = crate::util::log_to_file(crate::config::default_log_file());
     }
     let Some(place) = Place::at(std::env::consts::OS, PathBuf::from(path)) else {
         eprintln!("finish-update has nothing to finish on this system");
@@ -1365,7 +1660,7 @@ pub fn finish_command(args: &[String]) -> i32 {
     // Released when this function returns, whether the update held or was rolled back.
     let _lock = UpdateLock::adopt(&state_dir);
     info!("update: restarting into {version}");
-    let result = real_finish(&place, &version, old_pid);
+    let result = real_finish(&place, &version, old_pid, old_created);
     record_result(&state_dir, &version, &result);
     match &result {
         Ok(()) => info!("update: {BEACON} {version} is running"),
@@ -1667,6 +1962,8 @@ impl Updater {
         let install = crate::config::home().join(".local/bin").join(service::NAME);
         let place = std::env::current_exe()
             .and_then(|p| p.canonicalize())
+            // Windows's canonical path starts with `\\?\`, which a task and a log need not show.
+            .map(crate::platform::strip_verbatim)
             .map_err(|e| format!("{BEACON} can't tell where it runs from ({e})."))
             .and_then(|exe| Place::detect(std::env::consts::OS, &exe, &install.canonicalize().unwrap_or(install)));
         let mut env = Env { dry_run, debug_build: cfg!(debug_assertions), keys: update_keys(UPDATE_KEY_FILE), place, service: true, writable: true };
@@ -1986,7 +2283,8 @@ impl Updater {
             Restart::Inline => {
                 let (place, version, state_dir) = (place.clone(), version.to_string(), self.state_dir.clone());
                 let done = tokio::task::spawn_blocking(move || {
-                    let r = real_finish(&place, &version, service::running().map(|r| r.pid));
+                    let old = service::running();
+                    let r = real_finish(&place, &version, old.as_ref().map(|r| r.pid), old.and_then(|r| r.created));
                     record_result(&state_dir, &version, &r);
                     r
                 });
@@ -1995,6 +2293,65 @@ impl Updater {
                 result.map_err(|e| Fault::new(Problem::RolledBack, e))
             }
         }
+    }
+
+    /// Removes what earlier updates left beside Windows's programs (`remove_previous`): at
+    /// start, and, for a file whose program still runs then, a while later. Never while an
+    /// update runs (update.lock names a live process): its finisher may still put the
+    /// previous programs back. That covers the new background run's own start, which comes
+    /// before its finisher has confirmed it. Nothing on macOS and Linux, where the finisher
+    /// removes the previous version itself.
+    #[cfg(any(windows, test))]
+    pub async fn clear_leftovers(self: Arc<Self>) {
+        let Some(place @ Place::WindowsPrograms(_)) = self.place.clone() else { return };
+        for wait in LEFTOVER_TRIES {
+            tokio::time::sleep(wait).await;
+            if place.windows_leftovers().is_empty() {
+                return;
+            }
+            if UpdateLock::busy(&self.state_dir, crate::platform::process_alive) {
+                continue;
+            }
+            match remove_previous(&place) {
+                Ok(()) => {
+                    info!("update: removed what the last update left beside {BEACON}");
+                    return;
+                }
+                Err(e) => info!("update: could not yet remove what the last update left: {e}"),
+            }
+        }
+    }
+
+    /// What `doctor` says about updates, one line each with whether it is as it should be:
+    /// whether this copy can update itself, what an earlier update left, and how the last
+    /// check from the command line ended. A version that did not start is the running
+    /// Beacon's to say (`last_error` in status.json), and `doctor` says it from there.
+    #[cfg(any(windows, test))]
+    pub fn doctor_lines(&self) -> Vec<(bool, String)> {
+        let mut lines = vec![match (self.blocker(), &self.place) {
+            (Some(why), _) => (false, format!("Updates: this copy can't update itself. {why}")),
+            (None, Some(place)) => (true, format!("Updates: {BEACON} {VERSION} updates itself in {}.", place.dir().display())),
+            (None, None) => (false, "Updates: this copy can't tell where it is installed.".into()),
+        }];
+        if let Some(place) = &self.place {
+            let left = place.windows_leftovers();
+            if UpdateLock::busy(&self.state_dir, crate::platform::process_alive) {
+                lines.push((true, "Updates: an update is running now.".into()));
+            } else if !left.is_empty() {
+                let names: Vec<String> = left.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
+                lines.push((true, format!("Updates: left from an earlier update, removed when {BEACON} next starts: {}.", names.join(", "))));
+            }
+        }
+        if let Some(r) = read_check_file(&self.state_dir) {
+            let when = iso8601(r.at);
+            lines.push(match (r.error, &r.latest_version) {
+                (Some(Problem::Expired), _) => (false, format!("Updates: the check at {when} found the release list out of date by this computer's clock. If the clock is wrong, set it.")),
+                (Some(p), _) => (false, format!("Updates: the check at {when}: {}", p.sentence())),
+                (None, Some(v)) if is_newer(v, VERSION) == Ok(true) => (true, format!("Updates: the check at {when} found version {v}. To install it now: {} update", service::NAME)),
+                (None, _) => (true, format!("Updates: the check at {when} found this is the latest version.")),
+            });
+        }
+        lines
     }
 
     /// Checks at start plus up to 10 minutes, then about every 12 hours, and installs what it
@@ -2056,7 +2413,10 @@ pub async fn cli(check_only: bool) -> i32 {
         Ok(Plan::Update { version, asset }) => (version, asset),
     };
     if check_only {
-        println!("Version {version} is available. To install it: rex-duo-helper update");
+        match updater.blocker() {
+            None => println!("Version {version} is available. To install it: rex-duo-helper update"),
+            Some(why) => println!("Version {version} is available, but this copy can't update itself. {why}"),
+        }
         return 0;
     }
     if let Some(why) = updater.blocker() {
@@ -2066,7 +2426,12 @@ pub async fn cli(check_only: bool) -> i32 {
     println!("Downloading and checking version {version}...");
     match updater.install(&version, &asset, Restart::Inline).await {
         Ok(()) => {
-            println!("{BEACON} {version} is running. The previous version was removed.");
+            // On Windows the previous console program is this one, whose file can't be removed
+            // while it runs: the background run removes it once this has ended.
+            match updater.place.as_ref().map(Place::windows_leftovers) {
+                Some(left) if !left.is_empty() => println!("{BEACON} {version} is running. The previous version is removed once this command has ended."),
+                _ => println!("{BEACON} {version} is running. The previous version was removed."),
+            }
             0
         }
         Err(e) => {
@@ -2147,7 +2512,10 @@ mod tests {
         assert_eq!(platform_key("linux", "x86_64"), Some("linux-x86_64"));
         assert_eq!(platform_key("linux", "aarch64"), Some("linux-aarch64"));
         assert_eq!(platform_key("linux", "riscv64"), None);
-        assert_eq!(platform_key("windows", "x86_64"), None);
+        // Windows has an x64 build, which a Windows on Arm PC runs too (it says x86_64 there).
+        assert_eq!(platform_key("windows", "x86_64"), Some("windows-x86_64"));
+        assert_eq!(platform_key("windows", "aarch64"), None);
+        assert_eq!((companion_key("windows-x86_64"), companion_key("linux-x86_64"), companion_key("macos-universal")), (Some("windows-x86_64-run"), None, None));
         let m = Manifest::parse(manifest_json("0.3.1").as_bytes()).unwrap();
         let Plan::Update { version, asset } = plan(&m, "0.3.0", Some("linux-aarch64")).unwrap() else { panic!("expected an update") };
         assert_eq!(version, "0.3.1");
@@ -2373,12 +2741,21 @@ mod tests {
         }
     }
 
-    /// The list as every released Beacon reads it: `Manifest` and `Manifest::parse` as they
-    /// are in the release tagged helper-v0.6.0, letter for letter. Between helper-v0.3.0 and
-    /// that release the function differs by one comment, and `accept_manifest`,
-    /// `verify_signatures`, `release_url_ok`, `key_from_base64` and `parse_iso8601` not at all.
+    /// The list as every released Beacon reads it: `Asset`, `Manifest` and `Manifest::parse`
+    /// as they are in the releases tagged helper-v0.6.0 and helper-v0.7.0, letter for letter.
+    /// Between helper-v0.3.0 and helper-v0.7.0 the function differs by one comment, and
+    /// `accept_manifest`, `verify_signatures`, `release_url_ok`, `key_from_base64`, `plan`,
+    /// `MAX_ASSET`, `RELEASE_PREFIX` and `parse_iso8601` not at all.
     mod released {
         use super::super::*;
+
+        #[derive(Clone, Debug, PartialEq)]
+        pub struct Asset {
+            pub url: String,
+            /// Lowercase hex.
+            pub sha256: String,
+            pub size: u64,
+        }
 
         #[derive(Clone, Debug, PartialEq)]
         pub struct Manifest {
@@ -2424,6 +2801,11 @@ mod tests {
         }
     }
 
+    /// The entries as a released Beacon holds them.
+    fn as_released(assets: &BTreeMap<String, Asset>) -> BTreeMap<String, released::Asset> {
+        assets.iter().map(|(k, a)| (k.clone(), released::Asset { url: a.url.clone(), sha256: a.sha256.clone(), size: a.size })).collect()
+    }
+
     #[test]
     fn released_beacons_read_a_list_that_turns_something_off_as_they_read_any_other() {
         let (pair, public) = keypair();
@@ -2441,8 +2823,56 @@ mod tests {
         assert_eq!(old, plain);
         // And it is the list this Beacon reads, with what is turned off besides.
         let new = accept_manifest(&data, &sig, &[public], Version::parse("0.6.0"), RELEASED).unwrap();
-        assert_eq!((&new.version, &new.min_version, new.expires_at, new.next_key, &new.assets), (&old.version, &old.min_version, old.expires_at, old.next_key, &old.assets));
+        assert_eq!((&new.version, &new.min_version, new.expires_at, new.next_key, as_released(&new.assets)), (&old.version, &old.min_version, old.expires_at, old.next_key, old.assets));
         assert_eq!(new.disabled, Some(vec!["port_share".to_string()]));
+    }
+
+    /// A list with Windows's two entries, as release.sh writes it: every released Beacon
+    /// (helper-v0.3.0 to helper-v0.7.0, whose reader is `released`) reads it, entry for entry,
+    /// and takes for macOS and Linux the files it took before. This Beacon does the same, and
+    /// pairs the two Windows entries only on Windows.
+    #[test]
+    fn released_beacons_read_a_list_with_windows_programs_as_before() {
+        let (pair, public) = keypair();
+        let base = format!("{RELEASE_PREFIX}helper-v0.8.0");
+        let mut v: Value = serde_json::from_str(&manifest_json("0.8.0")).unwrap();
+        v["assets"]["macos-app"] = json!({"url": format!("{base}/Beacon-macOS.zip"), "sha256": "12".repeat(32), "size": 4_000_000});
+        v["assets"]["windows-x86_64"] = json!({"url": format!("{base}/rex-duo-helper-windows-x86_64.exe"), "sha256": "a1".repeat(32), "size": 5_000_000});
+        v["assets"]["windows-x86_64-run"] = json!({"url": format!("{base}/rex-duo-helperw-windows-x86_64.exe"), "sha256": "b2".repeat(32), "size": 5_000_001});
+        let data = format!("{}\n", serde_json::to_string_pretty(&v).unwrap()).into_bytes();
+        let sig = sign(&pair, &data);
+        let old = released::Manifest::parse(&data).expect("a released Beacon reads the list");
+        assert_eq!(old.assets.len(), 6);
+        let new = accept_manifest(&data, &sig, &[public], Version::parse("0.7.0"), RELEASED).unwrap();
+        assert_eq!(as_released(&new.assets), old.assets);
+        // Each released Beacon names its platform as `platform_key` does, for macOS and Linux
+        // only, and finds the same file as before the Windows entries were there.
+        let without: Value = {
+            let mut w = v.clone();
+            let assets = w["assets"].as_object_mut().unwrap();
+            assets.remove("windows-x86_64");
+            assets.remove("windows-x86_64-run");
+            w
+        };
+        let before = Manifest::parse(without.to_string().as_bytes()).unwrap();
+        for (os, arch) in [("macos", "aarch64"), ("linux", "x86_64"), ("linux", "aarch64")] {
+            let key = platform_key(os, arch);
+            assert_eq!(plan(&new, "0.7.0", key), plan(&before, "0.7.0", key), "{os} {arch}");
+            assert!(matches!(plan(&new, "0.7.0", key), Ok(Plan::Update { asset: Asset { companion: None, .. }, .. })));
+        }
+        // Windows takes both programs, as one update.
+        let Ok(Plan::Update { asset, .. }) = plan(&new, "0.7.0", platform_key("windows", "x86_64")) else { panic!("expected an update") };
+        assert!(asset.url.ends_with("/rex-duo-helper-windows-x86_64.exe") && asset.size == 5_000_000);
+        let runner = asset.companion.expect("the background run's program");
+        assert!(runner.url.ends_with("/rex-duo-helperw-windows-x86_64.exe") && runner.sha256 == "b2".repeat(32) && runner.companion.is_none());
+        // One without the other is no build for Windows; the rest of the list stands.
+        assert!(plan(&before, "0.7.0", Some(WINDOWS_KEY)).unwrap_err().contains("no build"));
+        // An entry off in any way spoils the list for every Beacon, the released ones as
+        // this one: so release.sh writes the Windows entries by the same rules.
+        let mut bad = v.clone();
+        bad["assets"]["windows-x86_64-run"]["url"] = json!("https://example.com/rex-duo-helperw.exe");
+        assert!(released::Manifest::parse(bad.to_string().as_bytes()).is_err());
+        assert!(Manifest::parse(bad.to_string().as_bytes()).is_err());
     }
 
     #[test]
@@ -3097,7 +3527,7 @@ mod tests {
         let env = Env { dry_run: false, debug_build: false, keys: Ok(vec![]), place: Err("x".into()), service: true, writable: true };
         let u = Updater::with_env(env, true, &dir);
         assert_eq!(u.check().await.unwrap_err(), Fault::new(Problem::NotSetUp, NO_KEY));
-        let asset = Asset { url: format!("{RELEASE_PREFIX}helper-v9.9.9/x"), sha256: "ab".repeat(32), size: 1 };
+        let asset = Asset { url: format!("{RELEASE_PREFIX}helper-v9.9.9/x"), sha256: "ab".repeat(32), size: 1, companion: None };
         assert_eq!(u.install("9.9.9", &asset, Restart::Inline).await.unwrap_err(), Fault::new(Problem::NotSetUp, NO_KEY));
         assert_eq!(u.status()["updating"], false);
         std::fs::remove_dir_all(dir).unwrap();
@@ -3138,7 +3568,27 @@ mod tests {
         assert!(Place::detect("linux", Path::new("/tmp/rex-duo-helper-linux-x86_64"), install).is_err());
         assert!(Place::detect("linux", Path::new("/home/u/src/target/release/rex-duo-helper"), install).is_err());
         assert!(Place::detect("freebsd", install, install).is_err());
-        assert_eq!(Place::detect("windows", Path::new(r"C:\Users\u\rex-duo-helper.exe"), install), Err("Updates are not supported on Windows yet.".into()));
+        // Windows: either program, wherever `install` ran them from; the place is the
+        // console program's path, and the background run's is beside it.
+        let win = |p: &str| Place::detect("windows", &windows_path(p), install);
+        let console = windows_path(r"C:\Users\Zoë A\AppData\Local\Programs\zz beacon\rex-duo-helper.exe");
+        for exe in [r"C:\Users\Zoë A\AppData\Local\Programs\zz beacon\rex-duo-helper.exe", r"C:\Users\Zoë A\AppData\Local\Programs\zz beacon\REX-DUO-HELPERW.EXE"] {
+            assert_eq!(win(exe), Ok(Place::WindowsPrograms(console.clone())), "{exe}");
+        }
+        assert!(win(r"C:\Users\u\Downloads\rex-duo-helper-windows-x86_64.exe").is_err());
+        assert!(win(r"C:\Users\u\Downloads\rex-duo-helper.exe.previous").is_err());
+        assert!(win(r"C:\src\pteron\Relay\target\x86_64-pc-windows-msvc\release\rex-duo-helper.exe").unwrap_err().contains("cargo target"));
+        let place = Place::WindowsPrograms(console.clone());
+        let beside = |name: &str| console.with_file_name(name);
+        assert_eq!((place.target(), place.program()), (console.clone(), beside("rex-duo-helperw.exe")));
+        assert_eq!(place.previous(), beside("rex-duo-helper.exe.previous"));
+        // The new console program finishes on Windows; the old program does elsewhere.
+        assert_eq!(place.finisher(), console);
+        assert_eq!(
+            place.windows_files(),
+            [(beside("rex-duo-helper.exe"), beside("rex-duo-helper.exe.previous")), (beside("rex-duo-helperw.exe"), beside("rex-duo-helperw.exe.previous"))]
+        );
+        assert_eq!(Place::at("windows", console.clone()), Some(place));
 
         let app = Place::MacApp(concat!("/Applications/", crate::beacon_name!(), ".app").into());
         assert_eq!(app.previous(), Path::new(concat!("/Applications/", crate::beacon_name!(), ".previous.app")));
@@ -3457,6 +3907,12 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A Windows path on any system, as `logon`'s tests make one: on macOS and Linux a path
+    /// from the root with the same characters, so that its file name is the file name.
+    fn windows_path(p: &str) -> PathBuf {
+        if cfg!(windows) { PathBuf::from(p) } else { PathBuf::from(format!("/{}", p.replace('\\', "/"))) }
+    }
+
     fn loopback_origin() -> Origin {
         Origin { url_ok: |u| u.starts_with("http://127.0.0.1:"), host_ok: loopback }
     }
@@ -3494,7 +3950,7 @@ mod tests {
             canned(200, &good),
         ])
         .await;
-        let asset = Asset { url: format!("{base}/rex-duo-helper-linux-x86_64"), sha256: sha.clone(), size: new.len() as u64 };
+        let asset = Asset { url: format!("{base}/rex-duo-helper-linux-x86_64"), sha256: sha.clone(), size: new.len() as u64, companion: None };
         let stage = |trusted: Vec<[u8; 32]>| stage_and_swap(loopback_origin(), &place, trusted, "0.3.1", "linux-x86_64", &asset);
         let installed = || std::fs::read_to_string(place.path()).unwrap();
         let leftovers = || {
@@ -3589,6 +4045,364 @@ mod tests {
         assert_eq!(marker(place.path()), "new");
         assert_eq!(apps(), [APP_NAME]);
         assert_eq!(restarts.get(), 2, "once into the new app, once back into the old");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Windows's two programs in a folder of their own, with what each holds.
+    fn windows_place(dir: &Path, console: &str, runner: &str) -> Place {
+        std::fs::write(dir.join(WINDOWS_CONSOLE), console).unwrap();
+        std::fs::write(dir.join(WINDOWS_RUNNER), runner).unwrap();
+        Place::WindowsPrograms(dir.join(WINDOWS_CONSOLE))
+    }
+
+    /// The names in a folder, sorted.
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
+    fn read(p: PathBuf) -> String {
+        std::fs::read_to_string(p).unwrap_or_else(|_| "(missing)".into())
+    }
+
+    /// A move that fails at the `n`th call, counting from 1, and moves as the computer does
+    /// otherwise.
+    fn failing_at(n: usize) -> impl FnMut(&Path, &Path) -> std::io::Result<()> {
+        let mut calls = 0;
+        move |from, to| {
+            calls += 1;
+            if calls == n {
+                return Err(std::io::Error::other("refused for the test"));
+            }
+            crate::platform::move_file(from, to)
+        }
+    }
+
+    #[test]
+    fn windows_swaps_both_programs_or_neither() {
+        let dir = temp("winswap");
+        let new = |dir: &Path| {
+            std::fs::write(dir.join("new-console"), "new console").unwrap();
+            std::fs::write(dir.join("new-runner"), "new runner").unwrap();
+            [dir.join("new-console"), dir.join("new-runner")]
+        };
+        let place = windows_place(&dir, "old console", "old runner");
+        let (console, runner) = (dir.join(WINDOWS_CONSOLE), dir.join(WINDOWS_RUNNER));
+        // Both move aside, then both come in.
+        let staged = new(&dir);
+        swap_windows([&staged[0], &staged[1]], &place, &mut |a, b| crate::platform::move_file(a, b)).unwrap();
+        assert_eq!((read(console.clone()), read(runner.clone())), ("new console".into(), "new runner".into()));
+        assert_eq!((read(dir.join("rex-duo-helper.exe.previous")), read(dir.join("rex-duo-helperw.exe.previous"))), ("old console".into(), "old runner".into()));
+        assert_eq!(names_in(&dir), ["rex-duo-helper.exe", "rex-duo-helper.exe.previous", "rex-duo-helperw.exe", "rex-duo-helperw.exe.previous"]);
+
+        // A step that fails, whichever of the four it is, leaves both old programs installed
+        // and the new ones where they were. `.previous` from the swap above goes first.
+        for step in 1..=4 {
+            std::fs::write(&console, "old console").unwrap();
+            std::fs::write(&runner, "old runner").unwrap();
+            let staged = new(&dir);
+            let e = swap_windows([&staged[0], &staged[1]], &place, &mut failing_at(step)).unwrap_err();
+            assert!(e.contains("refused for the test") && !e.contains("put back"), "step {step}: {e}");
+            assert_eq!((read(console.clone()), read(runner.clone())), ("old console".into(), "old runner".into()), "step {step}");
+            assert_eq!(names_in(&dir), ["new-console", "new-runner", "rex-duo-helper.exe", "rex-duo-helperw.exe"], "step {step}");
+        }
+
+        // A `.previous` that can't be removed (here a folder; on Windows a program that still
+        // runs from it) stops the swap before anything moved.
+        std::fs::create_dir(dir.join("rex-duo-helperw.exe.previous")).unwrap();
+        std::fs::write(dir.join("rex-duo-helperw.exe.previous/x"), "").unwrap();
+        let staged = new(&dir);
+        let mut moves = 0;
+        let e = swap_windows([&staged[0], &staged[1]], &place, &mut |a, b| {
+            moves += 1;
+            crate::platform::move_file(a, b)
+        })
+        .unwrap_err();
+        assert!(e.contains("left by an earlier update"), "{e}");
+        assert_eq!(moves, 0);
+        assert_eq!((read(console), read(runner)), ("old console".into(), "old runner".into()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn windows_puts_both_programs_back_and_clears_what_is_left() {
+        let dir = temp("winback");
+        let place = windows_place(&dir, "old console", "old runner");
+        let staged = [dir.join(".rex-duo-helper.exe.download-1"), dir.join(".rex-duo-helperw.exe.download-1")];
+        std::fs::write(&staged[0], "new console").unwrap();
+        std::fs::write(&staged[1], "new runner").unwrap();
+        swap_windows([&staged[0], &staged[1]], &place, &mut |a, b| crate::platform::move_file(a, b)).unwrap();
+        assert_eq!(place.windows_leftovers(), [dir.join("rex-duo-helper.exe.previous"), dir.join("rex-duo-helperw.exe.previous")]);
+        roll_back(&place).unwrap();
+        let pid = std::process::id();
+        assert_eq!((read(dir.join(WINDOWS_CONSOLE)), read(dir.join(WINDOWS_RUNNER))), ("old console".into(), "old runner".into()));
+        // The new programs wait under a name that is no program's (the finisher may run from
+        // one), and the next start removes them.
+        let failed = [format!("rex-duo-helper.exe.failed-{pid}"), format!("rex-duo-helperw.exe.failed-{pid}")];
+        assert_eq!(names_in(&dir), [WINDOWS_CONSOLE, failed[0].as_str(), WINDOWS_RUNNER, failed[1].as_str()]);
+        assert_eq!(place.windows_leftovers(), failed.iter().map(|f| dir.join(f)).collect::<Vec<_>>());
+        // Nothing to put back now: neither program is moved.
+        assert!(roll_back(&place).unwrap_err().contains("is missing"));
+        assert_eq!(read(dir.join(WINDOWS_CONSOLE)), "old console");
+        // Names that only look like what an update leaves are not touched.
+        for other in ["rex-duo-helper.exe.failed-", "rex-duo-helper.exe.failed-x", "other.exe.previous", "rex-duo-helper.previous"] {
+            std::fs::write(dir.join(other), "").unwrap();
+        }
+        remove_previous(&place).unwrap();
+        assert!(place.windows_leftovers().is_empty());
+        assert_eq!(names_in(&dir).len(), 6);
+        // Putting one back that fails on the second program leaves the first back in place.
+        let place = windows_place(&temp("winback2"), "old console", "old runner");
+        let staged = [place.dir().join("a"), place.dir().join("b")];
+        std::fs::write(&staged[0], "new console").unwrap();
+        std::fs::write(&staged[1], "new runner").unwrap();
+        swap_windows([&staged[0], &staged[1]], &place, &mut |a, b| crate::platform::move_file(a, b)).unwrap();
+        let e = roll_back_windows(&place, &mut failing_at(4)).unwrap_err();
+        assert!(e.contains("could not put") && e.contains("rex-duo-helperw.exe"), "{e}");
+        assert_eq!((read(place.dir().join(WINDOWS_CONSOLE)), read(place.dir().join(WINDOWS_RUNNER))), ("old console".into(), "new runner".into()));
+        std::fs::remove_dir_all(place.dir()).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn windows_finish_confirms_both_programs_or_puts_both_back() {
+        let dir = temp("winfinish");
+        let place = windows_place(&dir, "old console", "old runner");
+        let stage = |tag: &str| {
+            let staged = [dir.join("c"), dir.join("r")];
+            std::fs::write(&staged[0], format!("{tag} console")).unwrap();
+            std::fs::write(&staged[1], format!("{tag} runner")).unwrap();
+            swap_windows([&staged[0], &staged[1]], &place, &mut |a, b| crate::platform::move_file(a, b)).unwrap();
+        };
+        let fx = |running_version: &'static dyn Fn() -> Option<String>| Effects {
+            restart: &|| true,
+            old_gone: &|| true,
+            running_version,
+            exit_wait: Duration::from_millis(20),
+            wait: Duration::from_millis(40),
+            poll: Duration::from_millis(5),
+        };
+        stage("new");
+        assert_eq!(finish(&place, "0.8.1", &fx(&|| Some("0.8.1".into()))), Ok(()));
+        assert_eq!(names_in(&dir), [WINDOWS_CONSOLE, WINDOWS_RUNNER]);
+        assert_eq!(read(dir.join(WINDOWS_RUNNER)), "new runner");
+        stage("newer");
+        assert!(finish(&place, "0.8.2", &fx(&|| Some("0.8.1".into()))).unwrap_err().contains("previous version was put back"));
+        assert_eq!((read(dir.join(WINDOWS_CONSOLE)), read(dir.join(WINDOWS_RUNNER))), ("new console".into(), "new runner".into()));
+        assert_eq!(place.windows_leftovers().len(), 2, "the programs that did not start wait for the next start");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn windows_stage_checks_both_programs_before_either_moves() {
+        let (pair, public) = keypair();
+        let dir = temp("winstage");
+        let place = windows_place(&dir, "old console", "old runner");
+        let (console, runner) = ("the new console", "the new runner");
+        let (c_sha, r_sha) = (sha256(console.as_bytes()), sha256(runner.as_bytes()));
+        let sig = |platform: &str, sha: &str| String::from_utf8(sign(&pair, binary_message("0.8.1", platform, sha).as_bytes())).unwrap();
+        let (good_c, good_r) = (sig("windows-x86_64", &c_sha), sig("windows-x86_64-run", &r_sha));
+        // Each attempt asks for the console program, its signature, the runner, its signature.
+        let (base, seen) = serve(vec![
+            // The runner signed as the console program: entries are not interchangeable.
+            canned(200, console),
+            canned(200, &good_c),
+            canned(200, runner),
+            canned(200, &sig("windows-x86_64", &r_sha)),
+            // The runner signed for another version.
+            canned(200, console),
+            canned(200, &good_c),
+            canned(200, runner),
+            canned(200, &String::from_utf8(sign(&pair, binary_message("0.8.0", "windows-x86_64-run", &r_sha).as_bytes())).unwrap()),
+            // Other bytes than the manifest names for the runner.
+            canned(200, console),
+            canned(200, &good_c),
+            canned(200, "an evil runner!"),
+            // No signature beside the runner.
+            canned(200, console),
+            canned(200, &good_c),
+            canned(200, runner),
+            canned(404, "no"),
+            // All good.
+            canned(200, console),
+            canned(200, &good_c),
+            canned(200, runner),
+            canned(200, &good_r),
+        ])
+        .await;
+        let entry = |name: &str, data: &str, sha: &str| Asset { url: format!("{base}/{name}"), sha256: sha.into(), size: data.len() as u64, companion: None };
+        let asset = Asset { companion: Some(Box::new(entry("rex-duo-helperw-windows-x86_64.exe", runner, &r_sha))), ..entry("rex-duo-helper-windows-x86_64.exe", console, &c_sha) };
+        let place = &place;
+        let stage = |asset: Asset| async move { stage_and_swap(loopback_origin(), place, vec![public], "0.8.1", "windows-x86_64", &asset).await };
+        let untouched = || {
+            assert_eq!((read(dir.join(WINDOWS_CONSOLE)), read(dir.join(WINDOWS_RUNNER))), ("old console".into(), "old runner".into()));
+            assert_eq!(names_in(&dir), [WINDOWS_CONSOLE, WINDOWS_RUNNER], "no download is left");
+        };
+        for (why, problem) in [("signed as the console", Problem::Checks), ("other version", Problem::Checks), ("other bytes", Problem::Download), ("no signature", Problem::Download)] {
+            assert_eq!(stage(asset.clone()).await.unwrap_err().problem, problem, "{why}");
+            untouched();
+        }
+        // Without the runner's entry nothing is asked for.
+        let asked = seen.lock().unwrap().len();
+        assert_eq!(stage(Asset { companion: None, ..asset.clone() }).await.unwrap_err().problem, Problem::NoBuild);
+        let elsewhere = Asset { companion: Some(Box::new(Asset { url: "http://127.0.0.2/x".into(), ..entry("r", runner, &r_sha) })), ..asset.clone() };
+        assert_eq!(stage(elsewhere).await.unwrap_err().problem, Problem::Download);
+        assert_eq!(seen.lock().unwrap().len(), asked);
+        untouched();
+        stage(asset.clone()).await.unwrap();
+        assert_eq!((read(dir.join(WINDOWS_CONSOLE)), read(dir.join(WINDOWS_RUNNER))), (console.into(), runner.into()));
+        assert_eq!(seen.lock().unwrap()[asked + 3].path, "/rex-duo-helperw-windows-x86_64.exe.sig");
+        assert_eq!(names_in(&dir), ["rex-duo-helper.exe", "rex-duo-helper.exe.previous", "rex-duo-helperw.exe", "rex-duo-helperw.exe.previous"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn windows_finisher_is_told_only_plain_words() {
+        let args = windows_finisher_args("0.8.1", None, 4242, Some(134_000_000_000_000_000));
+        assert_eq!(args, ["finish-update", "--version", "0.8.1", "--old-pid", "4242", "--old-created", "134000000000000000"].map(os));
+        assert!(args.iter().all(|a| a.to_str().is_some_and(|a| !a.contains(' ') && !a.contains('"'))));
+        let args = windows_finisher_args("0.8.1", Some(Path::new("D:/state")), 7, None);
+        assert_eq!(args, ["finish-update", "--version", "0.8.1", "--old-pid", "7", "--state-dir", "D:/state"].map(os));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn windows_leftovers_go_once_no_update_runs() {
+        let dir = temp("winleft");
+        let programs = dir.join("programs");
+        std::fs::create_dir(&programs).unwrap();
+        let place = windows_place(&programs, "console", "runner");
+        let (_, public) = keypair();
+        let updater = |place: &Place| {
+            let env = Env { dry_run: true, debug_build: false, keys: Ok(vec![public]), place: Ok(place.clone()), service: true, writable: true };
+            Updater::with_env(env, false, &dir)
+        };
+        let leave = || {
+            std::fs::write(programs.join("rex-duo-helperw.exe.previous"), "").unwrap();
+            std::fs::write(programs.join("rex-duo-helper.exe.failed-12"), "").unwrap();
+        };
+        // An update runs throughout: nothing is removed, however long this waits.
+        leave();
+        let lock = UpdateLock::acquire(&dir, |_| true).unwrap();
+        updater(&place).clear_leftovers().await;
+        assert_eq!(place.windows_leftovers().len(), 2);
+        drop(lock);
+        updater(&place).clear_leftovers().await;
+        assert!(place.windows_leftovers().is_empty());
+        assert_eq!(names_in(&programs), [WINDOWS_CONSOLE, WINDOWS_RUNNER]);
+        // Elsewhere nothing is looked at.
+        leave();
+        updater(&Place::LinuxBinary(programs.join("rex-duo-helper"))).clear_leftovers().await;
+        assert_eq!(place.windows_leftovers().len(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn doctor_says_what_stands_in_an_update_s_way() {
+        let dir = temp("windoctor");
+        let place = windows_place(&dir, "console", "runner");
+        let (_, public) = keypair();
+        let make = |dry_run: bool| Updater::with_env(Env { dry_run, debug_build: false, keys: Ok(vec![public]), place: Ok(place.clone()), service: true, writable: true }, false, &dir);
+        let lines = make(false).doctor_lines();
+        assert_eq!(lines, [(true, format!("Updates: {BEACON} {VERSION} updates itself in {}.", dir.display()))]);
+        assert!(!make(true).doctor_lines()[0].0);
+        std::fs::write(dir.join("rex-duo-helper.exe.previous"), "").unwrap();
+        let r = Reported { at: RELEASED, latest_version: None, min_version: None, manifest_expires_at: None, error: Some(Problem::Expired) };
+        write_json(&dir.join(CHECK_FILE), &r.json());
+        let lines = make(false).doctor_lines();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(lines[1].0 && lines[1].1.ends_with("rex-duo-helper.exe.previous."));
+        assert!(!lines[2].0 && lines[2].1.contains("clock"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// What only Windows does: a running program's file moved aside and put back, and the
+    /// held process found by its creation time whatever its file is called now.
+    #[cfg(windows)]
+    #[test]
+    fn windows_moves_the_file_of_a_program_that_runs() {
+        let dir = temp("winrunning");
+        let system = crate::platform::tool_dirs()[0].clone();
+        std::fs::copy(system.join("PING.EXE"), dir.join(WINDOWS_RUNNER)).unwrap();
+        std::fs::write(dir.join(WINDOWS_CONSOLE), "old console").unwrap();
+        let place = Place::WindowsPrograms(dir.join(WINDOWS_CONSOLE));
+        let mut child = crate::tools::command(dir.join(WINDOWS_RUNNER)).unwrap().args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let pid = child.id();
+        let held = crate::platform::hold_matching(&crate::logon::runner_file).into_iter().find(|h| h.pid() == pid).expect("held by its name");
+        let created = held.created().unwrap();
+        // The running program can't be replaced where it is.
+        std::fs::write(dir.join("x"), "x").unwrap();
+        assert!(std::fs::remove_file(dir.join(WINDOWS_RUNNER)).is_err());
+        // It moves aside, and the new one takes its name.
+        let staged = [dir.join("c"), dir.join("r")];
+        std::fs::write(&staged[0], "new console").unwrap();
+        std::fs::write(&staged[1], "new runner").unwrap();
+        swap_windows([&staged[0], &staged[1]], &place, &mut |a, b| crate::platform::move_file(a, b)).unwrap();
+        assert_eq!(read(dir.join(WINDOWS_RUNNER)), "new runner");
+        assert!(child.try_wait().unwrap().is_none(), "it runs on");
+        // A swap while a program runs from `.previous` changes nothing.
+        let again = [dir.join("c2"), dir.join("r2")];
+        std::fs::write(&again[0], "c").unwrap();
+        std::fs::write(&again[1], "r").unwrap();
+        assert!(swap_windows([&again[0], &again[1]], &place, &mut |a, b| crate::platform::move_file(a, b)).unwrap_err().contains("left by an earlier update"));
+        assert_eq!((read(dir.join(WINDOWS_CONSOLE)), read(dir.join(WINDOWS_RUNNER))), ("new console".into(), "new runner".into()));
+        // The console program's `.previous`, which nothing ran from, went: an update's lock
+        // keeps two from overlapping, so what a swap finds there is left from one that ended.
+        assert!(!dir.join("rex-duo-helper.exe.previous").exists());
+        std::fs::write(dir.join("rex-duo-helper.exe.previous"), "old console").unwrap();
+        // Found by its id and creation time, whatever its file is called now; not by a wrong time.
+        assert!(crate::platform::Held::open_created(pid, created).is_some());
+        assert!(crate::platform::Held::open_created(pid, created + 1).is_none());
+        // Windows names a process after its file as it is called now: the background run an
+        // update moved aside is no longer `rex-duo-helperw.exe`, and `stop` looks for it under
+        // the names an update gives it as well.
+        assert!(crate::platform::Held::open(pid, &[WINDOWS_RUNNER]).is_none());
+        assert!(crate::platform::hold_matching(&crate::logon::runner_file).iter().any(|h| h.pid() == pid));
+        // Put back while it runs: it takes its name again, the new one waits to be removed.
+        roll_back(&place).unwrap();
+        assert!(child.try_wait().unwrap().is_none());
+        assert!(std::fs::read(dir.join(WINDOWS_RUNNER)).unwrap().starts_with(b"MZ"));
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(held.ended_within(Duration::from_secs(5)));
+        remove_previous(&place).unwrap();
+        assert!(place.windows_leftovers().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A file another program holds open without delete sharing can't be moved: the move is
+    /// tried for a while, then the swap puts back what it moved.
+    #[cfg(windows)]
+    #[test]
+    fn windows_swap_waits_for_a_file_held_open_then_puts_everything_back() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = temp("winheld");
+        let place = windows_place(&dir, "old console", "old runner");
+        let staged = [dir.join("c"), dir.join("r")];
+        std::fs::write(&staged[0], "new console").unwrap();
+        std::fs::write(&staged[1], "new runner").unwrap();
+        // Read sharing only, as a scanner might hold it.
+        let holder = std::fs::OpenOptions::new().read(true).share_mode(1).open(dir.join(WINDOWS_RUNNER)).unwrap();
+        let began = Instant::now();
+        let e = swap_windows([&staged[0], &staged[1]], &place, &mut |a, b| crate::platform::move_file(a, b)).unwrap_err();
+        assert!(began.elapsed() >= Duration::from_secs(4), "{:?}", began.elapsed());
+        assert!(e.contains("rex-duo-helperw.exe") && !e.contains("put back"), "{e}");
+        assert_eq!((read(dir.join(WINDOWS_CONSOLE)), read(dir.join(WINDOWS_RUNNER))), ("old console".into(), "old runner".into()));
+        assert_eq!(names_in(&dir), ["c", "r", WINDOWS_CONSOLE, WINDOWS_RUNNER]);
+        // Let go of within the wait: the move goes through.
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(700));
+            drop(holder);
+        });
+        let holder2 = std::fs::OpenOptions::new().read(true).share_mode(1).open(dir.join(WINDOWS_CONSOLE)).unwrap();
+        let release2 = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(700));
+            drop(holder2);
+        });
+        swap_windows([&staged[0], &staged[1]], &place, &mut |a, b| crate::platform::move_file(a, b)).unwrap();
+        release.join().unwrap();
+        release2.join().unwrap();
+        assert_eq!((read(dir.join(WINDOWS_CONSOLE)), read(dir.join(WINDOWS_RUNNER))), ("new console".into(), "new runner".into()));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
