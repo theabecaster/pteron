@@ -13,14 +13,18 @@ struct HelperReleaseTests {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
     private let hashes: [HelperPlatform: String] = [
         .mac: String(repeating: "a1", count: 32), .linuxX64: String(repeating: "b2", count: 32), .linuxArm64: String(repeating: "c3", count: 32),
+        .windowsX64: String(repeating: "d4", count: 32), .windowsX64Run: String(repeating: "e5", count: 32),
     ]
+    private static let scriptHash = String(repeating: "f6", count: 32)
 
     private var trusted: [Data] { [signer.publicKey.rawRepresentation] }
 
-    /// A release list as `release.sh` writes it, changed by `edit` before it is encoded.
-    private func list(_ version: String = "0.4.0", edit: (inout [String: Any]) -> Void = { _ in }) -> Data {
+    /// A release list as `release.sh` writes it, changed by `edit` before it is encoded: the Mac's
+    /// and Linux's builds, and with `windows` Windows's two programs and installer too, as a
+    /// release from Windows's first one on has them.
+    private func list(_ version: String = "0.4.0", windows: Bool = false, edit: (inout [String: Any]) -> Void = { _ in }) -> Data {
         var assets: [String: Any] = [:]
-        for (i, platform) in HelperPlatform.allCases.enumerated() {
+        for (i, platform) in (HelperPlatform.unix + (windows ? HelperPlatform.windows : [])).enumerated() {
             assets[platform.rawValue] = [
                 "url": "https://github.com/theabecaster/rexduo/releases/download/helper-v\(version)/\(platform.asset)",
                 "sha256": hashes[platform]!, "size": 1000 + i,
@@ -28,6 +32,10 @@ struct HelperReleaseTests {
         }
         var o: [String: Any] = ["version": version, "min_version": "0.3.0", "released_at": "2027-01-01T00:00:00Z",
                                 "expires_at": "2027-06-01T00:00:00Z", "next_key": NSNull(), "assets": assets]
+        if windows {
+            o["windows_install_url"] = "https://github.com/theabecaster/rexduo/releases/download/helper-v\(version)/install.ps1"
+            o["windows_install_sha256"] = Self.scriptHash
+        }
         edit(&o)
         return try! JSONSerialization.data(withJSONObject: o, options: [.sortedKeys])
     }
@@ -436,7 +444,7 @@ struct HelperReleaseTests {
         }
     }
 
-    private func web(_ data: Data, linuxSigner: Curve25519.Signing.PrivateKey? = nil) -> Web {
+    private func web(_ data: Data, linuxSigner: Curve25519.Signing.PrivateKey? = nil, windowsSigner: Curve25519.Signing.PrivateKey? = nil) -> Web {
         let web = Web()
         web.put(HelperRelease.manifestURL, data)
         web.put(HelperRelease.signatureURL, signature(data))
@@ -444,6 +452,10 @@ struct HelperReleaseTests {
         for platform in [HelperPlatform.linuxX64, .linuxArm64] {
             let message = HelperRelease.binaryMessage(version: version, platform: platform, sha256: hashes[platform]!)
             web.put(HelperRelease.assetURL(platform, version: version) + ".sig", signature(message, by: linuxSigner))
+        }
+        for platform in HelperPlatform.windows {
+            let message = HelperRelease.binaryMessage(version: version, platform: platform, sha256: hashes[platform]!)
+            web.put(HelperRelease.assetURL(platform, version: version) + ".sig", signature(message, by: windowsSigner))
         }
         return web
     }
@@ -472,6 +484,119 @@ struct HelperReleaseTests {
             "https://github.com/theabecaster/rexduo/releases/download/helper-v0.4.0/rex-duo-helper-linux-x86_64.sig",
             "https://github.com/theabecaster/rexduo/releases/download/helper-v0.4.0/rex-duo-helper-linux-aarch64.sig",
         ])
+    }
+
+    // MARK: Windows
+
+    private static let listURLs = ["https://github.com/theabecaster/rexduo/releases/download/helper-latest/manifest.json",
+                                   "https://github.com/theabecaster/rexduo/releases/download/helper-latest/manifest.json.sig"]
+    private static let linuxSignatures = [
+        "https://github.com/theabecaster/rexduo/releases/download/helper-v0.4.0/rex-duo-helper-linux-x86_64.sig",
+        "https://github.com/theabecaster/rexduo/releases/download/helper-v0.4.0/rex-duo-helper-linux-aarch64.sig",
+    ]
+    private static let windowsSignatures = [
+        "https://github.com/theabecaster/rexduo/releases/download/helper-v0.4.0/rex-duo-helper-windows-x86_64.exe.sig",
+        "https://github.com/theabecaster/rexduo/releases/download/helper-v0.4.0/rex-duo-helper-windows-x86_64-run.exe.sig",
+    ]
+
+    /// A Mac or Linux install reads a list with Windows's entries exactly as one without them:
+    /// the same release, the same fetches, never a Windows address.
+    @Test func windowsEntriesChangeNothingForAMacOrLinux() async throws {
+        let plain = web(list()), withWindows = web(list(windows: true))
+        let a = try await fetcher(plain).verified().get()
+        let b = try await fetcher(withWindows).verified(for: .unix).get()
+        #expect(a == b)
+        #expect(a.assets.count == 3 && a.installScript == nil)
+        #expect(plain.asked == Self.listURLs + Self.linuxSignatures)
+        #expect(withWindows.asked == plain.asked)
+        #expect(!withWindows.asked.contains { $0.contains("windows") || $0.contains("install.ps1") })
+        // The parsed list has them, for Windows.
+        let m = try accept(list(windows: true)).get()
+        #expect(m.assets.count == 5)
+        #expect(m.assets[.windowsX64Run] == ReleaseAsset(sha256: hashes[.windowsX64Run]!, size: 1004))
+        #expect(m.installScript == InstallScript(url: "https://github.com/theabecaster/rexduo/releases/download/helper-v0.4.0/install.ps1",
+                                                 sha256: Self.scriptHash))
+    }
+
+    @Test func aListWithoutWindowsHasNoBuildForWindows() async {
+        let web = web(list())
+        #expect(await fetcher(web).verified(for: .windows) == .failure(.noBuild))
+        #expect(await fetcher(web).verified(for: .windowsRemoval) == .failure(.noBuild))
+        // Only the list was read.
+        #expect(web.asked == Self.listURLs + Self.listURLs)
+    }
+
+    @Test func windowsTakesBothProgramsAndTheInstallerAndOnlyTheirSignatures() async throws {
+        let web = web(list(windows: true))
+        let release = try await fetcher(web).verified(for: .windows).get()
+        #expect(web.asked == Self.listURLs + Self.windowsSignatures)
+        #expect(Set(release.assets.keys) == [.windowsX64, .windowsX64Run])
+        #expect(release.assets[.windowsX64] == ReleaseAsset(sha256: hashes[.windowsX64]!, size: 1003))
+        #expect(release.installScript?.sha256 == Self.scriptHash)
+        #expect(release.keys == [signer.publicKey.rawRepresentation.base64EncodedString()])
+        // Removing Beacon needs the installer alone, and no signature.
+        let before = web.asked.count
+        let r = try await fetcher(web).verified(for: .windowsRemoval).get()
+        #expect(Array(web.asked.dropFirst(before)) == Self.listURLs)
+        #expect(r.assets.isEmpty && r.installScript == release.installScript)
+    }
+
+    /// A Windows entry or installer that isn't right keeps Windows from installing, and nothing
+    /// else.
+    @Test func aBadWindowsEntryNeverStopsAMacOrLinux() async throws {
+        let base = "https://github.com/theabecaster/rexduo/releases/download/"
+        func windowsEdit(_ edit: @escaping (inout [String: Any]) -> Void) -> Data {
+            list(windows: true) { o in edit(&o) }
+        }
+        func asset(_ key: String, _ field: String, _ value: Any) -> Data {
+            windowsEdit { o in
+                var assets = o["assets"] as! [String: Any]
+                var a = assets[key] as! [String: Any]
+                a[field] = value
+                assets[key] = a
+                o["assets"] = assets
+            }
+        }
+        let bad: [(String, Data)] = [
+            ("an address of another version", asset("windows-x86_64", "url", base + "helper-v0.3.9/rex-duo-helper-windows-x86_64.exe")),
+            ("the other program's address", asset("windows-x86_64-run", "url", base + "helper-v0.4.0/rex-duo-helper-windows-x86_64.exe")),
+            ("a short hash", asset("windows-x86_64", "sha256", "d4d4")),
+            ("no size", asset("windows-x86_64-run", "size", NSNull())),
+            ("a size too big", asset("windows-x86_64", "size", (64 << 20) + 1)),
+            ("an entry that is no object", windowsEdit { o in var a = o["assets"] as! [String: Any]; a["windows-x86_64"] = "x"; o["assets"] = a }),
+            ("one program only", windowsEdit { o in var a = o["assets"] as! [String: Any]; a["windows-x86_64-run"] = nil; o["assets"] = a }),
+            ("the installer at helper-latest", windowsEdit { $0["windows_install_url"] = base + "helper-latest/install.ps1" }),
+            ("the installer of another version", windowsEdit { $0["windows_install_url"] = base + "helper-v0.3.9/install.ps1" }),
+            ("an installer hash in capitals", windowsEdit { $0["windows_install_sha256"] = Self.scriptHash.uppercased() }),
+            ("an installer hash too short", windowsEdit { $0["windows_install_sha256"] = "f6f6" }),
+            ("no installer hash", windowsEdit { $0["windows_install_sha256"] = nil }),
+            ("no installer", windowsEdit { $0["windows_install_url"] = nil; $0["windows_install_sha256"] = nil }),
+            ("an installer address that is no text", windowsEdit { $0["windows_install_url"] = 7 }),
+        ]
+        let good = try await fetcher(web(list())).verified().get()
+        for (what, data) in bad {
+            #expect(try await fetcher(web(data)).verified(for: .unix).get() == good, "\(what)")
+            #expect(await fetcher(web(data)).verified(for: .windows) == .failure(.noBuild), "\(what)")
+        }
+    }
+
+    @Test func aWindowsSignatureCoversItsOwnEntryOnly() async {
+        // Each program's signature names its entry: the console program's can't pass for the
+        // background program's, or the other way.
+        let swapped = web(list(windows: true))
+        let version = ReleaseVersion("0.4.0")!
+        for (platform, other) in [(HelperPlatform.windowsX64, HelperPlatform.windowsX64Run), (.windowsX64Run, .windowsX64)] {
+            let message = HelperRelease.binaryMessage(version: version, platform: other, sha256: hashes[platform]!)
+            swapped.put(HelperRelease.assetURL(platform, version: version) + ".sig", signature(message))
+        }
+        #expect(await fetcher(swapped).verified(for: .windows) == .failure(.assetSignature(.windowsX64)))
+        #expect(await fetcher(web(list(windows: true), windowsSigner: other)).verified(for: .windows) == .failure(.assetSignature(.windowsX64)))
+        // A Windows signature by another key stops Windows, not a Mac or Linux.
+        #expect((try? await fetcher(web(list(windows: true), windowsSigner: other)).verified().get()) != nil)
+        #expect(HelperPlatform.windowsX64.asset == "rex-duo-helper-windows-x86_64.exe")
+        #expect(HelperPlatform.windowsX64Run.asset == "rex-duo-helper-windows-x86_64-run.exe")
+        #expect(HelperPlatform.windows.allSatisfy { $0.hasSignatureFile })
+        #expect(HelperRelease.installScriptURL(version: version) == "https://github.com/theabecaster/rexduo/releases/download/helper-v0.4.0/install.ps1")
     }
 
     @Test func aLinuxBuildWithoutItsOwnSignatureStopsTheRelease() async {

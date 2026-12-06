@@ -31,11 +31,21 @@ struct ReleaseVersion: Comparable, Equatable, Sendable, CustomStringConvertible 
     }
 }
 
-/// The three builds a release has, by the name the release list gives each.
+/// The builds a release has, by the name the release list gives each: three for macOS and Linux,
+/// which every list has, and Windows's two programs, which a newer list adds.
 enum HelperPlatform: String, CaseIterable, Sendable {
     case mac = "macos-universal"
     case linuxX64 = "linux-x86_64"
     case linuxArm64 = "linux-aarch64"
+    /// Windows's console program: `install`, `uninstall`, `status`, `doctor`.
+    case windowsX64 = "windows-x86_64"
+    /// Windows's background run, which the logon task starts. Updated together with the console one.
+    case windowsX64Run = "windows-x86_64-run"
+
+    /// The builds `setup.sh` takes, all three in every list.
+    static let unix: [HelperPlatform] = [.mac, .linuxX64, .linuxArm64]
+    /// The builds `install.ps1` takes, both or none.
+    static let windows: [HelperPlatform] = [.windowsX64, .windowsX64Run]
 
     /// The file's name in a release.
     var asset: String {
@@ -43,11 +53,33 @@ enum HelperPlatform: String, CaseIterable, Sendable {
         case .mac: "Rex-DUO-Helper.zip"
         case .linuxX64: "rex-duo-helper-linux-x86_64"
         case .linuxArm64: "rex-duo-helper-linux-aarch64"
+        case .windowsX64: "rex-duo-helper-windows-x86_64.exe"
+        case .windowsX64Run: "rex-duo-helper-windows-x86_64-run.exe"
         }
     }
 
-    /// A Linux build carries a signature of its own beside it; a Mac build carries Apple's.
+    /// A Linux or Windows build carries a signature of its own beside it; a Mac build carries Apple's.
     var hasSignatureFile: Bool { self != .mac }
+}
+
+/// Windows's installer as the release list names it (`windows_install_url`,
+/// `windows_install_sha256`): the app's bootstrap downloads it and checks it before it runs it.
+struct InstallScript: Equatable, Sendable {
+    /// Always `helper-v<version>/install.ps1` of the list's own version.
+    var url: String
+    /// 64 lowercase hex characters.
+    var sha256: String
+}
+
+/// Which builds a check of the release is for: what it requires and which signatures it fetches.
+enum ReleaseTarget: Equatable, Sendable {
+    /// macOS and Linux (`setup.sh`): the three builds and the two Linux signatures. Never a
+    /// Windows address.
+    case unix
+    /// Windows (`install.ps1`): both Windows programs, their two signatures and the installer.
+    case windows
+    /// Removing Beacon from Windows: the installer alone, which downloads nothing then.
+    case windowsRemoval
 }
 
 struct ReleaseAsset: Equatable, Sendable {
@@ -64,6 +96,8 @@ struct ReleaseManifest: Equatable, Sendable {
     /// A key the publisher is moving to, base64.
     var nextKey: String?
     var assets: [HelperPlatform: ReleaseAsset]
+    /// Windows's installer; nil in a list without one, or with one that isn't right.
+    var installScript: InstallScript? = nil
 }
 
 /// A release the phone has checked from end to end: what the installer is told to fetch.
@@ -76,6 +110,9 @@ struct VerifiedRelease: Equatable, Sendable {
     /// The keys the installer checks a Linux build with, base64: the key that signed the release
     /// list first, then the other keys this phone trusts (`HelperRelease.installerKeys`).
     var keys: [String]
+    /// Windows's installer, for a release checked for Windows (`ReleaseTarget.windows`,
+    /// `.windowsRemoval`); nil for macOS and Linux.
+    var installScript: InstallScript? = nil
 }
 
 enum ReleaseFault: Error, Equatable {
@@ -92,6 +129,8 @@ enum ReleaseFault: Error, Equatable {
     case assetSignature(HelperPlatform)
     /// The Keychain couldn't say what was accepted before, or keep what was accepted now.
     case storeFailed
+    /// The list has no build for this computer (Windows's, in a list from before them).
+    case noBuild
 }
 
 /// What this phone remembers about releases: the newest version it accepted, and keys an accepted
@@ -163,6 +202,14 @@ enum HelperRelease {
     static func assetURL(_ platform: HelperPlatform, version: ReleaseVersion) -> String {
         "\(base)helper-v\(version)/\(platform.asset)"
     }
+
+    /// Where Windows's installer of `version` lives: the release's own folder, never
+    /// `helper-latest`, so it can't change under the list that names its hash.
+    static func installScriptURL(version: ReleaseVersion) -> String {
+        "\(base)helper-v\(version)/install.ps1"
+    }
+
+    private static let log = Logger(subsystem: "dev.abrahamgonzalez.rexduo", category: "helper-setup")
 
     /// A fetch may go only to these hosts, over https, on the default port.
     static func allowed(_ url: URL) -> Bool {
@@ -243,8 +290,26 @@ enum HelperRelease {
             guard let size = wholeNumber(a["size"]), (1...maxAsset).contains(size) else { throw bad("\(key) size") }
             return ReleaseAsset(sha256: hash.lowercased(), size: size)
         }
-        for platform in HelperPlatform.allCases {
+        for platform in HelperPlatform.unix {
             assets[platform] = try entry(platform.rawValue, at: assetURL(platform, version: version))
+        }
+        // Windows's entries are dropped, not refused, when they aren't right: a bad one can only
+        // keep Windows from installing, never macOS or Linux.
+        for platform in HelperPlatform.windows {
+            do {
+                assets[platform] = try entry(platform.rawValue, at: assetURL(platform, version: version))
+            } catch {
+                log.notice("the helper release list's \(platform.rawValue, privacy: .public) entry isn't right; Windows can't install from it")
+            }
+        }
+        var installScript: InstallScript?
+        if o["windows_install_url"] != nil || o["windows_install_sha256"] != nil {
+            if let url = o["windows_install_url"] as? String, url == installScriptURL(version: version),
+               let hash = o["windows_install_sha256"] as? String, isHex64(hash) {
+                installScript = InstallScript(url: url, sha256: hash)
+            } else {
+                log.notice("the helper release list's Windows installer isn't right; Windows can't install from it")
+            }
         }
         // The Mac app is in a list up to three times: once in a folder of its own name, and in
         // folders of the two earlier names, for the versions that update themselves from those.
@@ -253,7 +318,8 @@ enum HelperRelease {
         let beacon = try entry(macBeaconKey, at: "\(base)helper-v\(version)/\(macBeaconAsset)")
         let app = try entry(macAppKey, at: "\(base)helper-v\(version)/\(macAppAsset)")
         if let newest = app ?? beacon { assets[.mac] = newest }
-        return ReleaseManifest(version: version, minVersion: minVersion, expiresAt: expiresAt, nextKey: nextKey, assets: assets)
+        return ReleaseManifest(version: version, minVersion: minVersion, expiresAt: expiresAt, nextKey: nextKey, assets: assets,
+                               installScript: installScript)
     }
 
     /// Decides whether the bytes of a release list are believed, in this order: a signature from a
@@ -381,8 +447,8 @@ final class KeychainReleaseStore: ReleaseMemoryStore {
 
 // MARK: - Fetching
 
-/// Gets the current release and checks it: the list and its signature, then each Linux build's
-/// own signature. It downloads no build. `transport` is the network, replaced in tests; it returns
+/// Gets the current release and checks it: the list and its signature, then the own signature of
+/// each Linux build, or for Windows of each Windows build. It downloads no build. `transport` is the network, replaced in tests; it returns
 /// the body of one address, or throws.
 @MainActor
 struct HelperReleaseFetcher {
@@ -399,7 +465,9 @@ struct HelperReleaseFetcher {
         self.store = store
     }
 
-    func verified() async -> Result<VerifiedRelease, ReleaseFault> {
+    /// `target` says which builds the release must have and whose signatures are fetched: macOS
+    /// and Linux by default, and nothing of Windows's then.
+    func verified(for target: ReleaseTarget = .unix) async -> Result<VerifiedRelease, ReleaseFault> {
         do {
             let data = try await get(HelperRelease.manifestURL)
             let signature = try await get(HelperRelease.signatureURL)
@@ -414,8 +482,19 @@ struct HelperReleaseFetcher {
             if let due = HelperRelease.renewalDue(expiresAt: manifest.expiresAt, now: now()) {
                 Self.log.notice("the helper release list needs renewing by \(due, privacy: .public)")
             }
+            let platforms: [HelperPlatform]
+            var installScript: InstallScript?
+            switch target {
+            case .unix:
+                platforms = HelperPlatform.unix
+            case .windows, .windowsRemoval:
+                guard let script = manifest.installScript else { throw ReleaseFault.noBuild }
+                installScript = script
+                platforms = target == .windows ? HelperPlatform.windows : []
+                guard platforms.allSatisfy({ manifest.assets[$0] != nil }) else { throw ReleaseFault.noBuild }
+            }
             var assets: [HelperPlatform: ReleaseAsset] = [:]
-            for platform in HelperPlatform.allCases {
+            for platform in platforms {
                 guard let asset = manifest.assets[platform] else { throw ReleaseFault.malformed("\(platform.rawValue) missing") }
                 if platform.hasSignatureFile {
                     let file = try await get(HelperRelease.assetURL(platform, version: manifest.version) + ".sig")
@@ -428,7 +507,8 @@ struct HelperReleaseFetcher {
             }
             return .success(VerifiedRelease(version: manifest.version, minVersion: manifest.minVersion, assets: assets,
                                             expiresAt: manifest.expiresAt,
-                                            keys: HelperRelease.installerKeys(signer: signer, trusted: trust.keys)))
+                                            keys: HelperRelease.installerKeys(signer: signer, trusted: trust.keys),
+                                            installScript: installScript))
         } catch let fault as ReleaseFault {
             return .failure(fault)
         } catch {
