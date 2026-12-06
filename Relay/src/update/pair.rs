@@ -6,8 +6,15 @@
 //! different versions, even when the user logs off or the process is ended half-way.
 //!
 //! - Before the first file changes, a record in the state folder (`RECORD_FILE`, written
-//!   whole and private to this user) names the folder, the version and each program's
-//!   SHA-256 before and after the update. It goes once the update is done or undone.
+//!   whole and private to this user) names the folder, the version, each program's SHA-256
+//!   before and after the update, and where the update is (`Phase`). It goes once the update
+//!   is confirmed or undone. Both sets of SHA-256 are this code's own: the installed programs
+//!   hashed as they were, and the downloads hashed after they passed their signed checks.
+//! - The record is read only through `platform::read_secret`, after the state folder was
+//!   checked (`platform::create_state_dir`): on Windows a link, another reparse point or a
+//!   file of another user's is refused and left as it is. Its folder has to be the one the
+//!   program that reads it runs from: a record that names any other is not acted on, so a
+//!   record can only ever move this installation's own files.
 //! - Each installed program is copied to `<name>.previous`, and the copy checked whole,
 //!   before anything replaces it. The new program then takes the installed one's name in one
 //!   step (`MoveFileExW`, replace): the name holds the old file or the new one at every
@@ -15,20 +22,26 @@
 //!   is replaced only after it was stopped (`finish`). If it still runs, or the program is
 //!   the one doing this, its file is renamed aside first and the new one takes the name at
 //!   once: the only moment a name holds no program, which the record covers.
-//! - Whatever starts next on Windows, either program and any command, first reads the record
-//!   (`recover`): when one is there and no update runs, it decides from what the two names
-//!   hold now, by their SHA-256, and makes them a pair. Both new while the update ran: the
-//!   new pair stays. Anything else, or a version that did not start (`Phase::PutBack`): the
-//!   previous programs come back from their checked copies, the background run's first. Each
-//!   step can be done again, so a recovery that is itself ended half-way is finished by the
-//!   next one.
+//! - Only the finisher confirms an update: once the new version reports in, the record says
+//!   so (`Phase::Confirmed`) and goes, and only then may what the update left be removed.
+//!   When it does not report in, `update_result.json` says that version failed and the record
+//!   says so (`Phase::DidNotStart`) before anything moves back, so a put back that is ended
+//!   half-way still counts as a failure and the timer does not try that version again.
+//! - Whatever starts next on Windows, either program and any command but the finisher's,
+//!   first reads the record (`recover_at`): when one is there and no update runs, it decides
+//!   from what the two names hold now, by their SHA-256. Both new and not confirmed: the
+//!   background run starts a new finisher, which confirms them or puts them back, and a
+//!   command leaves them to it. Anything else: the previous programs come back from their
+//!   checked copies, the background run's first, and a background run whose own program was
+//!   put back does not go on as a program that is no longer installed. Each step can be done
+//!   again, so a recovery that is itself ended half-way is finished by the next one.
 
 use super::{gone, WINDOWS_CONSOLE, WINDOWS_RUNNER};
 use crate::brand::BEACON;
 use crate::util::sha256_hex;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-// What only `finish` uses, which only Windows runs.
+// What only `finish` and `recover_at` use, which only Windows runs.
 #[cfg(any(windows, test))]
 use {
     super::{remove_previous, Place},
@@ -39,6 +52,12 @@ use {
 /// The record of an update of Windows's programs, in the state folder.
 pub(super) const RECORD_FILE: &str = "update_pair.json";
 
+/// How many times the background run starts a new finisher for an update that was not
+/// confirmed before it puts the previous version back: a finisher that keeps being ended, or
+/// a new console program that does not start, can't keep the update unconfirmed for good.
+#[cfg(any(windows, test))]
+const MAX_TRIES: u32 = 3;
+
 const CONSOLE: usize = 0;
 const RUNNER: usize = 1;
 /// The two programs' file names, in the order of every pair here.
@@ -48,8 +67,14 @@ const NAMES: [&str; 2] = [WINDOWS_CONSOLE, WINDOWS_RUNNER];
 pub(super) enum Phase {
     /// The new programs are going in, or are in and not yet confirmed.
     Update,
-    /// The new version did not start: the previous programs are going back.
+    /// The finisher saw the new version report in: the new programs stay.
+    Confirmed,
+    /// The update did not go on before the new version was started: the previous programs
+    /// are going back.
     PutBack,
+    /// The new version did not report in: it counts as failed (`update_result.json`), and
+    /// the previous programs are going back.
+    DidNotStart,
 }
 
 /// What an update of Windows's programs is doing, as the record holds it.
@@ -64,22 +89,29 @@ pub(super) struct Record {
     pub old: [String; 2],
     /// The same of the new programs.
     pub new: [String; 2],
+    /// How many finishers the background run started to confirm the update after the first
+    /// one was ended (`MAX_TRIES`).
+    pub tries: u32,
 }
 
 impl Record {
     fn json(&self) -> Option<Vec<u8>> {
         let phase = match self.phase {
             Phase::Update => "update",
+            Phase::Confirmed => "confirmed",
             Phase::PutBack => "put_back",
+            Phase::DidNotStart => "did_not_start",
         };
-        Some(json!({"phase": phase, "version": self.version, "dir": self.dir.to_str()?, "old": self.old, "new": self.new}).to_string().into_bytes())
+        Some(json!({"phase": phase, "version": self.version, "dir": self.dir.to_str()?, "old": self.old, "new": self.new, "tries": self.tries}).to_string().into_bytes())
     }
 
     pub(super) fn parse(data: &[u8]) -> Option<Record> {
         let v: Value = serde_json::from_slice(data).ok()?;
         let phase = match v.get("phase")?.as_str()? {
             "update" => Phase::Update,
+            "confirmed" => Phase::Confirmed,
             "put_back" => Phase::PutBack,
+            "did_not_start" => Phase::DidNotStart,
             _ => return None,
         };
         let hex = |x: &Value| x.as_str().filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())).map(str::to_ascii_lowercase);
@@ -89,7 +121,11 @@ impl Record {
         };
         let dir = PathBuf::from(v.get("dir")?.as_str()?);
         let version = v.get("version")?.as_str()?.to_string();
-        dir.is_absolute().then_some(Record { phase, version, dir, old: pair("old")?, new: pair("new")? })
+        let tries = match v.get("tries") {
+            None => 0,
+            Some(n) => u32::try_from(n.as_u64()?).ok()?,
+        };
+        dir.is_absolute().then_some(Record { phase, version, dir, old: pair("old")?, new: pair("new")?, tries })
     }
 
     fn target(&self, i: usize) -> PathBuf {
@@ -116,6 +152,52 @@ impl Record {
     fn failed(&self, i: usize) -> PathBuf {
         self.dir.join(format!("{}.failed-{}", NAMES[i], std::process::id()))
     }
+
+    fn with_phase(&self, phase: Phase) -> Record {
+        Record { phase, ..self.clone() }
+    }
+}
+
+/// Why a record is not acted on.
+#[derive(Debug, PartialEq)]
+pub(super) enum Refused {
+    /// It is not a record: whoever holds update.lock removes it.
+    Unreadable,
+    /// `platform::read_secret` refused it (on Windows a link or another reparse point, or a
+    /// file of another user's) or could not open it. It is left as it is.
+    NotOpened(String),
+    /// It names another folder than the one the program that reads it runs from. It is left
+    /// as it is.
+    Elsewhere(PathBuf),
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refused::Unreadable => write!(f, "it is not the record of an update"),
+            Refused::NotOpened(why) => write!(f, "{why}"),
+            Refused::Elsewhere(dir) => write!(f, "it is the record of the programs in {}", dir.display()),
+        }
+    }
+}
+
+/// The record at `record`, read only through `platform::read_secret`, and only when it is
+/// the record of the programs in `programs`: the folder of the program that runs. The folder
+/// the record names is never used for anything but that comparison, so a record put there by
+/// anyone else can name no other files. None when there is no record.
+pub(super) fn load(record: &Path, programs: &Path) -> Result<Option<Record>, Refused> {
+    let data = match crate::platform::read_secret(record) {
+        Ok(data) => data,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(Refused::NotOpened(e.to_string())),
+    };
+    let mut rec = Record::parse(&data).ok_or(Refused::Unreadable)?;
+    let canonical = |p: &Path| std::fs::canonicalize(p).ok().map(crate::platform::strip_verbatim);
+    match (canonical(&rec.dir), canonical(programs)) {
+        (Some(named), Some(own)) if named == own => rec.dir = own,
+        _ => return Err(Refused::Elsewhere(rec.dir)),
+    }
+    Ok(Some(rec))
 }
 
 /// One step on the disk. A step is done or not; a copy may be cut short, so a copy is
@@ -129,7 +211,8 @@ pub(super) enum Op<'a> {
     /// Gives `from` the name `to` (`platform::move_file`); for the file of a program that
     /// runs, which can be renamed.
     Move(&'a Path, &'a Path),
-    /// Writes the record, whole (`platform::write_private`).
+    /// Writes a file in the state folder, whole (`platform::write_private`): the record, or
+    /// the failed version's mark.
     Write(&'a Path, &'a [u8]),
     Remove(&'a Path),
 }
@@ -203,23 +286,38 @@ fn put(from: &Path, target: &Path, aside: &Path, ops: &mut Ops) -> std::io::Resu
     }
 }
 
-/// Starts an update of the programs in `dir` to `version` from the two checked downloads
-/// (the console program's, then the background run's), whose SHA-256 are `new`. Writes the
-/// record, keeps a checked copy of each installed program, then puts the new console program
-/// in place. The background run's new program waits as `<name>.new` for `finish`, which
-/// replaces it once the old one has stopped. On an error the installed programs are as
-/// they were, or the record says how to make them so.
-pub(super) fn begin(record: &Path, dir: &Path, version: &str, downloaded: [&Path; 2], new: [&str; 2], ops: &mut Ops) -> Result<Record, String> {
-    // An earlier update that was not finished is settled first; its record is its own.
-    if let Some(earlier) = std::fs::read(record).ok().and_then(|d| Record::parse(&d)) {
-        settle(record, &earlier, ops).map_err(|e| format!("an earlier update is not finished: {e}"))?;
+/// Starts an update of the programs in `dir` to `version` from the two downloads (the console
+/// program's, then the background run's), which passed their checks against the signed
+/// release list as files with the SHA-256 `checked`. Each download is hashed again here, and
+/// the record holds those hashes and the installed programs' own, never a hash from
+/// elsewhere. Writes the record, keeps a checked copy of each installed program, then puts
+/// the new console program in place. The background run's new program waits as
+/// `<name>.new` for `finish`, which replaces it once the old one has stopped. On an error the
+/// installed programs are as they were, or the record says how to make them so.
+pub(super) fn begin(record: &Path, dir: &Path, version: &str, downloaded: [&Path; 2], checked: [&str; 2], ops: &mut Ops) -> Result<Record, String> {
+    // An earlier update that was not finished is settled first; its record is its own. One
+    // that is not a record, or is another folder's, is replaced by this one's; one that can't
+    // be opened is left, and so is an update that waits for its confirmation.
+    match load(record, dir) {
+        Ok(Some(earlier)) => match settle(record, &earlier, ops) {
+            Ok(Settled::Unconfirmed) => return Err(format!("the update to {} is not confirmed yet: {BEACON}'s background run confirms it when it next starts", earlier.version)),
+            Ok(_) => {}
+            Err(stuck) => return Err(format!("an earlier update is not finished: {}", stuck.why)),
+        },
+        Ok(None) | Err(Refused::Unreadable | Refused::Elsewhere(_)) => {}
+        Err(Refused::NotOpened(why)) => return Err(format!("{} can't be used: {why}", record.display())),
     }
+    let hash = |path: &Path| std::fs::read(path).map(|b| sha256_hex(&b)).map_err(|e| format!("could not read {}: {e}", path.display()));
     let mut old = [String::new(), String::new()];
-    for (i, sha) in old.iter_mut().enumerate() {
-        let target = dir.join(NAMES[i]);
-        *sha = std::fs::read(&target).map(|b| sha256_hex(&b)).map_err(|e| format!("could not read {}: {e}", target.display()))?;
+    let mut new = [String::new(), String::new()];
+    for i in [CONSOLE, RUNNER] {
+        old[i] = hash(&dir.join(NAMES[i]))?;
+        new[i] = hash(downloaded[i])?;
+        if !new[i].eq_ignore_ascii_case(checked[i]) {
+            return Err(format!("{} is not the file that was checked", downloaded[i].display()));
+        }
     }
-    let rec = Record { phase: Phase::Update, version: version.into(), dir: dir.to_path_buf(), old, new: new.map(str::to_ascii_lowercase) };
+    let rec = Record { phase: Phase::Update, version: version.into(), dir: dir.to_path_buf(), old, new, tries: 0 };
     if rec.old.iter().zip(&rec.new).any(|(old, new)| old == new) {
         return Err("the new programs are the installed ones".into());
     }
@@ -241,9 +339,36 @@ pub(super) fn begin(record: &Path, dir: &Path, version: &str, downloaded: [&Path
 
 /// `why`, after the previous programs were put back, or with why they could not be yet.
 fn undone(why: String, record: &Path, rec: &Record, ops: &mut Ops) -> String {
-    match settle(record, &Record { phase: Phase::PutBack, ..rec.clone() }, ops) {
+    match settle(record, &rec.with_phase(Phase::PutBack), ops) {
         Ok(_) => why,
-        Err(e) => format!("{why}, and the programs that were installed could not be put back yet ({e}); {BEACON} puts them back when it next starts"),
+        Err(e) => format!("{why}, and the programs that were installed could not be put back yet ({}); {BEACON} puts them back when it next starts", e.why),
+    }
+}
+
+/// Writes `update_result.json`, beside the record, to say that `version` did not start: the
+/// timer does not try that version again (`failed_update`). It is written before anything
+/// goes back, by the finisher and by a recovery alike, so a put back that is ended half-way
+/// still counts.
+#[cfg(any(windows, test))]
+fn mark_failed(record: &Path, version: &str, ops: &mut Ops) {
+    let Some(state_dir) = record.parent() else { return };
+    let path = state_dir.join(super::RESULT_FILE);
+    let data = super::result_json(version, &Err(format!("Version {version} did not start.")));
+    if let Err(e) = ops(Op::Write(&path, &data)) {
+        info!("update: could not write {}: {e}", path.display());
+    }
+}
+
+/// Writes `rec` as the record, or says in the log why it could not.
+#[cfg(any(windows, test))]
+fn write(record: &Path, rec: &Record, ops: &mut Ops) -> bool {
+    match rec.json().map(|data| ops(Op::Write(record, &data))) {
+        Some(Ok(())) => true,
+        Some(Err(e)) => {
+            info!("update: could not write {}: {e}", record.display());
+            false
+        }
+        None => false,
     }
 }
 
@@ -262,26 +387,34 @@ pub(super) struct Run<'a> {
 }
 
 /// Finishes the update `begin` started: stops the old background run, puts the new one's
-/// program in place, starts it and waits for it to report the new version. When it does,
-/// the record and the copies go. When it doesn't, the record says so (`Phase::PutBack`)
-/// before anything moves back, both previous programs are put back from their copies, and
-/// the previous version is started again.
+/// program in place, starts it and waits for it to report the new version. A finisher that
+/// a recovery started for an update that was not confirmed finds the new program in place
+/// already, and goes on from there. When the new version reports in, the record says so
+/// (`Phase::Confirmed`) and goes, and the copies with it. When it doesn't, the version is
+/// marked failed and the record says so (`Phase::DidNotStart`) before anything moves back,
+/// both previous programs are put back from their copies, and the previous version is
+/// started again.
 #[cfg(any(windows, test))]
 pub(super) fn finish(record: &Path, rec: &Record, run: &Run, ops: &mut Ops) -> Result<(), String> {
     let version = &rec.version;
     if !(run.stop)() {
         info!("update: the previous version did not stop; its program is moved aside instead");
     }
-    if let Err(e) = put(&rec.staged(RUNNER), &rec.target(RUNNER), &rec.previous(RUNNER), ops) {
-        let why = undone(format!("could not install the new {}: {e}", NAMES[RUNNER]), record, rec, ops);
-        (run.start)();
-        return Err(format!("Version {version} was not installed: {why}."));
+    let placed = holds(&rec.target(RUNNER), rec, RUNNER).map_err(|e| format!("Version {version} was not installed: could not read {}: {e}.", rec.target(RUNNER).display()))?;
+    if placed != Holds::New {
+        if let Err(e) = put(&rec.staged(RUNNER), &rec.target(RUNNER), &rec.previous(RUNNER), ops) {
+            let why = undone(format!("could not install the new {}: {e}", NAMES[RUNNER]), record, rec, ops);
+            (run.start)();
+            return Err(format!("Version {version} was not installed: {why}."));
+        }
     }
     (run.start)();
     let began = Instant::now();
     loop {
         if (run.running_version)().as_deref() == Some(version.as_str()) {
-            // The record goes first: what is left after it is no longer needed.
+            // Said first: should the record not go now, the next start keeps the new pair.
+            write(record, &rec.with_phase(Phase::Confirmed), ops);
+            // The record goes before the copies: what is left after it is no longer needed.
             if let Err(e) = ops(Op::Remove(record)) {
                 info!("update: could not remove {}: {e}; {BEACON} removes it when it next starts", record.display());
             } else if let Err(e) = remove_previous(&Place::WindowsPrograms(rec.target(CONSOLE))) {
@@ -294,26 +427,28 @@ pub(super) fn finish(record: &Path, rec: &Record, run: &Run, ops: &mut Ops) -> R
         }
         std::thread::sleep(run.poll);
     }
-    let back = Record { phase: Phase::PutBack, ..rec.clone() };
-    // Should this not be written, a recovery finds both new programs in place and keeps them:
-    // a pair either way.
-    if let Some(Err(e)) = back.json().map(|data| ops(Op::Write(record, &data))) {
-        info!("update: could not write {}: {e}", record.display());
-    }
+    let back = rec.with_phase(Phase::DidNotStart);
+    // Should this not be written, a recovery finds both new programs not confirmed and starts
+    // another finisher, which puts them back in turn.
+    write(record, &back, ops);
+    mark_failed(record, version, ops);
     (run.stop)();
     let settled = settle(record, &back, ops);
     (run.start)();
     match settled {
         Ok(_) => Err(format!("Version {version} did not start, so the previous version was put back.")),
-        Err(e) => Err(format!("Version {version} did not start, and the previous version could not be put back yet: {e}. {BEACON} puts it back when it next starts.")),
+        Err(e) => Err(format!("Version {version} did not start, and the previous version could not be put back yet: {}. {BEACON} puts it back when it next starts.", e.why)),
     }
 }
 
 /// What `settle` made of the programs.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Settled {
-    /// Both new programs were in place while the update ran: they stay.
-    KeptNew,
+    /// The finisher confirmed the new programs: they stay, and the record went.
+    Confirmed,
+    /// Both new programs are in place and not confirmed: nothing was changed and the record
+    /// stays. Only a finisher confirms them or puts them back.
+    Unconfirmed,
     /// The previous programs are in place; these names were put back.
     PutBack(Vec<&'static str>),
     /// A name holds neither version: the programs were installed again, and the record is
@@ -321,83 +456,215 @@ pub(super) enum Settled {
     Dropped,
 }
 
+/// A `settle` that could not finish: why, and whether the background run's program was
+/// put back before it stopped (a background run that recovers is then no longer the
+/// installed program). The record stays, and says what is left.
+#[derive(Debug, PartialEq)]
+pub(super) struct Stuck {
+    pub why: String,
+    pub runner_back: bool,
+}
+
 /// Makes the two names a pair, by what they hold now, and removes the record once they are.
-/// Both new in an update: they stay. Otherwise the previous programs come back from their
-/// checked copies, the background run's first: the logon task starts it, and the console
-/// program, which the user can run, finishes what is left. Each step can be done again: a
-/// settle that is ended half-way is finished by the next. The copies stay until both
-/// programs are back. On an error the record stays.
-pub(super) fn settle(record: &Path, rec: &Record, ops: &mut Ops) -> Result<Settled, String> {
-    let read = |i: usize| holds(&rec.target(i), rec, i).map_err(|e| format!("could not read {}: {e}", rec.target(i).display()));
+/// Both new: they stay once confirmed, and wait for a finisher while not. Otherwise the
+/// previous programs come back from their checked copies, the background run's first: the
+/// logon task starts it, and the console program, which the user can run, finishes what is
+/// left. Each step can be done again: a settle that is ended half-way is finished by the
+/// next. The copies stay until both programs are back. On an error the record stays.
+pub(super) fn settle(record: &Path, rec: &Record, ops: &mut Ops) -> Result<Settled, Stuck> {
+    let read = |i: usize| holds(&rec.target(i), rec, i).map_err(|e| Stuck { why: format!("could not read {}: {e}", rec.target(i).display()), runner_back: false });
     let now = [read(CONSOLE)?, read(RUNNER)?];
-    let done = |ops: &mut Ops, settled: Settled| ops(Op::Remove(record)).map(|()| settled).map_err(|e| format!("could not remove {}: {e}", record.display()));
+    let done = |ops: &mut Ops, settled: Settled, runner_back: bool| ops(Op::Remove(record)).map(|()| settled).map_err(|e| Stuck { why: format!("could not remove {}: {e}", record.display()), runner_back });
     if now.contains(&Holds::Other) {
-        return done(ops, Settled::Dropped);
+        return done(ops, Settled::Dropped, false);
     }
-    if rec.phase == Phase::Update && now == [Holds::New, Holds::New] {
-        return done(ops, Settled::KeptNew);
+    if now == [Holds::New, Holds::New] {
+        match rec.phase {
+            Phase::Update => return Ok(Settled::Unconfirmed),
+            Phase::Confirmed => return done(ops, Settled::Confirmed, false),
+            Phase::PutBack | Phase::DidNotStart => {}
+        }
     }
     let mut back = vec![];
     for i in [RUNNER, CONSOLE] {
         if now[i] == Holds::Old {
             continue;
         }
+        let runner_back = back.contains(&NAMES[RUNNER]);
+        let stuck = |why: String| Stuck { why, runner_back };
         let previous = rec.previous(i);
         if holds(&previous, rec, i).ok() != Some(Holds::Old) {
-            return Err(format!("{} is not the previous {}", previous.display(), NAMES[i]));
+            return Err(stuck(format!("{} is not the previous {}", previous.display(), NAMES[i])));
         }
-        copy_checked(&previous, &rec.restore(i), rec, i, ops)?;
-        put(&rec.restore(i), &rec.target(i), &rec.failed(i), ops).map_err(|e| format!("could not put back {}: {e}", rec.target(i).display()))?;
+        copy_checked(&previous, &rec.restore(i), rec, i, ops).map_err(stuck)?;
+        put(&rec.restore(i), &rec.target(i), &rec.failed(i), ops).map_err(|e| stuck(format!("could not put back {}: {e}", rec.target(i).display())))?;
         back.push(NAMES[i]);
     }
-    done(ops, Settled::PutBack(back))
+    let runner_back = back.contains(&NAMES[RUNNER]);
+    done(ops, Settled::PutBack(back), runner_back)
 }
 
-/// What `recover` did.
+/// Who recovers, and what it may do.
+#[cfg(any(windows, test))]
+pub enum Role<'a> {
+    /// A command of the console program. It reports an update that is not confirmed, and one
+    /// that is, and leaves it as it is. It puts the previous programs back only while no
+    /// background run runs (`runner_runs`) or when the background run's program stays as it
+    /// is: a background run whose program another process put back would go on as a program
+    /// that is no longer installed. The background run, as it starts or while it runs, does
+    /// what is left.
+    Console { runner_runs: &'a dyn Fn() -> bool },
+    /// The background run, as it starts or while it runs. It starts a new finisher
+    /// (`finisher`, given the version) for an update that is not confirmed, up to `MAX_TRIES`
+    /// times, and puts the previous programs back otherwise, or when that finisher can't be
+    /// started.
+    Runner { finisher: &'a dyn Fn(&str) -> Result<(), String> },
+}
+
+/// What the process that recovered does next.
+#[cfg(any(windows, test))]
+#[derive(Debug, PartialEq)]
+pub enum Next {
+    /// It goes on.
+    Go,
+    /// A new finisher confirms the update or puts it back; it stops the background run first.
+    /// A background run that is starting ends here, and the finisher starts it again.
+    Resumed,
+    /// The background run's program was put back, and this background run, which ran from
+    /// it, is no longer the installed program: it starts this one, with its own arguments,
+    /// and ends; when that can't be started it ends with an error, so that Task Scheduler
+    /// starts the installed one. What could not be put back yet is put back by that one.
+    Restart(PathBuf),
+}
+
+/// What `recover_at` did.
 #[cfg(any(windows, test))]
 #[derive(Debug, PartialEq)]
 pub struct Recovered {
     /// One line for the log.
     pub message: String,
-    /// The background run's program was put back: a background run that recovered must not
-    /// go on as a program that is no longer installed. It starts this one and ends.
-    pub runner: Option<PathBuf>,
+    pub next: Next,
 }
 
 /// Run first by every Beacon on Windows, either program and any command but the update's own
-/// finisher: when an update's record is in `state_dir` and no update runs (`update.lock`),
-/// that update ended half-way, and its programs are made a pair (`settle`). Only a look at
-/// the folder when there is no record.
+/// finisher, and again by the background run while it runs (`Updater::clear_leftovers`):
+/// when an update's record is in `state_dir` and no update runs (`update.lock`), that update
+/// was ended half-way, and its programs are made a pair. `programs` is the folder of the
+/// program that runs: the record has to name it (`load`). The state folder is checked
+/// (`platform::create_state_dir`) before anything in it is read. Only a look at the folder
+/// when there is no record.
 #[cfg(any(windows, test))]
-pub fn recover(state_dir: &Path) -> Option<Recovered> {
+pub fn recover_at(state_dir: &Path, programs: &Path, role: Role, ops: &mut Ops) -> Option<Recovered> {
     let path = state_dir.join(RECORD_FILE);
-    if !path.exists() {
-        return None;
+    std::fs::symlink_metadata(&path).ok()?;
+    let say = |message: String| Some(Recovered { message, next: Next::Go });
+    if let Err(e) = crate::platform::create_state_dir(state_dir) {
+        return say(format!("update: did not look at {}: the state folder can't be used: {e}", path.display()));
     }
     let _lock = super::UpdateLock::acquire(state_dir, crate::platform::process_alive).ok()?;
-    let data = std::fs::read(&path).ok()?;
-    let Some(rec) = Record::parse(&data) else {
-        let removed = gone(std::fs::remove_file(&path)).is_ok();
-        let message = format!("update: removed a record of an update that it could not read{}", if removed { "" } else { ", or tried to" });
-        return Some(Recovered { message, runner: None });
-    };
-    let (message, runner) = match settle(&path, &rec, &mut on_disk) {
-        Ok(Settled::KeptNew) => (format!("update: finished the update to {} that was ended before it was confirmed", rec.version), None),
-        Ok(Settled::PutBack(names)) if names.is_empty() => (format!("update: the update to {} was ended before it changed the programs", rec.version), None),
-        Ok(Settled::PutBack(names)) => {
-            let runner = names.contains(&WINDOWS_RUNNER).then(|| rec.target(RUNNER));
-            (format!("update: the update to {} was ended half-way; put the previous {} back", rec.version, names.join(" and ")), runner)
+    let rec = match load(&path, programs) {
+        Ok(Some(rec)) => rec,
+        Ok(None) => return None,
+        Err(Refused::Unreadable) => {
+            let removed = gone(std::fs::remove_file(&path)).is_ok();
+            return say(format!("update: removed a record of an update that it could not read{}", if removed { "" } else { ", or tried to" }));
         }
-        Ok(Settled::Dropped) => (format!("update: the programs were installed again after the update to {} was ended; its record was removed", rec.version), None),
-        Err(e) => (format!("update: the update to {} was ended half-way, and its programs could not be made a pair yet: {e}", rec.version), None),
+        Err(Refused::NotOpened(why)) => return say(format!("update: did not use {}, and changed nothing: {why}", path.display())),
+        Err(Refused::Elsewhere(dir)) => {
+            return say(format!("update: did not use {}, and changed nothing: it is the record of the programs in {}, not of these in {}", path.display(), dir.display(), programs.display()));
+        }
     };
-    Some(Recovered { message, runner })
+    let version = rec.version.clone();
+    let read = |i: usize| holds(&rec.target(i), &rec, i);
+    let now = match (read(CONSOLE), read(RUNNER)) {
+        (Ok(console), Ok(runner)) => [console, runner],
+        (Err(e), _) | (_, Err(e)) => return say(format!("update: could not look at the programs of the update to {version} yet: {e}")),
+    };
+    let both_new = now == [Holds::New, Holds::New];
+    let unconfirmed = both_new && rec.phase == Phase::Update;
+    let confirmed = both_new && rec.phase == Phase::Confirmed;
+    match role {
+        Role::Console { runner_runs } => {
+            if unconfirmed {
+                return say(format!("update: the update to {version} is not confirmed yet; {BEACON}'s background run confirms it when it next starts"));
+            }
+            if confirmed {
+                return say(format!("update: the update to {version} was confirmed; {BEACON}'s background run removes what it left"));
+            }
+            let runner_changes = !now.contains(&Holds::Other) && now[RUNNER] != Holds::Old;
+            if runner_changes && runner_runs() {
+                return say(format!("update: the update to {version} was ended half-way; {BEACON}'s background run, which runs, puts the previous version back"));
+            }
+            Some(put_back_now(&path, rec, false, ops))
+        }
+        Role::Runner { finisher } => {
+            if !unconfirmed {
+                return Some(put_back_now(&path, rec, true, ops));
+            }
+            let why = if rec.tries < MAX_TRIES {
+                let tried = Record { tries: rec.tries + 1, ..rec.clone() };
+                write(&path, &tried, ops);
+                match finisher(&version) {
+                    Ok(()) => {
+                        let message = format!("update: the update to {version} was not confirmed; started a finisher to confirm it or put it back (try {} of {MAX_TRIES})", tried.tries);
+                        return Some(Recovered { message, next: Next::Resumed });
+                    }
+                    Err(e) => e,
+                }
+            } else {
+                format!("{MAX_TRIES} finishers did not confirm it")
+            };
+            let failed = rec.with_phase(Phase::DidNotStart);
+            write(&path, &failed, ops);
+            let mut recovered = put_back_now(&path, failed, true, ops);
+            recovered.message = format!("{} ({why})", recovered.message);
+            Some(recovered)
+        }
+    }
+}
+
+/// Settles `rec` now, under update.lock, after the record says what goes on: a put back
+/// starts with its phase in the record, and a version that did not start is marked failed
+/// first (`mark_failed`). `runner` when the background run recovers: `Next::Restart` once
+/// its own program was put back, even when the rest could not be.
+#[cfg(any(windows, test))]
+fn put_back_now(path: &Path, rec: Record, runner: bool, ops: &mut Ops) -> Recovered {
+    let version = rec.version.clone();
+    // Programs installed again since: the record is no longer theirs, and says nothing.
+    let theirs = [CONSOLE, RUNNER].iter().all(|&i| holds(&rec.target(i), &rec, i).is_ok_and(|h| h != Holds::Other));
+    let rec = if rec.phase == Phase::Update && theirs {
+        let back = rec.with_phase(Phase::PutBack);
+        write(path, &back, ops);
+        back
+    } else {
+        rec
+    };
+    if rec.phase == Phase::DidNotStart && theirs {
+        mark_failed(path, &version, ops);
+    }
+    let restart = |runner_back: bool| if runner && runner_back { Next::Restart(rec.target(RUNNER)) } else { Next::Go };
+    let (message, next) = match settle(path, &rec, ops) {
+        Ok(Settled::Confirmed) => (format!("update: finished the update to {version}, which its finisher had confirmed"), Next::Go),
+        // Not reached: an update that is not confirmed is a finisher's.
+        Ok(Settled::Unconfirmed) => (format!("update: the update to {version} is not confirmed yet"), Next::Go),
+        Ok(Settled::PutBack(names)) if names.is_empty() => (format!("update: the update to {version} was ended before it changed the programs"), Next::Go),
+        Ok(Settled::PutBack(names)) => {
+            let next = restart(names.contains(&WINDOWS_RUNNER));
+            (format!("update: the update to {version} was ended half-way; put the previous {} back", names.join(" and ")), next)
+        }
+        Ok(Settled::Dropped) => (format!("update: the programs were installed again after the update to {version} was ended; its record was removed"), Next::Go),
+        Err(stuck) => {
+            let next = restart(stuck.runner_back);
+            (format!("update: the update to {version} was ended half-way, and its programs could not be made a pair yet: {}; tried again later", stuck.why), next)
+        }
+    };
+    Recovered { message, next }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::update::UpdateLock;
+    use crate::update::{failed_update, UpdateLock};
     use std::cell::{Cell, RefCell};
 
     const OLD: (&str, &str) = ("old console", "old runner");
@@ -407,12 +674,18 @@ mod tests {
         sha256_hex(s.as_bytes())
     }
 
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    /// A folder with `programs` and `state` in it, by its canonical path: the record's folder
+    /// is compared with the programs' as the system names them.
     fn temp(tag: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("pair-{tag}-{}-{}", std::process::id(), crate::util::now()));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(p.join("programs")).unwrap();
         std::fs::create_dir_all(p.join("state")).unwrap();
-        p
+        crate::platform::strip_verbatim(std::fs::canonicalize(p).unwrap())
     }
 
     fn read(p: &Path) -> String {
@@ -426,6 +699,38 @@ mod tests {
 
     fn owned(p: (&str, &str)) -> (String, String) {
         (p.0.into(), p.1.into())
+    }
+
+    fn record_in(dir: &Path) -> Option<Record> {
+        load(&dir.join("state").join(RECORD_FILE), &dir.join("programs")).ok().flatten()
+    }
+
+    /// A console command, while no background run runs.
+    fn command(dir: &Path) -> Option<Recovered> {
+        recover_at(&dir.join("state"), &dir.join("programs"), Role::Console { runner_runs: &|| false }, &mut on_disk)
+    }
+
+    /// The background run as it starts. When it starts a finisher, that finisher runs next,
+    /// with a new version that reports in when `starts`.
+    fn next_start(dir: &Path, starts: bool) -> Option<Recovered> {
+        let (state, programs) = (dir.join("state"), dir.join("programs"));
+        let asked = RefCell::new(None);
+        let finisher = |version: &str| {
+            *asked.borrow_mut() = Some(version.to_string());
+            Ok(())
+        };
+        let recovered = recover_at(&state, &programs, Role::Runner { finisher: &finisher }, &mut on_disk);
+        if let Some(version) = asked.take() {
+            assert_eq!(recovered.as_ref().map(|r| &r.next), Some(&Next::Resumed));
+            let record = state.join(RECORD_FILE);
+            let rec = load(&record, &programs).unwrap().unwrap();
+            assert_eq!(rec.version, version);
+            let runner = programs.join(WINDOWS_RUNNER);
+            let reports = || (starts && read(&runner) == NEW.1).then(|| version.clone());
+            let run = Run { stop: &|| true, start: &|| true, running_version: &reports, wait: ms(20), poll: ms(2) };
+            let _ = finish(&record, &rec, &run, &mut on_disk);
+        }
+        recovered
     }
 
     /// The disk as Windows treats it, ending at the `crash_at`th step: that step and every
@@ -503,6 +808,21 @@ mod tests {
         (programs, downloads)
     }
 
+    /// `begin` on the disk itself, from the old pair to the new.
+    fn begun(dir: &Path) -> Record {
+        let (programs, downloads) = setup(dir);
+        begin(&dir.join("state").join(RECORD_FILE), &programs, "0.8.1", [&downloads[0], &downloads[1]], [&sha(NEW.0), &sha(NEW.1)], &mut on_disk).unwrap()
+    }
+
+    /// A finisher that put the new background run in place and started it, and was ended
+    /// before the new version reported in: both new programs are in place, not confirmed.
+    fn unconfirmed(dir: &Path) -> Record {
+        let rec = begun(dir);
+        on_disk(Op::Replace(&rec.staged(RUNNER), &rec.target(RUNNER))).unwrap();
+        assert_eq!(pair(&dir.join("programs")), owned(NEW));
+        rec
+    }
+
     /// How an update ends when nothing ends it early.
     #[derive(Clone, Copy, Debug)]
     enum Flow {
@@ -512,15 +832,23 @@ mod tests {
         CommandLine { starts: bool },
     }
 
+    impl Flow {
+        fn starts(self) -> bool {
+            match self {
+                Flow::Background { starts } | Flow::CommandLine { starts } => starts,
+            }
+        }
+    }
+
     /// Runs an update in `dir` that the `crash_at`th step on the disk ends. Gives back the
     /// number of steps it took and the simulated disk, for what runs next.
     fn update(dir: &Path, crash_at: usize, flow: Flow) -> (usize, Sim) {
         let (programs, downloads) = setup(dir);
         let record = dir.join("state").join(RECORD_FILE);
         let (console, runner) = (programs.join(WINDOWS_CONSOLE), programs.join(WINDOWS_RUNNER));
-        let (running, starts) = match flow {
-            Flow::Background { starts } => (vec![runner.clone()], starts),
-            Flow::CommandLine { starts } => (vec![console.clone(), runner.clone()], starts),
+        let running = match flow {
+            Flow::Background { .. } => vec![runner.clone()],
+            Flow::CommandLine { .. } => vec![console.clone(), runner.clone()],
         };
         let sim = Sim::new(crash_at, &running);
         let mut ops = sim.ops();
@@ -532,16 +860,17 @@ mod tests {
                 }
                 true
             };
-            let version = || (starts && !sim.ended() && read(&runner) == NEW.1).then(|| "0.8.1".to_string());
-            let run = Run { stop: &|| sim.stop(), start: &start, running_version: &version, wait: Duration::from_millis(20), poll: Duration::from_millis(2) };
+            let version = || (flow.starts() && !sim.ended() && read(&runner) == NEW.1).then(|| "0.8.1".to_string());
+            let run = Run { stop: &|| sim.stop(), start: &start, running_version: &version, wait: ms(20), poll: ms(2) };
             let _ = finish(&record, &rec, &run, &mut ops);
         }
         drop(ops);
         (sim.calls.get(), sim)
     }
 
-    /// Ends an update at each of its steps in turn, then lets the next Beacon recover, as it
-    /// does at logon: the two names hold a pair every time, of the old version or the new.
+    /// Ends an update at each of its steps in turn, then lets the next background run start,
+    /// as it does at logon, and the finisher it may start run: the two names hold a pair every
+    /// time, of the old version or the new, and the record is gone.
     fn every_step_ends_in_a_pair(flow: Flow, done: (&str, &str)) {
         let dir = temp("steps");
         let (steps, _) = update(&dir, usize::MAX, flow);
@@ -549,23 +878,34 @@ mod tests {
         assert!(!dir.join("state").join(RECORD_FILE).exists());
         assert!(steps >= 8, "{flow:?}: {steps}");
         std::fs::remove_dir_all(&dir).unwrap();
+        let mut resumed = 0;
         for k in 1..=steps {
             let dir = temp("step");
             let programs = dir.join("programs");
             update(&dir, k, flow);
-            // Everything ended (a logoff), then the next Beacon starts.
-            let recovered = recover(&dir.join("state"));
+            // Everything ended (a logoff), then the next background run starts.
+            let recovered = next_start(&dir, flow.starts());
             let now = pair(&programs);
             assert!(now == owned(OLD) || now == owned(NEW), "{flow:?}, ended at step {k}: {now:?} ({recovered:?})");
             assert!(!dir.join("state").join(RECORD_FILE).exists(), "{flow:?}, ended at step {k}: {recovered:?}");
             assert!(!dir.join("state").join("update.lock").exists());
-            // The background run's program goes back only while the update had it.
-            if let Some(Recovered { runner: Some(runner), .. }) = recovered {
-                assert_eq!(runner, programs.join(WINDOWS_RUNNER));
-                assert_eq!(now, owned(OLD));
+            match recovered.map(|r| r.next) {
+                // The background run's program went back while it ran from it: it starts the
+                // installed one.
+                Some(Next::Restart(runner)) => {
+                    assert_eq!(runner, programs.join(WINDOWS_RUNNER));
+                    assert_eq!(now, owned(OLD));
+                }
+                // Both new were in place, not confirmed: the new finisher decided.
+                Some(Next::Resumed) => {
+                    resumed += 1;
+                    assert_eq!(now, if flow.starts() { owned(NEW) } else { owned(OLD) }, "{flow:?}, ended at step {k}");
+                }
+                _ => {}
             }
             std::fs::remove_dir_all(&dir).unwrap();
         }
+        assert!(resumed > 0, "{flow:?}: some step leaves the update not confirmed");
     }
 
     #[test]
@@ -643,22 +983,25 @@ mod tests {
         drop(ops);
         assert!(e.contains("could not be put back yet") && e.contains("when it next starts"), "{e}");
         // The background run's program, which the logon task starts, is back; the record says
-        // what is left, and both copies are kept until both programs are back.
+        // what is left, and both copies are kept until both programs are back. The version
+        // counts as failed already.
         assert_eq!(pair(&programs), (NEW.0.into(), OLD.1.into()));
-        assert_eq!(Record::parse(&std::fs::read(&record).unwrap()).map(|r| r.phase), Some(Phase::PutBack));
+        assert_eq!(record_in(&dir).map(|r| r.phase), Some(Phase::DidNotStart));
         assert_eq!((read(&rec.previous(CONSOLE)), read(&rec.previous(RUNNER))), owned(OLD));
+        assert_eq!(failed_update(&state, "0.8.0"), Some("0.8.1".into()));
         // While an update still holds the lock nothing is touched.
         let lock = UpdateLock::acquire(&state, |_| true).unwrap();
-        assert_eq!(recover(&state), None);
+        assert_eq!(command(&dir), None);
         drop(lock);
-        // The next start finishes it: a pair, the record gone, and the program that runs
-        // (the console program) is not the background run, so nothing restarts.
-        let recovered = recover(&state).unwrap();
-        assert_eq!(recovered.runner, None);
+        // The next command finishes it: a pair, the record gone. The background run's program
+        // is as it was, so nothing restarts.
+        let recovered = command(&dir).unwrap();
+        assert_eq!(recovered.next, Next::Go);
         assert!(recovered.message.contains("rex-duo-helper.exe"), "{}", recovered.message);
         assert_eq!(pair(&programs), owned(OLD));
         assert!(!record.exists());
-        assert_eq!(recover(&state), None, "once is enough");
+        assert_eq!(command(&dir), None, "once is enough");
+        assert_eq!(failed_update(&state, "0.8.0"), Some("0.8.1".into()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -673,20 +1016,22 @@ mod tests {
             let dir = temp("recs");
             let state = dir.join("state");
             update(&dir, end, Flow::Background { starts: false });
-            let Some(rec) = std::fs::read(state.join(RECORD_FILE)).ok().and_then(|d| Record::parse(&d)) else {
+            let Some(rec) = record_in(&dir) else {
                 std::fs::remove_dir_all(&dir).unwrap();
                 continue;
             };
             // The recovery itself is ended at each of its steps, then the next one runs, with
-            // the console program running from its name (the user ran a command).
+            // the console program running from its name (the user ran a command), and then
+            // the background run's, whose finisher can't be started: no new version reports in.
             let mut k = 1;
             loop {
                 let sim = Sim::new(k, &[rec.target(CONSOLE)]);
                 let finished = settle(&state.join(RECORD_FILE), &rec, &mut sim.ops()).is_ok();
-                let now = recover(&state);
+                let by_command = command(&dir);
+                let by_run = recover_at(&state, &dir.join("programs"), Role::Runner { finisher: &|_| Err("not here".into()) }, &mut on_disk);
                 let names = pair(&rec.dir);
-                assert!(names == owned(OLD) || names == owned(NEW), "update ended at {end}, recovery at {k}: {names:?} {now:?}");
-                assert!(!state.join(RECORD_FILE).exists());
+                assert!(names == owned(OLD) || names == owned(NEW), "update ended at {end}, recovery at {k}: {names:?} {by_command:?} {by_run:?}");
+                assert!(!state.join(RECORD_FILE).exists(), "update ended at {end}, recovery at {k}: {by_command:?} {by_run:?}");
                 checked += 1;
                 if finished {
                     break;
@@ -704,6 +1049,288 @@ mod tests {
     }
 
     #[test]
+    fn an_update_that_was_not_confirmed_waits_for_a_finisher_that_confirms_it_or_puts_it_back() {
+        let dir = temp("unconfirmed");
+        let (state, programs) = (dir.join("state"), dir.join("programs"));
+        let record = state.join(RECORD_FILE);
+        let rec = unconfirmed(&dir);
+        // A command says so and changes nothing: the copies the update would go back to stay.
+        let said = command(&dir).unwrap();
+        assert_eq!(said.next, Next::Go);
+        assert!(said.message.contains("not confirmed yet"), "{}", said.message);
+        assert_eq!(record_in(&dir), Some(rec.clone()));
+        assert_eq!((read(&rec.previous(CONSOLE)), read(&rec.previous(RUNNER))), owned(OLD));
+        // Nor does another update go ahead over it.
+        let (_, downloads) = setup_downloads(&programs);
+        let e = begin(&record, &programs, "0.8.2", [&downloads[0], &downloads[1]], [&sha("c2"), &sha("r2")], &mut on_disk).unwrap_err();
+        assert!(e.contains("not confirmed yet"), "{e}");
+        assert_eq!(record_in(&dir), Some(rec.clone()));
+        // The background run, as it starts, starts a finisher and ends; the finisher stops
+        // whatever runs, starts the background run again and waits for it.
+        let asked = RefCell::new(vec![]);
+        let finisher = |v: &str| {
+            asked.borrow_mut().push(v.to_string());
+            Ok(())
+        };
+        let resumed = recover_at(&state, &programs, Role::Runner { finisher: &finisher }, &mut on_disk).unwrap();
+        assert_eq!(resumed.next, Next::Resumed);
+        assert_eq!(*asked.borrow(), ["0.8.1"]);
+        let rec = record_in(&dir).unwrap();
+        assert_eq!((rec.phase, rec.tries), (Phase::Update, 1));
+        assert!(!state.join("update.lock").exists(), "the finisher takes the lock itself");
+        // It does not report in: the version counts as failed and both go back.
+        let starts = Cell::new(0);
+        let run = Run {
+            stop: &|| true,
+            start: &|| {
+                starts.set(starts.get() + 1);
+                true
+            },
+            running_version: &|| None,
+            wait: ms(10),
+            poll: ms(2),
+        };
+        let e = finish(&record, &rec, &run, &mut on_disk).unwrap_err();
+        assert!(e.contains("did not start"), "{e}");
+        assert_eq!(starts.get(), 2, "once into the new version, once back into the old");
+        assert_eq!(pair(&programs), owned(OLD));
+        assert!(!record.exists());
+        assert_eq!(failed_update(&state, "0.8.0"), Some("0.8.1".into()));
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // It reports in: confirmed, the record goes and only then the copies.
+        let dir = temp("confirmed");
+        let (state, programs) = (dir.join("state"), dir.join("programs"));
+        let record = state.join(RECORD_FILE);
+        unconfirmed(&dir);
+        recover_at(&state, &programs, Role::Runner { finisher: &|_| Ok(()) }, &mut on_disk).unwrap();
+        let rec = record_in(&dir).unwrap();
+        let run = Run { stop: &|| true, start: &|| true, running_version: &|| Some("0.8.1".into()), wait: ms(10), poll: ms(2) };
+        finish(&record, &rec, &run, &mut on_disk).unwrap();
+        assert_eq!(pair(&programs), owned(NEW));
+        assert!(!record.exists());
+        assert!(Place::WindowsPrograms(programs.join(WINDOWS_CONSOLE)).windows_leftovers().is_empty());
+        // A confirmation whose record could not go yet: the next start keeps the new pair.
+        std::fs::remove_dir_all(&dir).unwrap();
+        let dir = temp("confirmed-left");
+        let rec = unconfirmed(&dir);
+        let record = dir.join("state").join(RECORD_FILE);
+        on_disk(Op::Write(&record, &rec.with_phase(Phase::Confirmed).json().unwrap())).unwrap();
+        assert!(command(&dir).unwrap().message.contains("was confirmed"));
+        assert!(record.exists(), "a command leaves it to the background run");
+        let r = next_start(&dir, false).unwrap();
+        assert_eq!(r.next, Next::Go);
+        assert!(r.message.contains("confirmed"), "{}", r.message);
+        assert_eq!(pair(&dir.join("programs")), owned(NEW));
+        assert!(!record.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Downloads of another version beside the programs.
+    fn setup_downloads(programs: &Path) -> ((), [PathBuf; 2]) {
+        let downloads = [programs.join(".c2.download"), programs.join(".r2.download")];
+        std::fs::write(&downloads[0], "c2").unwrap();
+        std::fs::write(&downloads[1], "r2").unwrap();
+        ((), downloads)
+    }
+
+    #[test]
+    fn a_finisher_that_never_confirms_puts_the_previous_version_back_after_three_tries() {
+        for (tries, start) in [(MAX_TRIES, Ok(())), (0, Err("the new console program did not start".to_string()))] {
+            let dir = temp("tries");
+            let (state, programs) = (dir.join("state"), dir.join("programs"));
+            let rec = unconfirmed(&dir);
+            on_disk(Op::Write(&state.join(RECORD_FILE), &Record { tries, ..rec.clone() }.json().unwrap())).unwrap();
+            let asked = Cell::new(false);
+            let finisher = |_: &str| {
+                asked.set(true);
+                start.clone()
+            };
+            let r = recover_at(&state, &programs, Role::Runner { finisher: &finisher }, &mut on_disk).unwrap();
+            assert_eq!(asked.get(), tries < MAX_TRIES);
+            // It put its own program back: it starts the installed one and ends.
+            assert_eq!(r.next, Next::Restart(programs.join(WINDOWS_RUNNER)), "{}", r.message);
+            assert_eq!(pair(&programs), owned(OLD));
+            assert!(!state.join(RECORD_FILE).exists());
+            assert_eq!(failed_update(&state, "0.8.0"), Some("0.8.1".into()), "{}", r.message);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_background_run_whose_program_was_put_back_does_not_go_on() {
+        // A finisher that was ended after it said the version did not start, before anything
+        // moved; a scanner holds the console program's file through the first recovery.
+        let dir = temp("partial");
+        let (state, programs) = (dir.join("state"), dir.join("programs"));
+        let record = state.join(RECORD_FILE);
+        let rec = unconfirmed(&dir);
+        on_disk(Op::Write(&record, &rec.with_phase(Phase::DidNotStart).json().unwrap())).unwrap();
+        // A command while the background run runs leaves the background run's program to it.
+        let r = recover_at(&state, &programs, Role::Console { runner_runs: &|| true }, &mut on_disk).unwrap();
+        assert!(r.message.contains("background run, which runs"), "{}", r.message);
+        assert_eq!(pair(&programs), owned(NEW));
+        // The background run that runs, from the new program: its program goes back, the
+        // console program can't. It does not go on: it starts the installed program and ends.
+        let runner = programs.join(WINDOWS_RUNNER);
+        let sim = Sim::new(usize::MAX, std::slice::from_ref(&runner));
+        *sim.stuck.borrow_mut() = Some(programs.join(WINDOWS_CONSOLE));
+        let none = |_: &str| -> Result<(), String> { panic!("no finisher for a version that did not start") };
+        let r = recover_at(&state, &programs, Role::Runner { finisher: &none }, &mut sim.ops()).unwrap();
+        assert_eq!(r.next, Next::Restart(runner.clone()), "{}", r.message);
+        assert!(r.message.contains("could not be made a pair yet"), "{}", r.message);
+        assert_eq!(pair(&programs), (NEW.0.into(), OLD.1.into()));
+        assert_eq!(*sim.running.borrow(), [programs.join(format!("rex-duo-helperw.exe.failed-{}", std::process::id()))], "it runs on aside until it ends");
+        // What is left is in the record, and the version counts as failed.
+        assert_eq!(record_in(&dir).map(|r| r.phase), Some(Phase::DidNotStart));
+        assert_eq!(failed_update(&state, "0.8.0"), Some("0.8.1".into()));
+        // The installed program it started: the file is still held, so it goes on as the
+        // installed program and tries again later.
+        let r = recover_at(&state, &programs, Role::Runner { finisher: &none }, &mut sim.ops()).unwrap();
+        assert_eq!(r.next, Next::Go, "{}", r.message);
+        assert!(record.exists());
+        // Let go of: done, a pair, nothing restarts.
+        *sim.stuck.borrow_mut() = None;
+        let r = recover_at(&state, &programs, Role::Runner { finisher: &none }, &mut sim.ops()).unwrap();
+        assert_eq!(r.next, Next::Go, "{}", r.message);
+        assert_eq!(pair(&programs), owned(OLD));
+        assert!(!record.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // The background run's own program can't go back: it is still the installed program,
+        // goes on, and tries again later.
+        let dir = temp("partial-runner");
+        let (state, programs) = (dir.join("state"), dir.join("programs"));
+        let rec = unconfirmed(&dir);
+        on_disk(Op::Write(&state.join(RECORD_FILE), &rec.with_phase(Phase::DidNotStart).json().unwrap())).unwrap();
+        let sim = Sim::new(usize::MAX, &[]);
+        *sim.stuck.borrow_mut() = Some(rec.restore(RUNNER));
+        let r = recover_at(&state, &programs, Role::Runner { finisher: &none }, &mut sim.ops()).unwrap();
+        assert_eq!(r.next, Next::Go, "{}", r.message);
+        assert_eq!(pair(&programs), owned(NEW));
+        assert!(state.join(RECORD_FILE).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_version_that_did_not_start_stays_failed_however_its_put_back_is_ended() {
+        let dir = temp("mark");
+        let (steps, _) = update(&dir, usize::MAX, Flow::Background { starts: false });
+        std::fs::remove_dir_all(&dir).unwrap();
+        let mut put_back = 0;
+        for k in 1..=steps {
+            let dir = temp("marks");
+            let state = dir.join("state");
+            update(&dir, k, Flow::Background { starts: false });
+            if record_in(&dir).map(|r| r.phase) != Some(Phase::DidNotStart) {
+                std::fs::remove_dir_all(&dir).unwrap();
+                continue;
+            }
+            put_back += 1;
+            // The next background run finishes the put back, and the version still counts as
+            // failed, so the timer does not install it again.
+            next_start(&dir, false);
+            assert_eq!(pair(&dir.join("programs")), owned(OLD), "ended at {k}");
+            assert_eq!(failed_update(&state, "0.8.0"), Some("0.8.1".into()), "ended at {k}");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+        // Ended before the mark was written, and after, at each step of the put back.
+        assert!(put_back >= 4, "{put_back}");
+    }
+
+    #[test]
+    fn a_record_that_is_not_this_installations_is_refused_and_nothing_moves() {
+        // This installation, at rest.
+        let dir = temp("planted");
+        let (state, programs) = (dir.join("state"), dir.join("programs"));
+        setup(&dir);
+        // Another folder, with programs and copies of someone else's, and a record that names
+        // it and says to put its copies back.
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        for (name, data) in [(WINDOWS_CONSOLE, "a"), (WINDOWS_RUNNER, "b"), ("rex-duo-helper.exe.previous", "evil console"), ("rex-duo-helperw.exe.previous", "evil runner")] {
+            std::fs::write(elsewhere.join(name), data).unwrap();
+        }
+        let planted = Record { phase: Phase::DidNotStart, version: "9.9.9".into(), dir: elsewhere.clone(), old: [sha("evil console"), sha("evil runner")], new: [sha("a"), sha("b")], tries: 0 };
+        let record = state.join(RECORD_FILE);
+        std::fs::write(&record, planted.json().unwrap()).unwrap();
+        let none = |_: &str| -> Result<(), String> { panic!("nothing is started from a record that is not this installation's") };
+        for r in [command(&dir), recover_at(&state, &programs, Role::Runner { finisher: &none }, &mut on_disk)] {
+            let r = r.unwrap();
+            assert_eq!(r.next, Next::Go);
+            assert!(r.message.contains("did not use") && r.message.contains("changed nothing") && r.message.contains("elsewhere"), "{}", r.message);
+        }
+        assert_eq!(pair(&elsewhere), owned(("a", "b")));
+        assert_eq!(pair(&programs), owned(OLD));
+        assert!(record.exists(), "left as it is");
+        assert_eq!(failed_update(&state, "0.0.1"), None);
+        // The same record naming this installation's folder, with hashes it did not write:
+        // nothing here holds them, so it is dropped and nothing moves.
+        std::fs::write(&record, Record { dir: programs.clone(), ..planted.clone() }.json().unwrap()).unwrap();
+        assert!(command(&dir).unwrap().message.contains("installed again"));
+        assert_eq!(pair(&programs), owned(OLD));
+        assert!(!record.exists());
+        // A record naming a folder that is not there.
+        std::fs::write(&record, Record { dir: dir.join("gone"), ..planted }.json().unwrap()).unwrap();
+        assert!(command(&dir).unwrap().message.contains("did not use"));
+        assert!(record.exists());
+        // An update replaces such a record with its own.
+        let (_, downloads) = setup_downloads(&programs);
+        begin(&record, &programs, "0.8.2", [&downloads[0], &downloads[1]], [&sha("c2"), &sha("r2")], &mut on_disk).unwrap();
+        assert_eq!(record_in(&dir).map(|r| r.version), Some("0.8.2".into()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What only Windows refuses: a record that is a link or another reparse point, a record
+    /// of another user's, and a state folder that is a link. Each is left as it is.
+    #[cfg(windows)]
+    #[test]
+    fn a_record_or_state_folder_windows_refuses_is_left_as_it_is() {
+        let cmd = |args: &[&str], paths: &[&Path]| crate::tools::command(crate::platform::tool_dirs()[0].join("cmd.exe")).unwrap().args(["/c"]).args(args).args(paths).output().unwrap();
+        let icacls = |path: &Path, args: &[&str]| crate::tools::command(crate::platform::tool_dirs()[0].join("icacls.exe")).unwrap().arg(path).args(args).output().unwrap();
+        let none = |_: &str| -> Result<(), String> { panic!("nothing is started") };
+        let dir = temp("winplanted");
+        let (state, programs) = (dir.join("state"), dir.join("programs"));
+        let rec = unconfirmed(&dir);
+        let record = state.join(RECORD_FILE);
+        let data = rec.with_phase(Phase::DidNotStart).json().unwrap();
+        std::fs::remove_file(&record).unwrap();
+        // The record is a junction (no privilege needed) to a folder.
+        let target = dir.join("target");
+        std::fs::create_dir(&target).unwrap();
+        assert!(cmd(&["mklink", "/J"], &[&record, &target]).status.success());
+        let r = recover_at(&state, &programs, Role::Runner { finisher: &none }, &mut on_disk).unwrap();
+        assert_eq!(r.next, Next::Go);
+        assert!(r.message.contains("reparse point") && r.message.contains("changed nothing"), "{}", r.message);
+        assert_eq!(pair(&programs), owned(NEW));
+        assert!(std::fs::symlink_metadata(&record).is_ok());
+        std::fs::remove_dir(&record).unwrap();
+        // The record is another user's: giving a file away takes an elevated process.
+        std::fs::write(&record, &data).unwrap();
+        if icacls(&record, &["/setowner", "*S-1-5-18"]).status.success() {
+            let r = recover_at(&state, &programs, Role::Runner { finisher: &none }, &mut on_disk).unwrap();
+            assert!(r.message.contains("owned by another user"), "{}", r.message);
+            assert_eq!(pair(&programs), owned(NEW));
+            assert!(record.exists());
+        } else {
+            eprintln!("not elevated: a file can't be given to another user here");
+        }
+        std::fs::remove_file(&record).unwrap();
+        // The state folder is a junction to a folder with the record in it.
+        let real_state = dir.join("real-state");
+        std::fs::create_dir(&real_state).unwrap();
+        std::fs::write(real_state.join(RECORD_FILE), &data).unwrap();
+        let linked = dir.join("linked-state");
+        assert!(cmd(&["mklink", "/J"], &[&linked, &real_state]).status.success());
+        let r = recover_at(&linked, &programs, Role::Runner { finisher: &none }, &mut on_disk).unwrap();
+        assert!(r.message.contains("state folder can't be used") && r.message.contains("reparse point"), "{}", r.message);
+        assert_eq!(pair(&programs), owned(NEW));
+        assert!(real_state.join(RECORD_FILE).exists());
+        std::fs::remove_dir(&linked).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn programs_installed_again_are_left_as_they_are() {
         let dir = temp("again");
         let (programs, downloads) = setup(&dir);
@@ -716,7 +1343,7 @@ mod tests {
         assert!(!record.exists());
         // A record that can't be read is removed, and nothing else is touched.
         std::fs::write(&record, "{").unwrap();
-        assert!(recover(&state).unwrap().message.contains("could not read"));
+        assert!(command(&dir).unwrap().message.contains("could not read"));
         assert!(!record.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -726,9 +1353,14 @@ mod tests {
         let dir = temp("refuse");
         let (programs, downloads) = setup(&dir);
         let record = dir.join("state").join(RECORD_FILE);
+        // A download that is not the file that passed the checks.
+        let e = begin(&record, &programs, "0.8.1", [&downloads[0], &downloads[1]], [&sha("checked"), &sha(NEW.1)], &mut on_disk).unwrap_err();
+        assert!(e.contains("not the file that was checked"), "{e}");
         // The same program again would leave nothing to tell the two versions apart.
+        std::fs::write(&downloads[0], OLD.0).unwrap();
         let e = begin(&record, &programs, "0.8.1", [&downloads[0], &downloads[1]], [&sha(OLD.0), &sha(NEW.1)], &mut on_disk).unwrap_err();
         assert!(e.contains("installed ones"), "{e}");
+        std::fs::write(&downloads[0], NEW.0).unwrap();
         // A copy that is not whole: nothing installed changes.
         let mut short = |op: Op| match op {
             Op::Copy(from, to) => std::fs::write(to, &std::fs::read(from)?[..3]),
@@ -743,15 +1375,22 @@ mod tests {
 
     #[test]
     fn the_record_reads_back_as_written() {
-        let rec = Record { phase: Phase::PutBack, version: "0.8.1".into(), dir: std::env::temp_dir().join("Zoë A"), old: [sha("a"), sha("b")], new: [sha("c"), sha("d")] };
-        assert_eq!(Record::parse(&rec.json().unwrap()), Some(rec.clone()));
+        for phase in [Phase::Update, Phase::Confirmed, Phase::PutBack, Phase::DidNotStart] {
+            let rec = Record { phase, version: "0.8.1".into(), dir: std::env::temp_dir().join("Zoë A"), old: [sha("a"), sha("b")], new: [sha("c"), sha("d")], tries: 2 };
+            assert_eq!(Record::parse(&rec.json().unwrap()), Some(rec.clone()));
+        }
+        let rec = Record { phase: Phase::PutBack, version: "0.8.1".into(), dir: std::env::temp_dir().join("Zoë A"), old: [sha("a"), sha("b")], new: [sha("c"), sha("d")], tries: 0 };
         let mut v: Value = serde_json::from_slice(&rec.json().unwrap()).unwrap();
         v["dir"] = json!("relative");
         assert_eq!(Record::parse(v.to_string().as_bytes()), None);
-        for (key, bad) in [("phase", json!("other")), ("old", json!(["ab"])), ("new", json!([sha("c"), "x".repeat(64)]))] {
+        for (key, bad) in [("phase", json!("other")), ("old", json!(["ab"])), ("new", json!([sha("c"), "x".repeat(64)])), ("tries", json!(-1))] {
             let mut w: Value = serde_json::from_slice(&rec.json().unwrap()).unwrap();
             w[key] = bad;
             assert_eq!(Record::parse(w.to_string().as_bytes()), None, "{key}");
         }
+        // Without a count of tries: none yet.
+        let mut w: Value = serde_json::from_slice(&rec.json().unwrap()).unwrap();
+        w.as_object_mut().unwrap().remove("tries");
+        assert_eq!(Record::parse(w.to_string().as_bytes()), Some(rec));
     }
 }

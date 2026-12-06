@@ -27,7 +27,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 mod pair;
 #[cfg(windows)]
-pub use pair::{recover, Recovered};
+pub use pair::{Next, Recovered};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -1275,8 +1275,12 @@ async fn stage_windows(origin: Origin, place: &Place, state_dir: &Path, trusted:
 fn put_back(place: &Place, state_dir: &Path) -> Result<(), String> {
     let Place::WindowsPrograms(_) = place else { return roll_back(place) };
     let record = state_dir.join(pair::RECORD_FILE);
-    let rec = std::fs::read(&record).ok().and_then(|d| pair::Record::parse(&d)).ok_or_else(|| format!("{} is missing", record.display()))?;
-    pair::settle(&record, &pair::Record { phase: pair::Phase::PutBack, ..rec }, &mut pair::on_disk).map(drop)
+    let rec = match pair::load(&record, place.dir()) {
+        Ok(Some(rec)) => rec,
+        Ok(None) => return Err(format!("{} is missing", record.display())),
+        Err(why) => return Err(format!("{} can't be used: {why}", record.display())),
+    };
+    pair::settle(&record, &pair::Record { phase: pair::Phase::PutBack, ..rec }, &mut pair::on_disk).map(drop).map_err(|e| e.why)
 }
 
 /// Removes what earlier updates left beside Windows's programs, holding update.lock from
@@ -1297,6 +1301,49 @@ fn clear_leftovers_now(place: &Place, state_dir: &Path, between: &dyn Fn()) -> s
         return Ok(false);
     }
     remove_previous(place).map(|()| true)
+}
+
+/// Makes Windows's two programs a pair after an update that was ended half-way
+/// (`pair::recover_at`), with the state folder `state_dir`, from the folder this program runs
+/// from: either program, under its own name. Any other copy leaves the record as it is. The
+/// background run (`background`) starts a finisher for an update that was not confirmed
+/// (`pair::Role::Runner`); a command never does (`pair::Role::Console`). None when there is
+/// no record.
+#[cfg(windows)]
+pub fn recover(state_dir: &Path, background: bool) -> Option<Recovered> {
+    std::fs::symlink_metadata(state_dir.join(pair::RECORD_FILE)).ok()?;
+    let named = |exe: &Path| exe.file_name().and_then(|n| n.to_str()).is_some_and(|n| [WINDOWS_CONSOLE, WINDOWS_RUNNER].iter().any(|p| p.eq_ignore_ascii_case(n)));
+    let exe = std::env::current_exe().and_then(|p| p.canonicalize()).map(crate::platform::strip_verbatim);
+    match exe.ok().filter(|exe| named(exe)).as_deref().and_then(Path::parent) {
+        Some(programs) => recover_in(state_dir, programs, background),
+        None => Some(Recovered { message: format!("update: left the record of an update as it is: this copy is not {WINDOWS_CONSOLE} or {WINDOWS_RUNNER}"), next: Next::Go }),
+    }
+}
+
+/// `recover` for the programs in `programs`.
+#[cfg(windows)]
+fn recover_in(state_dir: &Path, programs: &Path, background: bool) -> Option<Recovered> {
+    let place = Place::WindowsPrograms(programs.join(WINDOWS_CONSOLE));
+    let finisher = |version: &str| spawn_finisher(&place, version, state_dir);
+    let runner_runs = || !crate::platform::hold_matching(&crate::logon::runner_file).is_empty();
+    let role = if background { pair::Role::Runner { finisher: &finisher } } else { pair::Role::Console { runner_runs: &runner_runs } };
+    pair::recover_at(state_dir, programs, role, &mut pair::on_disk)
+}
+
+/// Ends this background run after a recovery put its program back (`Next::Restart`): it is
+/// no longer the installed program, so the installed one starts in its place with the same
+/// arguments. When that can't be started this ends with an error, and Task Scheduler starts
+/// the installed program again (restart on failure, then every five minutes).
+#[cfg(windows)]
+pub fn end_into(runner: &Path) -> ! {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match crate::platform::start_detached(runner, &args) {
+        Ok(_) => std::process::exit(0),
+        Err(e) => {
+            info!("update: could not start {}: {e}", runner.display());
+            std::process::exit(1)
+        }
+    }
 }
 
 // MARK: Restart, confirm, roll back
@@ -1381,11 +1428,14 @@ fn real_finish(place: &Place, version: &str, state_dir: &Path, old_pid: Option<u
 #[cfg(windows)]
 fn finish_windows(place: &Place, version: &str, state_dir: &Path, old_pid: Option<u64>, old_created: Option<u64>) -> Result<(), String> {
     let record = state_dir.join(pair::RECORD_FILE);
-    let rec = std::fs::read(&record)
-        .ok()
-        .and_then(|d| pair::Record::parse(&d))
-        .filter(|r| r.version == version)
-        .ok_or_else(|| format!("Version {version} was not set up to be installed: {} is missing.", record.display()))?;
+    // The state folder is checked before the record in it is read, and the record has to be
+    // this folder's (`pair::load`).
+    crate::platform::create_state_dir(state_dir).map_err(|e| format!("Version {version} was not installed: the state folder can't be used: {e}."))?;
+    let rec = match pair::load(&record, place.dir()) {
+        Ok(Some(rec)) if rec.version == version => rec,
+        Ok(_) => return Err(format!("Version {version} was not set up to be installed: {} is missing.", record.display())),
+        Err(why) => return Err(format!("Version {version} was not installed: {} can't be used ({why}).", record.display())),
+    };
     let old = old_pid.zip(old_created).and_then(|(pid, created)| crate::platform::Held::open_created(u32::try_from(pid).ok()?, created));
     let stop = || {
         if let Some(old) = &old {
@@ -1411,11 +1461,15 @@ fn finish_windows(place: &Place, version: &str, state_dir: &Path, old_pid: Optio
     pair::finish(&record, &rec, &run, &mut pair::on_disk)
 }
 
+/// What update_result.json holds for an update to `version` that ended with `result`.
+fn result_json(version: &str, result: &Result<(), String>) -> Vec<u8> {
+    json!({"version": version, "ok": result.is_ok(), "error": result.as_ref().err(), "at": now_iso()}).to_string().into_bytes()
+}
+
 /// update_result.json: how the last update ended, for the helper that starts after it.
 fn record_result(state_dir: &Path, version: &str, result: &Result<(), String>) {
-    let v = json!({"version": version, "ok": result.is_ok(), "error": result.as_ref().err(), "at": now_iso()});
     let tmp = state_dir.join(format!("{RESULT_FILE}.tmp"));
-    if std::fs::write(&tmp, v.to_string()).is_ok() {
+    if std::fs::write(&tmp, result_json(version, result)).is_ok() {
         let _ = std::fs::rename(&tmp, state_dir.join(RESULT_FILE));
     }
 }
@@ -2265,12 +2319,32 @@ impl Updater {
     /// Removes what earlier updates left beside Windows's programs (`remove_previous`): at
     /// start, and, for a file whose program still runs then, a while later. Nothing on macOS
     /// and Linux, where the finisher removes the previous version itself.
+    ///
+    /// An update that was ended half-way and could not be settled when this Beacon started (a
+    /// virus scanner held a file, or a finisher was ended after this background run started)
+    /// is tried again at the same times, as `background` (the background run) or as a
+    /// command (`recover`). A background run whose own program that puts back ends into the
+    /// installed one (`end_into`); one that starts a finisher is stopped by it.
     #[cfg(any(windows, test))]
-    pub async fn clear_leftovers(self: Arc<Self>) {
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    pub async fn clear_leftovers(self: Arc<Self>, background: bool) {
         let Some(place @ Place::WindowsPrograms(_)) = self.place.clone() else { return };
+        let record = self.state_dir.join(pair::RECORD_FILE);
         for wait in LEFTOVER_TRIES {
             tokio::time::sleep(wait).await;
-            if place.windows_leftovers().is_empty() {
+            #[cfg(windows)]
+            {
+                let (state_dir, programs) = (self.state_dir.clone(), place.dir().to_path_buf());
+                if let Ok(Some(r)) = tokio::task::spawn_blocking(move || recover_in(&state_dir, &programs, background)).await {
+                    info!("{}", r.message);
+                    match r.next {
+                        Next::Go => {}
+                        Next::Resumed => return,
+                        Next::Restart(runner) => end_into(&runner),
+                    }
+                }
+            }
+            if place.windows_leftovers().is_empty() && std::fs::symlink_metadata(&record).is_err() {
                 return;
             }
             match clear_leftovers_now(&place, &self.state_dir, &|| {}) {
@@ -3536,7 +3610,7 @@ mod tests {
         // console program's path, and the background run's is beside it.
         let win = |p: &str| Place::detect("windows", &windows_path(p), install);
         let console = windows_path(r"C:\Users\Zoë A\AppData\Local\Programs\zz beacon\rex-duo-helper.exe");
-        for exe in [r"C:\Users\Zoë A\AppData\Local\Programs\zz beacon\rex-duo-helper.exe", r"C:\Users\Zoë A\AppData\Local\Programs\zz beacon\REX-DUO-HELPERW.EXE"] {
+        for exe in [r"C:\Users\Zoë A\AppData\Local\Programs\zz beacon\rex-duo-helper.exe", r"C:\Users\Zoë A\AppData\Local\Programs\zz beacon\rex-duo-HELPERW.EXE"] {
             assert_eq!(win(exe), Ok(Place::WindowsPrograms(console.clone())), "{exe}");
         }
         assert!(win(r"C:\Users\u\Downloads\rex-duo-helper-windows-x86_64.exe").is_err());
@@ -4131,21 +4205,21 @@ mod tests {
         // An update runs throughout: nothing is removed, however long this waits.
         leave();
         let lock = UpdateLock::acquire(&dir, |_| true).unwrap();
-        updater(&place).clear_leftovers().await;
+        updater(&place).clear_leftovers(true).await;
         assert_eq!(place.windows_leftovers().len(), 4);
         drop(lock);
         // Nor while an update's record is there: its copies put its programs back.
         std::fs::write(dir.join(pair::RECORD_FILE), "{}").unwrap();
-        updater(&place).clear_leftovers().await;
+        updater(&place).clear_leftovers(true).await;
         assert_eq!(place.windows_leftovers().len(), 4);
         std::fs::remove_file(dir.join(pair::RECORD_FILE)).unwrap();
-        updater(&place).clear_leftovers().await;
+        updater(&place).clear_leftovers(true).await;
         assert!(place.windows_leftovers().is_empty());
         assert_eq!(names_in(&programs), [WINDOWS_CONSOLE, WINDOWS_RUNNER]);
         assert!(!dir.join(LOCK_FILE).exists(), "the lock is let go");
         // Elsewhere nothing is looked at.
         leave();
-        updater(&Place::LinuxBinary(programs.join("rex-duo-helper"))).clear_leftovers().await;
+        updater(&Place::LinuxBinary(programs.join("rex-duo-helper"))).clear_leftovers(true).await;
         assert_eq!(place.windows_leftovers().len(), 4);
         std::fs::remove_dir_all(dir).unwrap();
     }

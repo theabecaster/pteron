@@ -147,10 +147,11 @@ pub fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     // An update of Windows's programs that was ended half-way is settled before anything else
-    // runs, except by the update's own finisher, which carries the update on.
+    // runs, except by the update's own finisher, which carries the update on. A command leaves
+    // what is the background run's to it (`update::recover`).
     #[cfg(windows)]
     if args.first().map(String::as_str) != Some("finish-update") {
-        recover_update(&args, true);
+        recover_update(&args, false);
     }
 
     // The Mac app opened without a command: by hand (start in the background, one dialog), or
@@ -348,10 +349,12 @@ fn forget(args: &[String]) -> i32 {
 pub fn background() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // When the update that was ended half-way is undone, this program may be the version taken
-    // out: the installed one is started in its place, with the same arguments.
-    if let Some(update::Recovered { runner: Some(runner), .. }) = recover_update(&args, false) {
-        let _ = platform::start_detached(&runner, &args);
-        std::process::exit(0);
+    // out: the installed one is started in its place, with the same arguments. When a finisher
+    // now confirms an update that was not confirmed, it starts the background run again.
+    match recover_update(&args, true).map(|r| r.next) {
+        Some(update::Next::Restart(runner)) => update::end_into(&runner),
+        Some(update::Next::Resumed) => std::process::exit(0),
+        Some(update::Next::Go) | None => {}
     }
     let code = match args.split_first() {
         Some((first, rest)) if first == "run" => {
@@ -375,17 +378,18 @@ pub fn background() {
 }
 
 /// Makes Windows's two programs one version again after an update that was ended half-way
-/// (`update::recover`), in the state folder `--state-dir` names or the usual one. What it did
-/// goes to the log, and to the error stream when `to_console`.
+/// (`update::recover`), in the state folder `--state-dir` names or the usual one, as the
+/// background run (`background`) or a command. What it did goes to the log, and a command's
+/// to the error stream too.
 #[cfg(windows)]
-fn recover_update(args: &[String], to_console: bool) -> Option<update::Recovered> {
+fn recover_update(args: &[String], background: bool) -> Option<update::Recovered> {
     let state_dir = args.windows(2).find(|w| w[0] == "--state-dir").map(|w| expand(&w[1])).unwrap_or_else(default_state_dir);
-    let recovered = update::recover(&state_dir)?;
+    let recovered = update::recover(&state_dir, background)?;
     // As `info!` writes it: the log is set up later, if at all.
     if let Ok(mut log) = std::fs::OpenOptions::new().append(true).open(default_log_file()) {
         let _ = std::io::Write::write_all(&mut log, format!("{} {}\n", util::now_iso(), recovered.message).as_bytes());
     }
-    if to_console {
+    if !background {
         eprintln!("{BEACON}: {}", recovered.message.trim_start_matches("update: "));
     }
     Some(recovered)
@@ -536,7 +540,7 @@ async fn run(o: RunOptions) -> i32 {
     let updater = update::Updater::new(o.dry_run, cfg.auto_update.unwrap_or(true), &o.state_dir);
     // What the last update left beside Windows's programs goes once this one runs.
     #[cfg(windows)]
-    tokio::spawn(updater.clone().clear_leftovers());
+    tokio::spawn(updater.clone().clear_leftovers(o.background));
     let devices_path = o.state_dir.join("devices.json");
     let store = if o.dry_run { devices::DeviceStore::open_dry_run(devices_path) } else { devices::DeviceStore::open(devices_path) };
     let relay = relay::Relay::new(
