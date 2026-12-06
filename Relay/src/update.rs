@@ -4208,8 +4208,11 @@ mod tests {
         updater(&place).clear_leftovers(true).await;
         assert_eq!(place.windows_leftovers().len(), 4);
         drop(lock);
-        // Nor while an update's record is there: its copies put its programs back.
-        std::fs::write(dir.join(pair::RECORD_FILE), "{}").unwrap();
+        // Nor while an update's record is there: its copies put its programs back. This one
+        // is another folder's, which a recovery leaves as it is (on Windows one runs here).
+        let sha = sha256(b"x");
+        let other = json!({"phase": "update", "version": "0.8.1", "dir": dir.join("elsewhere"), "old": [sha, sha], "new": [sha, sha]});
+        std::fs::write(dir.join(pair::RECORD_FILE), other.to_string()).unwrap();
         updater(&place).clear_leftovers(true).await;
         assert_eq!(place.windows_leftovers().len(), 4);
         std::fs::remove_file(dir.join(pair::RECORD_FILE)).unwrap();
@@ -4361,6 +4364,70 @@ mod tests {
         assert!(clear_leftovers_now(&place, &state, &|| {}).unwrap());
         std::fs::remove_dir_all(dir).unwrap();
         std::fs::remove_dir_all(state).unwrap();
+    }
+
+    /// A real update of Windows's programs on a Windows computer, against test programs that
+    /// `install --dry-run` set up, whose background run runs. The two new programs come from a
+    /// server on 127.0.0.1 and are signed by a key made here; they are checked and staged as
+    /// the timer stages them, and the new console program finishes the update as it does after
+    /// the timer. With `PTERON_E2E_KILL` the finisher is ended once it put the new background
+    /// program in place, before that version reports in, and the background run is then
+    /// started again, as at logon: it has to have the update confirmed by a new finisher. Run
+    /// by hand from a prompt that is not elevated, with `PTERON_E2E_PROGRAMS` (the installed
+    /// folder), `PTERON_E2E_NEW` (a folder with the new build's two programs) and
+    /// `PTERON_E2E_VERSION` (its version):
+    /// `<test program> windows_update_end_to_end --ignored --nocapture --test-threads 1`.
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore]
+    async fn windows_update_end_to_end() {
+        let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name}"));
+        let (programs, new_dir, version) = (PathBuf::from(var("PTERON_E2E_PROGRAMS")), PathBuf::from(var("PTERON_E2E_NEW")), var("PTERON_E2E_VERSION"));
+        let kill = std::env::var_os("PTERON_E2E_KILL").is_some();
+        let state = default_state_dir();
+        let place = Place::WindowsPrograms(programs.join(WINDOWS_CONSOLE));
+        let record = state.join(pair::RECORD_FILE);
+        let old = service::running().expect("the background run runs");
+        assert_ne!(old.version, version);
+        let (key, public) = keypair();
+        let (console, runner) = (std::fs::read(new_dir.join(WINDOWS_CONSOLE)).unwrap(), std::fs::read(new_dir.join(WINDOWS_RUNNER)).unwrap());
+        let (c_sha, r_sha) = (sha256(&console), sha256(&runner));
+        let file = |bytes: &[u8]| Canned { body: bytes.to_vec(), ..canned(200, "") };
+        let sig = |platform: &str, sha: &str| canned(200, &String::from_utf8(sign(&key, binary_message(&version, platform, sha).as_bytes())).unwrap());
+        let (base, _) = serve(vec![file(&console), sig("windows-x86_64", &c_sha), file(&runner), sig("windows-x86_64-run", &r_sha)]).await;
+        let entry = |name: &str, bytes: &[u8], sha: &str| Asset { url: format!("{base}/{name}"), sha256: sha.into(), size: bytes.len() as u64, companion: None };
+        let asset = Asset { companion: Some(Box::new(entry("rex-duo-helperw-windows-x86_64.exe", &runner, &r_sha))), ..entry("rex-duo-helper-windows-x86_64.exe", &console, &c_sha) };
+        stage_windows(loopback_origin(), &place, &state, vec![public], &version, "windows-x86_64", &asset).await.unwrap();
+        // The old background run starts the finisher after it staged, with its own id.
+        let args = windows_finisher_args(&version, None, u32::try_from(old.pid).unwrap(), old.created);
+        crate::platform::start_apart(&place.finisher(), &args).unwrap();
+        let wait_for = |what: &str, limit: Duration, done: &dyn Fn() -> bool| {
+            let began = Instant::now();
+            while !done() {
+                assert!(began.elapsed() < limit, "{what}: not within {limit:?}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            eprintln!("{what}: after {:?}", began.elapsed());
+        };
+        let holds_new = |name: &str, sha: &str| std::fs::read(programs.join(name)).is_ok_and(|b| sha256(&b) == sha);
+        if kill {
+            wait_for("the new background program is in place", Duration::from_secs(60), &|| holds_new(WINDOWS_RUNNER, &r_sha));
+            let finishers = crate::platform::hold_processes(WINDOWS_CONSOLE);
+            assert!(!finishers.is_empty(), "the finisher runs");
+            for f in &finishers {
+                f.terminate();
+                assert!(f.ended_within(Duration::from_secs(5)));
+            }
+            let rec = pair::load(&record, &programs).unwrap().expect("the update is not confirmed");
+            assert_eq!(rec.phase, pair::Phase::Update);
+            eprintln!("ended the finisher before it confirmed {version}");
+            // As at the next logon: whatever background run runs stops, and the task starts it.
+            assert!(service::restart_into(&place.program()));
+        }
+        wait_for("the update is confirmed", Duration::from_secs(120), &|| std::fs::symlink_metadata(&record).is_err() && service::running().is_some_and(|r| r.version == version));
+        assert!(holds_new(WINDOWS_CONSOLE, &c_sha) && holds_new(WINDOWS_RUNNER, &r_sha));
+        wait_for("the result is written", Duration::from_secs(30), &|| std::fs::read_to_string(state.join(RESULT_FILE)).is_ok_and(|r| r.contains("\"ok\":true")));
+        assert_eq!(failed_update(&state, &old.version), None);
     }
 
     /// A file another program holds open without delete sharing can't be replaced or moved:
