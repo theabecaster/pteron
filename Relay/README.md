@@ -172,8 +172,25 @@ The same three commands work on a Mac (from
 
 **By hand, Windows (in progress: no release ships it yet)**
 
-Keep the two programs, `rex-duo-helper.exe` and `rex-duo-helperw.exe`, in one folder of your
-own, then in PowerShell or a Rex tab:
+In PowerShell or a Rex tab, `install.ps1` (this folder; published beside each release and on
+`helper-latest`) does what `install.sh` does on Linux:
+
+```powershell
+irm https://github.com/theabecaster/pteron/releases/download/helper-latest/install.ps1 | iex
+```
+
+It checks the release list's Ed25519 signature against the keys of `update-key.pub` in
+PowerShell alone (Windows PowerShell 5.1 has no Ed25519: the script carries RFC 8032's check on
+`BigInteger`, with SHA-512 and SHA-256 from Windows's FIPS-validated providers), refuses an
+expired list (and suggests checking the clock), downloads `windows-x86_64` and
+`windows-x86_64-run`, checks each one's size, SHA-256 and `.sig`, copies them to
+`%LOCALAPPDATA%\Programs\Pteron Beacon` as `rex-duo-helper.exe` and `rex-duo-helperw.exe`, and
+runs `rex-duo-helper.exe install` there (stopping an installed Beacon first with its own
+`uninstall`). `-Uninstall` removes everything again; `-DryRun [-Session ID]` installs a
+Beacon that sends nothing, for trying it. From the phone the app runs the same script through
+`install-bootstrap.ps1`, with what it verified (docs/helper.md, Windows). Without the script,
+keep the two programs, `rex-duo-helper.exe` and `rex-duo-helperw.exe`, in one folder of your
+own, then:
 
 ```powershell
 .\rex-duo-helper.exe install
@@ -540,6 +557,10 @@ changes; a new folder name is then added to the list of allowed names. Every
 reader takes each entry of `assets` that has a `url` under the releases prefix, a `sha256` and
 a `size`, whatever its name, and picks its own by name.
 
+- `windows_install_url`, `windows_install_sha256` (from the first release with Windows):
+  that release's `install.ps1` under `helper-v<version>` and its SHA-256, which the phone app's
+  bootstrap checks before it runs the script. Top-level fields, not entries of `assets`, since
+  every Beacon takes each entry there as a file of its own.
 - `min_version`: a Beacon older than this reports `"update_required": true`.
 - `expires_at`: 180 days after signing (`EXPIRES_DAYS`). `Relay/release.sh --resign` signs the
   current list again with a new date, without building; do it before the date passes.
@@ -623,7 +644,13 @@ refuses when the keys in `setup.sh` differ from `update-key.pub`, and publishes 
 version) and `MANUAL_MAC_EXPIRES` (the manifest's `expires_at`). It only reads `setup.sh`, so
 the committed file and the copy in the app stay the same bytes. It prints the SHA-256 of that
 `install.sh` and writes it into `docs/helper.md` between `<!-- install-sha -->` and
-`<!-- /install-sha -->`, on every run; commit that change with the release you publish.
+`<!-- /install-sha -->`, on every run; commit that change with the release you publish. It
+signs Windows's two programs like the Linux binaries and publishes `install.ps1` unchanged,
+under the release's tag (named in the list by `windows_install_url` and its SHA-256) and on
+`helper-latest`; it refuses one whose keys or download address differ from `update-key.pub`
+and the release address. Before it signs any list it runs `released-readers.py` and
+`cargo test released_beacons_take_the_release_list`, so a list a released Beacon would refuse
+is never signed (docs/release.md, The readers in the field).
 `--resign` writes `install.sh` again with the new date, and `--resign --publish` uploads it
 with the list. Run by hand on Linux, `setup.sh` prints the SHA-256 fingerprints of the two
 release keys, then checks the manifest's signature and expiry, the download's size and SHA-256
@@ -646,7 +673,9 @@ The copies for a run by hand on a Mac come from the `install.sh` its copy of `re
 wrote. `setup.sh` itself has no setting that moves a
 download, skips a check or changes a key, and the tests check that.
 
-**Windows (in progress).** Built from a Mac with `cargo-xwin`, for `x86_64-pc-windows-msvc`,
+**Windows (in progress).** `./package.sh --windows-only` (or a full `./package.sh`) builds both
+programs as `dist/rex-duo-helper-windows-x86_64.exe` and `dist/rex-duo-helper-windows-x86_64-run.exe`,
+and `release.sh` signs them like the Linux binaries (docs/release.md). By hand: built from a Mac with `cargo-xwin`, for `x86_64-pc-windows-msvc`,
 the target Rust and Windows treat as the main one (and the one a native `cargo test` on a
 Windows runner uses). It needs `cargo install --locked cargo-xwin` and `brew install llvm lld`
 (`clang-cl`, `lld-link`, `llvm-lib`); the first run downloads Microsoft's CRT and SDK files
@@ -663,10 +692,23 @@ cargo xwin test --no-run --target x86_64-pc-windows-msvc              # the test
 `cargo xwin build` makes both programs, `rex-duo-helper.exe` and `rex-duo-helperw.exe`. On
 Windows `run` works in the foreground (`--dry-run` as everywhere) and `install`, `status`,
 `uninstall` and `doctor` run Beacon in the background (Running in the background), and
-updates work as on the other systems (Updates); the setup script says it is not supported
-there yet, and the port share is off
+updates work as on the other systems (Updates); `setup.sh` says it is not supported
+there (Windows has `install.ps1`), and the port share is off
 (`platform::SHARES`). A test program built on a Mac and run elsewhere can't read the source
-tree (tests that read `env!("CARGO_MANIFEST_DIR")`); run them with `--skip` there, or natively.
+tree (tests that read `env!("CARGO_MANIFEST_DIR")`); run them with `--skip` there, or natively
+(CI's `helper-windows` job runs them all on `windows-latest`).
+
+`install.ps1` is tested by `tests-setup/install-ps1-test.ps1` (`powershell -NoProfile
+-ExecutionPolicy Bypass -File Relay/tests-setup/install-ps1-test.ps1`, no Pester, nothing
+installed): both scripts are pure ASCII and parse, the Ed25519 check takes RFC 8032's vectors
+and the committed fixtures and refuses every altered one, also with FIPS mode on in that
+process, and the bootstrap's command stays far under 32,767 characters. An end-to-end run on a
+PC: a copy of `install.ps1` whose key and address lines `sed` points at a release signed with a
+key made for the run and served from 127.0.0.1, run in a Rex tab of a throwaway `zz-` session,
+by hand (`& ([scriptblock]::Create((irm <server>/helper-latest/install.ps1))) -DryRun -Session
+<that session>`), through the bootstrap (typing a setup code when `rex-duo-helper.exe` is the
+tab's foreground program), then `-Uninstall`; and the same against a list that is tampered
+with, expired, or names another SHA-256, each of which it refuses.
 
 Output in `Relay/dist/` (gitignored): `Beacon-macOS.zip` (universal, the app as `Pteron Beacon.app`; `release.sh` makes the two other release zips from it) and
 `rex-duo-helper-linux-x86_64` / `-aarch64` (static musl, cross-compiled with `cargo zigbuild`;

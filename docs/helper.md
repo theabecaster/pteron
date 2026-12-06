@@ -95,16 +95,37 @@ d1e43955a1b3265e765b2f4a68b7092073456e1dad63c2dacb8632250e884b1e  install.sh
 ## Windows (in progress)
 
 No release ships Beacon for Windows yet, and the phone does not offer it there. What follows is
-how it runs once it does; the release and the installer come in a later step.
+how it installs and runs once a release does.
 
-Beacon for Windows is two programs that stay in one folder: `rex-duo-helper.exe`, which you run
-in PowerShell or a Rex tab, and `rex-duo-helperw.exe`, the one that runs in the background,
-which never opens a window. Nothing runs as an administrator.
+Beacon for Windows needs 64-bit Windows 10 version 1809 or later (Windows 11 on Arm runs it
+under x64 emulation; Windows 10 on Arm can't) and Rex for Windows. Nothing runs as an
+administrator. In PowerShell or a Rex tab:
 
 ```powershell
-.\rex-duo-helper.exe install     # start it now and at every logon
+irm https://github.com/theabecaster/pteron/releases/download/helper-latest/install.ps1 | iex
+```
+
+The script (`Relay/install.ps1`) downloads the signed list of releases and checks its signature
+against the two keys below itself, in PowerShell alone, then refuses a list that expired. It
+prints the keys' fingerprints, which must be the ones under Linux above. It then downloads
+Windows's two programs and checks each one's size, SHA-256 and signature before anything runs,
+puts them in `%LOCALAPPDATA%\Programs\Pteron Beacon` (Windows's folder for one user's
+programs: no administrator, and Beacon can update itself there) and runs
+`rex-duo-helper.exe install`. Its exit codes and what each refusal says are at the top of the
+script. To read it first, download it, read it, then run it:
+`& ([scriptblock]::Create((Get-Content -Raw .\install.ps1)))`.
+
+If it says the release list expired and that is not so, this computer's clock is wrong (a PC
+that also starts another system often is): Settings, Time & language, Date & time, Sync now.
+
+The two programs are `rex-duo-helper.exe`, which you run in PowerShell or a Rex tab, and
+`rex-duo-helperw.exe`, the one that runs in the background and never opens a window:
+
+```powershell
+cd "$env:LOCALAPPDATA\Programs\Pteron Beacon"
 .\rex-duo-helper.exe status      # is it running, and how does it start
 .\rex-duo-helper.exe doctor      # check Rex, the logon task and the state folder
+.\rex-duo-helper.exe install     # start it now and at every logon (the script does this)
 .\rex-duo-helper.exe uninstall   # stop it and remove the logon task
 ```
 
@@ -118,11 +139,37 @@ Beacon runs while you are logged on. After a restart, pushes start again once yo
 with Rex itself when it was set up with `install --user`.
 
 Its log is `%LOCALAPPDATA%\Pteron Beacon\helper.log`, next to the registered phones and its
-other files. `uninstall` stops Beacon and removes the task and the Startup entry; it leaves the
-two programs and that folder, so delete them to remove Beacon completely and forget the phones.
+other files. Beacon updates both programs itself, as on a Mac or Linux. If a new version does
+not start, it puts the previous one back. `doctor` says whether updates work and how the last
+one went.
 
-Beacon updates both programs itself, as on a Mac or Linux. If a new version does not start, it
-puts the previous one back. `doctor` says whether updates work and how the last one went.
+**Windows security.** The programs are not code-signed with a Windows certificate; their own
+signatures, which the script and every update check, are what vouch for them. A file the
+script downloads gets no "downloaded from the internet" mark, and the logon task does not start
+it through Explorer, so SmartScreen does not ask about it. Microsoft Defender scans both like
+any program. If Defender or another antivirus program removes one, the script says so (exit
+code 22) and installs nothing: Windows Security, Protection history shows what it found. Where
+a policy puts PowerShell in Constrained Language mode, the script can't run (exit code 23):
+download the two programs from the release by hand (`rex-duo-helper-windows-x86_64.exe` as
+`rex-duo-helper.exe`, `rex-duo-helper-windows-x86_64-run.exe` as `rex-duo-helperw.exe`, in one
+folder of your own) and run `.\rex-duo-helper.exe install` there.
+
+**WSL.** Beacon for Windows works with Rex for Windows. For a Rex server inside WSL, install the
+Linux Beacon inside WSL (Linux, above).
+
+### The app's bootstrap
+
+Pteron (from the version that offers Windows) runs the same script. It checks the signed release
+list on the phone, then starts `Relay/install-bootstrap.ps1` in a tab on the computer as
+`powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand <the bootstrap, UTF-16LE,
+base64>`. The bootstrap downloads `install.ps1` of that release from the list's
+`windows_install_url` (under `helper-v<version>`, never `helper-latest`), checks it against the
+list's `windows_install_sha256`, and runs it from memory, never from a file, with the version,
+the two programs' SHA-256 and sizes and the keys the phone trusts. The one-time setup code is no
+argument: `rex-duo-helper.exe install --setup-nonce-console` reads it from the tab with the
+echo off, and the app types it while Rex reports `rex-duo-helper.exe` as the tab's foreground
+program. Removal is the same bootstrap with `-Uninstall`. The filled-in command is about
+8,400 characters, well under Windows's limit of 32,767.
 
 ## On the phone
 
@@ -256,8 +303,19 @@ Beacon again starts fresh. Lingering on Linux stays as it is. On a Mac an app fo
 only after it passes the code signature check; one that does not pass stays where it is. If
 something can't be stopped or deleted, or stays, the script names it and ends with code 15.
 
-On Windows, run `rex-duo-helper.exe uninstall` (Windows, above), then delete the two programs
-and `%LOCALAPPDATA%\Pteron Beacon`.
+On Windows the same is `install.ps1 -Uninstall`, which also downloads nothing:
+
+```powershell
+& ([scriptblock]::Create((irm https://github.com/theabecaster/pteron/releases/download/helper-latest/install.ps1))) -Uninstall
+```
+
+It runs Beacon's own `uninstall` and waits for it to end, which stops Beacon and removes its
+logon task and Startup entry, then deletes both programs in
+`%LOCALAPPDATA%\Programs\Pteron Beacon` and what updates left beside them (`.previous`,
+`.failed-<n>` and downloads), the folder itself when nothing else is in it, the state folder
+`%LOCALAPPDATA%\Pteron Beacon` (the registered phones and the log) and the script's own
+temporary folders. A link in its way is removed, never followed. Without the script: run
+`rex-duo-helper.exe uninstall`, then delete the two programs and `%LOCALAPPDATA%\Pteron Beacon`.
 
 Without the script: on a Mac run
 `"/Applications/Pteron Beacon.app/Contents/MacOS/rex-duo-helper" uninstall`, then move the app

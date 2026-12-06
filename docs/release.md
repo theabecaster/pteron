@@ -185,7 +185,7 @@ iPhone (Watch app → Available Apps, or by itself with Automatic App Install).
 in the environment (`source .asc.env`; the file is gitignored) and reads the key from
 `~/.appstoreconnect/private_keys/` (`ASC_KEY_ID` picks it).
 
-## Pteron Beacon (Mac and Linux; Windows in progress)
+## Pteron Beacon (Mac, Linux and Windows)
 
 ```sh
 Relay/release.sh --no-notarize   # build and sign everything into Relay/dist/release: a local check
@@ -194,15 +194,41 @@ Relay/release.sh --publish       # also publish to GitHub Releases (add --skip-b
 ```
 
 - `Relay/package.sh` builds: the universal Mac app (Developer ID, hardened runtime, notarized with
-  the App Store Connect key) and static Linux binaries for x86_64 and aarch64 (`cargo-zigbuild`).
-  No key or secret is compiled in.
-- Windows is not released yet. Its build, from a Mac, is `cargo xwin build --release --locked
-  --target x86_64-pc-windows-msvc` with `cargo-xwin` and Homebrew's `llvm` and `lld`
-  (Relay/README.md, Build and ship); the C runtime is linked in. Packaging, signing and the
-  manifest entries come with the release slice.
-- `Relay/release.sh` then signs the Linux binaries and `manifest.json` with the release key
-  (`~/.config/rexduo/helper-update.key`, ed25519; public half in `Relay/update-key.pub`) and
+  the App Store Connect key), static Linux binaries for x86_64 and aarch64 (`cargo-zigbuild`),
+  and Windows's two x64 programs, cross-built on the Mac with `cargo xwin build --release
+  --locked --target x86_64-pc-windows-msvc` (`cargo install --locked cargo-xwin`, `brew install
+  llvm lld`; the C runtime is linked in, and `package.sh` refuses a program that imports the
+  Visual C++ runtime). `--windows-only` builds just those, in about a minute. No key or secret
+  is compiled in. The Windows programs carry no Authenticode signature (docs/helper.md, Windows).
+- `Relay/release.sh` then signs the Linux and Windows files and `manifest.json` with the release
+  key (`~/.config/rexduo/helper-update.key`, ed25519; public half in `Relay/update-key.pub`) and
   checks every signature against the committed public key before anything goes up.
+- Windows's files in each release, beside the Mac and Linux ones:
+
+  | File | Installed as | Manifest entry |
+  |---|---|---|
+  | `rex-duo-helper-windows-x86_64.exe` (+ `.sig`) | `rex-duo-helper.exe`, the console program | `windows-x86_64` |
+  | `rex-duo-helper-windows-x86_64-run.exe` (+ `.sig`) | `rex-duo-helperw.exe`, the background run | `windows-x86_64-run` |
+  | `install.ps1` | (Windows's installer, `Relay/install.ps1` as it is; also on `helper-latest`) | top-level `windows_install_url` and `windows_install_sha256` |
+
+  A signature covers `rex-duo-helper|<version>|<entry>|<sha256>`; the entry is the file's name
+  without `rex-duo-helper-` and `.exe`. The installer is named at the top level of the list, not
+  as an entry of `assets`, because released Beacons take every entry there as a file of theirs;
+  it is named under `helper-v<version>`, so its SHA-256 can't change under a list.
+  `release.sh` refuses an `install.ps1` whose keys or download address differ from
+  `update-key.pub` and the release address, or that is not pure ASCII.
+- **The readers in the field.** Before it signs a list (a release or `--resign`), `release.sh`
+  runs `Relay/released-readers.py`, which compares the release-list reader of every
+  `helper-v*` tag with the copy the tests run, and `cargo test released_beacons_take_the_release_list`,
+  which reads the new list with that copy and with this Beacon's own reader. If any released
+  Beacon would refuse the list or read other entries, nothing is signed. It needs the tags
+  (`git fetch --tags`) and cargo; `READERS_CHECK=0` leaves it out of a run without `--publish`
+  only.
+- A local release with a key of its own, for trying the pipeline: `bash Relay/test-install.sh`
+  runs copies of `release.sh` and `setup.sh` with keys it makes, stand-in programs and
+  `PUBLISHED_LIST`; nothing reaches GitHub. Windows's installer has its own test,
+  `Relay/tests-setup/install-ps1-test.ps1` (CI runs it on `windows-latest`), and an end-to-end
+  run on a PC is in Relay/README.md, Build and ship.
 - What the program is called is in one place, `Relay/src/brand.rs`, and `Relay/setup.sh` has
   it on its one `BEACON=` line (a test holds the two together). `package.sh` and `release.sh`
   ask the built binary (`rex-duo-helper brand`). The Mac icon is `Brand/BeaconIcon.icon`.
@@ -252,8 +278,8 @@ Relay/release.sh --publish       # also publish to GitHub Releases (add --skip-b
   alone. On Linux: `rex-duo-helper version` is the new version and `rex-duo-helper status`
   says the new name.
 - `--publish` creates the release `helper-v<version>` with the downloads, then updates the release
-  `helper-latest`, which holds only `manifest.json`, its signature and `install.sh` (a copy of
-  `Relay/setup.sh`). Installed Beacons read the manifest from there and update themselves within
+  `helper-latest`, which holds only `manifest.json`, its signature, `install.sh` (a copy of
+  `Relay/setup.sh`) and `install.ps1`. Installed Beacons read the manifest from there and update themselves within
   12 hours, so publishing is the deploy. Raise `version` in `Relay/Cargo.toml` first; a published
   version is never replaced.
 - Two keys can sign a release: the release key and a recovery key
