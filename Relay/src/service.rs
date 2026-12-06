@@ -589,6 +589,13 @@ pub fn installed() -> bool {
     System::new().is_some_and(|s| s.has_task() || s.has_run_value())
 }
 
+/// Stops the background run, for an update about to replace its program. False when a copy
+/// did not stop.
+#[cfg(windows)]
+pub fn stop_for_update() -> bool {
+    !matches!(stop_running(), crate::logon::Stopped::Left(_) | crate::logon::Stopped::Hidden)
+}
+
 /// Restarts the background run after an update: stops the one that runs, then starts it the
 /// way it starts at logon, through its task, or with the Run value alone, as the value says.
 /// The programs keep their place on Windows, so `_program` is the one the task names already.

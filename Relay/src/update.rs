@@ -25,6 +25,10 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+mod pair;
+#[cfg(windows)]
+pub use pair::{recover, Recovered};
+
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Every file of a release, and the manifest, lives under this address. Nothing else is fetched.
@@ -756,22 +760,17 @@ impl Place {
         }
     }
 
-    /// Windows's two programs, each as its installed file and the name it has while the new
-    /// one is confirmed: the console program, then the background run's. Empty elsewhere.
-    pub fn windows_files(&self) -> Vec<(PathBuf, PathBuf)> {
-        let Place::WindowsPrograms(_) = self else { return vec![] };
-        [WINDOWS_CONSOLE, WINDOWS_RUNNER].iter().map(|name| (self.dir().join(name), self.dir().join(format!("{name}.previous")))).collect()
-    }
-
     /// What earlier updates left beside Windows's programs: a version set aside
-    /// (`<name>.previous`) and one that did not start (`<name>.failed-<pid>`).
+    /// (`<name>.previous`), one that did not start (`<name>.failed-<pid>`), and a program on
+    /// its way in or back (`<name>.new`, `<name>.restore`). None of it is removed while an
+    /// update's record says it is needed (`Updater::clear_leftovers`).
     pub fn windows_leftovers(&self) -> Vec<PathBuf> {
         let Place::WindowsPrograms(_) = self else { return vec![] };
         let names: Vec<String> = std::fs::read_dir(self.dir()).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
         let left = |name: &String| {
             [WINDOWS_CONSOLE, WINDOWS_RUNNER].iter().any(|program| {
                 let lower = name.to_ascii_lowercase();
-                lower == format!("{program}.previous") || lower.strip_prefix(&format!("{program}.failed-")).is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+                [".previous", ".new", ".restore"].iter().any(|end| lower == format!("{program}{end}")) || lower.strip_prefix(&format!("{program}.failed-")).is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
             })
         };
         let mut found: Vec<PathBuf> = names.iter().filter(|n| left(n)).map(|n| self.dir().join(n)).collect();
@@ -1115,97 +1114,16 @@ fn swap_mac(new_app: &Path, place: &Place) -> Result<(), String> {
     Ok(())
 }
 
-/// Moves a file, as `swap_windows` and `roll_back_windows` do: `crate::platform::move_file`
-/// on the computer, a stand-in that fails a chosen step in the tests.
-type Mover<'a> = dyn FnMut(&Path, &Path) -> std::io::Result<()> + 'a;
-
 /// A file that is not there counts as removed.
 fn gone(removed: std::io::Result<()>) -> std::io::Result<()> {
     removed.or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
-}
-
-/// Puts Windows's two checked programs, `new` (the console program's, then the background
-/// run's, in the programs' folder), in place of the installed ones, which stay beside them
-/// as `<name>.previous` until the new ones are confirmed.
-///
-/// The file of a program that runs can be given another name, but no file can be given its
-/// name, nor can it be removed. So the installed files move aside first, then the new ones
-/// take their names. A name is never given over a file that is there: a `.previous` an
-/// earlier update left goes first, and one that can't (it runs) stops the update before
-/// anything installed moved. Such a file is left from an update that ended (update.lock
-/// keeps two from overlapping), so nothing needs it. Either both new programs are in place, or, after any step that failed,
-/// both old ones are back under their names and the new ones where they were.
-fn swap_windows(new: [&Path; 2], place: &Place, mv: &mut Mover) -> Result<(), String> {
-    let files = place.windows_files();
-    if files.len() != 2 {
-        return Err("not Windows's programs".into());
-    }
-    for (_, previous) in &files {
-        gone(std::fs::remove_file(previous)).map_err(|e| format!("could not remove {}, left by an earlier update: {e}", previous.display()))?;
-    }
-    let (mut aside, mut placed) = (0, 0);
-    let mut failed = None;
-    for (installed, previous) in &files {
-        if let Err(e) = mv(installed, previous) {
-            failed = Some(format!("could not move {} aside: {e}", installed.display()));
-            break;
-        }
-        aside += 1;
-    }
-    if failed.is_none() {
-        for ((installed, _), new) in files.iter().zip(new) {
-            if let Err(e) = mv(new, installed) {
-                failed = Some(format!("could not install the new {}: {e}", installed.display()));
-                break;
-            }
-            placed += 1;
-        }
-    }
-    let Some(why) = failed else { return Ok(()) };
-    let mut undone = true;
-    for ((installed, _), new) in files.iter().zip(new).take(placed) {
-        undone &= mv(installed, new).is_ok();
-    }
-    for (installed, previous) in files.iter().take(aside) {
-        undone &= mv(previous, installed).is_ok();
-    }
-    Err(if undone { why } else { format!("{why}, and the programs that were installed could not all be put back") })
-}
-
-/// Puts Windows's previous programs back under their names. The new ones, which may still
-/// run (the finisher is the new console program), move aside as `<name>.failed-<pid>`, which
-/// the next start removes. Both previous programs must be there, or nothing is moved.
-fn roll_back_windows(place: &Place, mv: &mut Mover) -> Result<(), String> {
-    let files = place.windows_files();
-    if let Some((_, missing)) = files.iter().find(|(_, previous)| !previous.exists()) {
-        return Err(format!("{} is missing", missing.display()));
-    }
-    let mut errors = vec![];
-    for (installed, previous) in &files {
-        let failed = PathBuf::from(format!("{}.failed-{}", installed.display(), std::process::id()));
-        let _ = std::fs::remove_file(&failed);
-        let moved_aside = installed.exists();
-        if moved_aside {
-            if let Err(e) = mv(installed, &failed) {
-                errors.push(format!("could not move {} aside: {e}", installed.display()));
-                continue;
-            }
-        }
-        if let Err(e) = mv(previous, installed) {
-            if moved_aside {
-                let _ = mv(&failed, installed);
-            }
-            errors.push(format!("could not put {} back: {e}", installed.display()));
-        }
-    }
-    if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
 }
 
 /// Puts the previous version back where it was, under the name it had, and takes the new one
 /// away.
 fn roll_back(place: &Place) -> Result<(), String> {
     if let Place::WindowsPrograms(_) = place {
-        return roll_back_windows(place, &mut |from, to| crate::platform::move_file(from, to));
+        return Err("Windows's programs are put back from their update's record".into());
     }
     let (installed, previous) = (place.path(), place.previous());
     if !previous.exists() {
@@ -1281,17 +1199,6 @@ fn check_binary(new: &Path, signature_file: &[u8], trusted: &[[u8; 32]], version
     verify_signatures(trusted, binary_message(version, platform, &asset.sha256).as_bytes(), signature_file).map_err(failed)
 }
 
-/// Checks Windows's two downloaded programs, each against its own entry and signature, and
-/// only when both pass swaps them in together (`swap_windows`).
-#[allow(clippy::too_many_arguments)]
-fn check_and_swap_windows(new: [&Path; 2], signatures: [&[u8]; 2], trusted: &[[u8; 32]], version: &str, platform: &str, assets: [&Asset; 2], place: &Place, mv: &mut Mover) -> Result<(), Fault> {
-    let entries = [platform, companion_key(platform).unwrap_or_default()];
-    for i in 0..2 {
-        check_binary(new[i], signatures[i], trusted, version, entries[i], assets[i])?;
-    }
-    swap_windows(new, place, mv).map_err(|e| Fault::new(Problem::Install, e))
-}
-
 /// Downloads the new version next to the installed one, checks it, and swaps it in. After
 /// this the new version is on disk and the old one still runs.
 async fn stage_and_swap(origin: Origin, place: &Place, trusted: Vec<[u8; 32]>, version: &str, platform: &str, asset: &Asset) -> Result<(), Fault> {
@@ -1312,27 +1219,8 @@ async fn stage_and_swap(origin: Origin, place: &Place, trusted: Vec<[u8; 32]>, v
             let work = move || check_and_swap_linux(&new, &sig, &trusted, &version, &platform, &asset, &place);
             tokio::task::spawn_blocking(work).await.map_err(joined)?
         }
-        Place::WindowsPrograms(_) => {
-            // Both programs are downloaded and checked before either is moved.
-            let runner = asset.companion.as_deref().cloned().ok_or_else(|| Fault::new(Problem::NoBuild, format!("Version {version} has no background run for this computer.")))?;
-            if !(origin.url_ok)(&runner.url) {
-                return Err(download("that address is not one of this project's releases".into()));
-            }
-            let scratch = |name: &str| Scratch(place.dir().join(format!(".{name}.download-{pid}")));
-            let (console_tmp, runner_tmp) = (scratch(WINDOWS_CONSOLE), scratch(WINDOWS_RUNNER));
-            let mut signatures = vec![];
-            for (tmp, file) in [(&console_tmp, &asset), (&runner_tmp, &runner)] {
-                let _ = std::fs::remove_file(&tmp.0);
-                download_to(&file.url, &origin.host_ok, &tmp.0, file.size, &file.sha256).await.map_err(download)?;
-                signatures.push(fetch_small(origin, &format!("{}.sig", file.url), MAX_SIGNATURE).await.map_err(|e| download(format!("could not get the file's signature: {e}")))?);
-            }
-            let work = move || {
-                let (console_tmp, runner_tmp) = (console_tmp, runner_tmp);
-                let mv = &mut |from: &Path, to: &Path| crate::platform::move_file(from, to);
-                check_and_swap_windows([&console_tmp.0, &runner_tmp.0], [&signatures[0], &signatures[1]], &trusted, &version, &platform, [&asset, &runner], &place, mv)
-            };
-            tokio::task::spawn_blocking(work).await.map_err(joined)?
-        }
+        // Staged with their update's record (`stage_windows`).
+        Place::WindowsPrograms(_) => Err(Fault::new(Problem::Install, "Windows's programs are staged with their update's record")),
         Place::MacApp(_) => {
             let scratch = Scratch(place.dir().join(format!(".rex-duo-helper-update-{pid}")));
             let _ = std::fs::remove_dir_all(&scratch.0);
@@ -1348,6 +1236,67 @@ async fn stage_and_swap(origin: Origin, place: &Place, trusted: Vec<[u8; 32]>, v
             tokio::task::spawn_blocking(work).await.map_err(joined)?
         }
     }
+}
+
+/// Downloads Windows's two programs beside the installed ones and checks each against its own
+/// entry and signature. Only when both pass does the update begin (`pair::begin`): it writes
+/// the update's record in `state_dir`, keeps a checked copy of each installed program and puts
+/// the new console program in place. The background run's waits beside its program for the
+/// finisher, which replaces it once the old one has stopped.
+async fn stage_windows(origin: Origin, place: &Place, state_dir: &Path, trusted: Vec<[u8; 32]>, version: &str, platform: &str, asset: &Asset) -> Result<(), Fault> {
+    let download = |e: String| Fault::new(Problem::Download, e);
+    let runner = asset.companion.as_deref().cloned().ok_or_else(|| Fault::new(Problem::NoBuild, format!("Version {version} has no background run for this computer.")))?;
+    if !(origin.url_ok)(&asset.url) || !(origin.url_ok)(&runner.url) {
+        return Err(download("that address is not one of this project's releases".into()));
+    }
+    let pid = std::process::id();
+    let scratch = |name: &str| Scratch(place.dir().join(format!(".{name}.download-{pid}")));
+    let (console_tmp, runner_tmp) = (scratch(WINDOWS_CONSOLE), scratch(WINDOWS_RUNNER));
+    let mut signatures = vec![];
+    for (tmp, file) in [(&console_tmp, asset), (&runner_tmp, &runner)] {
+        let _ = std::fs::remove_file(&tmp.0);
+        download_to(&file.url, &origin.host_ok, &tmp.0, file.size, &file.sha256).await.map_err(download)?;
+        signatures.push(fetch_small(origin, &format!("{}.sig", file.url), MAX_SIGNATURE).await.map_err(|e| download(format!("could not get the file's signature: {e}")))?);
+    }
+    let (place, record, version, platform, asset) = (place.clone(), state_dir.join(pair::RECORD_FILE), version.to_string(), platform.to_string(), asset.clone());
+    let work = move || {
+        let entries = [platform.as_str(), companion_key(&platform).unwrap_or_default()];
+        for (i, (tmp, file)) in [(&console_tmp, &asset), (&runner_tmp, &runner)].into_iter().enumerate() {
+            check_binary(&tmp.0, &signatures[i], &trusted, &version, entries[i], file)?;
+        }
+        let downloads = [console_tmp.0.as_path(), runner_tmp.0.as_path()];
+        pair::begin(&record, &place.dir(), &version, downloads, [&asset.sha256, &runner.sha256], &mut pair::on_disk).map(drop).map_err(|e| Fault::new(Problem::Install, e))
+    };
+    tokio::task::spawn_blocking(work).await.map_err(|e| Fault::new(Problem::Install, e.to_string()))?
+}
+
+/// Puts the previous version back after an update that swapped it out did not go on. On
+/// Windows, from the update's record, by whoever holds update.lock.
+fn put_back(place: &Place, state_dir: &Path) -> Result<(), String> {
+    let Place::WindowsPrograms(_) = place else { return roll_back(place) };
+    let record = state_dir.join(pair::RECORD_FILE);
+    let rec = std::fs::read(&record).ok().and_then(|d| pair::Record::parse(&d)).ok_or_else(|| format!("{} is missing", record.display()))?;
+    pair::settle(&record, &pair::Record { phase: pair::Phase::PutBack, ..rec }, &mut pair::on_disk).map(drop)
+}
+
+/// Removes what earlier updates left beside Windows's programs, holding update.lock from
+/// before it looks until it is done, so that no update begins meanwhile and makes new copies
+/// under those names. Nothing while an update runs (the lock names a live process) or while
+/// an update's record is there: its copies are what puts its programs back. True once
+/// removed; false when it was not the time. `between` runs while the lock is held, for the
+/// tests.
+#[cfg(any(windows, test))]
+fn clear_leftovers_now(place: &Place, state_dir: &Path, between: &dyn Fn()) -> std::io::Result<bool> {
+    let record = state_dir.join(pair::RECORD_FILE);
+    if record.exists() {
+        return Ok(false);
+    }
+    let Ok(_lock) = UpdateLock::acquire(state_dir, crate::platform::process_alive) else { return Ok(false) };
+    between();
+    if record.exists() {
+        return Ok(false);
+    }
+    remove_previous(place).map(|()| true)
 }
 
 // MARK: Restart, confirm, roll back
@@ -1385,11 +1334,7 @@ pub fn finish(place: &Place, version: &str, fx: &Effects) -> Result<(), String> 
             // The update holds either way; a copy that could not be removed is replaced by
             // the next update.
             if let Err(e) = remove_previous(place) {
-                match place {
-                    // The error names the file: either program's.
-                    Place::WindowsPrograms(_) => info!("update: could not remove what the previous version left yet: {e}"),
-                    _ => info!("update: could not remove {}: {e}", place.previous().display()),
-                }
+                info!("update: could not remove {}: {e}", place.previous().display());
             }
             return Ok(());
         }
@@ -1404,18 +1349,45 @@ pub fn finish(place: &Place, version: &str, fx: &Effects) -> Result<(), String> 
 }
 
 /// `old_pid` is the helper that ran when the update began, if one did, and `old_created` when
-/// Windows says it was created (`process_created` in status.json), which only Windows uses.
+/// Windows says it was created (`process_created` in status.json). Windows finishes from the
+/// update's record in `state_dir` (`finish_windows`).
 #[cfg_attr(not(windows), allow(unused_variables))]
-fn real_finish(place: &Place, version: &str, old_pid: Option<u64>, old_created: Option<u64>) -> Result<(), String> {
-    // On Windows the old background run is held from here on, by its id and its creation
-    // time, so that waiting for it and ending it reach that process whatever its file is
-    // called now (`.previous`) and whatever process gets its id after it ends. It is asked to
-    // stop, waited for, and ended if it doesn't. Only then is the task started again: Task
-    // Scheduler starts no second run of the task while the first runs.
+fn real_finish(place: &Place, version: &str, state_dir: &Path, old_pid: Option<u64>, old_created: Option<u64>) -> Result<(), String> {
     #[cfg(windows)]
+    if let Place::WindowsPrograms(_) = place {
+        return finish_windows(place, version, state_dir, old_pid, old_created);
+    }
+    finish(
+        place,
+        version,
+        &Effects {
+            // After a swap the program is the new version's; after a roll back, the old one's.
+            restart: &|| service::restart_into(&place.program()),
+            old_gone: &|| old_pid.is_none_or(|pid| !crate::platform::process_alive(pid)),
+            running_version: &|| service::running().map(|r| r.version),
+            exit_wait: EXIT_TIMEOUT,
+            wait: CONFIRM_TIMEOUT,
+            poll: Duration::from_millis(250),
+        },
+    )
+}
+
+/// Finishes an update of Windows's programs that `stage_windows` began (`pair::finish`). The
+/// old background run is held from here on, by its id and its creation time, so that ending
+/// it reaches that process whatever its file is called now and whatever process gets its id
+/// after it ends. It is asked to stop (its stop event), waited for, and ended if it doesn't,
+/// before its program is replaced: Windows replaces no program that runs. Then the task
+/// starts the new one: Task Scheduler starts no second run of the task while the first runs.
+#[cfg(windows)]
+fn finish_windows(place: &Place, version: &str, state_dir: &Path, old_pid: Option<u64>, old_created: Option<u64>) -> Result<(), String> {
+    let record = state_dir.join(pair::RECORD_FILE);
+    let rec = std::fs::read(&record)
+        .ok()
+        .and_then(|d| pair::Record::parse(&d))
+        .filter(|r| r.version == version)
+        .ok_or_else(|| format!("Version {version} was not set up to be installed: {} is missing.", record.display()))?;
     let old = old_pid.zip(old_created).and_then(|(pid, created)| crate::platform::Held::open_created(u32::try_from(pid).ok()?, created));
-    #[cfg(windows)]
-    let restart = || {
+    let stop = || {
         if let Some(old) = &old {
             if !old.ended_within(Duration::ZERO) {
                 crate::platform::ask_to_stop();
@@ -1426,27 +1398,17 @@ fn real_finish(place: &Place, version: &str, old_pid: Option<u64>, old_created: 
                 }
             }
         }
-        service::restart_into(&place.program())
+        service::stop_for_update()
     };
-    #[cfg(windows)]
-    let old_gone = || old.as_ref().is_none_or(|old| old.ended_within(Duration::ZERO));
-    #[cfg(not(windows))]
-    let restart = || service::restart_into(&place.program());
-    #[cfg(not(windows))]
-    let old_gone = || old_pid.is_none_or(|pid| !crate::platform::process_alive(pid));
-    finish(
-        place,
-        version,
-        &Effects {
-            // After a swap the program is the new version's; after a roll back, the old one's.
-            restart: &restart,
-            old_gone: &old_gone,
-            running_version: &|| service::running().map(|r| r.version),
-            exit_wait: EXIT_TIMEOUT,
-            wait: CONFIRM_TIMEOUT,
-            poll: Duration::from_millis(250),
-        },
-    )
+    let run = pair::Run {
+        stop: &stop,
+        // After the new program is in place it is the new version's; after a put back, the old one's.
+        start: &|| service::restart_into(&place.program()),
+        running_version: &|| service::running().map(|r| r.version),
+        wait: CONFIRM_TIMEOUT,
+        poll: Duration::from_millis(250),
+    };
+    pair::finish(&record, &rec, &run, &mut pair::on_disk)
 }
 
 /// update_result.json: how the last update ended, for the helper that starts after it.
@@ -1660,7 +1622,7 @@ pub fn finish_command(args: &[String]) -> i32 {
     // Released when this function returns, whether the update held or was rolled back.
     let _lock = UpdateLock::adopt(&state_dir);
     info!("update: restarting into {version}");
-    let result = real_finish(&place, &version, old_pid, old_created);
+    let result = real_finish(&place, &version, &state_dir, old_pid, old_created);
     record_result(&state_dir, &version, &result);
     match &result {
         Ok(()) => info!("update: {BEACON} {version} is running"),
@@ -2247,7 +2209,9 @@ impl Updater {
             tokio::time::sleep(Duration::from_secs(90)).await;
             let mut detail = format!("Version {version} was swapped in, but {BEACON} was not restarted into it.");
             if UpdateLock::take_back(&self.state_dir) {
-                match roll_back(&place) {
+                // Windows puts back from the update's record, under the lock as every change to it.
+                let _relock = matches!(place, Place::WindowsPrograms(_)).then(|| UpdateLock::acquire(&self.state_dir, crate::platform::process_alive).ok()).flatten();
+                match put_back(&place, &self.state_dir) {
                     Ok(()) => detail += " The previous version was put back.",
                     Err(e) => detail += &format!(" The previous version could not be put back: {e}."),
                 }
@@ -2270,11 +2234,14 @@ impl Updater {
         let lock = UpdateLock::acquire(&self.state_dir, crate::platform::process_alive).map_err(|e| Fault::new(Problem::Busy, e))?;
         let trusted = load_trust(&self.state_dir, builtin).keys();
         let platform = platform_key(std::env::consts::OS, std::env::consts::ARCH).unwrap_or_default();
-        stage_and_swap(RELEASES, place, trusted, version, platform, asset).await?;
+        match place {
+            Place::WindowsPrograms(_) => stage_windows(RELEASES, place, &self.state_dir, trusted, version, platform, asset).await?,
+            _ => stage_and_swap(RELEASES, place, trusted, version, platform, asset).await?,
+        }
         match restart {
             Restart::Detached => {
                 if let Err(e) = spawn_finisher(place, version, &self.state_dir) {
-                    let back = roll_back(place).err().map(|b| format!(" (and the previous version could not be put back: {b})")).unwrap_or_default();
+                    let back = put_back(place, &self.state_dir).err().map(|b| format!(" (and the previous version could not be put back: {b})")).unwrap_or_default();
                     return Err(Fault::new(Problem::Install, format!("{e}{back}")));
                 }
                 lock.hand_over();
@@ -2284,7 +2251,7 @@ impl Updater {
                 let (place, version, state_dir) = (place.clone(), version.to_string(), self.state_dir.clone());
                 let done = tokio::task::spawn_blocking(move || {
                     let old = service::running();
-                    let r = real_finish(&place, &version, old.as_ref().map(|r| r.pid), old.and_then(|r| r.created));
+                    let r = real_finish(&place, &version, &state_dir, old.as_ref().map(|r| r.pid), old.and_then(|r| r.created));
                     record_result(&state_dir, &version, &r);
                     r
                 });
@@ -2296,11 +2263,8 @@ impl Updater {
     }
 
     /// Removes what earlier updates left beside Windows's programs (`remove_previous`): at
-    /// start, and, for a file whose program still runs then, a while later. Never while an
-    /// update runs (update.lock names a live process): its finisher may still put the
-    /// previous programs back. That covers the new background run's own start, which comes
-    /// before its finisher has confirmed it. Nothing on macOS and Linux, where the finisher
-    /// removes the previous version itself.
+    /// start, and, for a file whose program still runs then, a while later. Nothing on macOS
+    /// and Linux, where the finisher removes the previous version itself.
     #[cfg(any(windows, test))]
     pub async fn clear_leftovers(self: Arc<Self>) {
         let Some(place @ Place::WindowsPrograms(_)) = self.place.clone() else { return };
@@ -2309,14 +2273,12 @@ impl Updater {
             if place.windows_leftovers().is_empty() {
                 return;
             }
-            if UpdateLock::busy(&self.state_dir, crate::platform::process_alive) {
-                continue;
-            }
-            match remove_previous(&place) {
-                Ok(()) => {
+            match clear_leftovers_now(&place, &self.state_dir, &|| {}) {
+                Ok(true) => {
                     info!("update: removed what the last update left beside {BEACON}");
                     return;
                 }
+                Ok(false) => {}
                 Err(e) => info!("update: could not yet remove what the last update left: {e}"),
             }
         }
@@ -2337,6 +2299,8 @@ impl Updater {
             let left = place.windows_leftovers();
             if UpdateLock::busy(&self.state_dir, crate::platform::process_alive) {
                 lines.push((true, "Updates: an update is running now.".into()));
+            } else if self.state_dir.join(pair::RECORD_FILE).exists() {
+                lines.push((false, format!("Updates: an update was ended before it finished, and its two programs are not one version again yet. {BEACON} tries each time it or one of its commands starts.")));
             } else if !left.is_empty() {
                 let names: Vec<String> = left.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
                 lines.push((true, format!("Updates: left from an earlier update, removed when {BEACON} next starts: {}.", names.join(", "))));
@@ -3584,10 +3548,6 @@ mod tests {
         assert_eq!(place.previous(), beside("rex-duo-helper.exe.previous"));
         // The new console program finishes on Windows; the old program does elsewhere.
         assert_eq!(place.finisher(), console);
-        assert_eq!(
-            place.windows_files(),
-            [(beside("rex-duo-helper.exe"), beside("rex-duo-helper.exe.previous")), (beside("rex-duo-helperw.exe"), beside("rex-duo-helperw.exe.previous"))]
-        );
         assert_eq!(Place::at("windows", console.clone()), Some(place));
 
         let app = Place::MacApp(concat!("/Applications/", crate::beacon_name!(), ".app").into());
@@ -4066,138 +4026,11 @@ mod tests {
         std::fs::read_to_string(p).unwrap_or_else(|_| "(missing)".into())
     }
 
-    /// A move that fails at the `n`th call, counting from 1, and moves as the computer does
-    /// otherwise.
-    fn failing_at(n: usize) -> impl FnMut(&Path, &Path) -> std::io::Result<()> {
-        let mut calls = 0;
-        move |from, to| {
-            calls += 1;
-            if calls == n {
-                return Err(std::io::Error::other("refused for the test"));
-            }
-            crate::platform::move_file(from, to)
-        }
-    }
-
-    #[test]
-    fn windows_swaps_both_programs_or_neither() {
-        let dir = temp("winswap");
-        let new = |dir: &Path| {
-            std::fs::write(dir.join("new-console"), "new console").unwrap();
-            std::fs::write(dir.join("new-runner"), "new runner").unwrap();
-            [dir.join("new-console"), dir.join("new-runner")]
-        };
-        let place = windows_place(&dir, "old console", "old runner");
-        let (console, runner) = (dir.join(WINDOWS_CONSOLE), dir.join(WINDOWS_RUNNER));
-        // Both move aside, then both come in.
-        let staged = new(&dir);
-        swap_windows([&staged[0], &staged[1]], &place, &mut |a, b| crate::platform::move_file(a, b)).unwrap();
-        assert_eq!((read(console.clone()), read(runner.clone())), ("new console".into(), "new runner".into()));
-        assert_eq!((read(dir.join("rex-duo-helper.exe.previous")), read(dir.join("rex-duo-helperw.exe.previous"))), ("old console".into(), "old runner".into()));
-        assert_eq!(names_in(&dir), ["rex-duo-helper.exe", "rex-duo-helper.exe.previous", "rex-duo-helperw.exe", "rex-duo-helperw.exe.previous"]);
-
-        // A step that fails, whichever of the four it is, leaves both old programs installed
-        // and the new ones where they were. `.previous` from the swap above goes first.
-        for step in 1..=4 {
-            std::fs::write(&console, "old console").unwrap();
-            std::fs::write(&runner, "old runner").unwrap();
-            let staged = new(&dir);
-            let e = swap_windows([&staged[0], &staged[1]], &place, &mut failing_at(step)).unwrap_err();
-            assert!(e.contains("refused for the test") && !e.contains("put back"), "step {step}: {e}");
-            assert_eq!((read(console.clone()), read(runner.clone())), ("old console".into(), "old runner".into()), "step {step}");
-            assert_eq!(names_in(&dir), ["new-console", "new-runner", "rex-duo-helper.exe", "rex-duo-helperw.exe"], "step {step}");
-        }
-
-        // A `.previous` that can't be removed (here a folder; on Windows a program that still
-        // runs from it) stops the swap before anything moved.
-        std::fs::create_dir(dir.join("rex-duo-helperw.exe.previous")).unwrap();
-        std::fs::write(dir.join("rex-duo-helperw.exe.previous/x"), "").unwrap();
-        let staged = new(&dir);
-        let mut moves = 0;
-        let e = swap_windows([&staged[0], &staged[1]], &place, &mut |a, b| {
-            moves += 1;
-            crate::platform::move_file(a, b)
-        })
-        .unwrap_err();
-        assert!(e.contains("left by an earlier update"), "{e}");
-        assert_eq!(moves, 0);
-        assert_eq!((read(console), read(runner)), ("old console".into(), "old runner".into()));
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn windows_puts_both_programs_back_and_clears_what_is_left() {
-        let dir = temp("winback");
-        let place = windows_place(&dir, "old console", "old runner");
-        let staged = [dir.join(".rex-duo-helper.exe.download-1"), dir.join(".rex-duo-helperw.exe.download-1")];
-        std::fs::write(&staged[0], "new console").unwrap();
-        std::fs::write(&staged[1], "new runner").unwrap();
-        swap_windows([&staged[0], &staged[1]], &place, &mut |a, b| crate::platform::move_file(a, b)).unwrap();
-        assert_eq!(place.windows_leftovers(), [dir.join("rex-duo-helper.exe.previous"), dir.join("rex-duo-helperw.exe.previous")]);
-        roll_back(&place).unwrap();
-        let pid = std::process::id();
-        assert_eq!((read(dir.join(WINDOWS_CONSOLE)), read(dir.join(WINDOWS_RUNNER))), ("old console".into(), "old runner".into()));
-        // The new programs wait under a name that is no program's (the finisher may run from
-        // one), and the next start removes them.
-        let failed = [format!("rex-duo-helper.exe.failed-{pid}"), format!("rex-duo-helperw.exe.failed-{pid}")];
-        assert_eq!(names_in(&dir), [WINDOWS_CONSOLE, failed[0].as_str(), WINDOWS_RUNNER, failed[1].as_str()]);
-        assert_eq!(place.windows_leftovers(), failed.iter().map(|f| dir.join(f)).collect::<Vec<_>>());
-        // Nothing to put back now: neither program is moved.
-        assert!(roll_back(&place).unwrap_err().contains("is missing"));
-        assert_eq!(read(dir.join(WINDOWS_CONSOLE)), "old console");
-        // Names that only look like what an update leaves are not touched.
-        for other in ["rex-duo-helper.exe.failed-", "rex-duo-helper.exe.failed-x", "other.exe.previous", "rex-duo-helper.previous"] {
-            std::fs::write(dir.join(other), "").unwrap();
-        }
-        remove_previous(&place).unwrap();
-        assert!(place.windows_leftovers().is_empty());
-        assert_eq!(names_in(&dir).len(), 6);
-        // Putting one back that fails on the second program leaves the first back in place.
-        let place = windows_place(&temp("winback2"), "old console", "old runner");
-        let staged = [place.dir().join("a"), place.dir().join("b")];
-        std::fs::write(&staged[0], "new console").unwrap();
-        std::fs::write(&staged[1], "new runner").unwrap();
-        swap_windows([&staged[0], &staged[1]], &place, &mut |a, b| crate::platform::move_file(a, b)).unwrap();
-        let e = roll_back_windows(&place, &mut failing_at(4)).unwrap_err();
-        assert!(e.contains("could not put") && e.contains("rex-duo-helperw.exe"), "{e}");
-        assert_eq!((read(place.dir().join(WINDOWS_CONSOLE)), read(place.dir().join(WINDOWS_RUNNER))), ("old console".into(), "new runner".into()));
-        std::fs::remove_dir_all(place.dir()).unwrap();
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn windows_finish_confirms_both_programs_or_puts_both_back() {
-        let dir = temp("winfinish");
-        let place = windows_place(&dir, "old console", "old runner");
-        let stage = |tag: &str| {
-            let staged = [dir.join("c"), dir.join("r")];
-            std::fs::write(&staged[0], format!("{tag} console")).unwrap();
-            std::fs::write(&staged[1], format!("{tag} runner")).unwrap();
-            swap_windows([&staged[0], &staged[1]], &place, &mut |a, b| crate::platform::move_file(a, b)).unwrap();
-        };
-        let fx = |running_version: &'static dyn Fn() -> Option<String>| Effects {
-            restart: &|| true,
-            old_gone: &|| true,
-            running_version,
-            exit_wait: Duration::from_millis(20),
-            wait: Duration::from_millis(40),
-            poll: Duration::from_millis(5),
-        };
-        stage("new");
-        assert_eq!(finish(&place, "0.8.1", &fx(&|| Some("0.8.1".into()))), Ok(()));
-        assert_eq!(names_in(&dir), [WINDOWS_CONSOLE, WINDOWS_RUNNER]);
-        assert_eq!(read(dir.join(WINDOWS_RUNNER)), "new runner");
-        stage("newer");
-        assert!(finish(&place, "0.8.2", &fx(&|| Some("0.8.1".into()))).unwrap_err().contains("previous version was put back"));
-        assert_eq!((read(dir.join(WINDOWS_CONSOLE)), read(dir.join(WINDOWS_RUNNER))), ("new console".into(), "new runner".into()));
-        assert_eq!(place.windows_leftovers().len(), 2, "the programs that did not start wait for the next start");
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
     #[tokio::test]
     async fn windows_stage_checks_both_programs_before_either_moves() {
         let (pair, public) = keypair();
         let dir = temp("winstage");
+        let state = temp("winstage-state");
         let place = windows_place(&dir, "old console", "old runner");
         let (console, runner) = ("the new console", "the new runner");
         let (c_sha, r_sha) = (sha256(console.as_bytes()), sha256(runner.as_bytes()));
@@ -4233,11 +4066,13 @@ mod tests {
         .await;
         let entry = |name: &str, data: &str, sha: &str| Asset { url: format!("{base}/{name}"), sha256: sha.into(), size: data.len() as u64, companion: None };
         let asset = Asset { companion: Some(Box::new(entry("rex-duo-helperw-windows-x86_64.exe", runner, &r_sha))), ..entry("rex-duo-helper-windows-x86_64.exe", console, &c_sha) };
-        let place = &place;
-        let stage = |asset: Asset| async move { stage_and_swap(loopback_origin(), place, vec![public], "0.8.1", "windows-x86_64", &asset).await };
+        let (place, state) = (&place, &state);
+        let stage = |asset: Asset| async move { stage_windows(loopback_origin(), place, state, vec![public], "0.8.1", "windows-x86_64", &asset).await };
+        let record = state.join(pair::RECORD_FILE);
         let untouched = || {
             assert_eq!((read(dir.join(WINDOWS_CONSOLE)), read(dir.join(WINDOWS_RUNNER))), ("old console".into(), "old runner".into()));
             assert_eq!(names_in(&dir), [WINDOWS_CONSOLE, WINDOWS_RUNNER], "no download is left");
+            assert!(!record.exists());
         };
         for (why, problem) in [("signed as the console", Problem::Checks), ("other version", Problem::Checks), ("other bytes", Problem::Download), ("no signature", Problem::Download)] {
             assert_eq!(stage(asset.clone()).await.unwrap_err().problem, problem, "{why}");
@@ -4250,11 +4085,22 @@ mod tests {
         assert_eq!(stage(elsewhere).await.unwrap_err().problem, Problem::Download);
         assert_eq!(seen.lock().unwrap().len(), asked);
         untouched();
+        // Both pass: the record is written, each installed program is kept as a copy, and the
+        // console program is replaced. The background run's waits for the finisher, which
+        // replaces it once the old one has stopped.
         stage(asset.clone()).await.unwrap();
-        assert_eq!((read(dir.join(WINDOWS_CONSOLE)), read(dir.join(WINDOWS_RUNNER))), (console.into(), runner.into()));
+        assert_eq!((read(dir.join(WINDOWS_CONSOLE)), read(dir.join(WINDOWS_RUNNER))), (console.into(), "old runner".into()));
         assert_eq!(seen.lock().unwrap()[asked + 3].path, "/rex-duo-helperw-windows-x86_64.exe.sig");
-        assert_eq!(names_in(&dir), ["rex-duo-helper.exe", "rex-duo-helper.exe.previous", "rex-duo-helperw.exe", "rex-duo-helperw.exe.previous"]);
+        assert_eq!(names_in(&dir), ["rex-duo-helper.exe", "rex-duo-helper.exe.previous", "rex-duo-helperw.exe", "rex-duo-helperw.exe.new", "rex-duo-helperw.exe.previous"]);
+        assert_eq!((read(dir.join("rex-duo-helper.exe.previous")), read(dir.join("rex-duo-helperw.exe.previous"))), ("old console".into(), "old runner".into()));
+        let rec = pair::Record::parse(&std::fs::read(&record).unwrap()).unwrap();
+        assert_eq!((rec.version.as_str(), rec.dir.as_path(), &rec.new), ("0.8.1", dir.as_path(), &[c_sha, r_sha]));
+        // A finisher that never started: the update is put back from its record.
+        put_back(place, state).unwrap();
+        assert_eq!((read(dir.join(WINDOWS_CONSOLE)), read(dir.join(WINDOWS_RUNNER))), ("old console".into(), "old runner".into()));
+        assert!(!record.exists());
         std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_dir_all(state).unwrap();
     }
 
     #[test]
@@ -4278,22 +4124,57 @@ mod tests {
             Updater::with_env(env, false, &dir)
         };
         let leave = || {
-            std::fs::write(programs.join("rex-duo-helperw.exe.previous"), "").unwrap();
-            std::fs::write(programs.join("rex-duo-helper.exe.failed-12"), "").unwrap();
+            for name in ["rex-duo-helperw.exe.previous", "rex-duo-helper.exe.failed-12", "rex-duo-helperw.exe.new", "rex-duo-helper.exe.restore"] {
+                std::fs::write(programs.join(name), "").unwrap();
+            }
         };
         // An update runs throughout: nothing is removed, however long this waits.
         leave();
         let lock = UpdateLock::acquire(&dir, |_| true).unwrap();
         updater(&place).clear_leftovers().await;
-        assert_eq!(place.windows_leftovers().len(), 2);
+        assert_eq!(place.windows_leftovers().len(), 4);
         drop(lock);
+        // Nor while an update's record is there: its copies put its programs back.
+        std::fs::write(dir.join(pair::RECORD_FILE), "{}").unwrap();
+        updater(&place).clear_leftovers().await;
+        assert_eq!(place.windows_leftovers().len(), 4);
+        std::fs::remove_file(dir.join(pair::RECORD_FILE)).unwrap();
         updater(&place).clear_leftovers().await;
         assert!(place.windows_leftovers().is_empty());
         assert_eq!(names_in(&programs), [WINDOWS_CONSOLE, WINDOWS_RUNNER]);
+        assert!(!dir.join(LOCK_FILE).exists(), "the lock is let go");
         // Elsewhere nothing is looked at.
         leave();
         updater(&Place::LinuxBinary(programs.join("rex-duo-helper"))).clear_leftovers().await;
-        assert_eq!(place.windows_leftovers().len(), 2);
+        assert_eq!(place.windows_leftovers().len(), 4);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn windows_leftovers_and_an_update_never_overlap() {
+        let dir = temp("winrace");
+        let programs = dir.join("programs");
+        std::fs::create_dir(&programs).unwrap();
+        let place = windows_place(&programs, "console", "runner");
+        std::fs::write(programs.join("rex-duo-helper.exe.previous"), "left").unwrap();
+        // An update that starts while the leftovers are being removed finds the lock taken, so
+        // it can't make new copies under those names until they are gone.
+        let tried = std::cell::Cell::new(false);
+        let update_starts = || {
+            assert!(UpdateLock::acquire(&dir, crate::platform::process_alive).unwrap_err().contains("Another update is running"));
+            tried.set(true);
+        };
+        assert!(clear_leftovers_now(&place, &dir, &update_starts).unwrap());
+        assert!(tried.get() && place.windows_leftovers().is_empty());
+        // Once they are gone, the update goes ahead.
+        drop(UpdateLock::acquire(&dir, crate::platform::process_alive).unwrap());
+        // An update's record written after the first look (it holds the lock to write it, so
+        // this is only an update's record that was there before) keeps everything.
+        std::fs::write(programs.join("rex-duo-helper.exe.previous"), "a copy an update needs").unwrap();
+        let record = dir.join(pair::RECORD_FILE);
+        assert!(!clear_leftovers_now(&place, &dir, &|| std::fs::write(&record, "{}").unwrap()).unwrap());
+        assert_eq!(read(programs.join("rex-duo-helper.exe.previous")), "a copy an update needs");
+        assert!(!dir.join(LOCK_FILE).exists(), "the lock is let go");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -4313,97 +4194,137 @@ mod tests {
         assert_eq!(lines.len(), 3, "{lines:?}");
         assert!(lines[1].0 && lines[1].1.ends_with("rex-duo-helper.exe.previous."));
         assert!(!lines[2].0 && lines[2].1.contains("clock"));
+        // An update that was ended and could not be settled yet is a problem.
+        std::fs::write(dir.join(pair::RECORD_FILE), "{}").unwrap();
+        let lines = make(false).doctor_lines();
+        assert!(!lines[1].0 && lines[1].1.contains("not one version again yet"), "{lines:?}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// What only Windows does: a running program's file moved aside and put back, and the
-    /// held process found by its creation time whatever its file is called now.
+    /// What only Windows does: it replaces no program that runs, and says so at once; such a
+    /// program is copied while it runs, moved aside and put back, and the held process is
+    /// found by its creation time whatever its file is called now.
     #[cfg(windows)]
     #[test]
-    fn windows_moves_the_file_of_a_program_that_runs() {
+    fn windows_updates_and_puts_back_a_background_run_that_runs() {
         let dir = temp("winrunning");
-        let system = crate::platform::tool_dirs()[0].clone();
-        std::fs::copy(system.join("PING.EXE"), dir.join(WINDOWS_RUNNER)).unwrap();
+        let state = temp("winrunning-state");
+        let ping = crate::platform::tool_dirs()[0].join("PING.EXE");
+        std::fs::copy(&ping, dir.join(WINDOWS_RUNNER)).unwrap();
         std::fs::write(dir.join(WINDOWS_CONSOLE), "old console").unwrap();
+        let old_runner = std::fs::read(dir.join(WINDOWS_RUNNER)).unwrap();
         let place = Place::WindowsPrograms(dir.join(WINDOWS_CONSOLE));
-        let mut child = crate::tools::command(dir.join(WINDOWS_RUNNER)).unwrap().args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let spawn = |path: PathBuf| crate::tools::command(path).unwrap().args(["-n", "60", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap();
+        let mut child = spawn(dir.join(WINDOWS_RUNNER));
         let pid = child.id();
         let held = crate::platform::hold_matching(&crate::logon::runner_file).into_iter().find(|h| h.pid() == pid).expect("held by its name");
         let created = held.created().unwrap();
-        // The running program can't be replaced where it is.
+        // Windows replaces no program that runs, and says so at once.
         std::fs::write(dir.join("x"), "x").unwrap();
-        assert!(std::fs::remove_file(dir.join(WINDOWS_RUNNER)).is_err());
-        // It moves aside, and the new one takes its name.
-        let staged = [dir.join("c"), dir.join("r")];
-        std::fs::write(&staged[0], "new console").unwrap();
-        std::fs::write(&staged[1], "new runner").unwrap();
-        swap_windows([&staged[0], &staged[1]], &place, &mut |a, b| crate::platform::move_file(a, b)).unwrap();
+        let began = Instant::now();
+        let e = crate::platform::replace_file(&dir.join("x"), &dir.join(WINDOWS_RUNNER)).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(5), "{e}");
+        assert!(began.elapsed() < Duration::from_secs(2), "{:?}", began.elapsed());
+        std::fs::remove_file(dir.join("x")).unwrap();
+        // The update begins while it runs: its program is copied whole, and the console
+        // program, which does not run, is replaced in one step.
+        let record = state.join(pair::RECORD_FILE);
+        let downloads = [dir.join("c"), dir.join("r")];
+        std::fs::write(&downloads[0], "new console").unwrap();
+        std::fs::write(&downloads[1], "new runner").unwrap();
+        let new = [sha256_hex(b"new console"), sha256_hex(b"new runner")];
+        let rec = pair::begin(&record, &dir, "0.8.1", [&downloads[0], &downloads[1]], [&new[0], &new[1]], &mut pair::on_disk).unwrap();
+        assert_eq!(std::fs::read(dir.join("rex-duo-helperw.exe.previous")).unwrap(), old_runner);
+        assert_eq!(read(dir.join(WINDOWS_CONSOLE)), "new console");
+        // A run that did not stop is moved aside and runs on; the new program takes its name.
+        let run = pair::Run { stop: &|| false, start: &|| true, running_version: &|| Some("0.8.1".into()), wait: Duration::ZERO, poll: Duration::ZERO };
+        pair::finish(&record, &rec, &run, &mut pair::on_disk).unwrap();
         assert_eq!(read(dir.join(WINDOWS_RUNNER)), "new runner");
         assert!(child.try_wait().unwrap().is_none(), "it runs on");
-        // A swap while a program runs from `.previous` changes nothing.
-        let again = [dir.join("c2"), dir.join("r2")];
-        std::fs::write(&again[0], "c").unwrap();
-        std::fs::write(&again[1], "r").unwrap();
-        assert!(swap_windows([&again[0], &again[1]], &place, &mut |a, b| crate::platform::move_file(a, b)).unwrap_err().contains("left by an earlier update"));
-        assert_eq!((read(dir.join(WINDOWS_CONSOLE)), read(dir.join(WINDOWS_RUNNER))), ("new console".into(), "new runner".into()));
-        // The console program's `.previous`, which nothing ran from, went: an update's lock
-        // keeps two from overlapping, so what a swap finds there is left from one that ended.
-        assert!(!dir.join("rex-duo-helper.exe.previous").exists());
-        std::fs::write(dir.join("rex-duo-helper.exe.previous"), "old console").unwrap();
-        // Found by its id and creation time, whatever its file is called now; not by a wrong time.
+        assert!(!record.exists());
+        // Found by its id and creation time, whatever its file is called now; not by a wrong
+        // time. Windows names a process after its file as it is called now: `stop` looks for
+        // the background run under the names an update gives it as well.
         assert!(crate::platform::Held::open_created(pid, created).is_some());
         assert!(crate::platform::Held::open_created(pid, created + 1).is_none());
-        // Windows names a process after its file as it is called now: the background run an
-        // update moved aside is no longer `rex-duo-helperw.exe`, and `stop` looks for it under
-        // the names an update gives it as well.
         assert!(crate::platform::Held::open(pid, &[WINDOWS_RUNNER]).is_none());
         assert!(crate::platform::hold_matching(&crate::logon::runner_file).iter().any(|h| h.pid() == pid));
-        // Put back while it runs: it takes its name again, the new one waits to be removed.
-        roll_back(&place).unwrap();
-        assert!(child.try_wait().unwrap().is_none());
-        assert!(std::fs::read(dir.join(WINDOWS_RUNNER)).unwrap().starts_with(b"MZ"));
+        // What the update left can't all go while that program runs from it; it goes after.
+        assert!(clear_leftovers_now(&place, &state, &|| {}).is_err());
         let _ = child.kill();
         let _ = child.wait();
         assert!(held.ended_within(Duration::from_secs(5)));
-        remove_previous(&place).unwrap();
+        assert!(clear_leftovers_now(&place, &state, &|| {}).unwrap());
         assert!(place.windows_leftovers().is_empty());
+
+        // A new background run that runs but does not report in: it is moved aside, still
+        // running, and the previous one takes its name back.
+        std::fs::write(dir.join(WINDOWS_CONSOLE), "old console").unwrap();
+        std::fs::write(dir.join(WINDOWS_RUNNER), "old runner").unwrap();
+        std::fs::write(&downloads[0], "new console").unwrap();
+        std::fs::copy(&ping, &downloads[1]).unwrap();
+        let ping_sha = sha256_hex(&std::fs::read(&ping).unwrap());
+        let rec = pair::begin(&record, &dir, "0.8.2", [&downloads[0], &downloads[1]], [&new[0], &ping_sha], &mut pair::on_disk).unwrap();
+        let started = std::cell::RefCell::new(None);
+        let start = || {
+            if started.borrow().is_none() {
+                *started.borrow_mut() = Some(spawn(dir.join(WINDOWS_RUNNER)));
+            }
+            true
+        };
+        let run = pair::Run { stop: &|| false, start: &start, running_version: &|| None, wait: Duration::from_millis(200), poll: Duration::from_millis(50) };
+        let e = pair::finish(&record, &rec, &run, &mut pair::on_disk).unwrap_err();
+        assert!(e.contains("previous version was put back"), "{e}");
+        assert_eq!((read(dir.join(WINDOWS_CONSOLE)), read(dir.join(WINDOWS_RUNNER))), ("old console".into(), "old runner".into()));
+        let mut new_run = started.borrow_mut().take().unwrap();
+        assert!(new_run.try_wait().unwrap().is_none(), "it runs on, aside");
+        let aside = dir.join(format!("rex-duo-helperw.exe.failed-{}", std::process::id()));
+        assert_eq!(std::fs::read(&aside).unwrap(), std::fs::read(&ping).unwrap());
+        assert!(!record.exists());
+        let _ = new_run.kill();
+        let _ = new_run.wait();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(clear_leftovers_now(&place, &state, &|| {}).unwrap());
         std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_dir_all(state).unwrap();
     }
 
-    /// A file another program holds open without delete sharing can't be moved: the move is
-    /// tried for a while, then the swap puts back what it moved.
+    /// A file another program holds open without delete sharing can't be replaced or moved:
+    /// each step is tried for a while, then the update ends with nothing installed changed.
     #[cfg(windows)]
     #[test]
-    fn windows_swap_waits_for_a_file_held_open_then_puts_everything_back() {
+    fn windows_update_waits_for_a_file_held_open_then_leaves_the_programs_as_they_were() {
         use std::os::windows::fs::OpenOptionsExt;
         let dir = temp("winheld");
-        let place = windows_place(&dir, "old console", "old runner");
-        let staged = [dir.join("c"), dir.join("r")];
-        std::fs::write(&staged[0], "new console").unwrap();
-        std::fs::write(&staged[1], "new runner").unwrap();
+        let state = temp("winheld-state");
+        windows_place(&dir, "old console", "old runner");
+        let record = state.join(pair::RECORD_FILE);
+        let downloads = [dir.join("c"), dir.join("r")];
+        let download = || {
+            std::fs::write(&downloads[0], "new console").unwrap();
+            std::fs::write(&downloads[1], "new runner").unwrap();
+        };
+        let new = [sha256_hex(b"new console"), sha256_hex(b"new runner")];
+        download();
         // Read sharing only, as a scanner might hold it.
-        let holder = std::fs::OpenOptions::new().read(true).share_mode(1).open(dir.join(WINDOWS_RUNNER)).unwrap();
+        let holder = std::fs::OpenOptions::new().read(true).share_mode(1).open(dir.join(WINDOWS_CONSOLE)).unwrap();
         let began = Instant::now();
-        let e = swap_windows([&staged[0], &staged[1]], &place, &mut |a, b| crate::platform::move_file(a, b)).unwrap_err();
+        let e = pair::begin(&record, &dir, "0.8.1", [&downloads[0], &downloads[1]], [&new[0], &new[1]], &mut pair::on_disk).unwrap_err();
         assert!(began.elapsed() >= Duration::from_secs(4), "{:?}", began.elapsed());
-        assert!(e.contains("rex-duo-helperw.exe") && !e.contains("put back"), "{e}");
+        assert!(e.contains("rex-duo-helper.exe") && !e.contains("put back"), "{e}");
         assert_eq!((read(dir.join(WINDOWS_CONSOLE)), read(dir.join(WINDOWS_RUNNER))), ("old console".into(), "old runner".into()));
-        assert_eq!(names_in(&dir), ["c", "r", WINDOWS_CONSOLE, WINDOWS_RUNNER]);
-        // Let go of within the wait: the move goes through.
+        assert!(!record.exists());
+        // Let go of within the wait: the update goes through.
         let release = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(700));
             drop(holder);
         });
-        let holder2 = std::fs::OpenOptions::new().read(true).share_mode(1).open(dir.join(WINDOWS_CONSOLE)).unwrap();
-        let release2 = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(700));
-            drop(holder2);
-        });
-        swap_windows([&staged[0], &staged[1]], &place, &mut |a, b| crate::platform::move_file(a, b)).unwrap();
+        download();
+        pair::begin(&record, &dir, "0.8.1", [&downloads[0], &downloads[1]], [&new[0], &new[1]], &mut pair::on_disk).unwrap();
         release.join().unwrap();
-        release2.join().unwrap();
-        assert_eq!((read(dir.join(WINDOWS_CONSOLE)), read(dir.join(WINDOWS_RUNNER))), ("new console".into(), "new runner".into()));
+        assert_eq!(read(dir.join(WINDOWS_CONSOLE)), "new console");
         std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_dir_all(state).unwrap();
     }
 
     #[cfg(unix)]
@@ -4738,7 +4659,7 @@ mod tests {
         let needle = concat!("Rex ", "DUO");
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut seen = 0;
-        let files = [src.clone(), src.join("platform")].map(|dir| std::fs::read_dir(dir).unwrap());
+        let files = [src.clone(), src.join("platform"), src.join("update")].map(|dir| std::fs::read_dir(dir).unwrap());
         for entry in files.into_iter().flatten() {
             let path = entry.unwrap().path();
             if path.is_dir() {

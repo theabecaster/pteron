@@ -60,7 +60,7 @@ mod tests {
     fn the_name_is_spelled_out_in_this_file_alone() {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut found = vec![];
-        let files = [src.clone(), src.join("platform")].map(|dir| std::fs::read_dir(dir).unwrap());
+        let files = [src.clone(), src.join("platform"), src.join("update")].map(|dir| std::fs::read_dir(dir).unwrap());
         for entry in files.into_iter().flatten() {
             let path = entry.unwrap().path();
             if path.extension().is_some_and(|e| e == "rs") {

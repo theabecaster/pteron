@@ -97,6 +97,12 @@ pub fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::rename(from, to)
 }
 
+/// `move_file`: a rename replaces `to` in one step. Windows has its own, which refuses to
+/// replace the file of a program that runs.
+pub fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::rename(from, to)
+}
+
 /// Lets everyone read the open `file`, and only its owner change it, whatever the umask.
 #[cfg(any(target_os = "macos", test))]
 pub fn make_readable(file: &File) -> std::io::Result<()> {

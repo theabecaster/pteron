@@ -301,6 +301,31 @@ pub fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Gives the file `from` the name `to` in one step, replacing the file called `to` if there is
+/// one, so that `to` names one file or the other at every moment (`MoveFileExW`, replace and
+/// write-through). Windows refuses to replace the file of a program that runs
+/// (`ERROR_ACCESS_DENIED`): that comes back at once, for the caller to move that file aside
+/// first. A move refused for sharing (a virus scanner or the indexer holding either file for
+/// a moment) is tried again for up to `MOVE_PATIENCE`.
+pub fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    use windows_sys::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
+    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH};
+    let (from_w, to_w) = (wide(from.as_os_str()), wide(to.as_os_str()));
+    let end = std::time::Instant::now() + MOVE_PATIENCE;
+    loop {
+        // Safe: both names end in NUL and outlive the call.
+        if unsafe { MoveFileExW(from_w.as_ptr(), to_w.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) } != 0 {
+            return Ok(());
+        }
+        let e = std::io::Error::last_os_error();
+        let held = [ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION].map(|c| c as i32).contains(&e.raw_os_error().unwrap_or(0));
+        if !held || std::time::Instant::now() >= end {
+            return Err(e);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// A file's readers come from its folder on Windows: there is nothing to change.
 #[cfg(test)]
 pub fn make_readable(_file: &File) -> std::io::Result<()> {

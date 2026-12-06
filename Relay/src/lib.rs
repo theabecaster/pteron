@@ -146,6 +146,13 @@ struct RunOptions {
 pub fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
+    // An update of Windows's programs that was ended half-way is settled before anything else
+    // runs, except by the update's own finisher, which carries the update on.
+    #[cfg(windows)]
+    if args.first().map(String::as_str) != Some("finish-update") {
+        recover_update(&args, true);
+    }
+
     // The Mac app opened without a command: by hand (start in the background, one dialog), or
     // by the phone app's setup (the same without a dialog).
     #[cfg(target_os = "macos")]
@@ -340,6 +347,12 @@ fn forget(args: &[String]) -> i32 {
 #[cfg(windows)]
 pub fn background() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // When the update that was ended half-way is undone, this program may be the version taken
+    // out: the installed one is started in its place, with the same arguments.
+    if let Some(update::Recovered { runner: Some(runner), .. }) = recover_update(&args, false) {
+        let _ = platform::start_detached(&runner, &args);
+        std::process::exit(0);
+    }
     let code = match args.split_first() {
         Some((first, rest)) if first == "run" => {
             let mut rest = rest.to_vec();
@@ -359,6 +372,23 @@ pub fn background() {
         _ => 2,
     };
     std::process::exit(code);
+}
+
+/// Makes Windows's two programs one version again after an update that was ended half-way
+/// (`update::recover`), in the state folder `--state-dir` names or the usual one. What it did
+/// goes to the log, and to the error stream when `to_console`.
+#[cfg(windows)]
+fn recover_update(args: &[String], to_console: bool) -> Option<update::Recovered> {
+    let state_dir = args.windows(2).find(|w| w[0] == "--state-dir").map(|w| expand(&w[1])).unwrap_or_else(default_state_dir);
+    let recovered = update::recover(&state_dir)?;
+    // As `info!` writes it: the log is set up later, if at all.
+    if let Ok(mut log) = std::fs::OpenOptions::new().append(true).open(default_log_file()) {
+        let _ = std::io::Write::write_all(&mut log, format!("{} {}\n", util::now_iso(), recovered.message).as_bytes());
+    }
+    if to_console {
+        eprintln!("{BEACON}: {}", recovered.message.trim_start_matches("update: "));
+    }
+    Some(recovered)
 }
 
 fn runtime() -> tokio::runtime::Runtime {

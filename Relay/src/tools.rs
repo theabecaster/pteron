@@ -152,7 +152,7 @@ mod tests {
         let needle = ["Command::", "new"].concat();
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut seen = 0;
-        let files = [src.clone(), src.join("platform")].map(|dir| std::fs::read_dir(dir).unwrap());
+        let files = [src.clone(), src.join("platform"), src.join("update")].map(|dir| std::fs::read_dir(dir).unwrap());
         for entry in files.into_iter().flatten() {
             let path = entry.unwrap().path();
             if path.extension().is_none_or(|e| e != "rs") {
