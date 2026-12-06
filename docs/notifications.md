@@ -289,7 +289,7 @@ them again.
 ## While the app is closed: Pteron Beacon
 
 Rex has no push support, so `Relay/` builds Pteron Beacon (`rex-duo-helper`), one Rust program
-for macOS and Linux. It connects to the local Rex as a client named `rex-push-relay`, watches
+for macOS, Linux and Windows. It connects to the local Rex as a client named `rex-push-relay`, watches
 every session and sends pushes to registered phones through the push gateway. Each machine with
 a Rex server runs its own. It is event driven, with no polling while connected, and updates
 itself from GitHub releases ([helper.md](helper.md)). [Relay/README.md](../Relay/README.md) is

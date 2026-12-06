@@ -186,8 +186,19 @@ for attention. While the app is open, these show as a short banner at the top fo
 aren't looking at. While it is closed, they arrive as iPhone notifications.
 
 To get notifications while the app is closed, each computer needs Pteron Beacon, a small
-program that runs on Mac and Linux computers and keeps itself up to date. After you add a
-computer, Pteron offers to install Beacon on it; tap **Install**.
+program that runs on Mac, Linux and Windows computers and keeps itself up to date. After you add
+a computer, Pteron offers to install Beacon on it; tap **Install**.
+
+On Windows, Beacon needs 64-bit Windows 10 (version 1809 or later) or Windows 11 on an Intel or
+AMD processor. Pteron doesn't offer it on Windows on Arm yet. To install it by hand, run this in
+PowerShell or a Rex tab:
+
+```powershell
+irm https://github.com/theabecaster/pteron/releases/download/helper-latest/install.ps1 | iex
+```
+
+[docs/helper.md](docs/helper.md) has the steps by hand for every computer, and how to remove
+Beacon.
 
 Everything else is in Settings → Notifications:
 

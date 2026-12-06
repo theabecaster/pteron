@@ -4,8 +4,8 @@ An iOS remote for Rex, a terminal multiplexer. The app connects to a Rex server'
 terminal data stream over the server's Tailscale HTTPS address, draws panes with libghostty-vt and
 its own Metal renderer, and creates, splits, resizes and types into real Rex sessions. It is built
 for the iPhone Duo and works on any iPhone and iPad. `Relay/` holds Pteron Beacon, a Rust program for
-macOS and Linux that sends push notifications for Rex events, and `Gateway/` the Cloudflare Worker
-that passes them to Apple.
+macOS, Linux and Windows that sends push notifications for Rex events, and `Gateway/` the
+Cloudflare Worker that passes them to Apple.
 
 Stack: Swift 6 language mode, SwiftUI + UIKit, iOS 18, Xcode 27.2, XcodeGen, libghostty-vt (a
 static xcframework built locally), Swift Testing and XCTest. No other app dependencies. Beacon
@@ -89,8 +89,10 @@ stays fixed: App Store Connect and the APNs topic depend on it.
 - `PteronTests`: app tests, run in the simulator. Beacon tests live in `Relay/src`.
 - `Gateway/`: the push gateway. It holds the APNs key and the phones' APNs tokens; a Beacon holds
   only a per-phone secret (`Gateway/README.md`). `Relay/release.sh` publishes Beacon releases and
-  `Relay/setup.sh` is the installer: the app runs it in a tab on the computer to install the
-  Beacon from the phone, and it is published as `install.sh` for a manual install (docs/helper.md).
+  `Relay/setup.sh` is the Mac and Linux installer: the app runs it in a tab on the computer to
+  install the Beacon from the phone, and it is published as `install.sh` for a manual install.
+  Windows's installer is `Relay/install.ps1`, published as itself; the app runs it through
+  `Relay/install-bootstrap.ps1` (docs/helper.md).
 - `Brand/`: the brand art under neutral names: the app's and Beacon's icons (Icon Composer
   documents), the launch art and its outline, the glyph, and `make-launch-art.swift`, which
   writes the launch image and `Pteron/App/LaunchArt.swift` from them.
@@ -147,9 +149,10 @@ cargo test --manifest-path Relay/Cargo.toml       # helper: push policy, payload
   TestFlight uploads run on a build Mac (`scripts/testflight.sh`) or on GitHub (the `TestFlight`
   workflow, for when the build Macs are busy).
 - CI (`.github/workflows/ci.yml`) runs RexKit, RexGlance and app tests on GitHub's `xcode-27` runner
-  (job `build`), and the brand check and `cargo test` on Linux (job `helper`), for pushes to main
-  and pull requests. Fork pull requests run only after the owner approves them. The owner and their
-  agents may merge straight to main (admin bypass) after building and testing locally; don't wait on CI.
+  (job `build`), the brand check and `cargo test` on Linux (job `helper`), and `cargo test` and
+  install.ps1's test on Windows (job `helper-windows`), for pushes to main and pull requests.
+  Fork pull requests run only after the owner approves them. The owner and their agents may merge
+  straight to main (admin bypass) after building and testing locally; don't wait on CI.
 
 ## Debug launch arguments
 

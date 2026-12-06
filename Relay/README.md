@@ -37,8 +37,10 @@ Any client of the Rex server can call Beacon's actions, so two things guard them
   server did not identify (`anonymous`) is refused everything. A registration belongs to the
   identity that made it; "What the app must do" lists what each action allows.
 
-One Rust program, `rex-duo-helper`, runs on macOS and Linux. On a Mac it ships inside
-**Pteron Beacon.app**, whose only executable is that same binary.
+One Rust program, `rex-duo-helper`, runs on macOS, Linux and Windows (from 0.8.0). On a Mac it
+ships inside **Pteron Beacon.app**, whose only executable is that same binary. On Windows it is
+two programs from the one crate, `rex-duo-helper.exe` and `rex-duo-helperw.exe` (Running in the
+background).
 
 ## Install
 
@@ -170,7 +172,7 @@ Logs: `journalctl --user -u rex-duo-helper`.
 The same three commands work on a Mac (from
 `/Applications/Pteron Beacon.app/Contents/MacOS/rex-duo-helper`).
 
-**By hand, Windows (in progress: no release ships it yet)**
+**By hand, Windows**
 
 In PowerShell or a Rex tab, `install.ps1` (this folder; published beside each release and on
 `helper-latest`) does what `install.sh` does on Linux:
@@ -226,7 +228,7 @@ Before each connection attempt, in order:
 3. `rex --autostart=false server status --json` (never starts a server): its `endpoint`, else
    its Tailscale HTTPS URL (over TLS).
 
-Windows (in progress) has no socket file to look for. After
+Windows has no socket file to look for. After
 `REX_SERVER` it asks `rex.com --autostart=false --timeout 3s server status --json` (`rex.com`
 is the console CLI, `rex.exe` the app; looked for on `PATH`, in
 `%LOCALAPPDATA%\Superlogical\Rex`, in WinGet's Links and in `%ProgramFiles%\Rex Server`), then
@@ -248,7 +250,7 @@ how Pteron knows it.
   helper. A LaunchAgent under an earlier label, `….rexduo.beacon` or `….rexduo.helper`, is moved
   to this one (`src/label.rs`; docs/helper.md, Mac). Log: `~/Library/Logs/Rex DUO Helper.log` (rotated at 1 MB).
 - **Linux:** `~/.config/systemd/user/rex-duo-helper.service`, `Restart=on-failure`, `Nice=5`.
-- **Windows (in progress):** two programs from one crate. `rex-duo-helper.exe` is the console
+- **Windows:** two programs from one crate. `rex-duo-helper.exe` is the console
   program: the commands, `install`, `status`, `uninstall`, `doctor`. `rex-duo-helperw.exe`
   (`src/bin/rex-duo-helperw.rs`) is the same `run` built as a windows-subsystem program, so
   Windows never gives it a console window; it always logs to
@@ -570,7 +572,7 @@ changes; a new folder name is then added to the list of allowed names. Every
 reader takes each entry of `assets` that has a `url` under the releases prefix, a `sha256` and
 a `size`, whatever its name, and picks its own by name.
 
-- `windows_install_url`, `windows_install_sha256` (from the first release with Windows):
+- `windows_install_url`, `windows_install_sha256` (from 0.8.0, the first release with Windows):
   that release's `install.ps1` under `helper-v<version>` and its SHA-256, which the phone app's
   bootstrap checks before it runs the script. Top-level fields, not entries of `assets`, since
   every Beacon takes each entry there as a file of its own.
@@ -629,9 +631,9 @@ status.
 cd Relay
 cargo test                         # policy, payload, gateway, devices, identity, authorization, updates; ~2 s
 cargo run -- run --dry-run         # foreground relay, logs pushes instead of sending them
-./package.sh                       # Mac app (sign, notarize, staple) + Linux binaries
+./package.sh                       # Mac app (sign, notarize, staple) + Linux binaries + Windows programs
 ./package.sh --no-notarize         # sign only, for a quick local test
-./package.sh --mac-only | --linux-only
+./package.sh --mac-only | --linux-only | --windows-only
 ```
 
 Building needs no key and no secret: `cargo build` is all there is. The one thing compiled in
@@ -686,7 +688,7 @@ The copies for a run by hand on a Mac come from the `install.sh` its copy of `re
 wrote. `setup.sh` itself has no setting that moves a
 download, skips a check or changes a key, and the tests check that.
 
-**Windows (in progress).** `./package.sh --windows-only` (or a full `./package.sh`) builds both
+**Windows.** `./package.sh --windows-only` (or a full `./package.sh`) builds both
 programs as `dist/rex-duo-helper-windows-x86_64.exe` and `dist/rex-duo-helper-windows-x86_64-run.exe`,
 with `dist/windows-build.txt`, their version and hashes, and `release.sh` signs them like the Linux binaries once that note matches them and `Cargo.toml` (docs/release.md). By hand: built from a Mac with `cargo-xwin`, for `x86_64-pc-windows-msvc`,
 the target Rust and Windows treat as the main one (and the one a native `cargo test` on a
@@ -1588,7 +1590,7 @@ There is no switch.
 question is held, and every 30 s while a Rex desktop app runs here and a phone has a presence
 key; anything unknown means not at the desk:
 
-- macOS only. On Linux nothing is known, so pushes go out as before.
+- macOS only. On Linux and Windows nothing is known, so pushes go out as before.
 - Input within the last 5 minutes (IOHIDSystem's `HIDIdleTime`, no permission needed).
 - The window server gives a session (`CGSessionCopyCurrentDictionary`), the screen is not
   locked, this user has the console (not switched away from), and the main display is awake
@@ -1738,6 +1740,10 @@ rex kill zz-push-test
 # Mac: launchctl kickstart gui/$(id -u)/dev.abrahamgonzalez.rexduo.agent
 # Linux: systemctl --user start rex-duo-helper
 ```
+
+On Windows, `.\rex-duo-helper.exe uninstall` stops the background Beacon and
+`.\rex-duo-helper.exe install` starts it again; `install --dry-run --session <id>` runs it in the
+background as a dry run of one session instead.
 
 The dry run logs one `AGENT_BLOCKED` and one `NOTICE` push, and sends nothing to the gateway. `rex client list` shows Beacon as
 `rex-push-relay` over unix.

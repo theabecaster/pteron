@@ -16,8 +16,9 @@ The app and its extensions use `Packages/RexGlance`, which uses nothing of ours.
 | `PteronWatch`, `PteronWatchWidgets` (watch app and its extension) | the agents on the wrist: the snapshot the phone sent, the complications, and Enter or Interrupt for a waiting agent, sent to the phone after a confirmation ([glance.md](glance.md), The watch) | import RexKit, app code or the engine; connect to anything; send the phone anything but a confirmed action |
 | `PteronWidgets` (app extension) | the agents widget (Home Screen and Lock Screen), the controls for Control Center, the Lock Screen and the Action button, and `OpenLinkIntent`, which the app compiles too | import RexKit, app code or the engine; connect to anything; write the snapshot (it only reads it) |
 
-`Relay/` is a separate Rust crate (Beacon, the push helper for macOS and Linux). It shares no
-code with the app; it speaks the same control protocol over Rex's Unix socket.
+`Relay/` is a separate Rust crate (Beacon, the push helper for macOS, Linux and Windows). It
+shares no code with the app; it speaks the same control protocol over Rex's Unix socket, or its
+named pipe on Windows.
 
 Targets (`project.yml`): `Pteron` (the app; it embeds `PteronWidgets`, so every build and test
 of the app builds the extension, and `PteronWatch`, which embeds `PteronWatchWidgets`),

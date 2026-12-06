@@ -8,7 +8,8 @@ The repository holds three programs:
 
 - `Pteron/`, `Packages/`, `PteronWidgets/` and `PteronWatch/`: the iOS app, its widgets and its
   watch app (Swift, SwiftUI and UIKit).
-- `Relay/`: Pteron Beacon, which sends push notifications from a computer (Rust).
+- `Relay/`: Pteron Beacon, which sends push notifications from a Mac, Linux or Windows computer
+  (Rust).
 - `Gateway/`: the push gateway that passes them to Apple (TypeScript on Cloudflare Workers).
 
 ## The name and the brand art
@@ -102,13 +103,16 @@ covers the layers, the data flow and where new code goes. The other documents:
 
 ## CI
 
-`.github/workflows/ci.yml` runs two jobs, both on GitHub's own machines. The owner's Macs are not
+`.github/workflows/ci.yml` runs three jobs, all on GitHub's own machines. The owner's Macs are not
 used.
 
 - `build`: RexKit and RexGlance tests, the engine build and the app tests, on GitHub's `xcode-27`
   macOS runner (Xcode 27.2), for every push to main, pull request and manual run. The built engine
   is cached, keyed on its pins and patches, so it builds again only when they change.
 - `helper`: the brand check and `cargo test` on GitHub's Linux runner.
+- `helper-windows`: `cargo test` and the self-test of Windows's installer
+  (`Relay/tests-setup/install-ps1-test.ps1`, under Windows PowerShell 5.1) on GitHub's Windows
+  runner.
 
 Pull requests from forks run only after the owner approves them.
 

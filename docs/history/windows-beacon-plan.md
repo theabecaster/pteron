@@ -1,3 +1,12 @@
+# Beacon on Windows: the plan and its history
+
+Beacon runs on Windows from 0.8.0. This is the plan it was built from, kept for its
+reasoning and its findings; where it and the code differ, the code and
+[helper.md](../helper.md) (Windows) hold. It opens with the three versions of the plan, newest
+first (v3 holds where they differ). Then come, in the order they happened, the probes of Rex
+for Windows ("Probe results", "Slice E probe"), the plan of the app's Windows flow, its review
+fixes, and the risks that were accepted ("Residual risks").
+
 # windows-beacon: plan v3 FINAL (2026-11-20, after the independent final review). v3 SUPERSEDES v2 and v1 where they conflict
 
 ## v3 changes
@@ -421,11 +430,11 @@ How the runner uses it:
 5. Owner: should the "How" sheet show the `irm` line on Windows on Arm? install.ps1 does install x64 Beacon on Windows 11 on Arm.
 
 ### Critical Files for Implementation
-- /Users/theabecaster/pteron/Pteron/State/HelperRelease.swift
-- /Users/theabecaster/pteron/Pteron/State/HelperSetup.swift
-- /Users/theabecaster/pteron/Pteron/State/HelperSetupRunner.swift
-- /Users/theabecaster/pteron/Pteron/State/NotificationStatus.swift
-- /Users/theabecaster/pteron/.claude/worktrees/windows-beacon/Relay/install-bootstrap.ps1 (the contract; it gets bundled through /Users/theabecaster/pteron/project.yml)
+- Pteron/State/HelperRelease.swift
+- Pteron/State/HelperSetup.swift
+- Pteron/State/HelperSetupRunner.swift
+- Pteron/State/NotificationStatus.swift
+- Relay/install-bootstrap.ps1 (the contract; it gets bundled through project.yml)
 ## Lead decisions (2026-12-06)
 
 1. `process` shape, `shell` field, powershell path (open questions 1-3): the builder probes them first on gamedesk in its own `zz-…` session (read `process` of its own block while a test program runs; no other session). The gate keeps its intent (the foreground is `rex-duo-helper.exe`, a direct child of this block's own PowerShell, stable pid/generation, abort on `process_changed`) but is fitted to the real field shape. A field Rex never sends is dropped from the gate only if the remaining checks still bind the program to this block; record the captured shape in the plan's Probe results.

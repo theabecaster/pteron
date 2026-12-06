@@ -10,8 +10,9 @@ Works with Rex by Superlogical. Not affiliated.
 
 After you add a computer, Pteron offers to install Beacon on it: tap **Install**. The same
 offer is in Settings → Notifications. Pteron opens a tab on the computer, which downloads the
-Beacon, checks it and starts it; nothing runs as an administrator. It needs a Mac or Linux
-computer you own with a recent Rex. To install by hand instead:
+Beacon, checks it and starts it; nothing runs as an administrator. It needs a computer you own
+with a recent Rex: a Mac, Linux, or 64-bit Windows on an Intel or AMD processor. To install by
+hand instead:
 
 ## Mac
 
@@ -92,11 +93,11 @@ d1e43955a1b3265e765b2f4a68b7092073456e1dad63c2dacb8632250e884b1e  install.sh
 ```
 <!-- /install-sha -->
 
-## Windows (in progress)
+## Windows
 
-No release ships Beacon for Windows yet. What follows is how it installs and runs once a release
-does. The phone offers it on 64-bit Windows on an Intel or AMD processor; until the release list
-has Windows's programs, its install sheet says Beacon isn't available for that computer yet.
+Beacon runs on Windows from version 0.8.0. The phone offers it on 64-bit Windows on an Intel or
+AMD processor. On Windows on Arm it says Beacon isn't available there yet; the command below
+still installs it on Windows 11 on Arm.
 
 Beacon for Windows needs 64-bit Windows 10 version 1809 or later (Windows 11 on Arm runs it
 under x64 emulation; Windows 10 on Arm can't) and Rex for Windows. Nothing runs as an
@@ -161,6 +162,15 @@ folder of your own) and run `.\rex-duo-helper.exe install` there.
 **WSL.** Beacon for Windows works with Rex for Windows. For a Rex server inside WSL, install the
 Linux Beacon inside WSL (Linux, above).
 
+**Not on Windows yet.** Beacon for Windows doesn't share a dev server with the phone's browsers
+(Opening a dev server in the phone's browser, below). It can't tell whether someone sits at the
+PC, so sitting there doesn't hold pushes back (Relay/README.md, Desk presence).
+
+How Windows support was planned and built is in
+[history/windows-beacon-plan.md](history/windows-beacon-plan.md): what probes of Rex for
+Windows found ("Probe results" and "Slice E probe") and the risks that were accepted ("Residual
+risks").
+
 ### The app's bootstrap
 
 Pteron (from the version that offers Windows) runs the same script. It checks the signed release
@@ -218,7 +228,8 @@ Before a new version replaces the running one, Beacon checks it:
 - the list of releases is signed with the project's release key;
 - the download has the size and SHA-256 that list names;
 - on a Mac, the app is signed by the project's Apple developer team and notarized by Apple; on
-  Linux, the binary carries its own signature from the release key.
+  Linux and Windows, each program carries its own signature from the release key. Windows
+  takes its two programs together, or neither.
 
 If the new version doesn't start, Beacon puts the previous one back.
 
@@ -232,10 +243,10 @@ one that never shipped, and every reader ignores it.
 From 0.7.0. Pteron shows a dev server's page inside the app. For "Open in Browser", which
 opens the page in Safari or any other browser on the phone, the computer's Beacon shares the
 server's port with that phone for as long as it is used. This works only on a computer that
-runs the regular Tailscale app, signed in to the same tailnet as the phone; on any other
-computer the app does not offer it: Beacon's status answer says whether a share could
-work (`share_possible`), which it finds out by asking the Tailscale app at most once a
-minute.
+runs the regular Tailscale app, signed in to the same tailnet as the phone, and not on Windows
+yet; on any other computer the app does not offer it: Beacon's status answer says whether a
+share could work (`share_possible`), which it finds out by asking the Tailscale app at most once
+a minute.
 
 What a share exposes, and to whom:
 
