@@ -373,12 +373,17 @@ as it was:
    releases prefix.
 5. Download this platform's file (`linux-x86_64`, `linux-aarch64`; on a Mac
    `macos-app`, else `macos-universal-beacon`, else `macos-universal`: the newest entry the list has) into
-   the folder of the installed helper. The transfer stops at the size the manifest gives (and
+   the folder of the installed helper. Windows takes two files, `windows-x86_64` (the console
+   program `rex-duo-helper.exe`) and `windows-x86_64-run` (the background program
+   `rex-duo-helperw.exe`), and updates only when the list has both; a Windows on Arm computer
+   runs the x64 programs and takes the same two. The transfer stops at the size the manifest gives (and
    at 64 MB whatever it says); the file is kept only if its size and SHA-256 match.
 6. The platform's own check:
-   - **Linux:** the detached signature `<file>.sig`, from a trusted key, over the text
+   - **Linux and Windows:** the detached signature `<file>.sig`, from a trusted key, over the text
      `rex-duo-helper|<version>|<platform>|<sha256>`. It names the version and the platform, so a
-     signed file can't be served as another version or for another architecture.
+     signed file can't be served as another version or for another architecture. Each
+     Windows program is checked against its own entry's name, so the console program can't
+     be served as the background one. Both pass every check before either is moved.
    - **Mac:** unzip with `ditto` into a scratch folder only this account can open. That folder
      must then hold one entry and no more, a real folder (not a link) whose name is on the
      list of allowed names (`Pteron Beacon.app`, `Rex DUO Beacon.app`, `Rex DUO Helper.app`:
@@ -392,7 +397,12 @@ as it was:
 7. Swap. Linux: the current binary stays as `rex-duo-helper.previous` and the new one is
    renamed into place. Mac: the current app, under any of its names, moves to
    `Pteron Beacon.previous.app` beside it and the new one becomes `Pteron Beacon.app`,
-   whatever folder name the zip gave it. The
+   whatever folder name the zip gave it. Windows: each installed program is renamed to
+   `<name>.previous` (Windows lets a running program's file be renamed, not replaced), then
+   each new one is moved into place (`MoveFileExW`, replace and write-through, waiting up to
+   5 s while another program holds the file open). If any of the four moves fails, the ones
+   done are undone, so both programs stay of one version. A `.previous` that an earlier update
+   left stops it before anything moves. The
    previous version stays there until step 8 has
    confirmed the new one. Nothing downloaded has run up to here.
 8. Restart the background service (`systemctl --user restart`, `launchctl kickstart -k`; when
@@ -407,6 +417,18 @@ as it was:
    transient systemd unit (`systemd-run --user`), or on a Mac as a launchd job of its own
    (`dev.abrahamgonzalez.rexduo.helper.update`, loaded from a one-shot plist in the state
    folder). A version that was rolled back is not tried again by the timer.
+   **Windows:** the new console program does this step, started outside Beacon's job (as
+   `start_detached`) with only plain words for arguments: `finish-update --version V --old-pid
+   P --old-created C`. It holds the old background program by its process id and creation
+   time, asks it to stop (its stop event), ends it if it has not after 15 s, then starts the
+   background run the way logon does (the task, or the `Run` entry as written) and waits up
+   to 20 s for the new version in `status.json`. If it doesn't come, both programs are put
+   back: each new one moves to `<name>.failed-<pid>`, each `.previous` back to its name, and
+   the old version is started again. The finisher can't delete files it runs from, so the
+   background run removes `.previous` and `.failed-*` once it is up and no update holds
+   `update.lock` (at once, then after 1, 5 and 30 minutes). Windows names a renamed running
+   program by its new file name, so `stop` and `uninstall` look for the background program
+   under those names too (`logon::runner_file`).
 
 One update runs at a time (`update.lock` in the state folder holds the pid; a lock whose
 process is gone is taken over). An update that failed or timed out leaves no lock behind, so
@@ -449,7 +471,8 @@ writes one line to the log. The start that the way back causes leaves it at that
  "expires_at": "2027-11-17T12:00:00Z", "next_key": null, "assets": {"linux-x86_64": {"url": "…", "sha256": "…", "size": 1}}}
 ```
 
-`assets` has five entries: `linux-x86_64`, `linux-aarch64`, and the Mac app three times, the
+`assets` has five entries (seven with Windows's two, `windows-x86_64` and
+`windows-x86_64-run`): `linux-x86_64`, `linux-aarch64`, and the Mac app three times, the
 same bundle under each folder name it has had: `macos-universal` (`Rex-DUO-Helper.zip`, as
 `Rex DUO Helper.app`, for the updater of version 0.3.0), `macos-universal-beacon`
 (`Rex-DUO-Beacon.zip`, as `Rex DUO Beacon.app`, for the updater of version 0.3.1) and
@@ -498,7 +521,8 @@ a `size`, whatever its name, and picks its own by name.
 Beacon doesn't update itself when it can't do so safely, and says why (`rex-duo-helper
 status`, Beacon's log): a `--dry-run`, a debug build or one run from a cargo `target`
 folder, a Mac Beacon that isn't running from `Pteron Beacon.app` (or a folder of one of its earlier names) or that macOS runs from a
-translocated copy, a Linux binary that isn't the installed `~/.local/bin/rex-duo-helper`, no
+translocated copy, a Linux binary that isn't the installed `~/.local/bin/rex-duo-helper`, a
+Windows program not named `rex-duo-helper.exe` or `rex-duo-helperw.exe`, no
 background service, a folder it can't write to, or a build whose `update-key.pub` holds only
 placeholders (32 zero bytes). With placeholders Beacon never asks GitHub for anything.
 
@@ -582,8 +606,9 @@ cargo xwin test --no-run --target x86_64-pc-windows-msvc              # the test
 
 `cargo xwin build` makes both programs, `rex-duo-helper.exe` and `rex-duo-helperw.exe`. On
 Windows `run` works in the foreground (`--dry-run` as everywhere) and `install`, `status`,
-`uninstall` and `doctor` run Beacon in the background (Running in the background); updates
-and the setup script say they are not supported there yet, and the port share is off
+`uninstall` and `doctor` run Beacon in the background (Running in the background), and
+updates work as on the other systems (Updates); the setup script says it is not supported
+there yet, and the port share is off
 (`platform::SHARES`). A test program built on a Mac and run elsewhere can't read the source
 tree (tests that read `env!("CARGO_MANIFEST_DIR")`); run them with `--skip` there, or natively.
 
@@ -612,7 +637,7 @@ set `ZIG=/path/to/zig` if zig isn't on PATH). The script:
 | `install --setup-nonce-file <path>` | For Pteron's setup: reads the setup code from that file, removes the file, and keeps the code for 30 minutes to answer `setup_challenge` ("What the app must do", 2). The file is a regular file of this user that no one else can open (no group or other permissions), at most 128 bytes: 64 lowercase hex digits, with or without one newline after them. Any other file is removed too, and the command is refused with exit status 2 before anything else changes. The code is never an argument. |
 | `install --setup-nonce-console` | Windows, for Pteron's setup, in place of `--setup-nonce-file`: prints `Setup code: ` to the error stream and reads the code typed into the console (`CONIN$`, even when the input is redirected) with the console's echo, line editing and Ctrl-C handling off, so nothing typed is shown. Enter ends it; Backspace takes a character back; Ctrl-C or Ctrl-Z cancels. Anything but 64 lowercase hex digits is refused with exit status 2 before anything changes, and the console's mode is put back however it ends (Ctrl-Break and closing the console too). Rex for Windows can't report a console's echo (`input_mode` is unsupported there), so the app types the code only while Rex reports `rex-duo-helper.exe` as the pane's foreground program. The code is kept as from a file. |
 | `install --dry-run [--session ID]…` | Windows: the background run is a dry run (`run --dry-run`), watching only those Rex sessions when `--session` is given. For trying the task on a computer: it sends nothing. |
-| `doctor` | Windows: checks Rex's pipe, how Beacon starts at logon, the state folder and the background program (Running in the background). |
+| `doctor` | Windows: checks Rex's pipe, how Beacon starts at logon, the state folder and the background program (Running in the background), and updates: whether this copy can update itself, a version that did not start, what an earlier update left, and the last `update --check`. |
 | `version` | Print the version. `version --json` prints `{"version":"x.y.z"}` and nothing else. Every installer that shipped reads that by its exact shape, so it never gains a field. |
 | `brand` | Print what the program is called, on one line (`brand::BEACON` in `src/brand.rs`). `package.sh` and `release.sh` name the Mac app and the release from it. |
 | `run` | Run in the foreground (what the service runs). |

@@ -121,6 +121,9 @@ Its log is `%LOCALAPPDATA%\Pteron Beacon\helper.log`, next to the registered pho
 other files. `uninstall` stops Beacon and removes the task and the Startup entry; it leaves the
 two programs and that folder, so delete them to remove Beacon completely and forget the phones.
 
+Beacon updates both programs itself, as on a Mac or Linux. If a new version does not start, it
+puts the previous one back. `doctor` says whether updates work and how the last one went.
+
 ## On the phone
 
 Settings → Notifications: one switch for notifications and one per computer. A computer's row
