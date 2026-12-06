@@ -109,7 +109,7 @@ enum PairingCopy {
     static func spoken(_ text: String) -> String {
         text.replacingOccurrences(of: " → ", with: ", ").replacingOccurrences(of: "`", with: "")
     }
-    /// Rex's own installation page, for Mac and Linux.
+    /// Rex's own installation page, for Mac, Windows and Linux.
     static let getRex = URL(string: "https://www.superlogical.com/rex/docs/installation")
 }
 

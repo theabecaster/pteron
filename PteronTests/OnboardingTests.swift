@@ -197,7 +197,7 @@ import Testing
         #expect(ChecklistCopy.tailscaleFirst
             == "First connect this \(DeviceWord.current) with Tailscale, a free private network for your own devices. The camera opens once it's on.")
         #expect(ChecklistCopy.rex == "Rex on your computer")
-        #expect(ChecklistCopy.rexDetail == "\(Brand.appName) shows your Rex sessions. Rex is a terminal app for Mac and Linux.")
+        #expect(ChecklistCopy.rexDetail == "\(Brand.appName) shows your Rex sessions. Rex is a terminal app for Mac, Windows and Linux.")
         #expect(ChecklistCopy.tailscale == "Connect this \(DeviceWord.current) with Tailscale")
         #expect(ChecklistCopy.rexTailscale == "Turn on Tailscale in Rex")
         #expect(ChecklistCopy.rexJoins == "Rex joins Tailscale by itself; the computer's Tailscale app isn't needed.")

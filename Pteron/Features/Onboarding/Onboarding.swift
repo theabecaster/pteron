@@ -36,7 +36,7 @@ enum ChecklistCopy {
     static let tailscaleFirst = "First connect this \(DeviceWord.current) with Tailscale, a free private network for your own devices. The camera opens once it's on."
 
     static let rex = "Rex on your computer"
-    static let rexDetail = "\(Brand.appName) shows your Rex sessions. Rex is a terminal app for Mac and Linux."
+    static let rexDetail = "\(Brand.appName) shows your Rex sessions. Rex is a terminal app for Mac, Windows and Linux."
     static let tailscale = "Connect this \(DeviceWord.current) with Tailscale"
     static let rexTailscale = "Turn on Tailscale in Rex"
     /// Markdown: commands in code type. Flags from `rex server tailscale on --help`.
