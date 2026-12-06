@@ -1,0 +1,854 @@
+//! Windows.
+//!
+//! Every system call here goes through `windows-sys`. The user is the SID in this process's
+//! token: files only this user can read carry a security descriptor that names that SID alone
+//! from the moment they exist, and the Rex server is trusted only when its process runs as it.
+
+use super::{Invocation, Os, Process, SocketCheck};
+use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::{Path, PathBuf};
+use std::ptr::{null, null_mut};
+use std::sync::OnceLock;
+use std::time::Duration;
+use windows_sys::Win32::Foundation::{
+    LocalFree, ERROR_ACCESS_DENIED, ERROR_PIPE_BUSY, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
+};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SetNamedSecurityInfoW, SDDL_REVISION_1,
+    SE_FILE_OBJECT,
+};
+use windows_sys::Win32::Security::{
+    GetAce, GetAclInformation, GetLengthSid, GetSecurityDescriptorDacl, GetTokenInformation, IsValidSid, TokenUser, ACE_HEADER, ACL,
+    ACL_SIZE_INFORMATION, AclSizeInformation, DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateDirectoryW, CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, CREATE_NEW, FILE_ATTRIBUTE_NORMAL,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    OPEN_ALWAYS, SECURITY_IDENTIFICATION,
+};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE,
+};
+
+/// The system this program was built for.
+pub const OS: Os = Os::Windows;
+
+// MARK: The user
+
+/// How this program names a user: the last part of the SID (its relative id, 1001 for the
+/// first local account). It only ever stands for this process's own user; checks that need
+/// the whole SID (a file's owner, the Rex server) compare the whole SID, here.
+pub type UserId = u32;
+
+/// The `uid` of a process whose user is not this one, or can't be read.
+pub const OTHER_USER: UserId = u32::MAX;
+
+/// The SID of this process's user, as the token holds it. None only when the token can't be
+/// read, which leaves every check that needs it refusing.
+fn own_sid() -> Option<&'static [u8]> {
+    static SID: OnceLock<Option<Vec<u8>>> = OnceLock::new();
+    // Safe: the pseudo handle of this process needs no closing and is always valid.
+    SID.get_or_init(|| token_sid(unsafe { GetCurrentProcess() })).as_deref()
+}
+
+/// The user SID of the process behind `process`, which has to allow querying its token.
+fn token_sid(process: HANDLE) -> Option<Vec<u8>> {
+    let mut token: HANDLE = null_mut();
+    // Safe: `token` is ours to write; it is closed by the OwnedHandle below.
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
+        return None;
+    }
+    // Safe: OpenProcessToken gave a handle that nothing else owns.
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    let mut len = 0u32;
+    // Safe: asks for the size only.
+    unsafe { GetTokenInformation(token.as_raw_handle(), TokenUser, null_mut(), 0, &mut len) };
+    if len == 0 {
+        return None;
+    }
+    // u64s, for the alignment TOKEN_USER needs.
+    let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+    // Safe: the buffer holds `len` bytes.
+    if unsafe { GetTokenInformation(token.as_raw_handle(), TokenUser, buf.as_mut_ptr().cast(), len, &mut len) } == 0 {
+        return None;
+    }
+    // Safe: the call wrote a TOKEN_USER at the start of the buffer, and its SID points into it.
+    let sid = unsafe { &*(buf.as_ptr() as *const TOKEN_USER) }.User.Sid;
+    sid_bytes(sid)
+}
+
+/// The bytes of the SID at `sid`.
+fn sid_bytes(sid: PSID) -> Option<Vec<u8>> {
+    // Safe: IsValidSid looks at the SID before its length is trusted.
+    if sid.is_null() || unsafe { IsValidSid(sid) } == 0 {
+        return None;
+    }
+    // Safe: a valid SID is GetLengthSid bytes long.
+    Some(unsafe { std::slice::from_raw_parts(sid as *const u8, GetLengthSid(sid) as usize) }.to_vec())
+}
+
+/// A SID in its text form, `S-1-5-21-…`.
+fn sid_text(sid: &[u8]) -> Option<String> {
+    let mut text: *mut u16 = null_mut();
+    // Safe: the SID is valid (it came from sid_bytes); the text is freed below.
+    if unsafe { ConvertSidToStringSidW(sid.as_ptr() as PSID, &mut text) } == 0 {
+        return None;
+    }
+    // Safe: the call gave a string ending in NUL.
+    let s = unsafe { wide_text(text) };
+    // Safe: the string was allocated with LocalAlloc.
+    unsafe { LocalFree(text.cast()) };
+    s.into_string().ok()
+}
+
+/// This user's SID as text: what names Rex's default pipe, `rex-<SID>`.
+pub fn user_sid() -> Option<String> {
+    sid_text(own_sid()?)
+}
+
+/// The user this process runs as.
+pub fn user_id() -> UserId {
+    own_sid().map_or(OTHER_USER - 1, relative_id)
+}
+
+/// The last sub-authority of a SID: its last four bytes.
+fn relative_id(sid: &[u8]) -> UserId {
+    sid.len().checked_sub(4).and_then(|at| sid[at..].try_into().ok()).map_or(OTHER_USER - 1, u32::from_le_bytes)
+}
+
+/// The SIDs that may open a private file besides its user, as root can on a Unix system:
+/// the system (`S-1-5-18`) and the administrators (`S-1-5-32-544`). A file in the user's
+/// own profile has both by default.
+const SYSTEM_SID: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0];
+const ADMINS_SID: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 0x20, 2, 0, 0];
+
+// MARK: Text
+
+/// `s` as a NUL-terminated UTF-16 string.
+fn wide(s: &OsStr) -> Vec<u16> {
+    s.encode_wide().chain(Some(0)).collect()
+}
+
+/// The NUL-terminated UTF-16 string at `p`.
+///
+/// Safety: `p` points to such a string.
+unsafe fn wide_text(p: *const u16) -> OsString {
+    let mut len = 0;
+    while *p.add(len) != 0 {
+        len += 1;
+    }
+    OsString::from_wide(std::slice::from_raw_parts(p, len))
+}
+
+// MARK: Files only this user can read
+
+/// A security descriptor built from SDDL, freed when dropped.
+struct Descriptor(PSECURITY_DESCRIPTOR);
+
+impl Drop for Descriptor {
+    fn drop(&mut self) {
+        // Safe: the descriptor was allocated with LocalAlloc and nothing else holds it.
+        unsafe { LocalFree(self.0) };
+    }
+}
+
+/// What makes a file or folder this user's alone: this user owns it, and its access list,
+/// which takes nothing from the folder it is in, lets this user and no one else in. A
+/// folder's entry goes on to what is made in it.
+fn private_descriptor(folder: bool) -> std::io::Result<Descriptor> {
+    let sid = own_sid().and_then(sid_text).ok_or_else(|| std::io::Error::other("this user's SID can't be read"))?;
+    let inherit = if folder { "OICI" } else { "" };
+    let sddl = wide(OsStr::new(&format!("O:{sid}D:P(A;{inherit};FA;;;{sid})")));
+    let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+    // Safe: the text ends in NUL and `sd` is ours to write; Descriptor frees it.
+    if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &mut sd, null_mut()) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(Descriptor(sd))
+}
+
+/// Opens `path` for writing with `disposition`; a file it makes is private from the moment it
+/// exists.
+fn open_with(path: &Path, disposition: u32) -> std::io::Result<File> {
+    let sd = private_descriptor(false)?;
+    let attributes = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0, bInheritHandle: 0 };
+    let name = wide(path.as_os_str());
+    // Safe: the name ends in NUL; the attributes and the descriptor outlive the call.
+    let handle = unsafe {
+        CreateFileW(name.as_ptr(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &attributes, disposition, FILE_ATTRIBUTE_NORMAL, null_mut())
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(std::io::Error::last_os_error());
+    }
+    // Safe: CreateFileW gave a handle that nothing else owns.
+    Ok(unsafe { File::from_raw_handle(handle) })
+}
+
+/// A new file at `path` that only this user can read from the moment it exists, open for
+/// writing. It fails when something has that name already: nothing is written over or through.
+pub fn create_private(path: &Path) -> std::io::Result<File> {
+    open_with(path, CREATE_NEW)
+}
+
+/// The file at `path`, open for writing with what it holds left as it is. When it is not
+/// there it is made, for this user only.
+pub fn open_private(path: &Path) -> std::io::Result<File> {
+    open_with(path, OPEN_ALWAYS)
+}
+
+/// Writes `path` through a temporary file beside it (`<name>.json.tmp`) that only this user
+/// can read from the moment it exists, then renames it into place: a reader sees the old file
+/// or the whole new one. `fill` writes what the file holds.
+pub fn write_private_with(path: &Path, fill: impl FnOnce(&mut File) -> std::io::Result<()>) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        create_state_dir(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let _ = std::fs::remove_file(&tmp);
+    let mut f = create_private(&tmp)?;
+    fill(&mut f)?;
+    f.sync_all()?;
+    drop(f);
+    rename(&tmp, path)
+}
+
+/// Renames `from` over `to`. A virus scanner or an indexer may hold `to` open for a moment
+/// without sharing its deletion, which refuses the rename: it is tried again a few times.
+fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(from, to) {
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && tries < 10 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            done => return done,
+        }
+    }
+}
+
+/// `write_private_with` for bytes the caller already has.
+pub fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    write_private_with(path, |f| f.write_all(data))
+}
+
+/// Takes the file at `path` away from everyone but this user: this user owns it, and its
+/// access list becomes this user's alone and no longer takes anything from its folder.
+pub fn make_private(path: &Path) -> std::io::Result<()> {
+    use windows_sys::Win32::Security::GetSecurityDescriptorOwner;
+    let sd = private_descriptor(false)?;
+    let (mut present, mut defaulted, mut dacl, mut owner) = (0, 0, null_mut::<ACL>(), null_mut());
+    // Safe: the descriptor is valid; the owner and the list point into it, which lives to the end.
+    let read = unsafe { GetSecurityDescriptorDacl(sd.0, &mut present, &mut dacl, &mut defaulted) != 0 && GetSecurityDescriptorOwner(sd.0, &mut owner, &mut defaulted) != 0 };
+    if !read || present == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let name = wide(path.as_os_str());
+    let what = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
+    // Safe: the name ends in NUL; the owner and the list are valid.
+    match unsafe { SetNamedSecurityInfoW(name.as_ptr(), SE_FILE_OBJECT, what, owner, null_mut(), dacl, null()) } {
+        ERROR_SUCCESS => Ok(()),
+        e => Err(std::io::Error::from_raw_os_error(e as i32)),
+    }
+}
+
+/// Windows runs a file by its name, not by a mode: there is nothing to change.
+pub fn make_executable(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// A file's readers come from its folder on Windows: there is nothing to change.
+#[cfg(test)]
+pub fn make_readable(_file: &File) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// A new folder at `path` that only this user can open, and whatever is made in it after.
+/// Its parent has to be there.
+pub fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    let sd = private_descriptor(true)?;
+    let attributes = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0, bInheritHandle: 0 };
+    let name = wide(path.as_os_str());
+    // Safe: the name ends in NUL; the attributes and the descriptor outlive the call.
+    if unsafe { CreateDirectoryW(name.as_ptr(), &attributes) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// The folder at `path` for Beacon's state, with the folders above it. One that is made here
+/// is this user's alone (`create_private_dir`), and so is everything made in it after; one
+/// that is there already is left as it is.
+pub fn create_state_dir(path: &Path) -> std::io::Result<()> {
+    if path.is_dir() {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    match create_private_dir(path) {
+        // Made meanwhile by another process.
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && path.is_dir() => Ok(()),
+        done => done,
+    }
+}
+
+/// The file at `path`, open for reading, when it is a regular file (not a link or another
+/// reparse point) that `user` (this user) owns and that no one else can open but the system
+/// and the administrators. It comes with what the system says about the open file. It is
+/// opened without following a link, so what is checked is what was opened.
+pub fn open_owned_private(path: &Path, user: UserId) -> Option<(File, std::fs::Metadata)> {
+    if user != user_id() {
+        return None;
+    }
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path).ok()?;
+    let m = file.metadata().ok().filter(|m| m.is_file() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)?;
+    private_to_me(file.as_raw_handle()).then_some((file, m))
+}
+
+/// True when this user owns the open file and its access list lets no one but this user, the
+/// system and the administrators in.
+fn private_to_me(handle: HANDLE) -> bool {
+    let Some(me) = own_sid() else { return false };
+    let (mut owner, mut dacl, mut sd): (PSID, *mut ACL, PSECURITY_DESCRIPTOR) = (null_mut(), null_mut(), null_mut());
+    // Safe: the handle is open with READ_CONTROL (read access); the descriptor is freed below.
+    let read = unsafe { GetSecurityInfo(handle, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &mut owner, null_mut(), &mut dacl, null_mut(), &mut sd) };
+    if read != ERROR_SUCCESS {
+        return false;
+    }
+    let sd = Descriptor(sd);
+    let ok = sid_bytes(owner).as_deref() == Some(me) && !dacl.is_null() && acl_grants_only(dacl, me);
+    drop(sd);
+    ok
+}
+
+/// True when every entry of `acl` that lets someone in names `me`, the system or the
+/// administrators. An entry that only goes on to what is made inside doesn't count; an entry
+/// of a kind not looked into (an object or a conditional entry) refuses.
+fn acl_grants_only(acl: *mut ACL, me: &[u8]) -> bool {
+    let mut info = ACL_SIZE_INFORMATION { AceCount: 0, AclBytesInUse: 0, AclBytesFree: 0 };
+    // Safe: the list is valid and the information is ours to write.
+    if unsafe { GetAclInformation(acl, (&mut info as *mut ACL_SIZE_INFORMATION).cast(), size_of::<ACL_SIZE_INFORMATION>() as u32, AclSizeInformation) } == 0 {
+        return false;
+    }
+    (0..info.AceCount).all(|i| {
+        let mut ace = null_mut();
+        // Safe: `i` is below the count; the entry points into the list.
+        if unsafe { GetAce(acl, i, &mut ace) } == 0 {
+            return false;
+        }
+        // Safe: every entry starts with its header.
+        let header = unsafe { &*(ace as *const ACE_HEADER) };
+        const ALLOWED: u8 = 0; // ACCESS_ALLOWED_ACE_TYPE
+        const DENIED: u8 = 1; // ACCESS_DENIED_ACE_TYPE
+        match header.AceType {
+            _ if u32::from(header.AceFlags) & INHERIT_ONLY_ACE != 0 => true,
+            DENIED => true,
+            // The header and the access mask, then the SID.
+            // Safe: an allowed entry holds a SID after its eight bytes.
+            ALLOWED => unsafe { sid_bytes((ace as *mut u8).add(8).cast()) }.is_some_and(|sid| sid == me || sid == SYSTEM_SID || sid == ADMINS_SID),
+            _ => false,
+        }
+    })
+}
+
+/// True when `path` is a file that Windows runs as a program: one ending in `.exe` or `.com`.
+pub fn is_executable(path: &Path) -> bool {
+    let program = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("com"));
+    program && std::fs::metadata(path).is_ok_and(|m| m.is_file())
+}
+
+/// What tells one version of a file from the next: the file's index on its volume (the
+/// inode), its size and its modification time. A write that goes through a rename changes the
+/// index alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileStamp(u64, u64, std::time::SystemTime);
+
+/// The stamp of the file at `path` as it is now. None when it can't be looked at.
+pub fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let file = std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).open(path).ok()?;
+    // Safe: all zeros is a valid value of this plain struct.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // Safe: the handle is open and the struct is ours to write.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return None;
+    }
+    let m = file.metadata().ok()?;
+    Some(FileStamp((u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow), m.len(), m.modified().ok()?))
+}
+
+/// Rex on Windows listens on a named pipe, never on a Unix socket: whatever is at `path` is
+/// not one of its sockets.
+pub fn check_socket(path: &Path, _user: UserId) -> SocketCheck {
+    match std::fs::symlink_metadata(path) {
+        Err(_) => SocketCheck::Missing,
+        Ok(_) => SocketCheck::NotSocket,
+    }
+}
+
+// MARK: Folders
+
+/// The folder where this user's programs keep their data on this computer
+/// (`%LOCALAPPDATA%`, `C:\Users\<name>\AppData\Local`): the system's answer, else the
+/// variable, else the usual place in the profile.
+pub fn local_app_data() -> PathBuf {
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{SHGetKnownFolderPath, FOLDERID_LocalAppData, KF_FLAG_DEFAULT};
+    let mut path: *mut u16 = null_mut();
+    // Safe: `path` is ours to write; it is freed below whatever the call returned.
+    let found = unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT as u32, null_mut(), &mut path) };
+    let known = (found >= 0 && !path.is_null()).then(|| {
+        // Safe: on success the path is a string ending in NUL.
+        PathBuf::from(unsafe { wide_text(path) })
+    });
+    // Safe: CoTaskMemFree takes null as well.
+    unsafe { CoTaskMemFree(path.cast()) };
+    known
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from).filter(|p| p.is_absolute()))
+        .unwrap_or_else(|| crate::config::home().join(r"AppData\Local"))
+}
+
+/// The folders system tools are looked for in: the system's own (`C:\Windows\System32`).
+pub fn tool_dirs() -> Vec<PathBuf> {
+    let root = std::env::var_os("SystemRoot").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    vec![root.join("System32")]
+}
+
+// MARK: Processes
+
+/// True while a process with the id `pid` exists. One of another user's, which this user
+/// may not look into, exists as well.
+pub fn process_alive(pid: u64) -> bool {
+    let Ok(pid) = u32::try_from(pid) else { return false };
+    if pid == 0 {
+        return false;
+    }
+    // Safe: a plain call; the handle is closed by the OwnedHandle below.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid) };
+    if handle.is_null() {
+        return std::io::Error::last_os_error().raw_os_error() == Some(ERROR_ACCESS_DENIED as i32);
+    }
+    // Safe: OpenProcess gave a handle that nothing else owns.
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    // Safe: the handle is open with SYNCHRONIZE. A process that ended is signalled.
+    unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) == WAIT_TIMEOUT }
+}
+
+/// Every process now: its id, the id of the one that started it and its program's name.
+fn snapshot() -> Vec<(u32, u32, String)> {
+    // Safe: a plain call; the handle is closed by the OwnedHandle below.
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snap == INVALID_HANDLE_VALUE {
+        return vec![];
+    }
+    // Safe: the snapshot handle is ours alone.
+    let snap = unsafe { OwnedHandle::from_raw_handle(snap) };
+    // Safe: all zeros is a valid value of this plain struct; its size is set before use.
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+    let mut all = vec![];
+    // Safe: the entry is ours to write and says its size.
+    let mut more = unsafe { Process32FirstW(snap.as_raw_handle(), &mut entry) } != 0;
+    while more {
+        let name = &entry.szExeFile[..entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len())];
+        all.push((entry.th32ProcessID, entry.th32ParentProcessID, String::from_utf16_lossy(name)));
+        // Safe: as above.
+        more = unsafe { Process32NextW(snap.as_raw_handle(), &mut entry) } != 0;
+    }
+    all
+}
+
+/// The program behind a process id, the user it runs as and the process that started it.
+/// None when there is no such process. Windows has no process groups or terminal sessions of
+/// the Unix kind: `pgid` and `sid` are 0 and `tty_pgid` None. The path is empty when the
+/// process can't be looked into.
+pub fn process(pid: u32) -> Option<Process> {
+    let (_, ppid, name) = snapshot().into_iter().find(|(id, _, _)| *id == pid)?;
+    let (mut path, mut uid) = (String::new(), OTHER_USER);
+    // Safe: a plain call; the handle is closed by the OwnedHandle below.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if !handle.is_null() {
+        // Safe: OpenProcess gave a handle that nothing else owns.
+        let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+        if token_sid(handle.as_raw_handle()).is_some_and(|sid| Some(sid.as_slice()) == own_sid()) {
+            uid = user_id();
+        }
+        let mut buf = vec![0u16; 32 * 1024];
+        let mut len = buf.len() as u32;
+        // Safe: the buffer holds `len` characters.
+        if unsafe { QueryFullProcessImageNameW(handle.as_raw_handle(), 0, buf.as_mut_ptr(), &mut len) } != 0 {
+            path = String::from_utf16_lossy(&buf[..len as usize]);
+        }
+    }
+    Some(Process { path, name, uid, ppid, pgid: 0, sid: 0, tty_pgid: None })
+}
+
+/// Windows has no process groups of the Unix kind: there is no group to list.
+pub fn group_pids(_pgid: u32) -> Option<Vec<u32>> {
+    None
+}
+
+/// How a process was started. Not read on Windows yet: None.
+pub fn invocation(_pid: u32) -> Option<Invocation> {
+    None
+}
+
+// MARK: Connections
+
+/// A connection to a server on this computer: Rex's named pipe.
+pub type LocalStream = tokio::net::windows::named_pipe::NamedPipeClient;
+
+/// Rex on Windows listens on a named pipe, never on a Unix socket.
+pub async fn connect_local(path: &Path) -> std::io::Result<LocalStream> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, format!("{}: Rex on Windows listens on a named pipe, not a socket", path.display())))
+}
+
+/// How long a busy pipe is waited for, in all: the waits double from 50 ms.
+const PIPE_BUSY_WAIT: Duration = Duration::from_millis(1600);
+
+/// Connects to the local Rex server's pipe `\\.\pipe\<name>`, and makes sure the server is
+/// this user's.
+///
+/// The pipe is opened for overlapped I/O (Rex drops a client whose pending read blocks its
+/// write), at the identification level only, so the server can see who connected and can't
+/// act as this user. A pipe whose every instance is in use is tried again a few times. Then
+/// the server's process has to run as this user's SID, whatever its session: Rex started by
+/// hand or at login runs in the user's session, Rex as the per-user service `RexServer-<SID>`
+/// in session 0. Anything else, the pipe is closed and the connection refused: a pipe that
+/// another user made first could take what Beacon says to Rex.
+pub async fn connect_pipe(name: &str) -> std::io::Result<LocalStream> {
+    use tokio::net::windows::named_pipe::ClientOptions;
+    let path = format!(r"\\.\pipe\{name}");
+    let mut wait = Duration::from_millis(50);
+    let client = loop {
+        match ClientOptions::new().security_qos_flags(SECURITY_IDENTIFICATION).open(&path) {
+            Ok(client) => break client,
+            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) && wait <= PIPE_BUSY_WAIT => {}
+            Err(e) => return Err(e),
+        }
+        tokio::time::sleep(wait).await;
+        wait *= 2;
+    };
+    match pipe_server_sid(client.as_raw_handle()) {
+        Some((_, sid)) if Some(sid.as_slice()) == own_sid() => Ok(client),
+        Some((pid, sid)) => Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("{path} is served by process {pid} of another user ({}), not by this user's Rex: not connecting", sid_text(&sid).unwrap_or_default()),
+        )),
+        None => Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, format!("can't tell whose process serves {path}: not connecting"))),
+    }
+}
+
+/// The process at the other end of the pipe and the SID it runs as. None when it can't be read.
+fn pipe_server_sid(pipe: HANDLE) -> Option<(u32, Vec<u8>)> {
+    use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
+    let mut pid = 0u32;
+    // Safe: the pipe handle is open and `pid` is ours to write.
+    if unsafe { GetNamedPipeServerProcessId(pipe, &mut pid) } == 0 {
+        return None;
+    }
+    // Safe: a plain call; the handle is closed by the OwnedHandle below.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return None;
+    }
+    // Safe: OpenProcess gave a handle that nothing else owns.
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    Some((pid, token_sid(handle.as_raw_handle())?))
+}
+
+/// A listener on `addr`, for a port share (share.rs). The address is taken only when nothing
+/// else has it. The system probes a connection that has gone quiet (keepalive), so one whose
+/// other end vanished ends by itself.
+pub async fn bind_tcp(addr: std::net::SocketAddr) -> std::io::Result<tokio::net::TcpListener> {
+    let socket = if addr.is_ipv4() { tokio::net::TcpSocket::new_v4()? } else { tokio::net::TcpSocket::new_v6()? };
+    socket.set_keepalive(true)?;
+    socket.bind(addr)?;
+    socket.listen(128)
+}
+
+/// Whether a share may listen on the dev server's own port number: not on Windows, where a
+/// server that later asks for the number on every address would be refused.
+pub const SAME_PORT: bool = false;
+
+/// Whether this system has the port share. Not on Windows yet: a program that listens there
+/// makes the firewall ask the user, which the share's design has still to settle.
+pub const SHARES: bool = false;
+
+/// How a quiet connection of a share is probed: after `KEEPALIVE_IDLE` seconds without a
+/// byte, every `KEEPALIVE_EVERY` seconds, and it ends after `KEEPALIVE_TRIES` probes without
+/// an answer.
+pub const KEEPALIVE_IDLE: u32 = 60;
+pub const KEEPALIVE_EVERY: u32 = 10;
+pub const KEEPALIVE_TRIES: u32 = 3;
+
+/// Turns the probing above on for one connection (`TCP_KEEPIDLE` and the others: Windows 10
+/// 1709 and later).
+pub fn keep_alive(stream: &tokio::net::TcpStream) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::setsockopt;
+    const SOL_SOCKET: i32 = 0xffff;
+    const SO_KEEPALIVE: i32 = 8;
+    const IPPROTO_TCP: i32 = 6;
+    const TCP_KEEPIDLE: i32 = 3;
+    const TCP_KEEPCNT: i32 = 16;
+    const TCP_KEEPINTVL: i32 = 17;
+    for (level, name, value) in [(SOL_SOCKET, SO_KEEPALIVE, 1), (IPPROTO_TCP, TCP_KEEPIDLE, KEEPALIVE_IDLE), (IPPROTO_TCP, TCP_KEEPINTVL, KEEPALIVE_EVERY), (IPPROTO_TCP, TCP_KEEPCNT, KEEPALIVE_TRIES)] {
+        let value = value as i32;
+        // Safe: the socket is the open stream's, and the value is an int of the length given.
+        if unsafe { setsockopt(stream.as_raw_socket() as usize, level, name, (&value as *const i32).cast(), 4) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// Windows has no per-process limit of open files to raise.
+pub fn raise_fd_limit() -> Option<u64> {
+    None
+}
+
+// MARK: Tailscale and listening ports
+
+/// Where the Tailscale client's command line is: where its installer puts it.
+pub const TAILSCALE: [&str; 1] = [r"C:\Program Files\Tailscale\tailscale.exe"];
+
+/// The real file of the program at `path`, when only an administrator could have put it there
+/// or can replace it: a file Windows runs, under the system's program folders or its own
+/// folder, which only administrators can write to as Windows sets them up. None for anything
+/// else. What is returned has no link left in it and is the path to run.
+pub fn own_program(path: &Path, _user: UserId) -> Option<PathBuf> {
+    if !path.is_absolute() || !is_executable(path) {
+        return None;
+    }
+    let real = strip_verbatim(std::fs::canonicalize(path).ok()?);
+    let roots = ["ProgramFiles", "ProgramW6432", "SystemRoot"].into_iter().filter_map(std::env::var_os).map(PathBuf::from).filter(|p| p.is_absolute());
+    let under = roots.filter_map(|r| std::fs::canonicalize(r).ok().map(strip_verbatim)).any(|root| real.starts_with(root));
+    under.then_some(real)
+}
+
+/// A canonical path without the `\\?\` that `canonicalize` puts before it, when it is a plain
+/// drive path that needs none.
+pub fn strip_verbatim(path: PathBuf) -> PathBuf {
+    match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') && !rest.starts_with(r"UNC\") => PathBuf::from(rest),
+        _ => path,
+    }
+}
+
+/// The system tool that names the process listening on a TCP port, and its arguments:
+/// `netstat`, which lists every listening socket with its process.
+pub fn listener_query(_port: u16) -> (&'static str, Vec<String>) {
+    ("netstat.exe", vec!["-a".into(), "-n".into(), "-o".into()])
+}
+
+/// The first process listening on `port` in what `listener_query`'s tool printed.
+pub fn listener_pid(output: &str, port: u16) -> Option<u32> {
+    super::netstat::pid(output, port)
+}
+
+/// Every listening socket on `port` in what `listener_query`'s tool printed that a
+/// connection to the loopback reaches: its process, and whether it is an IPv6 socket.
+pub fn listener_sockets(output: &str, port: u16) -> Vec<(u32, bool)> {
+    super::netstat::sockets(output, port)
+}
+
+// MARK: Stopping
+
+/// What asks this program to stop: Ctrl-C and Ctrl-Break in its console, the console closing,
+/// and the system shutting down.
+pub struct StopSignal {
+    c: tokio::signal::windows::CtrlC,
+    brk: tokio::signal::windows::CtrlBreak,
+    close: tokio::signal::windows::CtrlClose,
+    shutdown: tokio::signal::windows::CtrlShutdown,
+}
+
+/// Starts listening for them. From then on they no longer end the program by themselves.
+/// Needs the runtime.
+pub fn stop_signal() -> std::io::Result<StopSignal> {
+    use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, ctrl_shutdown};
+    Ok(StopSignal { c: ctrl_c()?, brk: ctrl_break()?, close: ctrl_close()?, shutdown: ctrl_shutdown()? })
+}
+
+impl StopSignal {
+    /// Returns when any of them came.
+    pub async fn wait(&mut self) {
+        tokio::select! {
+            _ = self.c.recv() => {}
+            _ = self.brk.recv() => {}
+            _ = self.close.recv() => {}
+            _ = self.shutdown.recv() => {}
+        }
+    }
+}
+
+// MARK: The system's name
+
+/// The build number and the release name (`26100`, `24H2`) Windows keeps in its registry.
+pub fn version() -> (Option<String>, Option<String>) {
+    (registry_text("CurrentBuildNumber"), registry_text("DisplayVersion"))
+}
+
+/// A text value of `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion`.
+fn registry_text(value: &str) -> Option<String> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+    let key = wide(OsStr::new(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"));
+    let value = wide(OsStr::new(value));
+    let mut buf = [0u16; 128];
+    let mut bytes = (buf.len() * 2) as u32;
+    // Safe: the names end in NUL; the buffer holds `bytes` bytes.
+    let read = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), value.as_ptr(), RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr().cast(), &mut bytes) };
+    if read != ERROR_SUCCESS {
+        return None;
+    }
+    let text = &buf[..(bytes as usize / 2)];
+    Some(String::from_utf16_lossy(&text[..text.iter().position(|c| *c == 0).unwrap_or(text.len())]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("platform-{tag}-{}-{}", std::process::id(), crate::util::now()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn this_user_has_a_sid_and_an_id() {
+        let sid = user_sid().expect("the token's user");
+        assert!(sid.starts_with("S-1-5-"), "{sid}");
+        assert_eq!(user_id(), sid.rsplit('-').next().unwrap().parse::<u32>().unwrap());
+        assert_ne!(user_id(), OTHER_USER);
+    }
+
+    #[test]
+    fn a_private_file_is_this_users_alone_and_is_checked_as_such() {
+        let dir = temp("private");
+        let file = dir.join("secret.json");
+        write_private(&file, b"{}").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"{}");
+        let (_, m) = open_owned_private(&file, user_id()).expect("a private file of this user's");
+        assert_eq!(m.len(), 2);
+        // Written again, through the rename.
+        let before = file_stamp(&file).unwrap();
+        write_private(&file, b"{\"a\":1}").unwrap();
+        assert_ne!(file_stamp(&file).unwrap(), before);
+        // Not twice under one name.
+        assert!(create_private(&file).is_err());
+        // Another user's id is never this one's.
+        assert!(open_owned_private(&file, OTHER_USER).is_none());
+        // A file written as any other, made private afterwards.
+        let plain = dir.join("plain.json");
+        std::fs::write(&plain, b"x").unwrap();
+        make_private(&plain).unwrap();
+        assert!(open_owned_private(&plain, user_id()).is_some());
+        assert!(open_owned_private(&dir, user_id()).is_none(), "a folder is no file");
+        assert!(open_owned_private(&dir.join("missing"), user_id()).is_none());
+        // The state folder: made private with what is above it, and left as it is when there.
+        let state = dir.join("a").join("state");
+        create_state_dir(&state).unwrap();
+        create_state_dir(&state).unwrap();
+        std::fs::write(state.join("plain"), b"z").unwrap();
+        make_private(&state.join("plain")).unwrap();
+        assert!(open_owned_private(&state.join("plain"), user_id()).is_some());
+        // A private folder, and a file made in it.
+        let inner = dir.join("inner");
+        create_private_dir(&inner).unwrap();
+        assert!(create_private_dir(&inner).is_err());
+        std::io::Write::write_all(&mut create_private(&inner.join("f")).unwrap(), b"y").unwrap();
+        assert!(open_owned_private(&inner.join("f"), user_id()).is_some());
+        // open_private keeps what is there.
+        drop(open_private(&inner.join("f")).unwrap());
+        assert_eq!(std::fs::read(inner.join("f")).unwrap(), b"y");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_everyone_may_read_is_not_private() {
+        let dir = temp("public");
+        let file = dir.join("open.json");
+        std::fs::write(&file, b"{}").unwrap();
+        let everyone = crate::tools::command(tool_dirs()[0].join("icacls.exe")).unwrap().arg(&file).args(["/grant", "*S-1-1-0:R"]).output().unwrap();
+        assert!(everyone.status.success(), "{everyone:?}");
+        assert!(open_owned_private(&file, user_id()).is_none());
+        make_private(&file).unwrap();
+        assert!(open_owned_private(&file, user_id()).is_some());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn this_process_and_its_child_are_seen() {
+        let me = process(std::process::id()).expect("this process");
+        assert_eq!(me.uid, user_id());
+        assert!(me.name.to_ascii_lowercase().ends_with(".exe") && me.path.to_ascii_lowercase().ends_with(&me.name.to_ascii_lowercase()), "{me:?}");
+        assert_eq!((me.pgid, me.sid, me.tty_pgid), (0, 0, None));
+        let mut child = crate::tools::command(tool_dirs()[0].join("PING.EXE")).unwrap().args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let p = process(child.id()).expect("the child");
+        assert!(process_alive(u64::from(child.id())));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!((p.name.to_ascii_lowercase().as_str(), p.ppid, p.uid), ("ping.exe", std::process::id(), user_id()));
+        assert!(!process_alive(u64::from(child.id())) || process(child.id()).is_some_and(|q| q.name != p.name));
+        assert!(!process_alive(0) && !process_alive(u64::MAX));
+        // The system's own process is not this user's.
+        assert!(process(4).is_none_or(|s| s.uid == OTHER_USER));
+    }
+
+    #[test]
+    fn the_local_folder_and_the_tools_are_where_windows_keeps_them() {
+        let local = local_app_data();
+        assert!(local.is_absolute() && local.is_dir(), "{local:?}");
+        assert!(tool_dirs()[0].join("netstat.exe").is_file());
+        assert!(crate::tools::program(Path::new("netstat.exe")).is_some());
+        let (build, _) = version();
+        assert!(build.is_some_and(|b| b.parse::<u32>().is_ok()));
+    }
+
+    #[test]
+    fn a_program_in_the_systems_folders_is_trusted_and_one_elsewhere_is_not() {
+        let cmd = tool_dirs()[0].join("cmd.exe");
+        let trusted = own_program(&cmd, user_id()).expect("the system's own cmd.exe");
+        assert_eq!(trusted.as_os_str().to_ascii_lowercase(), cmd.as_os_str().to_ascii_lowercase());
+        let dir = temp("program");
+        let mine = dir.join("tool.exe");
+        std::fs::copy(&cmd, &mine).unwrap();
+        assert_eq!(own_program(&mine, user_id()), None);
+        assert_eq!(own_program(Path::new("cmd.exe"), user_id()), None);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(strip_verbatim(PathBuf::from(r"\\?\C:\Windows")), PathBuf::from(r"C:\Windows"));
+        assert_eq!(strip_verbatim(PathBuf::from(r"\\?\UNC\server\share")), PathBuf::from(r"\\?\UNC\server\share"));
+    }
+
+    #[test]
+    fn a_pipe_nobody_serves_is_not_connected_to() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let e = rt.block_on(connect_pipe(&format!("zz-beacon-none-{}", std::process::id()))).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::NotFound, "{e}");
+    }
+
+    #[test]
+    fn a_pipe_this_user_serves_is_connected_to() {
+        use tokio::net::windows::named_pipe::ServerOptions;
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let name = format!("zz-beacon-test-{}", std::process::id());
+            let server = ServerOptions::new().first_pipe_instance(true).create(format!(r"\\.\pipe\{name}")).unwrap();
+            let accept = tokio::spawn(async move { server.connect().await.map(|()| server) });
+            let client = connect_pipe(&name).await.expect("this user's own pipe");
+            drop(client);
+            accept.await.unwrap().unwrap();
+        });
+    }
+}

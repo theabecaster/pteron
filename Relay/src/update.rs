@@ -631,6 +631,7 @@ impl Place {
             }
             "linux" if exe == linux_install => Ok(Place::LinuxBinary(exe.to_path_buf())),
             "linux" => Err(format!("This copy is not the installed one ({}).", linux_install.display())),
+            "windows" => Err("Updates are not supported on Windows yet.".into()),
             _ => Err("Updates are not available on this system.".into()),
         }
     }
@@ -1323,7 +1324,9 @@ pub(crate) fn spawn_job(program: &Path, args: &[OsString], state_dir: &Path) -> 
         std::fs::write(&plist, finisher_plist(program, args)).map_err(|e| format!("could not write {}: {e}", plist.display()))?;
         (domain, plist)
     };
-    #[cfg(target_os = "linux")]
+    // Only launchd needs a domain and a job file. Windows has no way to start the step yet:
+    // `finisher_start` says so.
+    #[cfg(any(target_os = "linux", windows))]
     let (domain, plist) = (String::new(), PathBuf::new());
     let Some((starter, starter_args)) = finisher_start(std::env::consts::OS, program, args, &domain, &plist) else {
         return Err("could not start the restart step: this system has no way to".into());
@@ -3135,6 +3138,7 @@ mod tests {
         assert!(Place::detect("linux", Path::new("/tmp/rex-duo-helper-linux-x86_64"), install).is_err());
         assert!(Place::detect("linux", Path::new("/home/u/src/target/release/rex-duo-helper"), install).is_err());
         assert!(Place::detect("freebsd", install, install).is_err());
+        assert_eq!(Place::detect("windows", Path::new(r"C:\Users\u\rex-duo-helper.exe"), install), Err("Updates are not supported on Windows yet.".into()));
 
         let app = Place::MacApp(concat!("/Applications/", crate::beacon_name!(), ".app").into());
         assert_eq!(app.previous(), Path::new(concat!("/Applications/", crate::beacon_name!(), ".previous.app")));
@@ -3588,6 +3592,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_finisher_runs_outside_the_service() {
         let place = Place::MacApp(concat!("/Applications/", crate::beacon_name!(), ".app").into());

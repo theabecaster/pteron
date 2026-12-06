@@ -15,6 +15,11 @@ pub const OS: Os = Os::Linux;
 /// Where system tools live, in the order they are tried. The last one is NixOS.
 pub const TOOL_DIRS: [&str; 5] = ["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/run/current-system/sw/bin"];
 
+/// `TOOL_DIRS`, as the paths that are looked in.
+pub fn tool_dirs() -> Vec<PathBuf> {
+    TOOL_DIRS.iter().map(PathBuf::from).collect()
+}
+
 // MARK: The user
 
 /// How the system names a user.
@@ -87,6 +92,12 @@ pub fn make_readable(file: &File) -> std::io::Result<()> {
     file.set_permissions(std::fs::Permissions::from_mode(0o644))
 }
 
+/// The folder at `path` for Beacon's state, with the folders above it. Each file in it is
+/// made private by itself.
+pub fn create_state_dir(path: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(path)
+}
+
 /// A new folder at `path` that only this user can open. Its parent has to be there.
 pub fn create_private_dir(path: &Path) -> std::io::Result<()> {
     std::fs::DirBuilder::new().mode(0o700).create(path)
@@ -134,6 +145,7 @@ pub fn check_socket(path: &Path, user: UserId) -> SocketCheck {
 
 /// Where a Linux user's runtime files live when `XDG_RUNTIME_DIR` doesn't say:
 /// `/run/user/<uid>`, with the uid that owns `/proc/self`, or 1000 when that can't be read.
+#[cfg(any(target_os = "linux", test))]
 pub fn fallback_runtime_dir() -> PathBuf {
     let uid = std::fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(1000);
     PathBuf::from(format!("/run/user/{uid}"))
@@ -805,6 +817,11 @@ pub async fn connect_local(path: &Path) -> std::io::Result<LocalStream> {
     tokio::net::UnixStream::connect(path).await
 }
 
+/// A named pipe is how Rex listens on Windows; there is none here.
+pub async fn connect_pipe(name: &str) -> std::io::Result<LocalStream> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, format!("{name}: named pipes are for Rex on Windows")))
+}
+
 /// A listener on `addr`, for a port share (share.rs). The address is taken only when nothing
 /// else has it: no address reuse is asked for, so a port that a server holds on every address
 /// of this computer is refused here instead of taken from it. The system probes a connection
@@ -825,6 +842,9 @@ pub async fn bind_tcp(addr: std::net::SocketAddr) -> std::io::Result<tokio::net:
 pub const SAME_PORT: bool = true;
 #[cfg(target_os = "linux")]
 pub const SAME_PORT: bool = false;
+
+/// Whether this system has the port share: macOS and Linux do.
+pub const SHARES: bool = true;
 
 /// How a quiet connection of a share is probed: after `KEEPALIVE_IDLE` seconds without a
 /// byte, every `KEEPALIVE_EVERY` seconds, and it ends after `KEEPALIVE_TRIES` probes without
@@ -1002,13 +1022,14 @@ pub fn listener_query(port: u16) -> (&'static str, Vec<String>) {
     ("ss", vec!["-H".into(), "-ltnp".into(), "sport".into(), "=".into(), format!(":{port}")])
 }
 
-/// The first process id in what `listener_query`'s tool printed.
+/// The first process id in what `listener_query`'s tool printed. The tool was asked about
+/// the one port already.
 #[cfg(target_os = "macos")]
-pub fn listener_pid(output: &str) -> Option<u32> {
+pub fn listener_pid(output: &str, _port: u16) -> Option<u32> {
     listeners::lsof(output)
 }
 #[cfg(target_os = "linux")]
-pub fn listener_pid(output: &str) -> Option<u32> {
+pub fn listener_pid(output: &str, _port: u16) -> Option<u32> {
     listeners::ss(output)
 }
 
@@ -1016,13 +1037,13 @@ pub fn listener_pid(output: &str) -> Option<u32> {
 /// the loopback reaches (one on the loopback address, or on every address): the process
 /// that holds it, and whether it is an IPv6 socket, which `::1` reaches, or an IPv4 one,
 /// which `127.0.0.1` reaches. A socket the tool names no process for is another user's
-/// and is left out.
+/// and is left out. The tool was asked about the one port already.
 #[cfg(target_os = "macos")]
-pub fn listener_sockets(output: &str) -> Vec<(u32, bool)> {
+pub fn listener_sockets(output: &str, _port: u16) -> Vec<(u32, bool)> {
     listeners::lsof_sockets(output)
 }
 #[cfg(target_os = "linux")]
-pub fn listener_sockets(output: &str) -> Vec<(u32, bool)> {
+pub fn listener_sockets(output: &str, _port: u16) -> Vec<(u32, bool)> {
     listeners::ss_sockets(output)
 }
 

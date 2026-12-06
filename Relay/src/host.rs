@@ -1,5 +1,5 @@
 //! The name of this computer's system, as `helper_status` reports it in `os`: "macOS 15.5",
-//! "Ubuntu 24.04.1 LTS". One plain line of at most `OS_LIMIT` printable ASCII characters,
+//! "Ubuntu 24.04.1 LTS", "Windows 11 24H2". One plain line of at most `OS_LIMIT` printable ASCII characters,
 //! read once when the helper starts.
 
 /// The most characters of an `os` value.
@@ -11,6 +11,11 @@ pub fn os() -> String {
     return macos(product_version().as_deref());
     #[cfg(target_os = "linux")]
     return linux(std::fs::read_to_string("/etc/os-release").ok().as_deref());
+    #[cfg(windows)]
+    {
+        let (build, release) = crate::platform::version();
+        windows(build.as_deref(), release.as_deref())
+    }
 }
 
 /// What `sw_vers -productVersion` printed, if it ran.
@@ -40,6 +45,25 @@ pub fn linux(os_release: Option<&str>) -> String {
         "Linux".into()
     } else {
         name
+    }
+}
+
+/// Windows by its build number and release name (`26100`, `24H2`). The registry's product
+/// name says "Windows 10" on Windows 11 too, so the build tells them apart: 22000 and later is
+/// 11. The release name follows; the build stands in brackets when there is none.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub fn windows(build: Option<&str>, release: Option<&str>) -> String {
+    let build = build.and_then(|b| b.trim().parse::<u32>().ok());
+    let name = match build {
+        Some(b) if b >= 22000 => "Windows 11",
+        Some(b) if b >= 10240 => "Windows 10",
+        _ => "Windows",
+    };
+    let release = clean(release.unwrap_or(""), OS_LIMIT - name.len() - 1);
+    match (release.is_empty(), build) {
+        (false, _) => format!("{name} {release}"),
+        (true, Some(b)) => format!("{name} ({b})"),
+        (true, None) => name.into(),
     }
 }
 
@@ -124,12 +148,29 @@ mod tests {
     }
 
     #[test]
+    fn windows_is_named_by_its_build_and_release() {
+        assert_eq!(windows(Some("26100"), Some("24H2")), "Windows 11 24H2");
+        assert_eq!(windows(Some("22000"), Some("21H2")), "Windows 11 21H2");
+        assert_eq!(windows(Some("19045"), Some("22H2")), "Windows 10 22H2");
+        assert_eq!(windows(Some("26300"), None), "Windows 11 (26300)");
+        assert_eq!(windows(Some("26300"), Some(" ")), "Windows 11 (26300)");
+        assert_eq!(windows(None, Some("24H2")), "Windows 24H2");
+        assert_eq!(windows(Some("x"), None), "Windows");
+        assert_eq!(windows(None, None), "Windows");
+        assert_eq!(windows(Some("26100"), Some(&"9".repeat(500))).len(), OS_LIMIT);
+        assert_eq!(windows(Some("26100"), Some("24H2\u{1b}[31m")), "Windows 11 24H2[31m");
+    }
+
+    #[test]
     fn this_system_has_a_name() {
         let name = os();
         assert!(!name.is_empty() && name.len() <= OS_LIMIT, "{name:?}");
         assert!(name.bytes().all(|b| (0x20..=0x7e).contains(&b)), "{name:?}");
         if cfg!(target_os = "macos") {
             assert!(name.starts_with("macOS"), "{name:?}");
+        }
+        if cfg!(windows) {
+            assert!(name.starts_with("Windows 1"), "{name:?}");
         }
     }
 }

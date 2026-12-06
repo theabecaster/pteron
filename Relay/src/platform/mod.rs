@@ -3,7 +3,8 @@
 //! alive and what started it, the connection to Rex's local server, a listener, and the signal
 //! to stop.
 //!
-//! `unix.rs` answers for macOS and Linux. A system without a file here does not build: each
+//! `unix.rs` answers for macOS and Linux, `windows.rs` for Windows. A system without a file
+//! here does not build: each
 //! thing the rest of the program asks for is a name this module has to give. The pieces that
 //! differ between the two systems but need no system call (the service manager, where the
 //! binary is installed, the system's name) stay in their own files, each under an explicit
@@ -14,13 +15,21 @@
 mod unix;
 #[cfg(unix)]
 pub use unix::*;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::*;
+/// What Windows's `netstat` prints, read apart from running it so it is tested on every system.
+#[cfg(any(windows, test))]
+mod netstat;
 
 /// The systems Beacon runs on. `OS` is the one this program was built for.
-#[allow(dead_code)] // a build is for one of them, so the other is never made
+#[allow(dead_code)] // a build is for one of them, so the others are never made
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Os {
     Mac,
     Linux,
+    Windows,
 }
 
 /// A process as the kernel describes it.
@@ -31,14 +40,19 @@ pub struct Process {
     pub path: String,
     /// The program's name: the last part of `path`, or the kernel's short name without one.
     pub name: String,
+    /// Its user. On Windows only this user's own processes have its id here; any other
+    /// user's, and one whose user can't be read, has `OTHER_USER`.
     pub uid: UserId,
     /// The process that started it: following it from process to process walks up the tree.
     pub ppid: u32,
-    /// Its process group: what a terminal's Ctrl-C reaches as one.
+    /// Its process group: what a terminal's Ctrl-C reaches as one. 0 on Windows, which has
+    /// no process groups of this kind.
     pub pgid: u32,
-    /// Its session: the shell a terminal started leads one. 0 when the system does not say.
+    /// Its session: the shell a terminal started leads one. 0 when the system does not say
+    /// (Windows never does).
     pub sid: u32,
-    /// The process group in the foreground of its terminal. None without a terminal.
+    /// The process group in the foreground of its terminal. None without a terminal, and
+    /// always on Windows.
     pub tty_pgid: Option<u32>,
 }
 
@@ -63,7 +77,7 @@ pub struct Invocation {
 
 /// Keeps the arguments that fit the two limits, and says whether any were left out. `cut`:
 /// the source already ended early.
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg_attr(not(unix), allow(dead_code))] // Windows reads no arguments yet
 pub(crate) fn capped<'a>(args: impl Iterator<Item = &'a [u8]>, cut: bool) -> (Vec<Vec<u8>>, bool) {
     let (mut kept, mut bytes) = (vec![], 0);
     for arg in args {
@@ -77,6 +91,7 @@ pub(crate) fn capped<'a>(args: impl Iterator<Item = &'a [u8]>, cut: bool) -> (Ve
 }
 
 /// What `check_socket` found at a path.
+#[cfg_attr(windows, allow(dead_code))] // Rex on Windows has no socket to find
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SocketCheck {
     /// Nothing is there, or it can't be looked at.

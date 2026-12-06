@@ -773,8 +773,15 @@ pub mod testing {
     /// number with a listener that also asked for port reuse, and with no other.
     fn bound(addr: SocketAddr, reuse: bool) -> std::io::Result<TcpSocket> {
         let socket = socket(addr);
+        // Windows has no port reuse of this kind (its address reuse takes a number from
+        // whoever has it).
+        #[cfg(unix)]
         if reuse {
             socket.set_reuseport(true)?;
+        }
+        #[cfg(windows)]
+        if reuse {
+            return Err(std::io::ErrorKind::Unsupported.into());
         }
         socket.bind(addr)?;
         Ok(socket)
@@ -1613,6 +1620,10 @@ mod tests {
         assert!(!page.contains("<img") && page.matches("<script").count() == 1 && page.len() < 8 * 1024);
     }
 
+    // Windows answers a connection to a closed loopback port only after it tried again for
+    // about two seconds, which moves this test's real time against its paused clock. The
+    // share is not on there yet (`platform::SHARES`).
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_share_whose_port_stays_silent_ends_after_ten_minutes() {
         let dev = Dev::start().await;

@@ -34,7 +34,7 @@ impl HelperKey {
                 let made = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).map_err(|_| "could not make a key".to_string())?;
                 let pair = Ed25519KeyPair::from_pkcs8(made.as_ref()).map_err(|_| "could not make a key".to_string())?;
                 if let Some(dir) = path.parent() {
-                    std::fs::create_dir_all(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+                    crate::platform::create_state_dir(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
                 }
                 // `create_new`: private from the moment it exists, and never over another key.
                 let mut f = crate::platform::create_private(path).map_err(|e| format!("could not create {}: {e}", path.display()))?;

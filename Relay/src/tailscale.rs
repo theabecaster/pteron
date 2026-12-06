@@ -156,6 +156,7 @@ pub async fn read(wait: Duration) -> Option<Tailnet> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::Os;
     use serde_json::json;
 
     /// What the client prints, cut to what is read, with example names and addresses.
@@ -429,25 +430,28 @@ mod tests {
     fn the_client_is_looked_for_at_fixed_full_paths_in_order() {
         let places = crate::platform::TAILSCALE;
         for place in places {
-            assert!(place.starts_with('/') && !place.contains("..") && (place.ends_with("/tailscale") || place.ends_with("/Tailscale")), "{place}");
+            let name = Path::new(place).file_stem().and_then(|n| n.to_str()).unwrap_or_default();
+            assert!(Path::new(place).is_absolute() && !place.contains("..") && name.eq_ignore_ascii_case("tailscale"), "{place}");
         }
-        if cfg!(target_os = "macos") {
-            assert_eq!(places.to_vec(), ["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"]);
-        } else {
-            assert_eq!(places.to_vec(), ["/usr/bin/tailscale", "/usr/sbin/tailscale", "/usr/local/bin/tailscale"]);
+        match crate::platform::OS {
+            Os::Mac => assert_eq!(places.to_vec(), ["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"]),
+            Os::Linux => assert_eq!(places.to_vec(), ["/usr/bin/tailscale", "/usr/sbin/tailscale", "/usr/local/bin/tailscale"]),
+            Os::Windows => assert_eq!(places.to_vec(), [r"C:\Program Files\Tailscale\tailscale.exe"]),
         }
         // The first one that is usable is taken, whichever that is; none usable is none.
-        let list = ["/a/tailscale", "/b/tailscale", "/c/tailscale"];
+        // Full paths as this system writes them (Windows's start with a drive).
+        let full = |p: &str| if cfg!(windows) { format!("C:{p}") } else { p.to_string() };
+        let (a, b, c, d) = (full("/a/tailscale"), full("/b/tailscale"), full("/c/tailscale"), full("/d/tailscale"));
+        let list = [a.as_str(), b.as_str(), c.as_str()];
         let itself = |p: &Path| Some(p.to_path_buf());
-        let only = |ok: fn(&Path) -> bool| move |p: &Path| ok(p).then(|| p.to_path_buf());
-        assert_eq!(find(&list, itself), Some("/a/tailscale".into()));
-        assert_eq!(find(&list, only(|p| p != Path::new("/a/tailscale"))), Some("/b/tailscale".into()));
-        assert_eq!(find(&list, only(|p| p == Path::new("/c/tailscale"))), Some("/c/tailscale".into()));
-        assert_eq!(find(&list, only(|_| false)), None);
+        assert_eq!(find(&list, itself), Some(a.clone().into()));
+        assert_eq!(find(&list, |p| (p != Path::new(&a)).then(|| p.to_path_buf())), Some(b.clone().into()));
+        assert_eq!(find(&list, |p| (p == Path::new(&c)).then(|| p.to_path_buf())), Some(c.clone().into()));
+        assert_eq!(find(&list, |_| None), None);
         // What is run is what the check gave for the place (the file a link leads to).
-        assert_eq!(find(&list, |p| (p == Path::new("/b/tailscale")).then(|| "/store/1.0/tailscale".into())), Some("/store/1.0/tailscale".into()));
+        assert_eq!(find(&list, |p| (p == Path::new(&b)).then(|| "/store/1.0/tailscale".into())), Some("/store/1.0/tailscale".into()));
         // A name without a folder would be looked up somewhere: it is never tried.
         assert_eq!(find(&["tailscale", "bin/tailscale", "./tailscale"], itself), None);
-        assert_eq!(find(&["tailscale", "/d/tailscale"], itself), Some("/d/tailscale".into()));
+        assert_eq!(find(&["tailscale", d.as_str()], itself), Some(d.clone().into()));
     }
 }

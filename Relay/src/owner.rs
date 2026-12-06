@@ -26,8 +26,9 @@ pub const DEPTH: usize = 32;
 
 /// How long the system's tool may take to name a port's holder.
 const WAIT: Duration = Duration::from_secs(5);
-/// How much it may print.
-const PRINT_LIMIT: usize = 64 * 1024;
+/// How much it may print. Windows's `netstat` lists every socket of every user, the
+/// connections too (80 KiB on a busy desktop), where the other tools list the port's.
+const PRINT_LIMIT: usize = if cfg!(windows) { 4 << 20 } else { 64 * 1024 };
 
 /// Which of the two loopback addresses a port is listened on by a process of the user
 /// Beacon runs as: `127.0.0.1` (an IPv4 socket) and `::1` (an IPv6 one).
@@ -57,7 +58,7 @@ pub async fn mine(port: u16) -> Mine {
     command.args(args);
     let Some(printed) = crate::tools::printed(command, PRINT_LIMIT, WAIT).await else { return Mine::NONE };
     let mut found = Mine::NONE;
-    for (pid, v6) in crate::platform::listener_sockets(&String::from_utf8_lossy(&printed)) {
+    for (pid, v6) in crate::platform::listener_sockets(&String::from_utf8_lossy(&printed), port) {
         if crate::platform::process(pid).is_some_and(|p| p.uid == me) {
             found.v4 |= !v6;
             found.v6 |= v6;
@@ -191,7 +192,7 @@ pub async fn listener(port: u16) -> Option<u32> {
     let (tool, args) = crate::platform::listener_query(port);
     let mut command = crate::tools::async_command(tool)?;
     command.args(args);
-    crate::platform::listener_pid(&String::from_utf8_lossy(&crate::tools::printed(command, PRINT_LIMIT, WAIT).await?))
+    crate::platform::listener_pid(&String::from_utf8_lossy(&crate::tools::printed(command, PRINT_LIMIT, WAIT).await?), port)
 }
 
 #[cfg(test)]
@@ -432,7 +433,12 @@ mod tests {
             panic!("this process is not read");
         };
         assert_eq!(o.chain[0].pid, me);
-        // The test program's own arguments and folder, as the system has them.
+        // The test program's own arguments and folder, as the system has them. Windows's are
+        // not read yet.
+        if cfg!(windows) {
+            assert_eq!(o.chain[0].started, None);
+            return;
+        }
         let started = o.chain[0].started.as_ref().expect("its own arguments");
         let mine: Vec<Vec<u8>> = std::env::args_os().map(|a| a.into_encoded_bytes()).collect();
         assert_eq!((&started.argv, started.truncated), (&mine, false));

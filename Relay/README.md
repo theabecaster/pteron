@@ -181,6 +181,17 @@ Before each connection attempt, in order:
 3. `rex --autostart=false server status --json` (never starts a server): its `endpoint`, else
    its Tailscale HTTPS URL (over TLS).
 
+Windows (in progress, foreground only so far) has no socket file to look for. After
+`REX_SERVER` it asks `rex.com --autostart=false --timeout 3s server status --json` (`rex.com`
+is the console CLI, `rex.exe` the app; looked for on `PATH`, in
+`%LOCALAPPDATA%\Superlogical\Rex`, in WinGet's Links and in `%ProgramFiles%\Rex Server`), then
+falls back to the default pipe `\\.\pipe\rex-<SID>` of this user's SID. Rex writes the pipe as
+`npipe:////./pipe/rex-<SID>`; Beacon reads that and the bare `\\.\pipe\…` form. It opens the
+pipe for overlapped I/O at the identification level only, and connects only when the server's
+process runs as this user's SID (in the user's session, or in session 0 as the per-user service
+`RexServer-<SID>`); anything else is refused with an error that says so. The state folder is
+`%LOCALAPPDATA%\Pteron Beacon`, made for this user alone.
+
 Pushes name the server by its Tailscale HTTPS URL, read from `session.bootstrap`, because that's
 how Pteron knows it.
 
@@ -481,6 +492,25 @@ in a home folder made for that test.
 The copies for a run by hand on a Mac come from the `install.sh` its copy of `release.sh`
 wrote. `setup.sh` itself has no setting that moves a
 download, skips a check or changes a key, and the tests check that.
+
+**Windows (in progress).** Built from a Mac with `cargo-xwin`, for `x86_64-pc-windows-msvc`,
+the target Rust and Windows treat as the main one (and the one a native `cargo test` on a
+Windows runner uses). It needs `cargo install --locked cargo-xwin` and `brew install llvm lld`
+(`clang-cl`, `lld-link`, `llvm-lib`); the first run downloads Microsoft's CRT and SDK files
+into `~/Library/Caches/cargo-xwin` (cargo-xwin accepts Microsoft's licence for them). `ring` builds with
+`clang-cl`. `.cargo/config.toml` links the C runtime in (`+crt-static`), so the program needs
+no Visual C++ Redistributable; it imports system DLLs only.
+
+```sh
+export PATH="/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/lld/bin:$PATH"
+cargo xwin build --release --locked --target x86_64-pc-windows-msvc   # target/x86_64-pc-windows-msvc/release/rex-duo-helper.exe
+cargo xwin test --no-run --target x86_64-pc-windows-msvc              # the test program, to copy to a Windows computer
+```
+
+On Windows `run` works in the foreground (`--dry-run` as everywhere); `install`, `uninstall`,
+updates and the setup script say they are not supported there yet, and the port share is off
+(`platform::SHARES`). A test program built on a Mac and run elsewhere can't read the source
+tree (tests that read `env!("CARGO_MANIFEST_DIR")`); run them with `--skip` there, or natively.
 
 Output in `Relay/dist/` (gitignored): `Beacon-macOS.zip` (universal, the app as `Pteron Beacon.app`; `release.sh` makes the two other release zips from it) and
 `rex-duo-helper-linux-x86_64` / `-aarch64` (static musl, cross-compiled with `cargo zigbuild`;

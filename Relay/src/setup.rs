@@ -135,9 +135,9 @@ pub fn add_server(config: &Path, addr: &str) -> Result<bool, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("could not read config.json: {e}")),
     };
-    // Discovery finds Rex's default socket without being told.
-    let default = Endpoint::Unix(crate::discovery::default_socket());
-    let discovered = Endpoint::parse(addr).is_some_and(|e| e.same(&default));
+    // Discovery finds Rex's default socket (or pipe) without being told.
+    let default = crate::discovery::default_endpoint();
+    let discovered = Endpoint::parse(addr).is_some_and(|e| default.is_some_and(|d| e.same(&d)));
     match merge_server(current.as_deref(), addr, discovered)? {
         None => Ok(false),
         Some(text) => crate::platform::write_private(config, text.as_bytes()).map(|()| true).map_err(|e| format!("could not write config.json: {e}")),

@@ -185,7 +185,7 @@ iPhone (Watch app → Available Apps, or by itself with Automatic App Install).
 in the environment (`source .asc.env`; the file is gitignored) and reads the key from
 `~/.appstoreconnect/private_keys/` (`ASC_KEY_ID` picks it).
 
-## Pteron Beacon (Mac and Linux)
+## Pteron Beacon (Mac and Linux; Windows in progress)
 
 ```sh
 Relay/release.sh --no-notarize   # build and sign everything into Relay/dist/release: a local check
@@ -196,6 +196,10 @@ Relay/release.sh --publish       # also publish to GitHub Releases (add --skip-b
 - `Relay/package.sh` builds: the universal Mac app (Developer ID, hardened runtime, notarized with
   the App Store Connect key) and static Linux binaries for x86_64 and aarch64 (`cargo-zigbuild`).
   No key or secret is compiled in.
+- Windows is not released yet. Its build, from a Mac, is `cargo xwin build --release --locked
+  --target x86_64-pc-windows-msvc` with `cargo-xwin` and Homebrew's `llvm` and `lld`
+  (Relay/README.md, Build and ship); the C runtime is linked in. Packaging, signing and the
+  manifest entries come with the release slice.
 - `Relay/release.sh` then signs the Linux binaries and `manifest.json` with the release key
   (`~/.config/rexduo/helper-update.key`, ed25519; public half in `Relay/update-key.pub`) and
   checks every signature against the committed public key before anything goes up.

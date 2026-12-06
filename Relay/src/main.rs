@@ -207,6 +207,10 @@ fn checked_install(args: &[String], uid: platform::UserId) -> Result<(Option<Str
 /// checked before anything is written or started, so a refused one leaves the computer as it
 /// was but for the code's file.
 fn install(args: &[String]) -> i32 {
+    // Windows has no background service yet: nothing is checked or written there.
+    if platform::OS == platform::Os::Windows {
+        return service::install(false);
+    }
     let (server, nonce) = match checked_install(args, platform::user_id()) {
         Ok(checked) => checked,
         Err(e) => {
@@ -372,7 +376,7 @@ async fn run(o: RunOptions) -> i32 {
             return 1;
         }
     };
-    if let Err(e) = std::fs::create_dir_all(&o.state_dir) {
+    if let Err(e) = platform::create_state_dir(&o.state_dir) {
         info!("could not create {}: {e}", o.state_dir.display());
         return 1;
     }
@@ -437,7 +441,7 @@ async fn run(o: RunOptions) -> i32 {
                 o.state_dir.join("status.json")
             },
             gateways,
-            port_share: cfg.port_share.unwrap_or(true),
+            port_share: cfg.port_share.unwrap_or(true) && platform::SHARES,
             key,
             state_dir: o.state_dir.clone(),
             os: host::os(),

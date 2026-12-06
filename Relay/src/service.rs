@@ -1,11 +1,18 @@
 //! Running in the background: `install`, `status`, `uninstall`, and the Mac app's
-//! open-once flow. Linux uses a systemd user service; macOS a per-user LaunchAgent.
+//! open-once flow. Linux uses a systemd user service; macOS a per-user LaunchAgent. Windows
+//! has no background service yet: there Beacon runs in the foreground (`run`).
 
-use crate::brand::{APP, BEACON};
-use crate::config::{default_state_dir, home};
+#[cfg(any(unix, test))]
+use crate::brand::APP;
+use crate::brand::BEACON;
+use crate::config::default_state_dir;
+#[cfg(unix)]
+use crate::config::home;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::Stdio;
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 /// Prints a line, ignoring a closed pipe (`status | head`).
@@ -86,18 +93,21 @@ pub fn mtime(p: &Path) -> u64 {
 }
 
 /// Runs a system tool (by name) or a program (by full path); true if it succeeded.
+#[cfg(unix)]
 fn quiet(cmd: &str, args: &[&str]) -> bool {
     let Some(mut command) = crate::tools::command(cmd) else { return false };
     command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
 /// What a system tool or a program printed, if it succeeded.
+#[cfg(unix)]
 fn output(cmd: &str, args: &[&str]) -> Option<String> {
     let o = crate::tools::command(cmd)?.args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
 }
 
 /// Waits up to `limit` for the helper to start (and connect, if Rex is up).
+#[cfg(unix)]
 fn wait_for_start(limit: Duration) -> Option<Running> {
     let start = Instant::now();
     let mut last = None;
@@ -151,6 +161,7 @@ fn plural(n: usize) -> String {
 }
 
 /// Copies this binary to `~/.local/bin` unless it already runs from there. Returns that path.
+#[cfg(unix)]
 fn install_binary() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = home().join(".local/bin");
@@ -167,6 +178,7 @@ fn install_binary() -> Result<PathBuf, String> {
     Ok(target)
 }
 
+#[cfg(unix)]
 fn tilde(p: &Path) -> String {
     match p.strip_prefix(home()) {
         Ok(rest) => format!("~/{}", rest.display()),
@@ -274,14 +286,14 @@ pub fn stop_legacy() -> Vec<String> {
 /// stay inside the word, with `\` and `"` escaped as systemd's quoting has them, and `%`
 /// and `$` doubled, because a single one starts a specifier or a variable. None for a path a unit file can't hold:
 /// one that is not text, or has a control character in it.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(unix, test)))]
 fn unit_word(path: &Path) -> Option<String> {
     let text = path.to_str().filter(|t| !t.chars().any(char::is_control))?;
     Some(format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%").replace('$', "$$")))
 }
 
 /// The systemd user unit that runs the helper at `bin`.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(unix, test)))]
 fn unit_text(bin: &Path) -> Option<String> {
     Some(format!(
         "[Unit]\n\
@@ -380,6 +392,59 @@ pub fn uninstall() -> i32 {
         tilde(&default_state_dir())
     );
     0
+}
+
+// MARK: Windows (none yet)
+
+#[cfg(windows)]
+const NOT_YET: &str = concat!("Running ", crate::beacon_name!(), " in the background is not supported on Windows yet. To try it, run it in a terminal: rex-duo-helper run");
+
+/// No background service is set up on Windows yet.
+#[cfg(windows)]
+pub fn installed() -> bool {
+    false
+}
+
+/// There is no service to restart.
+#[cfg(windows)]
+pub fn restart_into(_program: &Path) -> bool {
+    false
+}
+
+/// Lingering is a systemd setting.
+#[cfg(windows)]
+pub async fn linger_state() -> Option<bool> {
+    None
+}
+
+/// No Windows copy ever had the old name.
+#[cfg(windows)]
+pub fn stop_legacy() -> Vec<String> {
+    vec![]
+}
+
+#[cfg(windows)]
+pub fn install(_config_changed: bool) -> i32 {
+    eprintln!("{NOT_YET}");
+    1
+}
+
+/// Says whether a helper is running (in a terminal, on Windows) and connected.
+#[cfg(windows)]
+pub fn status() -> i32 {
+    let r = running();
+    say!("{}", describe(&r));
+    if let Some(note) = update_note(&r) {
+        say!("{note}");
+    }
+    say!("{}", plural(phones()));
+    i32::from(r.is_none())
+}
+
+#[cfg(windows)]
+pub fn uninstall() -> i32 {
+    eprintln!("{NOT_YET}");
+    1
 }
 
 // MARK: macOS (LaunchAgent)

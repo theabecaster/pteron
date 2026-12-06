@@ -8,12 +8,15 @@
 
 #[cfg(target_os = "macos")]
 use crate::config::home;
+#[cfg(unix)]
 use crate::config::{default_state_dir, state_dir};
 use std::path::{Path, PathBuf};
 
 /// The old binary and Linux systemd unit name.
+#[cfg_attr(windows, allow(dead_code))] // no Windows copy ever had the old name
 pub const OLD_NAME: &str = "rex-connect-helper";
 /// The old Mac app name, which named its state folder and log.
+#[cfg_attr(windows, allow(dead_code))] // no Windows copy ever had the old name
 pub const OLD_APP_NAME: &str = "Rex Connect Helper";
 /// The old Mac LaunchAgent label (and app bundle id).
 #[cfg(target_os = "macos")]
@@ -24,7 +27,10 @@ const RUNTIME_FILES: &[&str] = &["status.json", "helper.lock"];
 
 /// Stops the old service and moves its state. Returns one line per thing it did.
 pub fn migrate() -> Vec<String> {
+    #[cfg_attr(windows, allow(unused_mut))]
     let mut notes = crate::service::stop_legacy();
+    // No Windows copy ever had the old name.
+    #[cfg(unix)]
     notes.extend(move_state(&state_dir(OLD_APP_NAME, OLD_NAME), &default_state_dir()));
     #[cfg(target_os = "macos")]
     for log in [format!("{OLD_APP_NAME}.log"), format!("{OLD_APP_NAME}.old.log")] {
@@ -35,6 +41,7 @@ pub fn migrate() -> Vec<String> {
 
 /// Moves each file of `old` that `new` doesn't have yet into `new` (an existing file in `new`
 /// wins), drops the old process's runtime files, and removes `old` once it is empty.
+#[cfg_attr(windows, allow(dead_code))] // no Windows copy ever had the old name
 pub fn move_state(old: &Path, new: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(old) else { return vec![] };
     let mut notes = vec![];

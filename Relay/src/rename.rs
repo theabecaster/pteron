@@ -264,16 +264,16 @@ fn remove_old_previous(app: &Path, signature_ok: &dyn Fn(&Path) -> bool, launch_
 
 /// The tool that edits the Launch Services records. It is in no folder of `tools::DIRS`, so
 /// it is run by this path.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(unix, test)))]
 const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 /// How long one run of it may take.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(unix, test)))]
 const LSREGISTER_WAIT: Duration = Duration::from_secs(10);
 
 /// Runs `tool`, which is `lsregister` or a test's stand-in for it, with `flag` and `app`. A
 /// tool that is not there, can't be run, fails or takes too long is one line in the log, the
 /// first time in this process, and nothing more.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(unix, test)))]
 fn tell_launch_services(tool: &Path, flag: &str, app: &Path) {
     static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if let Err(why) = bounded(tool, &[flag.into(), app.into()], LSREGISTER_WAIT) {
@@ -285,7 +285,7 @@ fn tell_launch_services(tool: &Path, flag: &str, app: &Path) {
 
 /// Runs a program by its full path and waits for it, for `limit` at most; then it is stopped.
 /// `Err` says in plain words why it did not succeed.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(unix, test)))]
 fn bounded(program: &Path, args: &[std::ffi::OsString], limit: Duration) -> Result<(), String> {
     use std::process::Stdio;
     let mut command = crate::tools::command(program).ok_or("is not named by a full path")?;
@@ -707,6 +707,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn look<'a>(signature_ok: &'a dyn Fn(&Path) -> bool, version: &'a dyn Fn(&Path) -> Option<String>) -> Look<'a> {
         Look { signature_ok, version }
     }
@@ -1069,6 +1070,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_move_does_not_depend_on_lsregister() {
         assert!(Path::new(LSREGISTER).is_absolute() && LSREGISTER.ends_with("/Support/lsregister"));
@@ -1102,6 +1104,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_tool_is_run_by_its_full_path_for_a_limited_time() {
         let sh = Path::new("/bin/sh");

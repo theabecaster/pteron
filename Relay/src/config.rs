@@ -56,8 +56,10 @@ impl Config {
     }
 }
 
+/// The user's home folder: `HOME`, or on Windows `USERPROFILE`.
 pub fn home() -> PathBuf {
-    PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/".into()))
+    let var = if OS == Os::Windows { "USERPROFILE" } else { "HOME" };
+    PathBuf::from(std::env::var_os(var).unwrap_or_else(|| "/".into()))
 }
 
 /// Expands a leading `~/`.
@@ -73,13 +75,24 @@ pub fn expand(p: &str) -> PathBuf {
 /// it whatever the program is called, so an update finds the phones that registered before.
 pub(crate) const EARLIER_NAME: &str = "Rex DUO Helper";
 
+/// What Windows's state folder is called. Windows came after the rename, so it has the
+/// product's name; like `EARLIER_NAME` it keeps it: if the product is renamed, this becomes
+/// the old name written out.
+#[cfg(windows)]
+pub(crate) const WINDOWS_NAME: &str = crate::beacon_name!();
+
 /// macOS: `~/Library/Application Support/<EARLIER_NAME>`.
 /// Linux: `$XDG_STATE_HOME/rex-duo-helper`, else `~/.local/state/rex-duo-helper`.
+/// Windows: `%LOCALAPPDATA%\<WINDOWS_NAME>`.
 pub fn default_state_dir() -> PathBuf {
+    #[cfg(windows)]
+    return crate::platform::local_app_data().join(WINDOWS_NAME);
+    #[cfg(unix)]
     state_dir(EARLIER_NAME, "rex-duo-helper")
 }
 
 /// The state folder for an app name (macOS) or a binary name (Linux).
+#[cfg(unix)]
 pub fn state_dir(mac_name: &str, linux_name: &str) -> PathBuf {
     match OS {
         Os::Mac => home().join("Library/Application Support").join(mac_name),
@@ -88,6 +101,7 @@ pub fn state_dir(mac_name: &str, linux_name: &str) -> PathBuf {
             .filter(|p| p.is_absolute())
             .unwrap_or_else(|| home().join(".local/state"))
             .join(linux_name),
+        Os::Windows => unreachable!("a Unix build"),
     }
 }
 
@@ -95,7 +109,7 @@ pub fn state_dir(mac_name: &str, linux_name: &str) -> PathBuf {
 pub fn default_log_file() -> PathBuf {
     match OS {
         Os::Mac => home().join("Library/Logs").join(format!("{EARLIER_NAME}.log")),
-        Os::Linux => default_state_dir().join("helper.log"),
+        Os::Linux | Os::Windows => default_state_dir().join("helper.log"),
     }
 }
 
@@ -131,6 +145,16 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn the_state_folder_and_the_log_are_where_windows_keeps_them() {
+        let state = default_state_dir();
+        assert_eq!(state, crate::platform::local_app_data().join(crate::brand::BEACON));
+        assert!(state.is_absolute(), "{state:?}");
+        assert_eq!(default_log_file(), state.join("helper.log"));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn the_state_folder_and_the_log_are_where_this_system_keeps_them() {
         let state = state_dir("An App", "a-binary");

@@ -606,5 +606,12 @@ mod tests {
         assert_eq!(r.kind.as_deref(), Some("permission"));
         assert_eq!(r.msg.as_deref(), Some("Allow?"));
         assert!(StatusReport::from_event(&json!({"id": ""})).is_none());
+        // Rex for Windows writes the time with the computer's offset instead of `Z`. The time
+        // is not read: the record is the same report.
+        let windows = json!({"id": "", "reason": "report",
+                             "record": {"state": "blocked", "kind": "permission", "app": "claude",
+                                        "effective_app": "claude", "msg": "Allow?", "updated_at": "2026-12-06T03:41:07.5165894-05:00"}});
+        let w = StatusReport::from_event(&windows).unwrap();
+        assert_eq!((w.state, w.kind, w.msg, w.fp), (r.state, r.kind, r.msg, r.fp));
     }
 }

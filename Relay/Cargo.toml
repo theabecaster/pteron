@@ -22,6 +22,23 @@ ring = "0.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+# Windows only: the system calls of src/platform/windows.rs. Already in the Windows tree
+# (tokio's mio uses it); macOS and Linux builds never see it.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+] }
+
 [dev-dependencies]
 # The tests' clock: a share's 30 minutes pass in an instant.
 tokio = { version = "1", default-features = false, features = ["test-util"] }

@@ -1,5 +1,5 @@
 //! A minimal Rex control-API client (`/api/control`, subprotocol `rex.control.v1`) over the
-//! local Unix socket or a remote HTTPS address. Protocol reference: the server's `/llms.txt`.
+//! local Unix socket, the local named pipe (Windows) or a remote HTTPS address. Protocol reference: the server's `/llms.txt`.
 //!
 //! Event driven: while connected, nothing runs until the server sends something. Rex pings
 //! every 120 s and tungstenite answers; a local server that goes away closes the socket.
@@ -39,6 +39,7 @@ impl Default for Identity {
             platform: match crate::platform::OS {
                 Os::Mac => "macos",
                 Os::Linux => "linux",
+                Os::Windows => "windows",
             }
             .into(),
             name: "rex-push-relay".into(),
@@ -89,6 +90,11 @@ pub async fn open(ep: &Endpoint, me: &Identity, reconnect_token: Option<&str>) -
             let s = crate::platform::connect_local(path).await.map_err(|e| format!("{}: {e}", path.display()))?;
             // Any host name works over the socket.
             (Box::new(s), "ws://localhost/api/control".into())
+        }
+        Endpoint::Pipe(name) => {
+            let p = crate::platform::connect_pipe(name).await.map_err(|e| format!("{ep}: {e}"))?;
+            // Any host name works over the pipe too.
+            (Box::new(p), "ws://localhost/api/control".into())
         }
         Endpoint::Url { secure, host, port, .. } => {
             let authority = if (*secure && *port == 443) || (!*secure && *port == 80) { host.clone() } else { format!("{host}:{port}") };
@@ -278,10 +284,11 @@ mod tests {
     fn the_relay_names_the_system_it_runs_on() {
         let me = Identity::default();
         assert_eq!((me.kind.as_str(), me.name.as_str()), ("other", "rex-push-relay"));
-        if cfg!(target_os = "macos") {
-            assert_eq!(me.platform, "macos");
-        } else if cfg!(target_os = "linux") {
-            assert_eq!(me.platform, "linux");
-        }
+        let platform = match crate::platform::OS {
+            Os::Mac => "macos",
+            Os::Linux => "linux",
+            Os::Windows => "windows",
+        };
+        assert_eq!(me.platform, platform);
     }
 }

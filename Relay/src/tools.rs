@@ -5,12 +5,9 @@
 
 use std::path::{Path, PathBuf};
 
-/// Where system tools live, in the order they are tried: the system's own list.
-use crate::platform::TOOL_DIRS as DIRS;
-
 /// The first of `dirs` that holds a regular file called `name` (a link to one counts).
 pub fn find_in(dirs: &[&Path], name: &str) -> Option<PathBuf> {
-    if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+    if name.is_empty() || name.chars().any(std::path::is_separator) || name == "." || name == ".." {
         return None;
     }
     dirs.iter().map(|d| d.join(name)).find(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file()))
@@ -22,8 +19,9 @@ pub fn program(program: &Path) -> Option<PathBuf> {
     if program.is_absolute() {
         return Some(program.to_path_buf());
     }
-    let dirs = DIRS.map(Path::new);
-    find_in(&dirs, program.to_str()?)
+    // Where system tools live, in the order they are tried: the system's own list.
+    let dirs = crate::platform::tool_dirs();
+    find_in(&dirs.iter().map(PathBuf::as_path).collect::<Vec<_>>(), program.to_str()?)
 }
 
 /// A command for `program`, to wait for on the calling thread.
@@ -61,6 +59,7 @@ pub async fn printed(mut command: tokio::process::Command, limit: usize, wait: s
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn temp(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("tools-{tag}-{}-{}", std::process::id(), crate::util::now()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -92,8 +91,10 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn only_a_full_path_or_a_system_tool_is_run() {
+        use crate::platform::TOOL_DIRS as DIRS;
         assert_eq!(DIRS, ["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/run/current-system/sw/bin"]);
         assert_eq!(program(Path::new("/opt/x/rex")), Some(PathBuf::from("/opt/x/rex")));
         // `sh` is in one of the folders on every system the helper runs on.
@@ -106,6 +107,7 @@ mod tests {
         assert_eq!(command("sh").unwrap().get_program(), sh.as_os_str());
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn what_a_program_prints_is_taken_whole_or_not_at_all() {
         use std::time::Duration;
