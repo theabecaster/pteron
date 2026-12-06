@@ -338,6 +338,29 @@ Start-BeaconInstalled $somewhere @{ Version = '1.2.3' }
 Check 'by hand, start comes before Beacon runs, with no setup code' (($steps -join '|') -ceq 'step:start|beacon:install')
 Check 'install.ps1 writes no code step of its own' (-not ($text -match 'Write-BeaconStep\s+code\b'))
 
+# Putting the earlier Beacon back after a failed install from the app (a wrong code, say): the
+# new program's `uninstall`, then the earlier one's `install` with the arguments it ran with.
+# Neither reads a setup code, so nothing it starts asks the app for one, and the request the app
+# answered was the failed Beacon's alone. Only Start-BeaconInstalled passes the console's code.
+$box = Join-Path ([System.IO.Path]::GetTempPath()) ('pteron-install-test-' + [guid]::NewGuid().ToString('n'))
+try {
+    $dir = Join-Path $box 'programs'
+    [void](New-Item -ItemType Directory -Path $dir)
+    [System.IO.File]::WriteAllText((Join-Path $dir $names.Console), 'new console')
+    $aside = Join-Path $dir ".$($names.Console).kept-$PID"
+    [System.IO.File]::WriteAllText($aside, 'old console')
+    $steps.Clear()
+    $run.Mode = 'app'
+    $problems = @(Restore-BeaconInstalled @{ Programs = $dir; State = $box } @{ $names.Console = $aside } @{ Registered = $true; Args = @('--dry-run', '--session', 'session:01a2-b') })
+    Check 'putting back after a failed install from the app runs uninstall, then install as it ran' ($problems.Count -eq 0 -and ($steps -join '|') -ceq 'beacon:uninstall|beacon:install --dry-run --session session:01a2-b')
+    Check 'and nothing it runs reads a setup code' (-not ($steps | Where-Object { $_ -like '*--setup-nonce*' }))
+    Check 'and the earlier program is back' ([System.IO.File]::ReadAllText((Join-Path $dir $names.Console)) -ceq 'old console')
+} finally {
+    if (Test-Path -LiteralPath $box) { Remove-Item -LiteralPath $box -Recurse -Force }
+}
+$nonceLines = @($text -split "`n" | Where-Object { $_ -like '*--setup-nonce*' -and $_.TrimStart() -notlike '#*' })
+Check 'only Start-BeaconInstalled gives Beacon --setup-nonce-console' ($nonceLines.Count -eq 1 -and ${function:Start-BeaconInstalled}.ToString().Contains($nonceLines[0].Trim()))
+
 Write-Host ''
 Write-Host "$script:passed passed, $script:failed failed"
 if ($script:failed -gt 0) { exit 1 }

@@ -54,9 +54,9 @@ final class HelperSetupRun: Identifiable {
     @ObservationIgnored private var code: String?
     /// The installer's request for the code was taken up. It is answered once.
     @ObservationIgnored private var codeAnswered = false
-    /// How many times Rex said the program in front of the installer's tab changed
-    /// (`process_changed`), for Windows's gate (`WindowsCodeGate.Watch`).
-    @ObservationIgnored private var processChanges = 0
+    /// Windows: the installer's one request for the code, bound to the Beacon that made it, and
+    /// what Rex said of the tab's front since (`WindowsCodeGate.Request`).
+    @ObservationIgnored private var request: WindowsCodeGate.Request?
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private var watch: Task<Void, Never>?
     @ObservationIgnored private var exitRead: Task<Void, Never>?
@@ -216,7 +216,10 @@ final class HelperSetupRun: Identifiable {
                 send(.exited(code: code))
                 tabEnded(.exited(code: code))
             case "process_changed":
-                processChanges += 1
+                request?.changed(front: payload.obj("foreground")?.int("pid"))
+            case "program_status_removed":
+                // The Beacon that asked left the front, and its record went with it.
+                if (payload["ids"] as? [Any])?.contains(where: { $0 as? String == SetupRecord.id }) == true { request?.ended() }
             default:
                 break
             }
@@ -234,6 +237,12 @@ final class HelperSetupRun: Identifiable {
         guard SetupCode.isRequest(record, answered: codeAnswered), state.phase == .running,
               server?.control.state == .connected else { return }
         codeAnswered = true
+        if state.computer == .windows {
+            // Bound now, so every change of the front from here on counts.
+            request = WindowsCodeGate.Request(record)
+            Task { await self.typeCodeOnWindows() }
+            return
+        }
         Task { await self.typeCode() }
     }
 
@@ -243,7 +252,6 @@ final class HelperSetupRun: Identifiable {
     private func typeCode() async {
         guard let server, let env, let entry, let code else { return }
         let control = server.control
-        if state.computer == .windows { return await typeCodeOnWindows() }
         var allowed = false
         for check in 0..<Self.codeChecks where !allowed {
             if check > 0 { try? await Task.sleep(nanoseconds: 300_000_000) }
@@ -266,24 +274,31 @@ final class HelperSetupRun: Identifiable {
     }
 
     /// Windows: Rex can't say whether the tab echoes, so Beacon reads the code itself with the
-    /// echo off and asked for it only once it did. The code is typed while `WindowsCodeGate`
-    /// allows it: two looks in a row show the same Beacon in front, as the block's PowerShell's
-    /// child, with no change of the foreground between them or before the one write. Otherwise,
-    /// or when the write fails, nothing is typed, the tab closes and the run ends.
+    /// echo off and asked for it only once it did. The code is typed only into the Beacon that
+    /// asked (`WindowsCodeGate.Request`), once two looks in a row show it in front as the block's
+    /// PowerShell's child, with nothing else in front since. Otherwise nothing is typed, ever, in
+    /// this run: the installer gets `WindowsCodeGate.settle` to end by itself (it may be putting
+    /// the earlier Beacon back), then its tab closes and the run ends. A write that fails closes it.
     private func typeCodeOnWindows() async {
         guard let server, let env, let entry, let code else { return }
         let control = server.control
-        var watch = WindowsCodeGate.Watch()
-        var allowed = false
+        var verdict: WindowsCodeGate.Verdict = request == nil ? .refuse : .wait
+        var front: Int?
         let end = Date().addingTimeInterval(WindowsCodeGate.timeout)
-        while !allowed, Date() < end, state.phase == .running, !Task.isCancelled {
+        while verdict == .wait, Date() < end, state.phase == .running, !Task.isCancelled {
             let process = try? await control.blockCall("com.superlogical.terminal.process", session: entry.sessionID, block: entry.blockID)
-            allowed = watch.look(process, changes: processChanges)
-            if !allowed { try? await Task.sleep(nanoseconds: UInt64(WindowsCodeGate.pause * 1_000_000_000)) }
+            front = process?.obj("foreground")?.int("pid")
+            verdict = request?.look(process) ?? .refuse
+            if verdict == .wait { try? await Task.sleep(nanoseconds: UInt64(WindowsCodeGate.pause * 1_000_000_000)) }
         }
         guard state.phase == .running else { return }
         // Nothing between this check and the write waits, so no event comes between them.
-        guard allowed, watch.steady(changes: processChanges) else { return await refuseCode() }
+        guard verdict == .type, let request, !request.over else {
+            // No Beacon asked, or the one that asked still waits in front: only closing the tab
+            // ends it then.
+            guard let request, front != request.pid else { return await refuseCode() }
+            return await settleThenRefuse()
+        }
         env.push.beginSetup(server.id, code: code)
         self.code = nil
         do {
@@ -292,6 +307,18 @@ final class HelperSetupRun: Identifiable {
         } catch {
             await refuseCode()
         }
+    }
+
+    /// The code won't be typed: the installer may end by itself, which ends the run with its
+    /// exit code; if it doesn't within `WindowsCodeGate.settle`, its tab closes.
+    private func settleThenRefuse() async {
+        code = nil
+        let end = Date().addingTimeInterval(WindowsCodeGate.settle)
+        while state.phase == .running, Date() < end, !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
+        guard state.phase == .running, !Task.isCancelled else { return }
+        await refuseCode()
     }
 
     private func refuseCode() async {

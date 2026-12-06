@@ -116,8 +116,9 @@ enum WindowsBootstrap {
 /// Whether the setup code may be typed into the installer's tab on Windows, where Rex can't say
 /// whether a terminal echoes (`input_mode` is unsupported there). Beacon reads the code itself
 /// with the echo off, and asks for it with the `code` record once the echo is off and earlier
-/// keys are thrown away. The app types only after that record, and only while Rex's `process`
-/// shows Beacon's console program in front, as the direct child of the block's own PowerShell.
+/// keys are thrown away. Rex names the record's writer (`SetupRecord.owner`), and the request
+/// belongs to that one program (`Request`): the app types only while Rex's `process` shows it in
+/// front, as the direct child of the block's own PowerShell, and never into any other program.
 enum WindowsCodeGate {
     static let program = "rex-duo-helper.exe"
     /// Where Beacon's console program is installed, at the end of its path.
@@ -128,6 +129,10 @@ enum WindowsCodeGate {
     /// Defender may scan a new program before it starts.
     static let timeout: TimeInterval = 15
     static let pause: TimeInterval = 0.3
+    /// How long a refused run leaves the installer to end by itself before its tab is closed.
+    /// The installer may be putting the earlier Beacon back (install.ps1, Restore-BeaconInstalled),
+    /// and closing the tab ends it part way.
+    static let settle: TimeInterval = 60
 
     /// The pid of Beacon in front when one `process` reply allows the code, else nil. A reply
     /// missing a field is a no. Names and paths are compared without case, as Windows does.
@@ -153,27 +158,69 @@ enum WindowsCodeGate {
         return path.lowercased().hasSuffix(suffix.lowercased())
     }
 
-    /// The looks at the tab before the code is typed. Two in a row must allow it, with the same
-    /// Beacon in front and no change of the foreground (`process_changed`) between them, and none
-    /// again before the one write. A change starts the count again.
-    struct Watch: Equatable {
-        private var pid: Int?
-        private var changes: Int?
+    enum Verdict: Equatable {
+        /// Look again after `pause`.
+        case wait
+        /// Type the code now, once.
+        case type
+        /// Never type: the request is over.
+        case refuse
+    }
 
-        /// One reply, with the count of `process_changed` events for the block when it came. True
-        /// when the code may be typed now, while the count stays the same.
-        mutating func look(_ process: JSONObject?, changes now: Int) -> Bool {
-            guard let found = WindowsCodeGate.allows(process: process) else {
-                (pid, changes) = (nil, nil)
-                return false
-            }
-            if pid == found, changes == now { return true }
-            (pid, changes) = (found, now)
-            return false
+    /// A run's one request for the code, bound to the Beacon that made it: the pid Rex gave as
+    /// the `code` record's owner. Two looks in a row must show that Beacon in front
+    /// (`allows`), and nothing else. Once it was seen there, any other program in front, or a
+    /// change of the front (`process_changed`) to another, ends the request for good, as does
+    /// its record going away with it (`program_status_removed`). A later Beacon, such as the one
+    /// install.ps1 starts again when it puts the earlier one back, never gets the code: it
+    /// didn't ask, and a run asks once.
+    struct Request: Equatable {
+        /// The Beacon that asked.
+        let pid: Int
+        /// It was seen in front, as `allows` wants it.
+        private(set) var seen = false
+        private var passes = 0
+        /// The request is over; nothing is typed.
+        private(set) var over = false
+
+        /// The request in a `code` record, when Rex names Beacon's console program as its
+        /// writer. Nil for a record without an owner, or written by anything else.
+        init?(_ record: SetupRecord) {
+            guard let owner = record.owner, owner.name.caseInsensitiveCompare(WindowsCodeGate.program) == .orderedSame else { return nil }
+            pid = owner.pid
         }
 
-        /// No change of the foreground since the looks that allowed the code.
-        func steady(changes now: Int) -> Bool { changes == now }
+        /// One `process` reply.
+        mutating func look(_ process: JSONObject?) -> Verdict {
+            guard !over else { return .refuse }
+            if WindowsCodeGate.allows(process: process) == pid {
+                seen = true
+                passes += 1
+                return passes >= 2 ? .type : .wait
+            }
+            passes = 0
+            // A look that failed says nothing about the front: the next one decides.
+            guard let process else { return .wait }
+            let front = process.obj("foreground")?.int("pid")
+            let exited = !(process["last_exit"] == nil || process["last_exit"] is NSNull)
+            // Beacon left the front, or is there but not as the block's PowerShell's child.
+            // Before it was seen, Rex may still show what was in front before it.
+            if seen || front == pid || exited { over = true }
+            return over ? .refuse : .wait
+        }
+
+        /// Rex says the program in front changed (`process_changed`), to the one of this pid, or
+        /// to none. Before Beacon was seen in front this may be Rex catching up with it.
+        mutating func changed(front: Int?) {
+            guard front != pid else { return }
+            passes = 0
+            if seen { over = true }
+        }
+
+        /// The request's record went away: Rex removes a program's records when it leaves the front.
+        mutating func ended() {
+            over = true
+        }
     }
 }
 

@@ -177,14 +177,21 @@ block is created with `shell: "none"`, so Rex starts it with no shell around it
 The one-time setup code is no argument: `rex-duo-helper.exe install --setup-nonce-console`
 reads it from the tab. Beacon turns the console's echo off, throws away any key typed before,
 and only then reports the step `code` itself (an OSC 7501 record on the console, since
-install.ps1 reads Beacon's output). The app types the code once, after that record, and only
-when two looks at Rex's `process` 0.3 s apart both show `rex-duo-helper.exe` from Beacon's
-folder in front, as the direct child of the block's own `powershell.exe`, with no
-`process_changed` for the block between them or before the write (`WindowsCodeGate`). Rex for
-Windows can't say whether a terminal echoes, so the program in front stands in for it. If that
-doesn't hold within 15 s, the app types nothing and the run ends as when the code can't be
-handed over on a Mac. Removal is the same bootstrap with `-Uninstall`, and needs only the
-installer from the release list. The filled-in command is about 8,400 characters, well under
+install.ps1 reads Beacon's output). Rex for Windows names the program in front when a record
+arrives (the record's `owner`, pid and file name; it drops fields a writer adds), and the request
+belongs to that Beacon alone. The app types the code once, after that record, and only when two
+looks at Rex's `process` 0.3 s apart both show that same Beacon (by pid) from Beacon's folder in
+front, as the direct child of the block's own `powershell.exe` (`WindowsCodeGate.Request`). Once
+it was seen there, anything else in front, a `process_changed` to another program, or its record
+going away (`program_status_removed`) ends the request for good: a run asks once, and a later
+Beacon, such as the earlier one install.ps1 starts again when it puts it back after a wrong
+code, never gets the code. Rex for Windows can't say whether a terminal echoes, so the program
+in front stands in for it. If that doesn't hold within 15 s, or the request ends, the app types
+nothing; the installer gets 60 s to end by itself (it may be putting the earlier Beacon back),
+then its tab closes, at once when the Beacon that asked still waits in front. Removal is the
+same bootstrap with `-Uninstall`, and needs only the installer from the release list. The
+phone takes its secret back only once the removal ended well (docs/notifications.md, Remove
+Beacon), since the computer downloads the installer first. The filled-in command is about 8,400 characters, well under
 Windows's limit of 32,767; the app makes none over 30,000.
 
 ## On the phone

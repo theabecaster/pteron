@@ -222,44 +222,125 @@ struct WindowsSetupTests {
         #expect(WindowsCodeGate.programPath == #"\Programs\"# + Brand.beaconName + #"\rex-duo-helper.exe"#)
     }
 
-    @Test func twoLooksInARowWithNoChangeOfTheFrontAllowTheCode() {
-        let ok = Self.reply()
-        var watch = WindowsCodeGate.Watch()
-        let look1 = watch.look(ok, changes: 3)
-        #expect(!look1)
-        let look2 = watch.look(ok, changes: 3)
-        #expect(look2)
-        #expect(watch.steady(changes: 3) && !watch.steady(changes: 4))
+    /// The `code` record as Rex for Windows reports it: Rex fills in `owner`, the program in
+    /// front when it came, and drops fields it doesn't know.
+    private static func codeRecord(owner: JSONObject? = ["pid": 4410, "name": "rex-duo-helper.exe"]) -> SetupRecord? {
+        var raw: JSONObject = ["id": "rexduo-setup", "app": "rexduo-setup", "effective_app": "rexduo-setup", "state": "working",
+                               "progress": 75, "title": "code", "msg": "Waiting for the setup code from Pteron...",
+                               "updated_at": "2026-12-06T11:51:27.0276911-05:00"]
+        if let owner { raw["owner"] = owner }
+        return SetupRecord(raw)
+    }
 
-        // Rex said the front changed between the two looks: the count starts again.
-        var changed = WindowsCodeGate.Watch()
-        let look3 = changed.look(ok, changes: 3)
-        #expect(!look3)
-        let look4 = changed.look(ok, changes: 4)
-        #expect(!look4)
-        let look5 = changed.look(ok, changes: 4)
-        #expect(look5)
+    private static func request(_ record: SetupRecord? = codeRecord()) throws -> WindowsCodeGate.Request {
+        let record = try #require(record)
+        return try #require(WindowsCodeGate.Request(record))
+    }
 
-        // Another Beacon in front the second time.
-        var other = WindowsCodeGate.Watch()
-        let look6 = other.look(ok, changes: 1)
-        #expect(!look6)
-        let look7 = other.look(Self.reply(front: Self.program(4999, "rex-duo-helper.exe", Self.beaconPath)), changes: 1)
-        #expect(!look7)
-        let look8 = other.look(Self.reply(front: Self.program(4999, "rex-duo-helper.exe", Self.beaconPath)), changes: 1)
-        #expect(look8)
+    @Test func theRequestBelongsToTheBeaconRexSaysWroteIt() throws {
+        #expect(Self.codeRecord()?.owner == SetupRecord.Owner(pid: 4410, name: "rex-duo-helper.exe"))
+        #expect(try Self.request().pid == 4410)
+        let upper = try #require(Self.codeRecord(owner: ["pid": 4410, "name": WindowsCodeGate.program.uppercased()]))
+        #expect(WindowsCodeGate.Request(upper)?.pid == 4410)
+        // No owner (a Rex that doesn't name one), or a record another program wrote: no request.
+        for owner: JSONObject? in [nil, ["pid": 3120, "name": "powershell.exe"], ["name": "rex-duo-helper.exe"], ["pid": 4410]] {
+            let record = try #require(Self.codeRecord(owner: owner))
+            #expect(WindowsCodeGate.Request(record) == nil, "\(String(describing: owner))")
+        }
+    }
 
-        // A look that refuses in between starts it again too.
-        var gap = WindowsCodeGate.Watch()
-        let look9 = gap.look(ok, changes: 1)
-        #expect(!look9)
-        let look10 = gap.look(nil, changes: 1)
-        #expect(!look10)
-        let look11 = gap.look(ok, changes: 1)
-        #expect(!look11)
-        let look12 = gap.look(ok, changes: 1)
-        #expect(look12)
-        #expect(WindowsCodeGate.timeout == 15 && WindowsCodeGate.pause == 0.3)
+    @Test func twoLooksInARowAtTheBeaconThatAskedTypeTheCode() throws {
+        var r = try Self.request()
+        #expect(r.look(Self.reply()) == .wait)
+        #expect(r.look(Self.reply()) == .type)
+
+        // Rex catching up with the front between the two looks, to the Beacon that asked, changes nothing.
+        var caughtUp = try Self.request()
+        #expect(caughtUp.look(Self.reply()) == .wait)
+        caughtUp.changed(front: 4410)
+        #expect(caughtUp.look(Self.reply()) == .type)
+
+        // A failed look starts the count again, and says nothing about the front.
+        var gap = try Self.request()
+        #expect(gap.look(Self.reply()) == .wait)
+        #expect(gap.look(nil) == .wait)
+        #expect(gap.look(Self.reply()) == .wait)
+        #expect(gap.look(Self.reply()) == .type)
+        #expect(WindowsCodeGate.timeout == 15 && WindowsCodeGate.pause == 0.3 && WindowsCodeGate.settle == 60)
+    }
+
+    @Test func aBeaconThatDidNotAskNeverGetsTheCode() throws {
+        let other = Self.reply(front: Self.program(4999, "rex-duo-helper.exe", Self.beaconPath))
+        // Another Beacon in front, as the block's PowerShell's child, however often: never typed.
+        var r = try Self.request()
+        for _ in 0..<10 { #expect(r.look(other) == .wait) }
+        #expect(!r.over)
+
+        // The Beacon that asked was in front, then another: the request is over for good, also
+        // when the one that asked seems back.
+        var after = try Self.request()
+        #expect(after.look(Self.reply()) == .wait)
+        #expect(after.look(other) == .refuse)
+        #expect(after.over)
+        #expect(after.look(Self.reply()) == .refuse)
+        #expect(after.look(Self.reply()) == .refuse)
+
+        // install.ps1 puts the earlier Beacon back after a wrong code: it is started again from
+        // the same path by the same PowerShell, under another pid. It never gets the code.
+        var restored = try Self.request()
+        #expect(restored.look(Self.reply()) == .wait)
+        #expect(restored.look(Self.reply(front: Self.program(3120, "powershell.exe", Self.shellPath), ancestors: nil)) == .refuse)
+        #expect(restored.look(other) == .refuse && restored.look(other) == .refuse)
+    }
+
+    @Test func aChangeOfTheFrontEndsTheRequestOnceBeaconWasSeen() throws {
+        // Seen, then Rex says something else came to the front, or nothing is: over.
+        for front in [4999, 3120, nil] as [Int?] {
+            var r = try Self.request()
+            #expect(r.look(Self.reply()) == .wait)
+            r.changed(front: front)
+            #expect(r.over)
+            #expect(r.look(Self.reply()) == .refuse)
+        }
+        // Before it was seen, a change to another front is Rex catching up: the count starts
+        // again, and only the Beacon that asked can still be typed into.
+        var early = try Self.request()
+        early.changed(front: 3120)
+        early.changed(front: 4999)
+        #expect(!early.over)
+        #expect(early.look(Self.reply()) == .wait)
+        #expect(early.look(Self.reply()) == .type)
+
+        // Its record went away with it (Rex removes a program's records when it leaves the front).
+        var gone = try Self.request()
+        #expect(gone.look(Self.reply()) == .wait)
+        gone.ended()
+        #expect(gone.look(Self.reply()) == .refuse)
+        var goneEarly = try Self.request()
+        goneEarly.ended()
+        #expect(goneEarly.look(Self.reply()) == .refuse)
+
+        // The Beacon that asked is in front but not as the PowerShell's child, or the block's
+        // program exited: over.
+        var wrongParent = try Self.request()
+        #expect(wrongParent.look(Self.reply(ancestors: [Self.program(5000, "cmd.exe", #"C:\Windows\System32\cmd.exe"#),
+                                                        Self.program(3120, "powershell.exe", Self.shellPath)])) == .refuse)
+        var exited = try Self.request()
+        #expect(exited.look(Self.reply(front: nil, ancestors: nil, lastExit: ["exit_code": 10, "error": "exit status 10"] as JSONObject)) == .refuse)
+    }
+
+    @Test func aStaleRecordCannotArmTheGate() throws {
+        // A `code` record whose Beacon is gone (read on a catch-up, say), while the installer
+        // starts the earlier Beacon again: that one is never typed into, and nothing else is.
+        var stale = try Self.request(Self.codeRecord(owner: ["pid": 4000, "name": "rex-duo-helper.exe"]))
+        for _ in 0..<50 {
+            #expect(stale.look(Self.reply()) == .wait)
+            #expect(stale.look(Self.reply(front: Self.program(3120, "powershell.exe", Self.shellPath), ancestors: nil)) == .wait)
+        }
+        // The installer's own `start` record, written by PowerShell, is no request at all.
+        let start = try #require(SetupRecord(["id": "rexduo-setup", "app": "rexduo-setup", "state": "working", "title": "start",
+                                              "owner": ["pid": 3120, "name": "powershell.exe"] as JSONObject]))
+        #expect(!SetupCode.isRequest(start, answered: false) && WindowsCodeGate.Request(start) == nil)
     }
 
     @Test func onlyTheCodeStepAsksForTheCode() {

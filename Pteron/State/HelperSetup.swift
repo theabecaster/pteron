@@ -438,20 +438,31 @@ struct SetupRecord: Equatable {
     var kind: String?
     /// When Rex received it. Two reports of one state differ in this.
     var updatedAt: String?
+    /// The program that wrote it, as Rex for Windows names it (`owner`: the terminal's program in
+    /// front when the record came, by pid and file name). A writer can't set it: Rex drops fields
+    /// it doesn't know and fills this one itself. Windows's code gate binds the request to it.
+    var owner: Owner?
 
-    init(state: String, token: String, progress: Int? = nil, kind: String? = nil, updatedAt: String? = nil) {
+    struct Owner: Equatable {
+        var pid: Int
+        var name: String
+    }
+
+    init(state: String, token: String, progress: Int? = nil, kind: String? = nil, updatedAt: String? = nil, owner: Owner? = nil) {
         self.state = state
         self.token = token
         self.progress = progress
         self.kind = kind
         self.updatedAt = updatedAt
+        self.owner = owner
     }
 
     /// Nil for a record that isn't the installer's.
     init?(_ record: JSONObject) {
         guard record.str("id") == Self.id, record.str("app") == Self.id else { return nil }
+        let owner = record.obj("owner").flatMap { o in o.int("pid").flatMap { pid in o.str("name").map { Owner(pid: pid, name: $0) } } }
         self.init(state: record.str("state") ?? "idle", token: record.str("title") ?? "", progress: record.int("progress"),
-                  kind: record.str("kind"), updatedAt: record.str("updated_at"))
+                  kind: record.str("kind"), updatedAt: record.str("updated_at"), owner: owner)
     }
 
     /// The installer's record among a terminal's `program_status` records.
