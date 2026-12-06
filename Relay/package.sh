@@ -1,20 +1,27 @@
 #!/bin/bash
-# Builds Beacon for macOS and Linux into Relay/dist:
+# Builds Beacon for macOS, Linux and Windows into Relay/dist:
 #
 #   Beacon-macOS.zip                   the Mac app: the Rust binary in a signed, notarized bundle,
 #                                      with rex-duo-notify (Packaging/notify.swift) beside it.
 #                                      The zip holds it as "<name>.app"
 #   rex-duo-helper-linux-x86_64        static Linux binaries (musl)
 #   rex-duo-helper-linux-aarch64
+#   rex-duo-helper-windows-x86_64.exe      Windows's console program (rex-duo-helper.exe)
+#   rex-duo-helper-windows-x86_64-run.exe  Windows's background run (rex-duo-helperw.exe)
 #
 #   Relay/package.sh                   everything: sign, notarize, staple, verify
 #   Relay/package.sh --no-notarize     sign only, for a quick local test
-#   Relay/package.sh --mac-only | --linux-only
+#   Relay/package.sh --mac-only | --linux-only | --windows-only
 #
-# Needs Rust (rustup targets aarch64/x86_64-apple-darwin and -unknown-linux-musl), Xcode,
-# cargo-zigbuild and zig (ZIG, or zig on PATH) for Linux, the Developer ID Application
-# identity, and an App Store Connect API key for notarytool. Every path and id below can be
-# overridden from the environment.
+# Needs Rust (rustup targets aarch64/x86_64-apple-darwin, -unknown-linux-musl and
+# x86_64-pc-windows-msvc), Xcode, cargo-zigbuild and zig (ZIG, or zig on PATH) for Linux,
+# cargo-xwin and Homebrew's llvm and lld for Windows, the Developer ID Application identity,
+# and an App Store Connect API key for notarytool. Every path and id below can be overridden
+# from the environment.
+#
+# The Windows programs are not code-signed (no Authenticode): the update's own ed25519
+# signatures and install.ps1's checks are what vouch for them (docs/helper.md, Windows). Their
+# file names are the release's; installed, they are rex-duo-helper.exe and rex-duo-helperw.exe.
 #
 # What the app is called is asked of the binary that was just built (`rex-duo-helper brand`,
 # Relay/src/brand.rs): its folder, its Info.plist and its icon's title take the name from
@@ -47,12 +54,13 @@ DIST="$HERE/dist"
 # The zip's name says nothing of what the app is called, so it stays when that changes.
 ZIP="$DIST/Beacon-macOS.zip"
 
-NOTARIZE=1 MAC=1 LINUX=1
+NOTARIZE=1 MAC=1 LINUX=1 WINDOWS=1
 for a in "$@"; do
   case "$a" in
     --no-notarize) NOTARIZE=0 ;;
-    --mac-only) LINUX=0 ;;
-    --linux-only) MAC=0 ;;
+    --mac-only) LINUX=0 WINDOWS=0 ;;
+    --linux-only) MAC=0 WINDOWS=0 ;;
+    --windows-only) MAC=0 LINUX=0 ;;
     *) echo "unknown option $a" >&2; exit 2 ;;
   esac
 done
@@ -87,6 +95,33 @@ if [[ $LINUX == 1 ]]; then
   for arch in x86_64 aarch64; do
     install -m 0755 "target/$arch-unknown-linux-musl/release/$BIN" "$DIST/$BIN-linux-$arch"
   done
+fi
+
+if [[ $WINDOWS == 1 ]]; then
+  echo "==> Building Windows x86_64 (MSVC, C runtime linked in)"
+  # cargo-xwin drives clang-cl, lld-link and llvm-lib, which Homebrew keeps off PATH.
+  for dir in /opt/homebrew/opt/llvm/bin /opt/homebrew/opt/lld/bin /usr/local/opt/llvm/bin /usr/local/opt/lld/bin; do
+    [[ -d "$dir" ]] && export PATH="$PATH:$dir"
+  done
+  command -v cargo-xwin >/dev/null || die "cargo-xwin not found: cargo install --locked cargo-xwin"
+  for tool in clang-cl lld-link llvm-lib; do
+    command -v "$tool" >/dev/null || die "$tool not found: brew install llvm lld"
+  done
+  # +crt-static is in .cargo/config.toml too; said here as well, because these flags take the
+  # place of the config's for this target.
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static $REMAP" \
+    cargo xwin build --release --locked --target x86_64-pc-windows-msvc
+  WIN_OUT="target/x86_64-pc-windows-msvc/release"
+  install -m 0644 "$WIN_OUT/$BIN.exe" "$DIST/$BIN-windows-x86_64.exe"
+  install -m 0644 "$WIN_OUT/${BIN}w.exe" "$DIST/$BIN-windows-x86_64-run.exe"
+  # Each imports Windows's own DLLs only: no Visual C++ runtime to install first.
+  if command -v llvm-readobj >/dev/null; then
+    for exe in "$DIST/$BIN-windows-x86_64.exe" "$DIST/$BIN-windows-x86_64-run.exe"; do
+      if llvm-readobj --coff-imports "$exe" | grep -iE '^ *Name: *(vcruntime|msvcp|ucrtbase|api-ms-win-crt)' >&2; then
+        die "${exe##*/} needs the Visual C++ runtime: the C runtime was not linked in"
+      fi
+    done
+  fi
 fi
 
 if [[ $MAC == 1 ]]; then
