@@ -5,3 +5,6 @@ fixtures/** text eol=lf
 setup.sh text eol=lf
 release.sh text eol=lf
 update-key.pub text eol=lf
+# Published as it is, and named by its SHA-256 in the release list.
+install.ps1 text eol=lf
+install-bootstrap.ps1 text eol=lf
