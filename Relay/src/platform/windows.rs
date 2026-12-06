@@ -1931,7 +1931,10 @@ mod tests {
         let dir = temp("detached");
         let ping = dir.join("zz ping.exe");
         std::fs::copy(tool_dirs()[0].join("PING.EXE"), &ping).unwrap();
-        assert_eq!(start_detached(&ping, &["-n", "30", "127.0.0.1"]).unwrap(), Detached::Apart);
+        // Apart where the job allows a breakaway (a Rex tab); through WMI where it doesn't (CI's
+        // runner): both leave a program that runs on its own.
+        let how = start_detached(&ping, &["-n", "30", "127.0.0.1"]).unwrap();
+        assert!(matches!(how, Detached::Apart | Detached::ThroughWmi), "{how:?}");
         let started = hold_processes("zz ping.exe");
         assert_eq!(started.len(), 1);
         assert!(started[0].terminate());
