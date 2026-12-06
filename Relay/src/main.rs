@@ -369,6 +369,12 @@ async fn run(o: RunOptions) -> i32 {
             info!("moving from the old name: {note}");
         }
     }
+    // Before anything is read from it: on Windows a folder that is there already is checked
+    // and made this user's alone here.
+    if let Err(e) = platform::create_state_dir(&o.state_dir) {
+        info!("can't use the state folder {}: {e}", o.state_dir.display());
+        return 1;
+    }
     let cfg = match load_config(&o) {
         Ok(c) => c,
         Err(e) => {
@@ -376,10 +382,6 @@ async fn run(o: RunOptions) -> i32 {
             return 1;
         }
     };
-    if let Err(e) = platform::create_state_dir(&o.state_dir) {
-        info!("could not create {}: {e}", o.state_dir.display());
-        return 1;
-    }
     // A Mac's helper under the earlier label of its background job gives way to one under
     // the new label (src/label.rs).
     #[cfg(target_os = "macos")]

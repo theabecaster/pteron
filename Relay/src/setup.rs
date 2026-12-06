@@ -216,7 +216,7 @@ pub fn store_nonce(state_dir: &Path, nonce: &str, now: i64) -> Result<(), String
         return Err("the setup code is not 64 lowercase hex digits".into());
     }
     let record = Record { nonce: nonce.to_string(), expires_at: now + NONCE_LIFETIME, proofs: vec![] };
-    std::fs::create_dir_all(state_dir)
+    crate::platform::create_state_dir(state_dir)
         .and_then(|()| lock(state_dir))
         .and_then(|_lock| record.write(state_dir))
         .map_err(|e| format!("could not keep the setup code: {e}"))

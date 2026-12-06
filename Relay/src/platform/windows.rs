@@ -18,8 +18,8 @@ use windows_sys::Win32::Foundation::{
     LocalFree, ERROR_ACCESS_DENIED, ERROR_PIPE_BUSY, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SetNamedSecurityInfoW, SDDL_REVISION_1,
-    SE_FILE_OBJECT,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SetNamedSecurityInfoW, SetSecurityInfo,
+    SDDL_REVISION_1, SE_FILE_OBJECT, SE_KERNEL_OBJECT,
 };
 use windows_sys::Win32::Security::{
     GetAce, GetAclInformation, GetLengthSid, GetSecurityDescriptorDacl, GetTokenInformation, IsValidSid, TokenUser, ACE_HEADER, ACL,
@@ -27,9 +27,9 @@ use windows_sys::Win32::Security::{
     PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateDirectoryW, CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, CREATE_NEW, FILE_ATTRIBUTE_NORMAL,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    OPEN_ALWAYS, SECURITY_IDENTIFICATION,
+    CreateDirectoryW, CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, CREATE_NEW, FILE_ATTRIBUTE_DIRECTORY,
+    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL, SECURITY_IDENTIFICATION, WRITE_DAC,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
 use windows_sys::Win32::System::Threading::{
@@ -208,7 +208,7 @@ pub fn open_private(path: &Path) -> std::io::Result<File> {
 /// or the whole new one. `fill` writes what the file holds.
 pub fn write_private_with(path: &Path, fill: impl FnOnce(&mut File) -> std::io::Result<()>) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
-        create_state_dir(dir)?;
+        make_dir(dir)?;
     }
     let tmp = path.with_extension("json.tmp");
     let _ = std::fs::remove_file(&tmp);
@@ -284,10 +284,36 @@ pub fn create_private_dir(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The folder at `path` for Beacon's state, with the folders above it. One that is made here
-/// is this user's alone (`create_private_dir`), and so is everything made in it after; one
-/// that is there already is left as it is.
+/// The folder at `path` for Beacon's state, with the folders above it, this user's alone
+/// before anything in it is read. One that is made here is private from the moment it exists
+/// (`create_private_dir`), and so is everything made in it after. One that is there already
+/// has to be a real folder, not a link or another reparse point, that this user owns, or the
+/// administrators (`state_dir_refusal`); any other is refused and left as it is, as a file of
+/// another user's is refused on every system. Its access list then becomes this user's
+/// alone and takes nothing from the folder above, as `make_private` tightens a file: what
+/// someone else could do in it before ends here. Everything is checked and changed through
+/// one handle to the folder itself, so a link put in its place meanwhile is not followed.
 pub fn create_state_dir(path: &Path) -> std::io::Result<()> {
+    match open_dir(path) {
+        Ok(dir) => protect_dir(&dir),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            match create_private_dir(path) {
+                // Made meanwhile by another process: checked as any that was there.
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => protect_dir(&open_dir(path)?),
+                done => done,
+            }
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// The folder at `path` for a private file, with the folders above it: one that is made here
+/// is this user's alone (`create_private_dir`); one that is there already is left as it is.
+/// The state folder itself is checked by `create_state_dir` before anything is read from it.
+fn make_dir(path: &Path) -> std::io::Result<()> {
     if path.is_dir() {
         return Ok(());
     }
@@ -298,6 +324,85 @@ pub fn create_state_dir(path: &Path) -> std::io::Result<()> {
         // Made meanwhile by another process.
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && path.is_dir() => Ok(()),
         done => done,
+    }
+}
+
+/// What is at `path` itself, a link not followed, open to read its attributes and security
+/// and to change its access list.
+fn open_dir(path: &Path) -> std::io::Result<OwnedHandle> {
+    let name = wide(path.as_os_str());
+    // Safe: the name ends in NUL; no security attributes are passed.
+    let handle = unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(std::io::Error::last_os_error());
+    }
+    // Safe: CreateFileW gave a handle that nothing else owns.
+    Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+}
+
+/// Checks the open state folder (`state_dir_refusal`) and gives it an access list that lets
+/// this user alone in, which what is made in it takes on. Anything that can't be read or
+/// set refuses.
+fn protect_dir(dir: &OwnedHandle) -> std::io::Result<()> {
+    let refused = |why: String| std::io::Error::new(std::io::ErrorKind::PermissionDenied, why);
+    let me = own_sid().ok_or_else(|| refused("this user's SID can't be read".into()))?;
+    // Safe: all zeros is a valid value of this plain struct.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // Safe: the handle is open and the struct is ours to write.
+    if unsafe { GetFileInformationByHandle(dir.as_raw_handle(), &mut info) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let (mut owner, mut sd): (PSID, PSECURITY_DESCRIPTOR) = (null_mut(), null_mut());
+    // Safe: the handle is open with READ_CONTROL; the owner points into the descriptor, which
+    // is freed after it is copied.
+    let read = unsafe { GetSecurityInfo(dir.as_raw_handle(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &mut owner, null_mut(), null_mut(), null_mut(), &mut sd) };
+    if read != ERROR_SUCCESS {
+        return Err(std::io::Error::from_raw_os_error(read as i32));
+    }
+    let sd = Descriptor(sd);
+    let owner = sid_bytes(owner);
+    drop(sd);
+    if let Some(why) = state_dir_refusal(info.dwFileAttributes, owner.as_deref(), me) {
+        return Err(refused(why));
+    }
+    let private = private_descriptor(true)?;
+    let (mut present, mut defaulted, mut dacl) = (0, 0, null_mut::<ACL>());
+    // Safe: the descriptor is valid; the list points into it, which lives to the end.
+    if unsafe { GetSecurityDescriptorDacl(private.0, &mut present, &mut dacl, &mut defaulted) } == 0 || present == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // Safe: the handle is open with WRITE_DAC; the list is valid.
+    match unsafe { SetSecurityInfo(dir.as_raw_handle(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, null_mut(), null_mut(), dacl, null()) } {
+        ERROR_SUCCESS => Ok(()),
+        e => Err(std::io::Error::from_raw_os_error(e as i32)),
+    }
+}
+
+/// Why a state folder with these attributes and this owner is not used, or None. The owner
+/// has to be `me` or the administrators: a folder made from an elevated prompt is theirs by
+/// Windows's default, and they can already do anything this user can. The system is not
+/// taken: no folder this user makes is the system's.
+fn state_dir_refusal(attributes: u32, owner: Option<&[u8]>, me: &[u8]) -> Option<String> {
+    if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Some("it is a link or another reparse point, not a folder: not using it".into());
+    }
+    if attributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
+        return Some("it is not a folder".into());
+    }
+    match owner {
+        None => Some("can't tell who owns it: not using it".into()),
+        Some(o) if o == me || o == ADMINS_SID => None,
+        Some(o) => Some(format!("it is owned by another user ({}), not by this user: not using it", sid_text(o).unwrap_or_default())),
     }
 }
 
@@ -325,15 +430,15 @@ fn private_to_me(handle: HANDLE) -> bool {
         return false;
     }
     let sd = Descriptor(sd);
-    let ok = sid_bytes(owner).as_deref() == Some(me) && !dacl.is_null() && acl_grants_only(dacl, me);
+    let ok = sid_bytes(owner).as_deref() == Some(me) && !dacl.is_null() && acl_grants_only(dacl, |sid| sid == me || sid == SYSTEM_SID || sid == ADMINS_SID);
     drop(sd);
     ok
 }
 
-/// True when every entry of `acl` that lets someone in names `me`, the system or the
-/// administrators. An entry that only goes on to what is made inside doesn't count; an entry
-/// of a kind not looked into (an object or a conditional entry) refuses.
-fn acl_grants_only(acl: *mut ACL, me: &[u8]) -> bool {
+/// True when every entry of `acl` that lets someone in names a SID that `allowed` takes. An
+/// entry that only goes on to what is made inside doesn't count; an entry of a kind not
+/// looked into (an object or a conditional entry) refuses.
+fn acl_grants_only(acl: *mut ACL, allowed: impl Fn(&[u8]) -> bool) -> bool {
     let mut info = ACL_SIZE_INFORMATION { AceCount: 0, AclBytesInUse: 0, AclBytesFree: 0 };
     // Safe: the list is valid and the information is ours to write.
     if unsafe { GetAclInformation(acl, (&mut info as *mut ACL_SIZE_INFORMATION).cast(), size_of::<ACL_SIZE_INFORMATION>() as u32, AclSizeInformation) } == 0 {
@@ -354,7 +459,7 @@ fn acl_grants_only(acl: *mut ACL, me: &[u8]) -> bool {
             DENIED => true,
             // The header and the access mask, then the SID.
             // Safe: an allowed entry holds a SID after its eight bytes.
-            ALLOWED => unsafe { sid_bytes((ace as *mut u8).add(8).cast()) }.is_some_and(|sid| sid == me || sid == SYSTEM_SID || sid == ADMINS_SID),
+            ALLOWED => unsafe { sid_bytes((ace as *mut u8).add(8).cast()) }.is_some_and(|sid| allowed(&sid)),
             _ => false,
         }
     })
@@ -521,10 +626,15 @@ const PIPE_BUSY_WAIT: Duration = Duration::from_millis(1600);
 /// The pipe is opened for overlapped I/O (Rex drops a client whose pending read blocks its
 /// write), at the identification level only, so the server can see who connected and can't
 /// act as this user. A pipe whose every instance is in use is tried again a few times. Then
-/// the server's process has to run as this user's SID, whatever its session: Rex started by
-/// hand or at login runs in the user's session, Rex as the per-user service `RexServer-<SID>`
-/// in session 0. Anything else, the pipe is closed and the connection refused: a pipe that
-/// another user made first could take what Beacon says to Rex.
+/// two things have to name this user's SID (`pipe_refusal`): the pipe's owner, which only
+/// this user (or a process with the right to restore files) can give a pipe, and the user
+/// of the process that made it, whatever its session: Rex started by hand or at login runs
+/// in the user's session, Rex as the per-user service `RexServer-<SID>` in session 0, both
+/// as this SID and on a pipe Rex gives that owner. The process alone is not enough: a pipe
+/// whose maker has exited lives on in another process that holds it, and its id can be
+/// given to a process of this user's. Anything else, or anything that can't be read, the
+/// pipe is closed and the connection refused: a pipe that another user made first could
+/// take what Beacon says to Rex.
 pub async fn connect_pipe(name: &str) -> std::io::Result<LocalStream> {
     use tokio::net::windows::named_pipe::ClientOptions;
     let path = format!(r"\\.\pipe\{name}");
@@ -538,17 +648,45 @@ pub async fn connect_pipe(name: &str) -> std::io::Result<LocalStream> {
         tokio::time::sleep(wait).await;
         wait *= 2;
     };
-    match pipe_server_sid(client.as_raw_handle()) {
-        Some((_, sid)) if Some(sid.as_slice()) == own_sid() => Ok(client),
-        Some((pid, sid)) => Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            format!("{path} is served by process {pid} of another user ({}), not by this user's Rex: not connecting", sid_text(&sid).unwrap_or_default()),
-        )),
-        None => Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, format!("can't tell whose process serves {path}: not connecting"))),
+    let pipe = client.as_raw_handle();
+    match pipe_refusal(&path, pipe_owner(pipe), pipe_server_sid(pipe), own_sid()) {
+        None => Ok(client),
+        Some(why) => Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, why)),
     }
 }
 
-/// The process at the other end of the pipe and the SID it runs as. None when it can't be read.
+/// Why the pipe at `path` is not this user's Rex, from its owner and the process that made
+/// it and its user; None when both are `me`. Anything not read refuses.
+fn pipe_refusal(path: &str, owner: Option<Vec<u8>>, server: Option<(u32, Vec<u8>)>, me: Option<&[u8]>) -> Option<String> {
+    let Some(me) = me else { return Some(format!("this user's SID can't be read, so {path} can't be checked: not connecting")) };
+    let name = |sid: &[u8]| sid_text(sid).unwrap_or_default();
+    match (owner, server) {
+        (None, _) => Some(format!("can't tell who owns {path}: not connecting")),
+        (Some(owner), _) if owner != me => Some(format!("{path} is owned by another user ({}), not by this user: not connecting", name(&owner))),
+        (_, None) => Some(format!("can't tell whose process serves {path}: not connecting")),
+        (_, Some((pid, sid))) if sid != me => {
+            Some(format!("{path} is served by process {pid} of another user ({}), not by this user's Rex: not connecting", name(&sid)))
+        }
+        _ => None,
+    }
+}
+
+/// The owner of the open pipe, as its security descriptor names it. None when it can't be read.
+fn pipe_owner(pipe: HANDLE) -> Option<Vec<u8>> {
+    let (mut owner, mut sd): (PSID, PSECURITY_DESCRIPTOR) = (null_mut(), null_mut());
+    // Safe: the pipe is open for reading, which carries READ_CONTROL; the owner points into the
+    // descriptor, which is freed after it is copied.
+    let read = unsafe { GetSecurityInfo(pipe, SE_KERNEL_OBJECT, OWNER_SECURITY_INFORMATION, &mut owner, null_mut(), null_mut(), null_mut(), &mut sd) };
+    if read != ERROR_SUCCESS {
+        return None;
+    }
+    let sd = Descriptor(sd);
+    let owner = sid_bytes(owner);
+    drop(sd);
+    owner
+}
+
+/// The process that made the pipe and the SID it runs as. None when it can't be read.
 fn pipe_server_sid(pipe: HANDLE) -> Option<(u32, Vec<u8>)> {
     use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
     let mut pid = 0u32;
@@ -838,17 +976,166 @@ mod tests {
         assert_eq!(e.kind(), std::io::ErrorKind::NotFound, "{e}");
     }
 
+    /// A pipe `\\.\pipe\<name>` served by this process, with the security descriptor `sddl`.
+    fn pipe_with(name: &str, sddl: &str) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+        let text = wide(OsStr::new(sddl));
+        let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+        // Safe: the text ends in NUL and `sd` is ours to write; Descriptor frees it.
+        if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(text.as_ptr(), SDDL_REVISION_1, &mut sd, null_mut()) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let sd = Descriptor(sd);
+        let mut attributes = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0, bInheritHandle: 0 };
+        // Safe: the attributes and the descriptor outlive the call.
+        unsafe {
+            tokio::net::windows::named_pipe::ServerOptions::new()
+                .first_pipe_instance(true)
+                .create_with_security_attributes_raw(format!(r"\\.\pipe\{name}"), (&mut attributes as *mut SECURITY_ATTRIBUTES).cast())
+        }
+    }
+
     #[test]
     fn a_pipe_this_user_serves_is_connected_to() {
-        use tokio::net::windows::named_pipe::ServerOptions;
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async {
             let name = format!("zz-beacon-test-{}", std::process::id());
-            let server = ServerOptions::new().first_pipe_instance(true).create(format!(r"\\.\pipe\{name}")).unwrap();
+            // As Rex makes its pipe: this user owns it and is the only one let in.
+            let me = user_sid().unwrap();
+            let server = pipe_with(&name, &format!("O:{me}D:P(A;;FA;;;{me})")).unwrap();
             let accept = tokio::spawn(async move { server.connect().await.map(|()| server) });
             let client = connect_pipe(&name).await.expect("this user's own pipe");
             drop(client);
             accept.await.unwrap().unwrap();
         });
+    }
+
+    #[test]
+    fn a_pipe_is_refused_unless_its_owner_and_its_maker_are_this_user() {
+        let me = own_sid().unwrap().to_vec();
+        let path = r"\\.\pipe\x";
+        let refusal = |owner: Option<&[u8]>, server: Option<(u32, &[u8])>, me: Option<&[u8]>| {
+            pipe_refusal(path, owner.map(<[u8]>::to_vec), server.map(|(pid, sid)| (pid, sid.to_vec())), me)
+        };
+        assert_eq!(refusal(Some(&me), Some((7, &me)), Some(&me)), None);
+        // A pipe someone else owns, whatever process is behind it now: the maker's id may
+        // have been given to a process of this user's.
+        assert!(refusal(Some(&ADMINS_SID), Some((7, &me)), Some(&me)).unwrap().contains("owned by another user (S-1-5-32-544)"));
+        assert!(refusal(Some(&SYSTEM_SID), Some((7, &me)), Some(&me)).unwrap().contains("owned by another user (S-1-5-18)"));
+        // This user's pipe, served by another user's process.
+        assert!(refusal(Some(&me), Some((7, &SYSTEM_SID)), Some(&me)).unwrap().contains("process 7 of another user (S-1-5-18)"));
+        // Anything that can't be read.
+        assert!(refusal(None, Some((7, &me)), Some(&me)).unwrap().contains("can't tell who owns"));
+        assert!(refusal(Some(&me), None, Some(&me)).unwrap().contains("can't tell whose process"));
+        assert!(refusal(Some(&me), Some((7, &me)), None).is_some());
+    }
+
+    #[test]
+    fn a_pipe_another_owner_has_is_not_connected_to() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let name = format!("zz-beacon-owner-{}", std::process::id());
+            // Served by this very process, but owned by the administrators, which only an
+            // elevated process may give its pipe.
+            let me = user_sid().unwrap();
+            let Ok(server) = pipe_with(&name, &format!("O:BAD:P(A;;FA;;;{me})")) else {
+                eprintln!("not elevated: a pipe owned by the administrators can't be made here; only the rules are checked");
+                return;
+            };
+            let accept = tokio::spawn(async move { server.connect().await });
+            let e = connect_pipe(&name).await.unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{e}");
+            assert!(e.to_string().contains("owned by another user (S-1-5-32-544)"), "{e}");
+            accept.abort();
+        });
+    }
+
+    /// True when the folder at `path` lets this user alone in and takes nothing from the one above.
+    fn private_dir(path: &Path) -> bool {
+        use windows_sys::Win32::Security::{GetSecurityDescriptorControl, SE_DACL_PROTECTED};
+        let me = own_sid().unwrap();
+        let Ok(dir) = open_dir(path) else { return false };
+        let (mut dacl, mut sd) = (null_mut::<ACL>(), null_mut());
+        // Safe: the handle is open with READ_CONTROL; the descriptor is freed below.
+        if unsafe { GetSecurityInfo(dir.as_raw_handle(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), &mut dacl, null_mut(), &mut sd) } != ERROR_SUCCESS {
+            return false;
+        }
+        let sd = Descriptor(sd);
+        let (mut control, mut revision) = (0u16, 0u32);
+        // Safe: the descriptor is valid and the two are ours to write.
+        let protected = unsafe { GetSecurityDescriptorControl(sd.0, &mut control, &mut revision) } != 0 && control & SE_DACL_PROTECTED != 0;
+        protected && !dacl.is_null() && acl_grants_only(dacl, |sid| sid == me)
+    }
+
+    fn icacls(path: &Path, args: &[&str]) -> std::process::Output {
+        crate::tools::command(tool_dirs()[0].join("icacls.exe")).unwrap().arg(path).args(args).output().unwrap()
+    }
+
+    #[test]
+    fn a_state_folder_that_is_there_already_is_made_this_users_alone() {
+        let dir = temp("state-open");
+        let state = dir.join("state");
+        std::fs::create_dir(&state).unwrap();
+        let everyone = icacls(&state, &["/grant", "*S-1-1-0:(OI)(CI)F"]);
+        assert!(everyone.status.success(), "{everyone:?}");
+        assert!(!private_dir(&state));
+        create_state_dir(&state).unwrap();
+        assert!(private_dir(&state));
+        create_state_dir(&state).unwrap();
+        assert!(private_dir(&state));
+        // A file made in it afterwards takes on its list.
+        let file = state.join("config.json");
+        std::fs::write(&file, b"{}").unwrap();
+        let listed = String::from_utf8_lossy(&icacls(&file, &[]).stdout).to_string();
+        assert!(!listed.contains("Everyone") && !listed.contains("S-1-1-0"), "{listed}");
+        // A folder made here is private from the start.
+        let made = dir.join("a").join("made");
+        create_state_dir(&made).unwrap();
+        assert!(private_dir(&made));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_state_folder_that_is_a_link_is_refused() {
+        let dir = temp("state-link");
+        let target = dir.join("target");
+        std::fs::create_dir(&target).unwrap();
+        let link = dir.join("link");
+        let made = crate::tools::command(tool_dirs()[0].join("cmd.exe")).unwrap().args(["/c", "mklink", "/J"]).arg(&link).arg(&target).output().unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let e = create_state_dir(&link).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{e}");
+        assert!(e.to_string().contains("reparse point"), "{e}");
+        // Neither the link nor what it points to was changed.
+        assert!(!private_dir(&target));
+        std::fs::remove_dir(&link).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_state_folder_someone_else_owns_is_refused_and_left_as_it_is() {
+        let me = own_sid().unwrap();
+        const DIR: u32 = FILE_ATTRIBUTE_DIRECTORY;
+        assert_eq!(state_dir_refusal(DIR, Some(me), me), None);
+        // What Windows gives a folder made from an elevated prompt.
+        assert_eq!(state_dir_refusal(DIR, Some(&ADMINS_SID), me), None);
+        assert!(state_dir_refusal(DIR, Some(&SYSTEM_SID), me).unwrap().contains("owned by another user (S-1-5-18)"));
+        assert!(state_dir_refusal(DIR, None, me).is_some());
+        assert!(state_dir_refusal(DIR | FILE_ATTRIBUTE_REPARSE_POINT, Some(me), me).is_some());
+        assert!(state_dir_refusal(FILE_ATTRIBUTE_NORMAL, Some(me), me).is_some());
+        // A real folder of the system's: giving it away takes an elevated process.
+        let dir = temp("state-other");
+        let state = dir.join("state");
+        std::fs::create_dir(&state).unwrap();
+        assert!(icacls(&state, &["/grant", "*S-1-1-0:(OI)(CI)F"]).status.success());
+        if icacls(&state, &["/setowner", "*S-1-5-18"]).status.success() {
+            let e = create_state_dir(&state).unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{e}");
+            assert!(e.to_string().contains("owned by another user (S-1-5-18)"), "{e}");
+            let listed = String::from_utf8_lossy(&icacls(&state, &[]).stdout).to_string();
+            assert!(listed.contains("Everyone") || listed.contains("S-1-1-0"), "left as it was: {listed}");
+        } else {
+            eprintln!("not elevated: a folder can't be given to the system here; only the rules are checked");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

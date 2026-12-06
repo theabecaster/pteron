@@ -189,8 +189,9 @@ pub fn verbose() -> bool {
 
 /// Sends log lines to a file instead of stdout (the Mac's background job has no terminal).
 pub fn log_to_file(path: PathBuf) -> std::io::Result<()> {
+    // On Linux and Windows the log is in the state folder, which is made, or checked, here.
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+        crate::platform::create_state_dir(dir)?;
     }
     let file = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
     let size = file.metadata().map(|m| m.len()).unwrap_or(0);
