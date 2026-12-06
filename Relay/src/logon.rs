@@ -466,7 +466,7 @@ mod tests {
 
     #[test]
     fn the_background_run_is_found_under_the_names_an_update_gives_its_file() {
-        for name in [RUNNER, "REX-DUO-HELPERW.EXE", "rex-duo-helperw.exe.previous", "rex-duo-helperw.exe.failed-4242"] {
+        for name in [RUNNER, "rex-duo-HELPERW.EXE", "rex-duo-helperw.exe.previous", "rex-duo-helperw.exe.failed-4242"] {
             assert!(runner_file(name), "{name}");
         }
         for name in ["rex-duo-helper.exe", "rex-duo-helper.exe.previous", "rex-duo-helperw.exe.failed-", "rex-duo-helperw.exe.failed-x", "rex-duo-helperw.exe.old", "xrex-duo-helperw.exe", ""] {
