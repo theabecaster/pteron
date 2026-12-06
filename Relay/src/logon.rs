@@ -157,6 +157,10 @@ pub enum Stopped {
     Ended,
     /// These processes are still running.
     Left(Vec<u32>),
+    /// A Beacon this program could neither look into nor end still runs: it holds the state
+    /// folder's lock. One run as administrator, stopped from a terminal that is not, or one
+    /// in another logon session that did not hear the ask.
+    Hidden,
 }
 
 /// Where `Logon::start` started the background run.
@@ -214,12 +218,21 @@ pub fn install(host: &mut dyn Logon, runner: &Path, args: &[String], sid: &str) 
         ));
     }
     let value_left = host.remove_run_value().err();
-    if let Stopped::Left(pids) = host.stop() {
-        return Err(format!(
-            "the running copy (process {}) did not stop. The earlier setup is removed, so nothing starts {} at logon now: end that process in Task Manager, then install again.",
-            list(&pids),
-            crate::brand::BEACON
-        ));
+    match host.stop() {
+        Stopped::Left(pids) => {
+            return Err(format!(
+                "the running copy (process {}) did not stop. The earlier setup is removed, so nothing starts {} at logon now: end that process in Task Manager, or run install again from a terminal opened as administrator.",
+                list(&pids),
+                crate::brand::BEACON
+            ))
+        }
+        Stopped::Hidden => {
+            return Err(format!(
+                "a running copy did not stop, and this terminal can't end it: it runs as administrator, or in another logon session. The earlier setup is removed, so nothing starts {} at logon now: run install again from a terminal opened as administrator, or end it in Task Manager.",
+                crate::brand::BEACON
+            ))
+        }
+        Stopped::Nothing | Stopped::Asked | Stopped::Ended => {}
     }
     let mut notes = vec![];
     match host.register_task(&task) {
@@ -304,25 +317,43 @@ pub trait Ending<P: Running> {
     fn wait(&mut self, running: Vec<P>, limit: std::time::Duration) -> Vec<P>;
     /// Ends one at once.
     fn end(&mut self, running: &P) -> bool;
+    /// True when a Beacon still holds the state folder's lock after waiting up to `limit`
+    /// for it to let go.
+    fn locked_after(&mut self, limit: std::time::Duration) -> bool;
 }
 
 /// Stops the Beacons `running`: asks them, waits `patience`, then ends what still runs and
 /// waits for that a little. Each is the same held process throughout, never looked up again.
+///
+/// A Beacon this program can't hold is not in `running`: Windows lets a terminal that is not
+/// an administrator's neither look into nor end one that runs as administrator. The state
+/// folder's lock still tells it runs. So the ask goes out while the lock is held, even with
+/// no Beacon in `running`, and once every one held has ended, a lock still held after the
+/// wait means one runs that this program can't stop: never a stop that succeeded.
 pub fn stop<P: Running>(running: Vec<P>, how: &mut dyn Ending<P>, patience: std::time::Duration) -> Stopped {
-    if running.is_empty() {
+    let none_held = running.is_empty();
+    if none_held && !how.locked_after(std::time::Duration::ZERO) {
         return Stopped::Nothing;
     }
-    let left = if how.ask() { how.wait(running, patience) } else { running };
-    if left.is_empty() {
-        return Stopped::Asked;
+    let asked = how.ask();
+    let left = if asked { how.wait(running, patience) } else { running };
+    let ended = !left.is_empty();
+    if ended {
+        for p in &left {
+            how.end(p);
+        }
+        let still = how.wait(left, std::time::Duration::from_secs(3));
+        if !still.is_empty() {
+            return Stopped::Left(still.iter().map(Running::pid).collect());
+        }
     }
-    for p in &left {
-        how.end(p);
+    // Every one held has ended, and with it its hold on the lock: a Beacon that holds it
+    // still is one this program could not hold. One that heard the ask has `patience` to end.
+    let grace = if asked { patience } else { std::time::Duration::from_secs(1) };
+    if how.locked_after(grace) {
+        return Stopped::Hidden;
     }
-    match how.wait(left, std::time::Duration::from_secs(3)) {
-        still if still.is_empty() => Stopped::Ended,
-        still => Stopped::Left(still.iter().map(Running::pid).collect()),
-    }
+    if ended { Stopped::Ended } else { Stopped::Asked }
 }
 
 /// Process ids as a list to read.
@@ -555,6 +586,11 @@ mod tests {
         let e = install(&mut stuck, &runner(r"C:\b"), &run_args(&[]), SID).unwrap_err();
         assert!(e.contains("4242, 77") && e.contains("nothing starts") && e.contains("Task Manager"), "{e}");
         assert_eq!(stuck.did, ["remove task", "remove value", "stop"]);
+        // One this terminal can't end: the way to stop it is said, and nothing is registered.
+        let mut hidden = Fake { running: Some(Stopped::Hidden), ..Fake::default() };
+        let e = install(&mut hidden, &runner(r"C:\b"), &run_args(&[]), SID).unwrap_err();
+        assert!(e.contains("administrator") && e.contains("nothing starts"), "{e}");
+        assert_eq!(hidden.did, ["remove task", "remove value", "stop"]);
         // A path a task can't hold stops it before anything is done.
         let mut fake = Fake::default();
         assert!(install(&mut fake, &runner("C:\\a\"b"), &run_args(&[]), SID).is_err());
@@ -623,16 +659,20 @@ mod tests {
         assert_eq!(wrote_status::<Proc>(None, Some(1)), None);
     }
 
-    /// Answers as it is told: whether the ask is heard, and which handles end when asked or
-    /// when ended. Records the handles it acted on.
+    /// Answers as it is told: whether the ask is heard, which handles end when asked or
+    /// when ended, and whether a Beacon that was not held holds the lock and ends when asked.
+    /// Records the handles it acted on and how long the lock was waited for.
     #[derive(Default)]
     struct Machine {
         listens: bool,
         end_when_asked: Vec<u32>,
         cannot_end: Vec<u32>,
+        hidden: bool,
+        hidden_ends_when_asked: bool,
         asked: bool,
         ended: Vec<u32>,
         waited: Vec<Vec<u32>>,
+        lock_waits: Vec<std::time::Duration>,
     }
 
     impl Ending<Proc> for Machine {
@@ -650,6 +690,10 @@ mod tests {
         fn end(&mut self, running: &Proc) -> bool {
             self.ended.push(running.handle);
             !self.cannot_end.contains(&running.handle)
+        }
+        fn locked_after(&mut self, limit: std::time::Duration) -> bool {
+            self.lock_waits.push(limit);
+            self.hidden && !(self.asked && self.listens && self.hidden_ends_when_asked)
         }
     }
 
@@ -674,5 +718,31 @@ mod tests {
         // One can't be ended: its id is given back.
         let mut m = Machine { cannot_end: vec![2], ..Machine::default() };
         assert_eq!(stop(held(), &mut m, wait), Stopped::Left(vec![20]));
+    }
+
+    #[test]
+    fn a_beacon_that_could_not_be_held_is_asked_and_never_said_to_be_stopped() {
+        let wait = std::time::Duration::from_secs(10);
+        // No lock held and none held: nothing is asked.
+        let mut m = Machine { listens: true, ..Machine::default() };
+        assert_eq!(stop::<Proc>(vec![], &mut m, wait), Stopped::Nothing);
+        assert!(!m.asked);
+        // One run as administrator, in this logon session: it hears the ask and lets go of
+        // the lock within the wait.
+        let mut m = Machine { listens: true, hidden: true, hidden_ends_when_asked: true, ..Machine::default() };
+        assert_eq!(stop::<Proc>(vec![], &mut m, wait), Stopped::Asked);
+        assert_eq!(m.lock_waits, [std::time::Duration::ZERO, wait]);
+        // One that does not stop when asked, or one in another logon session, which the ask
+        // does not reach: it still runs, and that is said.
+        let mut m = Machine { listens: true, hidden: true, ..Machine::default() };
+        assert_eq!(stop::<Proc>(vec![], &mut m, wait), Stopped::Hidden);
+        let mut m = Machine { hidden: true, hidden_ends_when_asked: true, ..Machine::default() };
+        assert_eq!(stop::<Proc>(vec![], &mut m, wait), Stopped::Hidden);
+        assert!(m.asked);
+        // Beside ones that were held and ended: still not stopped.
+        let held = vec![Proc { pid: 10, handle: 1, created: None }];
+        let mut m = Machine { hidden: true, ..Machine::default() };
+        assert_eq!(stop(held, &mut m, wait), Stopped::Hidden);
+        assert_eq!(m.ended, [1]);
     }
 }

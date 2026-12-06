@@ -5,6 +5,8 @@ edition = "2021"
 license = "AGPL-3.0-only"
 publish = false
 description = "Sends push notifications for the Rex server on this machine to the phone app."
+# `cargo run` runs the command line, not the background run beside it.
+default-run = "rex-duo-helper"
 
 # The program is a library with two thin executables. `rex-duo-helper` is the one every system
 # runs: the command line, and the background run on macOS and Linux. `rex-duo-helperw` is

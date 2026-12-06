@@ -527,12 +527,34 @@ impl crate::logon::Ending<crate::platform::Held> for Ending {
     fn end(&mut self, running: &crate::platform::Held) -> bool {
         running.terminate()
     }
+    fn locked_after(&mut self, limit: Duration) -> bool {
+        let end = std::time::Instant::now() + limit;
+        loop {
+            if !lock_held() {
+                return false;
+            }
+            if std::time::Instant::now() >= end {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+/// True while a Beacon holds the lock in the state folder (`run` takes it for as long as it
+/// runs), whoever it runs as: one run as administrator opens the same folder. Taking the lock
+/// to test it lets go of it again at once. A lock file that can't be opened says nothing.
+#[cfg(windows)]
+fn lock_held() -> bool {
+    let Ok(file) = std::fs::OpenOptions::new().write(true).open(default_state_dir().join("helper.lock")) else { return false };
+    matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
 }
 
 /// Stops this user's Beacon: asks it through its stop event, which ends its run as Ctrl-C
 /// does, waits `STOP_WAIT`, then ends what still runs. The event is in this logon session's
 /// namespace: from another session (an SSH login) there is no event to set, and Beacon is
-/// ended at once.
+/// ended at once. One this terminal may not end (run as administrator, or from another
+/// session) is `Stopped::Hidden` while it holds the lock.
 #[cfg(windows)]
 fn stop_running() -> crate::logon::Stopped {
     crate::logon::stop(running_beacons(), &mut Ending, STOP_WAIT)
@@ -572,7 +594,7 @@ pub fn installed() -> bool {
 pub fn restart_into(_program: &Path) -> bool {
     use crate::logon::Logon;
     let Some(mut system) = System::new().filter(System::has_task) else { return false };
-    !matches!(system.stop(), crate::logon::Stopped::Left(_)) && system.start_task().is_ok()
+    !matches!(system.stop(), crate::logon::Stopped::Left(_) | crate::logon::Stopped::Hidden) && system.start_task().is_ok()
 }
 
 /// Lingering is a systemd setting.
@@ -677,7 +699,16 @@ pub fn uninstall() -> i32 {
     }
     match &removed.stopped {
         Stopped::Left(pids) => {
-            eprintln!("{BEACON} is still running (process {}): end it in Task Manager.", crate::logon::list(pids));
+            eprintln!(
+                "{BEACON} is still running (process {}): end it in Task Manager, or run uninstall again from a terminal opened as administrator.",
+                crate::logon::list(pids)
+            );
+            return 1;
+        }
+        Stopped::Hidden => {
+            eprintln!(
+                "{BEACON} is still running, and this terminal can't stop it: it runs as administrator, or in another logon session. Run uninstall again from a terminal opened as administrator, or end it in Task Manager."
+            );
             return 1;
         }
         Stopped::Ended => say!("{BEACON} was ended: it could not be asked to stop from this logon session, or did not stop in time."),

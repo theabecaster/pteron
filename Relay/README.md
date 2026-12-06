@@ -259,7 +259,12 @@ how Pteron knows it.
     that process even if its id is given to another. Besides every `rex-duo-helperw.exe`, the
     process `status.json` names counts (a console `run`) only when it was created when the
     file's `process_created` says (a FILETIME, written on Windows only): after a Beacon that
-    ended without removing the file, its id may name another `rex-duo-helper.exe`. `uninstall` removes the task and the
+    ended without removing the file, its id may name another `rex-duo-helper.exe`. A process
+    is held even when this terminal may not end it. One it can't look into at all (a Beacon
+    run as administrator, stopped from a terminal that is not, or one in another session)
+    still holds the lock in the state folder: while the lock is held, the event is set and
+    the lock waited for, and if it stays held `install` and `uninstall` say so and exit 1,
+    never that Beacon stopped. `uninstall` removes the task and the
     Run value first, so nothing starts Beacon again meanwhile; Task Scheduler's COM interface
     tells a task that is not there from one that could not be removed, and `uninstall` exits
     1, naming what is left, when either could not be. The programs and the state folder stay.

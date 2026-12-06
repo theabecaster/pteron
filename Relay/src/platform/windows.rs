@@ -998,10 +998,14 @@ pub fn ask_to_stop() -> bool {
 /// A process of this user's whose program is one of the names it was looked for by, held
 /// open from the moment it was checked: Windows gives no other process its id while this
 /// handle is open, so waiting for it and ending it act on the process that was checked, even
-/// once it has ended. The handle may wait for it, query it and end it.
+/// once it has ended. The handle may wait for it and query it; a second one, when Windows
+/// allows it, may end it.
 pub struct Held {
     pid: u32,
     handle: OwnedHandle,
+    /// Open with PROCESS_TERMINATE. None when this process may not end it: one that runs as
+    /// administrator, from a terminal that does not.
+    end: Option<OwnedHandle>,
 }
 
 impl Held {
@@ -1011,21 +1015,31 @@ impl Held {
 
     /// Opens the process `pid` and checks, through that one handle, that it runs as this user,
     /// runs still, and that its program's file is called one of `names`. None for any other.
+    /// It is held whether or not this process may end it.
     pub fn open(pid: u32, names: &[&str]) -> Option<Held> {
         use windows_sys::Win32::System::Threading::PROCESS_TERMINATE;
         // Safe: a plain call; the handle is closed by the OwnedHandle below.
-        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, pid) };
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid) };
         if handle.is_null() {
             return None;
         }
         // Safe: OpenProcess gave a handle that nothing else owns.
-        let held = Held { pid, handle: unsafe { OwnedHandle::from_raw_handle(handle) } };
-        let raw = held.handle.as_raw_handle();
+        let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+        let raw = handle.as_raw_handle();
         let mine = own_sid().is_some_and(|me| token_sid(raw).as_deref() == Some(me));
         let named = image_path(raw).as_deref().and_then(|p| p.file_name()).and_then(OsStr::to_str).is_some_and(|f| names.iter().any(|n| f.eq_ignore_ascii_case(n)));
         // Safe: the handle is open with SYNCHRONIZE. A process that ended is signalled.
         let running = unsafe { WaitForSingleObject(raw, 0) } == WAIT_TIMEOUT;
-        (mine && named && running).then_some(held)
+        if !(mine && named && running) {
+            return None;
+        }
+        // The id still names the process that was checked: the handle above keeps it from
+        // being given to another.
+        // Safe: a plain call; the handle is closed by the OwnedHandle below.
+        let end = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
+        // Safe: OpenProcess gave a handle that nothing else owns.
+        let end = (!end.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(end) });
+        Some(Held { pid, handle, end })
     }
 
     /// True once the process has ended, waiting up to `limit` for it.
@@ -1041,11 +1055,12 @@ impl Held {
         creation_time(self.handle.as_raw_handle())
     }
 
-    /// Ends the process at once. False when it can't be.
+    /// Ends the process at once. False when it can't be: this process may not end it.
     pub fn terminate(&self) -> bool {
         use windows_sys::Win32::System::Threading::TerminateProcess;
+        let Some(end) = &self.end else { return false };
         // Safe: the handle is open with PROCESS_TERMINATE and names the process that was checked.
-        unsafe { TerminateProcess(self.handle.as_raw_handle(), 1) != 0 }
+        unsafe { TerminateProcess(end.as_raw_handle(), 1) != 0 }
     }
 }
 
