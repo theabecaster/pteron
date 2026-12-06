@@ -94,13 +94,15 @@ struct OnboardingScreen: View {
 
     #if DEBUG
     /// `-guideDemo YES` (testing): the first run plays itself through, each step as its tap would
-    /// make it, for a recording: Get Started, Continue, Continue, Linux, Back, Skip, Not Now.
+    /// make it, for a recording: Get Started, Continue, Continue, Windows, Linux, Back, Skip,
+    /// Not Now.
     private func playDemo() async {
         guard UserDefaults.standard.bool(forKey: "guideDemo") else { return }
         let steps: [(Double, () -> Void)] = [
             (2.5, { flow.getStarted() }),
             (2.2, { withAnimation(TourPage.spring) { flow.next() } }),
             (2.2, { withAnimation(TourPage.spring) { flow.next() } }),
+            (2.0, { flow.computer = .windows }),
             (2.0, { flow.computer = .linux }),
             (2.0, { flow.back() }),
             (1.8, { flow.skip() }),

@@ -55,9 +55,10 @@ builds, except where an entry says otherwise. Debug log lines below are read wit
   with no server (Release too: it is the saved flag's key). `-guideStep
   tour|agents|connect|pairingCode` opens it at the first card, the second card, the checklist, or
   wherever "I Have a Pairing Code" leads (the scanner on a tailnet, else the checklist at its
-  Tailscale step); `-guideComputer linux` picks Linux on the checklist; `-guideDemo YES` plays it
-  through by itself (Get Started, Continue, Continue, Linux, Back, Skip, Not Now), for a
-  recording. With `-simulateNetwork offPrivate` the Tailscale step shows unticked.
+  Tailscale step); `-guideComputer windows|linux` picks Windows or Linux on the checklist (any
+  other value, Mac); `-guideDemo YES` plays it through by itself (Get Started, Continue,
+  Continue, Windows, Linux, Back, Skip, Not Now), for a recording. With `-simulateNetwork
+  offPrivate` the Tailscale step shows unticked.
 - `-simulateScan <payload>`: open "Pair via QR Code" at launch and read this payload as if the
   camera had (the simulator has no camera). `open` only opens the scanner. With `-settings
   addServer` it scans from that page, and `-simulateOffline <kind>` makes the check fail that way.

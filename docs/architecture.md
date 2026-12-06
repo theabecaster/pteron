@@ -475,7 +475,7 @@ hotspot), read from the same word the cellular deadlines go by (`RexControl.onEx
   Pairing Code); two cards (what the app is, answering agents), paged with a spring, each with
   one motion the first time it shows; the checklist (`ChecklistCopy`): Rex on the computer (Get
   Rex, Rex's installation page; nothing ticks it), Tailscale on this iPhone, Tailscale turned on
-  in Rex (Mac or Linux), the pairing code, then Scan Code or Enter Address.
+  in Rex (Mac, Windows or Linux), the pairing code, then Scan Code or Enter Address.
   - VoiceOver reads each step as "Step n of 4, title", with done or not done only for the
     Tailscale step.
   - Back, and Skip or Not Now, are toolbar items of the guide's own navigation stack

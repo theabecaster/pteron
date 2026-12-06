@@ -134,13 +134,17 @@ struct ConnectPage: View {
                     ForEach(OnboardingModel.Computer.allCases) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
-                .frame(maxWidth: 220)
+                .frame(maxWidth: 280)
                 .padding(.vertical, 2)
                 switch flow.computer {
                 case .mac:
                     path("In Rex: Settings → Server → Tailscale → Serve over Tailscale.")
+                case .windows:
+                    detail(LocalizedStringKey(ChecklistCopy.windowsRun))
+                    CommandChip(command: ChecklistCopy.tailscaleOn, theme: theme)
+                    detail(LocalizedStringKey(ChecklistCopy.windowsSignIn))
                 case .linux:
-                    CommandChip(command: "rex server tailscale on", theme: theme)
+                    CommandChip(command: ChecklistCopy.tailscaleOn, theme: theme)
                     detail(LocalizedStringKey(ChecklistCopy.linuxSignIn))
                 }
                 detail(LocalizedStringKey(ChecklistCopy.rexJoins))
@@ -151,7 +155,7 @@ struct ConnectPage: View {
                 switch flow.computer {
                 case .mac:
                     path("In Rex: \(PairingCopy.macPath).")
-                case .linux:
+                case .windows, .linux:
                     CommandChip(command: PairingCopy.command, theme: theme)
                 }
                 detail(LocalizedStringKey(ChecklistCopy.noPair))

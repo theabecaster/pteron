@@ -39,11 +39,11 @@ empty screen, and in Settings → About) and **How to Set Up a Computer** (in Se
 3. **Turn on Tailscale in Rex.** Rex joins Tailscale by itself; the computer's Tailscale app
    isn't needed.
    - Mac: in Rex, Settings → Server → Tailscale → **Serve over Tailscale**.
+   - Windows: in a Rex tab, run `rex server tailscale on`. If it asks you to sign in, run
+     `rex server tailscale login` and open the link on any device.
    - Linux: run `rex server tailscale on`. If it asks you to sign in, run
      `rex server tailscale login` and open the link on any device. Tailscale stays on until Rex
      restarts; start the server with `--tailscale` to keep it on.
-   - Windows: in a Rex tab, run `rex server tailscale on`, and `rex server tailscale login` if it
-     asks you to sign in.
 
    Sign in with the same account as on the iPhone.
 4. **Show the pairing code, then tap Scan Code.** On your computer, in Rex: Settings → Server →

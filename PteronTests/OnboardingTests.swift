@@ -202,8 +202,36 @@ import Testing
         #expect(ChecklistCopy.rexTailscale == "Turn on Tailscale in Rex")
         #expect(ChecklistCopy.rexJoins == "Rex joins Tailscale by itself; the computer's Tailscale app isn't needed.")
         #expect(ChecklistCopy.linuxSignIn.contains("`rex server tailscale login`") && ChecklistCopy.linuxSignIn.contains("`--tailscale`"))
+        #expect(ChecklistCopy.tailscaleOn == "rex server tailscale on")
+        #expect(ChecklistCopy.windowsRun == "In a Rex tab, run:")
+        #expect(ChecklistCopy.windowsSignIn
+            == "If it asks you to sign in, run `rex server tailscale login` and open the link on any device.")
+        // Linux says the same, then how to keep it on; Windows claims nothing about restarts.
+        #expect(ChecklistCopy.linuxSignIn.hasPrefix(ChecklistCopy.windowsSignIn))
+        #expect(!ChecklistCopy.windowsSignIn.contains("restart") && !ChecklistCopy.windowsSignIn.contains("--tailscale"))
         #expect(ChecklistCopy.pairCode == "Show the pairing code")
         #expect(ChecklistCopy.noPair == "No Pair option? Update Rex.")
+    }
+
+    /// The computer picker: Mac first and by default, then Windows, then Linux.
+    @Test func theComputerPickerOffersMacWindowsAndLinux() {
+        #expect(OnboardingModel.Computer.allCases == [.mac, .windows, .linux])
+        #expect(OnboardingModel.Computer.allCases.map(\.title) == ["Mac", "Windows", "Linux"])
+        let (f, _) = flow()
+        #expect(f.computer == .mac)
+        f.computer = .windows
+        #expect(f.computer == .windows)
+    }
+
+    /// `-guideComputer`: each choice by its name; nothing, or a name it doesn't know, is a Mac.
+    @Test func aComputerNameItDoesNotKnowIsAMac() {
+        #expect(OnboardingModel.Computer(named: "mac") == .mac)
+        #expect(OnboardingModel.Computer(named: "windows") == .windows)
+        #expect(OnboardingModel.Computer(named: "linux") == .linux)
+        #expect(OnboardingModel.Computer(named: nil) == .mac)
+        #expect(OnboardingModel.Computer(named: "") == .mac)
+        #expect(OnboardingModel.Computer(named: "Windows") == .mac)
+        #expect(OnboardingModel.Computer(named: "freebsd") == .mac)
     }
 
     /// VoiceOver: where the step is, and done or not only where the app can tell.
@@ -265,6 +293,7 @@ import Testing
     @Test func noEffectRunsBeforeItsOwnTap() {
         let (f, spy) = flow()
         f.getStarted(); f.next(); f.back(); f.next(); f.next(); f.back(); f.skip()
+        f.computer = .windows
         f.computer = .linux
         #expect(spy.total == 0)
         f.getTailscale()

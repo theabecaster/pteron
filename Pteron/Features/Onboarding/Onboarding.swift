@@ -39,8 +39,15 @@ enum ChecklistCopy {
     static let rexDetail = "\(Brand.appName) shows your Rex sessions. Rex is a terminal app for Mac, Windows and Linux."
     static let tailscale = "Connect this \(DeviceWord.current) with Tailscale"
     static let rexTailscale = "Turn on Tailscale in Rex"
+    /// The command that turns Tailscale on in Rex's command line (Linux and Windows).
+    static let tailscaleOn = "rex server tailscale on"
+    /// Windows: where to run it.
+    static let windowsRun = "In a Rex tab, run:"
     /// Markdown: commands in code type. Flags from `rex server tailscale on --help`.
-    static let linuxSignIn = "If it asks you to sign in, run `rex server tailscale login` and open the link on any device. Tailscale stays on until Rex restarts; start the server with `--tailscale` to keep it on."
+    static let signIn = "If it asks you to sign in, run `rex server tailscale login` and open the link on any device."
+    /// Linux only: whether it stays on across restarts on Windows isn't known.
+    static let linuxSignIn = signIn + " Tailscale stays on until Rex restarts; start the server with `--tailscale` to keep it on."
+    static let windowsSignIn = signIn
     static let rexJoins = "Rex joins Tailscale by itself; the computer's Tailscale app isn't needed."
     static let sameAccount = "Sign in with the same account as on this \(DeviceWord.current)."
     static let pairCode = "Show the pairing code"
@@ -75,11 +82,20 @@ final class OnboardingModel {
         var id: Int { rawValue }
     }
 
-    /// Which steps the checklist shows for the computer: Rex's Mac app, or Rex's command line.
+    /// Which steps the checklist shows for the computer: Rex's Mac app, or Rex's command line
+    /// (Windows and Linux). In the segmented control's order.
     enum Computer: String, CaseIterable, Identifiable {
-        case mac, linux
+        case mac, windows, linux
         var id: String { rawValue }
-        var title: String { self == .mac ? "Mac" : "Linux" }
+        var title: String {
+            switch self {
+            case .mac: "Mac"
+            case .windows: "Windows"
+            case .linux: "Linux"
+            }
+        }
+        /// A stored or passed name; anything else is a Mac.
+        init(named name: String?) { self = name.flatMap(Computer.init(rawValue:)) ?? .mac }
     }
 
     /// What the guide makes happen outside itself.
@@ -128,7 +144,7 @@ final class OnboardingModel {
             default: break
             }
         }
-        if UserDefaults.standard.string(forKey: "guideComputer") == "linux" { computer = .linux }
+        computer = Computer(named: UserDefaults.standard.string(forKey: "guideComputer"))
         #endif
     }
 
