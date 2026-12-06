@@ -210,3 +210,213 @@ These facts override the plan where they conflict.
 - **Task security:** a Medium user can't `SetSecurityDescriptor` on their own task (E_ACCESSDENIED), but Task Scheduler honours the task file's ACL under `C:\Windows\System32\Tasks`: a deny of `WD` for the user refuses `schtasks /create /f` and allows delete; a deny of `W` refuses both. An elevated admin still deletes it.
 - **Clock:** Windows Time not syncing (Local CMOS Clock), ~1 s behind. Expiry checks need slack and a clear message.
 - **Build:** no cargo-xwin/lld-link/clang-cl/zig on this Mac; `cargo-zigbuild` exists. Choose and document the cross-build toolchain in slice A.
+
+---
+
+# Slice E plan (the app's Windows flow, 2026-12-06): installing and removing Beacon on Windows from the app
+
+**Summary:** most of the existing setup machinery works on Windows as it is: the tab, the progress records, `child_exited`, the proof, the seal and the tab closer. Five things must change:
+1. The platform decision, plus optional Windows entries in the release list.
+2. A Windows command builder that fills in the bootstrap.
+3. A code-typing gate based on `process` (Windows has no `input_mode`).
+4. Exit codes mapped per platform (21 means "old macOS" on a Mac but "stopped" on Windows).
+5. Removal that checks it can run before it takes the secret back.
+
+Today a Windows server already falls into `HelperOffer.installable == false`. Nothing below changes how Mac or Linux behaves, except where marked "all platforms".
+
+## 1. Changes, by file (anchors on main)
+
+**`Pteron/State/HelperRelease.swift`**
+- `:35-51` `HelperPlatform`: add `windowsX64 = "windows-x86_64"` (asset `rex-duo-helper-windows-x86_64.exe`) and `windowsX64Run = "windows-x86_64-run"` (asset `rex-duo-helper-windows-x86_64-run.exe`). Both have `hasSignatureFile` true. Add `static let unix: [HelperPlatform] = [.mac, .linuxX64, .linuxArm64]` and `static let windows: [HelperPlatform] = [.windowsX64, .windowsX64Run]`.
+- `:60-79` `ReleaseManifest` and `VerifiedRelease` gain `installScript: InstallScript?` (`url`, `sha256`).
+- `:232-256` `parse`:
+  - Unix entries keep today's strict rule (a bad entry throws).
+  - A Windows entry that is malformed, or whose URL is not the one the app builds, is dropped and logged, not thrown. A bad Windows entry can never block a Mac or Linux install.
+  - Read the top-level `windows_install_url` and `windows_install_sha256`. Keep them only if the URL equals `base + "helper-v\(version)/install.ps1"` exactly and the hash passes `isHex64`.
+- `:402-437` `verified()` becomes `verified(for: ReleaseTarget = .unix)`:
+  - `.unix`: today's behaviour unchanged. It requires the three unix entries and fetches the two Linux `.sig`s, and never a Windows URL. `ReleaseCheck.swift:72` keeps the default.
+  - `.windows`: requires both Windows entries and `installScript`, and fetches only the two Windows `.sig`s. A missing Windows key fails as a new `ReleaseFault.noBuild`.
+  - `.windowsRemoval`: requires `installScript` only, with no `.sig` fetch.
+
+**New file `Pteron/State/WindowsSetup.swift`** (pure logic, no network; add to `project.yml`):
+- `SetupTarget { mac, linux, windows }` with `static func decide(platform:) -> Decision`. The decision is `.target(SetupTarget)`, `.windowsOnArm` or `.unknown`. The platform is lowercased; `darwin_`, `linux_` and `windows_amd64` are accepted, and any other `windows_` value is `.windowsOnArm` or unknown.
+- `WindowsBootstrap`:
+  - `template(_ text: String) -> String?`: the text must be ASCII, at most 8 KiB, and contain `@URL@`, `@SHA256@` and `@ARGS@` exactly once each.
+  - `installArgs(release:) -> String?`: `-Version '<v>' -ConsoleSha256 '<hex>' -ConsoleSize '<n>' -RunnerSha256 '<hex>' -RunnerSize '<n>' -Keys '<k1>,<k2>,…'`. Each value is checked with `SetupArgs.isVersion`, `HelperRelease.isHex64`, `isSize` and `isKeyList`. No value can contain `'`.
+  - `removeArgs = "-Uninstall"`.
+  - `command(template:script:args:) -> [String]?`: returns nil above 30,000 characters.
+- `WindowsCodeGate` (section 2).
+- `SetupError.init?(exitCode:computer:)`.
+
+**`Pteron/State/HelperSetup.swift`**
+- `:394-397` `HelperOffer.installable`: the body becomes `SetupTarget.decide(...)` is `.target`. The name stays, so the callers keep working: `PushRegistrar.swift:292,485,583` and `HelperSetupRunner.swift:124,679`.
+- `:413-421` `decide(_ identity:)`: pass the identity's raw platform, below.
+- `:131-133` `SetupCode.isRequest` gains `computer:`. On Windows the tokens `code` and `start` both count, because install.ps1 writes `start` immediately after `code`, so a catch-up only ever sees `start`.
+- `:462-532` `SetupError`:
+  - New cases: `.blocked` (exit 22), `.restricted` (23) and `.windowsOnArm`.
+  - `message(name:computer:)` (the default stays `.mac`) words `.write` and `.manual` for Windows.
+- `:545` `Computer` gains `.windows`.
+- New event `.target(Computer)`, accepted only while the phase is `.preparing`, because `HelperSetupRun.init` (`HelperSetupRunner.swift:78`) guesses the computer before `server.version` answers. Today anything that is not Linux becomes `.mac`.
+- `:821` the "click Allow" card and the `linger` step stay Mac-only and Linux-only.
+
+**`Pteron/State/HelperSetupRunner.swift`**
+- `run()` `:107-163`: decide the target from `server.version`.
+  - `.windowsOnArm` fails with `.windowsOnArm`. `.unknown` fails with `.unsupportedComputer`.
+  - Windows calls `fetcher.verified(for: .windows)`. A missing build fails with `.unsupportedComputer`; any other fault fails with `.release`.
+  - The command is `WindowsBootstrap.command(...)`. Everything after `openTab` stays the same.
+- `Environment.script` `:26` and `:662` become `script(for: SetupTarget)`.
+- `receive` `:176-201`: also note `process_changed` for this run's block (its `generation`), for the gate.
+- `typeCode` `:216-238`: on Windows, skip `input_mode` (it always returns 404) and use the gate described below.
+- `remove(on:)` `:670-697`: split into `prepareRemoval(on:) -> PreparedRemoval?` and `runRemoval(_:)`.
+  - The Windows prepare step fetches `.windowsRemoval` and builds the `-Uninstall` command.
+  - The Windows timeout is 180 s, since the bootstrap download alone can take up to 120 s.
+- `exitCode(of:)` `:701-725` (all platforms): also end on a `child_exited` event for the block, in case `process.last_exit` is absent on Windows.
+- `SetupScript` `:788-797`: add `bootstrap()`, which reads the bundled `install-bootstrap.ps1`.
+
+**`Pteron/State/NotificationStatus.swift`**
+- `:751-782` `HelperRemoval.Steps` gains `prepare` (all platforms), which runs before `revoke`. If prepare fails, nothing is revoked and the row reads "Couldn't remove". This closes the hole v3 §0 named: a revoked secret with Beacon still running.
+- `:731-743`: replace `manualSteps` plus `linuxInstall` with `[ManualStep(text, command?)]` and add:
+  - `windowsInstall = "irm https://github.com/theabecaster/pteron/releases/download/helper-latest/install.ps1 | iex"`
+  - the step text "Windows: run this command in a Rex tab:"
+- `:~452-463`: map `.blocked` to `.failed(.notAllowed)`, `.restricted` to `.manual`, and `.windowsOnArm` to `.failed(.cantRun)`.
+
+**Other files**
+- `PushRegistrar.swift:583-600`: pass `prepare`. At `:647`, switching on a `.windowsOnArm` computer records `.windowsOnArm` instead of `.manual`.
+- `Features/Settings/NotificationSettings.swift:303-311` and `Features/HelperSetup/HelperSetupSheet.swift:193-197`: show one `CommandChip` per step, and for `.manual` show the chip for the run's computer.
+- `Packages/RexKit/Sources/RexKit/ServerIdentity.swift`:
+  - `:7` add `.windows`.
+  - `:65-70` a `windows` prefix maps to `.windows`.
+  - Add `public var platformName: String?` (the raw value), so pairing can still tell arm64 apart.
+- `State/Pairing.swift:250-263`: the summary says "Windows" and the glyph is `"pc"`, matching `SidebarRows.swift:47`.
+- `project.yml:81-105`: a second copy step for `Relay/install-bootstrap.ps1`, with the same Release-must-have rule. This needs `xcodegen generate`.
+- The offer and consent copy (`HelperOfferCard.swift:17-26`) is already neutral ("opens a tab on <name> … Nothing runs as an administrator"). No change.
+- Docs: `docs/notifications.md` (the Windows flow), `docs/helper.md` "From the phone" and "On the phone" (Windows too), and the `AGENTS.md` map line.
+
+## 2. The Windows flow, end to end
+
+**Offer.** A computer reporting `windows_amd64` with no Beacon gets the normal offer and the same consent card. `windows_arm64` gets no offer. Turning its switch on shows the row line "Beacon can't run here". If a run starts anyway, the sheet says: "Beacon isn't available for Windows on Arm yet."
+
+**Command.** This follows the docs/helper.md contract, which has no `-NonInteractive` (v3 §2):
+```
+["C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+ "-NoProfile", "-ExecutionPolicy", "Bypass",
+ "-EncodedCommand", base64(UTF-16LE(template with @URL@ = windows_install_url,
+                                    @SHA256@ = windows_install_sha256, @ARGS@ = installArgs))]
+```
+- The block options are `shell: "none"` and `command` (see open question 2).
+- No element contains a space or a quote, so Rex's Windows quoting cannot change anything.
+- The absolute path means a planted `powershell.exe` on the search path is never run.
+
+**Code typing gate (`WindowsCodeGate.allows(process:expected:)`).** The app types the code only when all of these hold:
+- `foreground.name` equals `rex-duo-helper.exe`, compared without case and in full (not as a suffix).
+- If `foreground.path` is present, it ends with `\Programs\Pteron Beacon\rex-duo-helper.exe`.
+- `foreground.pid != child.pid`.
+- `child.name` is `powershell.exe`.
+- `ancestors` is exactly `[child]`: Beacon's parent is the block's own PowerShell.
+- A missing field means no.
+
+How the runner uses it:
+- After the request record arrives, the runner polls `process` every 300 ms for up to 15 s. That allows for Defender scanning the new exe on its first start.
+- Two reads in a row must pass, with the same pid and the same `generation`.
+- Right before the single `terminal.write` of `code + "\r"`, the runner checks that no `process_changed` with a newer generation arrived for the block. If one did, or if the gate never passes, `refuseCode()` closes the tab. This is the existing `.codeRefused` path.
+
+**Exit codes.** These come from `child_exited` or `last_exit`, through `SetupError(exitCode:computer: .windows)`:
+
+| Code | Error | What it means and what the user sees |
+|---|---|---|
+| 0 | none | Goes on to proof and registration, then the existing Connected text |
+| 10 | `.interrupted` | Arguments, or the typed code was garbled. "The install stopped before it finished." [Try Again] |
+| 11 | `.unsupportedComputer` | The computer can't run Beacon |
+| 13 | `.network` | Download failed |
+| 14 | `.verify` | A check failed |
+| 15 | `.write` | Windows wording: "<name> couldn't put Beacon in place. Show Details says why." |
+| 16 | `.busy` | Another install or removal is running |
+| 17 | `.notStarted` | Installed but didn't start. [Repair] |
+| 21 | `.interrupted` | The bootstrap fell through, or an unexpected error. Never `.oldMacOS` |
+| 22 | `.blocked` | "Windows Security on <name> blocked Beacon. Nothing was installed." [Try Again, Show Details] |
+| 23 | `.restricted` | "<name>'s security settings don't let Beacon install from here. Show Details says how to install it by hand." |
+| anything else, or −1 | `.interrupted` | Same as 10 |
+
+**Reinstall.** The same run with kind `.reinstall`. install.ps1 stops the old Beacon first, and the new proof replaces the pinned key.
+
+**Remove Beacon.** The order is:
+1. The existing confirm.
+2. `prepare`: the server is connected, `windows_amd64`, `SetupBlock.supported` passes, `.windowsRemoval` is verified, and the command is built with `-Uninstall`.
+3. `revoke`, then `unregister`.
+4. Open the tab and wait up to 180 s for the exit.
+5. Exit 0 clears what the phone remembers. Any other code shows "Couldn't remove Beacon" and keeps the tab for Show Details.
+
+**Install by hand.** The "How" sheet shows Mac, Linux, and Windows with the `irm … | iex` line.
+
+## 3. Hazards
+
+- **Stale input.** Keys a person typed into the setup tab sit in the console buffer, Beacon reads them in front of the code, and the result is exit 10, then Try Again.
+  - Recommended Beacon change (small, outside this slice, owner's call): `read_console_hidden` flushes the console input buffer after switching echo off, then writes an OSC 7501 `code` record to `CONOUT$`. install.ps1 then stops writing `code` itself, and the app types only after that record and the gate.
+  - Without the change, the app accepts `code` or `start` as the request, plus the gate.
+- **Mis-taps.** Remove keeps its destructive confirm. Stopping a Windows install after the `install` step can leave the old Beacon removed (install.ps1 runs `uninstall` first). The row then shows "Beacon isn't running" with Repair. No extra confirm.
+- **Wrong program.** The gate ties the foreground program to the block's own PowerShell by pid and ancestry, with a stable generation and an abort on `process_changed`. There is one write and no retry. The old Beacon's `uninstall` ends before the `code` record is written.
+- **Spoofing (another `rex-duo-helper.exe`).** It would have to be the direct child of the block's PowerShell, which only runs the hash-checked install.ps1, and its path must be in the install folder. Anything able to do that already controls the account.
+- **Slow network.** Each download is pinned to a version and checked against a hash (`helper-v<version>/install.ps1` and the exes), so a release published mid-run cannot race it. The phone's fetch keeps the `!state.isFinished` check. No timer runs before the code request.
+- **The tab closing mid-setup.** Catch-up sees `not_found` and the run ends as `.interrupted`. A failed write leads to `refuseCode`. Rex's job kill-on-close ends PowerShell and Beacon, and the install lock is an abandoned mutex, which install.ps1 accepts.
+- **Older servers and older lists.**
+  - Older Mac/Linux servers take the same code path as today.
+  - A list without Windows keys means a Windows install fails as "isn't available for this computer yet", while Mac and Linux are unaffected.
+  - Older apps ignore the new keys (test at `HelperReleaseTests.swift:163`).
+  - Windows Beacons are not published yet, so no older Windows reader exists.
+- **Mac/Linux regressions.** Code that requires all platforms iterates `HelperPlatform.unix` instead of `allCases`, Windows entries are dropped if bad rather than fatal, and `.unix` makes no Windows fetches. `SetupError(exitCode:)` stays as it is.
+- **Windows on Arm.** Refused at the offer, the row, the run and prepare, with clear text.
+- **Removal needs the network** on both the phone and the computer. When it can't run, prepare fails before anything is revoked.
+
+## 4. Tests (`PteronTests` run serially; RexKit with `swift test`)
+
+**`HelperReleaseTests`:**
+- The `list()` helper builds only the unix entries by default, with an option to add Windows entries and the script fields.
+- A list without Windows keys: `.unix` succeeds, `.windows` returns `.noBuild`.
+- A list with Windows keys: `.unix` fetches no `windows` URL (the `Web` stub records each URL). `.windows` fetches only the two Windows `.sig`s.
+- A malformed Windows entry, a wrong script URL, or a bad script hash: `.unix` still succeeds, `.windows` fails.
+- A Windows signature made over the other entry's name (`-run` swapped) is refused.
+- `.windowsRemoval` fetches no `.sig`.
+- Optional: add `manifest-windows.json` and its `.sig` to `Relay/tests-setup/make-fixtures.sh`, so the app and Beacon read one shared fixture. Rerunning the script replaces every key, so commit all its files together.
+
+**`HelperSetupTests`:**
+- `SetupTarget.decide`: `darwin_arm64`, `linux_amd64`, `windows_amd64`, `WINDOWS_AMD64`, `windows_arm64`, `freebsd_amd64`, nil.
+- Command builder:
+  - The array matches the one above exactly.
+  - Decoding the base64 as UTF-16LE gives the filled template, with no `@` placeholders left and ASCII only.
+  - Each value is single-quoted; the remove command carries only `-Uninstall`.
+  - Bad hex, size, key or version gives nil; an oversized result gives nil.
+  - The bundled bootstrap equals `Relay/install-bootstrap.ps1`, mirroring the existing check at `:308-317`.
+- Exit-code tables for both platforms: on Windows 21 is `.interrupted` and 22/23 are the new cases; on Mac 21 is still `.oldMacOS`.
+- `WindowsCodeGate` cases:
+  - Allowed: the expected shape; a name differing only in case.
+  - Refused: PowerShell in front; `rex-duo-helper.exe.bak`; foreground equal to child; `ancestors` missing, longer than `[child]`, or with another parent; a path outside the install folder; `child` missing; the pid or generation changing between reads.
+- `SetupCode.isRequest` for Windows with `code` and `start`.
+- `SetupState` with `.windows`: no Allow card, and the `.target` event is applied only while preparing.
+
+**Other:**
+- `NotificationStatusTests`: a Windows row keeps Reinstall and Remove. `HelperRemoval` with a failing `prepare` never calls `revoke`. The manual steps carry the Windows line.
+- `ServerIdentityTests.swift:208` changes to `.windows`. `PairingTests`: glyph `pc` and summary "Windows".
+- `HelperOffer`: `windows_amd64` gives `.install`; `windows_arm64` gives `.none`.
+
+## 5. Open questions the code can't answer
+
+1. **The shape of `process` on Windows** while install.ps1 runs the exe: is `child` there (pid, name, path)? Is `foreground.path` there? What order are `ancestors` in, and do they include `child`? Is `last_exit` there? One probe capture settles all four. The gate refuses whenever a field is missing.
+2. Does Rex for Windows accept `shell: "none"`, or does it want `""` or no field? The probe noted "empty shell = no wrapper".
+3. Should the path be absolute `C:\Windows\System32\…\powershell.exe`, or should the app use the default shell path Rex reports, if `block_creator.list` gives one? This only matters where Windows is not installed on `C:`.
+4. Owner: the Beacon ready marker and buffer flush from section 3, which also changes install.ps1 (another agent is editing it now).
+5. Owner: should the "How" sheet show the `irm` line on Windows on Arm? install.ps1 does install x64 Beacon on Windows 11 on Arm.
+
+### Critical Files for Implementation
+- /Users/theabecaster/pteron/Pteron/State/HelperRelease.swift
+- /Users/theabecaster/pteron/Pteron/State/HelperSetup.swift
+- /Users/theabecaster/pteron/Pteron/State/HelperSetupRunner.swift
+- /Users/theabecaster/pteron/Pteron/State/NotificationStatus.swift
+- /Users/theabecaster/pteron/.claude/worktrees/windows-beacon/Relay/install-bootstrap.ps1 (the contract; it gets bundled through /Users/theabecaster/pteron/project.yml)
+## Lead decisions (2026-12-06)
+
+1. `process` shape, `shell` field, powershell path (open questions 1-3): the builder probes them first on gamedesk in its own `zz-…` session (read `process` of its own block while a test program runs; no other session). The gate keeps its intent (the foreground is `rex-duo-helper.exe`, a direct child of this block's own PowerShell, stable pid/generation, abort on `process_changed`) but is fitted to the real field shape. A field Rex never sends is dropped from the gate only if the remaining checks still bind the program to this block; record the captured shape in the plan's Probe results.
+2. Absolute `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe` for v1, unless the probe shows Rex gives the system root or resolves a bare name safely.
+3. Ready marker and flush (open question 4): yes. Beacon's `read_console_hidden` flushes console input (`FlushConsoleInputBuffer`) after echo off, then writes the OSC 7501 `code` record itself; install.ps1 stops writing `code`. The app types only after that record plus the gate. This is part of slice E (Rust + install.ps1), after slice D is clean; Codex reviews it with the app diff. Keep the app also accepting `start` only if a catch-up needs it; never type before the gate passes.
+4. Windows on Arm (open question 5): no app offer on `windows_arm64` in v1 (clear "can't run here" text). The How sheet's `irm` line is shown on all Windows; install.ps1 itself refuses Windows 10 on Arm.
+5. `prepare` before `revoke` applies to all platforms; on Mac/Linux it only checks what the command needs today (connected, supported block), so their removal behaves the same when it can run.
+6. Base: rebase `windows-beacon` onto current main before building slice E.
