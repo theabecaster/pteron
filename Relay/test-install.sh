@@ -233,6 +233,34 @@ verifies() { # verifies <base64 key> <file> <signature file>: the first line of 
   "$OPENSSL" pkeyutl -verify -pubin -keyform DER -inkey "$box/verifies.der" -rawin -in "$2" -sigfile "$box/verifies.raw" >/dev/null 2>&1
 }
 
+# released-readers.py checks every released version, and fails when one can't be: a checkout
+# with only some of the tags, a tag the release repository has and this one lacks, or a tag here
+# that is not the repository's. Its own git repository, with this crate's reader in every tag.
+readers="$box/readers"
+mkdir -p "$readers/Relay/src"
+cp "$here/src/update.rs" "$here/src/util.rs" "$readers/Relay/src/"
+rgit() { git -C "$readers" -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false -c tag.gpgsign=false "$@"; }
+rgit init -q
+rgit add -A
+rgit commit -qm readers
+rgit tag helper-v0.7.0
+run_readers() { python3 "$here/released-readers.py" "$@" "$readers/Relay"; }
+if run_readers > "$box/readers.log" 2>&1; then fail "released-readers.py passed with only helper-v0.7.0 here"; fi
+grep -qF "no tag here for helper-v0.3.0, helper-v0.3.1, helper-v0.4.0, helper-v0.5.0, helper-v0.6.0 (git fetch --tags)" "$box/readers.log" || fail "released-readers.py did not name the missing tags: $(cat "$box/readers.log")"
+for v in 0.3.0 0.3.1 0.4.0 0.5.0 0.6.0; do rgit tag "helper-v$v"; done
+run_readers > "$box/readers.log" 2>&1 || fail "released-readers.py refused every released tag with the same reader: $(cat "$box/readers.log")"
+git clone -q --bare "$readers" "$box/readers-remote.git"
+git -C "$box/readers-remote.git" tag helper-v9.9.9
+if run_readers --remote "$box/readers-remote.git" > "$box/readers.log" 2>&1; then fail "released-readers.py passed without a tag the remote has"; fi
+grep -qF "no tag here for helper-v9.9.9" "$box/readers.log" || fail "released-readers.py did not name the remote's tag: $(cat "$box/readers.log")"
+rgit fetch -q --tags "$box/readers-remote.git"
+run_readers --remote "$box/readers-remote.git" > "$box/readers.log" 2>&1 || fail "released-readers.py refused once every tag was here: $(cat "$box/readers.log")"
+rgit tag -f -a -m moved helper-v0.5.0 > /dev/null
+if run_readers --remote "$box/readers-remote.git" > "$box/readers.log" 2>&1; then fail "released-readers.py passed with a tag that is not the remote's"; fi
+grep -qF "helper-v0.5.0 here is not" "$box/readers.log" || fail "released-readers.py did not name the moved tag: $(cat "$box/readers.log")"
+if run_readers --remote "$box/no-such-remote.git" > "$box/readers.log" 2>&1; then fail "released-readers.py passed without reaching the remote"; fi
+ok "released-readers.py: every released version is checked; a tag missing here or on the remote, or moved, fails it"
+
 # release.sh: builds the release (nothing is published without --publish).
 release primary --skip-build > "$box/release.log" 2>&1 || { cat "$box/release.log" >&2; fail "release.sh --skip-build"; }
 grep -q "Nothing was published" "$box/release.log" || fail "release.sh did not say it published nothing"

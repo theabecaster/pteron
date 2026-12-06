@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks that the release-list readers the tests run are the ones released Beacons run.
 
-    released-readers.py <crate folder>
+    released-readers.py [--remote <name>] <crate folder>
 
 `update::tests::released_beacons_take_the_release_list` (release.sh runs it on every list it
 writes) reads a list with two readers: `released::Manifest::parse`, a copy of the reader of the
@@ -13,13 +13,23 @@ letter, and the functions both share are still the released ones. This reads eac
 Compared, with comment lines and spacing left out: `Manifest::parse` (against the copy and this
 Beacon's own), and `release_url_ok`, `key_from_base64`, `Version::parse`, `clip`,
 `RELEASE_PREFIX`, `MAX_ASSET`, `parse_iso8601` and `Json::str` (against this Beacon's own, which
-the copy calls). Every tag named helper-v<version> is checked; the ones before 0.3.0 had no list.
+the copy calls). The ones before 0.3.0 had no list.
+
+Every released version is checked, and a missing one fails the check: a checkout that has only
+some of the tags proves nothing about the others. Released are the versions in RELEASED below,
+every helper-v<version> tag here, and with `--remote <name>` every one that remote has (`git
+ls-remote`), whose tag here must then be the remote's. release.sh passes `--remote origin` to a
+run that publishes. Fetch the tags first (`git fetch --tags`); add each version to RELEASED as it
+is published.
 """
 import re
 import subprocess
 import sys
 
 FIRST = (0, 3, 0)
+# Every version published so far. A tag here or on the remote adds to it; nothing takes away.
+RELEASED = ["0.3.0", "0.3.1", "0.4.0", "0.5.0", "0.6.0", "0.7.0"]
+TAG = re.compile(r"helper-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 
 
 def git(crate, *args):
@@ -64,10 +74,57 @@ UTIL = {
 PARSE = r"^\s*pub fn parse\(data: &\[u8\]\) -> Result<Manifest, String>"
 
 
+def version_of(tag):
+    """The version of a helper-v<version> tag as numbers, or None for any other name."""
+    m = TAG.fullmatch(tag)
+    return tuple(map(int, m.groups())) if m else None
+
+
+def remote_tags(crate, remote):
+    """The remote's helper-v tags: name to the object the tag names, as `git ls-remote` says."""
+    try:
+        listed = git(crate, "ls-remote", "--tags", "--refs", remote, "refs/tags/helper-v*")
+    except subprocess.CalledProcessError as e:
+        sys.exit(f"released-readers: could not list the tags of {remote} (git ls-remote): {e.stderr.strip()}")
+    tags = {}
+    for line in listed.splitlines():
+        sha, _, ref = line.partition("\t")
+        tags[ref.removeprefix("refs/tags/")] = sha
+    return tags
+
+
+def released_tags(crate, remote):
+    """Every released tag, oldest first. Exits naming what is missing: a version of RELEASED or
+    of the remote with no tag here, or a tag here that is not the remote's."""
+    local = git(crate, "tag", "-l", "helper-v*").split()
+    wanted = {f"helper-v{v}" for v in RELEASED} | set(local)
+    problems = []
+    if remote:
+        theirs = remote_tags(crate, remote)
+        wanted |= set(theirs)
+        for tag, sha in sorted(theirs.items()):
+            if tag in local and git(crate, "rev-parse", f"refs/tags/{tag}").strip() != sha:
+                problems.append(f"{tag} here is not {remote}'s (git fetch --tags --force)")
+    tags = sorted((version_of(t), t) for t in wanted if version_of(t) and version_of(t) >= FIRST)
+    missing = [t for _, t in tags if t not in local]
+    if missing:
+        problems.append(f"no tag here for {', '.join(missing)} (git fetch --tags)")
+    if problems:
+        print("released-readers: every released Beacon is checked, and these can't be:", file=sys.stderr)
+        for p in problems:
+            print(f"  {p}", file=sys.stderr)
+        sys.exit(1)
+    return tags
+
+
 def main():
-    if len(sys.argv) != 2:
+    args = sys.argv[1:]
+    remote = None
+    if args[:1] == ["--remote"] and len(args) == 3:
+        remote, args = args[1], args[2:]
+    if len(args) != 1:
         sys.exit(__doc__)
-    crate = sys.argv[1]
+    crate = args[0]
     here = open(f"{crate}/src/update.rs").read()
     here_util = open(f"{crate}/src/util.rs").read()
     tests_at = here.find("\n    mod released {")
@@ -78,13 +135,7 @@ def main():
         sys.exit("released-readers: Manifest::parse was not found in src/update.rs")
     own = {name: block(here, rx) for name, rx in ITEMS.items()}
     own.update({name: block(here_util, rx) for name, rx in UTIL.items()})
-    tags = []
-    for tag in git(crate, "tag", "-l", "helper-v*").split():
-        m = re.fullmatch(r"helper-v(\d+)\.(\d+)\.(\d+)", tag)
-        if m and tuple(map(int, m.groups())) >= FIRST:
-            tags.append((tuple(map(int, m.groups())), tag))
-    if not tags:
-        sys.exit("released-readers: no helper-v tags here. Fetch them: git fetch --tags")
+    tags = released_tags(crate, remote)
     problems = []
     for _, tag in sorted(tags):
         try:

@@ -83,7 +83,9 @@
 #                is the one being replaced), then sign with the new key.
 #
 # Before a list is signed, the readers of the Beacons in the field read it (check_readers):
-# released-readers.py holds the reader the tests run to each released tag's, and
+# released-readers.py holds the reader the tests run to each released tag's (every released
+# version: a tag that is missing here fails it, and with --publish so does one the release
+# repository has that is not here), and
 # `cargo test released_beacons_take_the_release_list` runs the list through it and through this
 # Beacon's own. Either failing stops the run. READERS_CHECK=0 leaves it out of a run that
 # publishes nothing; --publish always runs it. BEACON_CRATE (default: this folder) is the crate
@@ -227,7 +229,11 @@ check_readers() {
     return 0
   fi
   echo "==> Checking the list with the readers of released Beacons"
-  python3 "$BEACON_CRATE/released-readers.py" "$BEACON_CRATE" || die "the readers the check runs are not the released ones (above)"
+  # Every released version is checked: the ones released-readers.py knows, the tags here and,
+  # for a run that publishes, every tag of the repository the releases are on.
+  local remote=()
+  [[ $PUBLISH -eq 1 ]] && remote=(--remote "https://github.com/$REPO.git")
+  python3 "$BEACON_CRATE/released-readers.py" ${remote[@]+"${remote[@]}"} "$BEACON_CRATE" || die "the readers the check runs are not the released ones (above)"
   command -v cargo >/dev/null 2>&1 || die "cargo is needed to check the list with the readers of released Beacons"
   PTERON_RELEASE_LIST="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")" \
     cargo test --quiet --locked --manifest-path "$BEACON_CRATE/Cargo.toml" --lib released_beacons_take_the_release_list -- --ignored > "$work/readers.log" 2>&1 \

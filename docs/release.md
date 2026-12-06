@@ -219,11 +219,14 @@ Relay/release.sh --publish       # also publish to GitHub Releases (add --skip-b
   `update-key.pub` and the release address, or that is not pure ASCII.
 - **The readers in the field.** Before it signs a list (a release or `--resign`), `release.sh`
   runs `Relay/released-readers.py`, which compares the release-list reader of every
-  `helper-v*` tag with the copy the tests run, and `cargo test released_beacons_take_the_release_list`,
+  released version with the copy the tests run, and `cargo test released_beacons_take_the_release_list`,
   which reads the new list with that copy and with this Beacon's own reader. If any released
-  Beacon would refuse the list or read other entries, nothing is signed. It needs the tags
-  (`git fetch --tags`) and cargo; `READERS_CHECK=0` leaves it out of a run without `--publish`
-  only.
+  Beacon would refuse the list or read other entries, nothing is signed. Released are the
+  versions the script lists (`RELEASED`: add each one as it is published), every `helper-v*`
+  tag here and, with `--publish`, every one the release repository has (`git ls-remote`); a
+  version whose tag is not here, or whose tag here is not the repository's, stops the run. It
+  needs the tags (`git fetch --tags`) and cargo; `READERS_CHECK=0` leaves it out of a run
+  without `--publish` only.
 - A local release with a key of its own, for trying the pipeline: `bash Relay/test-install.sh`
   runs copies of `release.sh` and `setup.sh` with keys it makes, stand-in programs and
   `PUBLISHED_LIST`; nothing reaches GitHub. Windows's installer has its own test,
