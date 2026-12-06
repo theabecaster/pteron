@@ -319,6 +319,25 @@ $errors = $null
 [void][System.Management.Automation.PSParser]::Tokenize($filled, [ref]$errors)
 Check 'the filled-in bootstrap parses' ($errors.Count -eq 0)
 
+# From the app, Beacon writes the request for the code (the step `code`) itself, once its echo
+# is off and what was typed before is thrown away: the installer writes no `code` step, and
+# writes `start` only once Beacon has the code. By hand, `start` comes first. Last here, since
+# it puts stand-ins in place of the installer's own functions.
+$steps = New-Object System.Collections.Generic.List[string]
+function Write-BeaconStep([string]$Title, [int]$Percent, [string]$Text) { $steps.Add("step:$Title") }
+function Invoke-BeaconCommand([string]$Program, [string[]]$Arguments, [switch]$Quiet) { $steps.Add('beacon:' + ($Arguments -join ' ')); @{ Code = 0; Lines = @() } }
+function Test-BeaconRunning($places, [string]$Want) { $true }
+function Get-BeaconServer { '' }
+$somewhere = @{ Programs = 'C:\programs'; State = 'C:\state' }
+$run.Mode = 'app'
+Start-BeaconInstalled $somewhere @{ Version = '1.2.3' }
+Check 'from the app, Beacon reads the code and the installer writes no code step, then start' (($steps -join '|') -ceq 'beacon:install --setup-nonce-console|step:start')
+$steps.Clear()
+$run.Mode = 'manual'
+Start-BeaconInstalled $somewhere @{ Version = '1.2.3' }
+Check 'by hand, start comes before Beacon runs, with no setup code' (($steps -join '|') -ceq 'step:start|beacon:install')
+Check 'install.ps1 writes no code step of its own' (-not ($text -match 'Write-BeaconStep\s+code\b'))
+
 Write-Host ''
 Write-Host "$script:passed passed, $script:failed failed"
 if ($script:failed -gt 0) { exit 1 }

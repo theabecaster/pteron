@@ -1634,11 +1634,15 @@ impl Drop for ModeBack {
 /// Reads keys from this process's console, the console itself even when the input is
 /// redirected, with nothing shown: the console's echo, its line editing and its handling of
 /// Ctrl-C are off while it reads, so each key comes as it is typed, Ctrl-C as a character.
-/// `each` gets every character and says when what it read is complete. The console's mode is
-/// put back however this ends, Ctrl-Break and the console's closing included.
-pub fn read_console_hidden<R>(mut each: impl FnMut(char) -> Option<R>) -> std::io::Result<R> {
+/// Keys typed before the echo went off are thrown away, so only what is typed after `ready`
+/// counts. `ready` is written to the console itself, even when the output is redirected, once
+/// the echo is off and those keys are gone: an OSC 7501 record that tells the phone app it may
+/// type now. `each` gets every character and says when what it read is complete. The
+/// console's mode is put back however this ends, Ctrl-Break and the console's closing included.
+pub fn read_console_hidden<R>(ready: &str, mut each: impl FnMut(char) -> Option<R>) -> std::io::Result<R> {
     use windows_sys::Win32::System::Console::{
-        GetConsoleMode, ReadConsoleW, SetConsoleCtrlHandler, SetConsoleMode, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT,
+        FlushConsoleInputBuffer, GetConsoleMode, ReadConsoleW, SetConsoleCtrlHandler, SetConsoleMode, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT,
+        ENABLE_PROCESSED_INPUT,
     };
     let name = wide(OsStr::new("CONIN$"));
     // Safe: the name ends in NUL; no security attributes are passed.
@@ -1662,6 +1666,11 @@ pub fn read_console_hidden<R>(mut each: impl FnMut(char) -> Option<R>) -> std::i
     if unsafe { SetConsoleMode(handle, mode & !(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT)) } == 0 {
         return Err(std::io::Error::last_os_error());
     }
+    // Safe: the handle is the console's input.
+    if unsafe { FlushConsoleInputBuffer(handle) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    write_console(ready)?;
     let mut buf = [0u16; 64];
     loop {
         let mut read = 0u32;
@@ -1678,6 +1687,35 @@ pub fn read_console_hidden<R>(mut each: impl FnMut(char) -> Option<R>) -> std::i
             }
         }
     }
+}
+
+/// Writes text to this process's console itself (`CONOUT$`), even when its output is
+/// redirected, as UTF-16, whole.
+fn write_console(text: &str) -> std::io::Result<()> {
+    use windows_sys::Win32::System::Console::WriteConsoleW;
+    let name = wide(OsStr::new("CONOUT$"));
+    // Safe: the name ends in NUL; no security attributes are passed.
+    let output = unsafe { CreateFileW(name.as_ptr(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, null(), OPEN_EXISTING, 0, null_mut()) };
+    if output == INVALID_HANDLE_VALUE {
+        return Err(std::io::Error::last_os_error());
+    }
+    // Safe: CreateFileW gave a handle that nothing else owns.
+    let output = unsafe { OwnedHandle::from_raw_handle(output) };
+    let text: Vec<u16> = text.encode_utf16().collect();
+    let mut done = 0;
+    while done < text.len() {
+        let mut wrote = 0u32;
+        let left = &text[done..];
+        // Safe: the slice holds `left.len()` characters; `wrote` is ours to write.
+        if unsafe { WriteConsoleW(output.as_raw_handle(), left.as_ptr().cast(), left.len() as u32, &mut wrote, null()) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if wrote == 0 {
+            return Err(std::io::ErrorKind::WriteZero.into());
+        }
+        done += wrote as usize;
+    }
+    Ok(())
 }
 
 // MARK: The system's name

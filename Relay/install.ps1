@@ -20,8 +20,9 @@
 #     -Version <v> -ConsoleSha256 <hex> -ConsoleSize <n> -RunnerSha256 <hex> -RunnerSize <n>
 #     -Keys <base64,base64,...> -Exit
 #   The one-time setup code is no argument: Beacon's own `install --setup-nonce-console` reads
-#   it from this console with the echo off, and the app types it while Rex reports
-#   rex-duo-helper.exe as the tab's foreground program.
+#   it from this console with the echo off. Beacon itself writes the `code` record once its
+#   echo is off and what was typed before is thrown away, and the app types the code only
+#   after that record and while Rex reports rex-duo-helper.exe as the tab's foreground program.
 #
 #   To remove Beacon: -Uninstall. By hand:
 #     & ([scriptblock]::Create((irm https://github.com/theabecaster/rexduo/releases/download/helper-latest/install.ps1))) -Uninstall
@@ -948,15 +949,14 @@ function Start-BeaconInstalled($places, $release) {
     $argv = @('install')
     $server = Get-BeaconServer
     if ($server) { $argv += @('--server', $server) }
-    if ($run.Mode -eq 'app') {
-        $argv += '--setup-nonce-console'
-        Write-BeaconStep code 75 "Waiting for the setup code from $($names.PhoneApp)..."
-    }
+    # From the app, Beacon reads the code and writes the `code` record itself (step 75), so
+    # `start` follows once it has the code.
+    if ($run.Mode -eq 'app') { $argv += '--setup-nonce-console' }
     if ($DryRun) {
         $argv += '--dry-run'
         foreach ($id in $Session) { $argv += @('--session', $id) }
     }
-    Write-BeaconStep start 85 "Starting $($names.Beacon)..."
+    if ($run.Mode -ne 'app') { Write-BeaconStep start 85 "Starting $($names.Beacon)..." }
     $done = Invoke-BeaconCommand $console $argv
     switch ($done.Code) {
         0 { }
@@ -969,6 +969,7 @@ function Start-BeaconInstalled($places, $release) {
             if ($could.Count -gt 0) { Stop-BeaconSetup WRITE $could[0] }
         }
     }
+    if ($run.Mode -eq 'app') { Write-BeaconStep start 85 "Starting $($names.Beacon)..." }
     for ($left = $names.WaitSeconds; -not (Test-BeaconRunning $places $release.Version); $left--) {
         if ($left -le 0) { Stop-BeaconSetup SERVICE "$($names.Beacon) is installed but didn't start. See $(Join-Path $places.State 'helper.log'), or run: & '$console' doctor" }
         Start-Sleep -Seconds 1

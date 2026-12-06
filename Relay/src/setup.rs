@@ -289,15 +289,32 @@ impl CodeEntry {
     }
 }
 
+/// The OSC 7501 record that asks the phone app for the setup code, as install.ps1 writes its
+/// own progress records (id and app `rexduo-setup`, title and sentence in base64): the step
+/// `code`. The app types the code only after it, and only while Rex reports this program as
+/// the pane's foreground process. It is written once the console's echo is off and what was
+/// typed before is thrown away, so nothing typed earlier is read in front of the code.
+#[cfg_attr(not(windows), allow(dead_code))] // the console is read on Windows alone
+pub fn code_request_record() -> String {
+    let text = concat!("Waiting for the setup code from ", crate::app_name!(), "...");
+    format!(
+        "\u{1b}]7501;id={app}:app={app}:state=working:progress=75:title={title}:msg={msg}\u{1b}\\",
+        app = crate::policy::SETUP_APP,
+        title = base64(b"code"),
+        msg = base64(text.as_bytes())
+    )
+}
+
 /// The setup code typed into this program's console, read with the console's echo off: what
 /// is typed is never shown, and the console's mode is put back however the reading ends
-/// (`platform::read_console_hidden`). The prompt goes to the error stream.
+/// (`platform::read_console_hidden`). The prompt goes to the error stream; the request for the
+/// code (`code_request_record`) to the console itself.
 #[cfg(windows)]
 pub fn read_typed_nonce() -> Result<String, String> {
     let refused = "--setup-nonce-console takes 64 lowercase hex digits typed into this console, then Enter. Nothing was installed.";
     eprint!("Setup code: ");
     let mut entry = CodeEntry::default();
-    let typed = crate::platform::read_console_hidden(|key| entry.key(key));
+    let typed = crate::platform::read_console_hidden(&code_request_record(), |key| entry.key(key));
     eprintln!();
     match typed {
         Ok(Typed::Code(code)) => Ok(code),
@@ -512,6 +529,17 @@ mod tests {
         for windows_only in [&["--setup-nonce-console"][..], &["--dry-run"]] {
             assert!(parse_install_on(&args(windows_only), false).unwrap_err().starts_with("install takes no such option."));
         }
+    }
+
+    #[test]
+    fn the_request_for_the_code_is_the_installers_code_step() {
+        // The same record install.ps1's Write-BeaconRecord writes for a step: Rex reads the
+        // title and the sentence in base64, and the app takes the step `code` as the request.
+        assert_eq!(
+            code_request_record(),
+            "\u{1b}]7501;id=rexduo-setup:app=rexduo-setup:state=working:progress=75:title=Y29kZQ==:msg=V2FpdGluZyBmb3IgdGhlIHNldHVwIGNvZGUgZnJvbSBQdGVyb24uLi4=\u{1b}\\"
+        );
+        assert!(code_request_record().is_ascii());
     }
 
     fn typed(keys: &str) -> Vec<Typed> {
