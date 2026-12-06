@@ -250,6 +250,7 @@ struct IdentityCopy: Equatable {
         switch id.platform {
         case .mac: parts.append("Mac")
         case .linux: parts.append("Linux")
+        case .windows: parts.append("Windows")
         case .other, nil: break
         }
         switch id.sessionCount {
@@ -259,8 +260,15 @@ struct IdentityCopy: Equatable {
         case let n?: parts.append("\(n) sessions")
         }
         let shown = Array(id.sessions.prefix(maxSessions))
+        let symbol = switch id.platform {
+        case .mac: "laptopcomputer"
+        case .linux: "server.rack"
+        // The sidebar's glyph for a Windows computer (`MachineGlyph`).
+        case .windows: "pc"
+        case .other, nil: "desktopcomputer"
+        }
         return IdentityCopy(
-            symbol: id.platform == .mac ? "laptopcomputer" : id.platform == .linux ? "server.rack" : "desktopcomputer",
+            symbol: symbol,
             summary: parts.isEmpty ? nil : parts.joined(separator: " · "),
             sessions: shown,
             more: shown.isEmpty ? 0 : max(0, (id.sessionCount ?? 0) - shown.count),

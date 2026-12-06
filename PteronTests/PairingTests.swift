@@ -503,6 +503,11 @@ struct PairingTests {
         #expect(linux.symbol == "server.rack")
         #expect(linux.summary == "Linux · 1 session")
 
+        let windows = copy(ServerIdentity(platform: .windows, platformName: "windows_amd64", account: "THEBOX\\sam", sessionCount: 2,
+                                          sessions: ["a", "b"], hasHelper: false))
+        #expect(windows.symbol == "pc" && windows.symbol == MachineGlyph.symbol(platform: "windows_amd64"))
+        #expect(windows.summary == "THEBOX\\sam · Windows · 2 sessions")
+
         let empty = copy(ServerIdentity(platform: .other, account: "sam", sessionCount: 0, hasHelper: true))
         #expect(empty.symbol == "desktopcomputer")
         #expect(empty.summary == "sam · No sessions yet")
