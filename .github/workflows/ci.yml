@@ -92,3 +92,17 @@ jobs:
       - name: Helper tests
         working-directory: Relay
         run: cargo test --locked
+
+  # Beacon for Windows: its tests natively (the ones that read the source tree included), and
+  # Windows's installer under Windows PowerShell 5.1, the PowerShell every Windows has.
+  helper-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Helper tests
+        working-directory: Relay
+        run: cargo test --locked
+      - name: install.ps1 self-test
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File Relay/tests-setup/install-ps1-test.ps1
