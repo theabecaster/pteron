@@ -400,8 +400,9 @@ as it was:
    whatever folder name the zip gave it. Windows: neither program's name may be left without
    a program, nor the two be of different versions, whatever ends the update (a logoff, a
    killed process). First a record, `update_pair.json` in the state folder (written whole,
-   this user's alone), names the folder, the version and each program's SHA-256 before and
-   after. Then each installed program is copied to `<name>.previous` and the copy checked by
+   this user's alone), names the folder, the version, each program's SHA-256 before and
+   after (hashed by Beacon itself: the installed programs, and the downloads after they passed
+   their checks) and where the update is (its phase). Then each installed program is copied to `<name>.previous` and the copy checked by
    its hash, and the new console program takes its name in one step (`MoveFileExW`, replace
    and write-through; another program holding a file is waited out up to 5 s). The new
    background program waits as `rex-duo-helperw.exe.new` for step 8, which replaces it the same
@@ -430,8 +431,10 @@ as it was:
    time, asks it to stop (its stop event), ends it if it has not after 15 s, puts the new
    background program in place, then starts the background run the way logon does (the task,
    or the `Run` entry as written) and waits up to 20 s for the new version in `status.json`.
-   Then the record goes, and the copies with it. If the version doesn't come, the record says
-   so first, the background run is stopped, and both previous programs come back from copies
+   Only this confirms an update: the record says so, then goes, and the copies with it. If
+   the version doesn't come, `update_result.json` marks it failed and the record says so
+   before anything moves back (a put back that is ended half-way still counts, so the timer
+   does not try that version again), the background run is stopped, and both previous programs come back from copies
    of `.previous` (checked by hash), the background run's first; a new program that still
    runs, such as the finisher itself, is renamed to `<name>.failed-<pid>` first. The copies
    stay until both are back, and the old version is started again. `rex-duo-helper update`
@@ -442,14 +445,30 @@ as it was:
    look for the background program under those names too (`logon::runner_file`).
 
    **Recovering an update on Windows.** Every start of either program, any command but the
-   finisher's, first looks for the record. When one is there and no live process holds
-   `update.lock`, the update was ended half-way, and the two names are made a pair from what
-   they hold now, by hash: both new during the update, they stay; anything else, or a version
-   that did not start, and the previous programs come back from `.previous`, the background
-   run's first. A name that holds neither version means the programs were installed again,
-   and the record is dropped. Each step can be done again, so a recovery that is ended is
-   finished by the next start. A background run that finds its own program put back starts
-   the installed one with its arguments and ends. The log says what was done. The logon task
+   finisher's, first looks for the record, and the background run looks again while it runs
+   (at once, then after 1, 5 and 30 minutes). When one is there and no live process holds
+   `update.lock`, the update was ended half-way. The state folder is checked first, as `run`
+   checks it, and the record is read only as a secret file is (a link, another reparse point
+   or another user's file is refused and left as it is). The record has to name the folder
+   the program that reads it runs from: one that names any other folder is not acted on, so a
+   record can only move this installation's own files. The two names are then made a pair
+   from what they hold now, by hash:
+   - Both new and confirmed: they stay, and the record goes.
+   - Both new and not confirmed (the finisher was ended before the new version reported in):
+     the background run starts a new finisher (`finish-update`, as above) and ends; the
+     finisher starts it again and confirms the update or puts it back. After 3 such
+     finishers, or when one can't be started, the version counts as failed and is put back.
+     A command only says so and changes nothing.
+   - Anything else, or a version that did not start: the previous programs come back from
+     `.previous`, the background run's first. A command does this only while no background
+     run runs, or when the background program stays as it is; otherwise it leaves it to the
+     background run.
+   A name that holds neither version means the programs were installed again, and the record
+   is dropped. Each step can be done again, so a recovery that is ended is finished by the next
+   start. A background run whose own program was put back, even when the rest could not be
+   yet, does not go on: it starts the installed one with its arguments and ends (with an
+   error, for Task Scheduler to try again, when that can't be started), and that one puts back
+   what is left. The log says what was done. The logon task
    keeps starting `rex-duo-helperw.exe` directly: a task that ran the console program to
    recover first would open a console window at every logon and every five minutes. The
    background program's name is left empty only in the one rename above, and then any
