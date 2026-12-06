@@ -168,8 +168,9 @@ computer is back, Offline, Remove failed, off, Beacon changed, an install, Updat
 old, Beacon isn't running, Too many computers, Reconnecting or Couldn't reconnect, Too many
 tries, Connecting, the result of a test, Update available, the version.
 
-On a computer the app can't run the installer on (a platform other than `darwin_*` or
-`linux_*`, or one not known yet: `HelperOffer.installable`, the same rule as the install offer),
+On a computer the app can't run the installer on (a platform other than `darwin_*`, `linux_*`
+or `windows_amd64`, or one not known yet: `HelperOffer.installable` and `SetupTarget`, the same
+rule as the install offer),
 the row shows Beacon's state as above, less everything that would run the installer there:
 Reinstall Beacon, Remove Beacon…, Repair, Update, and Retry of an install or a removal. Remove
 is not offered as a phone-only "Forget": it takes the phone's secret back first, and only the
@@ -250,10 +251,11 @@ them again.
   failed, Show Details brings back the install's sheet instead, at the installer's output
   (`showSetupDetails`).
 - **How:** beside "Install Beacon by hand". A sheet, "Install by Hand", with the step for a Mac
-  (download Pteron Beacon from the releases page, drag it to Applications and open it once) and
-  for Linux, the install line of docs/helper.md as a command to copy
-  (`NotificationCopy.manualSteps`, `NotificationCopy.linuxInstall`). The install sheet's "too
-  old to install from here" card shows the same command.
+  (download Pteron Beacon from the releases page, drag it to Applications and open it once), and
+  for Linux and for Windows the install line of docs/helper.md as a command to copy
+  (`NotificationCopy.manualSteps`, `linuxInstall`, `windowsInstall`). The install sheet's "too
+  old to install from here" card shows the command for the computer's system
+  (`manualCommand(for:)`).
 - **Trust…:** a confirm, "Trust Beacon on <name>?", "Did you reinstall or remove Beacon on
   <name>? If you did, trust it. If you didn't, don't: something else is answering for it."
   Trust, Cancel. The confirm is shown for the key the helper offers at that moment
@@ -267,8 +269,12 @@ them again.
   neither. Remove, Cancel. Then, in this order (`HelperRemoval`): the phone's secret for that
   helper is deleted at the gateway and the helper hears `unregister_push`; the installer runs in
   its remove mode in a tab of its own (`SetupArgs.removeCommand`: `/bin/sh -c <setup.sh>
-  rexduo-setup 3 -`, created as an install's tab is, closed when the script ends well;
-  `HelperSetupCenter.remove`); on exit code 0 the phone forgets the helper's key, the secret's
+  rexduo-setup 3 -`; on Windows the bootstrap with `-Uninstall`, for which the phone first reads
+  the release list for the installer's address and hash; created as an install's tab is, closed
+  when the script ends well; `HelperSetupCenter.prepareRemoval` and `runRemoval`). The phone's
+  secret is taken back only once the removal can run (`HelperRemoval.Steps.prepare`): when it
+  can't, the phone stays registered and the row reads "Couldn't remove Beacon" with Retry. On
+  exit code 0 the phone forgets the helper's key, the secret's
   entry and `helperSeen`, and the computer's switch goes off. Any other exit leaves the phone
   unregistered and the row at "Couldn't remove Beacon" with Retry.
 
@@ -323,11 +329,13 @@ code.
 
 ## Installing the helper from the app
 
-The app can install Pteron Beacon on the user's own Mac or Linux computer.
-`State/HelperRelease.swift`, `HelperSetup.swift` and `HelperSetupRunner.swift` hold it;
-`Features/HelperSetup` is the sheet.
+The app can install Pteron Beacon on the user's own Mac, Linux or Windows computer.
+`State/HelperRelease.swift`, `HelperSetup.swift`, `HelperSetupRunner.swift` and
+`WindowsSetup.swift` hold it; `Features/HelperSetup` is the sheet. Windows differs only where
+"On Windows" below says.
 
-**When it is offered** (`HelperOffer`): the server's platform is `darwin_*` or `linux_*`, no
+**When it is offered** (`HelperOffer`): the server's platform is `darwin_*`, `linux_*` or
+`windows_amd64` (`SetupTarget`; `windows_arm64` gets "isn't available for Windows on Arm yet"), no
 helper is connected on the server's own machine, the server's owner and this iPhone's login are
 not two different known logins, and no install for it is running. After pairing it is a page
 after "added" ("Get notifications from <Name>?", Install / Skip; Skip is remembered in
@@ -398,6 +406,20 @@ reports `blocked` / `auth`, a card asks for the account password that lets the h
 running after logout. The password is written to the terminal once, only while `input_mode` says
 echo is off and `process.foreground.path` is `pkttyagent` or `loginctl` in `/usr/bin` or `/bin`
 (`PasswordGuard`); otherwise the card says to type it on the computer. It is never stored.
+
+**On Windows.** The run reads the server's platform again before it starts
+(`SetupTarget.decide`), and the sheet words itself for Windows from then on. The release list
+must name both Windows programs, each with its own signature, and the installer
+(`windows_install_url` under `helper-v<version>`, `windows_install_sha256`); a list without them
+reads "isn't available for this computer yet", and a bad Windows entry never affects a Mac or
+Linux install (`HelperRelease.verified(for:)`). The tab runs Windows PowerShell with the
+bootstrap (`WindowsBootstrap`, docs/helper.md, "The app's bootstrap"). Beacon asks for the code
+itself once its echo is off, and the app types it only while `WindowsCodeGate` allows it. No
+card asks anyone to click Allow or for a password. The exit codes are install.ps1's
+(`SetupError(exitCode:computer:)`): as on a Mac, except that 21 is an unexpected stop, 22
+"Windows Security on <name> blocked Pteron Beacon" (Try Again) and 23 "<name>'s security settings
+don't let Pteron Beacon install from here" (Show Details, which shows the command to install by
+hand).
 
 **Without the sheet.** "Hide" (`HelperSetupCenter.hide`) closes the sheet and lets the install
 go on; the computer's row shows where it stands, "Continue" or "Show Details" (`show`) brings the

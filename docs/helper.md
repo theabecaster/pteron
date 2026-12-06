@@ -94,8 +94,9 @@ d1e43955a1b3265e765b2f4a68b7092073456e1dad63c2dacb8632250e884b1e  install.sh
 
 ## Windows (in progress)
 
-No release ships Beacon for Windows yet, and the phone does not offer it there. What follows is
-how it installs and runs once a release does.
+No release ships Beacon for Windows yet. What follows is how it installs and runs once a release
+does. The phone offers it on 64-bit Windows on an Intel or AMD processor; until the release list
+has Windows's programs, its install sheet says Beacon isn't available for that computer yet.
 
 Beacon for Windows needs 64-bit Windows 10 version 1809 or later (Windows 11 on Arm runs it
 under x64 emulation; Windows 10 on Arm can't) and Rex for Windows. Nothing runs as an
@@ -168,19 +169,32 @@ list on the phone, then starts `Relay/install-bootstrap.ps1` in a tab on the com
 base64>`. The bootstrap downloads `install.ps1` of that release from the list's
 `windows_install_url` (under `helper-v<version>`, never `helper-latest`), checks it against the
 list's `windows_install_sha256`, and runs it from memory, never from a file, with the version,
-the two programs' SHA-256 and sizes and the keys the phone trusts. The one-time setup code is no
-argument: `rex-duo-helper.exe install --setup-nonce-console` reads it from the tab with the
-echo off, and the app types it while Rex reports `rex-duo-helper.exe` as the tab's foreground
-program. Removal is the same bootstrap with `-Uninstall`. The filled-in command is about
-8,400 characters, well under Windows's limit of 32,767.
+the two programs' SHA-256 and sizes and the keys the phone trusts. Windows PowerShell is named
+by its absolute path (`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`), and the
+block is created with `shell: "none"`, so Rex starts it with no shell around it
+(`WindowsBootstrap`).
+
+The one-time setup code is no argument: `rex-duo-helper.exe install --setup-nonce-console`
+reads it from the tab. Beacon turns the console's echo off, throws away any key typed before,
+and only then reports the step `code` itself (an OSC 7501 record on the console, since
+install.ps1 reads Beacon's output). The app types the code once, after that record, and only
+when two looks at Rex's `process` 0.3 s apart both show `rex-duo-helper.exe` from Beacon's
+folder in front, as the direct child of the block's own `powershell.exe`, with no
+`process_changed` for the block between them or before the write (`WindowsCodeGate`). Rex for
+Windows can't say whether a terminal echoes, so the program in front stands in for it. If that
+doesn't hold within 15 s, the app types nothing and the run ends as when the code can't be
+handed over on a Mac. Removal is the same bootstrap with `-Uninstall`, and needs only the
+installer from the release list. The filled-in command is about 8,400 characters, well under
+Windows's limit of 32,767; the app makes none over 30,000.
 
 ## On the phone
 
 Settings → Notifications: one switch for notifications and one per computer. A computer's row
 says when its Beacon needs something, with one button for it, and its menu has **Send Test
 Notification**, **Show Details** (Beacon's version and the computer's system), **Reinstall
-Beacon** and **Remove Beacon…**. Reinstall and Remove run the installer, so they are only on a
-Mac or Linux computer's menu.
+Beacon** and **Remove Beacon…**. Reinstall and Remove run the installer, so they are only on the
+menu of a computer the phone can install on: a Mac, Linux, or 64-bit Windows on an Intel or AMD
+processor.
 
 ## Updates
 
