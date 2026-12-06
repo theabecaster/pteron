@@ -1605,11 +1605,12 @@ struct NotificationChoiceTests {
     }
 
     /// Reinstall, Repair and Remove type the installer into a tab on the computer, and Remove
-    /// takes the secret back first. On a computer of another system none of them is offered,
-    /// and a call from elsewhere (a script, a stale menu) runs nothing and takes nothing back.
-    @Test func theInstallerIsAskedForOnlyOnAMacOrLinuxComputer() async {
-        let cases: [(platform: String?, runs: Bool)] = [("darwin_arm64", true), ("linux_amd64", true),
-                                                        ("windows_amd64", false), ("haiku_x86", false), (nil, false)]
+    /// takes the secret back first. On a computer of another system (Windows on Arm among them)
+    /// none of them is offered, and a call from elsewhere (a script, a stale menu) runs nothing
+    /// and takes nothing back.
+    @Test func theInstallerIsAskedForOnlyOnAComputerItRunsOn() async {
+        let cases: [(platform: String?, runs: Bool)] = [("darwin_arm64", true), ("linux_amd64", true), ("windows_amd64", true),
+                                                        ("windows_arm64", false), ("haiku_x86", false), (nil, false)]
         for (platform, runs) in cases {
             let s = await signedUp([server])
             let computer = ServerConnection(config: ServerConfig(id: server, name: "Studio", url: "http://127.0.0.1:1"),
