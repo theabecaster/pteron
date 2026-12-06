@@ -436,7 +436,8 @@ as it was:
    before anything moves back (a put back that is ended half-way still counts, so the timer
    does not try that version again), the background run is stopped, and both previous programs come back from copies
    of `.previous` (checked by hash), the background run's first; a new program that still
-   runs, such as the finisher itself, is renamed to `<name>.failed-<pid>` first. The copies
+   runs, such as the finisher itself, is renamed to `<name>.failed-<pid>` first, and takes its
+   name back if the previous one then can't. The copies
    stay until both are back, and the old version is started again. `rex-duo-helper update`
    does the same in its own process. What the finisher can't delete (a file a program runs
    from) the background run removes once it is up (at once, then after 1, 5 and 30 minutes),
@@ -455,8 +456,10 @@ as it was:
    from what they hold now, by hash:
    - Both new and confirmed: they stay, and the record goes.
    - Both new and not confirmed (the finisher was ended before the new version reported in):
-     the background run starts a new finisher (`finish-update`, as above) and ends; the
-     finisher starts it again and confirms the update or puts it back. After 3 such
+     the background run starts a new finisher (`finish-update`, as above), leaves
+     `update.lock` to it, and ends; the finisher takes the lock over, starts the background
+     run again and confirms the update or puts it back (a background run that is still there
+     90 s later, its lock not taken over, takes the lock back and tries again). After 3 such
      finishers, or when one can't be started, the version counts as failed and is put back.
      A command only says so and changes nothing.
    - Anything else, or a version that did not start: the previous programs come back from
@@ -468,7 +471,14 @@ as it was:
    start. A background run whose own program was put back, even when the rest could not be
    yet, does not go on: it starts the installed one with its arguments and ends (with an
    error, for Task Scheduler to try again, when that can't be started), and that one puts back
-   what is left. The log says what was done. The logon task
+   what is left. The one it starts is told its id and creation time (`--after-pid P
+   --after-created C`) and waits for it to end, and for its `helper.lock` to be free, before
+   it takes the lock (60 s, then 5 s, at most): otherwise it could find the lock still held
+   and end at once, leaving none running until the next logon. When the program that runs is
+   renamed aside and neither the previous program nor it can then take the name (a virus
+   scanner holds both), the name holds no program: the background run ends with an error
+   rather than run on under a name no recovery acts from, and the next start or command puts
+   the previous program back. The log says what was done. The logon task
    keeps starting `rex-duo-helperw.exe` directly: a task that ran the console program to
    recover first would open a console window at every logon and every five minutes. The
    background program's name is left empty only in the one rename above, and then any
