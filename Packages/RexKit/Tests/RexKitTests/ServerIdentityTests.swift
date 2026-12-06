@@ -192,6 +192,7 @@ struct ServerIdentityTests {
     @Test func readsTheFiveReplies() {
         let id = identity()
         #expect(id.platform == .mac)
+        #expect(id.platformName == "darwin_arm64")
         #expect(id.account == "alex")
         #expect(id.owner == "alex@example.com")
         #expect(id.viewer == "Alex@Example.com")
@@ -205,7 +206,9 @@ struct ServerIdentityTests {
         #expect(ServerIdentity.platform("darwin_arm64") == .mac)
         #expect(ServerIdentity.platform("Darwin_amd64") == .mac)
         #expect(ServerIdentity.platform("linux_amd64") == .linux)
-        #expect(ServerIdentity.platform("windows_amd64") == .other)
+        #expect(ServerIdentity.platform("windows_amd64") == .windows)
+        #expect(ServerIdentity.platform("Windows_arm64") == .windows)
+        #expect(ServerIdentity.platform("freebsd_amd64") == .other)
     }
 
     @Test func aCallWithNoReplyLeavesItsFieldsUnknownNotEmpty() {

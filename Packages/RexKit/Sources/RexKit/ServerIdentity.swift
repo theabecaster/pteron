@@ -4,12 +4,15 @@ import Foundation
 /// `server.status`, `server.version`, `server.whoami`, `session.list` and `client.list`, which
 /// change nothing on the server.
 public struct ServerIdentity: Equatable, Sendable {
-    public enum Platform: String, Equatable, Sendable { case mac, linux, other }
+    public enum Platform: String, Equatable, Sendable { case mac, linux, windows, other }
 
     // Every field is nil when the server didn't say: a call that failed or timed out is not an
     // answer, so nothing here may be shown as "none" or "no" unless the server said so.
 
     public var platform: Platform?
+    /// `server.version`'s platform as the server gave it (`windows_amd64`, `darwin_arm64`), for
+    /// what `platform` doesn't tell apart, such as the processor.
+    public var platformName: String?
     /// The computer account Rex runs as (`server.whoami.account`).
     public var account: String?
     /// The account login that owns the server on its private network. Nil for a server with no
@@ -24,9 +27,10 @@ public struct ServerIdentity: Equatable, Sendable {
     /// A push helper is connected to the server.
     public var hasHelper: Bool?
 
-    public init(platform: Platform? = nil, account: String? = nil, owner: String? = nil, viewer: String? = nil,
-                sessionCount: Int? = nil, sessions: [String] = [], hasHelper: Bool? = nil) {
+    public init(platform: Platform? = nil, platformName: String? = nil, account: String? = nil, owner: String? = nil,
+                viewer: String? = nil, sessionCount: Int? = nil, sessions: [String] = [], hasHelper: Bool? = nil) {
         self.platform = platform
+        self.platformName = platformName
         self.account = account
         self.owner = owner
         self.viewer = viewer
@@ -46,6 +50,7 @@ public struct ServerIdentity: Equatable, Sendable {
         let principal = whoami?.obj("principal")
         self.init(
             platform: version?.str("platform").map(Self.platform),
+            platformName: version?.str("platform"),
             account: Self.text(whoami?.str("account")),
             // A tagged server has no owner.
             owner: Self.tags(tailscale).isEmpty ? Self.login(tailscale?.obj("account")?.str("login_name")) : nil,
@@ -60,11 +65,12 @@ public struct ServerIdentity: Equatable, Sendable {
                 } : nil)
     }
 
-    /// `darwin_arm64` is a Mac, `linux_amd64` is Linux.
+    /// `darwin_arm64` is a Mac, `linux_amd64` is Linux, `windows_amd64` is Windows.
     static func platform(_ raw: String) -> Platform {
         let os = raw.lowercased()
         if os.hasPrefix("darwin") || os.hasPrefix("macos") { return .mac }
         if os.hasPrefix("linux") { return .linux }
+        if os.hasPrefix("windows") { return .windows }
         return .other
     }
 
