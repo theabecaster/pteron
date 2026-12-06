@@ -217,6 +217,13 @@ Relay/release.sh --publish       # also publish to GitHub Releases (add --skip-b
   it is named under `helper-v<version>`, so its SHA-256 can't change under a list.
   `release.sh` refuses an `install.ps1` whose keys or download address differ from
   `update-key.pub` and the release address, or that is not pure ASCII.
+- **Windows's build note.** The Mac can't run Windows's programs to ask their version, so
+  `package.sh` writes `Relay/dist/windows-build.txt` beside them: the version it built, the
+  commit, and the SHA-256 of each. `release.sh` signs them only when the note names the version
+  in `Cargo.toml`, both files match their hashes byte for byte, and each carries
+  `rex-duo-helper/<version>`. After raising the version, a `--skip-build` run with Windows's
+  programs from the earlier build stops with "build Windows's programs again"; run
+  `Relay/package.sh --windows-only`, which writes the note again.
 - **The readers in the field.** Before it signs a list (a release or `--resign`), `release.sh`
   runs `Relay/released-readers.py`, which compares the release-list reader of every
   released version with the copy the tests run, and `cargo test released_beacons_take_the_release_list`,

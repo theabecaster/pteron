@@ -8,6 +8,9 @@
 #   rex-duo-helper-linux-aarch64
 #   rex-duo-helper-windows-x86_64.exe      Windows's console program (rex-duo-helper.exe)
 #   rex-duo-helper-windows-x86_64-run.exe  Windows's background run (rex-duo-helperw.exe)
+#   windows-build.txt                  the version both Windows programs were built as and the
+#                                      SHA-256 of each. release.sh signs them only when it
+#                                      matches them and Cargo.toml: it can't run them to ask.
 #
 #   Relay/package.sh                   everything: sign, notarize, staple, verify
 #   Relay/package.sh --no-notarize     sign only, for a quick local test
@@ -107,6 +110,10 @@ if [[ $WINDOWS == 1 ]]; then
   for tool in clang-cl lld-link llvm-lib; do
     command -v "$tool" >/dev/null || die "$tool not found: brew install llvm lld"
   done
+  # The note of the earlier build goes first: if this one fails, the programs left in dist
+  # have no note, and release.sh refuses them.
+  WIN_NOTE="$DIST/windows-build.txt"
+  rm -f "$WIN_NOTE"
   # +crt-static is in .cargo/config.toml too; said here as well, because these flags take the
   # place of the config's for this target.
   CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static $REMAP" \
@@ -122,6 +129,17 @@ if [[ $WINDOWS == 1 ]]; then
       fi
     done
   fi
+  # What release.sh checks the two programs against: this build's version and their hashes.
+  {
+    echo "# Written by package.sh with the two Windows programs of one build. release.sh signs them"
+    echo "# only when this names the version in Cargo.toml and each file's SHA-256."
+    echo "version $VERSION"
+    echo "commit $(git -C "$HERE" rev-parse HEAD 2>/dev/null || echo unknown)"
+    for exe in "$BIN-windows-x86_64.exe" "$BIN-windows-x86_64-run.exe"; do
+      echo "$(shasum -a 256 "$DIST/$exe" | cut -c 1-64)  $exe"
+    done
+  } > "$WIN_NOTE.part"
+  mv "$WIN_NOTE.part" "$WIN_NOTE"
 fi
 
 if [[ $MAC == 1 ]]; then

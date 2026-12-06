@@ -392,6 +392,24 @@ INSTALLER_PS1="install.ps1"
 for f in "${SIGNED[@]}"; do [[ -f "dist/$f" ]] || die "missing dist/$f"; done
 # A Windows program starts with MZ; anything else in its place would never run there.
 for f in "${WINDOWS[@]}"; do [[ "$(head -c 2 "dist/$f")" == MZ ]] || die "dist/$f is not a Windows program"; done
+# Windows's programs can't run here to say their version, so package.sh writes down, beside
+# them, the version it built them as and the SHA-256 of each. They are signed as this version
+# only when that note names it and both files are, byte for byte, the two it built together:
+# a --skip-build after the version was raised can't sign an earlier build's programs as this one.
+WIN_NOTE="dist/windows-build.txt"
+WIN_AGAIN="build Windows's programs again (Relay/package.sh --windows-only)"
+[[ -f "$WIN_NOTE" ]] || die "missing $WIN_NOTE, which package.sh writes with Windows's programs: $WIN_AGAIN"
+[[ "$(grep -c '^version ' "$WIN_NOTE")" == 1 ]] || die "$WIN_NOTE must name one version: $WIN_AGAIN"
+built="$(sed -n 's/^version \([0-9][0-9.]*\)$/\1/p' "$WIN_NOTE")"
+[[ "$built" == "$VERSION" ]] || die "Windows's programs in dist were built as version ${built:-unknown}, not $VERSION: $WIN_AGAIN"
+for f in "${WINDOWS[@]}"; do
+  noted="$(awk -v f="$f" 'NF == 2 && $2 == f { print $1 }' "$WIN_NOTE")"
+  [[ "$noted" =~ ^[0-9a-f]{64}$ ]] || die "$WIN_NOTE must name the SHA-256 of $f once: $WIN_AGAIN"
+  [[ "$(sha256_of "dist/$f")" == "$noted" ]] || die "dist/$f is not the one package.sh built as $VERSION with the other: $WIN_AGAIN"
+  # And the version is in the program itself: the gateway's User-Agent, rex-duo-helper/<version>.
+  LC_ALL=C grep -qaF "rex-duo-helper/$VERSION" "dist/$f" || die "dist/$f does not carry version $VERSION: $WIN_AGAIN"
+done
+echo "==> Windows's programs: version $VERSION, built from $(sed -n 's/^commit //p' "$WIN_NOTE")"
 
 rm -rf "$OUT"
 mkdir -p "$OUT"

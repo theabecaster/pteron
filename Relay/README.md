@@ -688,7 +688,7 @@ download, skips a check or changes a key, and the tests check that.
 
 **Windows (in progress).** `./package.sh --windows-only` (or a full `./package.sh`) builds both
 programs as `dist/rex-duo-helper-windows-x86_64.exe` and `dist/rex-duo-helper-windows-x86_64-run.exe`,
-and `release.sh` signs them like the Linux binaries (docs/release.md). By hand: built from a Mac with `cargo-xwin`, for `x86_64-pc-windows-msvc`,
+with `dist/windows-build.txt`, their version and hashes, and `release.sh` signs them like the Linux binaries once that note matches them and `Cargo.toml` (docs/release.md). By hand: built from a Mac with `cargo-xwin`, for `x86_64-pc-windows-msvc`,
 the target Rust and Windows treat as the main one (and the one a native `cargo test` on a
 Windows runner uses). It needs `cargo install --locked cargo-xwin` and `brew install llvm lld`
 (`clang-cl`, `lld-link`, `llvm-lib`); the first run downloads Microsoft's CRT and SDK files

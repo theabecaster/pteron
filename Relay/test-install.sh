@@ -201,9 +201,24 @@ fake_helper 9.8.7 "$relay/dist/rex-duo-helper-linux-x86_64" "for x86_64"
 fake_helper 9.8.7 "$relay/dist/rex-duo-helper-linux-aarch64" "for aarch64, a little longer"
 fake_app "$box/app" 9.8.7
 zip_app "$box/app" "$relay/dist/Beacon-macOS.zip"
-# Windows's two programs: anything that starts as a Windows program does.
-printf 'MZ console program 9.8.7\n' > "$relay/dist/rex-duo-helper-windows-x86_64.exe"
-printf 'MZ background run 9.8.7, a little longer\n' > "$relay/dist/rex-duo-helper-windows-x86_64-run.exe"
+# Windows's two programs: anything that starts as a Windows program and carries the gateway's
+# User-Agent with its version does. win_note writes what package.sh writes beside them.
+fake_windows() { # fake_windows <version> <out> <note>
+  printf 'MZ %s\0rex-duo-helper/%s\0\n' "$3" "$1" > "$2"
+}
+win_note() { # win_note <version>: the note of the two programs in dist as they are now
+  {
+    echo "# Written by package.sh with the two Windows programs of one build."
+    echo "version $1"
+    echo "commit 0000000000000000000000000000000000000000"
+    for exe in rex-duo-helper-windows-x86_64.exe rex-duo-helper-windows-x86_64-run.exe; do
+      echo "$(sha "$relay/dist/$exe")  $exe"
+    done
+  } > "$relay/dist/windows-build.txt"
+}
+fake_windows 9.8.7 "$relay/dist/rex-duo-helper-windows-x86_64.exe" "console program"
+fake_windows 9.8.7 "$relay/dist/rex-duo-helper-windows-x86_64-run.exe" "background run, a little longer"
+win_note 9.8.7
 
 # A setting for one run is exported in a subshell around the call: placed before the call
 # itself it would stay set afterwards when sh runs this file.
@@ -512,6 +527,42 @@ if release primary --skip-build > "$box/refused.log" 2>&1; then fail "release.sh
 grep -q "is not a Windows program" "$box/refused.log" || fail "release.sh refused the Windows file for another reason: $(cat "$box/refused.log")"
 cp "$box/run.before" "$relay/dist/rex-duo-helper-windows-x86_64-run.exe"
 ok "release.sh: refuses when setup.sh or install.ps1 and update-key.pub disagree, an install.ps1 that is not pure ASCII or downloads from elsewhere, and a Windows file that is no program"
+# Windows's programs are signed as this version only when package.sh's note says it built both
+# as this version and both are, byte for byte, the ones it noted.
+for f in rex-duo-helper-windows-x86_64.exe rex-duo-helper-windows-x86_64-run.exe windows-build.txt; do cp "$relay/dist/$f" "$box/$f.before"; done
+put_windows_back() { for f in rex-duo-helper-windows-x86_64.exe rex-duo-helper-windows-x86_64-run.exe windows-build.txt; do cp "$box/$f.before" "$relay/dist/$f"; done; }
+refuses_windows() { # refuses_windows <what> <words>: dist as it is now is not released; then dist is put back
+  if release primary --skip-build > "$box/refused.log" 2>&1; then fail "release.sh released $1"; fi
+  grep -qF -- "$2" "$box/refused.log" || fail "release.sh refused $1 for another reason: $(cat "$box/refused.log")"
+  put_windows_back
+}
+again="build Windows's programs again (Relay/package.sh --windows-only)"
+rm "$relay/dist/windows-build.txt"
+refuses_windows "Windows's programs without package.sh's note" "missing dist/windows-build.txt, which package.sh writes with Windows's programs: $again"
+# The version was raised and the Mac and Linux rebuilt; Windows's programs and their note are the earlier build's.
+fake_windows 9.8.6 "$relay/dist/rex-duo-helper-windows-x86_64.exe" "console program"
+fake_windows 9.8.6 "$relay/dist/rex-duo-helper-windows-x86_64-run.exe" "background run, a little longer"
+win_note 9.8.6
+refuses_windows "an earlier build of Windows's programs" "Windows's programs in dist were built as version 9.8.6, not 9.8.7: $again"
+# The same programs, with a note claiming this version.
+fake_windows 9.8.6 "$relay/dist/rex-duo-helper-windows-x86_64.exe" "console program"
+fake_windows 9.8.6 "$relay/dist/rex-duo-helper-windows-x86_64-run.exe" "background run, a little longer"
+win_note 9.8.7
+refuses_windows "Windows's programs of an earlier version under a note of this one" "dist/rex-duo-helper-windows-x86_64.exe does not carry version 9.8.7: $again"
+# Only one of the two built again after the note was written.
+fake_windows 9.8.7 "$relay/dist/rex-duo-helper-windows-x86_64-run.exe" "background run, built again"
+refuses_windows "one Windows program built again without the other" "dist/rex-duo-helper-windows-x86_64-run.exe is not the one package.sh built as 9.8.7 with the other: $again"
+printf 'MZ changed\n' >> "$relay/dist/rex-duo-helper-windows-x86_64.exe"
+refuses_windows "a Windows program changed after its build" "dist/rex-duo-helper-windows-x86_64.exe is not the one package.sh built as 9.8.7 with the other: $again"
+grep -v ' rex-duo-helper-windows-x86_64-run.exe$' "$box/windows-build.txt.before" > "$relay/dist/windows-build.txt"
+refuses_windows "a note without the hash of one program" "dist/windows-build.txt must name the SHA-256 of rex-duo-helper-windows-x86_64-run.exe once: $again"
+{ cat "$box/windows-build.txt.before"; grep ' rex-duo-helper-windows-x86_64.exe$' "$box/windows-build.txt.before"; } > "$relay/dist/windows-build.txt"
+refuses_windows "a note that names a program twice" "dist/windows-build.txt must name the SHA-256 of rex-duo-helper-windows-x86_64.exe once: $again"
+{ cat "$box/windows-build.txt.before"; echo "version 9.8.7"; } > "$relay/dist/windows-build.txt"
+refuses_windows "a note that names two versions" "dist/windows-build.txt must name one version: $again"
+release primary --skip-build > "$box/release.log" 2>&1 || { cat "$box/release.log" >&2; fail "release.sh with Windows's programs put back"; }
+grep -qxF "==> Windows's programs: version 9.8.7, built from 0000000000000000000000000000000000000000" "$box/release.log" || fail "release.sh did not say which build of Windows's programs it signs: $(cat "$box/release.log")"
+ok "release.sh: signs Windows's programs only as the version package.sh noted, both byte for byte as built together and carrying that version"
 
 # MARK: The committed fixtures (Relay/fixtures, written by tests-setup/make-fixtures.sh)
 
