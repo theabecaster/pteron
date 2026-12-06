@@ -289,6 +289,25 @@ try {
     if (Test-Path -LiteralPath $box) { Remove-Item -LiteralPath $box -Recurse -Force }
 }
 
+# Never an older version: not older than the newest release list Beacon took here
+# (update_high_water.json). The installed program's own version is checked on a PC.
+$box = Join-Path ([System.IO.Path]::GetTempPath()) ('pteron-install-test-' + [guid]::NewGuid().ToString('n'))
+try {
+    $places = @{ Programs = Join-Path $box 'programs'; State = Join-Path $box 'state' }
+    [void](New-Item -ItemType Directory -Path $places.Programs, $places.State)
+    Check 'with nothing installed any version goes in' ((CodeOf { Assert-BeaconNotOlder $places '0.0.1' }) -eq 'none')
+    [System.IO.File]::WriteAllText((Join-Path $places.State 'update_high_water.json'), '{"version":"0.9.0"}')
+    Check 'the newest list taken is read' ((Get-BeaconHighWater $places.State) -eq '0.9.0')
+    $refused = try { Assert-BeaconNotOlder $places '0.8.9'; $null } catch { $_.Exception }
+    Check 'a version older than the newest list taken is refused' ($null -ne $refused -and $refused.Data['BeaconCode'] -eq 'VERIFY' -and $refused.Message -like '*already taken the release list of version 0.9.0, and 0.8.9 is older*Nothing was changed*-Uninstall*')
+    Check 'the same version goes in' ((CodeOf { Assert-BeaconNotOlder $places '0.9.0' }) -eq 'none')
+    Check 'a newer one goes in (0.10.0 after 0.9.0)' ((CodeOf { Assert-BeaconNotOlder $places '0.10.0' }) -eq 'none')
+    [System.IO.File]::WriteAllText((Join-Path $places.State 'update_high_water.json'), '{"version":"0.09.0"}')
+    Check 'a file that names no version says nothing' ((Get-BeaconHighWater $places.State) -eq '' -and (CodeOf { Assert-BeaconNotOlder $places '0.0.1' }) -eq 'none')
+} finally {
+    if (Test-Path -LiteralPath $box) { Remove-Item -LiteralPath $box -Recurse -Force }
+}
+
 # The bootstrap: with every value filled in at its longest, the command the app sends is far
 # under Windows's 32,767 characters, and it still parses.
 $boot = [System.IO.File]::ReadAllText((Join-Path $relay 'install-bootstrap.ps1'))

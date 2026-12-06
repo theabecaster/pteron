@@ -975,6 +975,51 @@ function Start-BeaconInstalled($places, $release) {
     }
 }
 
+# MARK: Never an older version
+
+# The version the installed console program says it is (`version --json`), or '' when there is
+# none, or it says none.
+function Get-BeaconInstalledVersion($places) {
+    $console = Join-Path $places.Programs $names.Console
+    if (-not (Test-Path -LiteralPath $console -PathType Leaf)) { return '' }
+    $done = $null
+    try { $done = Invoke-BeaconCommand $console @('version', '--json') -Quiet } catch { return '' }
+    if ($done.Code -ne 0) { return '' }
+    $line = @($done.Lines | Where-Object { $_ -match '^\s*\{.*\}\s*$' } | Select-Object -Last 1)
+    if ($line.Count -eq 0) { return '' }
+    $v = ''
+    try { $v = [string]($line[0] | ConvertFrom-Json).version } catch { return '' }
+    if (Test-BeaconVersion $v) { $v } else { '' }
+}
+
+# The newest release list Beacon accepted here, as its updater keeps it (update_high_water.json,
+# `{"version":"..."}`), or ''. The updater refuses a list older than that one.
+function Get-BeaconHighWater([string]$State) {
+    $path = Join-Path $State 'update_high_water.json'
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Test-BeaconLink $path)) { return '' }
+    $v = ''
+    try { $v = [string]([System.IO.File]::ReadAllText($path) | ConvertFrom-Json).version } catch { return '' }
+    if (Test-BeaconVersion $v) { $v } else { '' }
+}
+
+# Stops the run when $Want is older than the Beacon that is installed, or than the newest
+# release list it accepted: a list that is old but still signed and not expired, replayed, would
+# otherwise put back a version Beacon's own updates refuse. The same version again is fine.
+function Assert-BeaconNotOlder($places, [string]$Want) {
+    $wanted = Get-BeaconVersionNumber $Want
+    $installed = Get-BeaconInstalledVersion $places
+    $seen = Get-BeaconHighWater $places.State
+    $why = ''
+    if ($installed -and (Get-BeaconVersionNumber $installed) -gt $wanted) {
+        $why = "$($names.Beacon) $installed is installed here"
+    } elseif ($seen -and (Get-BeaconVersionNumber $seen) -gt $wanted) {
+        $why = "$($names.Beacon) here has already taken the release list of version $seen"
+    }
+    if ($why) {
+        Stop-BeaconSetup VERIFY "$why, and $Want is older. The installer puts in the same version again or a newer one, never an older one, as Beacon's own updates do: an old release list that is still signed could otherwise put back a version with a known problem. Nothing was changed. To install $Want anyway, remove $($names.Beacon) first (-Uninstall), then install it."
+    }
+}
+
 # MARK: Install and remove
 
 function Install-Beacon($places) {
@@ -989,6 +1034,7 @@ function Install-Beacon($places) {
         # From here until the new Beacon runs, no update of Beacon's begins or carries on.
         $lock = Enter-BeaconUpdateLock $places
         try {
+            Assert-BeaconNotOlder $places $release.Version
             Write-BeaconStep install 70 "Installing $($names.Beacon) $($release.Version) in $($places.Programs)..."
             Install-BeaconPrograms $places $files $release $lock
         } finally {

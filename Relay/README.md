@@ -191,7 +191,11 @@ an installed Beacon still runs; only then is it stopped, its programs moved asid
 (`.<name>.kept-<pid>`) and the copies given their names. When a step after that fails (a move,
 a virus scanner taking a file, the new Beacon not starting), the programs moved aside go back
 and the old Beacon's own `install` sets it up to start as it did (with its `--dry-run` and
-`--session`s, read from its task or Run value), which starts it again. Before it stops Beacon it takes Beacon's own update lock (`update.lock` in the
+`--session`s, read from its task or Run value), which starts it again. It never puts in a
+version older than the installed one (`rex-duo-helper.exe version --json`) or than the newest
+release list Beacon has taken (`update_high_water.json`, which Beacon's updater keeps against a
+replayed list), by hand or from the app; the same version again is fine. To go back to an older
+version, `-Uninstall` first. Before it stops Beacon it takes Beacon's own update lock (`update.lock` in the
 state folder, by Beacon's rules: a lock whose process is gone or that is older than 30 minutes
 is taken over), waiting up to 3 minutes while an update runs or its finisher has yet to take
 the lock over, and it holds the lock until the new Beacon runs, so no update and no recovery of

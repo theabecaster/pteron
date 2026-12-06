@@ -111,8 +111,11 @@ prints the keys' fingerprints, which must be the ones under Linux above. It then
 Windows's two programs and checks each one's size, SHA-256 and signature before anything runs,
 puts them in `%LOCALAPPDATA%\Programs\Pteron Beacon` (Windows's folder for one user's
 programs: no administrator, and Beacon can update itself there) and runs
-`rex-duo-helper.exe install`. Its exit codes and what each refusal says are at the top of the
-script. To read it first, download it, read it, then run it:
+`rex-duo-helper.exe install`. Run again, it replaces the installed Beacon, which keeps running
+until both new programs are in its folder and checked, and comes back if the new one fails to
+go in or start. It installs the same version again or a newer one, never an older one: to go
+back to an older version, remove Beacon first. Its exit codes and what each refusal says are at
+the top of the script. To read it first, download it, read it, then run it:
 `& ([scriptblock]::Create((Get-Content -Raw .\install.ps1)))`.
 
 If it says the release list expired and that is not so, this computer's clock is wrong (a PC
