@@ -231,10 +231,11 @@ builds, except where an entry says otherwise. Debug log lines below are read wit
   `machines`, `stale` (one of three machines down), `offline`, `aging` (ten minutes old), `old`
   (three hours old), `long` (more agents than the snapshot lists), `empty` (connected, no agent
   running), `unpaired`, `light-in-dark` (the light theme in both slots), `kinds` (one agent of
-  each kind), `newer` (a file from a later, incompatible app), `none` (no file). Use it with
-  `-autoOpen zz-none`, so the app opens nothing; it logs `GLANCE_DEMO <scenario>`. Without it, a
-  test launch (`-servers`, `-boardDemo`, `-autoOpen`, `-simulateOffline`) writes no snapshot at
-  all. The scenario also goes to a paired watch simulator that has the watch app.
+  each kind), `sample` (the app's Sample Computer: two generic agents wait, one is done; no
+  maker's name or mark, for store screenshots), `newer` (a file from a later, incompatible app),
+  `none` (no file). Use it with `-autoOpen zz-none`, so the app opens nothing; it logs
+  `GLANCE_DEMO <scenario>`. Without it, a test launch (`-servers`, `-boardDemo`, `-autoOpen`,
+  `-simulateOffline`) writes no snapshot at all. The scenario also goes to a paired watch simulator that has the watch app.
 - The watch app takes `-glanceDemo` for its own file, and `-glanceDetail YES` to open on the
   first waiting agent (`later` opens it 2 s after launch), `-glanceDemoThen <scenario>` to replace
   the snapshot 4 s after launch, `-glanceDim YES` to draw as with the wrist down, and

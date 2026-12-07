@@ -74,6 +74,7 @@ import Testing
         #expect(try digest("several").headline == .text("2 waiting"))
         #expect(try digest("many").headline == .text("11 waiting"))
         #expect(try digest("machines").headline == .text("2 waiting"))
+        #expect(try digest("sample").headline == .text("2 waiting"))
         #expect(try digest("unpaired").kind == .unpaired)
         #expect(GlanceDemo.snapshot("none", now: now) == nil && GlanceDemo.snapshot("newer", now: now) == nil)
         for name in GlanceDemo.scenarios where !["none", "newer"].contains(name) { #expect(GlanceDemo.snapshot(name, now: now) != nil) }

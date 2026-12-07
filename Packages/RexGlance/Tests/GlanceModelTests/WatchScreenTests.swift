@@ -44,6 +44,21 @@ import Testing
         #expect(s.machines.map(\.words) == ["2 waiting · 1 error · 3 working · 1 done · 4 idle"])
     }
 
+    @Test func theSampleShowsTheSampleComputersGenericAgents() throws {
+        let s = screen("sample")
+        #expect(s.kind == .agents)
+        #expect(s.headline == .text("2 waiting") && s.urgency == .waiting)
+        #expect(s.rows.map(\.name) == ["Agent", "Agent"])
+        #expect(s.rows.map(\.words) == ["Needs your permission", "Has a question"])
+        #expect(s.rows.map(\.place) == ["api › auth", "web-app › filters"])
+        #expect(s.rows.allSatisfy { $0.kind == nil && $0.symbol == "cpu" && $0.machine == "Sample Computer" })
+        #expect(s.machines.map(\.words) == ["2 waiting · 1 done"])
+        // Nothing in it names an agent's maker.
+        let snapshot = try #require(GlanceDemo.snapshot("sample", now: now))
+        #expect(snapshot.machines.flatMap(\.waiting).compactMap(\.kind).isEmpty)
+        #expect(snapshot.machines.flatMap { $0.busy ?? [] }.compactMap(\.kind).isEmpty)
+    }
+
     @Test func aMachinesCountsComeOneByOneWithTheirStateInTheWordsOrder() {
         let parts = screen("several").machines[0].parts
         #expect(parts.map(\.urgency) == [.waiting, .error, .working, .done, .quiet])

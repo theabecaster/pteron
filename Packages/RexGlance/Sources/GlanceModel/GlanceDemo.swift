@@ -5,7 +5,7 @@ import Foundation
 /// follow the agent board's (`-boardDemo`).
 public enum GlanceDemo {
     public static let scenarios = ["quiet", "working", "error", "one", "several", "many", "machines", "stale", "offline", "aging",
-                                   "old", "long", "empty", "unpaired", "light-in-dark", "kinds", "newer", "none"]
+                                   "old", "long", "empty", "unpaired", "light-in-dark", "kinds", "sample", "newer", "none"]
 
     /// What the gallery shows.
     public static func gallery(now: Date) -> GlanceSnapshot {
@@ -15,6 +15,9 @@ public enum GlanceDemo {
     static let studio = "00000000-0000-0000-0000-0000000000A1"
     static let laptop = "00000000-0000-0000-0000-0000000000A2"
     static let mini = "00000000-0000-0000-0000-0000000000A3"
+    /// The app's sample computer's id (`SampleComputer.id`), so the `sample` scenario's links
+    /// name the computer the app has.
+    static let sampleComputer = "5A3B1E00-C0DE-4E00-8000-000000000001"
 
     static func wait(_ n: Int, _ kind: String?, _ name: String, _ symbol: String, _ msg: String, _ place: String, why: String,
                      minutes: Double, now: Date) -> GlanceSnapshot.Agent {
@@ -111,6 +114,16 @@ public enum GlanceDemo {
             let cursor = wait(43, "cursor", "Cursor", "cpu", "Run the migration?", "data › schema", why: "permission", minutes: 9, now: now)
             return one(C(waiting: 3, error: 1, working: 2, done: 1, idle: 1), [cursor, amp, open],
                        "aider:error claude:working codex:working gemini:done :idle")
+        case "sample":
+            // The app's sample computer as it stands when opened (RexKit's `SampleContent`): two
+            // agents wait and one is done. Its agents report the generic app "Agent", which no
+            // kind names, so each draws the generic glyph and no maker's name or mark shows.
+            let auth = wait(31, nil, "Agent", "cpu", "Run npm run db:migrate", "api › auth", why: "permission", minutes: 4, now: now)
+            let filters = wait(32, nil, "Agent", "cpu", "Show the filter on mobile too?", "web-app › filters", why: "question",
+                               minutes: 2, now: now)
+            return GlanceSnapshot(seq: 1, asOf: now, palette: .standard, machines: [
+                M(id: sampleComputer, name: "Sample Computer", link: .live, counts: C(waiting: 2, done: 1), waiting: [auth, filters],
+                  seen: now, busy: busy(":done"))])
         case "light-in-dark":
             // The light theme chosen for Dark Mode too: both slots draw it as the light theme it is.
             return one(C(waiting: 1, working: 1, done: 1), [ask], "codex:working :done",
