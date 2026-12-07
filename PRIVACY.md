@@ -53,8 +53,9 @@ for when you turn them on again. **Remove Beacon**, or removing a computer from 
 that computer's entry. Entries unused for 180 days are deleted, and so are entries whose
 notification token Apple no longer accepts.
 
-We use this data only to deliver your notifications. It is not linked to your identity, not
-used for tracking, and not shared with anyone other than Apple for delivery.
+We use this data only to deliver your notifications. It is kept with this iPhone's entry, so App
+Store Connect lists it as linked to your device, but it holds no name, email or account. It is
+not used for tracking, and not shared with anyone other than Apple for delivery.
 
 ## The camera and your photo library
 

@@ -193,8 +193,8 @@ A store release needs, beyond a TestFlight build:
   folder by project.yml and copied to its bundle's root: `Pteron/Resources/`, `PteronWidgets/`,
   `PteronWatch/` and `PteronWatchWidgets/`. The app's declares the required-reason APIs it uses
   (user defaults, file timestamps, system boot time, disk space) and the data the push gateway
-  keeps (a device id and the computers' names, for app functionality, not linked, not
-  tracking). The extensions and the watch app declare none: their Release code uses none of
+  keeps (a device id and the computers' names, for app functionality, linked (the gateway keeps them under the
+  phone's device id), not tracking; the App Privacy answers in App Store Connect match). The extensions and the watch app declare none: their Release code uses none of
   those APIs (the watch's `UserDefaults` reads are Debug only) and collects nothing.
   - Code that starts using an API on Apple's required-reason list (in any target, RexKit,
     RexGlance or the Ghostty framework) adds its category and reason to that target's manifest.
