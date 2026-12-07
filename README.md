@@ -29,6 +29,9 @@ own devices. On first launch a short guide walks through these steps; **Setup Gu
 empty screen, and in Settings → About) and **How to Set Up a Computer** (in Settings → Computers
 → Add Computer) open its checklist again.
 
+To try the app first, tap **Explore a Sample Computer**: a sample computer that runs inside the
+app, with sessions and agents to try. Remove it from its menu in the sidebar.
+
 1. **Rex on your computer.** Pteron shows your Rex sessions. Rex is a terminal app for Mac,
    Windows and Linux; **Get Rex** opens its [installation page](https://www.superlogical.com/rex/docs/installation).
 2. **Connect this iPhone with Tailscale.** Install Tailscale (**Get Tailscale** opens it in the

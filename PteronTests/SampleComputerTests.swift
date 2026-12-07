@@ -1,0 +1,334 @@
+import Foundation
+import GlanceModel
+@_spi(Sample) import RexKit
+import Testing
+@testable import Pteron
+
+/// The sample computer in the app (docs/architecture.md, The sample computer): never saved as a
+/// computer, never fed to push or Beacon, shown to the widgets and the watch like any computer,
+/// gone with everything that named it on Remove, and reached by its code without a check.
+@MainActor
+@Suite(.serialized) struct SampleComputerTests {
+    private func prefs() throws -> (Prefs, UserDefaults) {
+        let suite = "sample-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        return (Prefs(defaults: defaults), defaults)
+    }
+
+    /// A model as the app builds it, with nothing started until `start` asks.
+    private func model(_ prefs: Prefs, start: Bool = false) -> AppModel {
+        let m = AppModel(prefs: prefs, connect: true)
+        if !start { m.startServer = { _ in } }
+        return m
+    }
+
+    /// Waits, a few seconds at most, for the sample computer to be online with its sessions read.
+    private func synced(_ m: AppModel) async throws -> ServerConnection {
+        for _ in 0..<200 {
+            if let s = m.server(SampleComputer.id), s.phase == .online, s.synced, !s.sessions.isEmpty { return s }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        Issue.record("the sample computer never synced")
+        throw CancellationError()
+    }
+
+    // MARK: Hazard 1: never saved as a computer
+
+    @Test func exploringAddsTheSampleWithoutSavingAComputer() throws {
+        let (prefs, defaults) = try prefs()
+        let m = model(prefs)
+        #expect(m.guide == .welcome)
+        m.exploreSample()
+        #expect(prefs.servers.isEmpty)
+        #expect(prefs.sampleComputer)
+        #expect(m.servers.map(\.config) == [SampleComputer.config])
+        #expect(m.hasSample)
+
+        // Relaunch: the flag brings it back, still not saved, and the first run is not over.
+        let again = Prefs(defaults: defaults)
+        #expect(again.servers.isEmpty)
+        #expect(again.sampleComputer)
+        let m2 = model(again)
+        #expect(m2.servers.map(\.id) == [SampleComputer.id])
+        #expect(m2.guide == nil, "a launch with the sample opens on it")
+        #expect(!again.onboardingDone)
+    }
+
+    @Test func theSampleComesAfterTheSavedComputers() throws {
+        let (prefs, _) = try prefs()
+        prefs.servers = [ServerConfig(name: "desk", url: "https://desk-rex.tail1234.ts.net")]
+        prefs.sampleComputer = true
+        let m = model(prefs)
+        #expect(m.servers.map(\.config.name) == ["desk", SampleComputer.name])
+        // Adding a real computer leaves the sample alone.
+        #expect(m.addServer(ServerConfig(name: "laptop", url: "https://laptop-rex.tail1234.ts.net")))
+        #expect(m.servers.map(\.config.name) == ["desk", "laptop", SampleComputer.name])
+        #expect(prefs.servers.count == 2)
+    }
+
+    // MARK: Hazard 2: no network
+
+    /// The sample's connection connects and syncs over its own sockets: its address
+    /// (`.invalid`) never resolves, so any use of the network would fail.
+    @Test func theSampleConnectsAndSyncsWithNoNetwork() async throws {
+        let (prefs, _) = try prefs()
+        prefs.sampleComputer = true
+        let m = model(prefs, start: true)
+        m.sceneVisible()
+        let s = try await synced(m)
+        #expect(s.config.url == SampleRex.address)
+        #expect(s.sessions.map(\.label) == SampleComputer.sessions)
+        #expect(s.views[s.sessions[0].id]?.windows.map(\.label) == ["agent", "dev", "tests"])
+        m.removeSample()
+    }
+
+    /// The pairing card's sessions are the sample's own.
+    @Test func theCardNamesTheSamplesSessions() {
+        var labels: [String] = []
+        for t in SampleRex().sessions where !labels.contains(t.sessionLabel) { labels.append(t.sessionLabel) }
+        #expect(labels == SampleComputer.sessions)
+        let copy = IdentityCopy.of(SampleComputer.identity, sample: true)
+        #expect(copy.place == SampleComputer.place)
+        #expect(copy.helper == nil, "no Beacon line for the sample")
+        #expect(copy.addTitle == "Add & Open")
+        #expect(IdentityCopy.of(nil, sample: false).place == nil)
+    }
+
+    /// The sample's host list offers no computer to add.
+    @Test func theSamplesHostsAreNeverOfferedForAdding() {
+        let hosts = [HostEntry(id: "h1", label: "sample", endpoints: []), HostEntry(id: "h2", label: "attic", endpoints: ["ssh://attic"])]
+        #expect(KnownHost.unsaved([(SampleComputer.config, hosts)]).isEmpty)
+        let desk = ServerConfig(name: "desk", url: "https://desk-rex.tail1234.ts.net")
+        #expect(KnownHost.unsaved([(desk, hosts)]).map(\.label) == ["sample", "attic"])
+    }
+
+    // MARK: Hazard 3: no push, no Beacon; the widgets and the watch see it
+
+    @Test func pushAndBeaconNeverSeeTheSample() throws {
+        let (prefs, _) = try prefs()
+        prefs.servers = [ServerConfig(name: "desk", url: "https://desk-rex.tail1234.ts.net")]
+        prefs.sampleComputer = true
+        let m = model(prefs)
+        #expect(m.servers.count == 2)
+        #expect(m.push.servers().map(\.config.name) == ["desk"])
+        #expect(m.helperSetup.servers().map(\.config.name) == ["desk"])
+        // Notification Settings lists the push registrar's computers.
+        #expect(m.push.computers.map(\.name) == ["desk"])
+        let sample = try #require(m.server(SampleComputer.id))
+        #expect(sample.push == nil)
+        #expect(sample.isSample)
+        #expect(m.server(m.servers[0].id)?.isSample == false)
+    }
+
+    @Test func theWidgetsSeeTheSampleUntilItIsRemoved() throws {
+        let (prefs, _) = try prefs()
+        prefs.sampleComputer = true
+        let m = model(prefs)
+        #expect(m.glance.source().map(\.name) == [SampleComputer.name])
+        #expect(m.glance.source().map(\.id) == [SampleComputer.id.uuidString])
+        m.removeSample()
+        #expect(m.glance.source().isEmpty)
+        #expect(m.servers.isEmpty)
+        #expect(!prefs.sampleComputer)
+    }
+
+    // MARK: Hazard 13: the watch acts on the sample, and on a removed one does nothing
+
+    @Test func theWatchAnswersTheSamplesWaitingAgent() async throws {
+        let (prefs, _) = try prefs()
+        prefs.sampleComputer = true
+        let m = model(prefs, start: true)
+        m.sceneVisible()
+        _ = try await synced(m)
+        // The agent that needs permission, as the snapshot lists it.
+        var wait: GlanceInput.Wait?
+        for _ in 0..<200 {
+            wait = m.glance.source().first?.waiting.first { $0.why == "permission" }
+            if wait != nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let w = try #require(wait)
+        #expect(w.kind == nil, "no product's agent is named")
+        let target = WatchAction.Target(server: SampleComputer.id.uuidString, session: w.session, block: w.block,
+                                        record: w.record, fp: w.fp ?? "")
+        let action = WatchAction(id: UUID().uuidString, kind: .enter, target: target)
+        let actions = GlanceActions()
+        actions.enabled = { true }
+        actions.channel = { [weak m] in m?.actionChannel($0) }
+        #expect(await actions.handle(action) == .sent)
+
+        m.removeSample()
+        #expect(m.actionChannel(action) == nil, "a removed sample is no computer of the app's")
+        let late = WatchAction(id: UUID().uuidString, kind: .enter, target: target)
+        #expect(await actions.handle(late) != .sent)
+        #expect(m.sampleRex == nil)
+    }
+
+    // MARK: Hazard 5: no stale selection
+
+    @Test func removeClearsTheSamplesTabsAndNeverRemembersThem() throws {
+        let (prefs, _) = try prefs()
+        let desk = ServerConfig(name: "desk", url: "https://desk-rex.tail1234.ts.net")
+        prefs.servers = [desk]
+        prefs.sampleComputer = true
+        let m = model(prefs)
+        let real = Selection(serverID: desk.id, sessionID: "session:1", windowID: "window:1")
+        m.selection = real
+        #expect(prefs.lastSelection == real)
+        let sample = Selection(serverID: SampleComputer.id, sessionID: "session:1", windowID: "window:2")
+        m.selection = sample
+        #expect(prefs.lastSelection == real, "the sample's tab is never remembered")
+        #expect(prefs.recentTabs == [real])
+        #expect(m.recentTabs.contains(sample))
+
+        m.removeSample()
+        #expect(m.selection == nil)
+        #expect(!m.recentTabs.contains { $0.serverID == SampleComputer.id })
+        #expect(prefs.lastSelection == real)
+        #expect(m.servers.map(\.config) == [desk])
+    }
+
+    // MARK: Hazard 6: the first run
+
+    @Test func exploringClosesTheGuideButNotTheFirstRun() throws {
+        let (prefs, _) = try prefs()
+        let m = model(prefs)
+        #expect(m.guide == .welcome)
+        m.exploreSample()
+        #expect(m.guide == nil)
+        #expect(!prefs.onboardingDone)
+        m.removeSample()
+        // The empty state again, with Pair via QR Code and Setup Guide.
+        #expect(m.servers.isEmpty)
+        #expect(EmptyStateCopy.decide([], tabs: false) == .noComputer)
+        #expect(!prefs.onboardingDone)
+    }
+
+    @Test func theGuidesLinkExploresAndDropsAWaitingScan() {
+        final class Record { var explored = 0, paired = 0 }
+        let r = Record()
+        let flow = OnboardingModel(start: .welcome, effects: .init(pair: { r.paired += 1 }, explore: { r.explored += 1 }))
+        flow.havePairingCode()
+        #expect(flow.scanWhenConnected)
+        flow.exploreSample()
+        #expect(r.explored == 1)
+        #expect(!flow.scanWhenConnected)
+        flow.checklistChanged(onTailnet: true, covered: false)
+        #expect(r.paired == 0, "the scanner doesn't open over the sample later")
+    }
+
+    // MARK: Hazard 14: the sample's code
+
+    @Test func theCodeIsTheSamplesOnly() throws {
+        #expect(SampleComputer.isCode("rexduo://sample"))
+        #expect(SampleComputer.isCode("  REXDUO://Sample\n"))
+        #expect(!SampleComputer.isCode("rexduo://sample/x"))
+        #expect(!SampleComputer.isCode("https://sample.invalid"))
+        #expect(PairingCode.address(from: SampleComputer.code) == nil, "no real computer's address")
+        #expect(ServerConfig.url(from: SampleComputer.code) == nil)
+        // Real codes and addresses read as before.
+        #expect(PairingCode.address(from: "https://devbox-rex.tail1234.ts.net")?.absoluteString == "https://devbox-rex.tail1234.ts.net")
+        #expect(PairingCode.address(from: "rexduo://pair") == nil)
+    }
+
+    @MainActor
+    private final class Rig {
+        var probed: [URL] = []
+        var added: [ServerConfig] = []
+        var existing: [ServerConfig] = []
+        var samples = 0
+        var hasSample = false
+        private(set) var model: PairingModel!
+
+        init() {
+            model = PairingModel(
+                servers: { [] },
+                probe: { url in
+                    self.probed.append(url)
+                    return .reachable(nil)
+                },
+                onExisting: { self.existing.append($0) },
+                onAdd: { self.added.append($0) },
+                // Off the tailnet: the sample needs none.
+                onTailnet: { false },
+                sampleAdded: { self.hasSample },
+                onSample: { self.samples += 1 })
+        }
+    }
+
+    @Test func scanningTheCodeShowsTheSampleWithNoCheck() throws {
+        let rig = Rig()
+        #expect(rig.model.scanned("rexduo://sample"))
+        let url = try #require(URL(string: SampleRex.address))
+        #expect(rig.model.step == .found(url, SampleComputer.identity))
+        #expect(rig.model.sample)
+        #expect(rig.model.name == SampleComputer.name)
+        #expect(rig.probed.isEmpty)
+        rig.model.add()
+        #expect(rig.samples == 1)
+        #expect(rig.added.isEmpty, "nothing is saved")
+        #expect(rig.model.isFinished)
+    }
+
+    @Test func typingTheCodeShowsTheSampleToo() {
+        let rig = Rig()
+        rig.model.startSample()
+        #expect(rig.model.sample)
+        #expect(rig.probed.isEmpty)
+        rig.model.add()
+        #expect(rig.samples == 1)
+        #expect(rig.added.isEmpty)
+    }
+
+    @Test func theCodeOfASampleAlreadyThereShowsIt() {
+        let rig = Rig()
+        rig.hasSample = true
+        #expect(rig.model.scanned("rexduo://sample"))
+        #expect(rig.model.step == .done)
+        #expect(rig.existing == [SampleComputer.config])
+        #expect(rig.samples == 0)
+    }
+
+    @Test func backToTheCameraForgetsTheSample() async throws {
+        let rig = Rig()
+        #expect(rig.model.scanned("rexduo://sample"))
+        rig.model.rescan()
+        #expect(!rig.model.sample)
+        #expect(rig.model.scanned("https://devbox-rex.tail1234.ts.net"))
+        for _ in 0..<50 where rig.probed.isEmpty { await Task.yield() }
+        #expect(rig.probed.count == 1)
+    }
+
+    // MARK: Watch-out: localhost links
+
+    /// A tapped `localhost` link in a sample pane dials nothing and leaves the app for nothing:
+    /// a notice says the sample has no pages.
+    @Test func aSamplePanesLocalhostLinkOnlySaysSo() throws {
+        let (prefs, _) = try prefs()
+        let rex = SampleRex()
+        let control = RexControl(sample: rex, client: ServerConnection.client(deviceID: "a1b2c3d4"))
+        let s = ServerConnection(config: SampleComputer.config, prefs: prefs, notifier: AgentNotifier(),
+                                 deviceID: "a1b2c3d4", control: control)
+        let tab = try #require(rex.find(session: "web-app", tab: "dev"))
+        let ports = PanePorts(server: s, sessionID: tab.sessionID, blockID: tab.blockIDs[0])
+        var told: [String] = []
+        var elsewhere: [URL] = []
+        ports.notify = { told.append($0) }
+        ports.openElsewhere = { url, done in
+            elsewhere.append(url)
+            done(true)
+        }
+        for link in ["http://localhost:5173/", "http://127.0.0.1:3000", "http://10.0.0.4:5173"] {
+            let url = try #require(URL(string: link))
+            #expect(ports.route(url, asked: false) == .sample)
+            ports.open(url, asked: false)
+        }
+        #expect(told == Array(repeating: SampleComputer.noPages, count: 3))
+        #expect(elsewhere.isEmpty)
+        // Any other link opens as before.
+        let web = try #require(URL(string: "https://example.com"))
+        #expect(ports.route(web, asked: false) == .elsewhere)
+        rex.stopAll()
+    }
+}

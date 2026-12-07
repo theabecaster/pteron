@@ -17,6 +17,11 @@ builds, except where an entry says otherwise. Debug log lines below are read wit
   Without `-autoOpen` it would open the tab viewed last or the top one, a real session, and fit
   mode would take and resize its pane. So every launch with `-servers` carries `-autoOpen zz-…`.
   `-servers x` leaves the list empty, so the app connects to nothing.
+- `-sample <session>/<tab>`: the sample computer alone, with no saved or `-servers` computer,
+  open at that tab (`-sample web-app/agent`, `-sample web-app/dev`, `-sample api`; with no tab,
+  the session's first). Safe: it connects to nothing real. It counts as a test launch (no
+  first-run guide, no remembered tab is opened or saved) and starts no push, but it is not one
+  for the widgets: the snapshot is written, so widget and watch screenshots can use it.
 - `-simulateOffline <kind>`: every server shows that offline screen and none connects. Kinds:
   `noInternet`, `offPrivateNetwork`, `hostNotFound`, `notAnswering`, `notAllowed`, `insecure`,
   `updateServer`, `updateApp`, `badAddress`, `unknown`, `tunnelDown` (every computer silent

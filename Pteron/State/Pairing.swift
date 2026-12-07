@@ -239,7 +239,16 @@ struct IdentityCopy: Equatable {
     var helper: String?
     /// The computer said it has no sessions: there is no tab to open, so the button only adds.
     var noSessions = false
+    /// What shows under the name in place of the address: the sample computer has none.
+    var place: String?
     var addTitle: String { noSessions ? "Add" : "Add & Open" }
+
+    /// `sample`: the sample computer's card (`SampleComputer`), which says where it runs.
+    static func of(_ id: ServerIdentity?, sample: Bool) -> IdentityCopy {
+        var copy = of(id)
+        if sample { copy.place = SampleComputer.place }
+        return copy
+    }
 
     /// Only what the computer said. A count or a helper it didn't report is left out, never
     /// shown as "none".
@@ -327,11 +336,17 @@ final class PairingModel {
     private(set) var rejection: String?
     /// The new server's name, editable while it is `found`.
     var name = ""
+    /// The code was the sample computer's (`SampleComputer.code`): the card is the sample's, and
+    /// adding it turns the sample on instead of saving a computer.
+    private(set) var sample = false
 
     @ObservationIgnored private let servers: () -> [ServerConfig]
     @ObservationIgnored private let probe: (URL) async -> PairingCheck
     @ObservationIgnored private let onExisting: (ServerConfig) -> Void
     @ObservationIgnored private let onAdd: (ServerConfig) -> Void
+    /// Whether the sample computer is in the app now, and what adds it.
+    @ObservationIgnored private let sampleAdded: () -> Bool
+    @ObservationIgnored private let onSample: () -> Void
     /// Whether this iPhone is on a tailnet now (`NetworkWatch`).
     @ObservationIgnored private let onTailnet: () -> Bool
     /// Counts checks, so an answer to one the person has left is dropped.
@@ -348,9 +363,12 @@ final class PairingModel {
 
     init(servers: @escaping () -> [ServerConfig], probe: @escaping (URL) async -> PairingCheck,
          onExisting: @escaping (ServerConfig) -> Void, onAdd: @escaping (ServerConfig) -> Void,
-         onTailnet: @escaping () -> Bool = { false }) {
+         onTailnet: @escaping () -> Bool = { false },
+         sampleAdded: @escaping () -> Bool = { false }, onSample: @escaping () -> Void = {}) {
         self.servers = servers
         self.onTailnet = onTailnet
+        self.sampleAdded = sampleAdded
+        self.onSample = onSample
         self.probe = probe
         self.onExisting = onExisting
         self.onAdd = onAdd
@@ -365,6 +383,13 @@ final class PairingModel {
         lastPayload = payload
         lastSeen = now
         guard step == .scanning, fresh else { return false }
+        // The sample's code: before any check or save, and whether or not this iPhone is on
+        // a tailnet, since the sample needs none.
+        if SampleComputer.isCode(payload) {
+            clearRejection()
+            takeSample()
+            return true
+        }
         guard let url = PairingCode.address(from: payload) else {
             rejection = Self.notACode
             watchRejection()
@@ -381,6 +406,25 @@ final class PairingModel {
         guard step == .scanning else { return }
         take(candidate.url, guessed: candidate.guessed)
         if case .checking = step { self.name = name }
+    }
+
+    /// The sample's code typed in Settings → Add Computer: the same as scanning it.
+    func startSample() {
+        guard step == .scanning else { return }
+        takeSample()
+    }
+
+    /// The sample computer's card at once: nothing is probed, nothing is saved.
+    private func takeSample() {
+        stopCheck()
+        if sampleAdded() {
+            step = .done
+            onExisting(SampleComputer.config)
+            return
+        }
+        sample = true
+        name = SampleComputer.name
+        step = .found(URL(string: SampleComputer.config.url)!, SampleComputer.identity)
     }
 
     private func take(_ url: URL, guessed: Bool) {
@@ -427,6 +471,7 @@ final class PairingModel {
         guard !isFinished else { return }
         stopCheck()
         clearRejection()
+        sample = false
         step = .scanning
     }
 
@@ -471,6 +516,11 @@ final class PairingModel {
 
     private func add(_ url: URL, _ identity: ServerIdentity?) {
         stopCheck()
+        if sample {
+            step = .added(url, identity)
+            onSample()
+            return
+        }
         // Saved in the meantime (another window, a second device syncing): open it, add nothing.
         if let saved = PairingCode.existing(url, in: servers()) {
             step = .done

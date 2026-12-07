@@ -1,3 +1,4 @@
+import GlanceModel
 import SwiftUI
 
 /// The setup guide over the whole root while `AppModel.guide` is set: the first run's welcome, or
@@ -47,6 +48,7 @@ struct OnboardingScreen: View {
             enterAddress: { [weak model] in model?.openSettings(at: .addServer) },
             getTailscale: { closed in TailscaleApp.showInAppStore(onClose: closed) },
             close: { [weak model] in model?.closeGuide() },
+            explore: { [weak model] in model?.exploreSample() },
             onTailnet: { [weak model] in model?.network?.snapshot.onPrivateNetwork == true })))
     }
 
@@ -255,6 +257,20 @@ struct GuideCardBackground: View {
 
 /// The offline screen's second button: accent text, a full-size touch target, wrapping with
 /// large text. `quiet` greys it, for a way out.
+/// Explore a Sample Computer: the quiet link under the guide's other ways in, and under the
+/// empty state's buttons. Last, so nothing above it moves.
+struct ExploreSampleLink: View {
+    static let title = "Explore a Sample Computer"
+    static let hint = "Adds a sample computer that runs inside \(Brand.appName), to try the app without your own."
+    let theme: TermTheme
+    let action: () -> Void
+
+    var body: some View {
+        GuideLink(title: Self.title, theme: theme, quiet: true, action: action)
+            .accessibilityHint(Self.hint)
+    }
+}
+
 struct GuideLink: View {
     let title: String
     let theme: TermTheme

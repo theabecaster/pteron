@@ -71,11 +71,16 @@ final class PanePorts {
         case elsewhere
         case refuse
         case offline
+        /// A page of the sample computer, which serves none (`SampleComputer.noPages`).
+        case sample
         case open(LocalhostLink)
         case ask(LocalhostLink)
     }
 
     func route(_ url: URL, asked: Bool) -> Route {
+        // The sample's dev server prints a localhost address: on this iPhone it would reach the
+        // phone itself, and the sample has no tunnels. A notice says so; nothing is dialled.
+        if server.isSample, LocalhostLink(url) != nil || LocalhostLink(lan: url) != nil { return .sample }
         if let lan = LocalhostLink(lan: url) { return route(lan: lan) }
         guard let link = LocalhostLink(url), server.tunnelsAvailable,
               let b = server.blockInfo(session: sessionID, block: blockID), b.isTerminal, server.isLocal(b) else { return .elsewhere }
@@ -112,6 +117,8 @@ final class PanePorts {
             notify("Debugger ports don't open on this \(DeviceWord.current).")
         case .offline:
             notify("Couldn't open \(LocalhostLink(url)?.name ?? "this page"). \(Messages.offline(server.config.name))")
+        case .sample:
+            notify(SampleComputer.noPages)
         case .open(let link):
             browse(link)
         case .ask(let link):

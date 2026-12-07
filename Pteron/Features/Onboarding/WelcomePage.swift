@@ -56,6 +56,7 @@ struct WelcomePage: View {
                 GuideLink(title: "I Have a Pairing Code", theme: theme) { flow.havePairingCode() }
                     .accessibilityHint(onTailnet ? "Opens the camera, to scan the code Rex shows on your computer."
                                                  : "Shows how to connect this \(DeviceWord.current) with Tailscale, then opens the camera.")
+                ExploreSampleLink(theme: theme) { flow.exploreSample() }
             }
             .padding(.top, 24)
         }

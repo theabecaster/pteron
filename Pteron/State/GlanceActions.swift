@@ -271,6 +271,12 @@ final class OneShotActionChannel: ActionChannel {
         control = RexControl(address: address, client: client)
     }
 
+    /// The same job over a connection made elsewhere: the sample computer's
+    /// (`RexControl(sample:)`), which never touches the network.
+    init(control: RexControl) {
+        self.control = control
+    }
+
     /// Connects at the first call. False when it couldn't.
     private func connected() async -> Bool {
         if connecting == nil {

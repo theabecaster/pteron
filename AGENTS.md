@@ -67,7 +67,8 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   write), `NotificationActions` (the same two on a question's notification, through
   `GlanceActions`), `ScenePhases` (what each scene phase asks; servers
   start at the first one that shows the app), `CloseNext` (what shows when the tab on screen
-  closes; docs/architecture.md).
+  closes; docs/architecture.md), `SampleComputer` (the sample computer's id, name and pairing
+  code; docs/architecture.md, The sample computer).
 - `Pteron/Features/<Feature>`: Sidebar (machines, sessions and tabs, folding, and the Agents
   mode; docs/sidebar.md), Tab (window screen, title bar gestures, split math, floating windows, and tab mode's strip:
   `TabStrip`, its layout `StripLayout`, the chips, the session popover, `StripRoutes` and

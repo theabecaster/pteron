@@ -263,6 +263,8 @@ struct AddServerView: View {
 
     var body: some View {
         let url = ServerConfig.url(from: address)
+        // The sample computer's code is no address, and takes no network check.
+        let sample = SampleComputer.isCode(address)
         SettingsList(theme: theme) {
             Section {
                 Button { showPairing = true } label: {
@@ -282,11 +284,11 @@ struct AddServerView: View {
                     .textContentType(.URL)
                     .focused($addressFocused)
                     .submitLabel(.done)
-                    .onSubmit { if let url { add(url) } }
+                    .onSubmit { add(url, sample: sample) }
                 TextField("Name", text: $name, prompt: Text(url.map(ServerConfig.name) ?? "Name (optional)"))
                     .autocorrectionDisabled()
                     .submitLabel(.done)
-                    .onSubmit { if let url { add(url) } }
+                    .onSubmit { add(url, sample: sample) }
             } header: {
                 SettingsHeader("Or Enter Its Address", theme)
             } footer: {
@@ -303,8 +305,8 @@ struct AddServerView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button("Add") { if let url { add(url) } }
-                    .disabled(url == nil)
+                Button("Add") { add(url, sample: sample) }
+                    .disabled(url == nil && !sample)
             }
         }
         .pairingCover(isPresented: $showPairing, model: model) { addressFocused = true }
@@ -314,8 +316,14 @@ struct AddServerView: View {
 
     /// A typed address takes the same way as a scanned one: the check, the computer's card, the
     /// Beacon offer and the landing, in the pairing sheet over this page.
-    private func add(_ url: URL) {
-        model.preparePairing(typed: url, name: name)
+    private func add(_ url: URL?, sample: Bool) {
+        if sample {
+            model.prepareSamplePairing()
+        } else if let url {
+            model.preparePairing(typed: url, name: name)
+        } else {
+            return
+        }
         showPairing = true
     }
 }

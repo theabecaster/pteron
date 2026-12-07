@@ -90,7 +90,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         guard self.model !== model else { return }
         self.model = model
         attachActions(model)
+        #if DEBUG
+        // `-sample` (screenshots): push is never started.
+        if AppModel.debugSample == nil { model.push.start() }
+        #else
         model.push.start()
+        #endif
         if let r = pendingRoute {
             pendingRoute = nil
             open(r)

@@ -468,7 +468,7 @@ hotspot), read from the same word the cellular deadlines go by (`RexControl.onEx
 - **Who sees it:** `AppModel.init` decides once (`FirstRun.start`): no server and
   `Prefs.onboardingDone` false. An update that finds servers sets the flag in `Prefs.init`,
   before the first frame, so existing users never see it. Test launches (`-servers`,
-  `-autoOpen`, `-boardDemo`, `-simulateOffline`) and the test host never do.
+  `-autoOpen`, `-boardDemo`, `-simulateOffline`, `-sample`) and the test host never do.
 - **Where:** `OnboardingCover`, one modifier in `RootView`, lays it over the root while
   `AppModel.guide` is set, so the launch peel opens onto it. Otherwise nothing of it exists.
 - **Steps** (`OnboardingModel`): the welcome (Glide over `SignalStatic`, Get Started, I Have a
@@ -500,6 +500,8 @@ hotspot), read from the same word the cellular deadlines go by (`RexControl.onEx
   Server; `Prefs.servers` marks the first run done). The `rexduo://pair` link opens pairing and
   sets the guide aside for that run. Setup Guide, on the empty state and in Settings → About,
   opens the checklist again.
+- **Explore a Sample Computer**, a quiet link under the welcome's and the checklist's other ways
+  in, closes the guide without ending the first run and shows the sample computer (below).
 
 ## Pairing
 
@@ -534,6 +536,40 @@ the scanner opens) and `PairingModel` (`State/Pairing.swift`) takes it from ther
 - The camera's picture freezes under a dim from the moment a code is read; the cards sit on it.
   On the unfolded Duo the cards and the Beacon offer sit on the page past the crease
   (`PairingLayout.cardRect`).
+
+## The sample computer
+
+A made-up computer that runs inside the app, so a fresh install with no computer and no
+Tailscale can try the whole app: App Review uses it, and the store screenshots come from it.
+
+- **Where it runs:** `SampleRex` (RexKit, `Sample/`, `@_spi(Sample)`; its doc comment says what
+  it holds) speaks the control API and the data stream over sockets of its own, through
+  `RexControl(sample:)`. Nothing of it touches the network: its address,
+  `https://sample.invalid`, is never dialled. The app keeps one `SampleRex`
+  (`AppModel.sampleRex`) for as long as the sample is in it, so its content starts fresh at each
+  launch and each time it is added.
+- **In the app:** `Prefs.sampleComputer` (state, never a setting) says it is there;
+  `AppModel.rebuildServers` adds `SampleComputer.config` (a fixed id, the name Sample Computer)
+  after the saved computers, as a `ServerConnection` made with the sample's `control`. It is
+  never in `Prefs.servers`, so it never ends the first run and Add Computer never finds it.
+- **What it never gets:** push and Beacon (`push.servers`, `helperSetup.servers`, so
+  Notification Settings has no row for it), the connection log, `NetworkWatch` and route news,
+  the reconnect budget, Ports, file trees, and a remembered tab (`lastSelection`, `recentTabs`).
+  A tapped `localhost` link in its panes says it has no pages (`PanePorts.Route.sample`).
+- **What sees it:** everything else, as any computer: the sidebar, tab mode, the palette, the
+  board, the widgets' snapshot and the watch. Enter and Interrupt from the watch reach it
+  through its live connection, or a short one over the same `SampleRex` (`actionChannel`).
+- **Ways in:** Explore a Sample Computer (the welcome, the checklist, the empty state;
+  `AppModel.exploreSample`), and its pairing code `rexduo://sample` (`SampleComputer.code`, for
+  the review notes' QR code), scanned or typed in Add Computer. `PairingModel` catches it before
+  any check or save, and whether or not this iPhone is on a tailnet, and shows the sample's card
+  with Add & Open. Off the tailnet, I Have a Pairing Code opens the checklist as before; its Scan
+  Code takes the sample's code.
+- **Ways out:** its sidebar menu has Set Up Your Computer (the checklist) and Remove, which asks
+  nothing (`AppModel.removeSample`): the tab on screen and remembered tabs on it go, its
+  connection stops, then `SampleRex.stopAll()`. Settings → Computers removes it too. With no
+  real computer left the empty state returns, with Setup Guide.
+- **Screenshots:** `-sample <session>/<tab>` ([debug-args.md](debug-args.md)).
 
 ## Concurrency
 

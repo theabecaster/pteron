@@ -32,8 +32,13 @@ struct ServersPage: View {
     }
 
     private func serverRow(_ s: ServerConnection) -> some View {
-        let saved = prefs.servers.contains { $0.id == s.config.id }
+        // The sample computer is never saved, and Remove takes it away as well.
+        let saved = s.isSample || prefs.servers.contains { $0.id == s.config.id }
         let remove = {
+            if s.isSample {
+                model.removeSample()
+                return
+            }
             prefs.servers.removeAll { $0.id == s.config.id }
             model.rebuildServers()
         }
@@ -41,7 +46,7 @@ struct ServersPage: View {
             ServerDot(server: s, theme: theme)
             VStack(alignment: .leading, spacing: 2) {
                 Text(s.config.name).fontWeight(.medium).lineLimit(1)
-                Text(URL(string: s.config.url)?.host() ?? s.config.url)
+                Text(s.isSample ? SampleComputer.place : URL(string: s.config.url)?.host() ?? s.config.url)
                     .font(.caption)
                     .foregroundStyle(theme.chrome.secondary)
                     .lineLimit(1)

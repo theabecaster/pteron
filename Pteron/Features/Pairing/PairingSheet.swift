@@ -204,9 +204,9 @@ struct PairingSheet: View {
                 SecondaryButton(title: "Cancel", theme: theme) { back(pairing) }
             }
         case .found(let url, let identity):
-            IdentityCard(pairing: pairing, theme: theme, url: url, copy: .of(identity), added: false) { back(pairing) }
+            IdentityCard(pairing: pairing, theme: theme, url: url, copy: .of(identity, sample: pairing.sample), added: false) { back(pairing) }
         case .added(let url, let identity):
-            IdentityCard(pairing: pairing, theme: theme, url: url, copy: .of(identity), added: true) {}
+            IdentityCard(pairing: pairing, theme: theme, url: url, copy: .of(identity, sample: pairing.sample), added: true) {}
         case .done:
             EmptyView()
         case .problem(let url, let problem):
@@ -425,13 +425,29 @@ struct PairingSheet: View {
                     }
                 }
             },
-            onTailnet: { [model] in model.network?.snapshot.onPrivateNetwork == true })
+            onTailnet: { [model] in model.network?.snapshot.onPrivateNetwork == true },
+            sampleAdded: { [model] in model.hasSample },
+            onSample: { [model] in
+                Haptic.success()
+                UIAccessibility.post(notification: .announcement, argument: "\(SampleComputer.name) added")
+                leaving = Task {
+                    // Long enough to see the button turn into its checkmark.
+                    try? await Task.sleep(nanoseconds: 450_000_000)
+                    guard !Task.isCancelled else { return }
+                    finish()
+                    model.exploreSample()
+                }
+            })
         pairing = p
         if let start = model.pairingStart {
             // No camera, so no permission question: the card stands on the plain background.
             model.pairingStart = nil
             picked = true
-            p.start(start.candidate, name: start.name)
+            if start.sample {
+                p.startSample()
+            } else {
+                p.start(start.candidate, name: start.name)
+            }
             return
         }
         access = await CameraAccess.resolve()
@@ -584,7 +600,7 @@ private struct IdentityCard: View {
 
     var body: some View {
         PairingCard(theme: theme, glyph: .symbol(copy.symbol), title: nil,
-                    message: url.host() ?? url.absoluteString, monospacedMessage: true) {
+                    message: copy.place ?? url.host() ?? url.absoluteString, monospacedMessage: copy.place == nil) {
             VStack(spacing: 10) {
                 if let summary = copy.summary {
                     Text(summary)
@@ -625,7 +641,9 @@ private struct IdentityCard: View {
                 .submitLabel(.done)
                 .padding(.bottom, 6)
                 .accessibilityLabel("Name")
-                .accessibilityHint("Edit to rename this computer")
+                .accessibilityHint(pairing.sample ? "" : "Edit to rename this computer")
+                // The sample computer keeps its name.
+                .disabled(pairing.sample)
         }
         .disabled(added)
     }

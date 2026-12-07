@@ -508,6 +508,7 @@ struct MachineRow: View, Equatable {
     let theme: TermTheme
     let actions: SidebarActions
     @Environment(Prefs.self) private var prefs
+    @Environment(AppModel.self) private var model
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.server === b.server && a.sessionCount == b.sessionCount && a.collapsed == b.collapsed
@@ -516,7 +517,7 @@ struct MachineRow: View, Equatable {
     }
 
     var body: some View {
-        let server = server, actions = actions
+        let server = server, actions = actions, model = model
         MachineHeader(server: server, windows: windows, sessionCount: sessionCount, collapsed: collapsed, ports: true, theme: theme) {
             toggleFold(SidebarCollapse.machine(server.id), prefs)
         }
@@ -524,6 +525,13 @@ struct MachineRow: View, Equatable {
             Button { actions.newSession(server) } label: { Label("New Session", systemImage: "plus") }
             if server.offersReconnect {
                 Button { server.reconnect() } label: { Label("Reconnect", systemImage: "arrow.clockwise") }
+            }
+            // The sample computer: the way to a computer of one's own, and the way out. Remove
+            // asks nothing: Explore a Sample Computer brings it back.
+            if server.isSample {
+                Divider()
+                Button { model.openGuide() } label: { Label("Set Up Your Computer", systemImage: "desktopcomputer") }
+                Button(role: .destructive) { model.removeSample() } label: { Label("Remove", systemImage: "trash") }
             }
         }
         .padding(.top, topGap)

@@ -1,7 +1,7 @@
 import CryptoKit
 import GlanceModel
 import SwiftUI
-import RexKit
+@_spi(Sample) import RexKit
 
 struct Selection: Hashable, Codable {
     var serverID: UUID
@@ -365,14 +365,26 @@ final class AppModel {
             noteVisit()
             recentTabs = TabHistory.visiting(selection, recentTabs)
             guard !Self.isTestLaunch else { return }
-            prefs.lastSelection = selection
-            prefs.recentTabs = recentTabs
+            // The sample computer's tabs are never remembered: its content starts fresh.
+            if !SampleComputer.isSample(selection.serverID) { prefs.lastSelection = selection }
+            saveRecentTabs()
         }
+    }
+    /// Saves the tabs viewed, without the sample computer's.
+    private func saveRecentTabs() {
+        prefs.recentTabs = recentTabs.filter { !SampleComputer.isSample($0.serverID) }
     }
     /// The tabs viewed, newest first, for what to show when the one on screen closes. Saved
     /// across launches, except in a test launch, which starts empty and keeps only what it opened.
     @ObservationIgnored private(set) var recentTabs: [Selection] = []
-    private static let isTestLaunch = UserDefaults.standard.string(forKey: "autoOpen") != nil
+    /// `-autoOpen`, or `-sample` in a Debug build.
+    private static let isTestLaunch: Bool = {
+        if UserDefaults.standard.string(forKey: "autoOpen") != nil { return true }
+        #if DEBUG
+        if debugSample != nil { return true }
+        #endif
+        return false
+    }()
     /// The pane shown when only one pane fits (compact width), per window.
     var focusedPane: [String: String] = [:] {
         didSet { noteVisit() }
@@ -440,6 +452,8 @@ final class AppModel {
     struct PairingStart: Equatable {
         var candidate: PairingCode.Candidate
         var name: String
+        /// The sample computer's code was typed (`SampleComputer.code`).
+        var sample = false
     }
 
     /// Opens the pairing flow at an address, as if its code had been scanned: the check, the
@@ -461,6 +475,12 @@ final class AppModel {
         let typed = name.trimmingCharacters(in: .whitespaces)
         pairingStart = PairingStart(candidate: PairingCode.Candidate(url: url, guessed: false),
                                     name: typed.isEmpty ? ServerConfig.name(for: url) : typed)
+    }
+    /// The sample computer's code, typed in Settings → Add Computer: its card, as if scanned.
+    func prepareSamplePairing() {
+        let url = URL(string: SampleComputer.config.url)!
+        pairingStart = PairingStart(candidate: PairingCode.Candidate(url: url, guessed: false),
+                                    name: SampleComputer.name, sample: true)
     }
     /// The page Settings opens at next; Settings clears it.
     var settingsStart: SettingsPage?
@@ -499,6 +519,9 @@ final class AppModel {
     @ObservationIgnored let treeBlocks = TreeBlocks()
     /// What a row of each machine's ports list does: open, copy its link, show its pane, stop.
     @ObservationIgnored private(set) lazy var ports = PortActions(model: self)
+    /// The sample computer's world, one for as long as the sample is in the app
+    /// (`SampleComputer`); nil otherwise.
+    @ObservationIgnored private(set) var sampleRex: SampleRex?
 
     /// `connect: false` builds no servers (unit tests and the test host). With `connect`, the
     /// servers are built here and none is started: `sceneVisible()` starts them. `glance`: the
@@ -526,7 +549,8 @@ final class AppModel {
                              release: ReleaseCheck(fetcher: fetcher))
         helperSetup = HelperSetupCenter(push: push, prefs: prefs, fetcher: fetcher)
         network = connect ? NetworkWatch(log: log) : nil
-        push.servers = { [weak self] in self?.servers ?? [] }
+        // The sample computer has no Beacon and never registers for push.
+        push.servers = { [weak self] in self?.servers.filter { !$0.isSample } ?? [] }
         push.setup = helperSetup
         // An install's sheet takes the screen once Settings has closed.
         push.presentSetup = { [weak self] id, kind in
@@ -537,7 +561,7 @@ final class AppModel {
             self?.helperSetup.show(id, details: details)
             self?.showSettings = false
         }
-        helperSetup.servers = { [weak self] in self?.servers ?? [] }
+        helperSetup.servers = { [weak self] in self?.servers.filter { !$0.isSample } ?? [] }
         helperSetup.sheetIsUp = { [weak self] in
             self?.showSettings == true || self?.showPairing == true || self?.agentsShown == true
                 || self?.portsShown != nil
@@ -556,10 +580,11 @@ final class AppModel {
         // the connections their deadlines (Wi-Fi or cellular) before any change of path.
         network?.onStart = { [weak self] snap in
             self?.route.report(snap.facts)
-            for s in self?.servers ?? [] { s.pathStarted() }
+            // The sample computer is inside the app: no path or route is its news.
+            for s in self?.servers ?? [] where !s.isSample { s.pathStarted() }
         }
         route.onChange = { [weak self] in
-            for s in self?.servers ?? [] { s.routeChanged() }
+            for s in self?.servers ?? [] where !s.isSample { s.routeChanged() }
         }
         reconnect.onBreaker = { [weak self] open in
             log?.record(.breaker(open: open))
@@ -606,50 +631,44 @@ final class AppModel {
     func rebuildServers() {
         #if DEBUG
         // `-boardDemo` shows made-up agents: no server is used, so no real pane is opened.
-        let configs = BoardDemo.scenario != nil ? [] : Self.debugServers ?? prefs.servers
+        // `-sample` shows the sample computer alone.
+        let saved = BoardDemo.scenario != nil || Self.debugSample != nil ? [] : Self.debugServers ?? prefs.servers
+        let sample = BoardDemo.scenario == nil && (Self.debugSample != nil || prefs.sampleComputer)
         #else
-        let configs = prefs.servers
+        let saved = prefs.servers
+        let sample = prefs.sampleComputer
         #endif
+        // The sample computer comes after the saved ones, and only from its flag.
+        let configs = saved.filter { !SampleComputer.isSample($0.id) } + (sample ? [SampleComputer.config] : [])
         let old = Dictionary(uniqueKeysWithValues: servers.map { ($0.config.id, $0) })
-        // A server that is gone from the list: its helper's secret must stop working.
         for id in old.keys where !configs.contains(where: { $0.id == id }) {
-            push.serverRemoved(id)
-            if let s = old[id] {
-                forward.serverRemoved(s)
-                treeBlocks.serverRemoved(s)
+            guard let s = old[id] else { continue }
+            if s.isSample {
+                // Its connection stops first, then everything the sample runs.
+                s.stop()
+                sampleRex?.stopAll()
+                sampleRex = nil
+                continue
             }
+            // A server that is gone from the list: its helper's secret must stop working.
+            push.serverRemoved(id)
+            forward.serverRemoved(s)
+            treeBlocks.serverRemoved(s)
         }
         servers = configs.map { cfg in
             if let s = old[cfg.id], s.config == cfg { return s }
             old[cfg.id]?.stop()
+            if SampleComputer.isSample(cfg.id) { return makeSample() }
             let s = ServerConnection(config: cfg, prefs: prefs, notifier: notifier, push: push, network: network,
                                      deviceID: push.deviceID, log: connectionLog, governor: reconnect)
             helperSetup.attach(s)
-            s.agentsKnown = { [weak self] in self?.tidy.request() }
-            s.tunnelShows = { [weak self] in self?.tunnel.shows ?? false }
-            s.linkChanged = { [weak self, weak s] in
-                self?.checkTunnel()
-                if let s { self?.leadReported(s.id, synced: s.synced, failed: s.control.failedNow, dormant: s.control.dormant) }
-            }
-            // Whatever the user asks of a computer, it does not wait its turn for it.
-            s.wanted = { [weak self, weak s] in
-                if let s { self?.startNow(s.id) }
-            }
-            s.firstSynced = { [weak self, weak s] in
-                if let s { self?.leadReported(s.id, synced: true, failed: false, dormant: false) }
-            }
-            // A sync reads the session of the tab on screen first (at a launch, the one viewed last).
-            s.shownSession = { [weak self, weak s] in
-                guard let self, let sel = self.selection ?? self.prefs.lastSelection, sel.serverID == s?.id else { return nil }
-                return sel.sessionID
-            }
             s.forward = forward
             s.treeBlocks = treeBlocks
             s.probePort = { [weak forward, weak s] target in
                 guard let forward, let s else { return .unknown }
                 return await forward.probe(target, on: s)
             }
-            palette.attach(s)
+            wire(s)
             return s
         }
         #if DEBUG
@@ -672,6 +691,42 @@ final class AppModel {
         laterTurns = []
         waitingToStart = []
         for s in servers { startServer(s) }
+    }
+
+    /// The sample computer's connection, over the one `SampleRex` it keeps while it is in the
+    /// app. No push, no network watch, no connection log and no reconnect budget: it is inside
+    /// the app. No ports, file trees or Beacon either: the sample offers none.
+    private func makeSample() -> ServerConnection {
+        let rex = sampleRex ?? SampleRex()
+        sampleRex = rex
+        let control = RexControl(sample: rex, client: ServerConnection.client(deviceID: push.deviceID))
+        let s = ServerConnection(config: SampleComputer.config, prefs: prefs, notifier: notifier,
+                                 deviceID: push.deviceID, control: control)
+        wire(s)
+        return s
+    }
+
+    /// What every computer's connection tells the model, the sample's too.
+    private func wire(_ s: ServerConnection) {
+        s.agentsKnown = { [weak self] in self?.tidy.request() }
+        s.tunnelShows = { [weak self] in self?.tunnel.shows ?? false }
+        s.linkChanged = { [weak self, weak s] in
+            self?.checkTunnel()
+            if let s { self?.leadReported(s.id, synced: s.synced, failed: s.control.failedNow, dormant: s.control.dormant) }
+        }
+        // Whatever the user asks of a computer, it does not wait its turn for it.
+        s.wanted = { [weak self, weak s] in
+            if let s { self?.startNow(s.id) }
+        }
+        s.firstSynced = { [weak self, weak s] in
+            if let s { self?.leadReported(s.id, synced: true, failed: false, dormant: false) }
+        }
+        // A sync reads the session of the tab on screen first (at a launch, the one viewed last).
+        s.shownSession = { [weak self, weak s] in
+            guard let self, let sel = self.selection ?? self.prefs.lastSelection, sel.serverID == s?.id else { return nil }
+            return sel.sessionID
+        }
+        palette.attach(s)
     }
 
     // MARK: Connecting only once a scene shows
@@ -785,6 +840,30 @@ final class AppModel {
         showSettings = true
     }
 
+    // MARK: The sample computer
+
+    /// The sample computer is in the sidebar.
+    var hasSample: Bool { servers.contains { $0.isSample } }
+
+    /// Explore a Sample Computer (the welcome, the checklist, the empty state) and the sample's
+    /// pairing code: the guide goes, without ending the first run, the sample computer joins the
+    /// app beside any real one, and its active tab shows once it has loaded.
+    func exploreSample() {
+        guide = nil
+        if !prefs.sampleComputer { prefs.sampleComputer = true }
+        if !hasSample { rebuildServers() }
+        land(on: SampleComputer.config)
+    }
+
+    /// Remove, from the sample's menus. No question: the entry brings it back, fresh. The tab on
+    /// screen and the tabs remembered that are the sample's go with it.
+    func removeSample() {
+        if prefs.sampleComputer { prefs.sampleComputer = false }
+        if SampleComputer.isSample(selection?.serverID) { selection = nil }
+        recentTabs.removeAll { SampleComputer.isSample($0.serverID) }
+        rebuildServers()
+    }
+
     // MARK: Adding a server
 
     /// Saves a server, unless one at the same address is already saved. True when it was saved.
@@ -873,7 +952,7 @@ final class AppModel {
     /// A new network path is when a down server can come back: retry those now.
     private func networkChanged() {
         if let snap = network?.snapshot { route.report(snap.facts) }
-        for s in servers { s.networkChanged() }
+        for s in servers where !s.isSample { s.networkChanged() }
         push.networkChanged()
         checkTunnel()
     }
@@ -930,6 +1009,15 @@ final class AppModel {
         }
     }
 
+    /// `-sample <session>/<tab>` (testing, screenshots): the sample computer alone, with no
+    /// saved or `-servers` computer, opened at that tab of that session (its first tab when no
+    /// tab is named). Nothing is saved, and push is not started.
+    static var debugSample: (session: String, tab: String?)? {
+        guard let raw = UserDefaults.standard.string(forKey: "sample"), !raw.isEmpty else { return nil }
+        let parts = raw.split(separator: "/", maxSplits: 1).map(String.init)
+        return (parts[0], parts.count > 1 ? parts[1] : nil)
+    }
+
     /// `-simulateOffline <kind>` (testing): every server shows that problem and none connects.
     static var simulatedProblem: ConnectionProblem.Kind? {
         UserDefaults.standard.string(forKey: "simulateOffline").flatMap(ConnectionProblem.Kind.init(rawValue:))
@@ -964,7 +1052,8 @@ final class AppModel {
         let tap = Self.isTap(from: selection?.serverID, to: server.id, byUser: byUser)
         selection = Selection(serverID: server.id, sessionID: session, windowID: window)
         if let block { focusedPane[window] = block }
-        reconnect.select(server.control)
+        // The sample is no computer the reconnect budget knows.
+        reconnect.select(server.isSample ? nil : server.control)
         // A computer the user opens does not wait its turn.
         startNow(server.id)
         if tap { server.opened() }
@@ -1089,7 +1178,7 @@ final class AppModel {
         navHistory.moved(window: m.window, server: server.id, from: m.from, to: m.to)
         if recentTabs.contains(old) {
             recentTabs = TabHistory.moved(old, to: new, in: recentTabs)
-            if !Self.isTestLaunch { prefs.recentTabs = recentTabs }
+            if !Self.isTestLaunch { saveRecentTabs() }
         }
         if selection == old {
             selection = new
@@ -1143,7 +1232,7 @@ final class AppModel {
         let fromBackground = inBackground
         inBackground = false
         // The selected server is first in every order the governor keeps.
-        reconnect.select(selection.flatMap { sel in servers.first { $0.id == sel.serverID } }?.control)
+        reconnect.select(selection.flatMap { sel in servers.first { $0.id == sel.serverID && !$0.isSample } }?.control)
         // Back from the background: whoever still waited a turn starts now. At a launch they
         // keep their turns: `resume` would start them all at once.
         if fromBackground { startAllWaiting() }
@@ -1195,13 +1284,23 @@ final class AppModel {
         // the background, where nothing starts: the short connection below serves there.
         if !inBackground { startNow(server.id) }
         if mayConnect, !inBackground, server.control.state == .connected { return LiveActionChannel(server) }
+        // The sample computer: a short connection of its own, inside the app.
+        if server.isSample {
+            guard let rex = sampleRex else { return nil }
+            return OneShotActionChannel(control: RexControl(sample: rex, client: previewClient))
+        }
         // A computer that has stopped answering, or a tunnel that looks down: no socket is
         // opened for the action, and it is answered as one that couldn't reach the computer.
         if server.control.dormant || reconnect.breakerOpen { return UnreachableActionChannel() }
-        return OneShotActionChannel(address: server.config.url, client: ClientInfo(
+        return OneShotActionChannel(address: server.config.url, client: previewClient)
+    }
+
+    /// A short connection's client: labelled without the device id.
+    private var previewClient: ClientInfo {
+        ClientInfo(
             name: Brand.appName,
             version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",
-            label: PushIdentity.previewLabel(deviceName: UIDevice.current.name)))
+            label: PushIdentity.previewLabel(deviceName: UIDevice.current.name))
     }
 
     /// Set from the background until the app is active again, so a return from Control Center or
@@ -1469,7 +1568,16 @@ final class AppModel {
     }
 
     /// `-autoOpen <session label>` launch argument (testing): open that session's first tab.
+    /// `-sample <session>/<tab>`: that tab of the sample computer.
     func autoOpenTarget() -> Selection? {
+        #if DEBUG
+        if let target = Self.debugSample {
+            guard let s = server(SampleComputer.id), let e = s.sessions.first(where: { $0.label == target.session }),
+                  let v = s.views[e.id],
+                  let w = target.tab.map({ tab in v.windows.first { $0.label == tab } }) ?? v.windows.first else { return nil }
+            return Selection(serverID: s.id, sessionID: e.id, windowID: w.id)
+        }
+        #endif
         guard let label = UserDefaults.standard.string(forKey: "autoOpen") else { return nil }
         for s in servers {
             for e in s.sessions where e.label == label {
@@ -1488,6 +1596,10 @@ final class AppModel {
             if selection != t { selection = t }
             return
         }
+        #if DEBUG
+        // `-sample` restores no saved tab: only its own shows.
+        if Self.debugSample != nil { return }
+        #endif
         // A test launch opens only the session `-autoOpen` names, never a real one by itself.
         guard LaunchTab.picksOnItsOwn(autoOpen: UserDefaults.standard.string(forKey: "autoOpen"),
                                       arguments: UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain))

@@ -95,6 +95,10 @@ final class Prefs {
     /// The first-run guide was left, or is not needed: an install that has a server, or had one
     /// (set before the first frame when an update finds servers). Setup Guide opens it again.
     var onboardingDone: Bool { didSet { d.set(onboardingDone, forKey: "onboardingDone") } }
+    /// The sample computer is in the app (`SampleComputer`): from "Explore a Sample Computer" or
+    /// its pairing code until Remove. State, not a setting: Settings never shows it, and it is
+    /// never in `servers`, so it never ends the first run.
+    var sampleComputer: Bool { didSet { d.set(sampleComputer, forKey: "sampleComputer") } }
 
     /// Servers whose "Get notifications from <Name>?" page was answered with Skip. Pairing never
     /// asks again for them; Settings → Notifications still has Install.
@@ -226,6 +230,9 @@ final class Prefs {
     // Dynamic Type.
     // The first-run guide has no settings: it shows once, to an install with no server, until Not
     // Now or a computer is added; its checklist starts on Mac; it has no timers, badges or sounds.
+    // The sample computer has no settings either: it is added from "Explore a Sample Computer" or
+    // its code and stays until Remove, beside any real computer; its content starts fresh at each
+    // launch and each time it is added, and nothing of it is remembered but that it is there.
     // Progress rings and notice toasts have no switch either: rings apply at most every 0.5 s and
     // go 15 s after the last report (`ServerConnection.progressFlush`, `progressStale`); a notice
     // waits 1 s for an agent status and counts a pane as an agent's 10 s after its last record
@@ -264,6 +271,7 @@ final class Prefs {
         // A fresh install has no servers and opens on pairing. In a simulator, `-servers` adds some
         // for one run (docs/debug-args.md).
         servers = d.data(forKey: "servers").flatMap { try? JSONDecoder().decode([ServerConfig].self, from: $0) } ?? []
+        sampleComputer = d.bool(forKey: "sampleComputer")
         // An update that finds servers never shows the first-run guide, and never will.
         onboardingDone = d.bool(forKey: "onboardingDone")
         if !onboardingDone, !servers.isEmpty {

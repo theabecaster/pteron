@@ -17,7 +17,7 @@ enum OnboardingStart: Equatable {
 /// does. A test launch (its own servers, a session to open, a demo) never does either.
 enum FirstRun {
     /// Launch arguments of test runs (docs/debug-args.md).
-    static let testArguments = ["servers", "autoOpen", "boardDemo", "simulateOffline"]
+    static let testArguments = ["servers", "autoOpen", "boardDemo", "simulateOffline", "sample"]
 
     /// `servers`: the servers the model built, which `-servers` replaces for a run.
     static func start(done: Bool, servers: Int, defaults: UserDefaults = .standard) -> OnboardingStart? {
@@ -109,6 +109,9 @@ final class OnboardingModel {
         var getTailscale: @MainActor (_ closed: @escaping @MainActor () -> Void) -> Void = { _ in }
         /// The guide goes (Not Now).
         var close: @MainActor () -> Void = {}
+        /// Explore a Sample Computer: the guide goes, the first run stays, and the sample
+        /// computer shows (`AppModel.exploreSample`).
+        var explore: @MainActor () -> Void = {}
         /// Whether this iPhone is on a tailnet now (`NetworkWatch`). Unknown reads as no.
         var onTailnet: @MainActor () -> Bool = { false }
     }
@@ -230,5 +233,11 @@ final class OnboardingModel {
     func close() {
         scanWhenConnected = false
         effects.close()
+    }
+
+    /// Explore a Sample Computer, from the welcome or the checklist.
+    func exploreSample() {
+        scanWhenConnected = false
+        effects.explore()
     }
 }

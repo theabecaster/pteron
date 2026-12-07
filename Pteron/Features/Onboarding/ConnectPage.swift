@@ -177,6 +177,10 @@ struct ConnectPage: View {
             .accessibilityHint("Opens the camera, to scan the code the computer shows.")
             // Not Now is in the bar, with Back.
             GuideLink(title: "Enter Address", theme: theme) { flow.enterAddress() }
+            // Not for the sample's own Set Up Your Computer: it is already there.
+            if !model.hasSample {
+                ExploreSampleLink(theme: theme) { flow.exploreSample() }
+            }
         }
     }
 

@@ -86,7 +86,8 @@ struct KnownHost: Identifiable, Equatable {
         let names = Set(configs.map { $0.name.lowercased() })
         var seen = Set<String>()
         var out: [KnownHost] = []
-        for (config, hosts) in servers {
+        // The sample computer's host list names only itself, under no name of the app's.
+        for (config, hosts) in servers where !SampleComputer.isSample(config.id) {
             for h in hosts {
                 let key = h.label.lowercased()
                 guard !names.contains(key), !seen.contains(key) else { continue }
@@ -496,19 +497,17 @@ final class ServerConnection: Identifiable {
     /// `deviceID` ends the client label (` #<id>`), which is how the helper recognizes this phone.
     /// `log`: the connection log, which gets this connection's state changes and retries.
     /// `governor`: what the app's servers share when they reconnect (the budget, the breaker).
+    /// `control`: the connection to use instead of one to `config.url` (the sample computer's,
+    /// `RexControl(sample:)`); nil for every real computer.
     init(config: ServerConfig, prefs: Prefs, notifier: AgentNotifier, push: PushRegistrar? = nil,
          network: NetworkWatch? = nil, deviceID: String, log: ConnectionLog? = nil,
-         governor: ReconnectGovernor? = nil) {
+         governor: ReconnectGovernor? = nil, control given: RexControl? = nil) {
         self.prefs = prefs
         self.config = config
         self.notifier = notifier
         self.push = push
         self.network = network
-        control = RexControl(address: config.url, client: ClientInfo(
-            name: Brand.appName,
-            version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",
-            label: PushIdentity.clientLabel(deviceName: UIDevice.current.name, deviceID: deviceID)),
-            governor: governor)
+        control = given ?? RexControl(address: config.url, client: Self.client(deviceID: deviceID), governor: governor)
         keymap = KeymapStore(control: control)
         echoGate.follow(control)
         #if DEBUG
@@ -546,6 +545,17 @@ final class ServerConnection: Identifiable {
         // The list is read back.
         router.on(blockEvent: "ports_changed") { [weak self] sid, bid in self?.portsDropped(session: sid, bid) }
     }
+
+    /// Who this app is, as a connection says it: the label ends with the device id (` #<id>`).
+    static func client(deviceID: String) -> ClientInfo {
+        ClientInfo(
+            name: Brand.appName,
+            version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",
+            label: PushIdentity.clientLabel(deviceName: UIDevice.current.name, deviceID: deviceID))
+    }
+
+    /// The sample computer (`SampleComputer`): a made-up computer inside the app.
+    nonisolated var isSample: Bool { SampleComputer.isSample(id) }
 
     // MARK: Connection
 
