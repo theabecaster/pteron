@@ -197,9 +197,11 @@ struct NotificationsPage: View {
     }
 }
 
-/// Settings → About: the version, the setup guide again, the licences, and Send Diagnostics.
+/// Settings → About: the version, the setup guide again, the licences, the privacy policy, and
+/// Send Diagnostics.
 struct AboutPage: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openURL) private var openURL
     let theme: TermTheme
     /// The file on its way to the share sheet.
     @State private var shared: DiagnosticsShare?
@@ -207,6 +209,9 @@ struct AboutPage: View {
     @State private var preparing = false
     /// The task that writes the file, so leaving About ends it.
     @State private var writing: Task<Void, Never>?
+
+    /// The privacy policy, in the public repository. App Review needs it reachable in the app.
+    static let privacyPolicy = URL(string: "https://github.com/theabecaster/pteron/blob/main/PRIVACY.md")
 
     static let diagnosticsFooter = "Shares a text file of connection events and crash reports. "
         + "It has no computer names or addresses, and it stays on this \(DeviceWord.current) unless you share it."
@@ -218,6 +223,10 @@ struct AboutPage: View {
                 // The first-run checklist again, for another computer or a second look.
                 Button("Setup Guide") { model.openGuide() }
                 NavigationLink(value: SettingsPage.acknowledgements) { Text("Acknowledgements") }
+                if let url = Self.privacyPolicy {
+                    Button("Privacy Policy") { openURL(url) }
+                        .accessibilityHint("Opens the privacy policy in the browser.")
+                }
             }
             .settingsRows(theme)
             // Evidence for a problem after the fact. Nothing is made or sent until this is tapped,
