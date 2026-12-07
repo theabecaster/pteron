@@ -52,15 +52,18 @@ final class SampleAgent: SampleProgram {
     private var line = SampleInputLine()
     private let cwd: String
     /// The transcript the pane opens with.
-    private let transcript: [String]
+    let transcript: [String]
+    /// How it starts, as `init` got it.
+    let opening: Start
     /// The canned answers to what is typed, in turn.
-    private let replies: [Run]
+    let replies: [Run]
     private var nextReply = 0
     /// Ticks per second (`SamplePane.tickInterval`).
     static let rate = 10.0
 
     var process: String { "agent" }
-    var title: String { "agent" }
+    /// The pane's title: the task, as an agent titles its pane.
+    let title: String
     var animating: Bool {
         if case .working = phase { return true }
         return false
@@ -68,9 +71,11 @@ final class SampleAgent: SampleProgram {
 
     /// Opens with `transcript`, then `start`: a run under way, a question, or a finished task
     /// (with the status `done`).
-    init(cwd: String, transcript: [String], start: Start, replies: [Run]) {
+    init(cwd: String, title: String, transcript: [String], start: Start, replies: [Run]) {
         self.cwd = cwd
+        self.title = title
         self.transcript = transcript
+        opening = start
         self.replies = replies
         switch start {
         case .working(let run):

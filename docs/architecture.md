@@ -556,6 +556,8 @@ Tailscale can try the whole app: App Review uses it, and the store screenshots c
   Notification Settings has no row for it), the connection log, `NetworkWatch` and route news,
   the reconnect budget, Ports, file trees, and a remembered tab (`lastSelection`, `recentTabs`).
   A tapped `localhost` link in its panes says it has no pages (`PanePorts.Route.sample`).
+  Nor a system: `server.version` gives platform `unknown`, so the sidebar draws the plain
+  computer glyph, as for a computer of a system the app doesn't know.
 - **What sees it:** everything else, as any computer: the sidebar, tab mode, the palette, the
   board, the widgets' snapshot and the watch. Enter and Interrupt from the watch reach it
   through its live connection, or a short one over the same `SampleRex` (`actionChannel`).

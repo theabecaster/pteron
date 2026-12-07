@@ -18,15 +18,16 @@ import Foundation
 /// ## What it holds
 ///
 /// Three sessions of a made-up TypeScript project, in this order:
-/// - `web-app`: tabs `agent` (an agent at work, then a question with three choices),
+/// - `web-app`: tabs `filters` (an agent at work, then a question with three choices),
 ///   `dev` (a dev server's log beside a shell) and `tests` (an agent that is done);
-/// - `api`: tabs `agent` (an agent that needs permission) and `shell`;
+/// - `api`: tabs `auth` (an agent that needs permission) and `shell`;
 /// - `notes`: one tab, `shell`.
 ///
 /// `sessions` lists them with their tabs and panes; `find(session:tab:)` gives one tab. The
-/// agents' status is a program status record with `app` "agent": `blocked` with `kind`
+/// agents' status is a program status record with `app` "Agent": `blocked` with `kind`
 /// "question" or "permission" while they wait, `working` while they work, `done` when done.
-/// Ids are fixed for a fresh sample (`session:1`, `window:2`, `block:3`, …) and change on
+/// The server reports platform `unknown`, so the app treats it as a computer of no system it
+/// knows. Ids are fixed for a fresh sample (`session:1`, `window:2`, `block:3`, …) and change on
 /// `reset()`: read them from `sessions` rather than writing them down. The user can make, split, close, rename and
 /// move sessions, tabs and panes; new panes run the sample shell.
 ///

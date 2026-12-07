@@ -21,8 +21,8 @@ final class SampleStreamTests: XCTestCase {
         let current = await eventually { sink.isCurrent }
         XCTAssertTrue(current, "the fence never came down")
         XCTAssertTrue(sink.snapshots.last?.contains("This week") == true, "the screen read misses the opening command")
-        XCTAssertEqual(sink.resizes.first?.cols, 120)
-        XCTAssertEqual(sink.resizes.first?.rows, 36)
+        XCTAssertEqual(sink.resizes.first?.cols, 200)
+        XCTAssertEqual(sink.resizes.first?.rows, 50)
         XCTAssertTrue(stream.ghosttySnapshotFailed, "the sample sends no Ghostty snapshot")
 
         // Two writes in a row: the first is answered, so the second is not held behind it.
@@ -65,7 +65,7 @@ final class SampleStreamTests: XCTestCase {
         XCTAssertEqual(size.str("owner"), me)
 
         try await c.call("session.disown_block", ["session_id": notes.sessionID, "block_ids": notes.blockIDs])
-        let back = await eventually { sink.resizes.last.map { $0.cols == 120 && $0.rows == 36 && $0.owner == nil } == true }
+        let back = await eventually { sink.resizes.last.map { $0.cols == 200 && $0.rows == 50 && $0.owner == nil } == true }
         XCTAssertTrue(back, "disown did not give the pane its own size back")
     }
 
@@ -74,7 +74,7 @@ final class SampleStreamTests: XCTestCase {
     func testAgentStatusEventsWhileStreamed() async throws {
         h = SampleHarness()
         let c = try await h.connect()
-        let web = try h.tab("web-app", "agent")
+        let web = try h.tab("web-app", "filters")
         let block = web.blockIDs[0]
         let (stream, sink) = try await h.stream(c, web)
         _ = await eventually { sink.isCurrent }
@@ -84,7 +84,7 @@ final class SampleStreamTests: XCTestCase {
         XCTAssertTrue(asked, "the agent never asked")
         let record = try XCTUnwrap(h.blockEvents("program_status_changed", block: block).last?.obj("record"))
         XCTAssertEqual(ProgramStatus(record).state, "blocked")
-        XCTAssertEqual(ProgramStatus(record).app, "agent")
+        XCTAssertEqual(ProgramStatus(record).app, "Agent")
         XCTAssertTrue(sink.shown.contains("Yes, on both layouts"))
         _ = await eventually { self.h.sample.isIdle }
         XCTAssertTrue(h.sample.isIdle, "a timer runs while the agent only waits")
@@ -103,7 +103,7 @@ final class SampleStreamTests: XCTestCase {
     func testIdleAfterDataSocketCloses() async throws {
         h = SampleHarness(timeScale: 1)
         let c = try await h.connect()
-        let api = try h.tab("api", "agent")
+        let api = try h.tab("api", "auth")
         let (stream, sink) = try await h.stream(c, api)
         _ = await eventually { sink.isCurrent }
         let quiet = await eventually { self.h.sample.isIdle }

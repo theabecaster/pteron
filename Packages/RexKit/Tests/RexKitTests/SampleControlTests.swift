@@ -30,7 +30,7 @@ final class SampleControlTests: XCTestCase {
         let listed = boot.obj("attach_all")?.arr("sessions") ?? []
         XCTAssertEqual(listed.compactMap { $0.str("label") }, ["web-app", "api", "notes"])
 
-        let expected = [("web-app", ["agent", "dev", "tests"]), ("api", ["agent", "shell"]), ("notes", ["shell"])]
+        let expected = [("web-app", ["filters", "dev", "tests"]), ("api", ["auth", "shell"]), ("notes", ["shell"])]
         for (s, (label, tabs)) in zip(listed, expected) {
             let attach = try await c.call("session.attach", ["session_id": s.str("session_id")!])
             let view = SessionView(try XCTUnwrap(attach.obj("view")))
@@ -54,7 +54,7 @@ final class SampleControlTests: XCTestCase {
         let view = SessionView(try await c.call("session.view", ["session_id": dev.sessionID]).obj("view")!)
         let split = try XCTUnwrap(view.window(dev.windowID)?.layout?.splits.first)
         XCTAssertEqual(split.direction, "horizontal")
-        XCTAssertEqual(split.ratio, 0.55, accuracy: 0.001)
+        XCTAssertEqual(split.ratio, 0.5, accuracy: 0.001, "even, so both halves stay legible beside an iPad's sidebar")
     }
 
     func testUnknownMethodIsNotFound() async throws {
@@ -70,14 +70,14 @@ final class SampleControlTests: XCTestCase {
         }
         // The connection stays up, and the next call is answered.
         let version = try await c.call("server.version")
-        XCTAssertEqual(version.str("platform"), "macos")
+        XCTAssertEqual(version.str("platform"), "unknown")
     }
 
     /// Every layout change answers once, bumps the session's revision, says so in an event, and
     /// the events of a connection are numbered with no gap.
     func testLayoutOpsUpdateViewRevisionAndSeq() async throws {
         let c = try await h.connect()
-        let web = try h.tab("web-app", "agent")
+        let web = try h.tab("web-app", "filters")
         let sid = web.sessionID
         var revision = try await view(c, sid).revision
 
@@ -210,15 +210,15 @@ final class SampleControlTests: XCTestCase {
             m.title = try await c.blockCall("com.superlogical.terminal.title", session: tab.sessionID, block: tab.blockIDs[0]).str("title")
             return m
         }
-        let api = try h.tab("api", "agent")
+        let api = try h.tab("api", "auth")
         var m = try await meta(api)
         XCTAssertEqual(m.topStatus?.state, "blocked")
         XCTAssertEqual(m.waitingWhy, "permission")
-        XCTAssertEqual(m.topStatus?.app, "agent")
+        XCTAssertEqual(m.topStatus?.app, "Agent")
         XCTAssertNil(m.agentKind, "no product's agent is named")
         XCTAssertEqual(m.foreground, "agent")
 
-        m = try await meta(try h.tab("web-app", "agent"))
+        m = try await meta(try h.tab("web-app", "filters"))
         XCTAssertEqual(m.topStatus?.state, "working")
         m = try await meta(try h.tab("web-app", "tests"))
         XCTAssertEqual(m.topStatus?.state, "done")
@@ -258,8 +258,8 @@ final class SampleControlTests: XCTestCase {
         a.disconnect()
         _ = await eventually { self.h.blockOwnerChanges(1).count == 2 }
         size = try await b.blockCall("com.superlogical.terminal.size", session: notes.sessionID, block: notes.blockIDs[0])
-        XCTAssertEqual(size.int("columns"), 120)
-        XCTAssertEqual(size.int("rows"), 36)
+        XCTAssertEqual(size.int("columns"), 200)
+        XCTAssertEqual(size.int("rows"), 50)
         XCTAssertNil(size.str("owner"))
     }
 
@@ -269,7 +269,7 @@ final class SampleControlTests: XCTestCase {
         let notes = try h.tab("notes", "shell")
         let pane = try XCTUnwrap(h.world.panes[notes.blockIDs[0]])
         // Drawn before the resize, so the screen has to follow every change of size.
-        XCTAssertEqual(pane.screen.cols, 120)
+        XCTAssertEqual(pane.screen.cols, 200)
         try await a.call("session.own_block", ["session_id": notes.sessionID, "block_ids": notes.blockIDs, "mode": "take"])
         try await a.blockCall("com.superlogical.terminal.resize", session: notes.sessionID, block: notes.blockIDs[0],
                               args: ["columns": 50, "rows": 20])
@@ -277,10 +277,10 @@ final class SampleControlTests: XCTestCase {
         XCTAssertEqual(pane.screen.rows, 20)
 
         a.disconnect()
-        let back = await eventually { pane.screen.cols == 120 && pane.screen.rows == 36 }
+        let back = await eventually { pane.screen.cols == 200 && pane.screen.rows == 50 }
         XCTAssertTrue(back, "the screen kept the departed owner's size: \(pane.screen.cols)x\(pane.screen.rows)")
         let size = try await b.blockCall("com.superlogical.terminal.size", session: notes.sessionID, block: notes.blockIDs[0])
-        XCTAssertEqual(size.int("columns"), 120)
+        XCTAssertEqual(size.int("columns"), 200)
     }
 
     func testResetRestoresContentAndKeepsTheConnection() async throws {
@@ -312,7 +312,7 @@ final class SampleControlTests: XCTestCase {
 
     func testStopAllEndsConnectionsAndTimers() async throws {
         let c = try await h.connect()
-        let web = try h.tab("web-app", "agent")
+        let web = try h.tab("web-app", "filters")
         let (_, sink) = try await h.stream(c, web)
         _ = await eventually { sink.isCurrent }
         h.sample.stopAll()

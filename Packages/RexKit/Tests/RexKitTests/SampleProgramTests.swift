@@ -26,7 +26,7 @@ final class SampleProgramTests: XCTestCase {
         XCTAssertEqual(sh.process, "zsh")
         XCTAssertTrue(screen.text(trim: true).hasSuffix("~/code/web-app main ❯"), screen.text(trim: true))
 
-        XCTAssertTrue(type("ls", sh, screen).contains("README.md  package.json  src  tsconfig.json"))
+        XCTAssertTrue(type("ls", sh, screen).contains("README.md      package.json   src            tsconfig.json"))
         XCTAssertTrue(type("pwd", sh, screen).contains("/Users/sample/code/web-app"))
         XCTAssertTrue(type("echo \"hi there\"", sh, screen).contains("hi there"))
         XCTAssertTrue(type("whoami", sh, screen).contains("sample"))
@@ -34,7 +34,8 @@ final class SampleProgramTests: XCTestCase {
         XCTAssertTrue(type("cat src", sh, screen).contains("cat: src: Is a directory"))
         XCTAssertTrue(type("cat nope.txt", sh, screen).contains("cat: nope.txt: No such file or directory"))
         XCTAssertTrue(type("git status", sh, screen).contains("modified:   src/lib/date.ts"))
-        XCTAssertTrue(type("git log", sh, screen).contains("(HEAD -> main) Show task counts in the sidebar"))
+        XCTAssertTrue(type("git log", sh, screen).contains("(HEAD -> main) Show task counts"))
+        XCTAssertTrue(type("npm test", sh, screen).contains("Tests  42 passed (42)"))
         XCTAssertTrue(type("frobnicate --now", sh, screen).contains("zsh: command not found: frobnicate"))
         XCTAssertTrue(type("rex", sh, screen).contains("Setup Guide"))
         XCTAssertTrue(type("help", sh, screen).contains("This shell knows a few commands"))
@@ -42,10 +43,11 @@ final class SampleProgramTests: XCTestCase {
 
         _ = type("cd src/lib", sh, screen)
         XCTAssertEqual(sh.title, "~/code/web-app/src/lib")
-        XCTAssertTrue(type("ls", sh, screen).contains("date.test.ts  date.ts"))
+        XCTAssertTrue(type("ls", sh, screen).contains("date.test.ts  date.ts       sort.test.ts  sort.ts"))
         XCTAssertTrue(type("cd nowhere", sh, screen).contains("cd: no such file or directory: nowhere"))
         _ = type("cd ~/notes", sh, screen)
         XCTAssertTrue(type("git status", sh, screen).contains("fatal: not a git repository"))
+        XCTAssertTrue(type("npm test", sh, screen).contains("Missing script"))
         XCTAssertTrue(screen.text(trim: true).hasSuffix("~/notes ❯"), "no branch outside a repo")
         _ = type("cd", sh, screen)
         XCTAssertEqual(sh.title, "~")
@@ -74,7 +76,7 @@ final class SampleProgramTests: XCTestCase {
         let (_, screen) = shell("~/notes", opening: ["cat todo.md"])
         let text = screen.text(trim: true)
         XCTAssertTrue(text.hasPrefix("~/notes ❯ cat todo.md"), text)
-        XCTAssertTrue(text.contains("- [ ] Rate limits for the API"))
+        XCTAssertTrue(text.contains("- [ ] Token expiry for the API"))
         XCTAssertTrue(text.hasSuffix("~/notes ❯"))
     }
 
@@ -99,7 +101,7 @@ final class SampleProgramTests: XCTestCase {
         XCTAssertEqual(agent.status?.state, "working")
         while agent.animating { agent.tick(screen) }
         XCTAssertEqual(agent.status?.state, "done")
-        XCTAssertTrue(screen.text(trim: true).contains("shows on both"))
+        XCTAssertTrue(screen.text(trim: true).contains("both layouts, and all 44 tests pass"))
 
         // A follow-up is answered from the replies.
         agent.input(SampleKey.parse("thanks\r"), screen)
@@ -134,6 +136,66 @@ final class SampleProgramTests: XCTestCase {
         XCTAssertTrue(full.contains("0123456789abc"))
         screen.resize(cols: 20, rows: 5)
         XCTAssertEqual(screen.text(trim: true), "0123456789abc\n›")
+    }
+
+    /// `ls` lays names out in columns down, as many as fit the pane.
+    func testListingFitsThePane() {
+        let names = ["README.md", "package.json", "src/", "tsconfig.json"]
+        XCTAssertEqual(SampleShell.columns(names, width: 80).map(SampleLine.strip),
+                       ["README.md      package.json   src            tsconfig.json"])
+        XCTAssertEqual(SampleShell.columns(names, width: 42).map(SampleLine.strip),
+                       ["README.md      src", "package.json   tsconfig.json"])
+        XCTAssertEqual(SampleShell.columns(names, width: 10).count, 4)
+    }
+
+    /// Every line the sample writes fits `SampleContent.width` cells, so none wraps in the
+    /// middle of a word in a pane of the folded Duo or half an iPad: the dev server's log,
+    /// every agent's transcript, run, question and spinner, and every shell command's output in
+    /// every folder.
+    func testEveryAuthoredLineFitsANarrowPane() {
+        let limit = SampleContent.width
+        var lines: [(String, String)] = SampleContent.devLog.map { ("dev log", $0) }
+
+        func add(_ run: SampleAgent.Run, _ name: String) {
+            for step in run.steps {
+                // The spinner's line: glyph, label, then "(12s · esc to stop)".
+                lines.append(("\(name) spinner", "⠋ ‹b›\(step.spinner)‹/› ‹k›(12s · esc to stop)‹/›"))
+                lines += step.commit.map { ("\(name) run", $0) }
+            }
+            if case .ask(let q) = run.end { add(q, name) }
+        }
+        func add(_ q: SampleAgent.Question, _ name: String) {
+            lines += q.header.map { ("\(name) question", $0) }
+            lines += q.choices.enumerated().map { ("\(name) choice", "  › \($0.offset + 1). \($0.element)") }
+            for a in q.answers { add(a, name) }
+        }
+        for (name, agent) in [("filters", SampleContent.webAppAgent()), ("auth", SampleContent.apiAgent()),
+                              ("tests", SampleContent.testsAgent())] {
+            lines += agent.transcript.map { (name, $0) }
+            switch agent.opening {
+            case .working(let run): add(run, name)
+            case .asking(let q): add(q, name)
+            case .done: break
+            }
+            for r in agent.replies { add(r, name) }
+        }
+
+        let screen = SampleScreen(cols: limit, rows: 24)
+        for folder in SampleFiles.folders.keys.sorted() {
+            let sh = SampleShell(cwd: folder)
+            lines.append(("prompt", SampleLine.strip(sh.prompt) + "git status"))
+            var commands = ["help", "ls", "pwd", "date", "whoami", "uname", "uname -a", "rex", "git status", "git log",
+                            "git push", "npm test", "npm run build", "cat x", "cd x", "x"]
+            commands += (SampleFiles.folders[folder] ?? []).map { "cat " + $0.replacingOccurrences(of: "/", with: "") }
+            for c in commands {
+                lines += sh.run(c, screen).map { ("\(folder) \(c)", $0.markup) }
+            }
+        }
+
+        for (place, line) in lines {
+            XCTAssertLessThanOrEqual(SampleLine(line).width(limit), limit, "\(place): \(SampleLine.strip(line))")
+        }
+        XCTAssertGreaterThanOrEqual(SampleContent.devLog.count, 30, "the log fills the pane")
     }
 
     func testContentIsSmallAndGeneric() {

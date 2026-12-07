@@ -81,8 +81,9 @@ final class SampleWorld {
     /// Every wait of the sample is this many times as long: 1 in the app, less in tests.
     let timeScale: Double
 
-    /// A window's grid, in cells, for the panes' sizes when nobody owns them.
-    static let windowGrid = (cols: 120.0, rows: 36.0)
+    /// A window's grid, in cells, for the panes' sizes when nobody owns them: a laptop's Rex
+    /// window at its usual text size.
+    static let windowGrid = (cols: 200.0, rows: 50.0)
     static let undoLife: TimeInterval = 60
 
     init(timeScale: Double = 1) {

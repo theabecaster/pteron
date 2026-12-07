@@ -99,7 +99,8 @@ final class SampleShell: SampleProgram {
             return [
                 SampleLine("This shell knows a few commands:"),
                 SampleLine("  ‹b›ls‹/›  ‹b›cd‹/›  ‹b›pwd‹/›  ‹b›cat‹/›  ‹b›echo‹/›  ‹b›date‹/›  ‹b›clear‹/›"),
-                SampleLine("  ‹b›whoami‹/›  ‹b›uname‹/›  ‹b›git status‹/›  ‹b›git log‹/›  ‹b›rex‹/›"),
+                SampleLine("  ‹b›whoami‹/›  ‹b›uname‹/›  ‹b›rex‹/›  ‹b›npm test‹/›"),
+                SampleLine("  ‹b›git status‹/›  ‹b›git log‹/›"),
             ]
         case "ls":
             let target = args.first { !$0.hasPrefix("-") }
@@ -107,8 +108,7 @@ final class SampleShell: SampleProgram {
             guard let entries = SampleFiles.list(path) else {
                 return [SampleLine("ls: \(SampleInputLine.escape(target ?? path)): No such file or directory")]
             }
-            let names = entries.map { $0.hasSuffix("/") ? "‹b›‹u›\(String($0.dropLast()))‹/›" : $0 }
-            return [SampleLine(names.joined(separator: "  "))]
+            return Self.columns(entries, width: screen.cols).map(SampleLine.init)
         case "pwd":
             return [SampleLine(SampleFiles.absolute(cwd))]
         case "cd":
@@ -140,23 +140,53 @@ final class SampleShell: SampleProgram {
         case "whoami":
             return [SampleLine(SampleFiles.user)]
         case "uname":
-            return [SampleLine(args.contains("-a") ? "Darwin sample.local 25.1.0 Darwin Kernel Version 25.1.0 arm64" : "Darwin")]
+            return [SampleLine(args.contains("-a") ? "Darwin sample.local 25.1.0 arm64" : "Darwin")]
         case "git":
             return git(args)
         case "rex":
             return [
-                SampleLine("Rex runs on your own computer and keeps sessions like these."),
-                SampleLine("This is a sample computer. To use your own, set it up from the"),
-                SampleLine("Setup Guide."),
+                SampleLine("Rex runs on your own computer and keeps"),
+                SampleLine("sessions like these. This is a sample"),
+                SampleLine("computer. To use your own, set it up"),
+                SampleLine("from the Setup Guide."),
             ]
+        case "npm":
+            guard args.first == "test" || args.first == "t" else {
+                return [SampleLine("Only ‹b›npm test‹/› runs here.")]
+            }
+            guard let repo = SampleFiles.repo(of: cwd), let out = SampleFiles.npmTest(repo) else {
+                return [SampleLine("‹r›npm error‹/› Missing script: \"test\"")]
+            }
+            return out.map(SampleLine.init)
         default:
             return [SampleLine("zsh: command not found: \(SampleInputLine.escape(name))")]
         }
     }
 
+    /// Names laid out as `ls` lays them out: in columns down, as many as fit `width` cells,
+    /// folders in bold blue.
+    static func columns(_ names: [String], width: Int) -> [String] {
+        guard !names.isEmpty else { return [] }
+        let plain = names.map { $0.hasSuffix("/") ? String($0.dropLast()) : $0 }
+        let column = (plain.map(\.count).max() ?? 0) + 2
+        let across = max(1, min(names.count, (width + 2) / column))
+        let down = (names.count + across - 1) / across
+        return (0..<down).map { row in
+            var line = ""
+            for c in 0..<across {
+                let i = c * down + row
+                guard i < names.count else { break }
+                let shown = names[i].hasSuffix("/") ? "‹b›‹u›\(plain[i])‹/›" : plain[i]
+                let last = c == across - 1 || i + down >= names.count
+                line += last ? shown : shown + String(repeating: " ", count: column - plain[i].count)
+            }
+            return line
+        }
+    }
+
     private func git(_ args: [String]) -> [SampleLine] {
         guard let repo = SampleFiles.repo(of: cwd) else {
-            return [SampleLine("fatal: not a git repository (or any of the parent directories): .git")]
+            return [SampleLine("fatal: not a git repository")]
         }
         switch args.first {
         case "status":
@@ -166,7 +196,8 @@ final class SampleShell: SampleProgram {
         case nil:
             return [SampleLine("usage: git status | git log")]
         default:
-            return [SampleLine("git: '\(SampleInputLine.escape(args[0]))' is not available here. Try git status or git log.")]
+            return [SampleLine("git: '\(SampleInputLine.escape(args[0]))' is not available here."),
+                    SampleLine("Try git status or git log.")]
         }
     }
 }

@@ -11,14 +11,14 @@ enum SampleFiles {
         "~": ["code/", "notes/"],
         "~/code": ["api/", "web-app/"],
         "~/code/web-app": ["README.md", "package.json", "src/", "tsconfig.json"],
-        "~/code/web-app/src": ["App.tsx", "api/", "components/", "lib/", "main.tsx"],
-        "~/code/web-app/src/api": ["tasks.ts"],
-        "~/code/web-app/src/components": ["TaskFilters.tsx", "TaskItem.tsx", "TaskList.test.tsx", "TaskList.tsx"],
-        "~/code/web-app/src/lib": ["date.test.ts", "date.ts"],
+        "~/code/web-app/src": ["App.tsx", "api/", "lib/", "main.tsx", "ui/"],
+        "~/code/web-app/src/api": ["tasks.test.ts", "tasks.ts"],
+        "~/code/web-app/src/ui": ["TaskFilters.tsx", "TaskItem.test.tsx", "TaskItem.tsx", "TaskList.test.tsx", "TaskList.tsx"],
+        "~/code/web-app/src/lib": ["date.test.ts", "date.ts", "sort.test.ts", "sort.ts"],
         "~/code/api": ["README.md", "package.json", "src/", "tests/", "tsconfig.json"],
-        "~/code/api/src": ["db.ts", "index.ts", "routes/"],
+        "~/code/api/src": ["auth.ts", "db.ts", "index.ts", "routes/"],
         "~/code/api/src/routes": ["tasks.ts", "users.ts"],
-        "~/code/api/tests": ["tasks.test.ts"],
+        "~/code/api/tests": ["auth.test.ts", "tasks.test.ts", "users.test.ts"],
         "~/notes": ["ideas.md", "todo.md"],
     ]
 
@@ -32,7 +32,7 @@ enum SampleFiles {
             "‹b›## Develop‹/›",
             "",
             "    npm install",
-            "    npm run dev     ‹k›# http://localhost:5173‹/›",
+            "    npm run dev  ‹k›# http://localhost:5173‹/›",
             "    npm test",
         ],
         "~/code/web-app/package.json": [
@@ -46,10 +46,11 @@ enum SampleFiles {
             "}",
         ],
         "~/code/web-app/src/lib/date.ts": [
-            "‹m›export function‹/› ‹u›dueWithin‹/›(task: Task, days: number) {",
+            "‹m›export function‹/› ‹u›dueWithin‹/›(",
+            "  task: Task, days: number) {",
             "  ‹m›if‹/› (!task.dueDate) ‹m›return false‹/›",
-            "  ‹m›const‹/› limit = addDays(startOfDay(‹m›new‹/› Date()), days)",
-            "  ‹m›return‹/› task.dueDate <= limit",
+            "  ‹m›const‹/› end = addDays(today(), days)",
+            "  ‹m›return‹/› task.dueDate <= end",
             "}",
         ],
         "~/code/api/README.md": [
@@ -57,7 +58,7 @@ enum SampleFiles {
             "",
             "The task list's HTTP API.",
             "",
-            "    npm run dev      ‹k›# http://localhost:8080‹/›",
+            "    npm run dev  ‹k›# http://localhost:8080‹/›",
             "    npm run db:migrate",
             "    npm test",
         ],
@@ -66,7 +67,7 @@ enum SampleFiles {
             "",
             "- [x] Ship the task list redesign",
             "- [ ] Due-date filter ‹k›(agent is on it)‹/›",
-            "- [ ] Rate limits for the API",
+            "- [ ] Token expiry for the API",
             "- [ ] Write the release notes",
         ],
         "~/notes/ideas.md": [
@@ -120,6 +121,27 @@ enum SampleFiles {
         path == "~" ? home : path.hasPrefix("~/") ? home + path.dropFirst(1) : path
     }
 
+    // MARK: Tests
+
+    /// The web app's test files and how many tests each holds: 42 in all.
+    static let webAppTests: [(path: String, tests: Int)] = [
+        ("src/lib/date.test.ts", 12), ("src/lib/sort.test.ts", 6), ("src/api/tasks.test.ts", 12),
+        ("src/ui/TaskItem.test.tsx", 4), ("src/ui/TaskList.test.tsx", 8),
+    ]
+
+    /// The API's test files: 31 in all.
+    static let apiTests: [(path: String, tests: Int)] = [
+        ("tests/auth.test.ts", 8), ("tests/tasks.test.ts", 14), ("tests/users.test.ts", 9),
+    ]
+
+    /// What `npm test` prints in a project, or nil outside one.
+    static func npmTest(_ repo: String) -> [String]? {
+        let (name, files, time) = repo == "~/code/web-app" ? ("web-app@0.4.2", webAppTests, "1.21s")
+            : repo == "~/code/api" ? ("api@0.3.0", apiTests, "0.94s") : ("", [], "")
+        guard !files.isEmpty else { return nil }
+        return ["", "‹k›> \(name) test‹/›", "‹k›> testrun‹/›", ""] + SampleContent.testRun(files, duration: time).map { " " + $0 } + [""]
+    }
+
     // MARK: Git
 
     static let repos = ["~/code/web-app", "~/code/api"]
@@ -135,7 +157,7 @@ enum SampleFiles {
             return [
                 "On branch main",
                 "Changes not staged for commit:",
-                "  ‹r›modified:   src/components/TaskFilters.tsx‹/›",
+                "  ‹r›modified:   src/ui/TaskFilters.tsx‹/›",
                 "  ‹r›modified:   src/lib/date.ts‹/›",
                 "",
                 "Untracked files:",
@@ -147,10 +169,12 @@ enum SampleFiles {
 
     static func gitLog(_ repo: String) -> [String] {
         let commits = repo == "~/code/web-app"
-            ? [("a1c9e42", "Show task counts in the sidebar"), ("7d03b18", "Move date helpers into lib/date"),
-               ("e52f6a0", "Add the empty state to the task list"), ("4b81c3d", "Set up the project")]
-            : [("c8e1f07", "Return 404 for a missing task"), ("91ad3b2", "Add the users route"),
-               ("5f2c6e9", "Store tasks in the database"), ("0b7d4a1", "Set up the project")]
+            ? [("a1c9e42", "Show task counts"), ("7d03b18", "Move date helpers to lib/"),
+               ("e52f6a0", "Add the task list's empty state"), ("3f9b2d7", "Sort tasks by due date"),
+               ("b60e1c5", "Add tags to tasks"), ("4b81c3d", "Set up the project")]
+            : [("c8e1f07", "Handle unknown ids"), ("2e7a9f3", "Check tokens on every route"),
+               ("91ad3b2", "Add the users route"), ("5f2c6e9", "Store tasks in the database"),
+               ("0b7d4a1", "Set up the project")]
         return commits.enumerated().map { i, c in
             "‹y›\(c.0)‹/› " + (i == 0 ? "‹y›(‹/›‹c›‹b›HEAD -> ‹/›‹g›‹b›main‹/›‹y›)‹/› " : "") + c.1
         }

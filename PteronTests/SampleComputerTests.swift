@@ -79,7 +79,66 @@ import Testing
         let s = try await synced(m)
         #expect(s.config.url == SampleRex.address)
         #expect(s.sessions.map(\.label) == SampleComputer.sessions)
-        #expect(s.views[s.sessions[0].id]?.windows.map(\.label) == ["agent", "dev", "tests"])
+        #expect(s.views[s.sessions[0].id]?.windows.map(\.label) == ["filters", "dev", "tests"])
+        m.removeSample()
+    }
+
+    /// The sample names no system the app knows: the sidebar draws the plain computer glyph,
+    /// not a Mac's, and nothing made for a system (Beacon) is offered.
+    @Test func theSampleIsAComputerOfNoKnownSystem() async throws {
+        let (prefs, _) = try prefs()
+        prefs.sampleComputer = true
+        let m = model(prefs, start: true)
+        m.sceneVisible()
+        let s = try await synced(m)
+        for _ in 0..<200 where s.platform == nil { try await Task.sleep(for: .milliseconds(25)) }
+        #expect(s.platform == "unknown")
+        #expect(MachineGlyph.symbol(platform: s.platform) == "desktopcomputer")
+        #expect(!HelperOffer.installable(platform: s.platform))
+        m.removeSample()
+    }
+
+    /// The dev tab's two panes show side by side where Rex's layout keeps both legible, as for
+    /// any computer (`SplitGeometry.legible`): an 11-inch iPad upright beside the sidebar and
+    /// the Duo's open screen. A phone's narrow screen shows one at a time.
+    @Test func theDevTabSplitsWhereBothPanesStayLegible() async throws {
+        let (prefs, _) = try prefs()
+        prefs.sampleComputer = true
+        let m = model(prefs, start: true)
+        m.sceneVisible()
+        let s = try await synced(m)
+        let dev = try #require(s.views[s.sessions[0].id]?.windows.first { $0.label == "dev" })
+        let rects = try #require(dev.layout).leaves.map(\.rect)
+        #expect(rects.count == 2)
+        let font = Prefs.defaultFontSize
+        let iPad = CGSize(width: 834 - SidebarWidth.standard, height: 1100)
+        // The open Duo's window (`DuoSimulation.postures`, unfolded) less its trailing inset.
+        let duoOpen = CGSize(width: 951 - 84 - SidebarWidth.standard, height: 640)
+        let folded = CGSize(width: 420, height: 800)
+        #expect(SplitGeometry.legible(rects, canvas: iPad, fontSize: font))
+        #expect(SplitGeometry.legible(rects, canvas: duoOpen, fontSize: font))
+        #expect(!SplitGeometry.legible(rects, canvas: folded, fontSize: font))
+        m.removeSample()
+    }
+
+    /// Agents mode names an agent by the app it reports, then the pane's title: the sample's
+    /// read as a name and a task, never "agent" twice.
+    @Test func theSamplesAgentsReadAsANameAndATask() async throws {
+        let (prefs, _) = try prefs()
+        prefs.sampleComputer = true
+        let m = model(prefs, start: true)
+        m.sceneVisible()
+        let s = try await synced(m)
+        var rows: [(app: String?, title: String?)] = []
+        for _ in 0..<200 {
+            let blocks = s.views.values.flatMap { $0.windows.flatMap(\.allBlocks) }
+            rows = blocks.compactMap { b in s.meta[b.id].flatMap { meta in meta.topStatus.map { ($0.app, meta.title) } } }
+            if rows.count == 3, rows.allSatisfy({ $0.title != nil }) { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(rows.count == 3)
+        #expect(rows.allSatisfy { $0.app == "Agent" })
+        #expect(Set(rows.compactMap(\.title)) == ["Due-date filter", "Token expiry", "Flaky date tests"])
         m.removeSample()
     }
 

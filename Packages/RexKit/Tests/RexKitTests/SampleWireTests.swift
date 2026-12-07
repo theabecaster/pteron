@@ -99,7 +99,7 @@ final class SampleWireTests: XCTestCase {
     func testSampleMatchesFixtures() async throws {
         let c = try await h.connect(bootstrap: false)
         let dev = try h.tab("web-app", "dev")
-        let api = try h.tab("api", "agent")
+        let api = try h.tab("api", "auth")
         func block(_ m: String, _ tab: SampleRex.Tab, _ args: JSONObject = [:]) async throws -> JSONObject {
             try await c.blockCall("com.superlogical.terminal." + m, session: tab.sessionID, block: tab.blockIDs[0], args: args)
         }
@@ -133,7 +133,10 @@ final class SampleWireTests: XCTestCase {
             "session_id": dev.sessionID, "block_id": dev.blockIDs[0], "data_ref_id": "terminal", "subprotocol": "rex.data.terminal.v1",
         ]), "data.connect")
 
-        // The decoders read the sample's own answers as the fixtures'.
+        // The decoders read the sample's own answers as the fixtures'. Its platform is no
+        // system the app knows, so it gets the plain computer glyph and no Beacon offer.
+        let sampleID = ServerIdentity(status: nil, version: try await c.call("server.version"), whoami: nil, sessions: nil, clients: nil)
+        XCTAssertEqual(sampleID.platform, .other)
         let v = SessionView(attached.obj("view")!)
         XCTAssertEqual(v.windows.first(where: { $0.id == dev.windowID })?.layout?.leaves.map(\.id), dev.blockIDs)
         let catalog = CreatorCatalog(try await c.call("block_creator.list"))

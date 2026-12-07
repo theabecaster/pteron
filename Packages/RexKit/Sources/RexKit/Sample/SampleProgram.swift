@@ -61,7 +61,9 @@ struct SampleStatus: Equatable, Sendable {
 
     static let recordID = "agent"
     /// The app id the sample's agents report: generic, so no product's mark shows for them.
-    static let app = "agent"
+    /// The app shows an agent it doesn't know by this name (Agents mode, the board, the watch),
+    /// so it is written as a name.
+    static let app = "Agent"
 
     var record: JSONObject {
         var r: JSONObject = ["id": Self.recordID, "state": state, "app": Self.app, "msg": msg]

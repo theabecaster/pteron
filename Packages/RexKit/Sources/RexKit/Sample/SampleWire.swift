@@ -92,6 +92,9 @@ enum SampleWire {
     }
 
     static var hosts: JSONObject { ["hosts": [["id": hostID, "label": "sample", "endpoints": [String]()] as JSONObject]] }
-    static var version: JSONObject { ["version": "1.0.0", "platform": "macos"] }
+    /// No system the app knows: the sample is no Mac, Linux or Windows computer, so the app
+    /// draws its plain computer glyph and offers nothing made for a system (Beacon, the Mac's
+    /// paths), as for a computer it doesn't know.
+    static var version: JSONObject { ["version": "1.0.0", "platform": "unknown"] }
     static var whoami: JSONObject { ["account": SampleFiles.user, "principal": ["kind": "peer"] as JSONObject] }
 }
