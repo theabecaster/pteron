@@ -185,6 +185,29 @@ iPhone (Watch app → Available Apps, or by itself with Automatic App Install).
 in the environment (`source .asc.env`; the file is gitignored) and reads the key from
 `~/.appstoreconnect/private_keys/` (`ASC_KEY_ID` picks it).
 
+## App Store
+
+A store release needs, beyond a TestFlight build:
+
+- **Privacy manifests.** Each target carries its own `PrivacyInfo.xcprivacy`, picked up from its
+  folder by project.yml and copied to its bundle's root: `Pteron/Resources/`, `PteronWidgets/`,
+  `PteronWatch/` and `PteronWatchWidgets/`. The app's declares the required-reason APIs it uses
+  (user defaults, file timestamps, system boot time, disk space) and the data the push gateway
+  keeps (a device id and the computers' names, for app functionality, not linked, not
+  tracking). The extensions and the watch app declare none: their Release code uses none of
+  those APIs (the watch's `UserDefaults` reads are Debug only) and collects nothing.
+  - Code that starts using an API on Apple's required-reason list (in any target, RexKit,
+    RexGlance or the Ghostty framework) adds its category and reason to that target's manifest.
+  - Anything new the gateway stores, or anything else that leaves the device for a server of
+    ours, is added to the app's `NSPrivacyCollectedDataTypes`, to App Store Connect's App
+    Privacy answers, and to `PRIVACY.md`, in the same change.
+  - `plutil -lint` each manifest after an edit. Xcode's archive report (Organizer → Generate
+    Privacy Report) shows what the archive declares in all.
+- **Privacy policy.** `PRIVACY.md` at the repository root; Settings → About → Privacy Policy
+  opens it, and App Store Connect's Privacy Policy URL points to it. A change to it gets a new
+  effective date.
+- **Support URL.** `SUPPORT.md` at the repository root.
+
 ## Pteron Beacon (Mac, Linux and Windows)
 
 ```sh

@@ -237,6 +237,9 @@ Everything else is in Settings → Notifications:
 - **Beacons are checked.** The app checks each Beacon's identity before it trusts it, and warns
   you if a computer's Beacon changes. Beacon updates are signed and checked before they install.
 
+The full policy is in [PRIVACY.md](PRIVACY.md), and Settings → About → Privacy Policy opens it.
+For help, see [SUPPORT.md](SUPPORT.md).
+
 ## Troubleshooting
 
 **The app says it can't reach a computer, or it is "Out of range".**
