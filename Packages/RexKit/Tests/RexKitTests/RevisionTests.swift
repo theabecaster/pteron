@@ -255,7 +255,8 @@ final class RevisionTests: XCTestCase {
 
         // The phone fell 8 MiB of events behind.
         server.close(code: 1008, reason: "event backlog exceeded")
-        let back = await waitFor({ connects == 2 }, seconds: 6)
+        // The reconnect callback can land just after the connected one on a slow machine: wait for both.
+        let back = await waitFor({ connects == 2 && reconnected == 1 }, seconds: 6)
         XCTAssertTrue(back, "a 1008 for the backlog is retried like any other drop")
         XCTAssertEqual(c.state, .connected)
         XCTAssertEqual(reconnected, 1, "and the state is read again")
