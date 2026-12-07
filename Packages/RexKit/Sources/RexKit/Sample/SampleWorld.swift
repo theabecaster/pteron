@@ -195,8 +195,11 @@ final class SampleWorld {
         tickets = tickets.filter { $0.value.client != c.id }
         for s in dataSockets where s.clientID == c.id { s.serverClose(code: 1001) }
         for p in panes.values {
+            // Disowned first: the size it had comes from what this client asked for, so the
+            // screen sees the change back to the pane's own size.
+            let owned = p.disown(by: c.id)
             p.forget(client: c.id)
-            guard p.disown(by: c.id) else { continue }
+            guard owned else { continue }
             ownerChanged(p, owner: nil, previous: c.id, reason: "disconnect")
         }
         flushDirty()

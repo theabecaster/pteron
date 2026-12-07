@@ -263,6 +263,26 @@ final class SampleControlTests: XCTestCase {
         XCTAssertNil(size.str("owner"))
     }
 
+    func testScreenTakesBackItsOwnSizeWhenTheOwnerLeaves() async throws {
+        let a = try await h.connect()
+        let b = try await h.connect()
+        let notes = try h.tab("notes", "shell")
+        let pane = try XCTUnwrap(h.world.panes[notes.blockIDs[0]])
+        // Drawn before the resize, so the screen has to follow every change of size.
+        XCTAssertEqual(pane.screen.cols, 120)
+        try await a.call("session.own_block", ["session_id": notes.sessionID, "block_ids": notes.blockIDs, "mode": "take"])
+        try await a.blockCall("com.superlogical.terminal.resize", session: notes.sessionID, block: notes.blockIDs[0],
+                              args: ["columns": 50, "rows": 20])
+        XCTAssertEqual(pane.screen.cols, 50)
+        XCTAssertEqual(pane.screen.rows, 20)
+
+        a.disconnect()
+        let back = await eventually { pane.screen.cols == 120 && pane.screen.rows == 36 }
+        XCTAssertTrue(back, "the screen kept the departed owner's size: \(pane.screen.cols)x\(pane.screen.rows)")
+        let size = try await b.blockCall("com.superlogical.terminal.size", session: notes.sessionID, block: notes.blockIDs[0])
+        XCTAssertEqual(size.int("columns"), 120)
+    }
+
     func testResetRestoresContentAndKeepsTheConnection() async throws {
         let c = try await h.connect()
         let notes = try h.tab("notes", "shell")
