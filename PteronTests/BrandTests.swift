@@ -26,6 +26,11 @@ struct BrandTests {
         #expect(text.hasPrefix(Brand.appName + " uses the camera"))
     }
 
+    @Test func thePhotoLibraryPromptStartsWithTheName() throws {
+        let text = try #require(info("NSPhotoLibraryAddUsageDescription") as? String)
+        #expect(text.hasPrefix(Brand.appName + " adds an image"))
+    }
+
     @Test func theLaunchScreenShowsTheLaunchArt() throws {
         let screen = try #require(info("UILaunchScreen") as? [String: Any])
         #expect(screen["UIImageName"] as? String == LaunchArt.assetName)

@@ -39,6 +39,8 @@
 	<false/>
 	<key>NSCameraUsageDescription</key>
 	<string>$(APP_DISPLAY_NAME) uses the camera to scan the pairing code your computer shows, and to take a photo you send to a pane. Nothing else is recorded.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>$(APP_DISPLAY_NAME) adds an image or video to your photo library only when you choose to save it there.</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UIAppFonts</key>
