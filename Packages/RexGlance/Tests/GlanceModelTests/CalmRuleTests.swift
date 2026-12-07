@@ -262,8 +262,12 @@ import Testing
         for word in ["while !", "while true", "for _", "repeat {", "retry("] { #expect(!text.contains(word), "GlanceActions uses \(word)") }
         // The connection made for a wake is labelled without the device id.
         let model = try #require(try Self.sources(["Pteron/State/AppModel.swift"]).first).text
-        let made = try #require(model.range(of: "OneShotActionChannel("))
-        #expect(model[made.upperBound...].prefix(400).contains("PushIdentity.previewLabel("))
+        // Every short connection takes `previewClient`, and that client's label is the preview label.
+        let channels = model.components(separatedBy: "OneShotActionChannel(").dropFirst()
+        #expect(!channels.isEmpty)
+        for rest in channels { #expect(rest.prefix(200).contains("client: previewClient)"), "a short connection without previewClient") }
+        let client = try #require(model.range(of: "private var previewClient: ClientInfo {"))
+        #expect(model[client.upperBound...].prefix(400).contains("PushIdentity.previewLabel("))
         // The root view of a launch made in the background starts no server either.
         let app = try #require(try Self.sources(["Pteron/App/PteronApp.swift"]).first).text
         #expect(app.contains("if ScenePhases.appearedCounts(inBackground: UIApplication.shared.applicationState == .background) {\n                            model.sceneVisible()"))
