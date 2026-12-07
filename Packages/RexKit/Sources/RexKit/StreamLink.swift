@@ -170,10 +170,16 @@ extension RexControl: StreamLink {
         guard state == .connected, subprotocol != "rex.data.terminal.v1" || !holdsData else {
             throw RexError.unsent("not connected")
         }
-        let task = session.webSocketTask(with: base.appendingPathComponent("api/data"), protocols: [subprotocol])
-        task.maximumMessageSize = 1 << 20
-        task.resume()
-        let socket = URLSessionStreamSocket(task)
+        let socket: any StreamSocket
+        if let dataSocketFactory {
+            // A sample computer's connection: its sockets never touch the network.
+            socket = try dataSocketFactory(subprotocol)
+        } else {
+            let task = session.webSocketTask(with: base.appendingPathComponent("api/data"), protocols: [subprotocol])
+            task.maximumMessageSize = 1 << 20
+            task.resume()
+            socket = URLSessionStreamSocket(task)
+        }
         opened(socket)
         // Only terminal streams: a file's or a tunnel's bytes are not what the delay measures.
         guard !linkDelay.isZero, subprotocol == "rex.data.terminal.v1" else { return socket }

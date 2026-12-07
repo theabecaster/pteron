@@ -134,6 +134,9 @@ public final class RexControl {
     /// Time and the socket of each attempt: the system's, or a test's (`ControlSeam.swift`).
     private let clock: any ControlClock
     private let makeSocket: ControlSocketFactory
+    /// Makes the data sockets in place of this connection's URLSession: set only on a sample
+    /// computer's connection (`init(sample:)`). Nil everywhere else.
+    var dataSocketFactory: DataSocketFactory?
     /// Called when the next attempt is set for `delay` seconds from now: 0 at once, else the
     /// backoff's step. For the connection log; nothing else depends on it.
     public var onRetryScheduled: ((_ delay: Double) -> Void)?

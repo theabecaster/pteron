@@ -63,3 +63,6 @@ extension URLSessionWebSocketTask: ControlSocket {}
 
 /// Makes the socket of one connection attempt, not yet resumed.
 typealias ControlSocketFactory = @MainActor (_ url: URL, _ protocols: [String]) -> any ControlSocket
+
+/// Makes one data socket (`GET /api/data`) with a subprotocol, open and before its handshake.
+typealias DataSocketFactory = @MainActor (_ subprotocol: String) throws -> any StreamSocket
