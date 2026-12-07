@@ -125,6 +125,20 @@ extension GhosttyTerminalView {
         return bytes
     }
 
+    /// The system's Paste: the keyboard's suggestion of what was just copied, which sends this
+    /// action when it is picked and never types the text, and the iPad menu bar's Paste. The
+    /// host pastes as its Paste key does (`pasteHook`).
+    override func paste(_ sender: Any?) {
+        guard !covered else { return }
+        pasteHook?()
+    }
+
+    /// The keyboard offers what was just copied only where the responder can paste.
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(paste(_:)) { return pasteHook != nil && !covered }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
     /// True when pasting `s` now could run a command (a line end, outside bracketed paste): the
     /// host asks the user first.
     func pasteNeedsConfirmation(_ s: String) -> Bool { core.input.pasteNeedsConfirmation(s) }

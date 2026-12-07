@@ -155,6 +155,24 @@ final class GhosttyInputViewTests: XCTestCase {
         XCTAssertEqual(spy.sent, [P.bytes("x\ry")])
     }
 
+    /// The keyboard's suggestion of what was just copied sends the system's Paste action: it
+    /// reaches the host's paste, and is offered only where the view can paste.
+    func testSystemPasteActionReachesTheHost() {
+        let (view, spy) = makeGhostty()
+        let paste = #selector(UIResponderStandardEditActions.paste(_:))
+        XCTAssertFalse(view.canPerformAction(paste, withSender: nil), "no host to paste")
+        var pastes = 0
+        view.pasteHook = { pastes += 1 }
+        XCTAssertTrue(view.canPerformAction(paste, withSender: nil))
+        view.paste(nil)
+        XCTAssertEqual(pastes, 1)
+        XCTAssertEqual(spy.all, [], "the view types nothing itself")
+        view.covered = true
+        XCTAssertFalse(view.canPerformAction(paste, withSender: nil), "a covered pane takes no keyboard")
+        view.paste(nil)
+        XCTAssertEqual(pastes, 1)
+    }
+
     // MARK: Key bar modifiers
 
     func testOneShotModifiersClearAndNotify() {

@@ -447,6 +447,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         term.engineDelegate = self
         keyBar.terminal = term
         keyBar.onPaste = { [weak self] in self?.pasteFromClipboard() }
+        term.pasteHook = { [weak self] in self?.pasteFromClipboard() }
         keyBar.onHideKeyboard = { [weak self] in self?.hideKeyboard() }
         keyBar.onShortcut = { [weak self] press, isRepeat in self?.keyBarShortcut(press, isRepeat: isRepeat) ?? false }
         term.inputAccessoryView = keyBar

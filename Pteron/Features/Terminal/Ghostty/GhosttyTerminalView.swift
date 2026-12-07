@@ -58,6 +58,9 @@ final class GhosttyTerminalView: UIView {
     /// typed, DEL for Delete. The key bar clears the flag.
     var commandModifier = false
     var commandKeyHook: ((String) -> Void)?
+    /// The system's Paste action reached this view (`paste(_:)`): the host pastes the clipboard as
+    /// its Paste key does. Nil: the view can't paste.
+    var pasteHook: (() -> Void)?
     var keyboardAppearance: UIKeyboardAppearance = .dark
     /// What the keyboard may do to typed text, as it reads it now (`TypingAids`), and what the
     /// pane's program asks for. The first follows the second only as the keyboard comes up

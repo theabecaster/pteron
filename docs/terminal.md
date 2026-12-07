@@ -752,6 +752,8 @@ prose (`TypingAids`). Nothing to set.
 Around that:
 
 - Paste goes through the engine's `pasteText`, so programs that asked for bracketed paste get it.
+  The keyboard's suggestion of what was just copied (on its bar, where the bar shows) is the
+  system's Paste action, not text: the view takes `paste(_:)` and pastes as the Paste key does.
 - **Key bar** (`KeyBar`): three glass capsules above the keyboard.
   - **Left, fixed:** ⌘ opens the command palette (`RexCommand.goTo(.commands)`, as
     `client.palette.toggle`); ✎ opens or closes Compose (below), with a pill while open; the
