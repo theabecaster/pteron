@@ -206,6 +206,6 @@ final class SampleAgent: SampleProgram {
     }
 
     private var cursor: (line: Int, col: Int) {
-        (live.count - 2, 2 + line.text.unicodeScalars.count)
+        (live.count - 2, SampleWidth.cells("› " + line.markup))
     }
 }

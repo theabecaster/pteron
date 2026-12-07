@@ -2,8 +2,9 @@ import Foundation
 
 /// One line of a sample pane, in a small markup of our own: `‹g›text‹/›` is green text. The
 /// tags are `‹b›` bold, `‹d›` dim, `‹r›` red, `‹g›` green, `‹y›` yellow, `‹u›` blue, `‹m›`
-/// magenta, `‹c›` cyan, `‹k›` gray, and `‹/›` resets. Every other character is one cell wide:
-/// the authored content keeps to ASCII, box drawing, braille and a few marks that are.
+/// magenta, `‹c›` cyan, `‹k›` gray, and `‹/›` resets. Characters take the cells a terminal
+/// gives them (`SampleWidth`): the authored content keeps to 1-cell ones, and what is typed may
+/// be wide or combining.
 struct SampleLine: Equatable, Sendable {
     /// The line with its tags.
     let markup: String
@@ -41,13 +42,51 @@ struct SampleLine: Equatable, Sendable {
         return body + String(repeating: fill, count: max(cols, 1))
     }
 
-    /// How many cells it takes at `cols`.
-    func width(_ cols: Int) -> Int { fill != nil ? max(cols, 1) : Self.strip(markup).unicodeScalars.count }
+    /// How many cells it takes at `cols`, before wrapping.
+    func width(_ cols: Int) -> Int { fill != nil ? max(cols, 1) : SampleWidth.cells(Self.strip(markup)) }
 
     /// How many rows it takes at `cols`, wrapped as the terminal wraps it.
-    func rows(_ cols: Int) -> Int {
-        let w = width(cols)
-        return w == 0 ? 1 : (w + cols - 1) / cols
+    func rows(_ cols: Int) -> Int { split(cols).count }
+
+    /// The line cut into the rows the terminal wraps it into at `cols`: a row ends when the
+    /// next character does not fit, so a wide character that would take the last cell alone
+    /// starts the next row and leaves that cell blank. Always at least one row.
+    func split(_ cols: Int) -> [SampleRow] {
+        let cols = max(cols, 1)
+        var rows: [SampleRow] = []
+        var row = SampleRow(start: 0, resume: "", vt: "", text: "")
+        var used = 0, cells = 0
+        // The style codes in effect, for a row that is drawn without the rows before it.
+        var active: [String] = []
+        func put(_ ch: Character) {
+            let w = SampleWidth.cells(ch)
+            if w > 0, used + w > cols {
+                rows.append(row)
+                let resume = active.isEmpty ? "" : "\u{1b}[" + active.joined(separator: ";") + "m"
+                row = SampleRow(start: cells, resume: resume, vt: "", text: "")
+                used = 0
+            }
+            row.vt.append(ch)
+            row.text.append(ch)
+            used += w
+            cells += w
+        }
+        var i = markup.startIndex
+        while i < markup.endIndex {
+            let ch = markup[i]
+            if ch == "‹", let close = markup[i...].firstIndex(of: "›"),
+               let code = Self.codes[String(markup[markup.index(after: i)..<close])] {
+                row.vt += "\u{1b}[\(code)m"
+                if code == "0" { active = [] } else { active.append(code) }
+                i = markup.index(after: close)
+            } else {
+                put(ch)
+                i = markup.index(after: i)
+            }
+        }
+        if let fill { for _ in 0..<cols { put(fill) } }
+        rows.append(row)
+        return rows
     }
 
     private static let codes: [String: String] = [
@@ -87,6 +126,17 @@ struct SampleLine: Equatable, Sendable {
         }
         return out
     }
+}
+
+/// One row of a `SampleLine` as the terminal wraps it.
+struct SampleRow: Equatable, Sendable {
+    /// The line's cells before this row.
+    let start: Int
+    /// The style in effect where the row begins, for drawing it without the rows before it.
+    let resume: String
+    /// The row's characters and the style changes among them.
+    var vt: String
+    var text: String
 }
 
 /// The screen of a sample pane, kept as lines rather than cells: what scrolled by (`history`,
@@ -167,37 +217,65 @@ final class SampleScreen {
     /// Writes `render()` as output.
     func redraw() { write(render()) }
 
-    /// The screen as plain text, history first (`terminal.format` `text`).
+    /// The screen as plain text, history first (`terminal.format` `text`): the live part as
+    /// far as it is shown.
     func text(trim: Bool) -> String {
-        let all = (history + live).map { $0.text(cols) }
+        let window = liveWindow()
+        var shown: [String] = []
+        for k in window.shown {
+            if k == window.shown.lowerBound || window.rows[k].first { shown.append("") }
+            shown[shown.count - 1] += window.rows[k].row.text
+        }
+        let all = history.map { $0.text(cols) } + shown
         let lines = trim ? all.map { String($0.reversed().drop(while: { $0 == " " }).reversed()) } : all
         return lines.joined(separator: "\n")
     }
 
     private func write(_ s: String) { output += Array(s.utf8) }
 
-    /// Draws the live part from the row the cursor is on, which must be its top, and leaves the
-    /// cursor where `cursor` says (`cursorRow`).
-    private func drawLive(togglesCursor: Bool = true) -> String {
-        var s = ""
+    /// The live part's rows, the cursor's place among them, and the rows that are shown: as
+    /// many as the screen has, the bottom ones unless the cursor is above them. Drawing more
+    /// would scroll the top of the live part into history, where no later update reaches it.
+    private func liveWindow() -> (rows: [(row: SampleRow, first: Bool)], cursor: (row: Int, col: Int)?, shown: Range<Int>) {
+        var all: [(row: SampleRow, first: Bool)] = []
+        var at: (row: Int, col: Int)?
         for (i, l) in live.enumerated() {
-            s += l.vt(cols)
-            if i < live.count - 1 { s += "\r\n" }
+            let base = all.count
+            let parts = l.split(cols)
+            all += parts.enumerated().map { ($0.element, $0.offset == 0) }
+            guard let cursor, cursor.line == i else { continue }
+            // The last row that starts at or before the cursor. At the very end of a row that
+            // is full, the cursor stays on that row's last cell.
+            let k = parts.lastIndex { $0.start <= cursor.col } ?? 0
+            at = (base + k, min(max(cursor.col - parts[k].start, 0), cols - 1))
         }
-        let heights = live.map { $0.rows(cols) }
-        let atRow = max(heights.reduce(0, +) - 1, 0)
-        cursorRow = atRow
-        if let cursor, cursor.line < live.count {
-            var row = heights.prefix(cursor.line).reduce(0, +) + cursor.col / cols
-            var col = cursor.col % cols
-            // At the very end of a row that is full, the cursor stays on that row's last cell.
-            if row >= heights.prefix(cursor.line + 1).reduce(0, +) {
-                row -= 1
-                col = cols - 1
+        var top = max(all.count - rows, 0)
+        if let at, at.row < top { top = at.row }
+        return (all, at, top..<min(top + rows, all.count))
+    }
+
+    /// Draws the shown part of the live part from the row the cursor is on, which must be its
+    /// top, and leaves the cursor where `cursor` says (`cursorRow`).
+    private func drawLive(togglesCursor: Bool = true) -> String {
+        let window = liveWindow()
+        var s = ""
+        for k in window.shown {
+            let r = window.rows[k]
+            if k == window.shown.lowerBound {
+                s += r.row.resume
+            } else if r.first {
+                s += "\u{1b}[0m\r\n"
             }
+            s += r.row.vt
+        }
+        if !window.shown.isEmpty { s += "\u{1b}[0m" }
+        let atRow = max(window.shown.count - 1, 0)
+        cursorRow = atRow
+        if let at = window.cursor {
+            let row = at.row - window.shown.lowerBound
             s += "\r"
             if atRow > row { s += "\u{1b}[\(atRow - row)A" }
-            if col > 0 { s += "\u{1b}[\(col)C" }
+            if at.col > 0 { s += "\u{1b}[\(at.col)C" }
             cursorRow = row
         }
         if togglesCursor {

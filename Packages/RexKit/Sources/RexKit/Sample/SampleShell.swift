@@ -81,7 +81,7 @@ final class SampleShell: SampleProgram {
 
     private var liveLines: [SampleLine] { [SampleLine(prompt + line.markup)] }
     private var liveCursor: (line: Int, col: Int) {
-        (0, SampleLine.strip(prompt).unicodeScalars.count + line.text.unicodeScalars.count)
+        (0, SampleWidth.cells(SampleLine.strip(prompt + line.markup)))
     }
 
     // MARK: Commands
