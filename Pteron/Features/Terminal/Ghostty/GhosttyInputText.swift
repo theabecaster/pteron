@@ -254,6 +254,11 @@ final class GhosttyInputState {
     var floatingCursor: CGPoint?
     /// True while `insertDictationResult` puts its text in.
     var dictating = false
+    /// True while a dictation run is on in this view: set when UIKit says dictation began while
+    /// the view is first responder (`dictationRunBegan`), cleared when UIKit says it finished, by
+    /// `dictationRecordingDidEnd`, `dictationRecognitionFailed`, and when the view gives up the
+    /// keyboard.
+    var dictationRunning = false
     /// The language of the keyboard's input mode as last read (`.some(nil)`: it has none), or
     /// nil when it must be read again: the mode changed, or the keyboard came or went. Asking
     /// UIKit for it costs about 0.2 ms, too much for every key.
@@ -427,8 +432,9 @@ extension GhosttyTerminalView: UITextInput {
         insertText(text)
     }
 
-    func dictationRecordingDidEnd() {}
-    func dictationRecognitionFailed() {}
+    /// UIKit calls this from its cancel and its stop: the run is over.
+    func dictationRecordingDidEnd() { inputState.dictationRunning = false }
+    func dictationRecognitionFailed() { inputState.dictationRunning = false }
 
     // The space-bar trackpad: a horizontal drag sends Left and Right; on the alternate screen a
     // vertical drag sends Up and Down.
@@ -456,4 +462,28 @@ extension GhosttyTerminalView: UITextInput {
     func endFloatingCursor() {
         inputState.floatingCursor = nil
     }
+}
+
+// MARK: The dictation run
+
+extension GhosttyTerminalView {
+    /// UIKit began dictation. Every pane's view hears it: only the one with the keyboard starts
+    /// a run (`GhosttyInputState.dictationRunning`).
+    @objc func dictationRunBegan() {
+        guard isFirstResponder else { return }
+        inputState.dictationRunning = true
+    }
+
+    /// UIKit finished or cancelled dictation.
+    @objc func dictationRunFinished() { inputState.dictationRunning = false }
+}
+
+extension Notification.Name {
+    /// UIKit's own notifications, undocumented, read from UIKit's `UIDictationController` on
+    /// iOS 27.2: posted on the default center as recording starts, and as dictation finishes or
+    /// is cancelled. If iOS stops posting them, a pane falls back to what it did before: a
+    /// revision of dictated text in an agent's prompt is filtered as a correction is
+    /// (`TypingAids.keepsTyped`), which can end dictation after a word or two.
+    static let uiKitDictationDidBegin = Notification.Name("UIKeyboardDidBeginDictationNotification")
+    static let uiKitDictationDidFinish = Notification.Name("UIDictationControllerDictationDidFinish")
 }

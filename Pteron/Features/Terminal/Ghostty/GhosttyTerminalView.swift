@@ -223,6 +223,11 @@ final class GhosttyTerminalView: UIView {
                                                name: UIAccessibility.darkerSystemColorsStatusDidChangeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(inputModeChanged),
                                                name: UITextInputMode.currentInputModeDidChangeNotification, object: nil)
+        // A dictation run: its revisions are made as asked (`isDictating`).
+        NotificationCenter.default.addObserver(self, selector: #selector(dictationRunBegan),
+                                               name: .uiKitDictationDidBegin, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(dictationRunFinished),
+                                               name: .uiKitDictationDidFinish, object: nil)
     }
 
     required init?(coder: NSCoder) { fatalError() }

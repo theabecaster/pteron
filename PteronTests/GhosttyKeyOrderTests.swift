@@ -187,6 +187,150 @@ final class GhosttyKeyOrderTests: XCTestCase {
         view.inputState.layoutLanguage = nil
     }
 
+    // MARK: The dictation run
+
+    /// Backspace keys, as the program gets them.
+    private func backspaces(_ n: Int) -> [UInt8] { Array(repeating: 0x7f, count: n) }
+
+    /// A pane with an agent in front: the keyboard corrects, and the view filters its
+    /// corrections (`TypingAids.keepsTyped`).
+    private func agentPane() -> (GhosttyTerminalView, KeyOrderLog) {
+        let (view, log) = makeView()
+        view.wantTypingAids(.prose)
+        XCTAssertTrue(view.typingAids.corrects)
+        return (view, log)
+    }
+
+    /// Revisions the correction rules refuse: two words, a digit, punctuation, a word next to a
+    /// code mark. Each replaces `line[from..<to]` and runs to the line's end.
+    private static let revisions: [(line: String, from: Int, to: Int, with: String)] = [
+        ("hello world", 0, 11, "Hello world, how"),
+        ("meet at 5", 0, 9, "Meet at 5pm"),
+        ("hello, world", 0, 12, "Hello, world."),
+        ("open src/compnent", 9, 17, "component"),
+    ]
+
+    /// The bug: in an agent's prompt dictation stopped after a word or two. iOS revises its last
+    /// guess with `replace(_:withText:)`; the view refused every guess of two words, and iOS
+    /// cancelled when it did not find its guess in the text. While a run is on, UIKit's sequence
+    /// is made as asked: the shadow is the last guess each time, each guess goes as one write,
+    /// and the keyboard is told nothing.
+    func testADictationRunMakesEachRevisionInAnAgentsPrompt() {
+        for first in ["insert", "replace"] {
+            let (view, log) = agentPane()
+            view.inputState.dictationRunning = true
+            if first == "insert" {
+                view.insertText("hello")
+            } else {
+                view.replace(range(view, 0, 0), withText: "hello")
+            }
+            XCTAssertEqual(view.inputState.document.text, "hello", first)
+            view.replace(range(view, 0, 5), withText: "hello world")
+            XCTAssertEqual(view.inputState.document.text, "hello world", first)
+            view.replace(range(view, 0, 11), withText: "Hello world, how")
+            XCTAssertEqual(view.inputState.document.text, "Hello world, how", first)
+            XCTAssertEqual(log.events, Log.untold(P.bytes("hello"))
+                + Log.untold(backspaces(5) + P.bytes("hello world"))
+                + Log.untold(backspaces(11) + P.bytes("Hello world, how")), first)
+        }
+    }
+
+    /// While a run is on, a revision with two words, a digit, punctuation or next to a code mark
+    /// is made: the shadow and the program's line both get it.
+    func testADictationRunMakesRevisionsTheCorrectionRulesRefuse() {
+        for r in Self.revisions {
+            let (view, log) = agentPane()
+            view.inputState.dictationRunning = true
+            view.insertText(r.line)
+            log.events = []
+            view.replace(range(view, r.from, r.to), withText: r.with)
+            let made = (r.line as NSString).replacingCharacters(in: NSRange(location: r.from, length: r.to - r.from), with: r.with)
+            XCTAssertEqual(view.inputState.document.text, made, r.line)
+            XCTAssertEqual(log.events, Log.untold(backspaces(r.line.count - r.from) + P.bytes(r.with)), r.line)
+        }
+    }
+
+    /// With no run on, the same revisions are corrections the rules refuse, as before: nothing
+    /// is sent and the keyboard is told, so it reads the text again.
+    func testWithoutADictationRunTheRulesStillRefuse() {
+        for r in Self.revisions {
+            let (view, log) = agentPane()
+            view.insertText(r.line)
+            log.events = []
+            view.replace(range(view, r.from, r.to), withText: r.with)
+            XCTAssertEqual(view.inputState.document.text, r.line, r.line)
+            XCTAssertEqual(log.events, Log.told, r.line)
+        }
+    }
+
+    /// UIKit's begin reaches every pane's view: one without the keyboard starts no run.
+    func testUIKitsBeginStartsNoRunInAViewWithoutTheKeyboard() {
+        let (view, _) = agentPane()
+        XCTAssertFalse(view.isFirstResponder)
+        NotificationCenter.default.post(name: .uiKitDictationDidBegin, object: nil)
+        XCTAssertFalse(view.inputState.dictationRunning)
+        XCTAssertFalse(view.isDictating)
+    }
+
+    /// The run starts with UIKit's begin in the view with the keyboard (not in another pane's),
+    /// and ends with UIKit's finish, with `dictationRecordingDidEnd`, with
+    /// `dictationRecognitionFailed`, and when the view gives up the keyboard: after each, a
+    /// revision the rules refuse is refused again.
+    func testTheRunStartsWithUIKitsBeginAndEndsWithEachEndSignal() throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first { window.windowScene = scene }
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let (view, log) = agentPane()
+        let (other, _) = agentPane()
+        window.addSubview(view)
+        window.addSubview(other)
+        defer {
+            view.removeFromSuperview()
+            other.removeFromSuperview()
+        }
+        try XCTSkipUnless(view.becomeFirstResponder(), "the test host gave no first responder")
+        defer { _ = view.resignFirstResponder() }
+        XCTAssertTrue(view.typingAids.corrects)
+
+        // Types two words on a new line and revises them as dictation does; true when made. The
+        // keyboard may now hold the view's input delegate, so only sends and the shadow are read.
+        func revisionMade() -> Bool {
+            view.insertText("\n")
+            view.insertText("hello world")
+            log.events = []
+            view.replace(range(view, 0, 11), withText: "Hello world, how")
+            let made = view.inputState.document.text == "Hello world, how"
+            XCTAssertEqual(log.events.filter { $0.isSend }, made ? Log.untold(backspaces(11) + P.bytes("Hello world, how")) : [])
+            return made
+        }
+        func begin() {
+            NotificationCenter.default.post(name: .uiKitDictationDidBegin, object: nil)
+            XCTAssertTrue(view.inputState.dictationRunning)
+        }
+
+        XCTAssertFalse(revisionMade(), "no run yet")
+        begin()
+        XCTAssertFalse(other.inputState.dictationRunning, "another pane's view starts no run")
+        XCTAssertTrue(revisionMade())
+        NotificationCenter.default.post(name: .uiKitDictationDidFinish, object: nil)
+        XCTAssertFalse(revisionMade(), "after UIKit's finish")
+
+        begin()
+        view.dictationRecordingDidEnd()
+        XCTAssertFalse(revisionMade(), "after the recording ended")
+
+        begin()
+        view.dictationRecognitionFailed()
+        XCTAssertFalse(revisionMade(), "after recognition failed")
+
+        begin()
+        XCTAssertTrue(view.resignFirstResponder())
+        XCTAssertFalse(view.inputState.dictationRunning, "the keyboard went")
+        XCTAssertTrue(view.becomeFirstResponder())
+        XCTAssertFalse(revisionMade(), "after the keyboard went and came back")
+    }
+
     /// Untold: a plain key is only sent, and the shadow document has it when it is.
     func testAPlainKeyIsSentAndTheKeyboardIsNotTold() {
         let (view, log) = makeView()

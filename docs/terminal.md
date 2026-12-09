@@ -694,12 +694,20 @@ after), but only of a change the keyboard did not make:
   and leaving the shadow within its 4096 units. A hardware key that types and a letter after
   the key bar's one-shot ctrl or alt are plain keys too. Anything else is checked first (the
   line's limit, an edit away from the program's cursor), then sent the same way.
-- **Dictated** means text from `insertDictationResult`, or from `insertText` while the input
-  mode's `textInputMode?.primaryLanguage` is `dictation` (read once per mode, again after the
-  mode changes or the keyboard comes or goes). The app needs it only for dictation's revisions,
-  which are always made (Typing aids, below). Untested: what a real keyboard reports there while
-  dictating. If it reports another language, a revision in an agent's prompt that the
-  correction rules refuse is told to the keyboard, which may end dictation.
+- **Dictated** means text that comes while a dictation run is on, text from
+  `insertDictationResult`, or text while the input mode's `textInputMode?.primaryLanguage` is
+  `dictation` (read once per mode, again after the mode changes or the keyboard comes or goes; a
+  phone keeps its own language there while dictating). A run starts when UIKit posts
+  `UIKeyboardDidBeginDictationNotification` while the view has the keyboard, and ends when it
+  posts `UIDictationControllerDictationDidFinish`, calls `dictationRecordingDidEnd` or
+  `dictationRecognitionFailed`, or the view gives up the keyboard. The app needs it for
+  dictation's revisions, which are always made (Typing aids, below): as the user speaks, iOS
+  replaces its last guess with a longer one through `replace(_:withText:)`, first looking for the
+  last guess in the text. If a refused revision left the old guess there, iOS cancels ("Could
+  not find the last hypothesis … Canceling dictation"), after a word or two. The two
+  notification names are UIKit's own and undocumented (read from iOS 27.2). If iOS stops posting
+  them, a pane does what it did before: in an agent's prompt a revision the correction rules
+  refuse is refused, and dictation ends early.
 - Every send goes the same way: the fence holds or drops it, a guess is drawn (Predicted echo)
   before it is queued, and an idle queue hands the write to the socket in the same turn, so a
   key is on the wire before `insertText` returns.
@@ -744,7 +752,9 @@ prose (`TypingAids`). Nothing to set.
   `|`; the keyboard would make `src/compnent.tsx`'s `tsx` `tax`), a word with digits or symbols,
   a line starting with `!` (a command for the agent), and text the shadow no longer holds (reset
   since the keyboard read it; its place is unknown). Nothing is sent and the keyboard is told the
-  text changed, so it rereads. Dictation's revisions are made. A plain word (`npm`, `ls` alone)
+  text changed, so it rereads. Dictation's revisions are made (Dictated, above). So is any
+  correction while a dictation run is on, such as one of a word typed during the run: an
+  accepted trade, since the view cannot tell the two apart. A plain word (`npm`, `ls` alone)
   is the keyboard's call: the bar offers the correction first, and tapping the typed word keeps
   it. The key bar's printable keys (`/`, `-`, `~`, `|`) are shadow text, not a reset, so the
   keyboard sees `src/` before the next word.
