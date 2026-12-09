@@ -673,32 +673,36 @@ call's response before you send the second").
   `terminal.resize`: that would change how the program sizes images, on the Mac too.
 
 Before the stream, on the main thread, the engine view keeps a shadow of the line being typed for
-the keyboard (`GhosttyInputDocument`) and reports every change as `UITextInput` asks:
-`selectionWillChange` and `textWillChange` before, `textDidChange` and `selectionDidChange`
-after. The keyboard spends about 20 ms per key on the last two, so the send's place among these
-calls decides how long a key waits:
+the keyboard (`GhosttyInputDocument`). `UITextInput` has the view tell the keyboard of a change
+(`selectionWillChange` and `textWillChange` before, `textDidChange` and `selectionDidChange`
+after), but only of a change the keyboard did not make:
 
-- **One plain key is sent before the keyboard is told**: the two will-change calls, the shadow's
-  edit, the send, the two did-change calls. A plain key (`GhosttyPlainInsertion`) is text from
-  `insertText` that is one character (an emoji or wide character counts as one), typed at the
-  program's cursor with nothing selected, no composition before or after it, not dictated, and
-  leaving the shadow within its 4096 units. A hardware key that types and a letter after the key
-  bar's one-shot ctrl or alt are plain keys too.
-- **Everything else tells the keyboard first, then sends**: an input method's updates and commit,
-  dictation, a replacement (`replace(_:withText:)`, over a selection or away from the program's
-  cursor), several characters at once (a suggestion, a swipe, a keyboard paste), Backspace,
-  Return, the key bar's printable keys (kept in the shadow; Typing aids, below), and keys that
-  reset the shadow (other key bar keys, raw sends, a paste, hardware keys encoded here).
+- **The keyboard's own edits are not told**: `insertText`, `deleteBackward`, marked text
+  (`setMarkedText`, `unmarkText`), a replacement the view makes (`replace(_:withText:)`) and the
+  keyboard's selection (`selectedTextRange`). Each leaves the shadow as the keyboard expects. To
+  iOS a told change is an outside edit: the keyboard drops its input state, which ends dictation
+  after about a word, and spends about 20 ms per key on the did-change calls. A stock text view
+  never tells the keyboard of its own edits either.
+- **Told, before any send**: a reset of the shadow (Return after typed text, a line past 4096
+  units, the key bar's other keys, raw sends, a paste, Compose's message, hardware keys encoded
+  here, taps), a replacement the view refuses (it sends nothing; Typing aids, below), the key
+  bar's printable keys (the app typed them into the shadow; Typing aids, below), and the
+  space-bar trackpad's caret.
+- **One plain key** (`GhosttyPlainInsertion`) is sent at once, in the same turn as its
+  `insertText`: text that is one character (an emoji or wide character counts as one), typed at
+  the program's cursor with nothing selected, no composition before or after it, not dictated,
+  and leaving the shadow within its 4096 units. A hardware key that types and a letter after
+  the key bar's one-shot ctrl or alt are plain keys too. Anything else is checked first (the
+  line's limit, an edit away from the program's cursor), then sent the same way.
 - **Dictated** means text from `insertDictationResult`, or from `insertText` while the input
   mode's `textInputMode?.primaryLanguage` is `dictation` (read once per mode, again after the
-  mode changes or the keyboard comes or goes). Untested: what a real keyboard reports there while
-  dictating. If it reports another language, one dictated character goes as a plain key; the
-  bytes are the same, only the order differs.
-- Both orders send the same way: the fence holds or drops it, a guess is drawn (Predicted echo)
+  mode changes or the keyboard comes or goes). The app needs it only for dictation's revisions,
+  which are always made (Typing aids, below). Untested: what a real keyboard reports there while
+  dictating. If it reports another language, a revision in an agent's prompt that the
+  correction rules refuse is told to the keyboard, which may end dictation.
+- Every send goes the same way: the fence holds or drops it, a guess is drawn (Predicted echo)
   before it is queued, and an idle queue hands the write to the socket in the same turn, so a
-  plain key is on the wire before the did-change calls begin. Both halves are needed: a send
-  first but in a task waits for the turn to end; a hand-off in the turn after telling the
-  keyboard still waits for the keyboard.
+  key is on the wire before `insertText` returns.
 
 **Typing aids: corrections in an agent's prompt.** A terminal takes what is typed as is, so the
 system keyboard's aids are off, except while an agent is the program in front, where people type

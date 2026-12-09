@@ -1,12 +1,12 @@
 /// Decides whether text from the keyboard is one plain key: a character typed at the program's
 /// cursor, with nothing composed, selected, replaced or dictated.
 ///
-/// A plain key goes to the program before the keyboard is told that the text changed
-/// (`GhosttyTerminalView.insertText`): the keyboard takes milliseconds over that, and the key
-/// would wait for it. Everything else keeps the other order, the keyboard first.
+/// A plain key is sent at once (`GhosttyTerminalView.insertText`), with nothing else asked;
+/// everything else goes through the line's limit and the edit's place first. Neither tells the
+/// keyboard that the text changed: the keyboard made the change itself.
 struct GhosttyPlainInsertion: Equatable {
     /// The longest shadow document a plain key leaves. Past it the document is reset, which
-    /// tells the keyboard again.
+    /// tells the keyboard.
     static let longestLine = 4096
 
     /// An input method was composing when the text came.

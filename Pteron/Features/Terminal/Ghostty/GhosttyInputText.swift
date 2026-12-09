@@ -269,7 +269,13 @@ final class GhosttyInputState {
 extension GhosttyTerminalView: UITextInput {
     private var document: GhosttyInputDocument { inputState.document }
 
-    /// Changes the shadow document and tells the keyboard, around every edit.
+    /// Changes the shadow document and tells the keyboard: for a change the keyboard did not
+    /// make (a reset, a refused replacement, the key bar's printable key, the space-bar
+    /// trackpad's caret), so it reads the text again. The keyboard's own edits (`insertText`,
+    /// `deleteBackward`, marked text, a made replacement, its selection) change
+    /// `inputState.document` directly and tell it nothing: they leave the text as the keyboard
+    /// expects, and to iOS a call here is an outside edit, which drops the keyboard's input
+    /// state and ends dictation.
     func editInputDocument<R>(_ body: (inout GhosttyInputDocument) -> R) -> R {
         inputDelegate?.selectionWillChange(self)
         inputDelegate?.textWillChange(self)
@@ -311,29 +317,29 @@ extension GhosttyTerminalView: UITextInput {
             editInputDocument { _ in }
             return
         }
-        sendEdit(editInputDocument { $0.replace(r, with: text) })
+        // Made as the keyboard asked: it is not told.
+        sendEdit(inputState.document.replace(r, with: text))
     }
 
+    /// The keyboard's own caret or selection: it is not told.
     var selectedTextRange: UITextRange? {
         get { GhosttyTextRange(document.selected) }
         set {
             guard let newValue, let r = nsRange(newValue), document.clamped(r) != document.selected else { return }
-            inputDelegate?.selectionWillChange(self)
             inputState.document.select(r)
-            inputDelegate?.selectionDidChange(self)
         }
     }
 
     var markedTextRange: UITextRange? { document.marked.map { GhosttyTextRange($0) } }
 
     func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
-        sendEdit(editInputDocument { $0.setMarked(markedText, selection: selectedRange) })
+        sendEdit(inputState.document.setMarked(markedText, selection: selectedRange))
     }
 
     func unmarkText() {
         guard let composed = document.markedText() else { return }
         if composed.isEmpty {
-            sendEdit(editInputDocument { $0.setMarked(nil, selection: NSRange(location: 0, length: 0)) })
+            sendEdit(inputState.document.setMarked(nil, selection: NSRange(location: 0, length: 0)))
         } else {
             insertText(composed)
         }
