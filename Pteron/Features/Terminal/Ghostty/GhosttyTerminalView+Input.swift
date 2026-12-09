@@ -174,6 +174,7 @@ extension GhosttyTerminalView {
             inputState.pending = nil
             inputState.down.removeAll()
             inputState.modeLanguage = nil
+            inputState.dictationRunning = false
             focusChanged(false)
         }
         return ok
@@ -337,9 +338,13 @@ extension GhosttyTerminalView {
         sendKeyboardText(text)
     }
 
-    /// Dictation is putting text in: its own call, or the keyboard is in its dictation mode.
+    /// Dictation is putting text in: its own call, a dictation run is on
+    /// (`GhosttyInputState.dictationRunning`), or the keyboard is in its dictation mode. While it
+    /// is, the keyboard's replacements are made as asked: dictation revises its last guess with
+    /// `replace(_:withText:)` and cancels when the text is not what it left. So a correction the
+    /// keyboard makes while a run is on (keys typed during it) is not filtered either.
     var isDictating: Bool {
-        inputState.dictating || (inputState.layoutLanguage ?? modeLanguage) == "dictation"
+        inputState.dictating || inputState.dictationRunning || (inputState.layoutLanguage ?? modeLanguage) == "dictation"
     }
 
     /// The language of the keyboard's input mode, read once per mode (`GhosttyInputState.modeLanguage`).
