@@ -9,26 +9,29 @@ final class KeyOrderLog: NSObject, UITextInputDelegate, TerminalEngineDelegate {
     enum Event: Equatable {
         case selectionWill, textWill, textDid, selectionDid
         case send([UInt8])
+
+        var isSend: Bool {
+            if case .send = self { return true }
+            return false
+        }
     }
 
     var events: [Event] = []
-    /// Runs when bytes are sent, and when the keyboard is told that the text changed.
+    /// Runs when bytes are sent.
     var onSend: (() -> Void)?
-    var onTextDid: (() -> Void)?
 
     static func send(_ text: String) -> Event { .send(Array(text.utf8)) }
-    /// A plain key: asked, sent, told.
-    static func keyFirst(_ bytes: [UInt8]) -> [Event] { [.selectionWill, .textWill, .send(bytes), .textDid, .selectionDid] }
-    /// Everything else: asked, told, sent.
-    static func keyboardFirst(_ bytes: [UInt8]) -> [Event] { [.selectionWill, .textWill, .textDid, .selectionDid, .send(bytes)] }
+    /// The keyboard told that the text changed, all four calls.
+    static var told: [Event] { [.selectionWill, .textWill, .textDid, .selectionDid] }
+    /// The keyboard's own edit: only the send, the keyboard is not told.
+    static func untold(_ bytes: [UInt8]) -> [Event] { [.send(bytes)] }
+    /// A change the keyboard did not make: told, then sent.
+    static func toldThenSent(_ bytes: [UInt8]) -> [Event] { told + [.send(bytes)] }
 
     func selectionWillChange(_ textInput: (any UITextInput)?) { events.append(.selectionWill) }
     func textWillChange(_ textInput: (any UITextInput)?) { events.append(.textWill) }
     func selectionDidChange(_ textInput: (any UITextInput)?) { events.append(.selectionDid) }
-    func textDidChange(_ textInput: (any UITextInput)?) {
-        events.append(.textDid)
-        onTextDid?()
-    }
+    func textDidChange(_ textInput: (any UITextInput)?) { events.append(.textDid) }
 
     @available(iOS 18.4, *)
     func conversationContext(_ context: UIConversationContext?, didChange textInput: (any UITextInput)?) {}
@@ -132,10 +135,11 @@ final class GhosttyPlainInsertionTests: XCTestCase {
     }
 }
 
-/// The order of two things around text from the keyboard: the send to the program, and the
-/// keyboard being told that the text changed (`textDidChange`, `selectionDidChange`). One plain
-/// key is sent first; everything else tells the keyboard first. Each test names the order it
-/// proves.
+/// Whether the keyboard is told (`UITextInputDelegate`) of a change to the shadow document, and
+/// where that falls against the send to the program. The keyboard's own edits tell it nothing:
+/// to iOS a told change is an outside edit, which drops its input state and ends dictation. A
+/// change the keyboard did not make (a reset, a refused replacement, the key bar's printable
+/// key) tells it, then sends. Each test names which it proves.
 @MainActor
 final class GhosttyKeyOrderTests: XCTestCase {
     private typealias P = GhosttyInputProbe
@@ -159,69 +163,91 @@ final class GhosttyKeyOrderTests: XCTestCase {
         return view.hardwareKeyDown(usage: p.usage, flags: p.flags, characters: p.characters, charactersIgnoringModifiers: p.ignoringModifiers)
     }
 
-    /// Order: will-change calls, the document's edit, the send, did-change calls.
-    func testAPlainKeyIsSentBeforeTheKeyboardIsTold() {
+    private func range(_ view: GhosttyTerminalView, _ from: Int, _ to: Int) -> UITextRange {
+        view.textRange(from: view.position(from: view.beginningOfDocument, offset: from)!,
+                       to: view.position(from: view.beginningOfDocument, offset: to)!)!
+    }
+
+    /// The bug: dictation stopped after about a word, because every edit it made was told back
+    /// to the keyboard as an outside edit. A dictated run of insertions, a revision and a
+    /// phrase, in an agent's pane, sends each edit and tells the keyboard nothing.
+    func testADictatedRunTellsTheKeyboardNothing() {
+        let (view, log) = makeView()
+        view.wantTypingAids(.prose)
+        view.inputState.layoutLanguage = "dictation"
+        view.insertText("list")
+        view.insertText(" the files")
+        // Dictation revises a phrase it already put in.
+        view.replace(range(view, 4, 8), withText: "")
+        view.insertDictationResult([Phrase(" now")])
+        view.insertText(".")
+        XCTAssertEqual(view.inputState.document.text, "list files now.")
+        XCTAssertEqual(log.events.filter { !$0.isSend }, [], "the keyboard was never told")
+        XCTAssertEqual(log.events.count, 5, "one write per edit")
+        view.inputState.layoutLanguage = nil
+    }
+
+    /// Untold: a plain key is only sent, and the shadow document has it when it is.
+    func testAPlainKeyIsSentAndTheKeyboardIsNotTold() {
         let (view, log) = makeView()
         var documentAtSend: String?
         log.onSend = { documentAtSend = view.inputState.document.text }
         view.insertText("a")
-        XCTAssertEqual(log.events, Log.keyFirst(P.bytes("a")))
+        XCTAssertEqual(log.events, Log.untold(P.bytes("a")))
         XCTAssertEqual(documentAtSend, "a", "the shadow document has the key when it is sent")
         log.events = []
         view.insertText("b")
-        XCTAssertEqual(log.events, Log.keyFirst(P.bytes("b")), "and so has every key after it")
+        XCTAssertEqual(log.events, Log.untold(P.bytes("b")), "and so has every key after it")
         XCTAssertEqual(documentAtSend, "ab")
     }
 
-    /// Order: did-change calls, then the send, for a composition's updates (which send
-    /// nothing), its commit by `insertText`, and its commit by `unmarkText`.
-    func testAJapaneseCompositionTellsTheKeyboardFirst() {
+    /// Untold: a composition's updates (which send nothing), its commit by `insertText`, and
+    /// its commit by `unmarkText`.
+    func testAJapaneseCompositionTellsTheKeyboardNothing() {
         let (view, log) = makeView()
         view.setMarkedText("n", selectedRange: NSRange(location: 1, length: 0))
         view.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0))
         view.setMarkedText("にほん", selectedRange: NSRange(location: 3, length: 0))
-        let asked: [Log.Event] = [.selectionWill, .textWill, .textDid, .selectionDid]
-        XCTAssertEqual(log.events, asked + asked + asked, "composing sends nothing")
-        log.events = []
+        XCTAssertEqual(log.events, [], "composing sends nothing and tells nothing")
         view.insertText("日本")
-        XCTAssertEqual(log.events, Log.keyboardFirst(P.bytes("日本")))
+        XCTAssertEqual(log.events, Log.untold(P.bytes("日本")))
 
         // A commit of one character is still a commit.
         view.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0))
         log.events = []
         view.insertText("可")
-        XCTAssertEqual(log.events, Log.keyboardFirst(P.bytes("可")))
+        XCTAssertEqual(log.events, Log.untold(P.bytes("可")))
 
         view.setMarkedText("き", selectedRange: NSRange(location: 1, length: 0))
         log.events = []
         view.unmarkText()
-        XCTAssertEqual(log.events, Log.keyboardFirst(P.bytes("き")))
+        XCTAssertEqual(log.events, Log.untold(P.bytes("き")))
 
-        // The key after the composition is plain again.
+        // The key after the composition is plain.
         log.events = []
         view.insertText("a")
-        XCTAssertEqual(log.events, Log.keyFirst(P.bytes("a")))
+        XCTAssertEqual(log.events, Log.untold(P.bytes("a")))
     }
 
-    /// Order: did-change calls, then the send, for a dictated phrase of any length, and for a
-    /// single character while the keyboard is in its dictation mode.
-    func testDictationTellsTheKeyboardFirst() {
+    /// Untold: a dictated phrase of any length, and a single character while the keyboard is in
+    /// its dictation mode.
+    func testDictationTellsTheKeyboardNothing() {
         let (view, log) = makeView()
         view.insertDictationResult([Phrase("list "), Phrase("files")])
-        XCTAssertEqual(log.events, Log.keyboardFirst(P.bytes("list files")))
+        XCTAssertEqual(log.events, Log.untold(P.bytes("list files")))
         log.events = []
         view.insertDictationResult([Phrase("a")])
-        XCTAssertEqual(log.events, Log.keyboardFirst(P.bytes("a")), "one character, but dictated")
+        XCTAssertEqual(log.events, Log.untold(P.bytes("a")), "one character, but dictated")
         XCTAssertFalse(view.inputState.dictating)
 
         log.events = []
         view.inputState.layoutLanguage = "dictation"
         view.insertText("b")
-        XCTAssertEqual(log.events, Log.keyboardFirst(P.bytes("b")))
+        XCTAssertEqual(log.events, Log.untold(P.bytes("b")))
         view.inputState.layoutLanguage = nil
         log.events = []
         view.insertText("c")
-        XCTAssertEqual(log.events, Log.keyFirst(P.bytes("c")), "dictation over: a key is plain again")
+        XCTAssertEqual(log.events, Log.untold(P.bytes("c")), "dictation over: a plain key")
     }
 
     /// The keyboard's input mode is read once, not for every key, and again after the mode
@@ -241,99 +267,140 @@ final class GhosttyKeyOrderTests: XCTestCase {
         XCTAssertFalse(read(), "a new mode is read again")
     }
 
-    /// Order: did-change calls, then the send, when the keyboard replaces sent text
-    /// (`replace(_:withText:)`), types over its selection, or puts in more than one character.
-    func testAReplacementTellsTheKeyboardFirst() {
+    /// Untold: more than one character at once, a replacement the view makes
+    /// (`replace(_:withText:)`), the keyboard's selection (`selectedTextRange`), and one
+    /// character over that selection.
+    func testTheKeyboardsReplacementsAndSelectionTellItNothing() {
         let (view, log) = makeView()
         view.insertText("hello word")
-        XCTAssertEqual(log.events, Log.keyboardFirst(P.bytes("hello word")), "a word at once is a suggestion or a paste")
+        XCTAssertEqual(log.events, Log.untold(P.bytes("hello word")), "a word at once is a suggestion or a paste")
         log.events = []
-        let range = view.textRange(from: view.position(from: view.beginningOfDocument, offset: 6)!, to: view.endOfDocument)!
-        view.replace(range, withText: "world")
-        XCTAssertEqual(log.events, Log.keyboardFirst([0x7f, 0x7f, 0x7f, 0x7f] + P.bytes("world")))
+        view.replace(range(view, 6, 10), withText: "world")
+        XCTAssertEqual(log.events, Log.untold([0x7f, 0x7f, 0x7f, 0x7f] + P.bytes("world")))
 
         // One character over a selection: the selection goes first.
-        view.selectedTextRange = view.textRange(from: view.position(from: view.beginningOfDocument, offset: 6)!, to: view.endOfDocument)
         log.events = []
+        view.selectedTextRange = range(view, 6, 11)
+        XCTAssertEqual(log.events, [], "selecting sends nothing and tells nothing")
         view.insertText("w")
-        XCTAssertEqual(log.events, Log.keyboardFirst([0x7f, 0x7f, 0x7f, 0x7f, 0x7f] + P.bytes("w")))
+        XCTAssertEqual(log.events, Log.untold([0x7f, 0x7f, 0x7f, 0x7f, 0x7f] + P.bytes("w")))
         XCTAssertEqual(view.inputState.document.text, "hello w")
     }
 
-    /// Order: the send, then did-change calls, for one emoji, one joined emoji and one wide
-    /// character: each is one character from one key.
+    /// Told, nothing sent: a replacement of text the shadow no longer holds (reset since the
+    /// keyboard read it) is refused, and the keyboard reads the text again.
+    func testARefusedReplacementTellsTheKeyboard() {
+        let (view, log) = makeView()
+        view.insertText("ab")
+        view.sendKeyLeft()
+        log.events = []
+        view.replace(GhosttyTextRange(NSRange(location: 0, length: 2)), withText: "xy")
+        XCTAssertEqual(log.events, Log.told)
+        XCTAssertEqual(view.inputState.document.text, "")
+    }
+
+    /// Untold: one emoji, one joined emoji and one wide character are each one plain key.
     func testAnEmojiOrAWideCharacterIsAPlainKey() {
         let (view, log) = makeView()
         for text in ["😀", "👨‍👩‍👧", "日", "é"] {
             log.events = []
             view.insertText(text)
-            XCTAssertEqual(log.events, Log.keyFirst(P.bytes(text)), text.debugDescription)
+            XCTAssertEqual(log.events, Log.untold(P.bytes(text)), text.debugDescription)
         }
     }
 
-    /// Order: did-change calls, then the send, for Backspace.
-    func testBackspaceTellsTheKeyboardFirst() {
+    /// Untold: Backspace, with typed text and with none left.
+    func testBackspaceTellsTheKeyboardNothing() {
         let (view, log) = makeView()
         view.insertText("a")
         log.events = []
         view.deleteBackward()
-        XCTAssertEqual(log.events, Log.keyboardFirst([0x7f]))
+        XCTAssertEqual(log.events, Log.untold([0x7f]))
         // With nothing of ours left the program still gets one.
         log.events = []
         view.deleteBackward()
-        XCTAssertEqual(log.events, Log.keyboardFirst([0x7f]))
+        XCTAssertEqual(log.events, Log.untold([0x7f]))
     }
 
-    /// Order: did-change calls (the shadow document's reset), then the send, for the key bar's
-    /// own keys and raw sends. A letter typed after the bar's one-shot ctrl is a plain key: the
-    /// send, with the modifier, then did-change calls.
-    func testTheKeyBarsKeysTellTheKeyboardFirstAndItsModifierRidesAPlainKey() {
+    /// Told, then sent: the key bar's own keys and raw sends after typed text (the shadow is
+    /// reset), and its printable key (the app typed it into the shadow). A letter typed after
+    /// the bar's one-shot ctrl is the keyboard's own: sent with the modifier, untold.
+    func testTheKeyBarsKeysTellTheKeyboardAndItsModifierRidesAPlainKey() {
         let (view, log) = makeView()
         view.insertText("a")
         log.events = []
         view.sendKeyLeft()
-        XCTAssertEqual(log.events, Log.keyboardFirst(P.bytes("\u{1b}[D")))
+        XCTAssertEqual(log.events, Log.toldThenSent(P.bytes("\u{1b}[D")))
         view.insertText("b")
         log.events = []
         view.send(data: [0x09][...])
-        XCTAssertEqual(log.events, Log.keyboardFirst([0x09]))
+        XCTAssertEqual(log.events, Log.toldThenSent([0x09]))
         // Nothing typed since: there is nothing to tell the keyboard.
         log.events = []
         view.sendKeyUp()
         XCTAssertEqual(log.events, [Log.send("\u{1b}[A")])
 
         log.events = []
+        view.send(data: [0x2f][...])
+        XCTAssertEqual(log.events, Log.toldThenSent(P.bytes("/")), "the bar's `/` is kept in the shadow")
+        XCTAssertEqual(view.inputState.document.text, "/")
+
+        log.events = []
         view.controlModifier = true
         view.insertText("c")
-        XCTAssertEqual(log.events, Log.keyFirst([0x03]))
+        XCTAssertEqual(log.events, Log.untold([0x03]))
         XCTAssertFalse(view.controlModifier, "the one-shot modifier was taken with the key")
     }
 
-    /// Order: the send, then did-change calls, for a hardware key that types (it comes back
-    /// through the text system, and is sent as that key); did-change calls, then the send, for
-    /// a hardware key encoded here (an arrow).
+    /// Told, then sent: typed text the app sends (`send(txt:)`) and a paste, after typed text.
+    func testARawSendOrAPasteAfterTypedTextTellsTheKeyboard() {
+        let (view, log) = makeView()
+        view.insertText("a")
+        log.events = []
+        view.send(txt: "ls")
+        XCTAssertEqual(log.events, Log.toldThenSent(P.bytes("ls")))
+        view.insertText("b")
+        log.events = []
+        view.pasteText("hi")
+        XCTAssertEqual(log.events, Log.toldThenSent(P.bytes("hi")))
+    }
+
+    /// Told, then sent: a key that takes the shadow past its longest line resets it.
+    func testAnOverLongLineTellsTheKeyboard() {
+        let (view, log) = makeView()
+        let line = String(repeating: "a", count: GhosttyPlainInsertion.longestLine)
+        view.insertText(line)
+        XCTAssertEqual(log.events, Log.untold(P.bytes(line)), "the longest line still fits")
+        log.events = []
+        view.insertText("b")
+        XCTAssertEqual(log.events, Log.toldThenSent(P.bytes("b")))
+        XCTAssertTrue(view.inputState.document.isEmpty)
+    }
+
+    /// Untold: a hardware key that types (it comes back through the text system, and is sent
+    /// as that key). Told, then sent: a hardware key encoded here (an arrow) after typed text.
     func testAHardwareKeyThatTypesIsAPlainKey() {
         let (view, log) = makeView(P.kittyAll)
         XCTAssertFalse(down(view, "shift+a"))
         XCTAssertEqual(log.events, [], "handed to the text system")
         view.insertText("A")
-        XCTAssertEqual(log.events, Log.keyFirst(P.bytes("\u{1b}[97:65;2;65u")), "sent first, as the key that typed it")
+        XCTAssertEqual(log.events, Log.untold(P.bytes("\u{1b}[97:65;2;65u")), "sent as the key that typed it")
         XCTAssertNil(view.inputState.pending)
 
         log.events = []
         XCTAssertTrue(down(view, "up"))
-        XCTAssertEqual(log.events, Log.keyboardFirst(P.bytes("\u{1b}[1;1:1A")))
+        XCTAssertEqual(log.events, Log.toldThenSent(P.bytes("\u{1b}[1;1:1A")))
         if let usage = P.usage("up") { view.hardwareKeyUp(usage: usage) }
     }
 
-    /// Order: a Return tells the keyboard first (the line it edited is over), then is sent;
-    /// with nothing typed there is nothing to tell.
-    func testReturnTellsTheKeyboardFirst() {
+    /// Told, then sent: a Return after typed text (the line the keyboard edited is over); with
+    /// nothing typed there is nothing to tell.
+    func testReturnTellsTheKeyboard() {
         let (view, log) = makeView()
         view.insertText("a")
         log.events = []
         view.insertText("\n")
-        XCTAssertEqual(log.events, Log.keyboardFirst([0x0d]))
+        XCTAssertEqual(log.events, Log.toldThenSent([0x0d]))
         log.events = []
         view.insertText("\n")
         XCTAssertEqual(log.events, [.send([0x0d])])

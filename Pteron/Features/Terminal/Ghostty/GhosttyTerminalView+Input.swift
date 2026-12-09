@@ -94,7 +94,8 @@ extension GhosttyTerminalView {
         if data.count == 1, let byte = data.first, (0x21...0x7e).contains(byte), !inputState.document.isComposing {
             // One printable key of the bar (`/`, `-`, `~`, `|`) is text, as the keyboard's own
             // would be: the shadow keeps it, so the keyboard reads `src/` before the next word
-            // rather than a line that starts there (`TypingAids.keepsTyped`).
+            // rather than a line that starts there (`TypingAids.keepsTyped`). The app typed it, not
+            // the keyboard, so the keyboard is told.
             let typed = String(UnicodeScalar(byte))
             let edit = editInputDocument { $0.insert(typed) }
             if edit == GhosttyInputEdit(text: typed) { return sendInput(Array(data)) }
@@ -307,8 +308,10 @@ extension GhosttyTerminalView {
     /// Text from the system keyboard, an input method's commit, dictation, or a hardware key
     /// that went through the text system.
     ///
-    /// One plain key (`GhosttyPlainInsertion`) is sent before the keyboard is told that the
-    /// text changed; anything else after, as every other edit of the shadow document is.
+    /// The keyboard is not told of the edit: the shadow document ends as it expects, and an
+    /// announcement would be an outside edit to iOS, which ends dictation and costs the keyboard
+    /// about 20 ms. Only a Return and an over-long line reset the shadow and tell it. One plain
+    /// key (`GhosttyPlainInsertion`) is sent at once, with nothing else asked.
     func insertText(_ text: String) {
         guard !covered else { return }
         if takeCommandKey(text) { return }
@@ -318,14 +321,10 @@ extension GhosttyTerminalView {
             return sendKeyboardText(text)
         }
         let before = GhosttyPlainInsertion(before: inputState.document)
-        inputDelegate?.selectionWillChange(self)
-        inputDelegate?.textWillChange(self)
         let edit = inputState.document.insert(text)
-        let plain = before.holds(text, edit: edit, after: inputState.document, dictation: isDictating)
-        if plain { sendKeyboardText(text) }
-        inputDelegate?.textDidChange(self)
-        inputDelegate?.selectionDidChange(self)
-        if plain { return }
+        if before.holds(text, edit: edit, after: inputState.document, dictation: isDictating) {
+            return sendKeyboardText(text)
+        }
         // The shadow only needs the line being typed.
         if inputState.document.length > GhosttyPlainInsertion.longestLine { resetInputDocument() }
         guard edit.move == 0, edit.backspaces == 0, edit.text == text else {
@@ -384,7 +383,8 @@ extension GhosttyTerminalView {
     func deleteBackward() {
         guard !covered else { return }
         if takeCommandKey("\u{7f}") { return }
-        let edit = editInputDocument { $0.deleteBackward() }
+        // The keyboard's own edit: it is not told.
+        let edit = inputState.document.deleteBackward()
         guard edit.move == 0, edit.text.isEmpty else {
             // Not at the program's cursor: go there, delete, and type again what stood behind.
             inputState.pending = nil
