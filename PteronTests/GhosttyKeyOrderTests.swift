@@ -273,9 +273,9 @@ final class GhosttyKeyOrderTests: XCTestCase {
     }
 
     /// The run starts with UIKit's begin in the view with the keyboard (not in another pane's),
-    /// and ends with UIKit's finish, with `dictationRecordingDidEnd`, with
-    /// `dictationRecognitionFailed`, and when the view gives up the keyboard: after each, a
-    /// revision the rules refuse is refused again.
+    /// and ends with UIKit's finish, with `dictationRecognitionFailed`, and when the view gives
+    /// up the keyboard: after each, a revision the rules refuse is refused again. The end of the
+    /// recording alone ends no run: the final text can still replace the last guess.
     func testTheRunStartsWithUIKitsBeginAndEndsWithEachEndSignal() throws {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
         if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first { window.windowScene = scene }
@@ -318,7 +318,9 @@ final class GhosttyKeyOrderTests: XCTestCase {
 
         begin()
         view.dictationRecordingDidEnd()
-        XCTAssertFalse(revisionMade(), "after the recording ended")
+        XCTAssertTrue(revisionMade(), "the recording ended, the final text may still come")
+        NotificationCenter.default.post(name: .uiKitDictationDidFinish, object: nil)
+        XCTAssertFalse(revisionMade(), "after UIKit's finish")
 
         begin()
         view.dictationRecognitionFailed()

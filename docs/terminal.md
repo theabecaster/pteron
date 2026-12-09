@@ -699,8 +699,9 @@ after), but only of a change the keyboard did not make:
   `dictation` (read once per mode, again after the mode changes or the keyboard comes or goes; a
   phone keeps its own language there while dictating). A run starts when UIKit posts
   `UIKeyboardDidBeginDictationNotification` while the view has the keyboard, and ends when it
-  posts `UIDictationControllerDictationDidFinish`, calls `dictationRecordingDidEnd` or
-  `dictationRecognitionFailed`, or the view gives up the keyboard. The app needs it for
+  posts `UIDictationControllerDictationDidFinish`, calls `dictationRecognitionFailed`, or the
+  view gives up the keyboard (not at `dictationRecordingDidEnd`: the final text can still
+  replace the last guess after the microphone stops). The app needs it for
   dictation's revisions, which are always made (Typing aids, below): as the user speaks, iOS
   replaces its last guess with a longer one through `replace(_:withText:)`, first looking for the
   last guess in the text. If a refused revision left the old guess there, iOS cancels ("Could

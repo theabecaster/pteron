@@ -256,8 +256,9 @@ final class GhosttyInputState {
     var dictating = false
     /// True while a dictation run is on in this view: set when UIKit says dictation began while
     /// the view is first responder (`dictationRunBegan`), cleared when UIKit says it finished, by
-    /// `dictationRecordingDidEnd`, `dictationRecognitionFailed`, and when the view gives up the
-    /// keyboard.
+    /// `dictationRecognitionFailed`, and when the view gives up the keyboard. Not when the
+    /// recording ends (`dictationRecordingDidEnd`): the final text can still replace the last
+    /// guess after that.
     var dictationRunning = false
     /// The language of the keyboard's input mode as last read (`.some(nil)`: it has none), or
     /// nil when it must be read again: the mode changed, or the keyboard came or went. Asking
@@ -432,8 +433,9 @@ extension GhosttyTerminalView: UITextInput {
         insertText(text)
     }
 
-    /// UIKit calls this from its cancel and its stop: the run is over.
-    func dictationRecordingDidEnd() { inputState.dictationRunning = false }
+    /// The microphone stopped. The run stays on until UIKit says dictation finished: the final
+    /// text may still replace the last guess.
+    func dictationRecordingDidEnd() {}
     func dictationRecognitionFailed() { inputState.dictationRunning = false }
 
     // The space-bar trackpad: a horizontal drag sends Left and Right; on the alternate screen a
