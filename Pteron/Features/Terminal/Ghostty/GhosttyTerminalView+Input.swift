@@ -174,7 +174,6 @@ extension GhosttyTerminalView {
             inputState.pending = nil
             inputState.down.removeAll()
             inputState.modeLanguage = nil
-            inputState.dictationRunning = false
             focusChanged(false)
         }
         return ok
@@ -322,8 +321,9 @@ extension GhosttyTerminalView {
             return sendKeyboardText(text)
         }
         let before = GhosttyPlainInsertion(before: inputState.document)
-        let edit = inputState.document.insert(text)
-        if before.holds(text, edit: edit, after: inputState.document, dictation: isDictating) {
+        let dictated = isDictating
+        let edit = inputState.document.insert(text, dictated: dictated)
+        if before.holds(text, edit: edit, after: inputState.document, dictation: dictated) {
             return sendKeyboardText(text)
         }
         // The shadow only needs the line being typed.
@@ -338,13 +338,13 @@ extension GhosttyTerminalView {
         sendKeyboardText(text)
     }
 
-    /// Dictation is putting text in: its own call, a dictation run is on
-    /// (`GhosttyInputState.dictationRunning`), or the keyboard is in its dictation mode. While it
-    /// is, the keyboard's replacements are made as asked: dictation revises its last guess with
-    /// `replace(_:withText:)` and cancels when the text is not what it left. So a correction the
-    /// keyboard makes while a run is on (keys typed during it) is not filtered either.
+    /// Dictation is known to be putting text in: its own call, or the keyboard is in its
+    /// dictation mode. While it is, the keyboard's replacements are made as asked. A phone keeps
+    /// its own language as it dictates and sends the text with `insertText`, so this is often
+    /// false then: dictation's revisions are told by the text they replace
+    /// (`GhosttyInputDocument.isRevision`).
     var isDictating: Bool {
-        inputState.dictating || inputState.dictationRunning || (inputState.layoutLanguage ?? modeLanguage) == "dictation"
+        inputState.dictating || (inputState.layoutLanguage ?? modeLanguage) == "dictation"
     }
 
     /// The language of the keyboard's input mode, read once per mode (`GhosttyInputState.modeLanguage`).
