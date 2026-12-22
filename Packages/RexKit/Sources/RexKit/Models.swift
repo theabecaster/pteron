@@ -77,6 +77,9 @@ public struct BlockInfo: Identifiable, Equatable, Sendable {
         owner = o.str("owner")
     }
     public var isTerminal: Bool { creator == "com.superlogical.terminal" }
+    /// The server says another creator made it (Rex's onboarding, a file viewer, a browser): it has
+    /// no terminal stream. A block with no creator said is taken for a terminal.
+    public var isKnownNonTerminal: Bool { !creator.isEmpty && !isTerminal }
 }
 
 public struct LayerInfo: Identifiable, Equatable, Sendable {

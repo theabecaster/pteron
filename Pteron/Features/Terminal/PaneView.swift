@@ -23,8 +23,13 @@ struct PaneView: View {
     @Environment(Prefs.self) private var prefs
 
     var body: some View {
-        PaneHostView(server: server, sessionID: sessionID, blockID: blockID, active: active,
-                     onFocus: onFocus, onSwipe: onSwipe, onCommand: onCommand, restSize: restSize, sheetCover: sheetCover)
+        if server.blockInfo(session: sessionID, block: blockID)?.isKnownNonTerminal == true {
+            // No host: no stream is opened and no size claimed.
+            NoTerminalPane(onFocus: onFocus, onSwipe: onSwipe)
+        } else {
+            PaneHostView(server: server, sessionID: sessionID, blockID: blockID, active: active,
+                         onFocus: onFocus, onSwipe: onSwipe, onCommand: onCommand, restSize: restSize, sheetCover: sheetCover)
+        }
     }
 }
 

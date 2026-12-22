@@ -47,6 +47,39 @@ final class PaneFrontWiringTests: XCTestCase {
         XCTFail("timed out waiting for \(what)", file: file, line: line)
     }
 
+    /// A block another creator made gets no host, so no stream and no claim. A terminal, and a
+    /// block whose server names no creator, get one as always.
+    func testOnlyABlockThatMayBeATerminalGetsAHost() async throws {
+        let model = AppModel(prefs: prefs, connect: false)
+        let server = ServerConnection(config: ServerConfig(name: "desk", url: "https://desk-rex.tail1234.ts.net"),
+                                      prefs: prefs, notifier: model.notifier, deviceID: "a1b2c3d4")
+        model.servers.append(server)
+        let creators = ["old": nil, "shell": "com.superlogical.terminal", "welcome": "com.superlogical.onboarding"]
+        let blocks = creators.map { id, creator -> JSONObject in
+            var o: JSONObject = ["block_id": id]
+            if let creator { o["creator_name"] = creator }
+            return o
+        }
+        server.views = ["s1": SessionView(["revision": 1, "session_id": "s1", "active_window_id": "w1", "windows": [
+            ["window_id": "w1", "layers": [["kind": "tiled", "blocks": blocks] as JSONObject]] as JSONObject]])]
+        let pool = TerminalHostPool()
+        func host(_ block: String) -> TerminalHost? {
+            pool.host(for: TerminalHostPool.Key(server: server.id, session: "s1", block: block))
+        }
+        let panes = VStack {
+            ForEach(["welcome", "old", "shell"], id: \.self) {
+                PaneView(server: server, sessionID: "s1", blockID: $0, active: false, onFocus: {})
+            }
+        }
+        window.rootViewController = UIHostingController(rootView: panes.environment(model).environment(prefs).environment(pool))
+        window.makeKeyAndVisible()
+        await wait("the terminals to get their hosts") { host("old")?.window != nil && host("shell")?.window != nil }
+        XCTAssertNil(host("welcome"))
+        window.rootViewController = nil
+        host("old")?.evict()
+        host("shell")?.evict()
+    }
+
     func testThePaletteOpeningAndClosingReachesThePane() async {
         let model = AppModel(prefs: prefs, connect: false)
         let server = ServerConnection(config: ServerConfig(name: "desk", url: "https://desk-rex.tail1234.ts.net"),

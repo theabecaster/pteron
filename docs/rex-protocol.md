@@ -45,6 +45,9 @@ to 24. What each revision added, as the app uses it:
 | 22 | `session.transfer_window` | Move to Session (below) |
 | 24 at the latest | the `com.superlogical.fs` block (tar upload and download), `terminal.program_resume_records` | folders and several items (The fs block); `program_resume_records` not used |
 
+Newer servers were checked on 2026-12-22: Rex 1.0.1 (revision 31) and 1.1.0-preview.2 (revision
+64) both negotiate down to 24.
+
 The oldest revision the app serves stays 13: servers at 13, 18, 19 and 24 connect and work
 (`RevisionTests`, `ServerEventsTests`).
 
@@ -249,6 +252,21 @@ Folders, several items in one stream and folder downloads go through an fs block
 - **No resume, short tickets.** A RESUME of either direction is refused (REJECT 0x03), and a
   ticket used after `expires_in_ms` is refused with 0x01: a lost transfer starts over with a new
   `…_begin`. The app opens the data connection right after the answer.
+
+## Blocks that are no terminal
+
+Rex 1.x has blocks of other creators than `com.superlogical.terminal`: 1.0.1's onboarding, 1.1's
+file viewer and browser. They have no terminal stream, and typing at them goes nowhere. The app
+reads the block's `creator_name` (`BlockInfo.isKnownNonTerminal`) and shows `NoTerminalPane` in the
+pane's place: no stream, no claim. A block whose server names no creator is a terminal, as before.
+
+## Pairing codes
+
+- `rex server tailscale pair` shows the server's https address and nothing else, which is what the
+  app pairs with.
+- Rex 1.x also shows `rex://pair?a=…&n=…&t=…`, for pairing without Tailscale. `t` is a one-time
+  token. The app doesn't support it: `PairingCode.isDirect` reads the scheme and the host only, the
+  scanner says to show the Tailscale code, and the rest is never kept or logged.
 
 ## Focus history (`focus_history.reverse`, revision 19)
 
