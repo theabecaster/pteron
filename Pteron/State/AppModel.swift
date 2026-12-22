@@ -924,12 +924,15 @@ final class AppModel {
 
     /// Waits for `config`'s server to be online with a tab to show, then shows it. Ends without
     /// showing anything after `timeout`, when its task is cancelled, or as soon as the person has
-    /// opened something themselves. True when it showed the tab.
+    /// opened something themselves; the launch landing on the last tab by itself is no such move
+    /// (`autoSelected`). True when it showed the tab.
     @discardableResult
     func openWhenReady(_ config: ServerConfig, timeout: Double = 15, poll: Double = 0.2) async -> Bool {
         let before = selection
+        let landings = autoSelects
         let end = Date().addingTimeInterval(timeout)
-        while Date() < end, selection == before, !Task.isCancelled {
+        while Date() < end, !Task.isCancelled,
+              selection == before || autoSelects > landings && selection == autoSelected {
             if let s = server(config.id), s.phase == .online, show(config) { return true }
             try? await Task.sleep(nanoseconds: UInt64(poll * 1_000_000_000))
         }
@@ -1393,7 +1396,9 @@ final class AppModel {
         // every one for a link to whoever waits.
         switch link {
         case .pane(let pane): if let id = UUID(uuidString: pane.server) { startNow(id) }
-        case .plain(let plain): if plain == .waiting { startAllWaiting() }
+        case .plain(.waiting): startAllWaiting()
+        case .plain(.sample): startNow(SampleComputer.id)
+        case .plain: break
         }
         guard linksReleased else {
             // `open` asks for nothing, so it never replaces a link that is waiting.

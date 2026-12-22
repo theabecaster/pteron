@@ -276,6 +276,22 @@ import Testing
         has.removeSample()
     }
 
+    /// A cold launch with the sample added: a real computer's last tab comes up first, and the
+    /// link still ends at the sample.
+    @Test func theSampleLinkOutlivesTheLaunchsOwnTab() async throws {
+        let m = try model()
+        let desk = server(m, "desk"), sample = server(m, "attic")
+        let landing = Task { await m.openWhenReady(sample.config, timeout: 30, poll: 0.01) }
+        await settle()
+        load(desk, tabs: ["w1": ["b1"]])
+        m.autoSelect()
+        #expect(m.selection?.serverID == desk.id)
+        await settle()
+        load(sample, session: "s2", tabs: ["w5": ["b5"]])
+        #expect(await landing.value)
+        #expect(m.openRequest?.selection == Selection(serverID: sample.id, sessionID: "s2", windowID: "w5"))
+    }
+
     @Test func theSamplesCodeIsItsLink() {
         #expect(DeepLink.sample.url.absoluteString == SampleComputer.code)
     }
