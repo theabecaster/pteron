@@ -1409,6 +1409,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // The sheet went first and the keyboard is on its way back: it waits for the guide too.
         if up, hadKeyboard { resignedUnderCover = true }
         coverMoved(covered: dimmed || up)
+        // A hardware keyboard may have come while the guide was up: the policy looks again.
+        if !up { reclaimKeyboard() }
     }
 
     /// Gives the keyboard up under a cover, and takes it back when the last one is gone.
