@@ -1,8 +1,8 @@
 # Debug launch arguments
 
 Pass them after the bundle id: `xcrun simctl launch <id> dev.abrahamgonzalez.rexduo -autoOpen zz-test`.
-Each is a UserDefaults key for that run only. All but `-autoOpen` and `-sizing` work only in Debug
-builds, except where an entry says otherwise. Debug log lines below are read with
+Each is a UserDefaults key for that run only. They work only in Debug builds, except
+where an entry says otherwise; `-autoOpen` and `-sizing` also work in the benchmark's `BENCH` build. Debug log lines below are read with
 `xcrun simctl spawn <id> log show --last 1m --predicate 'eventMessage CONTAINS "<MARK>"'`.
 
 ## Servers, network, offline

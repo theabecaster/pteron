@@ -266,8 +266,12 @@ final class Prefs {
         recentTabs = d.data(forKey: "recentTabs").flatMap { try? JSONDecoder().decode([Selection].self, from: $0) } ?? []
         goToRecents = d.data(forKey: "goToRecents").flatMap { try? JSONDecoder().decode([GoToRecent].self, from: $0) } ?? []
         systemScheme = UITraitCollection.current.userInterfaceStyle == .light ? .light : .dark
+        #if DEBUG || BENCH
         // Only the launch argument is left: `migrate` cleared the saved setting.
         sizing = d.string(forKey: "sizing") == SizingMode.mirror.rawValue ? .mirror : .fit
+        #else
+        sizing = .fit
+        #endif
         // A fresh install has no servers and opens on pairing. In a simulator, `-servers` adds some
         // for one run (docs/debug-args.md).
         servers = d.data(forKey: "servers").flatMap { try? JSONDecoder().decode([ServerConfig].self, from: $0) } ?? []

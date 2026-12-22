@@ -436,7 +436,7 @@ final class ServerConnection: Identifiable {
     @ObservationIgnored var probePort: (@MainActor (PortForward.Target) async -> PortProbe.Verdict)?
     /// A test launch's session label (`-autoOpen <label>`): only that session's ports are asked,
     /// so a test never makes a tunnel in a session it didn't create. The others show unasked.
-    @ObservationIgnored var probeOnly: () -> String? = { UserDefaults.standard.string(forKey: "autoOpen") }
+    @ObservationIgnored var probeOnly: () -> String? = { LaunchTab.autoOpen }
     /// Seconds on a steady clock, for the probes' hold; tests move it by hand.
     @ObservationIgnored var probeClock: () -> Double = { ProcessInfo.processInfo.systemUptime }
     /// The one wake that shows a held port when its hold is up, and when it fires.
