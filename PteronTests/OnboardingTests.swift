@@ -89,6 +89,18 @@ import Testing
         #expect(model.prefs.onboardingDone)
     }
 
+    @Test func theSampleLinkShowsItsCardOverTheGuide() throws {
+        let model = AppModel(prefs: Prefs(defaults: try defaults()), connect: false)
+        model.guide = .welcome
+        // A cold launch: the link comes before the first screen.
+        model.openLink(DeepLink.sample.url)
+        #expect(!model.showPairing && model.guide == .welcome)
+        model.releaseLinks()
+        #expect(model.showPairing && model.pairingStart?.sample == true)
+        #expect(model.guide == nil)
+        #expect(!model.prefs.onboardingDone && !model.hasSample, "adding it is the person's tap")
+    }
+
     @Test func thePairLinkGoesStraightToPairingAndTheServerEndsTheFirstRun() throws {
         let model = AppModel(prefs: Prefs(defaults: try defaults()), connect: false)
         model.guide = .welcome
@@ -197,7 +209,7 @@ import Testing
         #expect(ChecklistCopy.tailscaleFirst
             == "First connect this \(DeviceWord.current) with Tailscale, a free private network for your own devices. The camera opens once it's on.")
         #expect(ChecklistCopy.rex == "Rex on your computer")
-        #expect(ChecklistCopy.rexDetail == "\(Brand.appName) shows your Rex sessions. Rex is a terminal app for Mac, Windows and Linux.")
+        #expect(ChecklistCopy.rexDetail == "\(Brand.appName) shows your Rex sessions. Rex runs on Mac, Windows and Linux.")
         #expect(ChecklistCopy.tailscale == "Connect this \(DeviceWord.current) with Tailscale")
         #expect(ChecklistCopy.rexTailscale == "Turn on Tailscale in Rex")
         #expect(ChecklistCopy.rexJoins == "Rex joins Tailscale by itself; the computer's Tailscale app isn't needed.")

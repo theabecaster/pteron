@@ -9,6 +9,7 @@ import Foundation
 /// | `rexduo://open` | brings the app forward, nothing else |
 /// | `rexduo://waiting` | opens the agent that has waited longest |
 /// | `rexduo://pair` | opens "Pair via QR Code", unless a sheet is up |
+/// | `rexduo://sample` | shows the sample computer: its card, or its tab once it is added |
 /// | `rexduo://pane?server=…&session=…&window=…&block=…` | opens that pane (`PaneLink`) |
 /// | any other `rexduo:` URL | `open` |
 ///
@@ -18,6 +19,8 @@ public enum DeepLink: String, Equatable, Sendable, CaseIterable {
     case open
     case waiting
     case pair
+    /// The sample computer's pairing code, opened as a link: iOS's own Camera reads the QR code.
+    case sample
 
     public static let scheme = "rexduo"
 

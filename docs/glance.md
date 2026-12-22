@@ -26,7 +26,8 @@ saw them. It connects to nothing: it reads the snapshot the app wrote (below).
 - **Many machines.** The headline sums them, a machine's name shows only when there are
   several, and nothing scrolls: what doesn't fit is "+N more". A snapshot keeps at most 8
   waiting agents per machine.
-- **The gallery and the placeholder** show made-up agents (`GlanceDemo`), never the person's.
+- **The gallery and the placeholder** show made-up agents (`GlanceDemo`'s `sample`), never the
+  person's and never another maker's name or mark.
 - The widget and the controls run on an iPad too, from the same snapshot. On a Mac, the
   iPhone's widget can sit on the desktop, and a click there hands off to the phone.
 - **No Live Activity**, by decision.
@@ -593,6 +594,7 @@ The app registers the `rexduo` scheme (`CFBundleURLTypes`) and takes links in `o
 | `rexduo://waiting` | `AppModel.openWaiting()`: opens the agent that has waited longest. |
 | `rexduo://pane?server=<id>&session=…&window=…&block=…` | `AppModel.openPane(link:)`: opens that pane, as a tapped push for it would (`PaneLink`). A widget's row. |
 | `rexduo://pair` | Opens "Pair via QR Code", but only onto the bare app: with Settings, the scanner or a Beacon install up, it does nothing. The widget when the app has no servers. |
+| `rexduo://sample` | The sample computer's pairing code, as iOS's Camera opens it. Shows the card that scanning it in the app shows, the first-run guide stepping aside, onto the bare app as `pair` does; adding it is a tap. With the sample already added, it opens the sample's tab (`AppModel.exploreSample`). |
 | any other `rexduo:` URL | As `open`. |
 | a URL of another scheme | Ignored. |
 
@@ -660,7 +662,7 @@ of a tapped push for that agent, and no others:
   the agent board are put away, as a push tap puts them away. An install keeps running;
   Settings → Notifications shows its row again.
 
-`open`, `pair`, an unknown link, a pane link that is refused and a `waiting` link that finds
+`open`, `pair`, `sample`, an unknown link, a pane link that is refused and a `waiting` link that finds
 nobody send nothing to any server.
 
 ## Testing

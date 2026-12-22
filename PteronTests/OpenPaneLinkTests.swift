@@ -253,6 +253,33 @@ import Testing
         #expect(pairing.showPairing && pairing.pairingStart == start && start != nil)
     }
 
+    // MARK: Sample
+
+    @Test func theSampleLinkShowsItsCardOrItsTab() async throws {
+        let m = try model()
+        m.releaseLinks()
+        m.openLink(DeepLink.sample.url)
+        #expect(m.showPairing && m.pairingStart?.sample == true)
+        // Settings is up: ignored, as `pair` is.
+        let busy = try model()
+        busy.releaseLinks()
+        busy.showSettings = true
+        busy.openLink(DeepLink.sample.url)
+        #expect(!busy.showPairing && busy.pairingStart == nil && busy.showSettings)
+        // Already added: no card for a computer the app has.
+        let has = try model()
+        has.exploreSample()
+        #expect(has.hasSample)
+        has.releaseLinks()
+        has.openLink(DeepLink.sample.url)
+        #expect(!has.showPairing && has.pairingStart == nil)
+        has.removeSample()
+    }
+
+    @Test func theSamplesCodeIsItsLink() {
+        #expect(DeepLink.sample.url.absoluteString == SampleComputer.code)
+    }
+
     @Test func aPairLinkBeforeTheFirstScreenWaits() async throws {
         let m = try model()
         m.openLink(DeepLink.pair.url)

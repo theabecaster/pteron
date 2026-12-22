@@ -32,8 +32,8 @@ empty screen, and in Settings → About) and **How to Set Up a Computer** (in Se
 To try the app first, tap **Explore a Sample Computer**: a sample computer that runs inside the
 app, with sessions and agents to try. Remove it from its menu in the sidebar.
 
-1. **Rex on your computer.** Pteron shows your Rex sessions. Rex is a terminal app for Mac,
-   Windows and Linux; **Get Rex** opens its [installation page](https://www.superlogical.com/rex/docs/installation).
+1. **Rex on your computer.** Pteron shows your Rex sessions. Rex runs on Mac, Windows
+   and Linux; **Get Rex** opens its [installation page](https://www.superlogical.com/rex/docs/installation).
 2. **Connect this iPhone with Tailscale.** Install Tailscale (**Get Tailscale** opens it in the
    App Store), sign in, then turn it on. Rex only lets in devices signed in to the same account
    as the computer. The guide ticks this step once the iPhone has a Tailscale address. If you
@@ -50,7 +50,7 @@ app, with sessions and agents to try. Remove it from its menu in the sidebar.
 
    Sign in with the same account as on the iPhone.
 4. **Show the pairing code, then tap Scan Code.** On your computer, in Rex: Settings → Server →
-   Remote Address → **Pair**. Or run `rex server tailscale pair`. No Pair option? Update Rex.
+   **Pair from Another Device**. Or run `rex server tailscale pair`. No Pair option? Update Rex.
    Pteron checks the computer, shows its name, account and sessions, and **Add & Open** takes
    you to its active tab (**Add**, for a computer with no sessions yet; Pteron then offers
    **New Session**). You can also type the computer's address (such as

@@ -175,27 +175,17 @@ struct PairingSheet: View {
     private func card(_ pairing: PairingModel, _ theme: TermTheme) -> some View {
         switch pairing.step {
         case .scanning:
-            switch access {
-            case .asking, .granted:
-                EmptyView()
-            case .denied:
-                PairingCard(theme: theme, glyph: .symbol("camera"), title: "Camera is off",
-                            message: "\(Brand.appName) needs the camera to scan a pairing code. Allow it in Settings.") {
-                    PrimaryButton(title: "Open Settings", busy: false, theme: theme) {
-                        Haptic.tap()
-                        if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }
+            if let why = access.explanation(for: .pairing) {
+                PairingCard(theme: theme, glyph: .symbol("camera"), title: why.title, message: why.message) {
+                    if why.settings {
+                        PrimaryButton(title: "Open Settings", busy: false, theme: theme) {
+                            Haptic.tap()
+                            CameraAccess.openSettings()
+                        }
+                        SecondaryButton(title: "Enter Address Instead", theme: theme, action: enterAddress)
+                    } else {
+                        PrimaryButton(title: "Enter Address Instead", busy: false, theme: theme, action: enterAddress)
                     }
-                    SecondaryButton(title: "Enter Address Instead", theme: theme, action: enterAddress)
-                }
-            case .restricted:
-                PairingCard(theme: theme, glyph: .symbol("camera"), title: "Camera is restricted",
-                            message: "This \(DeviceWord.current) doesn't allow apps to use the camera, so \(Brand.appName) can't scan a pairing code.") {
-                    PrimaryButton(title: "Enter Address Instead", busy: false, theme: theme, action: enterAddress)
-                }
-            case .unavailable:
-                PairingCard(theme: theme, glyph: .symbol("camera"), title: "Camera isn't available",
-                            message: "\(Brand.appName) can't use the camera right now to scan a pairing code.") {
-                    PrimaryButton(title: "Enter Address Instead", busy: false, theme: theme, action: enterAddress)
                 }
             }
         case .checking(let url):
@@ -308,9 +298,11 @@ struct PairingSheet: View {
                 Text(text)
                     .font(.footnote)
                     .foregroundStyle(theme.fg)
+                    .multilineTextAlignment(.center)
                     .padding(.horizontal, 14).padding(.vertical, 9)
-                    .background(Capsule().fill(theme.chrome.sidebar))
-                    .overlay(Capsule().stroke(theme.chrome.divider, lineWidth: 1))
+                    .background(RoundedRectangle(cornerRadius: 17, style: .continuous).fill(theme.chrome.sidebar))
+                    .overlay(RoundedRectangle(cornerRadius: 17, style: .continuous).stroke(theme.chrome.divider, lineWidth: 1))
+                    .padding(.horizontal, 16)
                     .padding(.bottom, 16)
                     .transition(.opacity)
             }

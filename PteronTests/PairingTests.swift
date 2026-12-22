@@ -162,6 +162,7 @@ struct PairingTests {
         var servers: [ServerConfig]
         var answers: [ConnectionProblem?] = []
         var identity: ServerIdentity?
+        var website = false
         var probed: [URL] = []
         var existing: [ServerConfig] = []
         var added: [ServerConfig] = []
@@ -186,7 +187,7 @@ struct PairingTests {
                         self.sawCancel = Task.isCancelled
                     }
                     if let problem = self.answers.isEmpty ? nil : self.answers.removeFirst() { return .problem(problem) }
-                    return .reachable(self.identity)
+                    return self.website ? .website : .reachable(self.identity)
                 },
                 onExisting: { self.existing.append($0) },
                 onAdd: { self.added.append($0) },
@@ -244,6 +245,51 @@ struct PairingTests {
         // A real code right after clears the message.
         #expect(rig.model.scanned("https://devbox-rex.tail1234.ts.net"))
         #expect(rig.model.rejection == nil)
+    }
+
+    /// Rex 1.x's code for pairing without Tailscale is a Rex code: it is named as what it is, and
+    /// what it holds shows up nowhere.
+    @Test func aCodeWithoutTailscaleSaysSoAndIsNotKept() {
+        let rig = Rig(servers: [])
+        let t = Date()
+        for code in ["rex://pair?a=10.0.0.5&n=desk&t=s3cret", " REX://Pair?t=s3cret\n", "rex://pair/?t=s3cret", "rex://pair"] {
+            #expect(PairingCode.isDirect(code), "\(code)")
+        }
+        for code in ["rex://pairing?t=1", "rex://open", "rexduo://pair", "https://pair", "rex:pair"] {
+            #expect(!PairingCode.isDirect(code), "\(code)")
+        }
+        #expect(!rig.model.scanned("rex://pair?a=10.0.0.5&n=desk&t=s3cret", at: t))
+        #expect(rig.model.rejection == "This code pairs without Tailscale, which \(Brand.appName) doesn't support yet. "
+            + "Show the Tailscale code instead: run rex server tailscale pair on your computer.")
+        #expect(rig.model.step == .scanning)
+        #expect(rig.probed.isEmpty)
+        var held = ""
+        dump(rig.model, to: &held)
+        #expect(!held.contains("s3cret"))
+        #expect(rig.model.scanned("https://devbox-rex.tail1234.ts.net", at: t + 1))
+        #expect(rig.model.rejection == nil)
+    }
+
+    @Test func aWebLinkIsNoComputer() async throws {
+        let rig = Rig(servers: [])
+        #expect(!rig.model.scanned("https://apps.apple.com/us/app/tailscale/id1470499037"))
+        #expect(rig.model.rejection == PairingModel.notACode)
+        #expect(rig.probed.isEmpty)
+        // An address alone, on a tailnet or not, is a code; a tailnet's may carry a path.
+        for code in ["https://10.0.0.5:8443/", "https://rex.example.com", "https://devbox-rex.tail1234.ts.net/x?y=1"] {
+            #expect(!PairingCode.isWebLink(code), "\(code)")
+        }
+        // A bare site is found out by its answer.
+        let site = try #require(URL(string: "https://example.com"))
+        let desk = try #require(URL(string: "https://devbox-rex.tail1234.ts.net"))
+        for status in [200, 301, 404] { #expect(PairingCode.isWebsite(site, status: status)) }
+        for status in [nil, 403, 502] { #expect(!PairingCode.isWebsite(site, status: status)) }
+        #expect(PairingCode.isWebsite(desk, status: 200) && !PairingCode.isWebsite(desk, status: 404))
+        rig.website = true
+        #expect(rig.model.scanned("https://example.com"))
+        await rig.settle()
+        #expect(rig.model.step == .problem(site, .website))
+        #expect(PairingProblem.website.actions == [.scanCode])
     }
 
     @Test func aFailedCheckCanBeRetriedOrAddedAnyway() async throws {
@@ -896,6 +942,18 @@ struct PairingTests {
         #expect(asked == 2)
     }
 
+    /// The scanner and a pane's Camera explain a camera that doesn't open in the same words.
+    @Test func aCameraThatIsOffSaysWhyAndWhereToAllowIt() throws {
+        let scan = try #require(CameraAccess.denied.explanation(for: .pairing))
+        #expect(scan.title == "Camera is off" && scan.settings)
+        #expect(scan.message == "\(Brand.appName) needs the camera to scan a pairing code. Allow it in Settings.")
+        let photo = try #require(CameraAccess.denied.explanation(for: .photo))
+        #expect(photo.title == scan.title && photo.settings)
+        #expect(photo.message == "\(Brand.appName) needs the camera to take a photo. Allow it in Settings.")
+        #expect(CameraAccess.restricted.explanation(for: .photo)?.settings == false)
+        #expect(CameraAccess.granted.explanation(for: .photo) == nil)
+    }
+
     // MARK: Layout
 
     @Test func layoutFollowsTheWindowAndTheFold() {
@@ -931,9 +989,9 @@ struct PairingTests {
 
     /// Every place that says where the code is says it the same way: the Mac app first.
     @Test func whereTheCodeIsReadsTheSameEverywhere() {
-        #expect(PairingCopy.showCode == "On your computer, in Rex: Settings → Server → Remote Address → Pair. Or run `rex server tailscale pair`.")
+        #expect(PairingCopy.showCode == "On your computer, in Rex: Settings → Server → Pair from Another Device. Or run `rex server tailscale pair`.")
         #expect(PairingCopy.spoken(PairingCopy.showCode)
-            == "On your computer, in Rex: Settings, Server, Remote Address, Pair. Or run rex server tailscale pair.")
+            == "On your computer, in Rex: Settings, Server, Pair from Another Device. Or run rex server tailscale pair.")
         for text in [PairingSheet.instructions, EmptyStateCopy.noComputer.text, AddServerView.scanFooter, ServersPage.footer, NoServersRow.text] {
             #expect(text.contains(PairingCopy.showCode), "\(text)")
         }

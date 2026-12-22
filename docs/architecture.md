@@ -510,9 +510,11 @@ nothing else. `Features/Pairing` scans it (AVFoundation; the camera permission i
 the scanner opens) and `PairingModel` (`State/Pairing.swift`) takes it from there:
 
 1. Parse and normalize (`PairingCode`). A server that is already saved is opened, not added again.
+   A `rex://pair` code (Rex 1.x, without Tailscale) and a web link are turned down over the camera.
 2. Check (`AppModel.check`). `ServerProbe` (RexKit) sends a plain `GET /api/control`, which Rex
    answers with 426; redirects are not followed, so only the address asked can answer. A failure
-   goes through `ConnectionProblem.classify` and is worded by `PairingProblem`.
+   goes through `ConnectionProblem.classify` and is worded by `PairingProblem`; a website's answer
+   says so (`PairingCode.isWebsite`).
 3. Identify. `ServerPreview` (RexKit) opens one control connection, makes five read-only calls
    (`server.status`, `server.version`, `server.whoami`, `session.list`, `client.list`) and
    closes. It attaches to nothing, so the server drops the client the moment it closes. It is one

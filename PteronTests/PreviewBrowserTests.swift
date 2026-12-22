@@ -345,6 +345,23 @@ final class PreviewBrowserTests: XCTestCase {
         b.close()
     }
 
+    /// A page that asks for the camera or the microphone is refused, with no question to the person.
+    func testAPageGetsNoCameraOrMicrophone() async throws {
+        let b = try await open()
+        _ = await until(b) { b.shownTitle == "Fixture page" }
+        let web = try XCTUnwrap(b.webView)
+        for ask in ["{video: true}", "{audio: true}"] {
+            let answer = try await web.callAsyncJavaScript("""
+                if (!navigator.mediaDevices) return "NotAllowedError";
+                try { await navigator.mediaDevices.getUserMedia(\(ask)); return "given"; } catch (e) { return e.name; }
+                """, contentWorld: .page)
+            XCTAssertEqual(answer as? String, "NotAllowedError", ask)
+        }
+        // The lock behind it: WebKit asks the delegate, which it finds by this name.
+        XCTAssertTrue(b.responds(to: NSSelectorFromString("webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:")))
+        b.close()
+    }
+
     func testTheWebViewIsMadeOnOpenAndGoneAfterClose() async throws {
         weak var browser: PreviewBrowser?
         weak var web: WKWebView?
