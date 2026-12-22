@@ -35,6 +35,10 @@ struct GhosttyInputDocument: Equatable {
     private(set) var marked: NSRange?
     /// Where the program's cursor is in `text`. Never inside the marked text.
     private(set) var programCaret = 0
+    /// Where `text` came whole, in UTF-16 units: more than one character in one insertion, or a
+    /// replacement. Dictation's text comes so (a swiped word and a tapped suggestion too), text
+    /// typed key by key does not (`isRevision(_:with:)`). It follows the text through every edit.
+    private var cameWhole = IndexSet()
 
     var length: Int { (text as NSString).length }
     var isEmpty: Bool { text.isEmpty }
@@ -67,14 +71,92 @@ struct GhosttyInputDocument: Equatable {
         selected = clamped(r)
     }
 
-    private mutating func splice(_ r: NSRange, _ s: String) {
+    /// `whole`: `s` came whole (`cameWhole`).
+    private mutating func splice(_ r: NSRange, _ s: String, whole: Bool = false) {
         text = (text as NSString).replacingCharacters(in: r, with: s)
+        let n = (s as NSString).length, end = NSMaxRange(r)
+        // A key at the line's end moves nothing.
+        if let last = cameWhole.last, last >= r.location {
+            var moved = IndexSet()
+            for run in cameWhole.rangeView {
+                if run.lowerBound < r.location {
+                    moved.insert(integersIn: run.lowerBound..<min(run.upperBound, r.location))
+                }
+                if run.upperBound > end {
+                    moved.insert(integersIn: (max(run.lowerBound, end) + n - r.length)..<(run.upperBound + n - r.length))
+                }
+            }
+            cameWhole = moved
+        }
+        if whole, n > 0 { cameWhole.insert(integersIn: r.location..<(r.location + n)) }
+    }
+
+    /// True when replacing `range` with `s` can only be a revision of text that came whole, as
+    /// dictation revises its last guess, and not the correction of a word typed key by key. No
+    /// public call says that dictation is on, so the text's own history does:
+    ///
+    /// - Nothing is replaced: the text is new.
+    /// - It holds text that came whole and no word typed key by key. A guess can grow by pieces
+    ///   of one character, which look like keys: spaces, a letter or digit that starts a word,
+    ///   and marks that end one. A character typed onto a word that came whole, or a code mark
+    ///   inside a word (`a.tsx`), makes it typed.
+    /// - The range is one character, such a first guess: a digit, which the keyboard never
+    ///   corrects, or a letter that grows into several words (`I` to `I think`), which a
+    ///   correction of one letter never does.
+    func isRevision(_ range: NSRange, with s: String) -> Bool {
+        let r = clamped(range)
+        guard r.length > 0 else { return true }
+        var at = r.location
+        var first: Character?
+        var count = 0
+        var whole = false
+        // A word may start here; the word has ended with a `.` or `:` that came as a key.
+        var starts = true, ended = false
+        var previous: Character?
+        for c in slice(r.location, NSMaxRange(r)) {
+            let units = at..<(at + c.utf16.count)
+            at = units.upperBound
+            if c.isWhitespace {
+                starts = true
+                ended = false
+                continue
+            }
+            count += 1
+            // A time or a decimal (`5:30`), not a file name.
+            if ended, c.isNumber, previous?.isNumber == true {
+                ended = false
+                starts = true
+            }
+            defer { if !ended { previous = c } }
+            if cameWhole.contains(integersIn: units) {
+                if ended { return false }
+                whole = true
+                starts = false
+            } else if first != nil, c == "." || c == ":" {
+                ended = true
+            } else if ended {
+                return false
+            } else if first != nil, c.isPunctuation, !TypingAids.codeMarks.contains(c) {
+                starts = true
+            } else if starts, c.isLetter || c.isNumber {
+                starts = false
+            } else {
+                return false
+            }
+            if first == nil { first = c }
+        }
+        if whole { return true }
+        // Several keys, or only spaces (the keyboard's period shortcut).
+        guard count == 1, let first else { return false }
+        if first.isNumber { return true }
+        let new = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        return new.contains(where: \.isWhitespace) && new.prefix(1).lowercased() == String(first).lowercased()
     }
 
     /// Replaces sent text `r` (clamped, no marked text in the document) with `s`, and returns the
     /// keys that do the same on the program's line. The program's cursor ends where it was in
     /// the text: after what stood behind the edit, or right after `s` if it had to move there.
-    private mutating func change(_ r: NSRange, to s: String) -> GhosttyInputEdit {
+    private mutating func change(_ r: NSRange, to s: String, whole: Bool = false) -> GhosttyInputEdit {
         var edit = GhosttyInputEdit()
         let n = (s as NSString).length
         let end = NSMaxRange(r)
@@ -93,7 +175,7 @@ struct GhosttyInputDocument: Equatable {
             edit.text = s
             programCaret = r.location + n
         }
-        splice(r, s)
+        splice(r, s, whole: whole)
         return edit
     }
 
@@ -107,11 +189,13 @@ struct GhosttyInputDocument: Equatable {
     }
 
     /// Typed or committed text: replaces the marked text, else the selection. The caret ends after it.
+    /// `dictated`: known to be dictation's, so it came whole even when it is one character.
     @discardableResult
-    mutating func insert(_ s: String) -> GhosttyInputEdit {
+    mutating func insert(_ s: String, dictated: Bool = false) -> GhosttyInputEdit {
         dropMarked()
         let r = clamped(selected)
-        let edit = change(r, to: s)
+        let severalCharacters = !s.isEmpty && s.index(after: s.startIndex) != s.endIndex
+        let edit = change(r, to: s, whole: dictated || severalCharacters)
         selected = NSRange(location: r.location + (s as NSString).length, length: 0)
         return edit
     }
@@ -178,7 +262,7 @@ struct GhosttyInputDocument: Equatable {
     mutating func replace(_ range: NSRange, with s: String) -> GhosttyInputEdit {
         dropMarked()
         let r = clamped(range)
-        let edit = change(r, to: s)
+        let edit = change(r, to: s, whole: true)
         let n = (s as NSString).length
         if NSMaxRange(r) <= selected.location {
             selected = clamped(NSRange(location: selected.location - r.length + n, length: selected.length))
@@ -254,12 +338,6 @@ final class GhosttyInputState {
     var floatingCursor: CGPoint?
     /// True while `insertDictationResult` puts its text in.
     var dictating = false
-    /// True while a dictation run is on in this view: set when UIKit says dictation began while
-    /// the view is first responder (`dictationRunBegan`), cleared when UIKit says it finished, by
-    /// `dictationRecognitionFailed`, and when the view gives up the keyboard. Not when the
-    /// recording ends (`dictationRecordingDidEnd`): the final text can still replace the last
-    /// guess after that.
-    var dictationRunning = false
     /// The language of the keyboard's input mode as last read (`.some(nil)`: it has none), or
     /// nil when it must be read again: the mode changed, or the keyboard came or went. Asking
     /// UIKit for it costs about 0.2 ms, too much for every key.
@@ -316,9 +394,11 @@ extension GhosttyTerminalView: UITextInput {
         // keyboard corrects, a correction of a path, a flag or a shell command
         // (`TypingAids.keepsTyped`), or any correction once the agent has left the pane and the
         // keyboard still has the agent's aids (they change when it next comes up). Nothing is
-        // sent, and the keyboard is told the text changed, so it reads it again.
+        // sent, and the keyboard is told the text changed, so it reads it again. A revision of
+        // text that came whole is no correction and is always made: dictation replaces its last
+        // guess this way, and cancels when it does not find that guess in the text.
         let outside = NSMaxRange(r) > document.length
-        let correcting = typingAids.corrects && !isDictating
+        let correcting = typingAids.corrects && !isDictating && !document.isRevision(r, with: text)
         if outside || (correcting && (!wantedTypingAids.corrects || TypingAids.keepsTyped(document.text, replacing: r))) {
             editInputDocument { _ in }
             return
@@ -433,10 +513,10 @@ extension GhosttyTerminalView: UITextInput {
         insertText(text)
     }
 
-    /// The microphone stopped. The run stays on until UIKit says dictation finished: the final
-    /// text may still replace the last guess.
+    // Neither changes anything: the final text may still replace the last guess after the
+    // microphone stops, and what came whole stays so (`GhosttyInputDocument.isRevision`).
     func dictationRecordingDidEnd() {}
-    func dictationRecognitionFailed() { inputState.dictationRunning = false }
+    func dictationRecognitionFailed() {}
 
     // The space-bar trackpad: a horizontal drag sends Left and Right; on the alternate screen a
     // vertical drag sends Up and Down.
@@ -464,28 +544,4 @@ extension GhosttyTerminalView: UITextInput {
     func endFloatingCursor() {
         inputState.floatingCursor = nil
     }
-}
-
-// MARK: The dictation run
-
-extension GhosttyTerminalView {
-    /// UIKit began dictation. Every pane's view hears it: only the one with the keyboard starts
-    /// a run (`GhosttyInputState.dictationRunning`).
-    @objc func dictationRunBegan() {
-        guard isFirstResponder else { return }
-        inputState.dictationRunning = true
-    }
-
-    /// UIKit finished or cancelled dictation.
-    @objc func dictationRunFinished() { inputState.dictationRunning = false }
-}
-
-extension Notification.Name {
-    /// UIKit's own notifications, undocumented, read from UIKit's `UIDictationController` on
-    /// iOS 27.2: posted on the default center as recording starts, and as dictation finishes or
-    /// is cancelled. If iOS stops posting them, a pane falls back to what it did before: a
-    /// revision of dictated text in an agent's prompt is filtered as a correction is
-    /// (`TypingAids.keepsTyped`), which can end dictation after a word or two.
-    static let uiKitDictationDidBegin = Notification.Name("UIKeyboardDidBeginDictationNotification")
-    static let uiKitDictationDidFinish = Notification.Name("UIDictationControllerDictationDidFinish")
 }

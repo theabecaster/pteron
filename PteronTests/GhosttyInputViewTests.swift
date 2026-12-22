@@ -528,7 +528,7 @@ final class GhosttyInputViewTests: XCTestCase {
 
         try XCTSkipUnless(view.becomeFirstResponder(), "the test host gave no first responder")
         defer { _ = view.resignFirstResponder() }
-        view.insertText("fix teh")
+        for key in "fix teh" { view.insertText(String(key)) }
         view.wantTypingAids(.raw)
         XCTAssertEqual(view.typingAids, .prose, "the agent left mid-sentence: the keyboard keeps what it read")
         XCTAssertEqual(view.autocorrectionType, .yes)
@@ -588,7 +588,7 @@ final class GhosttyInputViewTests: XCTestCase {
         view.send(data: [0x2f][...])
         XCTAssertEqual(spy.sent.last, [0x2f])
         XCTAssertEqual(view.inputState.document.text, "src/")
-        view.insertText("compnent")
+        for key in "compnent" { view.insertText(String(key)) }
         spy.sent = []
         let word = view.textRange(from: view.position(from: view.beginningOfDocument, offset: 4)!, to: view.endOfDocument)!
         view.replace(word, withText: "component")
@@ -627,7 +627,7 @@ final class GhosttyInputViewTests: XCTestCase {
         XCTAssertTrue(shell.becomeFirstResponder())
         defer { _ = shell.resignFirstResponder() }
         XCTAssertEqual(shell.typingAids, .prose, "the keyboard stays as it is")
-        shell.insertText("ls teh")
+        for key in "ls teh" { shell.insertText(String(key)) }
         shellSpy.sent = []
         let word = shell.textRange(from: shell.position(from: shell.beginningOfDocument, offset: 3)!, to: shell.endOfDocument)!
         shell.replace(word, withText: "the")

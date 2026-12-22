@@ -187,7 +187,7 @@ final class GhosttyKeyOrderTests: XCTestCase {
         view.inputState.layoutLanguage = nil
     }
 
-    // MARK: The dictation run
+    // MARK: Dictation's revisions
 
     /// Backspace keys, as the program gets them.
     private func backspaces(_ n: Int) -> [UInt8] { Array(repeating: 0x7f, count: n) }
@@ -198,7 +198,39 @@ final class GhosttyKeyOrderTests: XCTestCase {
         let (view, log) = makeView()
         view.wantTypingAids(.prose)
         XCTAssertTrue(view.typingAids.corrects)
+        // A phone keeps its own language as it dictates: the input mode says nothing.
+        view.inputState.layoutLanguage = "en-US"
         return (view, log)
+    }
+
+    /// Types `text` key by key, as the system keyboard does.
+    private func typeKeys(_ text: String, into view: GhosttyTerminalView) {
+        for character in text { view.insertText(String(character)) }
+    }
+
+    /// Asks for `range` to become `text` and checks that it was made: the shadow has it, the
+    /// program got it as one write, and the keyboard was told nothing. The range must run to
+    /// the line's end.
+    private func assertMade(_ view: GhosttyTerminalView, _ log: KeyOrderLog, _ from: Int, _ to: Int, _ text: String,
+                            _ message: String = "", file: StaticString = #filePath, line: UInt = #line) {
+        let before = view.inputState.document.text as NSString
+        XCTAssertEqual(to, before.length, "the range runs to the end", file: file, line: line)
+        log.events = []
+        view.replace(range(view, from, to), withText: text)
+        XCTAssertEqual(view.inputState.document.text, before.substring(to: from) + text, message, file: file, line: line)
+        XCTAssertEqual(log.events, Log.untold(backspaces(before.substring(from: from).count) + P.bytes(text)), message,
+                       file: file, line: line)
+    }
+
+    /// Asks for `range` to become `text` and checks that it was refused: nothing changed or
+    /// sent, and the keyboard was told, so it reads the text again.
+    private func assertRefused(_ view: GhosttyTerminalView, _ log: KeyOrderLog, _ from: Int, _ to: Int, _ text: String,
+                               _ message: String = "", file: StaticString = #filePath, line: UInt = #line) {
+        let before = view.inputState.document.text
+        log.events = []
+        view.replace(range(view, from, to), withText: text)
+        XCTAssertEqual(view.inputState.document.text, before, message, file: file, line: line)
+        XCTAssertEqual(log.events, Log.told, message, file: file, line: line)
     }
 
     /// Revisions the correction rules refuse: two words, a digit, punctuation, a word next to a
@@ -212,125 +244,235 @@ final class GhosttyKeyOrderTests: XCTestCase {
 
     /// The bug: in an agent's prompt dictation stopped after a word or two. iOS revises its last
     /// guess with `replace(_:withText:)`; the view refused every guess of two words, and iOS
-    /// cancelled when it did not find its guess in the text. While a run is on, UIKit's sequence
-    /// is made as asked: the shadow is the last guess each time, each guess goes as one write,
-    /// and the keyboard is told nothing.
-    func testADictationRunMakesEachRevisionInAnAgentsPrompt() {
-        for first in ["insert", "replace"] {
+    /// cancelled when it did not find its guess in the text. UIKit's sequence is made as asked,
+    /// with nothing but the text to tell it from a correction: the shadow is the last guess each
+    /// time, each guess goes as one write, and the keyboard is told nothing.
+    func testDictationMakesEachRevisionInAnAgentsPrompt() {
+        for first in ["insert", "replace", "empty insert"] {
             let (view, log) = agentPane()
-            view.inputState.dictationRunning = true
-            if first == "insert" {
+            switch first {
+            case "insert":
                 view.insertText("hello")
-            } else {
+            case "replace":
+                view.replace(range(view, 0, 0), withText: "hello")
+            default:
+                view.insertText("")
                 view.replace(range(view, 0, 0), withText: "hello")
             }
+            XCTAssertFalse(view.isDictating)
             XCTAssertEqual(view.inputState.document.text, "hello", first)
-            view.replace(range(view, 0, 5), withText: "hello world")
-            XCTAssertEqual(view.inputState.document.text, "hello world", first)
-            view.replace(range(view, 0, 11), withText: "Hello world, how")
-            XCTAssertEqual(view.inputState.document.text, "Hello world, how", first)
-            XCTAssertEqual(log.events, Log.untold(P.bytes("hello"))
-                + Log.untold(backspaces(5) + P.bytes("hello world"))
-                + Log.untold(backspaces(11) + P.bytes("Hello world, how")), first)
+            XCTAssertEqual(log.events, Log.untold(P.bytes("hello")), first)
+            assertMade(view, log, 0, 5, "hello world", first)
+            assertMade(view, log, 0, 11, "hello world 5", first)
+            assertMade(view, log, 0, 13, "Hello world, 5", first)
+            // The microphone stops; the final text still replaces the last guess.
+            view.dictationRecordingDidEnd()
+            assertMade(view, log, 0, 14, "Hello world, 5 files.", first)
         }
     }
 
-    /// While a run is on, a revision with two words, a digit, punctuation or next to a code mark
-    /// is made: the shadow and the program's line both get it.
-    func testADictationRunMakesRevisionsTheCorrectionRulesRefuse() {
+    /// A revision with two words, a digit, punctuation or next to a code mark is made in text
+    /// that came whole, and refused in the same text typed key by key.
+    func testTheSameRevisionIsMadeInDictatedTextAndRefusedInTypedText() {
         for r in Self.revisions {
-            let (view, log) = agentPane()
-            view.inputState.dictationRunning = true
-            view.insertText(r.line)
-            log.events = []
-            view.replace(range(view, r.from, r.to), withText: r.with)
-            let made = (r.line as NSString).replacingCharacters(in: NSRange(location: r.from, length: r.to - r.from), with: r.with)
-            XCTAssertEqual(view.inputState.document.text, made, r.line)
-            XCTAssertEqual(log.events, Log.untold(backspaces(r.line.count - r.from) + P.bytes(r.with)), r.line)
+            let (dictated, dictatedLog) = agentPane()
+            dictated.insertText(r.line)
+            assertMade(dictated, dictatedLog, r.from, r.to, r.with, r.line)
+
+            let (result, resultLog) = agentPane()
+            result.insertDictationResult([Phrase(r.line)])
+            assertMade(result, resultLog, r.from, r.to, r.with, r.line)
+
+            let (typed, typedLog) = agentPane()
+            typeKeys(r.line, into: typed)
+            assertRefused(typed, typedLog, r.from, r.to, r.with, r.line)
         }
     }
 
-    /// With no run on, the same revisions are corrections the rules refuse, as before: nothing
-    /// is sent and the keyboard is told, so it reads the text again.
-    func testWithoutADictationRunTheRulesStillRefuse() {
-        for r in Self.revisions {
+    /// A first guess of one character comes as a key does. It still grows into the phrase, also
+    /// one word at a time, and also after a code mark.
+    func testAFirstGuessOfOneCharacterIsRevised() {
+        let guesses: [[String]] = [
+            ["I", "I think", "I think 5 files."],
+            ["I", "It", "It's", "It's 5", "It's 5 o'clock."],
+            ["a", "A1", "A1 is", "A1 is done."],
+            ["5", "5 files", "5 files, please"],
+            ["5", "50", "50%", "50% of it"],
+            ["2", "Two", "Two files"],
+            ["日", "日本", "日本、東京"],
+        ]
+        for run in guesses {
             let (view, log) = agentPane()
-            view.insertText(r.line)
-            log.events = []
-            view.replace(range(view, r.from, r.to), withText: r.with)
-            XCTAssertEqual(view.inputState.document.text, r.line, r.line)
-            XCTAssertEqual(log.events, Log.told, r.line)
+            view.insertText(run[0])
+            for (last, next) in zip(run, run.dropFirst()) {
+                assertMade(view, log, 0, (last as NSString).length, next, "\(last) to \(next)")
+            }
         }
-    }
-
-    /// UIKit's begin reaches every pane's view: one without the keyboard starts no run.
-    func testUIKitsBeginStartsNoRunInAViewWithoutTheKeyboard() {
-        let (view, _) = agentPane()
-        XCTAssertFalse(view.isFirstResponder)
-        NotificationCenter.default.post(name: .uiKitDictationDidBegin, object: nil)
-        XCTAssertFalse(view.inputState.dictationRunning)
-        XCTAssertFalse(view.isDictating)
-    }
-
-    /// The run starts with UIKit's begin in the view with the keyboard (not in another pane's),
-    /// and ends with UIKit's finish, with `dictationRecognitionFailed`, and when the view gives
-    /// up the keyboard: after each, a revision the rules refuse is refused again. The end of the
-    /// recording alone ends no run: the final text can still replace the last guess.
-    func testTheRunStartsWithUIKitsBeginAndEndsWithEachEndSignal() throws {
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
-        if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first { window.windowScene = scene }
-        window.isHidden = false
-        defer { window.isHidden = true }
         let (view, log) = agentPane()
-        let (other, _) = agentPane()
-        window.addSubview(view)
-        window.addSubview(other)
-        defer {
-            view.removeFromSuperview()
-            other.removeFromSuperview()
-        }
-        try XCTSkipUnless(view.becomeFirstResponder(), "the test host gave no first responder")
-        defer { _ = view.resignFirstResponder() }
-        XCTAssertTrue(view.typingAids.corrects)
+        typeKeys("see src/", into: view)
+        view.insertText("a")
+        assertMade(view, log, 8, 9, "a file")
+        assertMade(view, log, 8, 14, "a file, 2")
+    }
 
-        // Types two words on a new line and revises them as dictation does; true when made. The
-        // keyboard may now hold the view's input delegate, so only sends and the shadow are read.
-        func revisionMade() -> Bool {
-            view.insertText("\n")
+    /// Guesses that grow by insertion, with a space, a mark or a word of one character on its own,
+    /// are revised as one.
+    func testAGuessThatGrewByInsertionIsRevised() {
+        for pieces in [["5", " files"], ["I", " think", " so"], ["hello", " ", "world", ","], ["It", "'s 5"],
+                       ["meet at", " ", "5"], ["5", ",", " files"], ["東京", "、", "大阪", "。"], ["is it", "?", " ", "I", " ask", "."],
+                       ["meet at 5", ":", "30"], ["about 2", ".", "5"]] {
+            let (view, log) = agentPane()
+            pieces.forEach { view.insertText($0) }
+            let line = pieces.joined()
+            assertMade(view, log, 0, (line as NSString).length, "Now, 5 of them.", line)
+        }
+        // A mark typed inside a word makes a file name of it.
+        let (view, log) = agentPane()
+        ["main", ".", "tsx"].forEach { view.insertText($0) }
+        assertRefused(view, log, 0, 8, "main tax")
+        // Two typed words of one letter are typed words.
+        let (letters, lettersLog) = agentPane()
+        typeKeys("a b", into: letters)
+        assertRefused(letters, lettersLog, 0, 3, "a bee")
+    }
+
+    /// Dictation after typed text revises its own phrase; the typed text stays protected.
+    func testDictationAfterTypedTextLeavesTheTypedTextProtected() {
+        let (view, log) = agentPane()
+        typeKeys("fix src/compnent", into: view)
+        view.insertText(" and test")
+        assertMade(view, log, 16, 25, " and test it 2 times")
+        // The phrase without the space it brought.
+        assertMade(view, log, 17, 36, "and test it, twice.")
+        assertRefused(view, log, 8, 16, "component", "a typed path")
+        assertRefused(view, log, 4, 20, "source component and", "typed and dictated text together")
+    }
+
+    /// Dictation resumed between typed words revises its phrase there, again and again, and the
+    /// text around it follows and stays typed.
+    func testDictationInTheMiddleOfTheLine() {
+        let (view, log) = agentPane()
+        typeKeys("fix a-b now", into: view)
+        view.selectedTextRange = range(view, 4, 4)
+        view.insertText("the 2 ")
+        XCTAssertEqual(view.inputState.document.text, "fix the 2 a-b now")
+        log.events = []
+        view.replace(range(view, 4, 9), withText: "these 2,")
+        XCTAssertEqual(view.inputState.document.text, "fix these 2, a-b now")
+        view.replace(range(view, 4, 12), withText: "2")
+        view.replace(range(view, 4, 5), withText: "all 2 of")
+        XCTAssertEqual(view.inputState.document.text, "fix all 2 of a-b now")
+        XCTAssertEqual(log.events.filter { !$0.isSend }, [])
+        XCTAssertEqual(log.events.count, 3)
+        assertRefused(view, log, 13, 16, "a b", "the typed word behind it")
+    }
+
+    /// What typed text the keyboard may not correct stays so: paths, flags, shell commands.
+    func testCorrectionsOfTypedCodeAreStillRefused() {
+        let typed: [(line: String, from: Int, with: String)] = [
+            ("src/compnent", 4, "component"), ("ls -la", 4, "la la"), ("rm -a", 4, "as"), ("rm -i", 4, "I"),
+            ("open @fiel", 6, "file"), ("!ls src", 4, "sec"), ("!l", 1, "la"), ("a.tsx", 2, "tax"), ("v2x", 0, "vex"),
+        ]
+        for t in typed {
+            let (view, log) = agentPane()
+            typeKeys(t.line, into: view)
+            assertRefused(view, log, t.from, (t.line as NSString).length, t.with, t.line)
+        }
+        // The period shortcut in a shell command, also after a suggestion that brought a space.
+        let (view, log) = agentPane()
+        typeKeys("!", into: view)
+        view.insertText("ls ")
+        assertRefused(view, log, 3, 4, ". ")
+        // Prose is corrected as before.
+        let (prose, proseLog) = agentPane()
+        typeKeys("fix teh", into: prose)
+        assertMade(prose, proseLog, 4, 7, "the")
+    }
+
+    /// Keys typed onto dictated text make a typed word of it; deleting them gives it back.
+    func testKeysTypedOntoDictatedTextAreProtected() {
+        let (view, log) = agentPane()
+        view.insertText("open the source")
+        typeKeys("/compnent", into: view)
+        assertRefused(view, log, 16, 24, "component")
+        assertRefused(view, log, 9, 24, "source component")
+        for _ in 0..<9 { view.deleteBackward() }
+        // One key makes the word typed too.
+        view.insertText("2")
+        assertRefused(view, log, 9, 16, "source to")
+        view.deleteBackward()
+        assertMade(view, log, 0, 15, "Open the 2 sources.")
+    }
+
+    /// Text keeps no trace of dictation once it is deleted, sent or reset.
+    func testDeletedSentAndResetTextIsForgotten() {
+        let ends: [(String, (GhosttyTerminalView) -> Void)] = [
+            ("deleted", { view in for _ in 0..<11 { view.deleteBackward() } }),
+            ("selected and deleted", { view in
+                view.selectedTextRange = view.textRange(from: view.beginningOfDocument, to: view.endOfDocument)
+                view.deleteBackward()
+            }),
+            ("sent", { $0.insertText("\n") }),
+            ("an arrow key", { $0.sendKeyLeft() }),
+            ("a paste", { $0.pasteText("hello world") }),
+        ]
+        for (name, end) in ends {
+            let (view, log) = agentPane()
             view.insertText("hello world")
-            log.events = []
-            view.replace(range(view, 0, 11), withText: "Hello world, how")
-            let made = view.inputState.document.text == "Hello world, how"
-            XCTAssertEqual(log.events.filter { $0.isSend }, made ? Log.untold(backspaces(11) + P.bytes("Hello world, how")) : [])
-            return made
+            end(view)
+            XCTAssertTrue(view.inputState.document.isEmpty, name)
+            typeKeys("hello world", into: view)
+            assertRefused(view, log, 0, 11, "Hello world, how", name)
         }
-        func begin() {
-            NotificationCenter.default.post(name: .uiKitDictationDidBegin, object: nil)
-            XCTAssertTrue(view.inputState.dictationRunning)
-        }
+        // A revision that comes after the line was sent replaces nothing.
+        let (view, log) = agentPane()
+        view.insertText("hello world")
+        view.insertText("\n")
+        log.events = []
+        view.replace(GhosttyTextRange(NSRange(location: 0, length: 11)), withText: "Hello world.")
+        XCTAssertEqual(log.events, Log.told)
+    }
 
-        XCTAssertFalse(revisionMade(), "no run yet")
-        begin()
-        XCTAssertFalse(other.inputState.dictationRunning, "another pane's view starts no run")
-        XCTAssertTrue(revisionMade())
-        NotificationCenter.default.post(name: .uiKitDictationDidFinish, object: nil)
-        XCTAssertFalse(revisionMade(), "after UIKit's finish")
+    /// A swiped word comes whole, so the keyboard may change its pick, next to a code mark too.
+    /// A tapped suggestion for a typed part of a path is refused as before.
+    func testSwipedWordsAndTappedSuggestions() {
+        let (swiped, swipedLog) = agentPane()
+        typeKeys("src/", into: swiped)
+        swiped.insertText("text")
+        assertMade(swiped, swipedLog, 4, 8, "test")
 
-        begin()
-        view.dictationRecordingDidEnd()
-        XCTAssertTrue(revisionMade(), "the recording ended, the final text may still come")
-        NotificationCenter.default.post(name: .uiKitDictationDidFinish, object: nil)
-        XCTAssertFalse(revisionMade(), "after UIKit's finish")
+        let (tapped, tappedLog) = agentPane()
+        typeKeys("src/comp", into: tapped)
+        assertRefused(tapped, tappedLog, 4, 8, "component ")
+        let (prose, proseLog) = agentPane()
+        typeKeys("the comp", into: prose)
+        assertMade(prose, proseLog, 4, 8, "component ")
+    }
 
-        begin()
-        view.dictationRecognitionFailed()
-        XCTAssertFalse(revisionMade(), "after recognition failed")
+    /// An input method's text is composed as before, dictated text beside it keeps its place,
+    /// and nothing is replaced while it composes.
+    func testCompositionBesideDictatedText() {
+        let (view, log) = agentPane()
+        view.insertText("東京、2")
+        view.selectedTextRange = range(view, 0, 0)
+        view.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0))
+        view.setMarkedText("にほ", selectedRange: NSRange(location: 2, length: 0))
+        log.events = []
+        view.replace(range(view, 2, 6), withText: "大阪")
+        XCTAssertEqual(log.events, [], "composing")
+        view.insertText("日")
+        XCTAssertEqual(view.inputState.document.text, "日東京、2")
+        assertMade(view, log, 1, 5, "東京、2つ。")
+    }
 
-        begin()
-        XCTAssertTrue(view.resignFirstResponder())
-        XCTAssertFalse(view.inputState.dictationRunning, "the keyboard went")
-        XCTAssertTrue(view.becomeFirstResponder())
-        XCTAssertFalse(revisionMade(), "after the keyboard went and came back")
+    /// Dictation into a shell that kept an agent's keyboard is revised; a correction there is not.
+    func testDictationInAShellUnderAnAgentsKeyboard() {
+        let (view, log) = agentPane()
+        view.wantedTypingAids = .raw
+        view.insertText("list the")
+        assertMade(view, log, 0, 8, "list the files")
+        typeKeys(" teh", into: view)
+        assertRefused(view, log, 15, 18, "the")
     }
 
     /// Untold: a plain key is only sent, and the shadow document has it when it is.
