@@ -168,6 +168,7 @@ final class AwayFrameTests: XCTestCase {
         host.streamResized(cols: size.cols, rows: size.rows, owner: phone)
         XCTAssertTrue(eventually { !host.stream.isClaimPending })
         host.streamSnapshot("$ ")
+        XCTAssertTrue(eventually(10) { host.hasScreen }, "the snapshot is on screen")
         pause(0.1)
         host.stream.stop()
         XCTAssertFalse(host.isCatchingUp)
@@ -232,6 +233,7 @@ final class AwayFrameTests: XCTestCase {
         host.layoutIfNeeded()
         host.streamResized(cols: 80, rows: 24, owner: mac)
         host.streamSnapshot("$ ")
+        XCTAssertTrue(eventually(10) { host.hasScreen }, "the snapshot is on screen")
         pause(0.1)
         stream.stop()
         let shown = host.term.frame, zoom = host.zoomScale

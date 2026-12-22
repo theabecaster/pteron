@@ -252,7 +252,13 @@ final class AlertEventsTests: XCTestCase {
             let notices = rig.server.notifier.noticeSerial
             progress(rig, "set", 40)
             blockEvent(rig, "desktop_notification", ["title": "", "body": "zz probe"])
-            try await Task.sleep(for: .milliseconds(1400))
+            if works {
+                // Until both are in, however long a busy machine takes.
+                _ = await eventually { self.bar(rig) != nil && rig.server.notifier.noticeSerial != notices }
+            } else {
+                // Nothing may come: past the second a notice is judged after.
+                try await Task.sleep(for: .milliseconds(1400))
+            }
             XCTAssertEqual(bar(rig) != nil, works, name)
             XCTAssertEqual(rig.server.notifier.noticeSerial != notices, works, name)
             if !works {

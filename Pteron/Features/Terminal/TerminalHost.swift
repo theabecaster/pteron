@@ -369,7 +369,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// Glide, while the pane has nothing to draw yet (`GlideLoader`). Nil once it has a screen.
     private(set) var loader: GlideLoader?
     /// The pane has been given a screen: a restored snapshot or a screen read.
-    private var hasScreen = false
+    private(set) var hasScreen = false
     /// A pane that opens says "Connecting…" under its loader, and only after this long.
     var connectingDelay: TimeInterval = 2.5
     /// Reduce Motion. Tests put their own here.
