@@ -51,6 +51,20 @@ struct NotificationSettingsSection: View {
         }
         .settingsRows(theme)
 
+        // Nothing here could send one: it says so and leads on, the switch on or off.
+        if push.computers.isEmpty {
+            Section {
+                NavigationLink(value: SettingsPage.addServer) {
+                    Label("Add Computer", systemImage: "plus")
+                }
+            } header: {
+                SettingsHeader(MasterStatus.computersHeader, theme)
+            } footer: {
+                SettingsFooter(MasterStatus.noComputer(hasSample: model.hasSample), theme)
+            }
+            .settingsRows(theme)
+        }
+
         if !computers.isEmpty {
             Section {
                 ForEach(Array(computers.enumerated()), id: \.element.id) { index, row in

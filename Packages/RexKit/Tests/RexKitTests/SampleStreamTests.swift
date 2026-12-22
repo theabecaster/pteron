@@ -69,6 +69,36 @@ final class SampleStreamTests: XCTestCase {
         XCTAssertTrue(back, "disown did not give the pane its own size back")
     }
 
+    /// The pane is taken and resized between the two calls of a screen read, its size and its
+    /// text, as when a pane opens and its claim goes out beside its stream. The size read is
+    /// from before the resize, and the stream has said the new one since: the old one, with no
+    /// owner, must not reach the pane after it, or the pane takes it for another client's.
+    func testASizeReadBeforeAResizeIsNotReportedAfterIt() async throws {
+        h = SampleHarness()
+        let c = try await h.connect()
+        let notes = try h.tab("notes", "shell")
+        let me = try XCTUnwrap(c.clientID)
+        let pane = try XCTUnwrap(h.world.panes[notes.blockIDs[0]])
+        var resized = false
+        h.world.trace = { line in
+            // The size is read and its answer is about to be handed over; the text is not asked
+            // for yet.
+            guard line == "response com.superlogical.terminal.size", !resized else { return }
+            resized = true
+            pane.own(by: me)
+            pane.resize(cols: 60, rows: 20, by: me)
+        }
+        let (_, sink) = try await h.stream(c, notes)
+        let current = await eventually { sink.isCurrent }
+        XCTAssertTrue(current)
+        XCTAssertTrue(resized, "the resize never fell inside the screen read")
+        let said = await eventually { sink.resizes.contains { $0.cols == 60 } }
+        XCTAssertTrue(said)
+        let first = try XCTUnwrap(sink.resizes.firstIndex { $0.cols == 60 })
+        let after = sink.resizes[first...].map { "\($0.cols)x\($0.rows) \($0.owner ?? "nobody")" }
+        XCTAssertEqual(Set(after), ["60x20 \(me)"], "an older size came after the resize")
+    }
+
     /// An agent at work ticks only while its pane streams; it asks its question, takes an answer
     /// and finishes, and the events follow it.
     func testAgentStatusEventsWhileStreamed() async throws {

@@ -274,6 +274,27 @@ import Testing
         #expect(f.step == .welcome)
     }
 
+    /// Back from the checklist goes where it was opened from, never to a card not seen yet.
+    @Test func backFromTheChecklistGoesWhereItWasOpenedFrom() {
+        let (code, _) = flow()
+        code.havePairingCode()
+        code.back()
+        #expect(code.step == .welcome)
+        let (skipped, _) = flow()
+        skipped.skip()
+        skipped.back()
+        #expect(skipped.step == .welcome)
+        let (card, _) = flow()
+        card.getStarted()
+        card.skip()
+        card.back()
+        #expect(card.step == .tour && card.card == .sessions)
+        // Walked to the end afterwards: the last card, as ever.
+        card.next(); card.next()
+        card.back()
+        #expect(card.step == .tour && card.card == .agents)
+    }
+
     @Test func skipGoesToTheChecklistFromEveryScreenBeforeIt() {
         let (welcome, _) = flow()
         welcome.skip()

@@ -704,11 +704,7 @@ struct EmptyState: View {
                     .font(.footnote)
                     .foregroundStyle(theme.chrome.secondary)
                     .frame(minWidth: 200, minHeight: 44)
-                Button(ExploreSampleLink.title) { model.exploreSample() }
-                    .font(.footnote)
-                    .foregroundStyle(theme.chrome.secondary)
-                    .frame(minWidth: 200, minHeight: 44)
-                    .accessibilityHint(ExploreSampleLink.hint)
+                ExploreSampleLink(theme: theme) { model.exploreSample() }
             case .noSessions(_, let index):
                 PrimaryButton(title: "New Session", busy: creating, theme: theme) { newSession(on: model.servers[index]) }
             case .pickTab where prefs.navigation == .tabs:

@@ -439,6 +439,7 @@ struct SidebarDialogs: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .selectsName(whileRenaming: shows.contains(.rename) && actions.renaming != nil)
             .alert(actions.renaming?.windowID == nil ? "Rename Session" : "Rename Tab", isPresented: Binding(get: { shows.contains(.rename) && actions.renaming != nil }, set: { if !$0 { actions.renaming = nil } })) {
                 TextField("Name", text: $actions.renameText)
                 Button("Cancel", role: .cancel) { actions.renaming = nil }

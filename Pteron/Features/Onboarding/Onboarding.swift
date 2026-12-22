@@ -122,6 +122,8 @@ final class OnboardingModel {
     var computer: Computer = .mac
     /// Opened from Setup Guide: the checklist is all there is, with nothing to go back to.
     let reopened: Bool
+    /// Where the checklist was opened from: Back goes there.
+    private var beforeChecklist = Step.tour
     /// "I Have a Pairing Code" was tapped while this iPhone wasn't on a tailnet: the checklist
     /// shows its Tailscale step as the one to do, and the scanner opens by itself, once, when the
     /// tailnet comes up while the checklist is still in front. Any other way off the checklist
@@ -163,7 +165,12 @@ final class OnboardingModel {
         step = .tour
     }
 
-    func skip() { step = .connect }
+    func skip() { openChecklist() }
+
+    private func openChecklist() {
+        if step != .connect { beforeChecklist = step }
+        step = .connect
+    }
 
     /// Continue: the next card, then the checklist.
     func next() {
@@ -171,7 +178,7 @@ final class OnboardingModel {
         if let c = card, let n = Card(rawValue: c.rawValue + 1) {
             card = n
         } else {
-            step = .connect
+            openChecklist()
         }
     }
 
@@ -188,8 +195,8 @@ final class OnboardingModel {
         case .connect:
             guard !reopened else { return }
             scanWhenConnected = false
-            card = Card.allCases.last
-            step = .tour
+            // The tour is on the card it was left at.
+            step = beforeChecklist
         }
     }
 
@@ -201,7 +208,7 @@ final class OnboardingModel {
             effects.pair()
         } else {
             scanWhenConnected = true
-            step = .connect
+            openChecklist()
         }
     }
 

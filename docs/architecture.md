@@ -500,8 +500,11 @@ hotspot), read from the same word the cellular deadlines go by (`RexControl.onEx
   Server; `Prefs.servers` marks the first run done). The `rexduo://pair` link opens pairing and
   sets the guide aside for that run. Setup Guide, on the empty state and in Settings → About,
   opens the checklist again.
-- **Explore a Sample Computer**, a quiet link under the welcome's and the checklist's other ways
-  in, closes the guide without ending the first run and shows the sample computer (below).
+- While it shows it is a sheet to the keyboard: the pane under it gives the keyboard up, can't
+  take it back, and gets it again when the guide goes (`TerminalHost.setUnderGuide`).
+- Back from the checklist goes where it was opened from: the welcome or the tour's card.
+- **Explore a Sample Computer**, an outlined button under the welcome's and the checklist's other
+  ways in, closes the guide without ending the first run and shows the sample computer (below).
 
 ## Pairing
 
@@ -563,7 +566,8 @@ Tailscale can try the whole app: App Review uses it, and the store screenshots c
 - **What sees it:** everything else, as any computer: the sidebar, tab mode, the palette, the
   board, the widgets' snapshot and the watch. Enter and Interrupt from the watch reach it
   through its live connection, or a short one over the same `SampleRex` (`actionChannel`).
-- **Ways in:** Explore a Sample Computer (the welcome, the checklist, the empty state;
+- **Ways in:** Explore a Sample Computer (the welcome, the checklist, the empty state,
+  Settings → Computers with no computer;
   `AppModel.exploreSample`), and its pairing code `rexduo://sample` (`SampleComputer.code`, for
   the review notes' QR code), scanned or typed in Add Computer. `PairingModel` catches it before
   any check or save, and whether or not this iPhone is on a tailnet, and shows the sample's card

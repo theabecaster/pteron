@@ -181,6 +181,35 @@ final class KeyboardFocusHostTests: XCTestCase {
         XCTAssertFalse(b.term.isFirstResponder)
     }
 
+    /// Setup Guide from Settings: the sheet over the pane goes as the guide comes, and the pane
+    /// must not take the keyboard back in between, with a hardware keyboard or without.
+    func testThePaneUnderTheSetupGuideGivesTheKeyboardUpUntilTheGuideGoes() async throws {
+        for hardware in [true, false] {
+            self.hardware = hardware
+            let a = makeHost()
+            a.isActive = true
+            a.focusKeyboard()
+            try XCTSkipUnless(a.term.isFirstResponder, "the test host gave no first responder")
+            a.coverChanged(covered: true)
+            // The sheet's dimming goes before the pane hears of the guide, and after it.
+            a.coverChanged(covered: false)
+            a.setUnderGuide(true)
+            await settle()
+            XCTAssertFalse(a.term.isFirstResponder)
+            a.coverChanged(covered: true)
+            a.coverChanged(covered: false)
+            await settle()
+            XCTAssertFalse(a.term.isFirstResponder, "the guide is still up")
+            XCTAssertFalse(a.isFrontPane)
+            // Close: the pane has its keyboard again.
+            a.setUnderGuide(false)
+            await settle()
+            XCTAssertTrue(a.term.isFirstResponder)
+            a.isActive = false
+            a.removeFromSuperview()
+        }
+    }
+
     func testTheTintDimmingOfASheetIsWhatCoversAPane() async throws {
         let a = makeHost()
         a.isActive = true

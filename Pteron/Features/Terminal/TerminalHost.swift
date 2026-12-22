@@ -282,6 +282,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// The palette lies over the pane. `PaneHostView` sets it together with `isActive` and
     /// then calls `refreshProgramFocus`, so the two changing at once are one change.
     var underPalette = false
+    /// The setup guide lies over the app (`AppModel.guide`), as `PaneHostView` last said.
+    private(set) var underGuide = false
     /// The app is the one in front, as its notifications last said (`appActiveChanged`).
     private var appActive = false
     /// The cover took the keyboard from a pane that showed only its key bar; it gets it back.
@@ -1080,7 +1082,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // A sheet, an alert or a menu covers the pane: the key is not for it. (The pane gives
         // the keyboard up when it is covered, `coverChanged`; this catches a cover that came
         // without that.)
-        if KeyboardFocusPolicy.sheetUp(in: window) || covered {
+        if KeyboardFocusPolicy.sheetUp(in: window) || covered || underGuide {
             stopKeyRepeats()
             return true
         }
@@ -1216,7 +1218,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             holdsKeyboard: term.isFirstResponder || findFieldHoldingKeyboard != nil || composeHoldsKeyboard,
             hardwareKeyboard: hardwareKeyboard(),
             hadKeyboard: hadKeyboard, userHidKeyboard: userHidKeyboard,
-            sheetUp: covered || KeyboardFocusPolicy.sheetUp(in: window),
+            sheetUp: covered || underGuide || KeyboardFocusPolicy.sheetUp(in: window),
             holder: KeyboardFocusPolicy.holder(UIResponder.rexCurrentFirstResponder(), own: term, ownFields: ownFindFields))
     }
 
@@ -1232,7 +1234,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// moment (a fold) is still on screen to its program (`leftScreen`).
     var hasProgramFocus: Bool {
         PaneFront(active: isActive, onScreen: !leftScreen && !isParked, appActive: appActive,
-                  underBoard: covered, underSheet: dimmed, underPalette: underPalette).isFront
+                  underBoard: covered, underSheet: dimmed || underGuide, underPalette: underPalette).isFront
     }
 
     /// Tells the engine whether this is the front pane now; a program that asked for focus
@@ -1289,7 +1291,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             // The palette showed this pane with the keyboard up: it takes it, as it was.
-            if self.isActive, self.window != nil, !self.term.isFirstResponder, !self.covered,
+            if self.isActive, self.window != nil, !self.term.isFirstResponder, !self.covered, !self.underGuide,
                !KeyboardFocusPolicy.sheetUp(in: self.window), let quiet = self.takeOwedKeyboard?() {
                 self.setKeyboardQuiet(quiet)
                 _ = self.term.becomeFirstResponder()
@@ -1395,6 +1397,22 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             dimmed = covered
             refreshProgramFocus()
         }
+        coverMoved(covered: covered || underGuide)
+    }
+
+    /// The setup guide came over the app, or went. It is no sheet, so UIKit dims nothing under
+    /// it; for the keyboard it is one, also while the sheet it was opened from goes away.
+    func setUnderGuide(_ up: Bool) {
+        guard up != underGuide else { return }
+        underGuide = up
+        refreshProgramFocus()
+        // The sheet went first and the keyboard is on its way back: it waits for the guide too.
+        if up, hadKeyboard { resignedUnderCover = true }
+        coverMoved(covered: dimmed || up)
+    }
+
+    /// Gives the keyboard up under a cover, and takes it back when the last one is gone.
+    private func coverMoved(covered: Bool) {
         if covered {
             stopKeyRepeats()
             // Compose's keyboard is the terminal's: it gives it up, and the field gets it back.

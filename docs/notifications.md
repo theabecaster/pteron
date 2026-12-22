@@ -128,7 +128,9 @@ Rules:
 | iOS gave this phone no notification address | on | "Can't reach Apple's notification service" with a spinner | none; the app asks again every 30 s |
 
 The computers' group shows only while the switch is on. Footer: "Get notified when an agent
-finishes or needs you. Each computer needs Pteron Beacon to send notifications." The permission
+finishes or needs you. Each computer needs Pteron Beacon, a small free program that sends the notifications."
+With no computer that could send one (none, or only the sample computer), a group under the
+switch says so and has Add Computer, whether the switch is on or off. The permission
 is read at start and every time the app becomes active, so coming back from iOS Settings with
 notifications allowed turns everything on again with no tap. The master choice
 (`Prefs.pushEnabled`) and each computer's choice (`Prefs.notificationsOff`; a server not in it

@@ -93,7 +93,14 @@ struct MasterStatus: Equatable, Sendable {
     static let title = "Notifications"
     /// The header over the computers, which have a group of their own under the switch's.
     static let computersHeader = "Computers"
-    static let footer = "Get notified when an agent finishes or needs you. Each computer needs \(Brand.beaconName) to send notifications."
+    static let footer = "Get notified when an agent finishes or needs you. Each computer needs \(Brand.beaconName), a small free program that sends the notifications."
+
+    /// What the screen says while no computer in the app can send any, over Add Computer.
+    /// `hasSample`: the sample computer is there, and has no row of its own.
+    static func noComputer(hasSample: Bool) -> String {
+        hasSample ? "The sample computer can't send notifications. Add your own computer to get them."
+            : "Add your computer to get its notifications."
+    }
 
     var switchOn: Bool
     var switchEnabled = true

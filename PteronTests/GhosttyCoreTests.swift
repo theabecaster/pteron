@@ -434,22 +434,25 @@ final class GhosttyCoreTests: XCTestCase {
 
     func testTerminalsAreFreedOnTeardown() throws {
         let capture = try ghosttyFixture("ghostty-history")
-        let before = GhosttyCore.liveTerminals.load(ordering: .relaxed)
+        // This core's own count: the process's also moves as earlier tests' cores are freed.
+        var count: GhosttyCore.TerminalCount?
         weak var weakCore: GhosttyCore?
         autoreleasepool {
             let core = GhosttyCore(cols: 80, rows: 24)
             weakCore = core
+            count = core.terminalCount
             core.feed(Array("hello".utf8))
             core.restore(snapshot: capture) { _ in }
             core.sync()
-            XCTAssertEqual(GhosttyCore.liveTerminals.load(ordering: .relaxed), before + 1)
+            XCTAssertEqual(core.terminalCount.live.load(ordering: .relaxed), 1, "the restored terminal replaced the first")
         }
+        let own = try XCTUnwrap(count)
         // The feed queue may still hold the last block for a moment, longer on a busy machine:
         // 10 s only guards a hang.
         let deadline = Date().addingTimeInterval(10)
-        while (weakCore != nil || GhosttyCore.liveTerminals.load(ordering: .relaxed) != before) && Date() < deadline { usleep(10_000) }
+        while (weakCore != nil || own.live.load(ordering: .relaxed) != 0) && Date() < deadline { usleep(10_000) }
         XCTAssertNil(weakCore)
-        XCTAssertEqual(GhosttyCore.liveTerminals.load(ordering: .relaxed), before)
+        XCTAssertEqual(own.live.load(ordering: .relaxed), 0)
     }
 
     func testParseThroughput() {

@@ -76,7 +76,10 @@ have gone by, the stream reads `terminal.size` and `terminal.format` (`vt`, then
 `eof`: the screen and the newest 1 MB of scrollback as escape sequences) and the host resets and
 feeds that. Output during the read is dropped. From then on that stream reads the screen this way
 on every start, and `resync()` re-reads it on the open stream. The host refuses a snapshot over
-16 MiB (`SnapshotBuffer`), so a huge history takes this path too.
+16 MiB (`SnapshotBuffer`), so a huge history takes this path too, and so does every pane of the
+sample computer, which sends no snapshot. A size the stream itself has said stands over the one
+read: the claim's own resize can come between the two calls, and the size from before it, reported
+last, would read as another client's (the chip, Fit and mirror).
 
 ## Output
 
