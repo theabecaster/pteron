@@ -1333,8 +1333,8 @@ public final class TerminalStream {
         return false
     }
 
-    /// The data stream has said the pane's size (its `resize` message) since it began.
-    private var sizeSaid = false
+    /// How often the data stream has said the pane's size (its `resize` message) since it began.
+    private var sizesSaid = 0
 
     /// Reads the screen with `terminal.format` and redraws it. Stream output is dropped until the
     /// read is done; see `resync()` for what that can lose or repeat.
@@ -1344,6 +1344,7 @@ public final class TerminalStream {
         resyncSeq += 1
         let mySeq = resyncSeq
         resyncing = true
+        let saidBefore = sizesSaid
         Task {
             defer { if mySeq == self.resyncSeq { self.resyncing = false } }
             do {
@@ -1354,11 +1355,15 @@ public final class TerminalStream {
                 // The stream's own size stands. The read's is from before the text was asked for,
                 // and a resize may have come by since: reported now, the old size would read as
                 // another client's. A newer one the stream hasn't said yet is on its way in it.
-                if !sizeSaid {
-                    serverCols = max(size.int("columns") ?? serverCols, 2)
-                    serverRows = max(size.int("rows") ?? serverRows, 2)
+                let read = (cols: max(size.int("columns") ?? serverCols, 2), rows: max(size.int("rows") ?? serverRows, 2))
+                if sizesSaid == 0 {
+                    (serverCols, serverRows) = read
                     owner = size.str("owner")
                     cellPixels = CellPixels(size)
+                } else if sizesSaid == saidBefore, read == (serverCols, serverRows) {
+                    // An owner can change with no resize to say so: at the same size the read's
+                    // is the newer word.
+                    owner = size.str("owner")
                 }
                 fence.changed()
                 sink?.streamReset(cols: serverCols, rows: serverRows)
@@ -1791,7 +1796,7 @@ public final class TerminalStream {
     func beginStream(nonce nn: UInt64, collectSnapshot: Bool) {
         nonce = nn
         received = 0
-        sizeSaid = false
+        sizesSaid = 0
         filter = APCFilter(nonce: nn, passesSnapshot: collectSnapshot)
         snapshotState = collectSnapshot ? .awaiting : .none
     }
@@ -1834,7 +1839,7 @@ public final class TerminalStream {
             switch m.str("type") {
             case "resize":
                 let c = m.int("cols") ?? self.serverCols, r = m.int("rows") ?? self.serverRows
-                self.sizeSaid = true
+                self.sizesSaid += 1
                 self.owner = m["owner"] as? String
                 self.serverCols = max(c, 2); self.serverRows = max(r, 2)
                 self.cellPixels = CellPixels(m)

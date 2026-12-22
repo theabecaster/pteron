@@ -99,6 +99,23 @@ final class SampleStreamTests: XCTestCase {
         XCTAssertEqual(Set(after), ["60x20 \(me)"], "an older size came after the resize")
     }
 
+    /// A take that changes no size sends no resize: a later screen read says the new owner.
+    func testAScreenReadSaysAnOwnerNoResizeSaid() async throws {
+        h = SampleHarness()
+        let c = try await h.connect()
+        let notes = try h.tab("notes", "shell")
+        let (stream, sink) = try await h.stream(c, notes)
+        let current = await eventually { sink.isCurrent }
+        XCTAssertTrue(current)
+        XCTAssertNil(sink.resizes.last?.owner)
+        try await c.call("session.own_block", ["session_id": notes.sessionID, "block_ids": notes.blockIDs, "mode": "take"])
+        XCTAssertNil(sink.resizes.last?.owner, "no resize says it")
+        stream.resync()
+        let said = await eventually { sink.resizes.last?.owner == c.clientID }
+        XCTAssertTrue(said)
+        XCTAssertEqual(sink.resizes.last?.cols, 200)
+    }
+
     /// An agent at work ticks only while its pane streams; it asks its question, takes an answer
     /// and finishes, and the events follow it.
     func testAgentStatusEventsWhileStreamed() async throws {
