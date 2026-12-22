@@ -7,9 +7,9 @@ public enum GlanceDemo {
     public static let scenarios = ["quiet", "working", "error", "one", "several", "many", "machines", "stale", "offline", "aging",
                                    "old", "long", "empty", "unpaired", "light-in-dark", "kinds", "sample", "newer", "none"]
 
-    /// What the gallery shows.
+    /// What the gallery shows: the sample computer, whose agents carry no maker's name or mark.
     public static func gallery(now: Date) -> GlanceSnapshot {
-        snapshot("several", now: now) ?? GlanceSnapshot(seq: nil, asOf: now, palette: .standard, machines: [])
+        snapshot("sample", now: now) ?? GlanceSnapshot(seq: nil, asOf: now, palette: .standard, machines: [])
     }
 
     static let studio = "00000000-0000-0000-0000-0000000000A1"
