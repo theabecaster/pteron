@@ -1344,26 +1344,22 @@ public final class TerminalStream {
         resyncSeq += 1
         let mySeq = resyncSeq
         resyncing = true
-        let saidBefore = sizesSaid
         Task {
             defer { if mySeq == self.resyncSeq { self.resyncing = false } }
+            // Taken here: the `resize` that asked for this read counts itself after the call.
+            let saidBefore = sizesSaid
             do {
                 let size = try await blockCall("com.superlogical.terminal.size")
                 let screen = try await readScreen()
                 // A newer resync or a full restart supersedes this one.
                 guard myGen == gen, mySeq == resyncSeq, !stopped else { return }
-                // The stream's own size stands. The read's is from before the text was asked for,
-                // and a resize may have come by since: reported now, the old size would read as
-                // another client's. A newer one the stream hasn't said yet is on its way in it.
-                let read = (cols: max(size.int("columns") ?? serverCols, 2), rows: max(size.int("rows") ?? serverRows, 2))
-                if sizesSaid == 0 {
-                    (serverCols, serverRows) = read
+                // A resize the stream said while the read was out stands: the read's size may be
+                // from before it, and reported now it would read as another client's.
+                if sizesSaid == saidBefore {
+                    serverCols = max(size.int("columns") ?? serverCols, 2)
+                    serverRows = max(size.int("rows") ?? serverRows, 2)
                     owner = size.str("owner")
                     cellPixels = CellPixels(size)
-                } else if sizesSaid == saidBefore, read == (serverCols, serverRows) {
-                    // An owner can change with no resize to say so: at the same size the read's
-                    // is the newer word.
-                    owner = size.str("owner")
                 }
                 fence.changed()
                 sink?.streamReset(cols: serverCols, rows: serverRows)
