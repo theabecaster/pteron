@@ -63,7 +63,7 @@ final class PortActions {
         /// Says why something the person tapped didn't happen, with Show Pane where it helps.
         var notify: @MainActor (String, Notice.Action?) -> Void = { Notice.shared.show($0, style: .neutral, action: $1) }
         /// A test launch's session label (`-autoOpen <label>`): only that session's panes are typed into.
-        var only: @MainActor () -> String? = { UserDefaults.standard.string(forKey: "autoOpen") }
+        var only: @MainActor () -> String? = { LaunchTab.autoOpen }
         /// The connected computers and their ports. Nil: the model's servers, as held now.
         var machines: (@MainActor () -> [PortAddress.Machine])?
         /// Opens a web address that isn't a computer's own in the system's browser.

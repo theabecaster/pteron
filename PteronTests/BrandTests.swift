@@ -26,6 +26,11 @@ struct BrandTests {
         #expect(text.hasPrefix(Brand.appName + " uses the camera"))
     }
 
+    @Test func theMicrophonePromptStartsWithTheName() throws {
+        let text = try #require(info("NSMicrophoneUsageDescription") as? String)
+        #expect(text.hasPrefix(Brand.appName + " uses the microphone only"))
+    }
+
     @Test func thePhotoLibraryPromptStartsWithTheName() throws {
         let text = try #require(info("NSPhotoLibraryAddUsageDescription") as? String)
         #expect(text.hasPrefix(Brand.appName + " adds an image"))

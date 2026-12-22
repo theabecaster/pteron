@@ -20,6 +20,32 @@ enum PairingCode {
         return out.url
     }
 
+    /// Rex 1.x's other code, `rex://pair?…`, which pairs without Tailscale. Only its kind is read:
+    /// the rest holds a one-time token, which the app never keeps, logs or shows.
+    static func isDirect(_ payload: String) -> Bool {
+        let text = payload.trimmingCharacters(in: .whitespacesAndNewlines).prefix(11).lowercased()
+        return text == direct || text == direct + "?" || text == direct + "/"
+    }
+
+    /// What stands in for such a code wherever a payload is remembered.
+    static let direct = "rex://pair"
+
+    /// A web link rather than a computer's code, which is an address alone: an https address off
+    /// any tailnet with a path or a query, such as an App Store link.
+    static func isWebLink(_ payload: String) -> Bool {
+        guard let url = address(from: payload), tailnet(of: url) == nil,
+              let c = URLComponents(string: payload.trimmingCharacters(in: .whitespacesAndNewlines)) else { return false }
+        return !["", "/"].contains(c.path) || c.query != nil
+    }
+
+    /// What answered at an address is a website, not Rex: Rex answers its control path with 426
+    /// and never with a page or a redirect. A tailnet name's 404 can still be a computer whose Rex
+    /// isn't up, so there it is no website.
+    static func isWebsite(_ url: URL, status: Int?) -> Bool {
+        guard let status else { return false }
+        return (200..<400).contains(status) || status == 404 && tailnet(of: url) == nil
+    }
+
     /// The host in lower case without a trailing dot, when it is a full name (`studio.tail1234.ts.net`)
     /// or an IP address. Nil for a single label, an empty or malformed label, or a last label that
     /// can't be a top-level domain.
@@ -100,8 +126,8 @@ enum PairingCode {
 /// Where a computer shows its pairing code, in the words every screen that says it uses: Rex's
 /// Mac app first, then the command, which works on any computer.
 enum PairingCopy {
-    /// In Rex's Mac app (Rex's docs, Mac settings: Settings > Server > Remote Address).
-    static let macPath = "Settings → Server → Remote Address → Pair"
+    /// In Rex's Mac app (Rex 1.x; Remote Address is a row inside it).
+    static let macPath = "Settings → Server → Pair from Another Device"
     static let command = "rex server tailscale pair"
     /// Markdown: the command in code type.
     static let showCode = "On your computer, in Rex: \(macPath). Or run `\(command)`."
@@ -206,6 +232,12 @@ struct PairingProblem: Equatable {
         }
     }
 
+    /// The address belongs to a website.
+    static let website = PairingProblem(
+        symbol: "globe", title: "That's not a computer running Rex",
+        message: "A website answered at that address. Scan the pairing code your computer shows.",
+        actions: [.scanCode])
+
     /// This iPhone is on a tailnet, but not the one the computer's name is on.
     static func otherAccount(_ name: String) -> PairingProblem {
         PairingProblem(symbol: "network.slash", title: "Can't find \(name)",
@@ -219,6 +251,8 @@ enum PairingCheck: Equatable {
     /// Rex answered. The identity is nil when it answered but wouldn't say who it is.
     case reachable(ServerIdentity?)
     case problem(ConnectionProblem)
+    /// Something answered, and it is a website.
+    case website
 }
 
 /// What the identity card says about a computer, under its name and address.
@@ -328,6 +362,9 @@ final class PairingModel {
     }
 
     static let notACode = "That's not a Rex pairing code."
+    /// Rex's code for pairing without Tailscale.
+    static let directCode = "This code pairs without Tailscale, which \(Brand.appName) doesn't support yet. "
+        + "Show the Tailscale code instead: run \(PairingCopy.command) on your computer."
     /// A code not seen for this long has left the camera's view.
     static let outOfView: TimeInterval = 1.5
 
@@ -378,7 +415,9 @@ final class PairingModel {
     /// that isn't a pairing code, one already handled while it stayed in view, or any code while
     /// not scanning.
     @discardableResult
-    func scanned(_ payload: String, at now: Date = Date()) -> Bool {
+    func scanned(_ code: String, at now: Date = Date()) -> Bool {
+        // The token in a direct code goes no further than this line.
+        let payload = PairingCode.isDirect(code) ? PairingCode.direct : code
         let fresh = payload != lastPayload || now.timeIntervalSince(lastSeen) > Self.outOfView
         lastPayload = payload
         lastSeen = now
@@ -390,8 +429,8 @@ final class PairingModel {
             takeSample()
             return true
         }
-        guard let url = PairingCode.address(from: payload) else {
-            rejection = Self.notACode
+        guard let url = PairingCode.address(from: payload), !PairingCode.isWebLink(payload) else {
+            rejection = payload == PairingCode.direct ? Self.directCode : Self.notACode
             watchRejection()
             return false
         }
@@ -496,6 +535,8 @@ final class PairingModel {
                 let tailnetName = PairingCode.tailnet(of: url) != nil ? self.displayName(url) : nil
                 self.step = .problem(url, self.guessed ? .guessed(problem, foreignTailnet: foreign)
                                                         : .of(problem, foreignTailnet: foreign, tailnetName: tailnetName))
+            case .website:
+                self.step = .problem(url, .website)
             case .reachable(let identity):
                 self.step = .found(url, identity)
             }

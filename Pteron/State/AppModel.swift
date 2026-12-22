@@ -379,7 +379,7 @@ final class AppModel {
     @ObservationIgnored private(set) var recentTabs: [Selection] = []
     /// `-autoOpen`, or `-sample` in a Debug build.
     private static let isTestLaunch: Bool = {
-        if UserDefaults.standard.string(forKey: "autoOpen") != nil { return true }
+        if LaunchTab.autoOpen != nil { return true }
         #if DEBUG
         if debugSample != nil { return true }
         #endif
@@ -476,7 +476,8 @@ final class AppModel {
         pairingStart = PairingStart(candidate: PairingCode.Candidate(url: url, guessed: false),
                                     name: typed.isEmpty ? ServerConfig.name(for: url) : typed)
     }
-    /// The sample computer's code, typed in Settings → Add Computer: its card, as if scanned.
+    /// The sample computer's code, typed in Settings → Add Computer or opened as a link: its card,
+    /// as if scanned.
     func prepareSamplePairing() {
         let url = URL(string: SampleComputer.config.url)!
         pairingStart = PairingStart(candidate: PairingCode.Candidate(url: url, guessed: false),
@@ -887,6 +888,7 @@ final class AppModel {
         if let fake = Self.simulatedIdentity { return .reachable(fake) }
         #endif
         if let failure = await ServerProbe.check(address: url.absoluteString) {
+            if PairingCode.isWebsite(url, status: failure.httpStatus) { return .website }
             return .problem(ConnectionProblem.classify(failure, network: network?.snapshot ?? .unknown))
         }
         let client = ClientInfo(
@@ -922,12 +924,15 @@ final class AppModel {
 
     /// Waits for `config`'s server to be online with a tab to show, then shows it. Ends without
     /// showing anything after `timeout`, when its task is cancelled, or as soon as the person has
-    /// opened something themselves. True when it showed the tab.
+    /// opened something themselves; the launch landing on the last tab by itself is no such move
+    /// (`autoSelected`). True when it showed the tab.
     @discardableResult
     func openWhenReady(_ config: ServerConfig, timeout: Double = 15, poll: Double = 0.2) async -> Bool {
         let before = selection
+        let landings = autoSelects
         let end = Date().addingTimeInterval(timeout)
-        while Date() < end, selection == before, !Task.isCancelled {
+        while Date() < end, !Task.isCancelled,
+              selection == before || autoSelects > landings && selection == autoSelected {
             if let s = server(config.id), s.phase == .online, show(config) { return true }
             try? await Task.sleep(nanoseconds: UInt64(poll * 1_000_000_000))
         }
@@ -1391,7 +1396,9 @@ final class AppModel {
         // every one for a link to whoever waits.
         switch link {
         case .pane(let pane): if let id = UUID(uuidString: pane.server) { startNow(id) }
-        case .plain(let plain): if plain == .waiting { startAllWaiting() }
+        case .plain(.waiting): startAllWaiting()
+        case .plain(.sample): startNow(SampleComputer.id)
+        case .plain: break
         }
         guard linksReleased else {
             // `open` asks for nothing, so it never replaces a link that is waiting.
@@ -1434,6 +1441,15 @@ final class AppModel {
             showPairing = true
             // Straight to pairing: the guide steps aside for this run (a cancel lands on the
             // empty state), and adding the computer ends the first run (`Prefs.servers`).
+            guide = nil
+        case .plain(.sample):
+            // Already in the app: its tab. A sheet that is up is put away with the tab's request.
+            if hasSample { return exploreSample() }
+            // The card a scan of the code in the app gives, so adding it stays the person's tap,
+            // with the same rule for what is up as `pair`.
+            guard !showSettings, !showPairing, !agentsShown, portsShown == nil, helperSetup.active == nil else { return }
+            prepareSamplePairing()
+            showPairing = true
             guide = nil
         case .pane(let pane):
             // One link at a time; a new one replaces it.
@@ -1524,7 +1540,7 @@ final class AppModel {
     }
 
     private static func mayOpen(session: String, on server: ServerConnection) -> Bool {
-        guard let label = UserDefaults.standard.string(forKey: "autoOpen") else { return true }
+        guard let label = LaunchTab.autoOpen else { return true }
         return server.sessions.contains { $0.id == session && $0.label == label }
     }
 
@@ -1578,7 +1594,7 @@ final class AppModel {
             return Selection(serverID: s.id, sessionID: e.id, windowID: w.id)
         }
         #endif
-        guard let label = UserDefaults.standard.string(forKey: "autoOpen") else { return nil }
+        guard let label = LaunchTab.autoOpen else { return nil }
         for s in servers {
             for e in s.sessions where e.label == label {
                 if let w = s.views[e.id]?.windows.first {
@@ -1601,7 +1617,7 @@ final class AppModel {
         if Self.debugSample != nil { return }
         #endif
         // A test launch opens only the session `-autoOpen` names, never a real one by itself.
-        guard LaunchTab.picksOnItsOwn(autoOpen: UserDefaults.standard.string(forKey: "autoOpen"),
+        guard LaunchTab.picksOnItsOwn(autoOpen: LaunchTab.autoOpen,
                                       arguments: UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain))
         else { return }
         guard selection == nil else { return }

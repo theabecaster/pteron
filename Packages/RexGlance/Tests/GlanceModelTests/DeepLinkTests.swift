@@ -11,18 +11,20 @@ import Testing
         #expect(DeepLink.open.url.absoluteString == "rexduo://open")
         #expect(DeepLink.waiting.url.absoluteString == "rexduo://waiting")
         #expect(DeepLink.pair.url.absoluteString == "rexduo://pair")
+        #expect(DeepLink.sample.url.absoluteString == "rexduo://sample")
         for l in DeepLink.allCases { #expect(DeepLink(l.url) == l) }
     }
 
     @Test func schemeAndHostIgnoreCase() {
         #expect(link("REXDUO://WAITING") == .waiting)
         #expect(link("RexDuo://Open") == .open)
+        #expect(link("REXDUO://Sample") == .sample)
         #expect(link("rexduo://waiting/") == .waiting)
     }
 
     @Test func anUnknownHostOrPathBecomesOpen() {
         for s in ["rexduo://", "rexduo:", "rexduo:waiting", "rexduo:///waiting", "rexduo://settings",
-                  "rexduo://pane", "rexduo://pair/now", "rexduo://pairing", "rexduo://waiting/now", "rexduo://waiting//",
+                  "rexduo://pane", "rexduo://pair/now", "rexduo://sample/x", "rexduo://samples", "rexduo://pairing", "rexduo://waiting/now", "rexduo://waiting//",
                   "rexduo://open/waiting", "rexduo://waiting.example.com", "rexduo://waitingx",
                   "rexduo://user@waiting", "rexduo://user:pw@waiting", "rexduo://waiting:80",
                   "rexduo://%77aiting", "rexduo://%77aiting/%2e%2e"] {

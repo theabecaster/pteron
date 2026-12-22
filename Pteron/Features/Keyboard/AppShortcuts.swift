@@ -1,3 +1,4 @@
+import GlanceModel
 import SwiftUI
 import UIKit
 
@@ -91,7 +92,7 @@ struct AppShortcutCommands: Commands {
                 items(settings)
             }
         }
-        CommandMenu("Rex") {
+        CommandMenu(Brand.appName) {
             items(all.filter { $0.command != .settings })
         }
     }

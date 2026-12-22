@@ -1,6 +1,6 @@
 # Pteron Privacy Policy
 
-Effective December 7, 2026.
+Effective December 22, 2026.
 
 Pteron is an iPhone, iPad and Apple Watch app for Rex, a terminal multiplexer, with a companion
 program, Pteron Beacon, that runs on your computers and sends you notifications. Pteron is made
@@ -24,7 +24,8 @@ from a computer stay on your device or go where you choose to share them.
 
 Notifications are optional. When you turn them on, Beacon on your computer sends each
 notification to the Pteron push service, which passes it to Apple Push Notification service for
-delivery to your phone. The push service runs on Cloudflare.
+delivery to your phone. The push service runs on Cloudflare. Cloudflare and Apple handle this data
+for us, and give it the same or equal protection as this policy.
 
 The push service stores:
 
@@ -55,12 +56,21 @@ notification token Apple no longer accepts.
 
 We use this data only to deliver your notifications. It is kept with this iPhone's entry, so App
 Store Connect lists it as linked to your device, but it holds no name, email or account. It is
-not used for tracking, and not shared with anyone other than Apple for delivery.
+not used for tracking, and not shared with anyone other than Cloudflare, which runs the service,
+and Apple, which delivers the notifications.
 
-## The camera and your photo library
+## Installing Beacon
 
-Pteron uses the camera only to scan the pairing code a computer shows, and to take a photo you
-choose to send to a pane. Nothing else is recorded. Pteron adds an image or video to your photo
+When you install Beacon on a computer that asks for your account's password there, you can type it
+in the app. The app passes it to that computer only, over your own connection to it, and does not
+keep it. It never reaches us.
+
+## The camera, the microphone and your photo library
+
+Pteron uses the camera only to scan the pairing code a computer shows, to take a photo you choose to
+send to a pane, and to take a photo or video you choose to add to a web page you opened from a
+computer. It uses the microphone only for the sound of such a video, which goes only to that page.
+A web page cannot turn on the camera or the microphone itself. Nothing else is recorded. Pteron adds an image or video to your photo
 library only when you choose to save it there.
 
 ## Diagnostics

@@ -55,6 +55,7 @@ import Testing
         #expect(s.machines.map(\.words) == ["2 waiting · 1 done"])
         // Nothing in it names an agent's maker.
         let snapshot = try #require(GlanceDemo.snapshot("sample", now: now))
+        #expect(GlanceDemo.gallery(now: now) == snapshot, "the widget gallery shows it")
         #expect(snapshot.machines.flatMap(\.waiting).compactMap(\.kind).isEmpty)
         #expect(snapshot.machines.flatMap { $0.busy ?? [] }.compactMap(\.kind).isEmpty)
     }

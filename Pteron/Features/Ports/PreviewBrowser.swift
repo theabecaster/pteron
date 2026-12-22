@@ -292,6 +292,7 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
         let config = WKWebViewConfiguration()
         config.websiteDataStore = Self.siteData()
         config.allowsInlineMediaPlayback = true
+        config.userContentController.addUserScript(Self.refusesCapture)
         let web = WKWebView(frame: view.bounds, configuration: config)
         web.navigationDelegate = self
         web.uiDelegate = self
@@ -927,6 +928,23 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
                  windowFeatures: WKWindowFeatures) -> WKWebView? {
         if action.targetFrame == nil, PreviewAddress.loads(action.request.url) { webView.load(action.request) }
         return nil
+    }
+
+    // MARK: Camera and microphone
+
+    /// A page never gets the camera or the microphone: the page's call fails as if the person had
+    /// said no. WebKit asks iOS's own question for the app before it asks the delegate below, so
+    /// the call is refused in the page first and nobody is asked for nothing. A file field that
+    /// takes a photo or a video is another way, the person's own tap, and still works.
+    static let refusesCapture = WKUserScript(source: """
+        if (window.MediaDevices) MediaDevices.prototype.getUserMedia = function () {
+            return Promise.reject(new DOMException("Permission denied", "NotAllowedError"));
+        };
+        """, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+
+    func webView(_ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin, initiatedBy frame: WKFrameInfo,
+                 type: WKMediaCaptureType) async -> WKPermissionDecision {
+        .deny
     }
 
     // MARK: Sign-in

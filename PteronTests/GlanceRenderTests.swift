@@ -33,12 +33,21 @@ import WidgetKit
         GlanceDemo.snapshot(scenario, now: Self.now)?.palette ?? .standard
     }
 
+    /// The longest side of a picture, in pixels. GitHub's runner draws with a virtual GPU whose
+    /// largest texture is 8192: past it `ImageRenderer` hands back an image with nothing behind
+    /// it, which `pngData()` can't encode.
+    private static let longestSide: CGFloat = 8192
+
     private func save(_ view: some View, _ name: String, scale: CGFloat = 3) throws -> UIImage {
         let renderer = ImageRenderer(content: view)
-        renderer.scale = scale
+        // A sheet grows with the scenarios: a tall one is drawn at the scale that fits. Each of
+        // its pictures is also saved on its own, at full scale.
+        var side: CGFloat = 0
+        renderer.render { size, _ in side = max(size.width, size.height) }
+        renderer.scale = side > 0 ? min(scale, (Self.longestSide / side * 100).rounded(.down) / 100) : scale
         let image = try #require(renderer.uiImage, "\(name)")
         try FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
-        try #require(image.pngData()).write(to: Self.folder.appendingPathComponent(name + ".png"))
+        try #require(image.pngData(), "\(name) \(image.size) at \(image.scale)").write(to: Self.folder.appendingPathComponent(name + ".png"))
         return image
     }
 

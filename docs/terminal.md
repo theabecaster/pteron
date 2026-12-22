@@ -1657,6 +1657,10 @@ machine, so nobody scrolls a pane's history for a link (`State/ServerConnection+
     Safari, which reaches it on the same network.
   - Every other link, and every link on a server without tunnels or in a remote pane, opens as
     any link does.
+- **No camera or microphone for a page.** `getUserMedia` fails in the page as if the person had
+  said no, and iOS asks nothing (`PreviewBrowser.refusesCapture`, with the web view's delegate
+  behind it). A file field still offers iOS's own Take Photo or Video: that is what the camera
+  and microphone texts in the Info.plist name.
 - **Never silent.** A page that can't open says why, once, in a calm notice, only after a tap:
   "Couldn't open localhost:3000: …" when the pane closed before its question could show, the app
   has no forward, the phone can't listen, the pane left the screen before the page came up, or

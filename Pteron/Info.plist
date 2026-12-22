@@ -38,7 +38,9 @@
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>NSCameraUsageDescription</key>
-	<string>$(APP_DISPLAY_NAME) uses the camera to scan the pairing code your computer shows, and to take a photo you send to a pane. Nothing else is recorded.</string>
+	<string>$(APP_DISPLAY_NAME) uses the camera to scan the pairing code your computer shows, to take a photo you send to a pane, and to take a photo or video you add to a web page from your computer. Nothing else is recorded.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>$(APP_DISPLAY_NAME) uses the microphone only for the sound of a video you record to add to a web page from your computer.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>$(APP_DISPLAY_NAME) adds an image or video to your photo library only when you choose to save it there.</string>
 	<key>LSRequiresIPhoneOS</key>

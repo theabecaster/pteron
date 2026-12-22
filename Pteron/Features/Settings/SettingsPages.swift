@@ -1,3 +1,4 @@
+import GlanceModel
 import SwiftUI
 
 // The pages the top level of Settings opens. Each holds what was its section on the one long
@@ -218,6 +219,8 @@ struct AboutPage: View {
     /// The privacy policy, in the public repository. App Review needs it reachable in the app.
     static let privacyPolicy = URL(string: "https://github.com/theabecaster/pteron/blob/main/PRIVACY.md")
 
+    static let independence = "\(Brand.appName) is an independent app, not affiliated with Superlogical."
+
     static let diagnosticsFooter = "Shares a text file of connection events and crash reports. "
         + "It has no computer names or addresses, and it stays on this \(DeviceWord.current) unless you share it."
 
@@ -232,6 +235,8 @@ struct AboutPage: View {
                     Button("Privacy Policy") { openURL(url) }
                         .accessibilityHint("Opens the privacy policy in the browser.")
                 }
+            } footer: {
+                SettingsFooter(Self.independence, theme)
             }
             .settingsRows(theme)
             // Evidence for a problem after the fact. Nothing is made or sent until this is tapped,

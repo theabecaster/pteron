@@ -1,8 +1,9 @@
 import AVFoundation
+import GlanceModel
 import SwiftUI
 import UIKit
 
-/// Whether the scanner may use the camera. Asked for only when the scanner opens.
+/// Whether the app may use the camera. Asked for only when the scanner or a pane's Camera opens.
 enum CameraAccess: Equatable {
     case asking, granted
     /// The person said no; iOS Settings can change it.
@@ -40,6 +41,27 @@ enum CameraAccess: Equatable {
         case .restricted: return .restricted
         default: return .denied
         }
+    }
+
+    /// What a use of the camera needs it for, as the explanations below say it.
+    enum Use: String { case pairing = "scan a pairing code", photo = "take a photo" }
+
+    /// Why the camera doesn't open, and whether iOS Settings can change it. Nil while it can.
+    func explanation(for use: Use) -> (title: String, message: String, settings: Bool)? {
+        switch self {
+        case .asking, .granted: nil
+        case .denied:
+            ("Camera is off", "\(Brand.appName) needs the camera to \(use.rawValue). Allow it in Settings.", true)
+        case .restricted:
+            ("Camera is restricted",
+             "This \(DeviceWord.current) doesn't allow apps to use the camera, so \(Brand.appName) can't \(use.rawValue).", false)
+        case .unavailable:
+            ("Camera isn't available", "\(Brand.appName) can't use the camera right now to \(use.rawValue).", false)
+        }
+    }
+
+    @MainActor static func openSettings() {
+        if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }
     }
 
     static var hasTorch: Bool { AVCaptureDevice.default(for: .video)?.hasTorch == true }

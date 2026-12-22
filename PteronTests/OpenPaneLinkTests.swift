@@ -253,6 +253,49 @@ import Testing
         #expect(pairing.showPairing && pairing.pairingStart == start && start != nil)
     }
 
+    // MARK: Sample
+
+    @Test func theSampleLinkShowsItsCardOrItsTab() async throws {
+        let m = try model()
+        m.releaseLinks()
+        m.openLink(DeepLink.sample.url)
+        #expect(m.showPairing && m.pairingStart?.sample == true)
+        // Settings is up: ignored, as `pair` is.
+        let busy = try model()
+        busy.releaseLinks()
+        busy.showSettings = true
+        busy.openLink(DeepLink.sample.url)
+        #expect(!busy.showPairing && busy.pairingStart == nil && busy.showSettings)
+        // Already added: no card for a computer the app has.
+        let has = try model()
+        has.exploreSample()
+        #expect(has.hasSample)
+        has.releaseLinks()
+        has.openLink(DeepLink.sample.url)
+        #expect(!has.showPairing && has.pairingStart == nil)
+        has.removeSample()
+    }
+
+    /// A cold launch with the sample added: a real computer's last tab comes up first, and the
+    /// link still ends at the sample.
+    @Test func theSampleLinkOutlivesTheLaunchsOwnTab() async throws {
+        let m = try model()
+        let desk = server(m, "desk"), sample = server(m, "attic")
+        let landing = Task { await m.openWhenReady(sample.config, timeout: 30, poll: 0.01) }
+        await settle()
+        load(desk, tabs: ["w1": ["b1"]])
+        m.autoSelect()
+        #expect(m.selection?.serverID == desk.id)
+        await settle()
+        load(sample, session: "s2", tabs: ["w5": ["b5"]])
+        #expect(await landing.value)
+        #expect(m.openRequest?.selection == Selection(serverID: sample.id, sessionID: "s2", windowID: "w5"))
+    }
+
+    @Test func theSamplesCodeIsItsLink() {
+        #expect(DeepLink.sample.url.absoluteString == SampleComputer.code)
+    }
+
     @Test func aPairLinkBeforeTheFirstScreenWaits() async throws {
         let m = try model()
         m.openLink(DeepLink.pair.url)

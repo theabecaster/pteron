@@ -35,6 +35,30 @@ final class AttachPicker: NSObject, PHPickerViewControllerDelegate, UIDocumentPi
 
     func takePhoto(over view: UIView) {
         guard Self.cameraAvailable else { return }
+        Task { [weak self, weak view] in
+            let access = await CameraAccess.resolve()
+            guard let self, let view else { return }
+            if access == .granted { self.openCamera(over: view) } else { self.explain(access, over: view) }
+        }
+    }
+
+    /// Why the camera doesn't open, in the scanner's words, with the way to allow it. Without
+    /// this iOS opens a camera that shows only black.
+    private func explain(_ access: CameraAccess, over view: UIView) {
+        guard let why = access.explanation(for: .photo) else { return }
+        let alert = UIAlertController(title: why.title, message: why.message, preferredStyle: .alert)
+        if why.settings {
+            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+            let open = UIAlertAction(title: "Open Settings", style: .default) { _ in CameraAccess.openSettings() }
+            alert.addAction(open)
+            alert.preferredAction = open
+        } else {
+            alert.addAction(UIAlertAction(title: "OK", style: .default))
+        }
+        present(alert, over: view)
+    }
+
+    private func openCamera(over view: UIView) {
         let picker = UIImagePickerController()
         picker.sourceType = .camera
         picker.mediaTypes = [UTType.image.identifier]
