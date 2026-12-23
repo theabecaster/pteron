@@ -23,7 +23,7 @@ struct PaneView: View {
     @Environment(Prefs.self) private var prefs
 
     var body: some View {
-        if server.blockInfo(session: sessionID, block: blockID)?.isKnownNonTerminal == true {
+        if let b = server.blockInfo(session: sessionID, block: blockID), !server.drawsAsTerminal(b) {
             // No host: no stream is opened and no size claimed.
             NoTerminalPane(onFocus: onFocus, onSwipe: onSwipe)
         } else {
@@ -70,7 +70,8 @@ struct PaneHostView: UIViewRepresentable {
             return c
         }
         let p = prefs
-        let stream = TerminalStream(control: server.control, sessionID: sessionID, blockID: blockID,
+        let block = server.blockInfo(session: sessionID, block: blockID)
+        let stream = TerminalStream(control: server.control, sessionID: sessionID, blockID: blockID, creator: block?.creator ?? "",
                                     echoGate: server.echoGate, syncCalls: server.syncCalls)
         stream.showsNotices(computer: server.config.name, keymap: server.keymap)
         // Where the server moves tabs, a close may be another client's move (docs/terminal.md,
@@ -121,7 +122,8 @@ struct PaneHostView: UIViewRepresentable {
             return (agent: meta?.agentKind, program: meta?.foreground, pwd: meta?.pwd)
         }
         if let pool { host.composeSlot = pool.composeSlots.slot(for: key) }
-        host.files = PaneFiles(server: server, sessionID: sessionID, blockID: blockID)
+        // A file viewer or a plugin's pane has no program to send a file to: no attach key, no drops.
+        if block?.isShell != false { host.files = PaneFiles(server: server, sessionID: sessionID, blockID: blockID) }
         host.share = PaneShare(server: server, sessionID: sessionID, blockID: blockID)
         host.ports = PanePorts(server: server, sessionID: sessionID, blockID: blockID)
         host.ports?.typed = { [weak model] text, browser in model?.ports.go(text, from: browser) }

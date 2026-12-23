@@ -487,7 +487,7 @@ final class SampleWorld {
             let index = sessions.firstIndex { $0 === s } ?? sessions.count
             sessions.remove(at: index)
             for w in s.windows { closeStreams(w.blocks) }
-            if p.bool("undoable") == true { remember(.session(s, index: index)) }
+            if (p.int("undoable_for_secs") ?? 0) > 0 { remember(.session(s, index: index)) }
             emit(SampleWire.top("session_destroyed", ["session_id": s.id]))
             return [:]
 
@@ -526,7 +526,7 @@ final class SampleWorld {
             var events = w.blocks.map { ("block_closed", ["block_id": $0] as JSONObject) }
             events += removeWindow(w, from: s)
             closeStreams(w.blocks)
-            if p.bool("undoable") == true { remember(.window(session: s.id, w, index: index)) }
+            if (p.int("undoable_for_secs") ?? 0) > 0 { remember(.window(session: s.id, w, index: index)) }
             changed(s, events)
             return ["revision": s.revision]
 
@@ -569,11 +569,11 @@ final class SampleWorld {
                 w.layout = left
                 if w.focused == block { w.focused = left.leaves.first }
                 if w.zoomed == block { w.zoomed = nil }
-                if p.bool("undoable") == true { remember(.block(session: s.id, window: w.id, block: block, layout: before)) }
+                if (p.int("undoable_for_secs") ?? 0) > 0 { remember(.block(session: s.id, window: w.id, block: block, layout: before)) }
             } else {
                 // The tab's last pane: the tab closes with it, and comes back whole.
                 events += removeWindow(w, from: s)
-                if p.bool("undoable") == true { remember(.window(session: s.id, w, index: index)) }
+                if (p.int("undoable_for_secs") ?? 0) > 0 { remember(.window(session: s.id, w, index: index)) }
             }
             closeStreams([block])
             changed(s, events)

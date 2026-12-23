@@ -48,7 +48,7 @@ public final class RexControl {
     /// The newest API revision this client speaks. The hello sends it with no `api_min_revision`,
     /// so a server on any revision from 0 up to this one connects, and a newer server translates
     /// down to it. Features newer than revision 13 ask `negotiatedRevision` (`RexAPI`).
-    public nonisolated static let apiRevision = 24
+    public nonisolated static let apiRevision = 47
 
     /// The server address as configured.
     public let address: String
@@ -1428,9 +1428,12 @@ public final class RexControl {
         return true
     }
 
-    /// Calls a block method: payload is `{session_id, block_id, args}`.
+    /// Calls a block method: payload is `{session_id, block_id, args}`. `creator` is the block's,
+    /// for a terminal method on a pane that may not be a shell (`BlockCall`).
     @discardableResult
-    public func blockCall(_ method: String, session: String, block: String, args: JSONObject = [:]) async throws -> JSONObject {
-        try await call(method, ["session_id": session, "block_id": block, "args": args])
+    public func blockCall(_ method: String, session: String, block: String, creator: String = "",
+                          args: JSONObject = [:]) async throws -> JSONObject {
+        let r = BlockCall.request(method, creator: creator, session: session, block: block, args: args)
+        return try await call(r.method, r.payload)
     }
 }

@@ -170,7 +170,7 @@ enum GoToCommands {
                          history: history)
         }
         func paneApplies(_ p: PaneKeyAction) -> Bool {
-            guard block?.isTerminal == true else { return false }
+            guard let block, targetServer?.drawsAsTerminal(block) == true else { return false }
             return p != .copy || pane.hasSelection
         }
 
@@ -329,11 +329,12 @@ enum GoToCommands {
             case .nextTab: return TabNav.neighbor(server, t.sessionID, t.windowID, by: 1) != nil
             case .previousTab: return TabNav.neighbor(server, t.sessionID, t.windowID, by: -1) != nil
             case .nextPane, .previousPane: return t.canSwitchPane ?? (window.pageBlockIDs.count > 1)
-            case .find(.open): return block?.isTerminal == true
+            case .find(.open): return block.map(server.drawsAsTerminal) == true
             // Find's steps do nothing with find closed.
-            case .find: return block?.isTerminal == true && findOpen
+            case .find: return block.map(server.drawsAsTerminal) == true && findOpen
             case .goToTab(let n): return n == -1 ? tabs.count > 1 : n >= 1 && n <= tabs.count
-            case .closePane, .splitRight, .splitDown, .splitLeft, .splitUp, .clear: return block != nil
+            case .closePane, .splitRight, .splitDown, .splitLeft, .splitUp: return block != nil
+            case .clear: return block?.isShell == true
             case .moveTabToSession: return !server.moveDestinations(from: t.sessionID).isEmpty
             case .balanceSplits, .closeOtherPanes, .moveToTab, .moveToNewTab, .moveTab, .minimizeFloat, .minimizeAllFloats:
                 guard let b = t.blockID else { return false }

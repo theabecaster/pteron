@@ -18,7 +18,7 @@ final class SampleWireTests: XCTestCase {
     // MARK: Fixtures
 
     static let welcome = """
-    {"type":"welcome","protocol":"rex.control.v1","api_revision":24,"api_server_revision":24,"features":[],
+    {"type":"welcome","protocol":"rex.control.v1","api_revision":47,"api_server_revision":47,"features":[],
      "limits":{"max_message_bytes":1048576},"client":{"id":"client:1","reconnect_token":"t"}}
     """
     static let bootstrap = """

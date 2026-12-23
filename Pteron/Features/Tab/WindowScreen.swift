@@ -1199,7 +1199,9 @@ struct WindowScreen: View {
                         Text("or tap with two fingers")
                     }
                 }
-                Button { Task { await server.clear(sessionID, block) } } label: { Label("Clear Terminal", systemImage: "eraser") }
+                if server.blockInfo(session: sessionID, block: block)?.isShell != false {
+                    Button { Task { await server.clear(sessionID, block) } } label: { Label("Clear Terminal", systemImage: "eraser") }
+                }
                 Button { rename() } label: { Label("Rename Tab…", systemImage: "pencil") }
             }
             Section {
