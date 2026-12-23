@@ -114,19 +114,25 @@ final class TreeBlocks {
     }
 
     /// A server was removed in Settings: its blocks close when it is connected, else they are
-    /// forgotten.
-    func serverRemoved(_ server: any TunnelServer) {
+    /// forgotten. Returns the work that still needs the connection, if there is any.
+    @discardableResult
+    func serverRemoved(_ server: any TunnelServer) -> Task<Void, Never>? {
         let sessions = ledger.sessions(server: server.id)
-        guard !sessions.isEmpty else { return }
-        guard server.tunnelConnected else { return ledger.forget(server: server.id) }
-        Task {
-            await jobs.run { await self.sweep(server, sessions: sessions) }
+        guard !sessions.isEmpty else { return nil }
+        guard server.tunnelConnected else {
+            ledger.forget(server: server.id)
+            return nil
+        }
+        return Task {
+            await jobs.run { await self.sweep(server, sessions: sessions, removed: true) }
             ledger.forget(server: server.id)
         }
     }
 
-    private func sweep(_ server: any TunnelServer, sessions: [String]) async {
+    private func sweep(_ server: any TunnelServer, sessions: [String], removed: Bool = false) async {
         for sid in sessions {
+            // On a removed server nothing gets to finish: what is in use there closes too.
+            let live = removed ? self.live.subtracting(ledger.blocks(server: server.id, session: sid)) : self.live
             do {
                 let r = try await server.tunnelCall("session.list_blocks", ["session_id": sid])
                 let blocks = r.arr("blocks")

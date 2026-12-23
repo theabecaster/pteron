@@ -475,6 +475,10 @@ public final class TerminalStream {
     private var failedStarts = 0
     /// True while a resync reads the screen; stream output is dropped meanwhile.
     private var resyncing = false
+    /// The stream was parked or dropped while a resync read the screen: the output dropped for it
+    /// is in no screen the sink has, so a RESUME reads the screen again. A fresh start draws it
+    /// anyway.
+    private var readWasCut = false
     private var resyncSeq = 0
     /// True between `pauseReading()` and `resumeReading()`.
     public private(set) var readingPaused = false
@@ -558,6 +562,10 @@ public final class TerminalStream {
     /// the stream was not back in time or the pane had no screen yet): nothing failed, so the app
     /// shows it in its neutral style. Without one, `onActionFailed` gets it.
     public var onFenceNotice: (@MainActor (Notice) -> Void)?
+    /// Typed text was thrown away or may not have arrived, for whatever reason: the fence, a
+    /// dropped queue, a write that failed, a stream that is stopped or parked. Whoever mirrors the
+    /// program's line (the keyboard's shadow document) can't count on what it sent so far.
+    public var onInputDropped: (@MainActor () -> Void)?
     /// True once the sink has been given a screen (a snapshot or a screen read).
     private var hasScreen = false
 
@@ -726,6 +734,7 @@ public final class TerminalStream {
         }
         // Held keys go out through the same queue as any typed key.
         fence.onFlush = { [weak self] bytes in self?.enqueueText(bytes) }
+        fence.onDiscarded = { [weak self] in self?.onInputDropped?() }
         fence.onDropped = { [weak self] why in
             guard let self else { return }
             self.echoCleared(.fence)
@@ -810,6 +819,8 @@ public final class TerminalStream {
         guard !stopped else { return }
         stopped = true
         isParked = true
+        cutRead()
+        endCloseHold()
         gen += 1
         endAttachWait()
         waitingForControl = false
@@ -855,7 +866,8 @@ public final class TerminalStream {
     public func returned() {
         guard !stopped, live, !fence.isUp, snapshotState == .none else { return }
         fence.raise(exact: hasScreen)
-        fence.arrived()
+        // A screen read that is out ends with the arrival.
+        if !resyncing { fence.arrived() }
     }
 
     deinit {
@@ -868,6 +880,7 @@ public final class TerminalStream {
     /// Re-read the whole screen and open a fresh stream. Queued input is kept.
     public func restart() {
         fence.raise(exact: hasScreen)
+        endCloseHold()
         gen += 1
         endAttachWait()
         live = false
@@ -1118,8 +1131,9 @@ public final class TerminalStream {
             // The waiting `receive` fails with the socket and handles the drop.
             if !answered {
                 self.drop(socket, gen: myGen)
-            } else if myGen == self.gen, self.live, self.snapshotState == .none {
-                // A stream still receiving its snapshot arrives when that ends, not now.
+            } else if myGen == self.gen, self.live, self.snapshotState == .none, !self.resyncing {
+                // A stream still receiving its snapshot, or reading its screen, arrives when that
+                // ends, not now.
                 self.fence.arrived()
             }
         }
@@ -1340,8 +1354,12 @@ public final class TerminalStream {
     /// How often the data stream has said the pane's size (its `resize` message) since it began.
     private var sizesSaid = 0
 
+    /// The most times one redraw reads the screen, when the pane keeps changing size meanwhile.
+    static let screenReads = 3
+
     /// Reads the screen with `terminal.format` and redraws it. Stream output is dropped until the
-    /// read is done; see `resync()` for what that can lose or repeat.
+    /// read is done; see `resync()` for what that can lose or repeat. A text laid out for a size
+    /// the pane no longer has is read again, `screenReads` times at most; then it is drawn as it is.
     private func readScreenAndRedraw() {
         guard !stopped, ws != nil else { return }
         let myGen = gen
@@ -1350,13 +1368,19 @@ public final class TerminalStream {
         resyncing = true
         Task {
             defer { if mySeq == self.resyncSeq { self.resyncing = false } }
-            // Taken here: the `resize` that asked for this read counts itself after the call.
-            let saidBefore = sizesSaid
             do {
-                let size = try await blockCall("com.superlogical.terminal.size")
-                let screen = try await readScreen()
-                // A newer resync or a full restart supersedes this one.
-                guard myGen == gen, mySeq == resyncSeq, !stopped else { return }
+                var reads = 0
+                var saidBefore: Int, size: JSONObject, screen: String
+                repeat {
+                    reads += 1
+                    // Taken here: the `resize` that asked for this read counts itself after the call.
+                    saidBefore = sizesSaid
+                    size = try await blockCall("com.superlogical.terminal.size")
+                    screen = try await readScreen()
+                    // A newer resync or a full restart supersedes this one.
+                    guard myGen == gen, mySeq == resyncSeq, !stopped else { return }
+                } while reads < Self.screenReads && sizesSaid != saidBefore
+                    && (size.int("columns"), size.int("rows")) != (serverCols, serverRows)
                 // A resize the stream said while the read was out stands: the read's size may be
                 // from before it, and reported now it would read as another client's.
                 if sizesSaid == saidBefore {
@@ -1378,6 +1402,15 @@ public final class TerminalStream {
         }
     }
 
+    /// The socket goes while a resync reads the screen. That read counts for nothing any more: the
+    /// RESUME would repeat what it holds already.
+    private func cutRead() {
+        guard resyncing else { return }
+        resyncing = false
+        resyncSeq += 1
+        readWasCut = true
+    }
+
     /// - Parameter kept: the early socket of the start that waited for its session's attach,
     ///   still open (`awaitAttach`): this start's ticket goes on it while it is young enough.
     private func fullStart(keeping kept: OpenedSocket? = nil) async {
@@ -1395,6 +1428,7 @@ public final class TerminalStream {
         endSnapshotTurn()
         wakeReader()
         resyncing = false
+        readWasCut = false
         snapshotState = .none
         live = false
         waitingForControl = false
@@ -1671,8 +1705,9 @@ public final class TerminalStream {
         var tail = try await BlobChunks.read(from: offset, total: total) { [self] offset, size in
             try await blockCall("com.superlogical.terminal.blob_read", args: ["id": id, "offset": offset, "max_bytes": size])
         }
-        if skipPartialLine, let nl = tail.firstIndex(of: "\n") {
-            tail = String(tail[tail.index(after: nl)...])
+        // By scalars: "\r\n" is one `Character`, which is not "\n".
+        if skipPartialLine, let nl = tail.unicodeScalars.firstIndex(of: "\n") {
+            tail = String(tail.unicodeScalars[tail.unicodeScalars.index(after: nl)...])
         }
         return content + tail
     }
@@ -1770,7 +1805,14 @@ public final class TerminalStream {
         sink?.streamStatus(.live)
         // A resume goes on where it stopped, and a stream without a snapshot was just seeded:
         // what comes now is new. A snapshot arrives first otherwise (`handleSnapshot`).
-        if !fresh || !collectSnapshot { fence.arrived() }
+        // Unless a screen read was cut by a park or a drop: it runs again, and the fence waits
+        // for it.
+        if readWasCut {
+            readWasCut = false
+            readScreenAndRedraw()
+        } else if !fresh || !collectSnapshot {
+            fence.arrived()
+        }
     }
 
     /// Reads the socket until it fails or the stream moves on (`gen`). While reading is paused
@@ -1864,6 +1906,7 @@ public final class TerminalStream {
         guard !stopped, myGen == gen else { return }
         endSnapshotTurn()
         live = false
+        cutRead()
         if ws === socket { ws = nil }
         let code = socket.closeCode
         // The server ends a moving tab's streams through the session it leaves: the move's end
@@ -1895,6 +1938,16 @@ public final class TerminalStream {
             guard myGen == self.gen, !self.stopped, self.closeHeld else { return }
             self.moveFailed()
         }
+    }
+
+    /// The stream moves on while a close waits (`holdClose`): the wait is over, or every later
+    /// drop would be taken for the move's. The server has ended that stream, so no RESUME.
+    private func endCloseHold() {
+        guard closeHeld else { return }
+        closeHeld = false
+        isMoving = false
+        dropWhileMoving = nil
+        token = nil
     }
 
     /// What a drop of the data socket leads to: the end of a closed pane, else a RESUME or a
@@ -2018,6 +2071,8 @@ public final class TerminalStream {
         control.inputActivity.set(self, pending: pending)
     }
     private var flightID = 0
+    /// Whether the request in flight is a write of typed text.
+    private var textIsOut = false
     /// Counts `stop()`s. An answer for an item sent before the last one changes nothing.
     private var inputEpoch = 0
     private var inputRetryScheduled = false
@@ -2044,7 +2099,10 @@ public final class TerminalStream {
 
     private func send(_ bytes: [UInt8], report: Bool) -> Bool {
         guard !bytes.isEmpty else { return true }
-        guard !stopped, let text = String(bytes: bytes, encoding: .utf8) else { return false }
+        guard !stopped, let text = String(bytes: bytes, encoding: .utf8) else {
+            if !report { onInputDropped?() }
+            return false
+        }
         // Behind the fence the bytes wait, and go out only if the screen was exact.
         if fence.hold(bytes) {
             _ = noteInput(EchoInputClassifier.boundary(bytes))
@@ -2119,6 +2177,7 @@ public final class TerminalStream {
         inFlight = true
         cutFront()
         let item = inputQueue.removeFirst()
+        textIsOut = if case .text = item { true } else { false }
         leftThrough = item.through
         flightID += 1
         let id = flightID, epoch = inputEpoch
@@ -2224,6 +2283,11 @@ public final class TerminalStream {
             // input still queued.
             echoAnswered(through: acknowledged(by: item), at: now)
         }
+        // Typed text that did not arrive, or may not have. Not text that goes again (below).
+        // One out at a `park()` was told of then (`dropInput`): what is typed since is not lost.
+        if let failure, case .text = item, epoch == inputEpoch, !(current && Self.fate(of: failure) == .unsent) {
+            onInputDropped?()
+        }
         if case .work(let work, _) = item, let once = work.once {
             // Told whatever happened since, a `stop()` too: its request did leave, or didn't.
             let delivery = Delivery(failure: failure)
@@ -2320,6 +2384,8 @@ public final class TerminalStream {
     private func dropInput() {
         inputEpoch += 1
         dropQueue(echo: .stopped)
+        // Nobody will hear how the write that is out ends.
+        if inFlight, textIsOut { onInputDropped?() }
     }
 
     /// Empties the queue. Input that goes once or not at all is told that it never left. Every
@@ -2333,6 +2399,7 @@ public final class TerminalStream {
             // The fence dropped it while the stream goes on: whoever waits for it hears.
             if ended, work.once == nil { work.ended?(false) }
         }
+        if dropped.contains(where: { if case .text = $0 { true } else { false } }) { onInputDropped?() }
     }
 
     /// How input that goes once or not at all ended (`sendOnce`).

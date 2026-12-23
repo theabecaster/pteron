@@ -200,6 +200,48 @@ final class ServerEventsTests: XCTestCase {
         return lines.joined(separator: "\n")
     }
 
+    // MARK: A sync cut off
+
+    /// The connection is lost while a sync reads the sessions: the screen stays as it was. The
+    /// next connection's sync then takes away the session that really is gone.
+    func testASyncCutOffByALostConnectionKeepsTheScreen() async throws {
+        let rig = try await Rig(revision: 24)
+        await rig.connect()
+        XCTAssertEqual(Set(rig.server.views.keys), ["session:1", "session:2"])
+        let before = snapshot(rig.server).components(separatedBy: "\n").dropFirst()
+        // Session 1 answers, session 2 never does.
+        rig.fake.onRequest { r in
+            switch r.method {
+            case "session.bootstrap": return .result(ServerEventsTests.bootstrap(["session:1", "session:2"]))
+            case "session.attach":
+                guard r.payload.str("session_id") == "session:1" else { return FakeRexServer.Reply.none }
+                return .result(["view": ServerEventsTests.view("session:1")])
+            default: return nil
+            }
+        }
+        rig.fake.forget()
+        let sync = Task { await rig.server.bootstrap() }
+        let asked = await eventually { rig.fake.count("session.attach") == 2 }
+        XCTAssertTrue(asked)
+        // Session 1's answer is in before the connection goes.
+        try await Task.sleep(for: .milliseconds(100))
+        rig.fake.onRequest { r in
+            switch r.method {
+            case "session.bootstrap": return .result(ServerEventsTests.bootstrap(["session:1"]))
+            case "session.attach", "session.view":
+                return .result(["view": ServerEventsTests.view(r.payload.str("session_id") ?? "")])
+            default: return nil
+            }
+        }
+        rig.fake.dropAll()
+        await sync.value
+        XCTAssertEqual(Set(rig.server.views.keys), ["session:1", "session:2"], "the last screen stays")
+        XCTAssertEqual(Array(snapshot(rig.server).components(separatedBy: "\n").dropFirst()), Array(before))
+        let synced = await eventually(seconds: 60) { Set(rig.server.views.keys) == ["session:1"] }
+        XCTAssertTrue(synced, "a session that is gone goes with the next full read")
+        rig.stop()
+    }
+
     // MARK: Revisions
 
     /// Servers at revisions 0, 13, 16 and 18, and one that answers `method_not_found` for

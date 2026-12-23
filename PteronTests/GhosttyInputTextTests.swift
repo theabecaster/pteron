@@ -201,6 +201,42 @@ final class GhosttyInputTextTests: XCTestCase {
         return (view, spy)
     }
 
+    /// What was sent before a drop is no longer counted on: no key is sent for it.
+    func testDocumentAfterSentTextWasLost() {
+        var d = GhosttyInputDocument()
+        for c in "old" { d.insert(String(c)) }
+        d.loseSent()
+        XCTAssertEqual(d.text, "old", "the keyboard keeps its text")
+        d.insert("n")
+        d.insert("ew")
+        XCTAssertTrue(d.isLost(NSRange(location: 1, length: 3)))
+        XCTAssertFalse(d.isLost(NSRange(location: 3, length: 3)))
+        // An edit across both deletes only what is on the line, and types only that again.
+        var e = d
+        XCTAssertEqual(e.replace(NSRange(location: 1, length: 3), with: "XY"), GhosttyInputEdit(backspaces: 3, text: "XYew"))
+        XCTAssertEqual(e.text, "oXYew")
+        XCTAssertTrue(e.isLost(NSRange(location: 0, length: 1)))
+        XCTAssertFalse(e.isLost(NSRange(location: 1, length: 4)))
+        // Delete over dropped text alone still deletes one character, before what is known.
+        e = d
+        e.select(NSRange(location: 0, length: 3))
+        XCTAssertEqual(e.deleteBackward(), GhosttyInputEdit(backspaces: 4, text: "new"))
+        // That character may be of this text: it is not counted on after it.
+        e = GhosttyInputDocument()
+        for c in "old" { e.insert(String(c)) }
+        e.loseSent()
+        e.select(NSRange(location: 0, length: 0))
+        e.insert("x")
+        e.select(NSRange(location: 1, length: 3))
+        XCTAssertEqual(e.deleteBackward().backspaces, 1)
+        XCTAssertTrue(e.isLost(NSRange(location: 0, length: 1)))
+        // The caret may move over what is on the line, and not into what was dropped.
+        XCTAssertEqual(d.moveCaret(by: -3), -3)
+        XCTAssertEqual(d.moveCaret(by: -1), 0)
+        d.reset()
+        XCTAssertEqual(d, GhosttyInputDocument())
+    }
+
     func testMarkedTextIsSentOnlyWhenCommitted() {
         let (view, spy) = makeView()
         XCTAssertFalse(view.hasText)
