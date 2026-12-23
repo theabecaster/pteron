@@ -11,6 +11,13 @@ final class GhosttyMetal: Sendable {
     /// Compiles the shaders on first use (tens of milliseconds), so first touch it off the main thread.
     static let shared: GhosttyMetal? = GhosttyMetal()
 
+    /// Compiles the shaders in the background, for a pane that can't come yet (the setup guide is
+    /// up). Left to the first pane's first frame, a slow machine kept that pane empty for seconds
+    /// with its text already there. A frame that comes first waits for this same work.
+    static func warm() {
+        Task.detached(priority: .userInitiated) { _ = shared }
+    }
+
     let device: MTLDevice
     let queue: MTLCommandQueue
     let rectPipeline: MTLRenderPipelineState

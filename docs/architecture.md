@@ -471,6 +471,8 @@ hotspot), read from the same word the cellular deadlines go by (`RexControl.onEx
   `-autoOpen`, `-boardDemo`, `-simulateOffline`, `-sample`) and the test host never do.
 - **Where:** `OnboardingCover`, one modifier in `RootView`, lays it over the root while
   `AppModel.guide` is set, so the launch peel opens onto it. Otherwise nothing of it exists.
+  As it appears it has the renderer's shaders compiled in the background (`GhosttyMetal.warm`),
+  so the sample's first pane doesn't wait for them.
 - **Steps** (`OnboardingModel`): the welcome (Glide over `SignalStatic`, Get Started, I Have a
   Pairing Code); two cards (what the app is, answering agents), paged with a spring, each with
   one motion the first time it shows; the checklist (`ChecklistCopy`): Rex on the computer (Get
