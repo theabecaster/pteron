@@ -473,9 +473,10 @@ final class TerminalHostPool {
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.owedLifetime, execute: work)
     }
 
-    /// Whether `key`'s host takes a keyboard now, and quietly or not; at most once.
-    func takeOwed(_ key: Key) -> Bool? {
-        guard let o = owed, o.key == key, CACurrentMediaTime() < o.until else { return nil }
+    /// Whether `key`'s host, which asked at `asked`, takes a keyboard, and quietly or not; at
+    /// most once. In time is by when it asked: a stall before its turn must not cost it.
+    func takeOwed(_ key: Key, asked: CFTimeInterval = CACurrentMediaTime()) -> Bool? {
+        guard let o = owed, o.key == key, asked < o.until else { return nil }
         settleOwed()
         return o.quiet
     }
@@ -493,7 +494,7 @@ final class TerminalHostPool {
         hostsChanged &+= 1
         if covered { host.setCovered(true) }
         host.onKeyPress = onKeyPress
-        host.takeOwedKeyboard = { [weak self] in self?.takeOwed(key) }
+        host.takeOwedKeyboard = { [weak self] asked in self?.takeOwed(key, asked: asked) }
         // A pane on its way out (its tab was left) loses the focus as the next one gains it.
         host.onCameToFront = { [weak self, weak host] in
             guard let self, let host else { return }
