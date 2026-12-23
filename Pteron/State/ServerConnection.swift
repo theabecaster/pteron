@@ -313,7 +313,7 @@ final class ServerConnection: Identifiable {
     /// The connection (`connectionSerial`) the last full read was made on, while nothing has put
     /// it in doubt: nil from when a sync is asked for until one has read everything.
     @ObservationIgnored private var wholeRead: Int?
-    /// A read of the sessions, a pane's statuses or the hosts failed since the last sync began:
+    /// A read of the sessions, a pane or the hosts failed since the last sync began:
     /// what shows may be old.
     @ObservationIgnored var readFailed = false
     /// Counts returns and leaves, so only the newest return's pong is heard.
@@ -809,6 +809,8 @@ final class ServerConnection: Identifiable {
         control.observeVerdict { [weak self] in
             guard let self, mine == self.returns else { return false }
             if self.returnRead(.background(suspended: suspended, answered: true)) == .keep {
+                // An event just in still waits for its turn on screen (`flush`).
+                self.applyPendingMeta()
                 self.agentsWereRead()
                 self.tellSynced()
             } else {
@@ -819,9 +821,10 @@ final class ServerConnection: Identifiable {
     }
 
     private func returnRead(_ away: ReturnRead.Away) -> ReturnRead.Verdict {
-        ReturnRead.verdict(connection: control.state == .connected ? connectionSerial : nil, wholeRead: wholeRead,
-                           readFailed: readFailed || !unreadStates.isEmpty || capabilities.needsCreatorRead,
-                           away: away)
+        // What a sync asks for again when it has no answer yet counts as failed.
+        let missing = !unreadStates.isEmpty || capabilities.needsCreatorRead || !keymap.isCurrent || platform == nil || identity == nil
+        return ReturnRead.verdict(connection: control.state == .connected ? connectionSerial : nil, wholeRead: wholeRead,
+                                  readFailed: readFailed || missing, away: away)
     }
 
     /// The server's state is known on a live connection: whoever waits for that hears it.
@@ -1362,7 +1365,7 @@ final class ServerConnection: Identifiable {
     }
 
     private func applyMeta(_ sid: String, _ bid: String, _ a: MetaAnswer, read: Int) {
-        if a.statuses == nil { readFailed = true }
+        if a.statuses == nil || a.title == nil || a.process == nil { readFailed = true }
         guard !touchedBlocks.contains(bid) else {
             // An event during the sync: none of this answer is applied.
             statusesNotApplied(sid, bid, failed: a.statuses == nil)

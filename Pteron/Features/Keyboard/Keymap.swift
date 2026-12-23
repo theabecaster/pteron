@@ -419,6 +419,8 @@ final class KeymapStore {
     @ObservationIgnored private var hash: String?
     @ObservationIgnored private var instance: String?
     @ObservationIgnored private var loading = false
+    /// A read was asked for while one was out.
+    @ObservationIgnored private var changedMeanwhile = false
     /// Which pane and tab order commands the server runs (`ServerConnection.panesSupportChanged`).
     /// Observed, as `bindings` is: the app's shortcut menu follows it. A change is a new
     /// `generation`, so key command lists built for the old one are built again.
@@ -481,9 +483,17 @@ final class KeymapStore {
         Task { await load() }
     }
 
+    /// The last read answered, and no change was announced while it was out.
+    @ObservationIgnored private(set) var isCurrent = false
+
     func load() async {
-        guard !loading else { return }
+        isCurrent = false
+        guard !loading else {
+            changedMeanwhile = true
+            return
+        }
         loading = true
+        changedMeanwhile = false
         defer { loading = false }
         let actions: [JSONObject] = KeyActions.all.map {
             ["name": $0.name, "kind": "client", "title": $0.title, "category": $0.category, "repeats": $0.repeats]
@@ -501,6 +511,7 @@ final class KeymapStore {
             }
             luaActions = LuaAction.list(in: r)
             apply(Self.bindings(in: r))
+            isCurrent = !changedMeanwhile
         } catch {
             // Older server or no connection: keep what we have (the defaults at first).
         }

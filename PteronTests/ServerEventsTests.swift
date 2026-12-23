@@ -323,6 +323,40 @@ final class ServerEventsTests: XCTestCase {
         XCTAssertEqual(rig.fake.count("session.attach"), 0)
     }
 
+    /// An event that came just before the pong is in what the pong calls current.
+    func testAReturnCountsAnEventThatWaitsForItsTurn() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        await rig.connect()
+        rig.server.enteredBackground()
+        rig.server.resume(fromBackground: true, suspended: .zero)
+        rig.server.handleBlockEvent(sessionID: "session:2", [
+            "block_id": "block:2b", "name": "program_status_changed",
+            "payload": ["id": "claude", "record": ["id": "claude", "app": "claude", "state": "done"] as JSONObject] as JSONObject,
+        ])
+        var states: [String?]?
+        rig.server.agentsKnown = { [weak s = rig.server] in
+            if states == nil { states = s?.agentKeys.filter { $0.blockID == "block:2b" }.map(\.state) }
+        }
+        let current = await eventually { rig.server.agentsCurrent }
+        XCTAssertTrue(current)
+        XCTAssertEqual(states, ["done"])
+    }
+
+    /// A read a sync makes without waiting on it failed: the next return asks again.
+    func testAFailedTitleOrKeymapReadIsAskedForAgain() async throws {
+        for method in ["\(Self.terminal).title", "\(Self.terminal).process", "client.keymap", "server.whoami"] {
+            let rig = try await Rig(revision: 18)
+            defer { rig.stop() }
+            rig.fake.reply(method, .error(code: "internal", status: 500))
+            await rig.connect()
+            rig.fake.forget()
+            rig.server.resume()
+            await rig.settle()
+            XCTAssertEqual(rig.fake.count("session.bootstrap"), 1, method)
+        }
+    }
+
     /// A suspended app, a failed read or an event gap: the return reads everything.
     func testAReturnInDoubtReadsAgain() async throws {
         let rig = try await Rig(revision: 18)
