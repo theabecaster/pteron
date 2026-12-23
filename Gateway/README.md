@@ -103,6 +103,9 @@ Push answers:
   are still dead, with their secrets.
 - `502 apns_error` with Apple's `status` and `reason`, or `502 apns_unreachable` when the request
   to Apple failed. The device stays.
+- `500 not_sent`: the gateway failed before it asked Apple, so the phone did not get this push and
+  sending it again alerts once. After `500 internal_error` or `502 apns_unreachable` the phone may
+  have it.
 - `400 invalid_request`: the body or the payload is not what the table below allows.
 - `413 payload_too_large`: the payload is over 4096 bytes, or the whole body over 8 KB.
 - `429 rate_limited` with `Retry-After` in seconds.
@@ -261,12 +264,12 @@ All of them are constants in `src/limits.ts`.
 | Management writes per device | 60 | UTC day | D1, on the device's row |
 | Secrets minted and token changes per client address (IPv4 address or IPv6 /64) | 120 | UTC day | D1 counter |
 | Secrets minted and token changes per IPv6 /48 | 240 | UTC day | D1 counter |
-| Registrations per client address (IPv4 address or IPv6 /64) | 10 and 20 | hour and UTC day | D1 counters |
-| Registrations per IPv6 /48 | 30 and 60 | hour and UTC day | D1 counters |
-| Pushes, everyone | 30,000 | UTC day | D1 counter |
-| Registrations, everyone | 1,000 | UTC day | D1 counter |
-| Secrets minted and token changes, everyone | 1,000 | UTC day | D1 counter |
-| Secrets and devices deleted, everyone | 600 | UTC day | D1 counter |
+| Registrations per IPv6 /64 | 10 and 20 | hour and UTC day | D1 counters |
+| Registrations per IPv4 address, which can be a whole office, and per IPv6 /48 | 30 and 60 | hour and UTC day | D1 counters |
+| Pushes, everyone | 500,000 | UTC day | D1 counter |
+| Registrations, everyone | 10,000 | UTC day | D1 counter |
+| Secrets minted and token changes, everyone | 10,000 | UTC day | D1 counter |
+| Secrets and devices deleted, everyone | 6,000 | UTC day | D1 counter |
 | Devices per APNs token | 3 | | D1 |
 | Secrets per device | 10 | | D1 |
 
@@ -289,10 +292,10 @@ deletes on one, mints and token changes on the other.
 each. One that is spent leaves the others as they were: phones that are registered keep
 getting pushes on a day when registrations or management writes reach their budget, and a
 phone can still delete a secret or itself, which is how notifications are turned off, on a
-day when the budget for mints and token changes is spent. The most one token can take is 5 %
-of the day's pushes. One device can take 6 % of the mints and token changes and 10 % of the
-deletes; one client address 12 % of the mints and token changes, one /48 24 %; and one client
-address 2 % of the registrations, one /48 6 %. A delete counts on the device and on the
+day when the budget for mints and token changes is spent. The most one token can take is 0.3 %
+of the day's pushes. One device can take 0.6 % of the mints and token changes and 1 % of the
+deletes; one client address 1.2 % of the mints and token changes, one /48 2.4 %; and one /64
+0.2 % of the registrations, one IPv4 address or /48 0.6 %. A delete counts on the device and on the
 budget for deletes only, never on an address, so a phone can turn a helper or itself off
 whatever else its address did that day.
 
@@ -342,10 +345,10 @@ every request passes step 1 and 3 and only the D1 caps apply.
 
 A cron trigger runs once a day (03:17 UTC) and deletes devices whose token is dead, devices
 that were not registered, updated, managed or pushed to for 180 days, all with their secrets,
-and counters whose window has ended. Counters go first, 1,000 at a time until none that has ended
-is left, which keeps PRIVACY.md's "within a day". A day can make 6,004 of them at most (four for
+and counters whose window has ended. Counters go first, 2,000 at a time until none that has ended
+is left, which keeps PRIVACY.md's "within a day". A day can make 60,004 of them at most (four for
 each registration, two for each mint or token change, four global ones) and a run deletes up to
-7,000, so only a backlog from failed runs takes a second day. At most 200 devices go per run and
+64,000 in 32 statements, so only a backlog from failed runs takes a second day. At most 200 devices go per run and
 the rest on the next days. The run's log line says `more: true` when counters may be left.
 
 ## Costs (Workers Paid plan)
@@ -354,9 +357,11 @@ The account is on the Workers Paid plan. Beyond the plan's monthly fee the cost 
 Worker requests, and D1 rows read and written, each with a monthly amount the plan includes.
 The plan has no daily limit on requests. The caps above keep the use small.
 
-**D1 rows written: the gateway's own budget is 100,000 a day.** The plan's allowance is 50
-million rows written a month, so this budget is a small part of it. The Worker stays under
-it by itself. A push writes exactly two rows: the device's own row, which carries its daily
+**D1 rows written: the gateway's own budget is 1,450,000 a day.** The plan
+[includes](https://developers.cloudflare.com/d1/platform/pricing/) 50 million rows written a
+month, which is 1,612,903 a day in a month of 31, and the budget is 10 % less. The Worker stays
+under it by itself. These caps need the paid plan: on the free one D1 stops at 100,000 rows a
+day, for every request until 00:00 UTC, so go back to smaller caps before leaving it. A push writes exactly two rows: the device's own row, which carries its daily
 count, the day it was last used and whether its token is dead, and the global counter. The
 budgets bound everything else. The arithmetic is kept in `src/limits.ts`, and this is the day
 that spends every budget in full, with every write at its dearest (an IPv6 client, which has
@@ -364,12 +369,12 @@ two address counters, and a device that holds 10 secrets):
 
 | What | Most per day | Rows each | Rows |
 |---|---|---|---|
-| Pushes | 30,000 | 2 (the device, the counter) | 60,000 |
-| Registrations | 1,000 | 7 (four address counters, the global counter, the device and its token-hash index entry) | 7,000 |
-| Secrets minted and token changes | 1,000 | 7 at most (see below) | 7,000 |
-| Secrets and devices deleted | 600 | 23 at most (see below) | 13,800 |
-| Daily purge | 200 devices with up to 10 secrets each, 7,000 counters | 22 and 1 | 11,400 |
-| Total | | | 99,200 |
+| Pushes | 500,000 | 2 (the device, the counter) | 1,000,000 |
+| Registrations | 10,000 | 7 (four address counters, the global counter, the device and its token-hash index entry) | 70,000 |
+| Secrets minted and token changes | 10,000 | 7 at most (see below) | 70,000 |
+| Secrets and devices deleted | 6,000 | 23 at most (see below) | 138,000 |
+| Daily purge | 200 devices with up to 10 secrets each, 64,000 counters | 22 and 1 | 68,400 |
+| Total | | | 1,346,400 |
 
 A mint or a token change first counts itself in four rows (the device, the two address
 counters, the global counter). Minting a secret then writes 2 more (the secret and its index

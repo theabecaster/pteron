@@ -500,7 +500,29 @@ function unregistered(reason?: string): Reply {
   );
 }
 
-async function push({ request, env, deps }: Call): Promise<Reply> {
+/**
+ * `POST /v1/push`. A fault before Apple was asked answers `not_sent`: the phone did not get this
+ * push, so the helper's retry may alert like a first one. A fault after that is an
+ * `internal_error` like any other, because the phone may have it.
+ */
+async function push(call: Call): Promise<Reply> {
+  let asked = false;
+  const deps: Deps = {
+    ...call.deps,
+    fetch: (url, init) => {
+      asked = true;
+      return call.deps.fetch(url, init);
+    },
+  };
+  try {
+    return await pushOnce({ ...call, deps });
+  } catch (error) {
+    if (asked) throw error;
+    return { ...fail(500, "not_sent", "The gateway failed before it sent the push."), reason: errorName(error) };
+  }
+}
+
+async function pushOnce({ request, env, deps }: Call): Promise<Reply> {
   const secret = bearer(request);
   if (!secret) return unauthorized();
   const body = await readJson(request, MAX_BODY_BYTES);

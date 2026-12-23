@@ -1,4 +1,4 @@
-import { SELF } from "cloudflare:test";
+import { SELF, env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sha256Hex } from "../src/encoding";
 import { VERSION, handleScheduled } from "../src/index";
@@ -111,7 +111,32 @@ describe("routing", () => {
       { now: () => gw.now, fetch: async () => new Response(null) },
     );
     expect(response.status).toBe(500);
-    expect(await response.json()).toEqual({ error: "internal_error", message: "The gateway failed." });
+    expect(await response.json()).toEqual({ error: "not_sent", message: "The gateway failed before it sent the push." });
+  });
+
+  it("says not_sent only for a fault before Apple was asked", async () => {
+    const device = await gw.register();
+    const failOn = (text: string): D1Database =>
+      new Proxy(env.DB, {
+        get(db, name) {
+          const value: unknown = Reflect.get(db, name);
+          if (typeof value !== "function") return value;
+          return (...args: unknown[]) => {
+            if (name === "batch" ? text === "batch" : String(args[0]).includes(text)) throw new Error("D1 is away");
+            return (value as (...a: unknown[]) => unknown).apply(db, args);
+          };
+        },
+      });
+    gw.env = { ...testEnv, DB: failOn("SELECT") };
+    let response = await gw.push(device.push_secret);
+    expect([response.status, (await response.json<{ error: string }>()).error]).toEqual([500, "not_sent"]);
+    expect(gw.calls).toHaveLength(0);
+
+    // Apple has the push, and only counting it failed: the phone may show it.
+    gw.env = { ...testEnv, DB: failOn("batch") };
+    response = await gw.push(device.push_secret);
+    expect([response.status, (await response.json<{ error: string }>()).error]).toEqual([500, "internal_error"]);
+    expect(gw.calls).toHaveLength(1);
   });
 });
 

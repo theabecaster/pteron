@@ -5058,6 +5058,67 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A question whose first send brings `first`, and the sound of its retry.
+    async fn retry_sound(name: &str, first: crate::net::testing::Canned) -> Option<String> {
+        let dir = temp(name);
+        let (base, seen) = serve(vec![first, canned(200, "{}")]).await;
+        let (rex, at) = FakeRex::start().await;
+        let r = beacon(&dir, &at, &base).await;
+        rex.report("block:1", "blocked", "Which database?");
+        assert!(until(|| held(&r) == 1).await);
+        r.holds.lock().unwrap().no_wait("a1b2c3d4");
+        assert_eq!(requests(&seen, 2).await, 2);
+        assert!(until(|| held(&r) == 0).await);
+        let sound = bodies(&seen)[1]["payload"]["aps"]["sound"].as_str().map(String::from);
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+        sound
+    }
+
+    #[tokio::test]
+    async fn a_retry_after_a_429_sounds() {
+        assert_eq!(retry_sound("sound-429", canned(429, r#"{"error":"rate_limited"}"#)).await.as_deref(), Some("default"));
+    }
+
+    #[tokio::test]
+    async fn a_retry_after_the_gateway_failed_before_it_asked_apple_sounds() {
+        assert_eq!(retry_sound("sound-not-sent", canned(500, r#"{"error":"not_sent"}"#)).await.as_deref(), Some("default"));
+    }
+
+    #[tokio::test]
+    async fn a_retry_after_apples_own_fault_sounds() {
+        let apple = canned(502, r#"{"error":"apns_error","status":503,"reason":"ServiceUnavailable"}"#);
+        assert_eq!(retry_sound("sound-apple", apple).await.as_deref(), Some("default"));
+    }
+
+    #[tokio::test]
+    async fn a_retry_after_an_answer_that_does_not_say_is_silent() {
+        for (n, unclear) in [canned(500, r#"{"error":"internal_error"}"#), canned(502, r#"{"error":"apns_unreachable"}"#), canned(522, "error code: 522")].into_iter().enumerate() {
+            assert_eq!(retry_sound(&format!("sound-unclear-{n}"), unclear).await, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_retry_after_no_connection_sounds() {
+        let dir = temp("sound-connect");
+        // Nothing listens at the gateway's address at first.
+        let (base, seen) = serve(vec![canned(200, "{}")]).await;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let away = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+        drop(l);
+        let (rex, at) = FakeRex::start().await;
+        let r = beacon(&dir, &at, &away).await;
+        rex.report("block:1", "blocked", "Which database?");
+        assert!(until(|| held(&r) == 1).await);
+        assert!(!r.holds.lock().unwrap().parked()[0].maybe);
+        r.store.lock().unwrap().register(phone("a1b2c3d4", &base)).unwrap();
+        r.holds.lock().unwrap().no_wait("a1b2c3d4");
+        assert_eq!(requests(&seen, 1).await, 1);
+        assert_eq!(bodies(&seen)[0]["payload"]["aps"]["sound"], "default");
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[tokio::test]
     async fn a_question_kept_is_dropped_when_it_is_answered_and_nothing_else_is_kept() {
         let dir = temp("retry-answered");

@@ -366,16 +366,16 @@ describe("registration caps on a device made through PUT", () => {
   const hourly = (): Promise<{ count: number; expires_at: number } | null> =>
     sha256Hex(ADDRESS).then((hash) => counter(counterKey.register(hash)));
 
-  it("allow 10 an hour per client address, POST and PUT together, and none of them counts a repeat", async () => {
+  it("allow 30 an hour per IPv4 address, POST and PUT together, and none of them counts a repeat", async () => {
     const devices: Device[] = [];
     for (let i = 0; i < 5; i++) devices.push(await makeDevice());
-    for (let i = 0; i < 5; i++) await gw.registerDevice(tokenNumber(7000 + i));
-    expect((await hourly())?.count).toBe(10);
+    for (let i = 0; i < 25; i++) await gw.registerDevice(tokenNumber(7000 + i));
+    expect((await hourly())?.count).toBe(30);
 
     gw.now = T0 + 600;
     const refused = await chosenDevice();
     await expectLimited(await gw.putDevice(refused, tokenNumber(7100)), 3000);
-    expect(await deviceRows()).toHaveLength(10);
+    expect(await deviceRows()).toHaveLength(30);
 
     // A device that is there sends its request again, whatever the address did.
     const log = watch();
@@ -384,7 +384,7 @@ describe("registration caps on a device made through PUT", () => {
     }
     expect(log.rowsWritten).toBe(0);
     gw.env = testEnv;
-    expect((await hourly())?.count).toBe(10);
+    expect((await hourly())?.count).toBe(30);
 
     // Another address has its own allowance, and so has the next hour.
     expect((await gw.putDevice(await chosenDevice(), tokenNumber(7101), "sandbox", "198.51.100.9")).status).toBe(201);
@@ -392,14 +392,14 @@ describe("registration caps on a device made through PUT", () => {
     expect((await gw.putDevice(refused, tokenNumber(7100))).status).toBe(201);
   });
 
-  it("allow 20 per UTC day per client address", async () => {
+  it("allow 60 per UTC day per IPv4 address", async () => {
     for (const hour of [0, 1]) {
       gw.now = T0 + hour * 3600;
-      for (let i = 0; i < 10; i++) await makeDevice();
+      for (let i = 0; i < 30; i++) await makeDevice();
     }
     gw.now = T0 + 2 * 3600;
     await expectLimited(await gw.putDevice(await chosenDevice(), tokenNumber(7200)), DAY - 2 * 3600);
-    expect(await deviceRows()).toHaveLength(20);
+    expect(await deviceRows()).toHaveLength(60);
   });
 
   it("count an IPv6 client by its /64 and by its /48", async () => {

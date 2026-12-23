@@ -122,8 +122,9 @@ pub fn outcome(status: u16, body: &[u8], retry_after: Option<&str>) -> SendResul
             if s < 500 || verdict {
                 return SendResult::Failed(why);
             }
-            // Only an answer in Apple's words says the push went nowhere.
-            SendResult::Lost(Loss { why, maybe: code != "apns_error", after })
+            // Only Apple's refusal, and the gateway's word that it failed before it asked Apple,
+            // say that the push went nowhere.
+            SendResult::Lost(Loss { why, maybe: !matches!(code, "apns_error" | "not_sent"), after })
         }
     }
 }
@@ -343,6 +344,8 @@ mod tests {
         assert!(matches!(outcome(503, b"", Some("30")), SendResult::Lost(Loss { after: Some(30), .. })));
         assert_eq!(outcome(413, br#"{"error":"payload_too_large"}"#, None), SendResult::Failed("gateway answered 413 payload_too_large".into()));
         assert_eq!(outcome(500, b"<html>", None), SendResult::lost("gateway answered 500 error", true));
+        assert_eq!(outcome(500, br#"{"error":"not_sent"}"#, None), SendResult::lost("gateway answered 500 not_sent", false));
+        assert_eq!(outcome(500, br#"{"error":"internal_error"}"#, None), SendResult::lost("gateway answered 500 internal_error", true));
         // Free text from the other end stays out of the log.
         assert_eq!(outcome(500, br#"{"error":"two words"}"#, None), SendResult::lost("gateway answered 500 error", true));
         // A push the gateway held (its 202 for `hold_if_desk`) reached no phone: not Sent, so
@@ -466,6 +469,61 @@ mod tests {
         drop(l);
         let r = Sender::Gateway.send(&message(PushCategory::Notice), &phone(&base)).await;
         assert!(matches!(&r, SendResult::Lost(l) if l.why.starts_with("could not reach the gateway") && !l.maybe), "{r:?}");
+    }
+
+    /// What a push to `base` that got no answer says of the phone: whether it may have it.
+    async fn may_have(base: &str) -> bool {
+        match Sender::Gateway.send(&message(PushCategory::Blocked), &phone(base)).await {
+            SendResult::Lost(l) => l.maybe,
+            r => panic!("{r:?}"),
+        }
+    }
+
+    /// A listener that does `then` with each connection.
+    async fn listener<F: std::future::Future<Output = ()> + Send + 'static>(then: fn(tokio::net::TcpStream) -> F) -> u16 {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((io, _)) = l.accept().await {
+                then(io).await;
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn a_push_whose_name_is_not_found_never_left() {
+        assert!(!may_have("https://gateway.invalid").await);
+    }
+
+    #[tokio::test]
+    async fn a_push_that_nobody_accepts_never_left() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        drop(l);
+        assert!(!may_have(&format!("https://127.0.0.1:{port}")).await);
+    }
+
+    #[tokio::test]
+    async fn a_push_whose_tls_fails_never_left() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        // It takes the hello and answers with what is not TLS.
+        let port = listener(|mut io| async move {
+            let _ = io.read(&mut [0u8; 4096]).await;
+            let _ = io.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
+        })
+        .await;
+        assert!(!may_have(&format!("https://127.0.0.1:{port}")).await);
+    }
+
+    #[tokio::test]
+    async fn a_push_that_went_out_and_got_no_answer_may_be_there() {
+        use tokio::io::AsyncReadExt;
+        let port = listener(|mut io| async move {
+            let _ = io.read(&mut [0u8; 65536]).await;
+        })
+        .await;
+        assert!(may_have(&format!("http://127.0.0.1:{port}")).await);
     }
 
     #[tokio::test]

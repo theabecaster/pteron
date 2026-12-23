@@ -8,6 +8,8 @@ import {
   MAX_SECRETS_PER_DEVICE,
   ROWS,
   COUNTERS_PER_DAY,
+  DAY_ROWS_BUDGET,
+  PLAN_ROWS_PER_MONTH,
   PURGE_COUNTERS_PER_RUN,
   WORST_DAY_ROWS,
   allowedBy,
@@ -80,39 +82,45 @@ describe("the limits", () => {
       allPushesPerMinute: { max: 3000, windowSeconds: 60 },
       registerPerAddressPerHour: { max: 10, windowSeconds: 3600 },
       registerPerAddressPerDay: { max: 20, windowSeconds: DAY },
+      registerPerIpv4PerHour: { max: 30, windowSeconds: 3600 },
+      registerPerIpv4PerDay: { max: 60, windowSeconds: DAY },
       registerPerWideAddressPerHour: { max: 30, windowSeconds: 3600 },
       registerPerWideAddressPerDay: { max: 60, windowSeconds: DAY },
-      registerPerDay: { max: 1000, windowSeconds: DAY },
+      registerPerDay: { max: 10_000, windowSeconds: DAY },
       managePerDevicePerDay: { max: 60, windowSeconds: DAY },
       managePerAddressPerDay: { max: 120, windowSeconds: DAY },
       managePerWideAddressPerDay: { max: 240, windowSeconds: DAY },
-      managePerDay: { max: 1000, windowSeconds: DAY },
-      deletesPerDay: { max: 600, windowSeconds: DAY },
+      managePerDay: { max: 10_000, windowSeconds: DAY },
+      deletesPerDay: { max: 6000, windowSeconds: DAY },
       pushPerTokenPerDay: { max: 1500, windowSeconds: DAY },
-      pushPerDay: { max: 30000, windowSeconds: DAY },
+      pushPerDay: { max: 500_000, windowSeconds: DAY },
     });
     expect(MAX_SECRETS_PER_DEVICE).toBe(10);
     expect(MAX_DEVICES_PER_TOKEN).toBe(3);
   });
 
-  it("fit the daily budget of 100,000 rows written to D1, by the arithmetic in src/limits.ts", () => {
-    expect(ROWS).toEqual({ push: 2, registration: 7, manage: 7, delete: 23, purge: 11_400 });
-    expect(WORST_DAY_ROWS).toBe(60_000 + 7_000 + 7_000 + 13_800 + 11_400);
-    expect(WORST_DAY_ROWS).toBe(99_200);
-    expect(WORST_DAY_ROWS).toBeLessThan(100_000);
+  it("fit what the paid plan includes of rows written to D1, by the arithmetic in src/limits.ts", () => {
+    expect(ROWS).toEqual({ push: 2, registration: 7, manage: 7, delete: 23, purge: 68_400 });
+    expect(WORST_DAY_ROWS).toBe(1_000_000 + 70_000 + 70_000 + 138_000 + 68_400);
+    expect(WORST_DAY_ROWS).toBe(1_346_400);
+    expect(WORST_DAY_ROWS).toBeLessThan(DAY_ROWS_BUDGET);
+    // A month of 31 such days is inside the allowance, with a tenth of it to spare.
+    expect(PLAN_ROWS_PER_MONTH).toBe(50_000_000);
+    expect(DAY_ROWS_BUDGET * 31).toBeLessThanOrEqual(PLAN_ROWS_PER_MONTH * 0.9);
     // One purge run takes every counter a day can make, and more, so no backlog builds up.
-    expect(COUNTERS_PER_DAY).toBe(6_004);
+    expect(COUNTERS_PER_DAY).toBe(60_004);
     expect(PURGE_COUNTERS_PER_RUN).toBeGreaterThan(COUNTERS_PER_DAY);
   });
 
   it("give one token, one device and one address a fixed share of the global budgets", () => {
-    expect(LIMITS.pushPerTokenPerDay.max / LIMITS.pushPerDay.max).toBe(0.05);
-    expect(LIMITS.registerPerAddressPerDay.max / LIMITS.registerPerDay.max).toBe(0.02);
-    expect(LIMITS.registerPerWideAddressPerDay.max / LIMITS.registerPerDay.max).toBe(0.06);
-    expect(LIMITS.managePerDevicePerDay.max / LIMITS.managePerDay.max).toBe(0.06);
-    expect(LIMITS.managePerAddressPerDay.max / LIMITS.managePerDay.max).toBe(0.12);
-    expect(LIMITS.managePerWideAddressPerDay.max / LIMITS.managePerDay.max).toBe(0.24);
-    expect(LIMITS.managePerDevicePerDay.max / LIMITS.deletesPerDay.max).toBe(0.1);
+    expect(LIMITS.pushPerTokenPerDay.max / LIMITS.pushPerDay.max).toBe(0.003);
+    expect(LIMITS.registerPerAddressPerDay.max / LIMITS.registerPerDay.max).toBe(0.002);
+    expect(LIMITS.registerPerIpv4PerDay.max / LIMITS.registerPerDay.max).toBe(0.006);
+    expect(LIMITS.registerPerWideAddressPerDay.max / LIMITS.registerPerDay.max).toBe(0.006);
+    expect(LIMITS.managePerDevicePerDay.max / LIMITS.managePerDay.max).toBe(0.006);
+    expect(LIMITS.managePerAddressPerDay.max / LIMITS.managePerDay.max).toBe(0.012);
+    expect(LIMITS.managePerWideAddressPerDay.max / LIMITS.managePerDay.max).toBe(0.024);
+    expect(LIMITS.managePerDevicePerDay.max / LIMITS.deletesPerDay.max).toBe(0.01);
   });
 
   it("give a /48 more than a /64, in every window", () => {
@@ -383,11 +391,11 @@ describe("registration caps", () => {
   const daily = (key: string): Promise<{ count: number; expires_at: number } | null> =>
     sha256Hex(key).then((hash) => counter(counterKey.registerDay(hash)));
 
-  it("allow 10 an hour per client address", async () => {
-    for (let i = 0; i < 10; i++) expect((await registerFrom()).status).toBe(201);
+  it("allow 30 an hour per IPv4 address, which can be a whole office", async () => {
+    for (let i = 0; i < 30; i++) expect((await registerFrom()).status).toBe(201);
     gw.now = T0 + 600;
     await expectLimited(await registerFrom(), 3000);
-    expect(await deviceRows()).toHaveLength(10);
+    expect(await deviceRows()).toHaveLength(30);
 
     // Another address has its own allowance.
     expect((await registerFrom("198.51.100.9")).status).toBe(201);
@@ -395,18 +403,18 @@ describe("registration caps", () => {
     expect((await registerFrom()).status).toBe(201);
   });
 
-  it("allow 20 per UTC day per client address", async () => {
-    expect(LIMITS.registerPerAddressPerDay.max).toBe(20);
+  it("allow 60 per UTC day per IPv4 address", async () => {
+    expect(LIMITS.registerPerIpv4PerDay.max).toBe(60);
     for (const hour of [0, 1]) {
       gw.now = T0 + hour * 3600;
-      for (let i = 0; i < 10; i++) expect((await registerFrom()).status).toBe(201);
+      for (let i = 0; i < 30; i++) expect((await registerFrom()).status).toBe(201);
     }
     // A new hour has room, the day has none.
     gw.now = T0 + 2 * 3600;
     await expectLimited(await registerFrom(), DAY - 2 * 3600);
-    expect(await deviceRows()).toHaveLength(20);
-    expect(await daily("203.0.113.7")).toEqual({ count: 20, expires_at: T0 + DAY });
-    expect((await hourly("203.0.113.7"))?.count).toBe(10);
+    expect(await deviceRows()).toHaveLength(60);
+    expect(await daily("203.0.113.7")).toEqual({ count: 60, expires_at: T0 + DAY });
+    expect((await hourly("203.0.113.7"))?.count).toBe(30);
 
     expect((await registerFrom("198.51.100.9")).status).toBe(201);
     gw.now = T0 + DAY;
@@ -508,8 +516,8 @@ describe("registration caps", () => {
     for (const key of keys) expect((await counter(key))?.count).toBe(key === counterKey.registrations() ? 2 : 1);
   });
 
-  it("cap registrations from everyone at 1000 per UTC day, and write nothing past the cap", async () => {
-    expect(LIMITS.registerPerDay.max).toBe(1000);
+  it("cap registrations from everyone at 10,000 per UTC day, and write nothing past the cap", async () => {
+    expect(LIMITS.registerPerDay.max).toBe(10_000);
     await seedCounter(counterKey.registrations(), LIMITS.registerPerDay.max - 1, T0 + DAY);
     gw.now = T0 + 7200;
     expect((await registerFrom()).status).toBe(201);
@@ -748,8 +756,8 @@ describe("management caps", () => {
     expect((await mintAt(device, "2001:db8:1:c::1")).status).toBe(201);
   });
 
-  it("cap mints and token changes from everyone at 1000 per UTC day, and write nothing past the cap", async () => {
-    expect(LIMITS.managePerDay.max).toBe(1000);
+  it("cap mints and token changes from everyone at 10,000 per UTC day, and write nothing past the cap", async () => {
+    expect(LIMITS.managePerDay.max).toBe(10_000);
     const device = await gw.register();
     const other = await gw.register(undefined, "sandbox", "198.51.100.20");
     await env.DB.prepare("UPDATE counters SET count = ?2 WHERE key = ?1")
@@ -811,8 +819,8 @@ describe("management caps", () => {
     expect((await counter(counterKey.deletes()))?.count).toBe(3);
   });
 
-  it("cap deletes from everyone at 600 per UTC day, and write nothing past the cap", async () => {
-    expect(LIMITS.deletesPerDay.max).toBe(600);
+  it("cap deletes from everyone at 6000 per UTC day, and write nothing past the cap", async () => {
+    expect(LIMITS.deletesPerDay.max).toBe(6000);
     const device = await gw.register();
     const other = await gw.register(undefined, "sandbox", "198.51.100.20");
     await seedCounter(counterKey.deletes(), LIMITS.deletesPerDay.max - 1, T0 + DAY);
@@ -939,8 +947,8 @@ describe("push caps", () => {
     expect(await pushCount(other.device_id)).toEqual([TODAY, 1]);
   });
 
-  it("cap all sends at 30000 per UTC day", async () => {
-    expect(LIMITS.pushPerDay.max).toBe(30000);
+  it("cap all sends at 500,000 per UTC day", async () => {
+    expect(LIMITS.pushPerDay.max).toBe(500_000);
     const device = await gw.register();
     const other = await gw.register();
     await seedCounter(counterKey.sends(), LIMITS.pushPerDay.max - 1, T0 + DAY);

@@ -1660,8 +1660,11 @@ shows the server.
   a `429` a fresh question waits as well. The waits are in memory: a restart tries once.
 - **No second alert.** Every send of a question has the same collapse id, so a later one takes
   the first one's place. When nobody said what came of the first (a request that went out and got
-  no answer, a `5xx` that is not Apple's own words), the phone may have it, and the later one has
-  no sound (`maybe`). The price is that a first one that was truly lost arrives silent.
+  no answer, a `5xx` that doesn't say), the phone may have it, and the later one has no sound
+  (`maybe`). The price is that a first one that was truly lost arrives silent. The later one
+  sounds like a first alert when the first surely reached no phone: the request never left (DNS,
+  connect, TLS), Beacon's own rate limit, a `429`, or a gateway that says so (`apns_error`,
+  `not_sent`).
 - **Not for** a paused or unregistered phone, or one whose secret the gateway refuses.
 
 **Asked while Beacon was away.** After each connect Beacon reads every pane's status once
