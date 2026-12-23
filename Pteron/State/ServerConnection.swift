@@ -165,7 +165,7 @@ final class ServerConnection: Identifiable {
     var sessions: [SessionEntry] = [] {
         didSet {
             agentsMayHaveChanged()
-            if pendingOrder.sessions != nil { releaseSessionHold() }
+            sessionsConfirmed()
         }
     }
     var views: [String: SessionView] = [:] {
@@ -177,6 +177,14 @@ final class ServerConnection: Identifiable {
             if !transfers.isEmpty { releaseTransfers() }
             viewsChanged?(self, oldValue)
         }
+    }
+    /// The server gave these sessions, or these views, again or anew: what waits for that lets go.
+    private func sessionsConfirmed() {
+        if pendingOrder.sessions != nil { releaseSessionHold() }
+    }
+    private func viewsConfirmed() {
+        if !pendingOrder.tabs.isEmpty { releaseTabHolds() }
+        if !transfers.isEmpty { releaseTransfers() }
     }
     /// Told of every change to `views`, with the views before it, in the same turn: the app moves
     /// off a tab that closed before anything draws the empty state (`CloseNext`).
@@ -1083,13 +1091,13 @@ final class ServerConnection: Identifiable {
         if syncing { syncAgain = true; return }
         syncing = true
         let stale = agentsStale
-        let readOn = connectionSerial
-        wholeRead = nil
-        readFailed = false
         // Bars reported from here on are as new as anything this sync reads.
         let progressMark = ContinuousClock.now
         touchedBlocks = []
         touchedSessions = []
+        let readOn = connectionSerial
+        wholeRead = nil
+        readFailed = false
         // A session list read that began before this sync is older than it.
         sessionListGeneration += 1
         defer {
@@ -1134,10 +1142,13 @@ final class ServerConnection: Identifiable {
                     for await v in g { if let v { fresh[v.sessionID] = v } }
                 }
             }
-            if fresh.count < list.count { readFailed = true }
             // Replace, don't merge. Sessions changed by events during the sync get one more read.
-            sessions = list.map { e in SessionEntry(id: e.id, label: fresh[e.id]?.label ?? e.label) }
-            views = held(fresh, server: Set(fresh.keys))
+            // What reads the same is not set again: every reader of it would draw again.
+            let entries = list.map { e in SessionEntry(id: e.id, label: fresh[e.id]?.label ?? e.label) }
+            if entries != sessions { sessions = entries } else { sessionsConfirmed() }
+            let next = held(fresh, server: Set(fresh.keys))
+            if next != views { views = next } else { viewsConfirmed() }
+            if fresh.count < list.count { readFailed = true }
             let live = Set(fresh.values.flatMap { $0.windows.flatMap(\.allBlocks).map(\.id) })
             paneNames.removeAll { !live.contains($0) }
             if !unreadStates.isSubset(of: live) { unreadStates.formIntersection(live) }

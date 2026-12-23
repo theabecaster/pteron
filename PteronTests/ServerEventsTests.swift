@@ -285,6 +285,35 @@ final class ServerEventsTests: XCTestCase {
         XCTAssertFalse(rig.server.agentsCurrent)
     }
 
+    /// A sync that reads what is known already tells no reader of the sessions or the views, and
+    /// one that reads something new does.
+    func testASyncThatChangesNothingRedrawsNothing() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        await rig.connect()
+        let s = rig.server
+        final class Told: @unchecked Sendable { var count = 0 }   // Only the main actor changes what is observed.
+        func watch() -> Told {
+            let told = Told()
+            withObservationTracking { _ = (s.sessions, s.views) } onChange: { told.count += 1 }
+            return told
+        }
+        let quiet = watch()
+        rig.fake.forget()
+        s.scheduleResync(after: 0)
+        await rig.settle()
+        XCTAssertEqual(rig.fake.count("session.bootstrap"), 1)
+        XCTAssertEqual(quiet.count, 0)
+
+        let changed = watch()
+        rig.setSessions(["session:1"])
+        rig.fake.forget()
+        s.scheduleResync(after: 0)
+        await rig.settle()
+        XCTAssertEqual(changed.count, 1)
+        XCTAssertEqual(s.sessions.map(\.id), ["session:1"])
+    }
+
     // MARK: Return to the front (`ReturnRead`)
 
     /// Control Center over a live connection: nothing is read again, and events go on.
