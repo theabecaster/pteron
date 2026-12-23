@@ -77,11 +77,12 @@
  *                     the secret and its index entry                                    =  4
  *                     the device: the `deletes` counter (its row is not counted, it
  *                     goes) + the device, its `token_hash` entry and 10 secrets x 2     = 23
- *   daily purge       200 devices x (1 + 1 + 10 secrets x 2) + 64,000 counters          = 68,400
+ *   daily purge       200 devices x (1 + 1 + 10 secrets x 2) + 82,000 counters          = 86,400
  *
  * The counters a day can leave behind are bounded by the budgets: four for each of 10,000
  * registrations, two for each of 10,000 mints and token changes, and the four global ones,
- * 60,004 in all. A run may delete more than that, so each run ends with none left and a backlog
+ * 60,004 in all. The purge runs at 03:17 UTC, when up to 20,000 hourly counters of the new day
+ * have ended as well: 80,004 (COUNTERS_PER_PURGE). A run may delete more than that, so each run ends with none left and a backlog
  * gets shorter every day.
  *
  * The worst day spends every budget in full, and every management write and delete is the
@@ -91,8 +92,8 @@
  *   registrations        10,000 x  7 =    70,000
  *   management writes    10,000 x  7 =    70,000
  *   deletes               6,000 x 23 =   138,000
- *   daily purge                           68,400
- *                              total   1,346,400 of 1,450,000
+ *   daily purge                           86,400
+ *                              total   1,364,400 of 1,450,000
  *
  * A refused request writes nothing and counts nothing: each cap, and each limit on how many
  * rows there may be (devices a token, secrets a device), is checked against what the
@@ -165,11 +166,11 @@ export const MAX_DEVICES_PER_TOKEN = 3;
 export const IDLE_SECONDS = 180 * DAY;
 /** The most one purge run deletes, so a backlog is spread over several days. */
 export const PURGE_DEVICES_PER_RUN = 200;
-/** More than one day can leave behind (`COUNTERS_PER_DAY`), so only an old backlog ever meets it. */
-export const PURGE_COUNTERS_PER_RUN = 64_000;
+/** More than can have ended since the last run (`COUNTERS_PER_PURGE`), so only an old backlog ever meets it. */
+export const PURGE_COUNTERS_PER_RUN = 82_000;
 /**
  * Counters deleted by one statement. D1 wants large deletes in chunks, because a statement may
- * take 30 seconds. A full run is 32 of these and one for the devices, inside the 1,000 queries
+ * take 30 seconds. A full run is 41 of these and one for the devices, inside the 1,000 queries
  * one invocation may make, and also inside the free plan's 50
  * (https://developers.cloudflare.com/d1/platform/limits/).
  */
@@ -189,13 +190,15 @@ export const ROWS = {
 
 /** The most counter rows one day can make: the address keys of each registration, mint and token change, and the global ones. */
 export const COUNTERS_PER_DAY = LIMITS.registerPerDay.max * 4 + LIMITS.managePerDay.max * 2 + 4;
+/** The most that have ended when the purge runs: a day's, and the hourly ones of the day that has just begun. */
+export const COUNTERS_PER_PURGE = COUNTERS_PER_DAY + LIMITS.registerPerDay.max * 2;
 
 /** D1 rows written a month that the Workers Paid plan includes. */
 export const PLAN_ROWS_PER_MONTH = 50_000_000;
 /** The gateway's own budget for one day: a 31st of that, less 10 %. */
 export const DAY_ROWS_BUDGET = 1_450_000;
 
-/** Rows written on a day that spends every budget in full: 1,346,400 of the budget of 1,450,000. */
+/** Rows written on a day that spends every budget in full: 1,364,400 of the budget of 1,450,000. */
 export const WORST_DAY_ROWS =
   LIMITS.pushPerDay.max * ROWS.push +
   LIMITS.registerPerDay.max * ROWS.registration +

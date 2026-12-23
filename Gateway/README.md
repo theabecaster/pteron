@@ -347,8 +347,8 @@ A cron trigger runs once a day (03:17 UTC) and deletes devices whose token is de
 that were not registered, updated, managed or pushed to for 180 days, all with their secrets,
 and counters whose window has ended. Counters go first, 2,000 at a time until none that has ended
 is left, which keeps PRIVACY.md's "within a day". A day can make 60,004 of them at most (four for
-each registration, two for each mint or token change, four global ones) and a run deletes up to
-64,000 in 32 statements, so only a backlog from failed runs takes a second day. At most 200 devices go per run and
+each registration, two for each mint or token change, four global ones), up to 20,000 hourly
+ones of the new day have ended by 03:17, and a run deletes up to 82,000 in 41 statements, so only a backlog from failed runs takes a second day. At most 200 devices go per run and
 the rest on the next days. The run's log line says `more: true` when counters may be left.
 
 ## Costs (Workers Paid plan)
@@ -373,8 +373,8 @@ two address counters, and a device that holds 10 secrets):
 | Registrations | 10,000 | 7 (four address counters, the global counter, the device and its token-hash index entry) | 70,000 |
 | Secrets minted and token changes | 10,000 | 7 at most (see below) | 70,000 |
 | Secrets and devices deleted | 6,000 | 23 at most (see below) | 138,000 |
-| Daily purge | 200 devices with up to 10 secrets each, 64,000 counters | 22 and 1 | 68,400 |
-| Total | | | 1,346,400 |
+| Daily purge | 200 devices with up to 10 secrets each, 82,000 counters | 22 and 1 | 86,400 |
+| Total | | | 1,364,400 |
 
 A mint or a token change first counts itself in four rows (the device, the two address
 counters, the global counter). Minting a secret then writes 2 more (the secret and its index

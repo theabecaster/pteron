@@ -8,6 +8,7 @@ import {
   MAX_SECRETS_PER_DEVICE,
   ROWS,
   COUNTERS_PER_DAY,
+  COUNTERS_PER_PURGE,
   DAY_ROWS_BUDGET,
   PLAN_ROWS_PER_MONTH,
   PURGE_COUNTERS_PER_RUN,
@@ -100,16 +101,18 @@ describe("the limits", () => {
   });
 
   it("fit what the paid plan includes of rows written to D1, by the arithmetic in src/limits.ts", () => {
-    expect(ROWS).toEqual({ push: 2, registration: 7, manage: 7, delete: 23, purge: 68_400 });
-    expect(WORST_DAY_ROWS).toBe(1_000_000 + 70_000 + 70_000 + 138_000 + 68_400);
-    expect(WORST_DAY_ROWS).toBe(1_346_400);
+    expect(ROWS).toEqual({ push: 2, registration: 7, manage: 7, delete: 23, purge: 86_400 });
+    expect(WORST_DAY_ROWS).toBe(1_000_000 + 70_000 + 70_000 + 138_000 + 86_400);
+    expect(WORST_DAY_ROWS).toBe(1_364_400);
     expect(WORST_DAY_ROWS).toBeLessThan(DAY_ROWS_BUDGET);
     // A month of 31 such days is inside the allowance, with a tenth of it to spare.
     expect(PLAN_ROWS_PER_MONTH).toBe(50_000_000);
     expect(DAY_ROWS_BUDGET * 31).toBeLessThanOrEqual(PLAN_ROWS_PER_MONTH * 0.9);
     // One purge run takes every counter a day can make, and more, so no backlog builds up.
     expect(COUNTERS_PER_DAY).toBe(60_004);
-    expect(PURGE_COUNTERS_PER_RUN).toBeGreaterThan(COUNTERS_PER_DAY);
+    // It runs a few hours into the next day, whose first hourly counters have ended too.
+    expect(COUNTERS_PER_PURGE).toBe(80_004);
+    expect(PURGE_COUNTERS_PER_RUN).toBeGreaterThan(COUNTERS_PER_PURGE);
   });
 
   it("give one token, one device and one address a fixed share of the global budgets", () => {

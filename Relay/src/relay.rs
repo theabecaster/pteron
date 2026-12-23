@@ -1987,9 +1987,17 @@ impl Relay {
                 continue;
             }
             let asked_on = self.server_named(&server);
-            if !self.may_go(&p, asked_on.as_deref()).await {
-                continue;
+            // The oldest that may go asks for all of them: one whose pane can't be read stays
+            // held and does not keep the others waiting.
+            let others = self.holds.lock().unwrap().remote_of(&p.device_id, &server);
+            let mut asks = None;
+            for q in std::iter::once(p.clone()).chain(others.into_iter().filter(|q| q.intent != p.intent)) {
+                if self.may_go(&q, asked_on.as_deref()).await {
+                    asks = Some(q);
+                    break;
+                }
             }
+            let Some(p) = asks else { continue };
             let (ctx, on_server) = match asked_on {
                 Some(s) => (context(&s, &p.intent.block).await, app_clients(&s).await.unwrap_or_default()),
                 None => (BlockContext::default(), vec![]),
@@ -5288,6 +5296,35 @@ mod tests {
         r.release(Some(SendKind::Cap)).await;
         assert_eq!((sent(&seen), held(&r)), (4, 1), "the pane that is gone tells nothing: kept, not sent");
         assert_eq!(bodies(&seen)[3]["payload"]["block_id"], "block:3");
+        assert_eq!(r.holds.lock().unwrap().parked()[0].intent.block.block_id, "block:1");
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_question_whose_pane_cannot_be_read_does_not_keep_the_others_at_a_desk_elsewhere() {
+        let dir = temp("probe-unread");
+        let (base, seen) = serve(vec![canned(503, ""), canned(503, ""), canned(200, "{}")]).await;
+        let (rex, at) = FakeRex::start().await;
+        let r = beacon(&dir, &at, &base).await;
+        for n in 1..=2 {
+            rex.report(&format!("block:{n}"), "blocked", "Which database?");
+            assert!(until(|| held(&r) == n).await);
+        }
+        let kept = r.holds.lock().unwrap().parked().to_vec();
+        for p in &kept {
+            r.holds.lock().unwrap().park_remote("a1b2c3d4", &p.intent, Moment { wall: p.parked_at, mono: p.mono });
+        }
+        rex.panes.lock().unwrap().remove("block:1");
+        {
+            let mut holds = r.holds.lock().unwrap();
+            // Long ago, so that the gateway may be asked again.
+            holds.asked("a1b2c3d4", DESK_SERVER, Moment { wall: 0.0, mono: None });
+            holds.no_wait("a1b2c3d4");
+        }
+        assert_eq!(requests(&seen, 3).await, 3);
+        assert_eq!(bodies(&seen)[2]["payload"]["block_id"], "block:2");
+        assert!(until(|| held(&r) == 1).await);
         assert_eq!(r.holds.lock().unwrap().parked()[0].intent.block.block_id, "block:1");
         stopped(r).await;
         std::fs::remove_dir_all(dir).unwrap();

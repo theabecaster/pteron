@@ -1,7 +1,7 @@
 import { createScheduledController, env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { handleScheduled } from "../src/index";
-import { COUNTERS_PER_DAY, IDLE_SECONDS, PURGE_COUNTERS_PER_BATCH, PURGE_COUNTERS_PER_RUN, PURGE_DEVICES_PER_RUN } from "../src/limits";
+import { COUNTERS_PER_PURGE, IDLE_SECONDS, PURGE_COUNTERS_PER_BATCH, PURGE_COUNTERS_PER_RUN, PURGE_DEVICES_PER_RUN } from "../src/limits";
 import { purge } from "../src/purge";
 import { Gateway, T0, counter, deviceRows, reset, secretRows, seedCounter, spyOnDb, testEnv } from "./helpers";
 
@@ -28,7 +28,7 @@ describe("the daily purge", () => {
     // With the statement for the devices, a full run stays within the 50 queries D1 allows one
     // invocation on the free plan, and far within the paid plan's 1,000.
     expect(PURGE_COUNTERS_PER_RUN % PURGE_COUNTERS_PER_BATCH).toBe(0);
-    expect(PURGE_COUNTERS_PER_RUN / PURGE_COUNTERS_PER_BATCH + 1).toBe(33);
+    expect(PURGE_COUNTERS_PER_RUN / PURGE_COUNTERS_PER_BATCH + 1).toBe(42);
   });
 
   it("deletes a device idle for 180 days with all its secrets, and keeps a recent one", async () => {
@@ -98,9 +98,8 @@ describe("the daily purge", () => {
   });
 
   it("leaves no ended counter after a day that made as many as it can", async () => {
-    // The rows of a day that spends every budget: more than one batch, and well over the 500
-    // a run used to take.
-    const n = COUNTERS_PER_DAY;
+    // The rows of a day that spends every budget, and the hourly ones of the next day's start.
+    const n = COUNTERS_PER_PURGE;
     await env.DB.prepare(
       `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
        INSERT INTO counters (key, count, expires_at) SELECT 'day' || i, 1, ?2 FROM n`,
@@ -110,7 +109,7 @@ describe("the daily purge", () => {
     await seedCounter("live", 5, T0 + 1);
     const { db, log } = spyOnDb(env.DB);
     expect(await purge(db, T0)).toEqual({ devices: 0, counters: n, more: false });
-    expect(log.statements.length).toBeLessThanOrEqual(33);
+    expect(log.statements.length).toBeLessThanOrEqual(42);
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM counters").first<{ n: number }>())?.n).toBe(1);
   });
 
