@@ -281,6 +281,14 @@ enum KeyActions {
         Info(name: "client.agents.jump_to_waiting", title: "Jump to Waiting", category: "View", repeats: false),
     ]
 
+    /// What `client.keymap` tells the server the app performs. Once an app has listed its actions
+    /// the server refuses any other one for it (`client.perform`), so this names the one no key
+    /// or palette row runs too: a link a program opens (`LinkCenter`).
+    static var declared: [JSONObject] {
+        all.map { ["name": $0.name, "kind": "client", "title": $0.title, "category": $0.category, "repeats": $0.repeats] }
+            + [["name": OpenLink.action, "kind": "client", "title": "Open Link", "category": "App"]]
+    }
+
     static let byName: [String: Info] = Dictionary(uniqueKeysWithValues: all.map { ($0.name, $0) })
 
     static let blockTitles: [String: String] = [
@@ -485,9 +493,7 @@ final class KeymapStore {
         guard !loading else { return }
         loading = true
         defer { loading = false }
-        let actions: [JSONObject] = KeyActions.all.map {
-            ["name": $0.name, "kind": "client", "title": $0.title, "category": $0.category, "repeats": $0.repeats]
-        }
+        let actions = KeyActions.declared
         do {
             let r = try await control.call("client.keymap", [
                 "actions": actions,

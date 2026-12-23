@@ -484,19 +484,30 @@ final class PortActions {
     /// Opens the port's page in the app, as the pane menu's row does. With `address`, at the
     /// path someone typed, shown as they typed it.
     func open(_ server: ServerConnection, _ row: PortRow, as address: PortAddress? = nil) {
-        let pane = PanePorts(server: server, sessionID: row.sessionID, blockID: row.blockID)
+        let pane = self.pane(server, session: row.sessionID, block: row.blockID)
+        if let address { pane.open(row.entry, as: address) } else { pane.open(row.entry) }
+    }
+
+    /// Opens a link a program in the pane asked for, after the person's Open: the computer's own
+    /// page in the app, any other in the system's browser.
+    func open(_ server: ServerConnection, session: String, block: String, link: URL) {
+        pane(server, session: session, block: block).open(link, asked: true)
+    }
+
+    private func pane(_ server: ServerConnection, session: String, block: String) -> PanePorts {
+        let pane = PanePorts(server: server, sessionID: session, blockID: block)
         pane.view = presenter()
         pane.notify = { [parts] in parts.notify($0, nil) }
         pane.typed = { [weak self] text, browser in self?.go(text, from: browser) }
         pane.shared = { [weak self, weak server] link in
             guard let self, let server else { return nil }
-            return await self.existingShare(server, block: row.blockID, link)
+            return await self.existingShare(server, block: block, link)
         }
         pane.outside = { [weak self, weak server] port in
             guard let self, let server else { return nil }
-            return self.outside(server, block: row.blockID, port: port)
+            return self.outside(server, block: block, port: port)
         }
-        if let address { pane.open(row.entry, as: address) } else { pane.open(row.entry) }
+        return pane
     }
 
     // MARK: A typed address

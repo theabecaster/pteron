@@ -858,7 +858,7 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
 
     /// Once the page is gone (Done calls `finish` before the page slides away), the pane takes
     /// the keyboard again, unless something else took it or the pane left the screen meanwhile.
-    private static func giveKeyboardBack(to holder: UIResponder, tries: Int) {
+    static func giveKeyboardBack(to holder: UIResponder, tries: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak holder] in
             guard let view = holder as? UIView, let window = view.window, !view.isFirstResponder,
                   UIResponder.rexCurrentFirstResponder() == nil else { return }

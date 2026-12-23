@@ -51,6 +51,9 @@ extension ServerConnection {
             if let id = p.str("client_id"), push?.isRelay(id, on: self) == true { push?.relayChanged(self) }
         case "client_prompt_requested":
             receivePrompt(p)
+        case "client_perform_requested":
+            guard let request = PerformRequest(p) else { return }
+            control.post("client.reply", request.reply(prompts.onPerform?(request) ?? .unknownAction))
         case "client_prompt_ended":
             if let id = p.str("call_id") { prompts.onPromptEnded?(id, p.str("reason") ?? "") }
         case "event_dropped":
