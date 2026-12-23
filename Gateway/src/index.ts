@@ -118,10 +118,14 @@ export async function handleRequest(request: Request, env: Env, deps: Deps): Pro
   };
 
   let reply: Reply;
-  // The address first: a client over its own limit doesn't use up the brake everyone shares.
+  // The address first, then its /48: a client or a site over its own limit doesn't use up the
+  // brake everyone shares. Pushes have a brake of their own.
+  const shared = handler === push && env.RL_PUSH ? env.RL_PUSH : env.RL_GLOBAL;
   if (!(await allowedBy(env.RL_ADDRESS, client.address))) {
     reply = rateLimited(LIMITS.addressPerMinute.windowSeconds, "Too many requests from this address.");
-  } else if (!(await allowedBy(env.RL_GLOBAL, "all"))) {
+  } else if (client.wide !== null && !(await allowedBy(env.RL_WIDE, client.wide))) {
+    reply = rateLimited(LIMITS.wideAddressPerMinute.windowSeconds, "Too many requests from this network.");
+  } else if (!(await allowedBy(shared, "all"))) {
     reply = rateLimited(LIMITS.allPerMinute.windowSeconds, "The gateway is busy. Try again later.");
   } else if (!found) {
     reply = fail(404, "not_found", "No such route.");
@@ -496,7 +500,29 @@ function unregistered(reason?: string): Reply {
   );
 }
 
-async function push({ request, env, deps }: Call): Promise<Reply> {
+/**
+ * `POST /v1/push`. A fault before Apple was asked answers `not_sent`: the phone did not get this
+ * push, so the helper's retry may alert like a first one. A fault after that is an
+ * `internal_error` like any other, because the phone may have it.
+ */
+async function push(call: Call): Promise<Reply> {
+  let asked = false;
+  const deps: Deps = {
+    ...call.deps,
+    fetch: (url, init) => {
+      asked = true;
+      return call.deps.fetch(url, init);
+    },
+  };
+  try {
+    return await pushOnce({ ...call, deps });
+  } catch (error) {
+    if (asked) throw error;
+    return { ...fail(500, "not_sent", "The gateway failed before it sent the push."), reason: errorName(error) };
+  }
+}
+
+async function pushOnce({ request, env, deps }: Call): Promise<Reply> {
   const secret = bearer(request);
   if (!secret) return unauthorized();
   const body = await readJson(request, MAX_BODY_BYTES);
@@ -673,8 +699,8 @@ async function putPresence({ request, env, deps }: Call): Promise<Reply> {
 /** The cron trigger's work (wrangler.toml, `[triggers]`). Logs counts only. */
 export async function handleScheduled(env: Env, now: number): Promise<void> {
   try {
-    const { devices, counters } = await purge(env.DB, now);
-    console.log(JSON.stringify({ task: "purge", devices, counters }));
+    const { devices, counters, more } = await purge(env.DB, now);
+    console.log(JSON.stringify({ task: "purge", devices, counters, more }));
   } catch (error) {
     console.log(JSON.stringify({ task: "purge", failed: errorName(error) }));
     // Thrown again so Cloudflare records the run as failed.

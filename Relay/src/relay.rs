@@ -11,7 +11,7 @@ use crate::brand::{APP, BEACON};
 use crate::desk::{is_local_desktop_app, Desk, Edge, Moment, NOTICE_MEMORY, NOTICE_WAIT, POLL, SLEEP_GRACE};
 use crate::devices::{is_app_claimed, secret_hash, ClientSnapshot, Device, DeviceStore, Strikes};
 use crate::discovery::{self, Endpoint};
-use crate::gateway::{describe, SendResult, Sender};
+use crate::gateway::{describe, Loss, SendResult, Sender};
 use crate::hold::{Holds, Parked, SendKind, Verdict};
 use crate::identity::HelperKey;
 use crate::idle::{Power, Sense};
@@ -20,10 +20,12 @@ use crate::policy::{BlockRef, Decision, PushCategory, PushIntent, PushPolicy, Ra
 use crate::presence::{hold_tags, shows_desk, LeaseAnswer, Leases, PresenceKey};
 use crate::push::{BlockContext, PushMessage};
 use crate::rex::{self, Conn, Identity};
+use crate::seen::Seen;
 use crate::share::{self, Refusal, Shares};
 use crate::update::{Asset, Plan, Restart, Updater};
 use crate::util::{now, now_iso, Json};
 use crate::{debug, info};
+use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -172,12 +174,25 @@ struct SessionView {
 #[derive(Default)]
 struct ServerState {
     /// The server's address as the app knows it (its Tailscale HTTPS URL), sent in payloads.
+    /// Set through `Relay::adopt_name`.
     name: String,
+    /// What it was called before, for a push that was under way when the name changed.
+    old_names: Vec<String>,
     /// Short name for log lines.
     host: String,
     endpoint: Option<Endpoint>,
     /// Set up and watching events.
     ready: bool,
+    /// Counts the connections, so work begun on an earlier one ends without a trace.
+    connection: u64,
+    /// The held questions and the waiting agents were compared since the last connect, so what
+    /// is held is known to wait still (as far as Rex answered). False while disconnected.
+    checked: bool,
+    /// While `catch_up` reads the panes: the records an event came for meanwhile, by pane. The
+    /// event is newer. None for a pane that closed.
+    touched: Option<HashMap<String, Option<HashSet<String>>>>,
+    /// Counts the reads of the server's address, so only the newest one's answer is taken.
+    name_reads: u64,
     /// The helper's own client id on this server, from the welcome. It goes into what
     /// `helper_identity` signs.
     client_id: Option<String>,
@@ -311,6 +326,8 @@ pub struct Relay {
     /// Desk presence (desk.rs, hold.rs, presence.rs).
     desk: Mutex<Desk>,
     holds: Mutex<Holds>,
+    /// The questions that came to Beacon, whatever became of them (seen.rs).
+    seen: Mutex<Seen>,
     /// This computer's desk leases at each phone's gateway.
     leases: Mutex<Leases>,
     /// The look for leases runs (`lease_watch`).
@@ -387,6 +404,7 @@ impl Relay {
                 }
                 h
             }),
+            seen: Mutex::new(Seen::load((!o.dry_run).then_some(o.state_dir.as_path()))),
             leases: Mutex::new(Leases::default()),
             lease_running: AtomicBool::new(false),
             sessions: o.sessions,
@@ -557,7 +575,12 @@ impl Relay {
                                 if welcome.resumed { " (resumed)" } else { "" }
                             );
                             was_connected = true;
-                            s.st.lock().unwrap().client_id = welcome.client_id.clone();
+                            let connection = {
+                                let mut st = s.st.lock().unwrap();
+                                st.client_id = welcome.client_id.clone();
+                                st.connection += 1;
+                                st.connection
+                            };
                             let attached = s.conn.attach(ws);
                             let (relay, srv) = (self.clone(), s.clone());
                             tokio::spawn(async move {
@@ -565,7 +588,12 @@ impl Relay {
                                     Ok(()) => {
                                         srv.st.lock().unwrap().ready = true;
                                         relay.write_status();
+                                        relay.catch_up(&srv, connection).await;
                                         relay.recheck_held(&srv).await;
+                                        let mut st = srv.st.lock().unwrap();
+                                        if st.connection == connection && srv.conn.is_connected() {
+                                            st.checked = true;
+                                        }
                                     }
                                     Err(e) => {
                                         info!("[{}] setup failed: {e}", srv.host());
@@ -583,7 +611,11 @@ impl Relay {
                 }
             };
             if was_connected {
-                s.st.lock().unwrap().ready = false;
+                {
+                    let mut st = s.st.lock().unwrap();
+                    st.ready = false;
+                    st.checked = false;
+                }
                 if !self.stopping.load(Ordering::SeqCst) {
                     self.write_status();
                 }
@@ -624,15 +656,12 @@ impl Relay {
             json!({"server_status": status, "attach_all": {"sessions": sessions}})
         };
         // Payloads name the server by its Tailscale URL, which is how the phone app knows it.
-        let url = boot
-            .obj("server_status")
-            .and_then(|v| v.obj("tailscale"))
-            .and_then(|v| v.obj("https"))
-            .and_then(|v| v.text("url"))
-            .unwrap_or_else(|| s.st.lock().unwrap().endpoint.as_ref().map(|e| e.to_string()).unwrap_or_default());
+        // Without one (Tailscale is off, or not up yet) it keeps the name it last had.
+        let at = s.st.lock().unwrap().endpoint.as_ref().map(|e| e.to_string()).unwrap_or_default();
+        let url = boot.obj("server_status").and_then(tailscale_url).or_else(|| self.seen.lock().unwrap().name(&at)).unwrap_or_else(|| at.trim_matches('/').to_string());
+        self.adopt_name(s, &url);
         {
             let mut st = s.st.lock().unwrap();
-            st.name = url.trim_matches('/').to_string();
             st.sessions.clear();
             if let Some(all) = boot.obj("attach_all") {
                 for sess in all.arr("sessions") {
@@ -651,6 +680,40 @@ impl Relay {
         st.claims.retain(|c, _| live.contains(c));
         info!("[{}] watching {} session(s) as {}; offering its actions to {APP}", st.host, st.sessions.len(), st.name);
         Ok(())
+    }
+
+    /// The server is called `name` from now on, in payloads and in all that Beacon keeps by it.
+    fn adopt_name(&self, s: &Server, name: &str) {
+        let at = s.st.lock().unwrap().endpoint.as_ref().map(|e| e.to_string()).unwrap_or_default();
+        let kept = {
+            let mut seen = self.seen.lock().unwrap();
+            let kept = seen.name(&at);
+            // Only a Tailscale address is worth keeping: the other is known without a file.
+            if name.starts_with("https://") {
+                seen.set_name(&at, name);
+            }
+            kept
+        };
+        let (old_names, news) = {
+            let mut st = s.st.lock().unwrap();
+            let old = std::mem::replace(&mut st.name, name.to_string());
+            let news = st.ready && old != name;
+            for before in [Some(old), Some(at.trim_matches('/').to_string()), kept].into_iter().flatten() {
+                if !before.is_empty() && !st.old_names.contains(&before) {
+                    st.old_names.push(before);
+                }
+            }
+            st.old_names.retain(|n| n != name);
+            (st.old_names.clone(), news)
+        };
+        for before in &old_names {
+            self.holds.lock().unwrap().rename_server(before, name);
+            self.policy.lock().unwrap().rename_server(before, name);
+        }
+        if news {
+            info!("[{}] now known as {name}", s.host());
+            self.write_status();
+        }
     }
 
     // MARK: Events
@@ -683,6 +746,26 @@ impl Relay {
                     st.backgrounded.remove(id);
                     st.claims.remove(id);
                 }
+            }
+            // The event's own fields are not needed: `server.status` has the address where
+            // `set_up` read it. One event follows each change, so the last read is current.
+            Some("tailscale_status_changed") => {
+                let (relay, srv) = (self.clone(), s.clone());
+                let read = {
+                    let mut st = s.st.lock().unwrap();
+                    st.name_reads += 1;
+                    (st.connection, st.name_reads)
+                };
+                tokio::spawn(async move {
+                    let url = srv.conn.call("server.status", json!({})).await.ok().as_ref().and_then(tailscale_url);
+                    let newest = {
+                        let st = srv.st.lock().unwrap();
+                        (st.connection, st.name_reads) == read
+                    };
+                    if let Some(url) = url.filter(|_| newest) {
+                        relay.adopt_name(&srv, &url);
+                    }
+                });
             }
             Some("client_perform_requested") => {
                 let (relay, srv) = (self.clone(), s.clone());
@@ -717,7 +800,7 @@ impl Relay {
                     s.st.lock().unwrap().status_removed_at.remove(&format!("{sid}|{b}"));
                     self.shares.block_closed(&s.key(), b);
                     let r = self.block_ref(s, sid, b);
-                    self.decide(RelayEvent::BlockClosed(r));
+                    self.heard(s, RelayEvent::BlockClosed(r));
                 }
             }
             Some("block_event") => {
@@ -727,21 +810,20 @@ impl Relay {
                 match name {
                     "program_status_changed" => {
                         let Some(rep) = StatusReport::from_event(&e) else { return };
+                        // The agent's words, and any other text a program chose, stay out.
                         let line = format!(
-                            "[{}] status {} {}-> {}{}{}",
+                            "[{}] status {} -> {}{}",
                             s.host(),
                             short(b),
-                            if rep.record_id.is_empty() { String::new() } else { format!("{} ", rep.record_id) },
-                            rep.state,
-                            rep.app.as_ref().map(|a| format!(" ({a})")).unwrap_or_default(),
-                            rep.msg.as_ref().map(|m| format!(": {m}")).unwrap_or_default()
+                            plain_word(&rep.state).unwrap_or("?"),
+                            rep.app.as_deref().and_then(plain_word).map(|a| format!(" ({a})")).unwrap_or_default(),
                         );
                         if ["blocked", "done", "error"].contains(&rep.state.as_str()) {
                             info!("{line}");
                         } else {
                             debug!("{line}");
                         }
-                        self.decide(RelayEvent::Status(r, rep));
+                        self.heard(s, RelayEvent::Status(r, rep));
                     }
                     "program_status_removed" => {
                         let ids = e
@@ -756,12 +838,12 @@ impl Relay {
                             st.status_removed_at.retain(|_, at| now - *at < NOTICE_MEMORY);
                             st.status_removed_at.insert(format!("{sid}|{b}"), now);
                         }
-                        self.decide(RelayEvent::StatusRemoved(r, ids));
+                        self.heard(s, RelayEvent::StatusRemoved(r, ids));
                     }
                     "desktop_notification" => {
                         let body = e.str("body").unwrap_or("").to_string();
                         let title = e.text("title");
-                        info!("[{}] notification {}: {} {body}", s.host(), short(b), title.as_deref().unwrap_or(""));
+                        info!("[{}] notification {}", s.host(), short(b));
                         self.decide(RelayEvent::Notification(r, title, body));
                     }
                     // The pane's whole list of ports: a shared one that left it waits, and
@@ -776,6 +858,146 @@ impl Relay {
 
     fn block_ref(&self, s: &Server, sid: &str, b: &str) -> BlockRef {
         BlockRef { server: s.st.lock().unwrap().name.clone(), session_id: sid.into(), block_id: b.into() }
+    }
+
+    /// An event about a pane's agents, as Rex sent it: noted in `seen`, then decided. A question
+    /// that was noted before this Beacon started is the same one reported again.
+    fn heard(self: &Arc<Self>, s: &Server, e: RelayEvent) {
+        let at = {
+            let mut st = s.st.lock().unwrap();
+            if let Some(touched) = st.touched.as_mut() {
+                let mut touch = |b: &BlockRef, ids: &[String]| {
+                    if let Some(records) = touched.entry(b.block_id.clone()).or_insert_with(|| Some(HashSet::new())) {
+                        records.extend(ids.iter().cloned());
+                    }
+                };
+                match &e {
+                    RelayEvent::Status(b, rep) => touch(b, std::slice::from_ref(&rep.record_id)),
+                    RelayEvent::StatusRemoved(b, ids) => touch(b, ids),
+                    RelayEvent::BlockClosed(b) => {
+                        touched.insert(b.block_id.clone(), None);
+                    }
+                    RelayEvent::Notification(..) => {}
+                }
+            }
+            st.endpoint.as_ref().map(|e| e.to_string()).unwrap_or_default()
+        };
+        {
+            let mut seen = self.seen.lock().unwrap();
+            match &e {
+                RelayEvent::Status(b, rep) => match &rep.fp {
+                    Some(fp) => {
+                        let known = seen.has(&at, &b.block_id, &rep.record_id, fp);
+                        seen.saw(&at, &b.block_id, &rep.record_id, fp);
+                        let mut policy = self.policy.lock().unwrap();
+                        if known && !policy.knows(b, &rep.record_id) {
+                            policy.note(b, rep);
+                            return;
+                        }
+                    }
+                    None => seen.left(&at, &b.block_id, Some(&rep.record_id)),
+                },
+                RelayEvent::StatusRemoved(b, ids) => ids.iter().for_each(|id| seen.left(&at, &b.block_id, Some(id))),
+                RelayEvent::BlockClosed(b) => seen.left(&at, &b.block_id, None),
+                RelayEvent::Notification(..) => {}
+            }
+        }
+        self.decide(e);
+    }
+
+    /// Once after each connect: reads which agents wait, and lets the questions through that
+    /// were asked while Beacon was not watching. One that is noted in `seen` was dealt with
+    /// before and stays silent, and so does everything on a server never read whole before. A
+    /// pane Rex can't answer for, and a record an event came for meanwhile, are left alone.
+    async fn catch_up(self: &Arc<Self>, s: &Arc<Server>, connection: u64) {
+        let (at, sessions) = {
+            let mut st = s.st.lock().unwrap();
+            st.touched = Some(HashMap::new());
+            (st.endpoint.as_ref().map(|e| e.to_string()).unwrap_or_default(), st.sessions.keys().cloned().collect::<Vec<_>>())
+        };
+        // False once a call got no answer: the rest can't be told from what was never read.
+        let mut whole = true;
+        let mut panes = vec![];
+        for sid in sessions {
+            match s.conn.call("session.view", json!({"session_id": sid})).await {
+                Ok(v) => panes.extend(parse_view(&v).blocks.into_keys().map(|b| (sid.clone(), b))),
+                Err(e) => whole &= !e.is_local(),
+            }
+        }
+        let mut there: HashSet<String> = panes.iter().map(|(_, b)| b.clone()).collect();
+        let reads = futures_util::stream::iter(panes.into_iter().map(|(sid, b)| async move {
+            let args = json!({"session_id": sid, "block_id": b, "args": {}});
+            let answer = s.conn.call("com.superlogical.terminal.program_status", args).await;
+            (sid, b, answer)
+        }));
+        let answers: Vec<_> = reads.buffer_unordered(8).collect().await;
+        let known = self.seen.lock().unwrap().was_read(&at);
+        let mut news = 0;
+        for (sid, block, answer) in answers {
+            let records = match answer {
+                Ok(r) => r,
+                Err(e) => {
+                    whole &= !e.is_local();
+                    continue;
+                }
+            };
+            let reports: Vec<StatusReport> =
+                records.arr("records").into_iter().filter_map(|rec| StatusReport::from_event(&json!({"id": rec.str("id").unwrap_or(""), "record": rec}))).collect();
+            let r = self.block_ref(s, &sid, &block);
+            let mut ask = vec![];
+            // With `seen` held no event about this pane is decided in between (`heard`).
+            let mut seen = self.seen.lock().unwrap();
+            {
+                let st = s.st.lock().unwrap();
+                if st.connection != connection {
+                    return;
+                }
+                let newer = match st.touched.as_ref().and_then(|t| t.get(&block)) {
+                    Some(None) => continue,
+                    Some(Some(records)) => records.clone(),
+                    None => HashSet::new(),
+                };
+                drop(st);
+                let reports: Vec<StatusReport> = reports.into_iter().filter(|rep| !newer.contains(&rep.record_id)).collect();
+                let newer = || newer.iter().map(String::as_str);
+                let mut policy = self.policy.lock().unwrap();
+                policy.keep_records(&r, &reports.iter().map(|rep| rep.record_id.as_str()).chain(newer()).collect::<Vec<_>>());
+                let before: Vec<bool> = reports.iter().map(|rep| rep.fp.as_ref().is_some_and(|fp| seen.has(&at, &block, &rep.record_id, fp))).collect();
+                let waiting: Vec<&str> = reports.iter().filter(|rep| rep.fp.is_some()).map(|rep| rep.record_id.as_str()).chain(newer()).collect();
+                seen.keep(&at, &block, &waiting);
+                for (rep, dealt_with) in reports.into_iter().zip(before) {
+                    let Some(fp) = &rep.fp else {
+                        policy.note(&r, &rep);
+                        continue;
+                    };
+                    seen.saw(&at, &block, &rep.record_id, fp);
+                    if dealt_with || !known {
+                        policy.note(&r, &rep);
+                    } else {
+                        ask.push(rep);
+                    }
+                }
+            }
+            for rep in ask {
+                news += 1;
+                self.decide(RelayEvent::Status(r.clone(), rep));
+            }
+            drop(seen);
+        }
+        {
+            let mut st = s.st.lock().unwrap();
+            if st.connection != connection {
+                return;
+            }
+            // A pane that opened meanwhile was not in the views.
+            there.extend(st.touched.take().unwrap_or_default().into_keys());
+        }
+        if whole {
+            self.seen.lock().unwrap().read_all(&at, &there);
+        }
+        if news > 0 {
+            info!("[{}] {news} question(s) were asked while Beacon was not connected", s.host());
+        }
     }
 
     fn decide(self: &Arc<Self>, e: RelayEvent) {
@@ -816,7 +1038,8 @@ impl Relay {
     // MARK: Sending
 
     async fn dispatch(self: Arc<Self>, intent: PushIntent) {
-        let Some(s) = self.servers.iter().find(|s| s.st.lock().unwrap().name == intent.block.server).cloned() else { return };
+        let Some(s) = self.server_named(&intent.block.server) else { return };
+        let intent = self.renamed(intent);
         // With every registered phone paused there is nobody to compose a notification for.
         if self.all_paused() {
             debug!("no push: notifications are paused on every registered phone");
@@ -890,7 +1113,7 @@ impl Relay {
                 }
             }
             SendResult::Held(_) => {}
-            SendResult::Limited(why) | SendResult::Failed(why) => info!("push to {who} dropped: {why}"),
+            SendResult::Limited(why, _) | SendResult::Failed(why) | SendResult::Lost(Loss { why, .. }) => info!("push to {who} failed: {why}"),
         }
     }
 
@@ -1095,9 +1318,9 @@ impl Relay {
             SendResult::Gone(_) | SendResult::Unauthorized => {
                 Err(error("phone_gone", "This phone's notification address is no longer valid. Set up notifications on it again."))
             }
-            SendResult::Limited(_) => Err(error("limit_reached", "The notification service has sent as many notifications as it allows for now. Try again later.")),
+            SendResult::Limited(..) => Err(error("limit_reached", "The notification service has sent as many notifications as it allows for now. Try again later.")),
             // A test carries no `hold_if_desk`, so no gateway holds it; one that did reached no phone.
-            SendResult::Failed(_) | SendResult::Held(_) => Err(error("no_connection", "The notification service could not be reached.")),
+            SendResult::Failed(_) | SendResult::Lost(_) | SendResult::Held(_) => Err(error("no_connection", "The notification service could not be reached.")),
         }
     }
 
@@ -1449,6 +1672,9 @@ impl Relay {
             }
             if is_app_claimed(&d, clients, &claims, at) {
                 info!("skip {who}: {APP} is open");
+                // The phone may have lost its network without anyone knowing yet. Once the app
+                // is not in front any more, a question that still waits goes.
+                self.keep(&d, intent, false, at);
                 continue;
             }
             let verdict = self.holds.lock().unwrap().decide(&d.device_id, intent, here, at);
@@ -1482,7 +1708,27 @@ impl Relay {
         (!tags.is_empty()).then_some(tags)
     }
 
-    /// One push to one phone at `at`, through the rate limiter. When the gateway takes it, the
+    /// Keeps a question that could not go to this phone now, if its agent still waits with it.
+    /// Any other push is not kept.
+    fn keep(self: &Arc<Self>, d: &Device, intent: &PushIntent, maybe: bool, at: Moment) {
+        if intent.category != PushCategory::Blocked {
+            return;
+        }
+        // The answer may have come while the push was under way, or the server got its name.
+        let intent = self.renamed(intent.clone());
+        if !self.policy.lock().unwrap().waits(&intent) {
+            return;
+        }
+        if self.holds.lock().unwrap().park_later(&d.device_id, &intent, maybe, at) {
+            info!("holding blocked for {}: it goes later if the agent still waits", d.who());
+            self.hold_watch();
+        } else {
+            info!("no blocked to {}: too many questions held", d.who());
+        }
+    }
+
+    /// One push to one phone at `at`, through the rate limiter. A fresh question that does not
+    /// get through is kept (`keep`), and the phone's held ones wait (`Holds::failed`). When the gateway takes it, the
     /// phone shows it and a question of that pane is no longer held. When the gateway holds it
     /// for a desk elsewhere (`202`), a question waits (`Holds::park_remote`) and anything else
     /// is dropped, as at a desk here; the rate limit's token is given back, since nothing
@@ -1490,9 +1736,19 @@ impl Relay {
     async fn send_one(self: &Arc<Self>, d: &Device, intent: &PushIntent, m: &PushMessage, kind: SendKind, on_server: &[ClientSnapshot], at: Moment) -> SendResult {
         let who = d.who();
         let t = at.wall;
+        let fresh = kind == SendKind::Fresh;
+        if fresh && intent.category == PushCategory::Blocked && self.holds.lock().unwrap().limited(&d.device_id, Moment::now()) {
+            self.keep(d, intent, false, at);
+            return SendResult::Limited("an allowance is used up".into(), None);
+        }
         if !self.limiter.lock().unwrap().allow(&d.device_id, t) {
             info!("skip {who}: rate limited");
-            return SendResult::Limited("rate limited here".into());
+            let token = 60.0 / self.limiter.lock().unwrap().per_minute.max(0.1);
+            self.holds.lock().unwrap().failed(&d.device_id, Moment::now(), Some(token), true, 0.0);
+            if fresh {
+                self.keep(d, intent, false, at);
+            }
+            return SendResult::Limited("rate limited here".into(), None);
         }
         if !kind.may_hold() {
             info!("push {} to {who}: {}", m.category.as_str(), kind.as_str());
@@ -1501,6 +1757,26 @@ impl Relay {
         m.hold_if_desk = Self::hold_for(d, kind, on_server);
         let mut result = self.sender.send(&m, d).await;
         self.settle(d, &result, t);
+        match &result {
+            SendResult::Sent(_) | SendResult::Held(_) => self.holds.lock().unwrap().reached(&d.device_id, Moment::now()),
+            SendResult::Lost(_) | SendResult::Limited(..) => {
+                let (maybe, after, limited) = match &result {
+                    SendResult::Lost(l) => (l.maybe, l.after, false),
+                    SendResult::Limited(_, after) => (false, *after, true),
+                    _ => unreachable!("matched above"),
+                };
+                self.holds.lock().unwrap().failed(&d.device_id, Moment::now(), after.map(f64::from), limited, spread());
+                if fresh {
+                    self.keep(d, intent, maybe, at);
+                } else if maybe {
+                    self.holds.lock().unwrap().maybe_sent(&d.device_id, intent);
+                }
+                return result;
+            }
+            // Nothing more for a phone whose secret the gateway does not know.
+            SendResult::Unauthorized | SendResult::Gone(_) => self.holds.lock().unwrap().keep_devices(|id| id != d.device_id),
+            SendResult::Failed(_) => self.holds.lock().unwrap().refused(&d.device_id, intent),
+        }
         if let SendResult::Held(_) = result {
             self.limiter.lock().unwrap().refund(&d.device_id);
             if intent.category != PushCategory::Blocked {
@@ -1547,7 +1823,9 @@ impl Relay {
         tokio::spawn(async move {
             loop {
                 let poll = *relay.hold_poll.lock().unwrap();
-                tokio::time::sleep(poll).await;
+                // Sooner when a phone's wait after a failed push ends sooner.
+                let next = relay.holds.lock().unwrap().next_try(Moment::now()).map(|s| Duration::from_secs_f64(s + 0.05));
+                tokio::time::sleep(next.map_or(poll, |n| n.min(poll))).await;
                 if relay.stopping.load(Ordering::SeqCst) {
                     *relay.hold_running.lock().unwrap() = false;
                     break;
@@ -1588,6 +1866,10 @@ impl Relay {
             let store = self.store();
             self.holds.lock().unwrap().keep_devices(|id| store.get(id).is_some_and(|d| !d.paused));
         }
+        let old = self.holds.lock().unwrap().expire(Moment::now());
+        if old > 0 {
+            info!("no longer holding {old} question(s): asked too long ago");
+        }
         let held: Vec<Parked> = self.holds.lock().unwrap().parked().to_vec();
         if held.is_empty() {
             return false;
@@ -1617,6 +1899,35 @@ impl Relay {
         !self.holds.lock().unwrap().parked().is_empty()
     }
 
+    /// Whether a held question may go. One that could not go when it was asked is compared with
+    /// what its pane says now, because it may be from long ago: it goes only when Rex says that
+    /// very question waits, and is dropped when it says it doesn't. Without an answer it stays.
+    async fn may_go(&self, p: &Parked, server: Option<&Server>) -> bool {
+        if !p.later {
+            return true;
+        }
+        let Some(s) = server.filter(|s| s.st.lock().unwrap().checked) else {
+            debug!("still holding a question: its server can't be asked");
+            return false;
+        };
+        let b = &p.intent.block;
+        let args = json!({"session_id": b.session_id, "block_id": b.block_id, "args": {}});
+        let Ok(now) = s.conn.call("com.superlogical.terminal.program_status", args).await else {
+            debug!("still holding a question: its pane can't be read");
+            return false;
+        };
+        let waits = now
+            .arr("records")
+            .into_iter()
+            .filter_map(|rec| StatusReport::from_event(&json!({"id": rec.str("id").unwrap_or(""), "record": rec})))
+            .any(|rep| rep.record_id == p.record() && rep.fp.is_some() && (p.intent.fp.is_none() || rep.fp == p.intent.fp));
+        if !waits {
+            self.holds.lock().unwrap().refused(&p.device_id, &p.intent);
+            info!("no longer holding a question: the agent no longer waits with it");
+        }
+        waits
+    }
+
     /// Sends held questions, each composed afresh with its pane's names, so that nowhere may
     /// hold them. A phone whose app is in front now (a live claim among `clients`) shows the
     /// question itself: it stays held, and goes out once the app has left the front, if it
@@ -1626,16 +1937,29 @@ impl Relay {
         let at = Moment::now();
         for (p, kind) in due {
             let Some(d) = self.store().get(&p.device_id).cloned() else { continue };
+            // After one push that did not get through, the phone's others wait with it.
+            if self.holds.lock().unwrap().waits(&d.device_id, Moment::now()).is_some() {
+                continue;
+            }
+            let server = self.server_named(&p.intent.block.server);
             if is_app_claimed(&d, clients, &claims, at) {
                 debug!("still holding for {}: {APP} is open", d.who());
                 continue;
             }
-            let ctx = match self.server_named(&p.intent.block.server) {
-                Some(s) => context(&s, &p.intent.block).await,
-                None => BlockContext::default(),
+            if !self.may_go(&p, server.as_deref()).await {
+                continue;
+            }
+            let (ctx, on_server) = match server {
+                Some(s) if kind.may_hold() => (context(&s, &p.intent.block).await, app_clients(&s).await.unwrap_or_default()),
+                Some(s) => (context(&s, &p.intent.block).await, vec![]),
+                None => (BlockContext::default(), vec![]),
             };
-            let m = PushMessage::compose(&p.intent, &ctx).stacked();
-            self.send_one(&d, &p.intent, &m, kind, &[], at).await;
+            // An answer that came while the others went out took it off the list.
+            if !self.holds.lock().unwrap().holds(&p) {
+                continue;
+            }
+            let m = again(&p, &ctx);
+            self.send_one(&d, &p.intent, &m, kind, &on_server, at).await;
         }
     }
 
@@ -1655,15 +1979,33 @@ impl Relay {
             let server = p.intent.block.server.clone();
             self.holds.lock().unwrap().asked(&p.device_id, &server, at);
             let Some(d) = self.store().get(&p.device_id).cloned() else { continue };
+            if self.holds.lock().unwrap().waits(&d.device_id, at).is_some() {
+                continue;
+            }
             if is_app_claimed(&d, clients, &claims, at) {
                 debug!("still holding for {}: {APP} is open", d.who());
                 continue;
             }
-            let (ctx, on_server) = match self.server_named(&server) {
+            let asked_on = self.server_named(&server);
+            // The oldest that may go asks for all of them: one whose pane can't be read stays
+            // held and does not keep the others waiting.
+            let others = self.holds.lock().unwrap().remote_of(&p.device_id, &server);
+            let mut asks = None;
+            for q in std::iter::once(p.clone()).chain(others.into_iter().filter(|q| q.intent != p.intent)) {
+                if self.may_go(&q, asked_on.as_deref()).await {
+                    asks = Some(q);
+                    break;
+                }
+            }
+            let Some(p) = asks else { continue };
+            let (ctx, on_server) = match asked_on {
                 Some(s) => (context(&s, &p.intent.block).await, app_clients(&s).await.unwrap_or_default()),
                 None => (BlockContext::default(), vec![]),
             };
-            let m = PushMessage::compose(&p.intent, &ctx).stacked();
+            if !self.holds.lock().unwrap().holds(&p) {
+                continue;
+            }
+            let m = again(&p, &ctx);
             if let SendResult::Sent(_) = self.send_one(&d, &p.intent, &m, SendKind::Probe, &on_server, at).await {
                 let rest = self.holds.lock().unwrap().remote_of(&p.device_id, &server);
                 self.send_held(rest.into_iter().map(|q| (q, SendKind::Away)).collect(), clients).await;
@@ -1696,7 +2038,19 @@ impl Relay {
     }
 
     fn server_named(&self, name: &str) -> Option<Arc<Server>> {
-        self.servers.iter().find(|s| s.st.lock().unwrap().name == name).cloned()
+        let is = |s: &&Arc<Server>, old: bool| {
+            let st = s.st.lock().unwrap();
+            if old { st.old_names.iter().any(|n| n == name) } else { st.name == name }
+        };
+        self.servers.iter().find(|s| is(s, false)).or_else(|| self.servers.iter().find(|s| is(s, true))).cloned()
+    }
+
+    /// The intent with its server's name as it is now.
+    fn renamed(&self, mut i: PushIntent) -> PushIntent {
+        if let Some(s) = self.server_named(&i.block.server) {
+            i.block.server = s.st.lock().unwrap().name.clone();
+        }
+        i
     }
 
     /// What an event says about held questions: an agent that left `blocked` (working, idle,
@@ -1946,6 +2300,35 @@ fn parse_view(v: &Value) -> SessionView {
 fn short(id: &str) -> &str {
     let n = id.len();
     id.get(n.saturating_sub(6)..).unwrap_or(id)
+}
+
+/// A held question composed afresh. When the phone may have it already, it takes that one's
+/// place there without a second sound.
+fn again(p: &Parked, ctx: &BlockContext) -> PushMessage {
+    let mut m = PushMessage::compose(&p.intent, ctx).stacked();
+    m.sound &= !p.maybe;
+    m
+}
+
+/// The server's Tailscale address in what `server.status` answers.
+fn tailscale_url(status: &Value) -> Option<String> {
+    let url = status.obj("tailscale")?.obj("https")?.text("url")?;
+    let url = url.trim_matches('/');
+    (!url.is_empty()).then(|| url.to_string())
+}
+
+/// A program's word for the log: only one that is a plain name, never text.
+fn plain_word(s: &str) -> Option<&str> {
+    ((1..=32).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))).then_some(s)
+}
+
+/// 0 to 1, at random.
+fn spread() -> f64 {
+    let mut b = [0u8; 2];
+    match ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut b) {
+        Ok(()) => f64::from(u16::from_le_bytes(b)) / 65535.0,
+        Err(_) => 0.5,
+    }
 }
 
 /// 0.8 to 1.2, so helpers on many machines don't retry in lockstep.
@@ -2689,7 +3072,7 @@ mod tests {
         assert!(!reopened.is_dropped(&format!("{SECRET}00000401")));
 
         let text = captured_log();
-        for line in ["sent to #00000200 (apns-id 11111111-2222-3333-4444-555555555555)", "refused #00000401's secret; this push is dropped", "no longer has #00000410 (Unregistered)", "push to #00000429 dropped", "push to #00000500 dropped"] {
+        for line in ["sent to #00000200 (apns-id 11111111-2222-3333-4444-555555555555)", "refused #00000401's secret; this push is dropped", "no longer has #00000410 (Unregistered)", "push to #00000429 failed", "push to #00000500 failed"] {
             assert!(text.contains(line), "missing {line:?} in {text}");
         }
         assert!(!text.contains(SECRET), "a secret was logged");
@@ -2883,7 +3266,7 @@ mod tests {
             assert!(codes.iter().any(|c| c == code), "no reply with {code}: {codes:?}");
         }
         let log = captured_log();
-        for line in ["registered Alex's iPhone", "push to Alex's iPhone dropped", "secret; this push is dropped", "secret again; unregistering", "no longer has Alex's iPhone"] {
+        for line in ["registered Alex's iPhone", "push to Alex's iPhone failed", "secret; this push is dropped", "secret again; unregistering", "no longer has Alex's iPhone"] {
             assert!(log.contains(line), "missing {line:?} in the log");
         }
 
@@ -3824,9 +4207,9 @@ mod tests {
         r.holds.lock().unwrap().parked().len()
     }
 
-    /// Waits for `n` requests, a second at most.
+    /// Waits for `n` requests, five seconds at most.
     async fn requests(seen: &SeenLog, n: usize) -> usize {
-        for _ in 0..100 {
+        for _ in 0..500 {
             if seen.lock().unwrap().len() >= n {
                 break;
             }
@@ -4167,6 +4550,10 @@ mod tests {
         // The release looks the server's desk up; this one can't be asked, so it is away.
         assert!(r.release(None).await, "the send failed, so it is still held");
         assert_eq!((seen.lock().unwrap().len(), held(&r)), (1, 1));
+        // Not at once: the phone's held questions wait after a push that failed.
+        assert!(r.release(None).await);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        r.holds.lock().unwrap().no_wait("a1b2c3d4");
         assert!(!r.release(None).await);
         assert_eq!((seen.lock().unwrap().len(), held(&r)), (2, 0));
         std::fs::remove_dir_all(dir).unwrap();
@@ -4452,7 +4839,7 @@ mod tests {
     }
 
     async fn until(what: impl Fn() -> bool) -> bool {
-        for _ in 0..200 {
+        for _ in 0..1000 {
             if what() {
                 return true;
             }
@@ -4516,6 +4903,508 @@ mod tests {
         assert_eq!(held(&r), 1);
         desk_push(&r, &desk_event(PushCategory::Blocked, "other"), false, &[], moment(1.0)).await;
         assert!(!dir.join(crate::hold::PARKED_FILE).exists() && !dir.join(crate::hold::DELIVERED_FILE).exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // MARK: Questions that could not go at once, against a Rex and a gateway in the test
+
+    /// A Rex server with one session, over a WebSocket on this machine's loopback.
+    #[derive(Default)]
+    struct FakeRex {
+        tailscale: Mutex<Option<String>>,
+        /// Pane -> its status records.
+        panes: Mutex<HashMap<String, Vec<Value>>>,
+        /// The phone, while it is connected.
+        phone: AtomicBool,
+        /// Events that go out right before the answer to the next read of a pane.
+        on_read: Mutex<Vec<Value>>,
+        out: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Value>>>,
+        connections: std::sync::atomic::AtomicUsize,
+    }
+
+    impl FakeRex {
+        async fn start() -> (Arc<FakeRex>, Endpoint) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let at = Endpoint::parse(&format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port())).unwrap();
+            let rex = Arc::new(FakeRex { tailscale: Mutex::new(Some(DESK_SERVER.into())), ..Default::default() });
+            let me = rex.clone();
+            tokio::spawn(async move {
+                while let Ok((io, _)) = listener.accept().await {
+                    tokio::spawn(me.clone().serve(io));
+                }
+            });
+            (rex, at)
+        }
+
+        async fn serve(self: Arc<Self>, io: tokio::net::TcpStream) {
+            use futures_util::SinkExt;
+            use tokio_tungstenite::tungstenite::{handshake::server, Message};
+            #[allow(clippy::result_large_err)]
+            let protocol = |_: &server::Request, mut answer: server::Response| {
+                answer.headers_mut().insert("Sec-WebSocket-Protocol", "rex.control.v1".parse().unwrap());
+                Ok(answer)
+            };
+            let Ok(ws) = tokio_tungstenite::accept_hdr_async(io, protocol).await else { return };
+            let (mut sink, mut stream) = ws.split();
+            let (out, mut events) = tokio::sync::mpsc::unbounded_channel::<Value>();
+            *self.out.lock().unwrap() = Some(out);
+            self.connections.fetch_add(1, Ordering::SeqCst);
+            loop {
+                let message = tokio::select! {
+                    Some(e) = events.recv() => e,
+                    m = stream.next() => {
+                        let Some(Ok(Message::Text(t))) = m else { return };
+                        let q: Value = serde_json::from_str(&t).unwrap();
+                        if q.str("type") == Some("hello") {
+                            json!({"type": "welcome", "client": {"id": "client:beacon"}})
+                        } else {
+                            let method = q.str("method").unwrap();
+                            if method.ends_with("program_status") {
+                                let first = std::mem::take(&mut *self.on_read.lock().unwrap());
+                                for e in first {
+                                    let _ = sink.send(Message::text(json!({"type": "event", "payload": e}).to_string())).await;
+                                }
+                            }
+                            match self.answer(method, &q["payload"]) {
+                                Value::Null => json!({"type": "response", "id": q["id"], "error": {"code": "not_found", "message": "no such pane"}}),
+                                answer => json!({"type": "response", "id": q["id"], "payload": answer}),
+                            }
+                        }
+                    }
+                };
+                if sink.send(Message::text(message.to_string())).await.is_err() {
+                    return;
+                }
+            }
+        }
+
+        fn answer(&self, method: &str, args: &Value) -> Value {
+            let status = json!({"tailscale": {"https": {"url": *self.tailscale.lock().unwrap()}}});
+            match method {
+                "session.bootstrap" => json!({"server_status": status, "attach_all": {"sessions": [{"session_id": "session:1", "label": "work"}]}}),
+                "server.status" => status,
+                "session.view" => {
+                    let blocks: Vec<Value> = self.panes.lock().unwrap().keys().map(|b| json!({"block_id": b})).collect();
+                    json!({"revision": 1, "windows": [{"window_id": "window:1", "layers": [{"blocks": blocks}]}]})
+                }
+                "com.superlogical.terminal.program_status" => {
+                    self.panes.lock().unwrap().get(args.str("block_id").unwrap()).map_or(Value::Null, |records| json!({"records": records}))
+                }
+                "client.list" if self.phone.load(Ordering::SeqCst) => json!({"clients": [{"client_id": "client:a1b2c3d4", "connection_state": "connected",
+                    "info": {"kind": "app", "platform": "ios", "label": "Alex's iPhone #a1b2c3d4"}}]}),
+                _ => json!({}),
+            }
+        }
+
+        fn event(&self, event: Value) {
+            self.out.lock().unwrap().as_ref().unwrap().send(json!({"type": "event", "payload": event})).unwrap();
+        }
+
+        /// The agent of `pane` is in `state` now, without an event (Beacon may not be there).
+        fn set(&self, pane: &str, state: &str, msg: &str) -> Value {
+            let record = json!({"id": "claude", "state": state, "app": "claude", "msg": msg});
+            self.panes.lock().unwrap().insert(pane.into(), vec![record.clone()]);
+            record
+        }
+
+        /// The same, and Rex tells Beacon.
+        fn report(&self, pane: &str, state: &str, msg: &str) {
+            let record = self.set(pane, state, msg);
+            self.event(json!({"type": "session_event", "payload": {"session_id": "session:1", "event": {"type": "block_event",
+                "payload": {"block_id": pane, "name": "program_status_changed", "payload": {"id": "claude", "record": record}}}}}));
+        }
+    }
+
+    /// A Beacon on the state folder `dir` that is connected to `at` and has read what waits.
+    async fn beacon(dir: &std::path::Path, at: &Endpoint, gateway: &str) -> Arc<Relay> {
+        let r = relay_watching(vec![Some(at.clone())], dir, false, Sender::Gateway, &[gateway]);
+        if devices(&r).is_empty() {
+            r.store.lock().unwrap().register(phone("a1b2c3d4", gateway)).unwrap();
+        }
+        *r.hold_poll.lock().unwrap() = Duration::from_millis(20);
+        tokio::spawn(r.clone().run_server(r.servers[0].clone()));
+        r.watch_restored();
+        assert!(until(|| r.servers[0].st.lock().unwrap().checked).await, "connected and read");
+        r
+    }
+
+    async fn stopped(r: Arc<Relay>) {
+        r.stop();
+        assert!(until(|| !r.servers[0].conn.is_connected()).await);
+    }
+
+    /// Long enough for whatever would come at once to have come.
+    async fn a_moment() {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+
+    fn sent(seen: &SeenLog) -> usize {
+        seen.lock().unwrap().len()
+    }
+
+    #[tokio::test]
+    async fn a_question_that_did_not_get_through_goes_again_in_its_own_place_without_a_second_sound() {
+        let dir = temp("retry");
+        let (base, seen) = serve(vec![canned(500, "boom"), canned(200, "{}")]).await;
+        let (rex, at) = FakeRex::start().await;
+        let r = beacon(&dir, &at, &base).await;
+        rex.report("block:1", "blocked", "Which database?");
+        assert_eq!(requests(&seen, 1).await, 1);
+        assert!(until(|| held(&r) == 1).await, "kept");
+        a_moment().await;
+        assert_eq!(sent(&seen), 1, "not before its wait is over");
+        r.holds.lock().unwrap().no_wait("a1b2c3d4");
+        assert_eq!(requests(&seen, 2).await, 2);
+        assert!(until(|| held(&r) == 0).await);
+        let sent = bodies(&seen);
+        assert_eq!(sent[0]["collapse_id"], sent[1]["collapse_id"], "it replaces the first on the phone");
+        assert_eq!(sent[0]["payload"]["aps"]["sound"], "default");
+        assert!(sent[1]["payload"]["aps"].get("sound").is_none(), "the phone may have the first");
+        assert_eq!(sent[1]["payload"]["aps"]["interruption-level"], "time-sensitive");
+        assert_eq!(gateway_problem(&sent[1], now() as i64), None);
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A question whose first send brings `first`, and the sound of its retry.
+    async fn retry_sound(name: &str, first: crate::net::testing::Canned) -> Option<String> {
+        let dir = temp(name);
+        let (base, seen) = serve(vec![first, canned(200, "{}")]).await;
+        let (rex, at) = FakeRex::start().await;
+        let r = beacon(&dir, &at, &base).await;
+        rex.report("block:1", "blocked", "Which database?");
+        assert!(until(|| held(&r) == 1).await);
+        r.holds.lock().unwrap().no_wait("a1b2c3d4");
+        assert_eq!(requests(&seen, 2).await, 2);
+        assert!(until(|| held(&r) == 0).await);
+        let sound = bodies(&seen)[1]["payload"]["aps"]["sound"].as_str().map(String::from);
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+        sound
+    }
+
+    #[tokio::test]
+    async fn a_retry_after_a_429_sounds() {
+        assert_eq!(retry_sound("sound-429", canned(429, r#"{"error":"rate_limited"}"#)).await.as_deref(), Some("default"));
+    }
+
+    #[tokio::test]
+    async fn a_retry_after_the_gateway_failed_before_it_asked_apple_sounds() {
+        assert_eq!(retry_sound("sound-not-sent", canned(500, r#"{"error":"not_sent"}"#)).await.as_deref(), Some("default"));
+    }
+
+    #[tokio::test]
+    async fn a_retry_after_apples_own_fault_sounds() {
+        let apple = canned(502, r#"{"error":"apns_error","status":503,"reason":"ServiceUnavailable"}"#);
+        assert_eq!(retry_sound("sound-apple", apple).await.as_deref(), Some("default"));
+    }
+
+    #[tokio::test]
+    async fn a_retry_after_an_answer_that_does_not_say_is_silent() {
+        for (n, unclear) in [canned(500, r#"{"error":"internal_error"}"#), canned(502, r#"{"error":"apns_unreachable"}"#), canned(522, "error code: 522")].into_iter().enumerate() {
+            assert_eq!(retry_sound(&format!("sound-unclear-{n}"), unclear).await, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_retry_after_no_connection_sounds() {
+        let dir = temp("sound-connect");
+        // Nothing listens at the gateway's address at first.
+        let (base, seen) = serve(vec![canned(200, "{}")]).await;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let away = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+        drop(l);
+        let (rex, at) = FakeRex::start().await;
+        let r = beacon(&dir, &at, &away).await;
+        rex.report("block:1", "blocked", "Which database?");
+        assert!(until(|| held(&r) == 1).await);
+        assert!(!r.holds.lock().unwrap().parked()[0].maybe);
+        r.store.lock().unwrap().register(phone("a1b2c3d4", &base)).unwrap();
+        r.holds.lock().unwrap().no_wait("a1b2c3d4");
+        assert_eq!(requests(&seen, 1).await, 1);
+        assert_eq!(bodies(&seen)[0]["payload"]["aps"]["sound"], "default");
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_question_kept_is_dropped_when_it_is_answered_and_nothing_else_is_kept() {
+        let dir = temp("retry-answered");
+        let (base, seen) = serve(vec![canned(503, "")]).await;
+        let (rex, at) = FakeRex::start().await;
+        let r = beacon(&dir, &at, &base).await;
+        rex.report("block:1", "blocked", "Which database?");
+        assert!(until(|| held(&r) == 1).await);
+        rex.report("block:1", "working", "");
+        assert!(until(|| held(&r) == 0).await, "answered");
+        rex.report("block:2", "done", "Finished");
+        assert_eq!(requests(&seen, 2).await, 2);
+        a_moment().await;
+        assert_eq!((held(&r), sent(&seen)), (0, 2), "a finished agent is told of once or not at all");
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_question_kept_waits_as_long_as_the_gateway_asks_and_so_does_the_next_one() {
+        let dir = temp("retry-after");
+        let mut limited = canned(429, r#"{"error":"rate_limited"}"#);
+        limited.headers = "Retry-After: 600\r\n".into();
+        let (base, seen) = serve(vec![limited, canned(200, "{}")]).await;
+        let (rex, at) = FakeRex::start().await;
+        let r = beacon(&dir, &at, &base).await;
+        rex.report("block:1", "blocked", "Which database?");
+        assert!(until(|| held(&r) == 1).await);
+        rex.report("block:2", "blocked", "Run it?");
+        assert!(until(|| held(&r) == 2).await);
+        a_moment().await;
+        assert_eq!(sent(&seen), 1);
+        assert!(r.holds.lock().unwrap().waits("a1b2c3d4", Moment::now()).unwrap() > 590.0);
+        // Nothing got through the first time, so both make their sound.
+        r.holds.lock().unwrap().no_wait("a1b2c3d4");
+        assert_eq!(requests(&seen, 3).await, 3);
+        assert!(bodies(&seen)[1..].iter().all(|b| b["payload"]["aps"]["sound"] == "default"));
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_outage_costs_one_request_per_phone_and_wait_whatever_is_held() {
+        let dir = temp("retry-storm");
+        let (base, seen) = serve(vec![canned(503, "")]).await;
+        let (rex, at) = FakeRex::start().await;
+        let r = beacon(&dir, &at, &base).await;
+        for n in 0..5 {
+            rex.report(&format!("block:{n}"), "blocked", "Which database?");
+        }
+        assert!(until(|| held(&r) == 5).await);
+        assert_eq!(sent(&seen), 5, "each question is tried once when it is asked");
+        r.holds.lock().unwrap().no_wait("a1b2c3d4");
+        assert_eq!(requests(&seen, 6).await, 6);
+        a_moment().await;
+        assert_eq!((sent(&seen), held(&r)), (6, 5));
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_question_kept_outlives_a_restart_and_nothing_is_kept_for_a_phone_the_gateway_refuses() {
+        let dir = temp("retry-restart");
+        let (base, seen) = serve(vec![canned(503, ""), canned(200, "{}"), canned(401, UNAUTHORIZED)]).await;
+        let (rex, at) = FakeRex::start().await;
+        let r = beacon(&dir, &at, &base).await;
+        rex.report("block:1", "blocked", "Which database?");
+        assert!(until(|| held(&r) == 1).await);
+        stopped(r).await;
+        let r = beacon(&dir, &at, &base).await;
+        assert_eq!(requests(&seen, 2).await, 2);
+        assert!(until(|| held(&r) == 0).await);
+        rex.report("block:2", "blocked", "Run it?");
+        assert_eq!(requests(&seen, 3).await, 3);
+        a_moment().await;
+        assert_eq!((held(&r), sent(&seen)), (0, 3));
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_question_asked_while_the_app_counts_as_open_goes_when_the_claim_ends_unless_answered() {
+        let dir = temp("claim");
+        let (base, seen) = serve(vec![canned(200, "{}")]).await;
+        let (rex, at) = FakeRex::start().await;
+        rex.phone.store(true, Ordering::SeqCst);
+        let r = beacon(&dir, &at, &base).await;
+        let alex = app("a1b2c3d4", Some(ALEX));
+        r.act(&r.servers[0], "push_presence", &json!({"active": true}), &alex).await.0.unwrap();
+        rex.report("block:1", "blocked", "Which database?");
+        rex.report("block:2", "blocked", "Run it?");
+        assert!(until(|| held(&r) == 2).await);
+        a_moment().await;
+        assert_eq!((sent(&seen), held(&r)), (0, 2), "the person may be looking at it");
+        rex.report("block:2", "working", "");
+        assert!(until(|| held(&r) == 1).await);
+        // The phone lost its network: Rex drops it, and with it the claim.
+        rex.phone.store(false, Ordering::SeqCst);
+        assert_eq!(requests(&seen, 1).await, 1);
+        a_moment().await;
+        assert_eq!((sent(&seen), held(&r)), (1, 0));
+        assert_eq!(bodies(&seen)[0]["payload"]["block_id"], "block:1");
+        assert_eq!(bodies(&seen)[0]["payload"]["aps"]["sound"], "default");
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_question_asked_while_beacon_was_away_goes_once_and_one_the_phone_has_never_again() {
+        let dir = temp("catch-up");
+        let (base, seen) = serve(vec![canned(200, "{}")]).await;
+        let (rex, at) = FakeRex::start().await;
+        // The first start with questions.json can't tell what the phone has: silent.
+        rex.set("block:old", "blocked", "Asked before");
+        let r = beacon(&dir, &at, &base).await;
+        rex.report("block:1", "blocked", "Which database?");
+        assert_eq!(requests(&seen, 1).await, 1);
+        a_moment().await;
+        stopped(r).await;
+
+        // A restart or an update: nothing again, also when an agent repeats its report.
+        let r = beacon(&dir, &at, &base).await;
+        rex.report("block:1", "blocked", "Which database?");
+        a_moment().await;
+        assert_eq!(sent(&seen), 1);
+        stopped(r).await;
+
+        // Asked meanwhile: a new pane, and a new question where the phone has the last one.
+        rex.set("block:2", "blocked", "Run it?");
+        rex.set("block:1", "blocked", "Which table?");
+        rex.set("block:3", "done", "Finished");
+        let r = beacon(&dir, &at, &base).await;
+        assert_eq!(requests(&seen, 3).await, 3);
+        // The connection drops and comes back: read again, and nothing is new.
+        r.servers[0].conn.close(CloseCode::Away);
+        assert!(until(|| rex.connections.load(Ordering::SeqCst) == 4 && r.servers[0].st.lock().unwrap().checked).await);
+        a_moment().await;
+        let mut words: Vec<String> = bodies(&seen)[1..].iter().map(|b| b["payload"]["aps"]["alert"]["body"].as_str().unwrap().to_string()).collect();
+        words.sort();
+        assert_eq!(words, ["Run it?", "Which table?"]);
+        assert!(!std::fs::read_to_string(dir.join(crate::seen::SEEN_FILE)).unwrap().contains("Which"), "no words are kept");
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_question_kept_goes_only_when_rex_says_that_very_one_still_waits() {
+        let dir = temp("retry-verify");
+        let (base, seen) = serve(vec![canned(503, ""), canned(503, ""), canned(503, ""), canned(200, "{}")]).await;
+        let (rex, at) = FakeRex::start().await;
+        let r = beacon(&dir, &at, &base).await;
+        for n in 1..=3 {
+            rex.report(&format!("block:{n}"), "blocked", "Which database?");
+        }
+        assert!(until(|| held(&r) == 3).await);
+        // Without an event: one pane is gone (Rex answers with an error), one asks something
+        // else now, one is as it was.
+        rex.panes.lock().unwrap().remove("block:1");
+        rex.set("block:2", "blocked", "Run it?");
+        // Held for a desk elsewhere meanwhile, they are asked about just the same.
+        let kept = r.holds.lock().unwrap().parked().to_vec();
+        for p in kept {
+            r.holds.lock().unwrap().park_remote("a1b2c3d4", &p.intent, Moment { wall: p.parked_at, mono: p.mono });
+        }
+        assert!(r.holds.lock().unwrap().parked().iter().all(|p| p.later && p.remote));
+        r.holds.lock().unwrap().no_wait("a1b2c3d4");
+        r.release(Some(SendKind::Cap)).await;
+        assert_eq!((sent(&seen), held(&r)), (4, 1), "the pane that is gone tells nothing: kept, not sent");
+        assert_eq!(bodies(&seen)[3]["payload"]["block_id"], "block:3");
+        assert_eq!(r.holds.lock().unwrap().parked()[0].intent.block.block_id, "block:1");
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_question_whose_pane_cannot_be_read_does_not_keep_the_others_at_a_desk_elsewhere() {
+        let dir = temp("probe-unread");
+        let (base, seen) = serve(vec![canned(503, ""), canned(503, ""), canned(200, "{}")]).await;
+        let (rex, at) = FakeRex::start().await;
+        let r = beacon(&dir, &at, &base).await;
+        for n in 1..=2 {
+            rex.report(&format!("block:{n}"), "blocked", "Which database?");
+            assert!(until(|| held(&r) == n).await);
+        }
+        let kept = r.holds.lock().unwrap().parked().to_vec();
+        for p in &kept {
+            r.holds.lock().unwrap().park_remote("a1b2c3d4", &p.intent, Moment { wall: p.parked_at, mono: p.mono });
+        }
+        rex.panes.lock().unwrap().remove("block:1");
+        {
+            let mut holds = r.holds.lock().unwrap();
+            // Long ago, so that the gateway may be asked again.
+            holds.asked("a1b2c3d4", DESK_SERVER, Moment { wall: 0.0, mono: None });
+            holds.no_wait("a1b2c3d4");
+        }
+        assert_eq!(requests(&seen, 3).await, 3);
+        assert_eq!(bodies(&seen)[2]["payload"]["block_id"], "block:2");
+        assert!(until(|| held(&r) == 1).await);
+        assert_eq!(r.holds.lock().unwrap().parked()[0].intent.block.block_id, "block:1");
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_event_during_the_catch_up_leaves_the_panes_other_agents_and_new_panes_as_they_are() {
+        let dir = temp("catch-up-race");
+        let (base, seen) = serve(vec![canned(200, "{}")]).await;
+        let (rex, at) = FakeRex::start().await;
+        stopped(beacon(&dir, &at, &base).await).await;
+        // Two agents in one pane asked while Beacon was away. While the pane is read one of them
+        // reports that it works, and a pane that was not in the view asks.
+        let ask = |id: &str| json!({"id": id, "state": "blocked", "app": "claude", "msg": id});
+        rex.panes.lock().unwrap().insert("block:1".into(), vec![ask("one"), ask("two")]);
+        let report = |pane: &str, record: Value| {
+            json!({"type": "session_event", "payload": {"session_id": "session:1", "event": {"type": "block_event",
+                "payload": {"block_id": pane, "name": "program_status_changed", "payload": {"id": record["id"], "record": record}}}}})
+        };
+        *rex.on_read.lock().unwrap() = vec![report("block:1", json!({"id": "one", "state": "working", "app": "claude"})), report("block:9", ask("new"))];
+        let r = beacon(&dir, &at, &base).await;
+        assert_eq!(requests(&seen, 2).await, 2);
+        a_moment().await;
+        let mut words: Vec<String> = bodies(&seen).iter().map(|b| b["payload"]["aps"]["alert"]["body"].as_str().unwrap().to_string()).collect();
+        words.sort();
+        assert_eq!(words, ["new", "two"]);
+        let noted = std::fs::read_to_string(dir.join(crate::seen::SEEN_FILE)).unwrap();
+        assert!(noted.contains("block:9") && noted.contains("two") && !noted.contains("\"one\""), "{noted}");
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_server_that_gets_its_tailscale_address_late_is_called_by_it_from_then_on() {
+        let dir = temp("late-name");
+        let (base, seen) = serve(vec![canned(503, ""), canned(200, "{}")]).await;
+        let (rex, at) = FakeRex::start().await;
+        *rex.tailscale.lock().unwrap() = None;
+        let r = beacon(&dir, &at, &base).await;
+        rex.report("block:1", "blocked", "Which database?");
+        assert!(until(|| held(&r) == 1).await);
+        *rex.tailscale.lock().unwrap() = Some(format!("{DESK_SERVER}/"));
+        rex.event(json!({"type": "tailscale_status_changed", "payload": {}}));
+        assert!(until(|| r.servers[0].st.lock().unwrap().name == DESK_SERVER).await);
+        // The question that was kept goes under the new name, and a repeat of it is no news.
+        rex.report("block:1", "blocked", "Which database?");
+        r.holds.lock().unwrap().no_wait("a1b2c3d4");
+        assert_eq!(requests(&seen, 2).await, 2);
+        assert!(until(|| held(&r) == 0).await);
+        a_moment().await;
+        assert_eq!((sent(&seen), bodies(&seen)[1]["payload"]["server"].clone()), (2, json!(DESK_SERVER)));
+        stopped(r).await;
+        // Started again before Tailscale is up: the name it had.
+        *rex.tailscale.lock().unwrap() = None;
+        let r = beacon(&dir, &at, &base).await;
+        assert_eq!(r.servers[0].st.lock().unwrap().name, DESK_SERVER);
+        a_moment().await;
+        assert_eq!(sent(&seen), 2);
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn no_word_of_an_agent_or_a_notification_is_logged() {
+        let dir = temp("quiet-log");
+        capture_log();
+        let (base, seen) = serve(vec![canned(200, "{}")]).await;
+        let (rex, at) = FakeRex::start().await;
+        let r = beacon(&dir, &at, &base).await;
+        rex.report("block:1", "blocked", "A private question");
+        rex.event(json!({"type": "session_event", "payload": {"session_id": "session:1", "event": {"type": "block_event",
+            "payload": {"block_id": "block:2", "name": "desktop_notification", "payload": {"title": "A private title", "body": "A private body"}}}}}));
+        rex.event(json!({"type": "session_event", "payload": {"session_id": "session:1", "event": {"type": "block_event",
+            "payload": {"block_id": "block:3", "name": "program_status_changed", "payload": {"id": "a private id", "record": {"state": "done", "app": "a private app"}}}}}}));
+        assert_eq!(requests(&seen, 2).await, 2);
+        a_moment().await;
+        let log = captured_log();
+        assert!(log.contains("-> blocked (claude)") && log.contains("notification lock:2"), "{log}");
+        assert!(!log.contains("private"), "{log}");
+        stopped(r).await;
         std::fs::remove_dir_all(dir).unwrap();
     }
 

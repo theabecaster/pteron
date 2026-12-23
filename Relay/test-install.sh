@@ -260,9 +260,11 @@ rgit add -A
 rgit commit -qm readers
 rgit tag helper-v0.7.0
 run_readers() { python3 "$here/released-readers.py" "$@" "$readers/Relay"; }
+# Every version in RELEASED but the one tagged above.
+others="$(sed -n 's/^RELEASED = \[\(.*\)\]$/\1/p' "$here/released-readers.py" | tr -d '",' | tr ' ' '\n' | grep -vx 0.7.0)"
 if run_readers > "$box/readers.log" 2>&1; then fail "released-readers.py passed with only helper-v0.7.0 here"; fi
-grep -qF "no tag here for helper-v0.3.0, helper-v0.3.1, helper-v0.4.0, helper-v0.5.0, helper-v0.6.0 (git fetch --tags)" "$box/readers.log" || fail "released-readers.py did not name the missing tags: $(cat "$box/readers.log")"
-for v in 0.3.0 0.3.1 0.4.0 0.5.0 0.6.0; do rgit tag "helper-v$v"; done
+grep -qF "no tag here for $(printf '%s\n' $others | sed 's/^/helper-v/' | paste -sd, - | sed 's/,/, /g') (git fetch --tags)" "$box/readers.log" || fail "released-readers.py did not name the missing tags: $(cat "$box/readers.log")"
+for v in $others; do rgit tag "helper-v$v"; done
 run_readers > "$box/readers.log" 2>&1 || fail "released-readers.py refused every released tag with the same reader: $(cat "$box/readers.log")"
 git clone -q --bare "$readers" "$box/readers-remote.git"
 git -C "$box/readers-remote.git" tag helper-v9.9.9

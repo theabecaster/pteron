@@ -291,6 +291,61 @@ impl PushPolicy {
         }
     }
 
+    /// Whether the agent still waits with the question `i` is about, as its last report said.
+    pub fn waits(&self, i: &PushIntent) -> bool {
+        let key = record_key(&i.block, i.record_id.as_deref().unwrap_or(""));
+        let text = i.text.as_deref().or(i.headline.as_deref()).unwrap_or("");
+        self.last_state.get(&key).map(String::as_str) == Some("blocked") && self.last_msg.get(&key).map(String::as_str) == Some(text)
+    }
+
+    /// Whether this record has reported anything since Beacon started.
+    pub fn knows(&self, r: &BlockRef, record_id: &str) -> bool {
+        self.last_state.contains_key(&record_key(r, record_id))
+    }
+
+    /// Takes a record's state as read, not as news: nothing is pushed for it.
+    pub fn note(&mut self, r: &BlockRef, rep: &StatusReport) {
+        let rkey = record_key(r, &rep.record_id);
+        self.last_state.insert(rkey.clone(), rep.state.clone());
+        if rep.state == "blocked" {
+            self.last_msg.insert(rkey, rep.msg.clone().or_else(|| rep.title.clone()).unwrap_or_default());
+        } else {
+            self.cancel_pending(&rkey, &block_key(r));
+            self.last_msg.remove(&rkey);
+        }
+    }
+
+    /// A pane was read whole: its records that are not among `there` are gone.
+    pub fn keep_records(&mut self, r: &BlockRef, there: &[&str]) {
+        let prefix = format!("{}|", block_key(r));
+        let gone: Vec<String> =
+            self.last_state.keys().filter(|k| k.strip_prefix(&prefix).is_some_and(|id| !there.contains(&id))).cloned().collect();
+        for key in gone {
+            self.forget_record(&key);
+        }
+    }
+
+    /// The server `old` is called `new` now: everything known of it goes on under that name.
+    pub fn rename_server(&mut self, old: &str, new: &str) {
+        fn moved<V>(map: &mut HashMap<String, V>, old: &str, new: &str) {
+            let prefix = format!("{old}|");
+            let keys: Vec<String> = map.keys().filter(|k| k.starts_with(&prefix)).cloned().collect();
+            for key in keys {
+                if let Some(v) = map.remove(&key) {
+                    map.insert(format!("{new}|{}", &key[prefix.len()..]), v);
+                }
+            }
+        }
+        moved(&mut self.last_state, old, new);
+        moved(&mut self.last_msg, old, new);
+        moved(&mut self.last_push, old, new);
+        moved(&mut self.pending, old, new);
+        for p in self.pending.values_mut().filter(|p| p.intent.block.server == old) {
+            p.intent.block.server = new.into();
+            p.record_key = record_key(&p.intent.block, p.intent.record_id.as_deref().unwrap_or(""));
+        }
+    }
+
     /// Trailing pushes whose window has ended and whose record is still blocked.
     pub fn due(&mut self, now: f64) -> Vec<PushIntent> {
         let ready: Vec<String> = self.pending.iter().filter(|(_, p)| p.due <= now).map(|(k, _)| k.clone()).collect();

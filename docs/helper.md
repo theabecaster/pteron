@@ -89,7 +89,7 @@ the current release:
 
 <!-- install-sha -->
 ```
-840b1fe7bcacbf075186accb05739cae482aa6a5ef99dc394cb3611b96a58f72  install.sh
+54ac31623c64d38bdc28b5ed9096939e82e49688165b037a977c35c6b2331e52  install.sh
 ```
 <!-- /install-sha -->
 
@@ -312,7 +312,12 @@ Beacon never holds an Apple key or your phone's notification token. Your phone r
 the Pteron push gateway (`Gateway/`), gets a secret and hands that to your Beacons through Rex.
 A Beacon sends the notification's text to the gateway with that secret, and the gateway passes it
 to Apple. The secret can notify your phone and nothing else. Turning notifications off in the app
-deletes it.
+pauses them: Beacon keeps the secret and sends nothing until you turn them on again. Remove Beacon,
+or removing the computer from the app, deletes it.
+
+A question that can't be sent (no network, a fault at the gateway) waits in Beacon and goes later,
+for an hour at most and only while the agent still waits. Beacon's log says that a push was sent or
+failed, never what an agent or a notification said, and only your own account can read it.
 
 ## Removing Beacon
 

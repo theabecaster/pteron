@@ -332,6 +332,12 @@ pub fn make_readable(_file: &File) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The log at `path`, open for adding to its end. It is private through its folder, whose
+/// access list is this user's alone (`create_state_dir`).
+pub fn open_log(path: &Path) -> std::io::Result<File> {
+    std::fs::OpenOptions::new().create(true).append(true).open(path)
+}
+
 /// A new folder at `path` that only this user can open, and whatever is made in it after.
 /// Its parent has to be there.
 pub fn create_private_dir(path: &Path) -> std::io::Result<()> {

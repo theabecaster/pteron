@@ -32,11 +32,29 @@ pub enum SendResult {
     /// its side, so the relay gives the secret up only when it hears this twice, a minute
     /// apart (`devices::Strikes`).
     Unauthorized,
-    /// 429: the gateway's allowance for this phone is used up. This push is lost like a
-    /// failed one.
-    Limited(String),
-    /// This push is lost. It is not sent again.
+    /// 429: an allowance is used up, with the seconds the gateway asks to wait
+    /// (`Retry-After`), when it says. The push reached no phone.
+    Limited(String, Option<u32>),
+    /// The push did not get through for a reason that may pass: no network, no answer in time,
+    /// a fault at the gateway or at Apple.
+    Lost(Loss),
+    /// The push was refused for what it is. Sending it again would bring the same answer.
     Failed(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Loss {
+    pub why: String,
+    /// The request went out and nobody said what came of it, so the phone may have the push.
+    pub maybe: bool,
+    /// The seconds the gateway asks to wait, when it says.
+    pub after: Option<u32>,
+}
+
+impl SendResult {
+    fn lost(why: impl Into<String>, maybe: bool) -> SendResult {
+        SendResult::Lost(Loss { why: why.into(), maybe, after: None })
+    }
 }
 
 /// The body of `POST /v1/push`: the APNs payload as push.rs builds it, and what used to be
@@ -78,6 +96,7 @@ pub fn outcome(status: u16, body: &[u8], retry_after: Option<&str>) -> SendResul
         v.str(k).filter(|s| (1..=40).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
     };
     let code = word("error").unwrap_or("error");
+    let after = retry_after.and_then(|s| s.trim().parse::<u32>().ok());
     match status {
         200 => SendResult::Sent(word("apns_id").map(String::from)),
         202 if v.get("held").and_then(Value::as_bool) == Some(true) => {
@@ -86,16 +105,27 @@ pub fn outcome(status: u16, body: &[u8], retry_after: Option<&str>) -> SendResul
         // Every 401 of the gateway has exactly this `error`. A 401 from something in between
         // (a proxy, a sign-in page) says nothing about the secret.
         401 if v.str("error") == Some("unauthorized") => SendResult::Unauthorized,
-        401 => SendResult::Failed("something that is not the gateway answered 401".into()),
+        401 => SendResult::lost("something that is not the gateway answered 401", false),
         410 => SendResult::Gone(word("reason").unwrap_or("unregistered").into()),
         429 => {
-            let wait = retry_after.and_then(|s| s.parse::<u32>().ok()).map(|s| format!(", retry after {s} s")).unwrap_or_default();
-            SendResult::Limited(format!("the gateway is rate limiting (429{wait})"))
+            let wait = after.map(|s| format!(", retry after {s} s")).unwrap_or_default();
+            SendResult::Limited(format!("the gateway is rate limiting (429{wait})"), after)
         }
-        s => match word("reason") {
-            Some(reason) => SendResult::Failed(format!("gateway answered {s} {code}: {reason}")),
-            None => SendResult::Failed(format!("gateway answered {s} {code}")),
-        },
+        s => {
+            let why = match word("reason") {
+                Some(reason) => format!("gateway answered {s} {code}: {reason}"),
+                None => format!("gateway answered {s} {code}"),
+            };
+            // Apple's verdict on the push itself (400, 404, 405, 413) stays what it is. Any
+            // other fault behind a 5xx may pass.
+            let verdict = matches!(v.get("status").and_then(Value::as_u64), Some(400 | 404 | 405 | 413));
+            if s < 500 || verdict {
+                return SendResult::Failed(why);
+            }
+            // Only Apple's refusal, and the gateway's word that it failed before it asked Apple,
+            // say that the push went nowhere.
+            SendResult::Lost(Loss { why, maybe: !matches!(code, "apns_error" | "not_sent"), after })
+        }
     }
 }
 
@@ -181,8 +211,8 @@ async fn put_presence(d: &Device, tag: &str, ttl: u32) -> LeaseAnswer {
 /// Said once per run: a gateway refused a question that names its wait.
 static PLAIN_AGAIN_LOGGED: AtomicBool = AtomicBool::new(false);
 
-/// One request, no retry: a push that is late is worth less than the next one. The one
-/// exception is a question that names its wait (`record`, `fp`, the category with actions)
+/// One request, no retry here: what a lost push is worth is the relay's to say (a question
+/// waits in `Holds` and goes again; nothing else does). The one exception is a question that names its wait (`record`, `fp`, the category with actions)
 /// and gets a 400: a gateway from before those fields refuses it whole, so it goes once
 /// more as the question every gateway takes, without them. The phone then shows it with no
 /// actions, which is better than not at all. Whatever that second request brings stands.
@@ -208,8 +238,9 @@ async fn post_once(m: &PushMessage, d: &Device) -> (Option<u16>, SendResult) {
         ("Content-Type", "application/json".to_string()),
         ("User-Agent", USER_AGENT.to_string()),
     ];
+    let began = AtomicBool::new(false);
     let exchange = async {
-        let x = Exchange::open("POST", &url, &headers, Some(body.as_bytes())).await?;
+        let x = Exchange::open_noting("POST", &url, &headers, Some(body.as_bytes()), &began).await?;
         let (status, retry_after) = (x.status, x.header("retry-after").map(String::from));
         // An answer that isn't the gateway's small JSON still tells the status.
         let body = x.body(16 << 10).await.unwrap_or_default();
@@ -217,8 +248,8 @@ async fn post_once(m: &PushMessage, d: &Device) -> (Option<u16>, SendResult) {
     };
     match tokio::time::timeout(TIMEOUT, exchange).await {
         Ok(Ok(r)) => r,
-        Ok(Err(e)) => (None, SendResult::Failed(format!("could not reach the gateway: {e}"))),
-        Err(_) => (None, SendResult::Failed("the gateway did not answer in 10 s".into())),
+        Ok(Err(e)) => (None, SendResult::lost(format!("could not reach the gateway: {e}"), began.load(Ordering::Relaxed))),
+        Err(_) => (None, SendResult::lost("the gateway did not answer in 10 s", began.load(Ordering::Relaxed))),
     }
 }
 
@@ -293,7 +324,7 @@ mod tests {
         assert_eq!(outcome(401, br#"{"error":"unauthorized","message":"unknown secret"}"#, None), SendResult::Unauthorized);
         // A 401 that is not the gateway's own JSON is a fault on the way, not a verdict.
         for other in [&b""[..], b"<html>Sign in</html>", b"unauthorized", br#"{"error":"Unauthorized"}"#, br#"{"error":"forbidden"}"#, br#"{"message":"unauthorized"}"#, br#"["unauthorized"]"#] {
-            assert!(matches!(outcome(401, other, None), SendResult::Failed(_)), "{}", String::from_utf8_lossy(other));
+            assert!(matches!(outcome(401, other, None), SendResult::Lost(_)), "{}", String::from_utf8_lossy(other));
         }
         assert_eq!(
             outcome(410, br#"{"error":"unregistered","reason":"BadDeviceToken"}"#, None),
@@ -302,16 +333,21 @@ mod tests {
         assert_eq!(outcome(410, b"gone", None), SendResult::Gone("unregistered".into()));
         assert_eq!(
             outcome(429, br#"{"error":"rate_limited"}"#, Some("42")),
-            SendResult::Limited("the gateway is rate limiting (429, retry after 42 s)".into())
+            SendResult::Limited("the gateway is rate limiting (429, retry after 42 s)".into(), Some(42))
         );
         assert_eq!(
             outcome(502, br#"{"error":"apns_error","status":403,"reason":"InvalidProviderToken"}"#, None),
-            SendResult::Failed("gateway answered 502 apns_error: InvalidProviderToken".into())
+            SendResult::lost("gateway answered 502 apns_error: InvalidProviderToken", false)
         );
+        // Apple refused the push itself: the same push again would fare the same.
+        assert!(matches!(outcome(502, br#"{"error":"apns_error","status":400,"reason":"BadCollapseId"}"#, None), SendResult::Failed(_)));
+        assert!(matches!(outcome(503, b"", Some("30")), SendResult::Lost(Loss { after: Some(30), .. })));
         assert_eq!(outcome(413, br#"{"error":"payload_too_large"}"#, None), SendResult::Failed("gateway answered 413 payload_too_large".into()));
-        assert_eq!(outcome(500, b"<html>", None), SendResult::Failed("gateway answered 500 error".into()));
+        assert_eq!(outcome(500, b"<html>", None), SendResult::lost("gateway answered 500 error", true));
+        assert_eq!(outcome(500, br#"{"error":"not_sent"}"#, None), SendResult::lost("gateway answered 500 not_sent", false));
+        assert_eq!(outcome(500, br#"{"error":"internal_error"}"#, None), SendResult::lost("gateway answered 500 internal_error", true));
         // Free text from the other end stays out of the log.
-        assert_eq!(outcome(500, br#"{"error":"two words"}"#, None), SendResult::Failed("gateway answered 500 error".into()));
+        assert_eq!(outcome(500, br#"{"error":"two words"}"#, None), SendResult::lost("gateway answered 500 error", true));
         // A push the gateway held (its 202 for `hold_if_desk`) reached no phone: not Sent, so
         // nothing counts it as shown, and a held question stays held.
         assert_eq!(outcome(202, br#"{"held":true,"retry_after":60}"#, None), SendResult::Held(60));
@@ -419,9 +455,9 @@ mod tests {
         let (m, d) = (message(PushCategory::Blocked), phone(&base));
         assert_eq!(Sender::Gateway.send(&m, &d).await, SendResult::Unauthorized);
         assert_eq!(Sender::Gateway.send(&m, &d).await, SendResult::Gone("Unregistered".into()));
-        assert_eq!(Sender::Gateway.send(&m, &d).await, SendResult::Limited("the gateway is rate limiting (429, retry after 7 s)".into()));
-        assert_eq!(Sender::Gateway.send(&m, &d).await, SendResult::Failed("gateway answered 500 error".into()));
-        assert_eq!(Sender::Gateway.send(&m, &d).await, SendResult::Failed("gateway answered 502 apns_unreachable".into()));
+        assert_eq!(Sender::Gateway.send(&m, &d).await, SendResult::Limited("the gateway is rate limiting (429, retry after 7 s)".into(), Some(7)));
+        assert_eq!(Sender::Gateway.send(&m, &d).await, SendResult::lost("gateway answered 500 error", true));
+        assert_eq!(Sender::Gateway.send(&m, &d).await, SendResult::lost("gateway answered 502 apns_unreachable", true));
         assert_eq!(seen.lock().unwrap().len(), 5, "one request per push, no retry");
     }
 
@@ -432,7 +468,62 @@ mod tests {
         let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
         drop(l);
         let r = Sender::Gateway.send(&message(PushCategory::Notice), &phone(&base)).await;
-        assert!(matches!(&r, SendResult::Failed(why) if why.starts_with("could not reach the gateway")), "{r:?}");
+        assert!(matches!(&r, SendResult::Lost(l) if l.why.starts_with("could not reach the gateway") && !l.maybe), "{r:?}");
+    }
+
+    /// What a push to `base` that got no answer says of the phone: whether it may have it.
+    async fn may_have(base: &str) -> bool {
+        match Sender::Gateway.send(&message(PushCategory::Blocked), &phone(base)).await {
+            SendResult::Lost(l) => l.maybe,
+            r => panic!("{r:?}"),
+        }
+    }
+
+    /// A listener that does `then` with each connection.
+    async fn listener<F: std::future::Future<Output = ()> + Send + 'static>(then: fn(tokio::net::TcpStream) -> F) -> u16 {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((io, _)) = l.accept().await {
+                then(io).await;
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn a_push_whose_name_is_not_found_never_left() {
+        assert!(!may_have("https://gateway.invalid").await);
+    }
+
+    #[tokio::test]
+    async fn a_push_that_nobody_accepts_never_left() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        drop(l);
+        assert!(!may_have(&format!("https://127.0.0.1:{port}")).await);
+    }
+
+    #[tokio::test]
+    async fn a_push_whose_tls_fails_never_left() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        // It takes the hello and answers with what is not TLS.
+        let port = listener(|mut io| async move {
+            let _ = io.read(&mut [0u8; 4096]).await;
+            let _ = io.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
+        })
+        .await;
+        assert!(!may_have(&format!("https://127.0.0.1:{port}")).await);
+    }
+
+    #[tokio::test]
+    async fn a_push_that_went_out_and_got_no_answer_may_be_there() {
+        use tokio::io::AsyncReadExt;
+        let port = listener(|mut io| async move {
+            let _ = io.read(&mut [0u8; 65536]).await;
+        })
+        .await;
+        assert!(may_have(&format!("http://127.0.0.1:{port}")).await);
     }
 
     #[tokio::test]

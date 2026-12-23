@@ -49,6 +49,9 @@ impl Default for Identity {
     }
 }
 
+/// The code of an error that is not the server's.
+const LOCAL: &str = "client";
+
 #[derive(Clone, Debug)]
 pub struct RexError {
     pub code: String,
@@ -57,7 +60,12 @@ pub struct RexError {
 
 impl RexError {
     pub fn local(m: impl Into<String>) -> RexError {
-        RexError { code: "client".into(), message: m.into() }
+        RexError { code: LOCAL.into(), message: m.into() }
+    }
+
+    /// True when the server did not answer: no connection, or no answer in time.
+    pub fn is_local(&self) -> bool {
+        self.code == LOCAL
     }
 }
 

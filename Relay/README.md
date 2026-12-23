@@ -240,7 +240,9 @@ process runs as this user's SID (in the user's session, or in session 0 as the p
 `%LOCALAPPDATA%\Pteron Beacon`, made for this user alone.
 
 Pushes name the server by its Tailscale HTTPS URL, read from `session.bootstrap`, because that's
-how Pteron knows it.
+how Pteron knows it. When it changes, or Tailscale comes up after Beacon connected
+(`tailscale_status_changed`), Beacon reads it again from `server.status`, and what it holds takes
+the new name. Without one the server keeps the last name it had (`questions.json`).
 
 ## Running in the background
 
@@ -837,14 +839,17 @@ What the gateway's answer to a push does:
   registration stays. A second such answer at least 60 s after the first removes it, as for
   `410`. A `200` in between starts the count over. Any other `401` (a proxy, a sign-in page)
   counts for nothing.
-- `429`, `5xx` or a network error: that one push is lost; Beacon logs a line and does not
-  send it again. A request has 10 seconds.
+- `429`, `5xx` or a network error: a question is kept and goes later ("Questions that go
+  later"); any other push is lost, with a line in the log. A request has 10 seconds.
+- Any other refusal (`400`, `413`, Apple's verdict on the push itself): the push is lost.
 
 A phone whose registration was removed is not left without pushes in silence: its next
 `push_presence` or `helper_status` answers `"registered": false`, and registering the refused
 secret again fails with `secret_dropped`, so the app mints a new secret and registers again.
-Neither a secret nor the text of a push is written to the log, and no action's result or
-error carries any part of a secret.
+Neither a secret nor the text of a push, a question or a desktop notification is written to the
+log (a dry run shows its pushes), and no action's result or error carries any part of a secret.
+On macOS and Linux the log file has mode 0600, and one from before that is changed when Beacon
+opens it; on Windows its folder is this user's alone.
 
 The first time a phone registers, the computer shows one desktop notification: "Pteron
 connected", "<device name> can now open your sessions on this computer." It shows once per
@@ -1614,7 +1619,7 @@ key; anything unknown means not at the desk:
 | `done` / `error`, otherwise | push (passive) | dropped | dropped |
 | desktop notification | push | dropped | dropped |
 | test notification | push | push | push |
-| Pteron in front (a live claim, below) | skip | skip | skip |
+| Pteron in front (a live claim, below) | a question is **held** until the claim ends, anything else skipped | the same | the same |
 
 A question held for a desk elsewhere is asked about again once a minute per phone and server
 (the push itself, with `hold_if_desk` once more: a **probe**). Held again, it waits on; sent,
@@ -1623,8 +1628,9 @@ Beacon can't ask names no desk, so its probe is sent.
 
 A held question stops being held when its agent moves on (works, idles, finishes, its record
 is removed, the pane closes), when the phone is paused or unregistered, or when it is sent. One
-that could not be sent (rate limit, no network) stays held and is tried again 30 s later; so
-does one for a phone whose app is in front then, which goes once the app has left the front.
+that could not be sent (rate limit, no network) stays held and is tried again as "Questions
+that go later" says; one for a phone whose app is in front then goes once the app has left the
+front.
 Questions read back from `parked.json` at start are watched from then on, before Rex is
 reached, so their 10 minutes hold whatever Rex does.
 
@@ -1634,6 +1640,39 @@ The sends that end a hold (10 minutes, this computer's desk going, sleep, a `don
 replaces a question) are never holdable anywhere, so a desk that wrongly looks present
 (Screen Sharing, a mouse jiggler, someone else at the Mac) delays a question by 10 minutes at
 most.
+
+### Questions that go later
+
+A fresh question that does not get through (no network, `429`, `5xx`, Beacon's own rate limit),
+and one asked while Pteron is in front, is held in `parked.json` too (`later`). Rex may not know
+yet that a phone in front has lost its network, so "in front" only delays a question. It is sent
+at the next look, when the claim has ended, the phone's wait is over and nobody is at a desk that
+shows the server.
+
+- **Only while the agent waits.** It is dropped as any held question is, is replaced by a newer
+  question of its pane, and is dropped an hour after it was asked. Right before it goes, Beacon
+  reads its pane and compares record and fingerprint: only that very question goes, and without
+  an answer from Rex it stays held.
+- **The wait is the phone's**, not the question's (`Holds::failed`): 15 s after the first
+  failure, doubled each time up to 5 minutes, each up to half as long again at random, or what
+  `Retry-After` asks (and up to half as long again). One question is tried when it is over; if that fails the
+  others wait with it. So a gateway that is down gets at most one retry per phone and wait. After
+  a `429` a fresh question waits as well. The waits are in memory: a restart tries once.
+- **No second alert.** Every send of a question has the same collapse id, so a later one takes
+  the first one's place. When nobody said what came of the first (a request that went out and got
+  no answer, a `5xx` that doesn't say), the phone may have it, and the later one has no sound
+  (`maybe`). The price is that a first one that was truly lost arrives silent. The later one
+  sounds like a first alert when the first surely reached no phone: the request never left (DNS,
+  connect, TLS), Beacon's own rate limit, a `429`, or a gateway that says so (`apns_error`,
+  `not_sent`).
+- **Not for** a paused or unregistered phone, or one whose secret the gateway refuses.
+
+**Asked while Beacon was away.** After each connect Beacon reads every pane's status once
+(`Relay::catch_up`) and sends the questions it has never seen. `questions.json` notes every
+question that came to it, by pane, record and fingerprint, whatever became of it, so a restart or
+an update repeats none. The first time it reads a server (that file is new, lost or damaged, or
+the computer is), it can't tell and stays silent. Nothing is sent for an agent that finished
+meanwhile.
 
 **Leases** (`src/presence.rs`). While someone is at this computer, Beacon holds a lease at the
 gateway of each phone that has a presence key, for each Rex desktop app that runs here (its tag
@@ -1678,6 +1717,9 @@ dry run:
   don't; one Rex can't answer for stays held. Times are counted on both the wall clock and a
   monotonic one, and the longer count wins; a wall clock set back makes a wait over. So no clock
   change or missed sleep lengthens a hold.
+- `questions.json`: per server (by the address Beacon connects to), its last known Tailscale
+  address and the questions that came to Beacon and still wait: pane, record id, fingerprint. No
+  words.
 - `delivered.json`: per phone and pane, what was last sent (category, record id, collapse id),
   at most 512 entries, the oldest out. An entry changes when something new is sent for the pane
   (a `done` replaces its question), and goes when its record is removed or the pane closes. An
@@ -1721,7 +1763,7 @@ for real; nothing else does. `--idle-away`, `--client-name`, `--session`, `--des
   window gets one trailing push when the window ends, and only if it's still blocked then.
 - **Done / error:** pushed on entering the state, once per block and state per 30 s.
 - **Notifications:** identical title and body from the same block within 30 s are dropped.
-- **Rate limit:** per device, a burst of 10, then 10 per minute.
+- **Rate limit:** per device, a burst of 10, then 10 per minute. A question past it waits.
 - Re-reports of an unchanged state never push.
 
 ## Verify by hand
