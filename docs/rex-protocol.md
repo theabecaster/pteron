@@ -287,7 +287,7 @@ block. `BlockCall` sends it as `block.method` instead, with the short name in `m
 plugin is unloaded. Checked at revisions 24, 40 and 47: `size`, `resize`, `write`, `format`,
 `blob_read`, `title` and the data stream, with its snapshot. `input_mode`, `ports` and `list_dir`
 answer `method_not_found`. The viewer and the browser draw nothing until their first `resize`,
-which fit mode sends.
+one to the size they already have included, so fit mode always sends it to them.
 
 ## Pairing codes
 

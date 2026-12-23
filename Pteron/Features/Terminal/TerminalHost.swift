@@ -2161,7 +2161,9 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// stream is live and has reported since its last fresh start. Nil otherwise, and then a
     /// claim's resize is always sent (`FitResize.sends`).
     private var reportedSize: (cols: Int, rows: Int)? {
-        FitResize.reported(serverSize, said: serverSizeReported, live: stream.isLive)
+        // A file viewer draws nothing until its first resize, even one to the size it already says.
+        guard BlockCall.isShell(creator: stream.creator) else { return nil }
+        return FitResize.reported(serverSize, said: serverSizeReported, live: stream.isLive)
     }
 
     /// One cell's size in points at the current font.

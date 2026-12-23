@@ -281,6 +281,7 @@ extension ServerConnection {
             try? await Task.sleep(nanoseconds: UInt64(Self.coalesce * 1_000_000_000))
             guard let self else { return }
             let blocks = self.droppedBlocks.map { (session: $0.value, block: $0.key) }
+                .filter { self.blockInfo(session: $0.session, block: $0.block).map(self.drawsAsTerminal) != false }
             self.droppedBlocks = [:]
             self.droppedBlocksTask = nil
             await self.loadMeta(blocks)
