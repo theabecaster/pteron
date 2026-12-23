@@ -490,9 +490,6 @@ struct BoardRing: View {
     let diameter: CGFloat
     let still: Bool
 
-    @State private var turning = false
-    @State private var breathing = false
-
     private var line: CGFloat { max(3, diameter * 0.075) }
 
     var body: some View {
@@ -519,17 +516,10 @@ struct BoardRing: View {
                     .rotationEffect(.degrees(-90))
                     .animation(.easeInOut(duration: 0.4), value: p)
             } else {
-                Circle().trim(from: 0, to: 0.28)
-                    .stroke(color, style: style)
-                    .rotationEffect(.degrees(turning && !still ? 270 : -90))
-                    .animation(still ? nil : .linear(duration: 6).repeatForever(autoreverses: false), value: turning)
-                    .onAppear { turning = true }
+                MovingRing(motion: .turn, color: color, line: line, still: still)
             }
         case "blocked":
-            Circle().stroke(color, lineWidth: line)
-                .opacity(breathing && !still ? 0.4 : 1)
-                .animation(still ? nil : .easeInOut(duration: 1.8).repeatForever(autoreverses: true), value: breathing)
-                .onAppear { breathing = true }
+            MovingRing(motion: .breathe, color: color, line: line, still: still)
         case "done", "error":
             Circle().stroke(color, lineWidth: line)
         default:
@@ -554,5 +544,100 @@ struct BoardRing: View {
                 .overlay(Circle().strokeBorder(ground, lineWidth: max(1.5, d * 0.1)))
                 .offset(x: d * 0.18, y: d * 0.18)
         }
+    }
+}
+
+/// The ring's endless motions: the working arc's turn (6 s) and the waiting ring's breath (1.8 s
+/// each way). Core Animation runs them in the render server; as SwiftUI animations the app worked
+/// on every frame for as long as the board stood there.
+private struct MovingRing: UIViewRepresentable {
+    enum Motion { case turn, breathe }
+    let motion: Motion
+    let color: Color
+    let line: CGFloat
+    let still: Bool
+
+    func makeUIView(context: Context) -> RingView { RingView(motion: motion) }
+    func updateUIView(_ view: RingView, context: Context) {
+        view.set(color: UIColor(color).resolvedColor(with: view.traitCollection).cgColor, line: line, still: still)
+    }
+
+    final class RingView: UIView {
+        private let motion: Motion
+        private let ring = CAShapeLayer()
+        private var still = true
+
+        init(motion: Motion) {
+            self.motion = motion
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+            ring.fillColor = nil
+            ring.lineCap = motion == .turn ? .round : .butt
+            ring.strokeEnd = motion == .turn ? 0.28 : 1
+            layer.addSublayer(ring)
+        }
+
+        required init?(coder: NSCoder) { fatalError("not used") }
+
+        func set(color: CGColor, line: CGFloat, still: Bool) {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            ring.strokeColor = color
+            ring.lineWidth = line
+            CATransaction.commit()
+            guard still != self.still else { return }
+            self.still = still
+            move()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            ring.bounds = CGRect(origin: .zero, size: bounds.size)
+            ring.position = CGPoint(x: bounds.midX, y: bounds.midY)
+            let side = min(bounds.width, bounds.height)
+            // From the top, clockwise.
+            ring.path = CGPath.ring(center: CGPoint(x: bounds.midX, y: bounds.midY), radius: side / 2)
+            CATransaction.commit()
+        }
+
+        /// A layer that leaves the window loses its animations.
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            move()
+        }
+
+        private func move() {
+            ring.removeAllAnimations()
+            guard !still, window != nil else { return }
+            let a: CABasicAnimation
+            switch motion {
+            case .turn:
+                a = CABasicAnimation(keyPath: "transform.rotation.z")
+                a.fromValue = 0
+                a.toValue = 2 * Double.pi
+                a.duration = 6
+            case .breathe:
+                a = CABasicAnimation(keyPath: "opacity")
+                a.fromValue = 1
+                a.toValue = 0.4
+                a.duration = 1.8
+                a.autoreverses = true
+                a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            }
+            a.repeatCount = .infinity
+            // Kept through the background, where the system would take it away.
+            a.isRemovedOnCompletion = false
+            ring.add(a, forKey: "motion")
+        }
+    }
+}
+
+private extension CGPath {
+    static func ring(center: CGPoint, radius: CGFloat) -> CGPath {
+        let p = CGMutablePath()
+        p.addArc(center: center, radius: max(radius, 0), startAngle: -.pi / 2, endAngle: 1.5 * .pi, clockwise: false)
+        return p
     }
 }

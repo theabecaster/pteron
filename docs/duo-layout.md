@@ -188,7 +188,8 @@ SDK (iOS 27.1+): `UITraitCollection.verticalBarEdge`, SwiftUI `EnvironmentValues
   - **Around it.** No toast shows over the board; pushes are unchanged. Waiting agents' toasts
     are dropped (the board lists them); programs' notices wait and show as one toast after it. The screen stays awake
     while it shows, except in Low Power Mode, and the idle timer is given back when it goes or
-    the app leaves the foreground. Reduce Motion holds the rings still, Reduce Transparency
+    the app leaves the foreground. The rings turn and breathe in Core Animation (`MovingRing`), so a
+    board that stands there costs the app no work per frame. Reduce Motion holds the rings still, Reduce Transparency
     removes the glow, and VoiceOver reads the headline, then one button per tile.
   - **Reorder** (`BoardOrderThrottle`). Agents that change state quickly reorder the tiles at
     most once a second, with a spring; a tile that comes or goes fades at once.
