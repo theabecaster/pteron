@@ -1650,8 +1650,9 @@ at the next look, when the claim has ended, the phone's wait is over and nobody 
 shows the server.
 
 - **Only while the agent waits.** It is dropped as any held question is, is replaced by a newer
-  question of its pane, and is dropped an hour after it was asked. It goes only while Beacon is
-  connected to its server and has compared what is held with what waits there.
+  question of its pane, and is dropped an hour after it was asked. Right before it goes, Beacon
+  reads its pane and compares record and fingerprint: only that very question goes, and without
+  an answer from Rex it stays held.
 - **The wait is the phone's**, not the question's (`Holds::failed`): 15 s after the first
   failure, doubled each time up to 5 minutes, each up to half as long again at random, or what
   `Retry-After` asks (and up to half as long again). One question is tried when it is over; if that fails the

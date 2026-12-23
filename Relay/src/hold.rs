@@ -464,9 +464,23 @@ impl Holds {
         self.quiet.insert(device_id.into(), Quiet { times, at: now, wait, limited });
     }
 
-    /// The gateway answered for this phone: nothing waits any more.
-    pub fn reached(&mut self, device_id: &str) {
+    /// The gateway took a push for this phone: nothing waits any more, unless an allowance is
+    /// used up. That wait was asked for, and other pushes that still pass don't end it.
+    pub fn reached(&mut self, device_id: &str, now: Moment) {
+        if !self.limited(device_id, now) {
+            self.quiet.remove(device_id);
+        }
+    }
+
+    /// The wait is over, whatever it was.
+    #[cfg(test)]
+    pub fn no_wait(&mut self, device_id: &str) {
         self.quiet.remove(device_id);
+    }
+
+    /// Whether this phone's question is still held.
+    pub fn holds(&self, p: &Parked) -> bool {
+        self.parked.iter().any(|q| q.device_id == p.device_id && q.intent == p.intent)
     }
 
     /// The seconds this phone's held questions still wait, or None.
@@ -990,13 +1004,17 @@ mod tests {
             t += want;
             assert_eq!(h.waits(PHONE, at(t)), None);
         }
-        h.reached(PHONE);
+        h.reached(PHONE, at(t));
         h.failed(PHONE, at(t), None, false, 1.0);
         assert_eq!(h.waits(PHONE, at(t)), Some(22.5), "from the start again, up to half as long again");
         // What the gateway asks for wins when it is longer.
         h.failed(PHONE, at(t), Some(900.0), true, 0.0);
         assert_eq!(h.waits(PHONE, at(t)), Some(900.0));
         assert!(h.limited(PHONE, at(t)) && !h.limited(PHONE, at(t + 900.0)));
+        h.reached(PHONE, at(t + 1.0));
+        assert!(h.limited(PHONE, at(t + 1.0)), "another push that passed does not end it");
+        h.reached(PHONE, at(t + 900.0));
+        assert_eq!(h.waits(PHONE, at(t)), None);
     }
 
     #[test]
