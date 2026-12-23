@@ -462,7 +462,7 @@ private struct MoreTile: View {
             .minimumScaleFactor(0.6)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(theme.chrome.tertiary, style: StrokeStyle(lineWidth: 1, dash: [5, 4])))
+                .strokeBorder(theme.chrome.mark, style: StrokeStyle(lineWidth: 1, dash: [5, 4])))
             .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
         .buttonStyle(BoardTileStyle())

@@ -542,6 +542,11 @@ the scanner opens) and `PairingModel` (`State/Pairing.swift`) takes it from ther
   `NetworkWatch` reports the tailnet up (`PairingProblem.offTailnet`); a tailnet name not found
   while on a tailnet is another Tailscale account. Out of range and can't-find never offer Add
   Anyway. A refusal and a guessed address that isn't there offer Scan Code.
+- A typed address may be mistyped (`PairingCode.Candidate.typed`), so its two not-reached cards
+  also say to check the address, and the one off the tailnet offers Try Again beside Get Tailscale
+  (`typedOffTailnet`, `typedNotFound`).
+- An address that can't be one keeps Add dimmed, and the section's footer says why
+  (`ServerConfig.addressProblem`) once no key was typed for 1.5 s, or on leaving the field.
 - An address typed in Settings → Add Computer takes the same path from step 2
   (`AppModel.preparePairing(typed:name:)`), in that page's own pairing sheet.
   `AppModel.startPairing(prefilled:name:guessed:)` starts at step 2 for an address that didn't

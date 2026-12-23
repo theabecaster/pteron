@@ -29,8 +29,8 @@ public struct GlanceColors: Sendable {
     public var canvas: Color { bg.mix(with: toward, by: GlancePalette.Mix.canvas(dark: palette.isDark)) }
     /// The tiles.
     public var sidebar: Color { bg.mix(with: toward, by: GlancePalette.Mix.sidebar(dark: palette.isDark)) }
-    public var secondary: Color { fg.opacity(GlancePalette.Mix.secondary) }
-    public var tertiary: Color { fg.opacity(GlancePalette.Mix.tertiary) }
+    public var secondary: Color { fg.opacity(palette.textContrast.secondary) }
+    public var tertiary: Color { fg.opacity(palette.textContrast.tertiary) }
 
     public var blocked: Color { Color(glanceHex: palette.ansi(3)) }
     public var error: Color { Color(glanceHex: palette.ansi(1)) }

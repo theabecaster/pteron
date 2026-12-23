@@ -181,6 +181,79 @@ final class KeyboardFocusHostTests: XCTestCase {
         XCTAssertFalse(b.term.isFirstResponder)
     }
 
+    /// The sidebar's drawer over the pane: the keyboard goes, and is back when the drawer goes
+    /// without another tab picked.
+    func testTheDrawerPutsTheKeyboardAwayAndBringsItBack() async throws {
+        hardware = false
+        let a = makeHost()
+        a.isActive = true
+        a.focusKeyboard()
+        try XCTSkipUnless(a.term.isFirstResponder, "the test host gave no first responder")
+
+        a.setUnderDrawer(true)
+        XCTAssertFalse(a.term.isFirstResponder)
+        // A sheet from the drawer (Settings) comes and goes: the drawer is still there.
+        a.coverChanged(covered: true)
+        a.coverChanged(covered: false)
+        await settle()
+        XCTAssertFalse(a.term.isFirstResponder, "the drawer still covers the pane")
+        a.setUnderDrawer(false)
+        await settle()
+        XCTAssertTrue(a.keyboardUp)
+
+        // Another tab was picked: down, and a later cover doesn't raise it.
+        a.setUnderDrawer(true)
+        a.setUnderDrawer(false, restore: false)
+        await settle()
+        XCTAssertFalse(a.term.isFirstResponder)
+        a.coverChanged(covered: true)
+        a.coverChanged(covered: false)
+        await settle()
+        XCTAssertFalse(a.term.isFirstResponder)
+
+        // Down as the drawer came: down when it goes.
+        a.setUnderDrawer(true)
+        XCTAssertFalse(a.drawerTookKeyboard)
+        a.setUnderDrawer(false)
+        await settle()
+        XCTAssertFalse(a.term.isFirstResponder)
+    }
+
+    /// Compose's field had the keyboard: it is the one that gets it back, draft and all.
+    func testTheDrawerGivesTheKeyboardBackToCompose() async throws {
+        hardware = false
+        let a = makeHost()
+        a.isActive = true
+        a.focusKeyboard()
+        a.openCompose()
+        await settle()
+        try XCTSkipUnless(a.composeHoldsKeyboard, "the test host gave compose no keyboard")
+        a.keyBar.compose.field.text = "half a mess"
+        a.setUnderDrawer(true)
+        XCTAssertFalse(a.composeHoldsKeyboard || a.term.isFirstResponder)
+        a.setUnderDrawer(false)
+        await settle()
+        XCTAssertTrue(a.composeHoldsKeyboard)
+        XCTAssertEqual(a.keyBar.compose.field.text, "half a mess")
+    }
+
+    /// Text an input method is still composing would be cut short: the keyboard stays.
+    func testTheDrawerLeavesTheKeyboardToMarkedText() async throws {
+        hardware = false
+        let a = makeHost()
+        a.isActive = true
+        a.focusKeyboard()
+        a.openCompose()
+        await settle()
+        try XCTSkipUnless(a.composeHoldsKeyboard, "the test host gave compose no keyboard")
+        a.keyBar.compose.field.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0))
+        a.setUnderDrawer(true)
+        XCTAssertTrue(a.composeHoldsKeyboard)
+        XCTAssertNotNil(a.keyBar.compose.field.markedTextRange)
+        a.setUnderDrawer(false)
+        XCTAssertTrue(a.composeHoldsKeyboard)
+    }
+
     /// Setup Guide from Settings: the sheet over the pane goes as the guide comes, and the pane
     /// must not take the keyboard back in between, with a hardware keyboard or without.
     func testThePaneUnderTheSetupGuideGivesTheKeyboardUpUntilTheGuideGoes() async throws {

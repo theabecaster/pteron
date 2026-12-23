@@ -61,13 +61,19 @@ SDK (iOS 27.1+): `UITraitCollection.verticalBarEdge`, SwiftUI `EnvironmentValues
   things went.
 - **A cold launch opens on its tab.** In a narrow window (the folded Duo) the drawer starts
   closed, so the tab viewed last shows (`SidebarState.launchHold`). Only at a process start in
-  sidebar mode, and only with a tab to show: the tab viewed last on a computer still added, or
-  the `-autoOpen` session's. It is decided from saved state when the model is made
+  sidebar mode, and only with a tab to show: the tab viewed last on a computer still added, the
+  sample computer's when it is the only computer (its tabs are never saved), or the `-autoOpen`
+  session's. It is decided from saved state when the model is made
   (`AppModel.launchHold`), so the first frame already has it, and only the first window takes
   it: not a scene the system rebuilds, a return from the background or tab mode. Only the
   drawer: beside the tab the sidebar shows as at any launch. Never saved. The first change to the
   sidebar ends it, and so does the window turning wide, where the sidebar makes room in the
   unfold's own layout, with no slide first, so the panes are resized once.
+- **The drawer and the keyboard.** The software keyboard goes away as the drawer comes over the
+  pane and is back as it was (terminal, Compose or find) when the drawer goes, unless another tab
+  was picked (`TerminalHost.setUnderDrawer`). It stays up over marked text and dictation, which it
+  would cut short, and a hardware keyboard's key bar stays as it is. Beside the tab the sidebar
+  leaves the keyboard alone.
 - **Resize and collapse.** Drag the sidebar's edge: 200 pt to half the window inline, up to 85% as a
   drawer. It snaps to 260 pt and, inline, to the crease. Let go under 140 pt and it collapses. The
   width is remembered per posture. The toggle button, the Show/Hide Sidebar command and a swipe from

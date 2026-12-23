@@ -105,7 +105,7 @@ or agents change; a title or directory change doesn't rebuild it.
 ## The commands
 
 The Rex Mac app's palette ("Mac Actions" in Rex's docs) as far as the phone runs it: its groups in
-its order (Window, App, Session, Host, Tab, Pane, Keys, Find, View), and its order inside each
+its order (Window, App, Session, Computer, Tab, Pane, Keys, Find, View), and its order inside each
 (`MacPalette`). The empty commands list shows them so, after Recent; ports, then the server's
 Lua actions, come after. Each row shows the key the keymap runs it with (the user's init.lua
 wins); the keys below are the defaults the app sends, which are the Mac's.
@@ -118,7 +118,7 @@ wins); the keys below are the defaults the app sends, which are the Mac's.
 | Session | Next Session, Previous Session | | a session lies that way, in sidebar order across computers; no wrap |
 | Session | Rename Session…, Close Session | | a tab is on screen (the sidebar's alert and question) |
 | Session | Undo Close | ⇧⌘T | the computer can undo (revision 20) and is online (below) |
-| Host | Add Computer… | | always (Settings → Add Computer) |
+| Computer | Add Computer… | | always (Settings → Add Computer) |
 | Tab | New Tab | ⌘T | always |
 | Tab | Close Tab | ⌥⌘W | a tab |
 | Tab | Close Other Tabs | | the session has another tab (always asks) |

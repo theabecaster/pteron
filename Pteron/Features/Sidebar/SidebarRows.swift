@@ -402,20 +402,25 @@ struct WindowStatusBadge: View {
         #if DEBUG
         let _ = RenderCount.bump(.statusLeaves)
         #endif
-        let status = server.windowStatus(window)
         if showsProgress {
-            switch TabBadge.of(status: status?.state, progress: bars(status?.state)) {
+            switch Self.badge(window, server: server) {
             case .status(let state): StatusBadge(state: state, theme: theme)
             case .ring(let p): ProgressRing(progress: p, theme: theme)
             }
         } else {
-            StatusBadge(status: status, theme: theme)
+            StatusBadge(status: server.windowStatus(window), theme: theme)
         }
+    }
+
+    /// The tab's status, or a program's progress where no agent reports one.
+    static func badge(_ window: WindowInfo, server: ServerConnection) -> TabBadge {
+        let state = server.windowStatus(window)?.state
+        return TabBadge.of(status: state, progress: bars(window, server, state))
     }
 
     /// The bars of the panes that report no agent status. Read only when no agent status
     /// outranks them, so a working agent's tab doesn't observe its panes' bars at all.
-    private func bars(_ state: String?) -> [TermProgress] {
+    private static func bars(_ window: WindowInfo, _ server: ServerConnection, _ state: String?) -> [TermProgress] {
         if state == "blocked" || state == "error" || state == "working" { return [] }
         return window.allBlocks.compactMap { b in
             guard server.meta[b.id]?.statuses.isEmpty ?? true else { return nil }

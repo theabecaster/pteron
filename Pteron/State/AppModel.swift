@@ -473,7 +473,7 @@ final class AppModel {
     /// it is never `guessed`: a failed check keeps its offers. A blank name comes from the address.
     func preparePairing(typed url: URL, name: String) {
         let typed = name.trimmingCharacters(in: .whitespaces)
-        pairingStart = PairingStart(candidate: PairingCode.Candidate(url: url, guessed: false),
+        pairingStart = PairingStart(candidate: PairingCode.Candidate(url: url, guessed: false, typed: true),
                                     name: typed.isEmpty ? ServerConfig.name(for: url) : typed)
     }
     /// The sample computer's code, typed in Settings → Add Computer or opened as a link: its card,
@@ -1696,6 +1696,8 @@ final class AppModel {
     /// viewed last, on a computer still added. With nothing (no computers, the first run), no.
     static func launchHasTab(last: Selection?, servers: [UUID], autoOpen: Bool) -> Bool {
         if autoOpen { return !servers.isEmpty }
+        // The sample's tabs are never remembered, but alone it always has one to show.
+        if servers == [SampleComputer.id] { return true }
         guard let last else { return false }
         return servers.contains(last.serverID)
     }

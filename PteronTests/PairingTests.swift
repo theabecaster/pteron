@@ -359,6 +359,43 @@ struct PairingTests {
         #expect(rig.probed.count == 2)
     }
 
+    /// An address typed by hand may be mistyped: its cards say to check it, and Try Again is there
+    /// off the tailnet too.
+    @Test func aTypedAddressThatIsNotFoundSaysToCheckIt() async throws {
+        let url = try #require(URL(string: "https://studoi-rex.tail1234.ts.net"))
+        let typed = PairingCode.Candidate(url: url, guessed: false, typed: true)
+        let off = Rig(servers: [])
+        off.onTailnet = false
+        off.answers = [ConnectionProblem(kind: .hostNotFound, detail: "d"), ConnectionProblem(kind: .hostNotFound, detail: "d")]
+        off.model.start(typed, name: "studoi")
+        await off.settle()
+        #expect(off.model.step == .problem(url, .typedOffTailnet))
+        #expect(PairingProblem.typedOffTailnet.message.contains("Check the address"))
+        #expect(PairingProblem.typedOffTailnet.offered(onTailnet: false) == [.getTailscale, .tryAgain])
+        #expect(PairingProblem.typedOffTailnet.offered(onTailnet: true) == [.tryAgain])
+        off.model.tryAgain()
+        await off.settle()
+        #expect(off.probed == [url, url], "one check per tap")
+
+        let on = Rig(servers: [])
+        on.onTailnet = true
+        on.answers = [ConnectionProblem(kind: .hostNotFound, detail: "d")]
+        on.model.start(typed, name: "studoi")
+        await on.settle()
+        #expect(on.model.step == .problem(url, .typedNotFound("studoi")))
+        #expect(PairingProblem.typedNotFound("studoi").message.hasPrefix("Check the address."))
+        #expect(PairingProblem.typedNotFound("studoi").actions == [.tryAgain])
+    }
+
+    /// Settings, Add Computer: what an address that can't be used says, and when nothing is wrong.
+    @Test func anAddressThatCannotBeUsedSaysWhy() {
+        #expect(ServerConfig.addressProblem("hello world") == "An address has no spaces. It looks like studio-rex.your-tailnet.ts.net.")
+        #expect(ServerConfig.addressProblem("ftp://studio")?.hasPrefix("That's not an address") == true)
+        for fine in ["", "  ", "h", "https:/", "https://", "studio-rex.tail1234.ts.net", " studio.local ", "http://127.0.0.1:8765"] {
+            #expect(ServerConfig.addressProblem(fine) == nil, "\(fine)")
+        }
+    }
+
     /// Which card a failed check gets, for each case the owner named.
     @Test func thePostScanCardForEachCase() async throws {
         let url = try #require(URL(string: "https://studio-rex.tail1234.ts.net"))
@@ -718,7 +755,7 @@ struct PairingTests {
         let model = AppModel(prefs: Prefs(defaults: defaults), connect: false)
         let typed = try #require(ServerConfig.url(from: "http://127.0.0.1:8765"))
         model.preparePairing(typed: typed, name: "  ")
-        #expect(model.pairingStart == AppModel.PairingStart(candidate: .init(url: typed, guessed: false), name: ServerConfig.name(for: typed)))
+        #expect(model.pairingStart == AppModel.PairingStart(candidate: .init(url: typed, guessed: false, typed: true), name: ServerConfig.name(for: typed)))
         #expect(!model.showPairing, "Settings' own sheet presents it")
         model.preparePairing(typed: typed, name: " Desk ")
         #expect(model.pairingStart?.name == "Desk")

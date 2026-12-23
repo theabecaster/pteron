@@ -27,6 +27,9 @@ public struct GlancePalette: Codable, Equatable, Sendable {
 
     public var isDark: Bool { appearance != "light" }
 
+    /// The foreground's opacity for secondary and tertiary text.
+    public var textContrast: TextContrast { TextContrast(bg: bg, fg: fg, dark: isDark) }
+
     /// An ANSI color, or the foreground where the theme has none at that index.
     public func ansi(_ i: Int) -> String { ansi.indices.contains(i) ? ansi[i] : fg }
 
@@ -44,9 +47,8 @@ public struct GlancePalette: Codable, Equatable, Sendable {
         public static func canvas(dark: Bool) -> Double { dark ? 0.28 : 0.08 }
         /// The sidebar color, which the tiles use.
         public static func sidebar(dark: Bool) -> Double { dark ? 0.18 : 0.04 }
-        /// The foreground's opacity for secondary and tertiary text.
-        public static let secondary = 0.55
-        public static let tertiary = 0.35
+        /// A selected row: the foreground's opacity over what is under it.
+        public static func rowSelected(dark: Bool) -> Double { dark ? 0.12 : 0.10 }
     }
 
     /// Red, green and blue from `#rgb` or `#rrggbb`, each 0...1. Black for anything else.

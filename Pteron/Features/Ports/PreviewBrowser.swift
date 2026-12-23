@@ -1033,7 +1033,7 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
         if let file = downloads.removeValue(forKey: ObjectIdentifier(download)) {
             try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
         }
-        Notice.shared.show("Couldn't download that file.", style: .neutral)
+        Notice.shared.show(Messages.downloadFailed, style: .neutral)
     }
 }
 

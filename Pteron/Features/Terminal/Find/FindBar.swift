@@ -84,9 +84,9 @@ final class FindBarContent: UIView, UITextFieldDelegate {
         field.keyboardAppearance = t.isDark ? .dark : .light
         field.textColor = t.uiFG
         field.tintColor = t.uiCursor
-        field.attributedPlaceholder = NSAttributedString(string: "Find", attributes: [.foregroundColor: t.uiFG.withAlphaComponent(0.45)])
-        icon.tintColor = t.uiFG.withAlphaComponent(0.6)
-        countLabel.textColor = t.uiFG.withAlphaComponent(0.55)
+        field.attributedPlaceholder = NSAttributedString(string: "Find", attributes: [.foregroundColor: t.chrome.uiTertiary])
+        icon.tintColor = t.chrome.uiSecondary
+        countLabel.textColor = t.chrome.uiSecondary
         nextButton.tintColor = t.uiFG
         previousButton.tintColor = t.uiFG
         doneButton.tintColor = t.uiFG

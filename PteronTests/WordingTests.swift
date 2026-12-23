@@ -22,6 +22,13 @@ import Testing
         return (model, s)
     }
 
+    /// A card in All Tabs is read by its name and state, not by its terminal text.
+    @Test func aTabCardIsReadByNameThenState() {
+        #expect(TabCard.spoken(title: "build", badge: .status("blocked"), panes: 1) == "build, Waiting for you")
+        #expect(TabCard.spoken(title: "build", badge: .status("working"), panes: 3) == "build, Working, 3 panes")
+        #expect(TabCard.spoken(title: "~/web-app", badge: .status(nil), panes: 1) == "~/web-app")
+    }
+
     // MARK: Errors in words
 
     /// Whatever the server answered, the user reads what happened, worded by the app: never the

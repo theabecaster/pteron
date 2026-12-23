@@ -173,6 +173,32 @@ struct ComposeTests {
         #expect(slots.slot(for: a).text.isEmpty)
     }
 
+    /// Compose's text follows the text size; at the default size and below, the card is the one
+    /// it always was.
+    @Test func theCardGrowsOnlyForLargeText() {
+        #expect(ComposeCard.font(compact: false, category: .large) == .systemFont(ofSize: 17))
+        for category in [UIContentSizeCategory.extraSmall, .medium, .large] {
+            #expect(ComposeCard.height(compact: false, category: category) == 112)
+            #expect(ComposeCard.height(compact: true, category: category) == 52)
+        }
+        for compact in [false, true] {
+            var last = ComposeCard.height(compact: compact)
+            for category in [UIContentSizeCategory.extraExtraExtraLarge, .accessibilityLarge, .accessibilityExtraExtraExtraLarge] {
+                let height = ComposeCard.height(compact: compact, category: category)
+                #expect(height >= last)
+                last = height
+                let card = ComposeCard()
+                card.fit(compact: compact, category: category)
+                card.frame = CGRect(x: 0, y: 0, width: 390, height: height)
+                card.layoutIfNeeded()
+                let line = card.field.font?.lineHeight ?? 0
+                #expect(card.field.bounds.height >= line + 16, "a whole line shows at \(category.rawValue)")
+            }
+        }
+        #expect(ComposeCard.height(compact: false, category: .accessibilityExtraExtraExtraLarge) < 170)
+        #expect(ComposeCard.height(compact: true, category: .accessibilityExtraExtraExtraLarge) < 66)
+    }
+
     @Test func composeOpensAndClosesWithItsKeyAndMakesTheBarTallerOnce() {
         let (host, _, _) = makeHost()
         #expect(!host.keyBar.composeOpen)
@@ -306,7 +332,7 @@ struct ComposeHandleTests {
         host.composeWrite = { _, _ in }
         host.openCompose()
         let card = host.keyBar.compose
-        card.compact = compact
+        card.fit(compact: compact, category: .large)
         card.frame = CGRect(x: 0, y: 0, width: 390, height: ComposeCard.height(compact: compact))
         card.layoutIfNeeded()
         return (host, card)

@@ -250,6 +250,11 @@ struct AddServerView: View {
     @State private var address = ""
     @State private var name = ""
     @State private var showPairing = AddServerView.debugScan
+    /// Why the address can't be used (`ServerConfig.addressProblem`), once the person is done with it.
+    @State private var hint: String?
+    /// How long after the last key the hint comes: past a pause between words, so it never
+    /// comments on an address still being typed.
+    private static let hintDelay: Duration = .milliseconds(1500)
     @FocusState private var addressFocused: Bool
 
     /// `-simulateScan <payload>` with `-settings addServer` (testing): scan from this page.
@@ -277,7 +282,7 @@ struct AddServerView: View {
             .settingsRows(theme)
 
             Section {
-                TextField("Address", text: $address, prompt: Text(verbatim: "studio-rex.your-tailnet.ts.net"))
+                TextField("Address", text: $address, prompt: Text(verbatim: ServerConfig.addressExample))
                     .textInputAutocapitalization(.never)
                     .keyboardType(.URL)
                     .autocorrectionDisabled()
@@ -292,7 +297,11 @@ struct AddServerView: View {
             } header: {
                 SettingsHeader("Or Enter Its Address", theme)
             } footer: {
-                SettingsFooter("This \(DeviceWord.current) needs to be on the same private network as the computer.", theme)
+                if let hint {
+                    Text(verbatim: hint).font(.caption).foregroundStyle(theme.fg)
+                } else {
+                    SettingsFooter("This \(DeviceWord.current) needs to be on the same private network as the computer.", theme)
+                }
             }
             .settingsRows(theme)
 
@@ -310,6 +319,21 @@ struct AddServerView: View {
             }
         }
         .pairingCover(isPresented: $showPairing, model: model) { addressFocused = true }
+        .task(id: address) {
+            // Gone at once when the address is right; after a pause when it isn't.
+            guard problem != nil else { return hint = nil }
+            if hint == nil { try? await Task.sleep(for: Self.hintDelay) }
+            if !Task.isCancelled { showHint() }
+        }
+        .onChange(of: addressFocused) { _, focused in if !focused { showHint() } }
+    }
+
+    private var problem: String? { SampleComputer.isCode(address) ? nil : ServerConfig.addressProblem(address) }
+
+    private func showHint() {
+        guard hint != problem else { return }
+        hint = problem
+        if let hint { UIAccessibility.post(notification: .announcement, argument: hint) }
     }
 
     static let scanFooter = PairingCopy.showCode + " Then scan the code."
@@ -322,6 +346,7 @@ struct AddServerView: View {
         } else if let url {
             model.preparePairing(typed: url, name: name)
         } else {
+            showHint()
             return
         }
         showPairing = true

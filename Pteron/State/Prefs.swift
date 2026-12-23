@@ -1,3 +1,4 @@
+import GlanceModel
 import SwiftUI
 import UIKit
 
@@ -35,6 +36,16 @@ struct ServerConfig: Codable, Identifiable, Hashable {
               let host = u.host(), !host.isEmpty else { return nil }
         return u
     }
+
+    /// What is wrong with an address `url(from:)` can't read, for the person who typed it. Nil for
+    /// one it can, for an empty field and for the start of an address, `https://`.
+    static func addressProblem(_ typed: String) -> String? {
+        let s = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty, url(from: s) == nil, !["https://", "http://"].contains(where: { $0.hasPrefix(s.lowercased()) }) else { return nil }
+        let wrong = s.contains(where: \.isWhitespace) ? "An address has no spaces." : "That's not an address \(Brand.appName) can use."
+        return "\(wrong) It looks like \(addressExample)."
+    }
+    static let addressExample = "studio-rex.your-tailnet.ts.net"
 
     /// A name for a server added without one: the address's first label, so
     /// `studio.tail1234.ts.net` is "studio". Rex names its tailnet address `<computer>-rex`, so
