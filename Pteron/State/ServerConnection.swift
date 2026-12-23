@@ -749,6 +749,8 @@ final class ServerConnection: Identifiable {
         // The path as it is now, so the deadlines fit Wi-Fi or cellular from the first attempt.
         tellPath(interfaceChanged: false)
         Task {
+            // Stopped in the turn that started it: a removed computer must not connect.
+            guard started else { return }
             do {
                 try await control.connect()
                 lastSeq = 0
@@ -1091,11 +1093,11 @@ final class ServerConnection: Identifiable {
         if syncing { syncAgain = true; return }
         syncing = true
         let stale = agentsStale
+        let connection = connectionSerial
         // Bars reported from here on are as new as anything this sync reads.
         let progressMark = ContinuousClock.now
         touchedBlocks = []
         touchedSessions = []
-        let readOn = connectionSerial
         wholeRead = nil
         readFailed = false
         // A session list read that began before this sync is older than it.
@@ -1142,6 +1144,9 @@ final class ServerConnection: Identifiable {
                     for await v in g { if let v { fresh[v.sessionID] = v } }
                 }
             }
+            // The connection was lost under the reads: what they lack says nothing about the
+            // server. The last screen stays, and the next connection's own sync replaces it.
+            guard connection == connectionSerial, control.state == .connected else { return }
             // Replace, don't merge. Sessions changed by events during the sync get one more read.
             // What reads the same is not set again: every reader of it would draw again.
             let entries = list.map { e in SessionEntry(id: e.id, label: fresh[e.id]?.label ?? e.label) }
@@ -1176,7 +1181,7 @@ final class ServerConnection: Identifiable {
             await keymap.load()
             lastError = nil
             // `stale`: the app may have left, or a gap shown, while this was read.
-            if stale == agentsStale, !syncAgain, control.state == .connected { wholeRead = readOn }
+            if stale == agentsStale, !syncAgain, control.state == .connected { wholeRead = connection }
             tellSynced()
         } catch {
             lastError = error.localizedDescription

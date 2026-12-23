@@ -619,6 +619,77 @@ final class EchoHostTests: XCTestCase {
         XCTAssertEqual(p.core.echoCounters?.mismatched, 0)
     }
 
+    // MARK: What was dropped is not on the program's line (`TerminalStream.onInputDropped`)
+
+    /// "ls " reached the program. Then `typing` happens behind a fence that comes down over
+    /// another screen, so everything typed there was dropped.
+    private func paneAfterADrop(_ typing: (GhosttyTerminalView) -> Void) async -> (Pane, KeyOrderLog) {
+        let p = await pane(level: nil)
+        for key in ["l", "s", " "] { await type(p, key) }
+        let log = KeyOrderLog()
+        p.host.term.inputDelegate = log
+        p.stream.returned()
+        typing(p.host.term)
+        p.link.deliver(Array("changed".utf8))
+        await wait("the fence to come down") { !p.stream.isFenced }
+        XCTAssertEqual(p.link.written.joined(), "ls ", "what was typed behind the fence was dropped")
+        return (p, log)
+    }
+
+    private func replace(_ p: Pane, _ location: Int, _ length: Int, with text: String) {
+        p.host.term.replace(GhosttyTextRange(NSRange(location: location, length: length)), withText: text)
+    }
+
+    /// Long enough for a write that should not happen to show.
+    private func quiet() async { try? await Task.sleep(for: .milliseconds(50)) }
+
+    func testACorrectionOfADroppedWordDeletesNothing() async {
+        let (p, _) = await paneAfterADrop {
+            for key in ["t", "e", "h"] { $0.insertText(key) }
+        }
+        // The keyboard corrects the word as the space after it comes.
+        replace(p, 3, 3, with: "the")
+        await quiet()
+        XCTAssertEqual(p.link.written.joined(), "ls ", "no Backspace for a word that never arrived")
+        p.host.term.insertText(" ")
+        await wait("the space") { p.link.written.joined() == "ls  " }
+        // What is typed from here on is on the line, and is corrected as ever.
+        for key in ["t", "e", "h"] { p.host.term.insertText(key) }
+        await wait("the word") { p.link.written.joined() == "ls  teh" }
+        let end = p.host.term.offset(from: p.host.term.beginningOfDocument, to: p.host.term.endOfDocument)
+        replace(p, end - 3, 3, with: "the")
+        await wait("the correction") { p.link.written.joined() == "ls  teh\u{7f}\u{7f}\u{7f}the" }
+    }
+
+    func testDictationGoesOnAfterADropAndDeletesNothingThatArrived() async {
+        let (p, log) = await paneAfterADrop { $0.insertText("hello wor") }
+        XCTAssertEqual(log.events, [], "the keyboard is not told: that would end dictation")
+        XCTAssertEqual(p.host.term.text(in: GhosttyTextRange(NSRange(location: 3, length: 9))), "hello wor",
+                       "dictation finds its last guess")
+        replace(p, 3, 9, with: "hello world")
+        await wait("the next guess") { p.link.written.joined() == "ls hello world" }
+        // The guess that arrived is revised as before.
+        replace(p, 3, 11, with: "hello world again")
+        let back = String(repeating: "\u{7f}", count: 11)
+        await wait("the last guess") { p.link.written.joined() == "ls hello world\(back)hello world again" }
+        XCTAssertEqual(log.events, [])
+    }
+
+    func testAnInputMethodsTextStaysAfterADropAndIsTypedOnce() async {
+        let (p, log) = await paneAfterADrop {
+            $0.insertText("x")
+            $0.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0))
+        }
+        XCTAssertNotNil(p.host.term.markedTextRange, "the composition goes on")
+        XCTAssertEqual(log.events, [])
+        p.host.term.insertText("に")
+        await wait("the commit") { p.link.written.joined() == "ls に" }
+        // Delete takes what arrived, one key each; past it, what stood before.
+        p.host.term.deleteBackward()
+        p.host.term.deleteBackward()
+        await wait("two Backspaces") { p.link.written.joined() == "ls に\u{7f}\u{7f}" }
+    }
+
     /// Behind the catch-up fence a plain key reaches the fence inside `insertText`, and the
     /// fence holds it: nothing is queued or sent until the stream is current, then the key goes
     /// out once. The keyboard is told nothing.

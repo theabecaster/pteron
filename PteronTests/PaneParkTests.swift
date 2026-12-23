@@ -250,6 +250,25 @@ final class PaneParkTests: XCTestCase {
         XCTAssertEqual(pool.parked, [key(1, server: here, session: "open")])
     }
 
+    /// A computer removed while its pane is on screen: the pane leaves after the pool was told,
+    /// and is not kept. Added again, its panes are kept as any.
+    func testAPaneOfARemovedComputerIsNotKeptWhenItLeaves() {
+        let pool = warmPool()
+        let gone = UUID()
+        let host = pooledHost(pool, key(1, server: gone))
+        host.frame = window.bounds
+        window.addSubview(host)
+        host.layoutIfNeeded()
+        pool.keep(selected: nil, servers: [], sessions: [:])
+        XCTAssertNotNil(pool.host(for: key(1, server: gone)), "on screen it stays")
+        host.removeFromSuperview()
+        XCTAssertTrue(eventually { pool.host(for: key(1, server: gone)) == nil })
+        XCTAssertEqual(pool.warm, [])
+        pool.keep(selected: nil, servers: [gone], sessions: [:])
+        showAndLeaveWarm(pooledHost(pool, key(1, server: gone)))
+        XCTAssertEqual(pool.warm, [key(1, server: gone)])
+    }
+
     // MARK: What a parked pane keeps
 
     func testAParkedPaneKeepsItsScreenAndFreesItsDrawables() {

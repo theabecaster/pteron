@@ -79,7 +79,9 @@ on every start, and `resync()` re-reads it on the open stream. The host refuses 
 16 MiB (`SnapshotBuffer`), so a huge history takes this path too, and so does every pane of the
 sample computer, which sends no snapshot. A size the stream itself has said stands over the one
 read: the claim's own resize can come between the two calls, and the size from before it, reported
-last, would read as another client's (the chip, Fit and mirror).
+last, would read as another client's (the chip, Fit and mirror). A text read for another size than
+that is read again, three reads at most (`TerminalStream.screenReads`), then drawn as it is. A
+read a park or a drop cut into runs again after the RESUME, and the fence waits for it.
 
 ## Output
 
@@ -213,8 +215,9 @@ from a program state the user has not seen.
     dropped ("Not sent: the pane was still reconnecting."). Keys typed during a fresh start go
     only if its snapshot restores the screen they were typed at.
 - **Input still queued when it goes up** (typed offline, or behind a request that is out) waits
-  in the queue: sent if the screen was exact, dropped with the notice otherwise. A request that
-  had left is never sent again.
+  in the queue: sent if the screen was exact, dropped with the notice otherwise. With keys held as
+  well, both are judged as one: sent in the order typed, or both dropped, so a Return never
+  arrives without its line under "Nothing was sent". A request that had left is never sent again.
 - **Dropped while up, never held**: mouse and wheel reports, focus reports and the keys a tap or
   drag makes (`engineSendReport`, `TerminalStream.send(report:)`), silently; key-bound server
   actions, forwarded keys, palette runs and Insert Path, with the notice; `sendOnce` (the watch)
@@ -330,8 +333,9 @@ session (`TerminalHostPool.moved`). Only the session the stream and the pane's c
   view, makes it a move (`expectMove`); the view showing the tab in its new session starts the
   stream afresh, and the pane hears its owner and typing-aid news again
   (`TerminalHost.moved(to:)`). With no such view the wait ends as a close: "This pane closed.",
-  in the turn the app moves off a tab on screen, so the words never show on it. Below revision 22
-  a close ends at once.
+  in the turn the app moves off a tab on screen, so the words never show on it. A pane that parks
+  during the wait ends it, and starts afresh when shown again. Below revision 22 a close ends at
+  once.
 
 ## Parking
 
@@ -378,7 +382,8 @@ is not a cold start.
     (`TerminalStream.returned`) until the new claim's resize landed and the stream is quiet.
   - A warm pane whose stream drops reconnects as a pane on screen does, behind its fence.
 - **All of them go** on a memory warning, on return after 10 minutes in the background, when
-  their server is left or removed, and when their session closes (`ParkWatcher`). A pane let go
+  their server is left or removed, and when their session closes (`ParkWatcher`). A pane on screen
+  as its server is removed goes when it leaves the screen. A pane let go
   stops: status 1000, claim released.
 
 ## Fit and mirror
@@ -686,6 +691,14 @@ after), but only of a change the keyboard did not make:
   iOS a told change is an outside edit: the keyboard drops its input state, which ends dictation
   after about a word, and spends about 20 ms per key on the did-change calls. A stock text view
   never tells the keyboard of its own edits either.
+- **Dropped text** (`TerminalStream.onInputDropped`: the fence, a dropped queue, a write refused or
+  lost with the connection, a stream stopped or parked). What the program's line holds of the text
+  so far is then unknown, so the shadow marks all of it lost (`GhosttyInputDocument.loseSent`): no
+  Backspace, arrow or retyping is sent for it again. The text itself and a composition stay and
+  the keyboard is not told, so dictation and an input method go on. A correction that touches lost
+  text is refused and resets the shadow; dictation's next guess is typed whole, so a guess that had
+  arrived in part before the drop shows twice; the Delete key sends one Backspace, as with an empty
+  shadow.
 - **Told, before any send**: a reset of the shadow (Return after typed text, a line past 4096
   units, the key bar's other keys, raw sends, a paste, Compose's message, hardware keys encoded
   here, taps), a replacement the view refuses (it sends nothing; Typing aids, below), the key

@@ -46,7 +46,8 @@ import Foundation
 ///
 /// **Input queued before the fence went up** and not yet sent (typed without a connection, or
 /// behind a request that is out) waits for it too, in the stream's queue: sent when the fence
-/// comes down over an exact screen, dropped with the same notice otherwise (`onStale`).
+/// comes down over an exact screen, dropped with the same notice otherwise (`onStale`). With
+/// keys held as well, both are judged as one: sent in the order they were typed, or both dropped.
 ///
 /// **Everything else** (mouse reports, key-bound server actions, forwarded keys, typed paths)
 /// is the caller's to drop while `isUp`; `noteDropped()` tells the user, once per fence.
@@ -83,8 +84,11 @@ final class CatchUpFence {
 
     /// Input was dropped: at most once per fence.
     var onDropped: (@MainActor (Drop) -> Void)?
-    /// The fence comes down over a screen that changed: input queued before it went up is the
-    /// stream's to drop. True when it dropped any.
+    /// Typed bytes were thrown away: held ones, or ones that came after a drop. Every time, and
+    /// also on `reset()`, where nobody is told.
+    var onDiscarded: (@MainActor () -> Void)?
+    /// The fence comes down and what was typed must not go: input queued before it went up is
+    /// the stream's to drop. True when it dropped any.
     var onStale: (@MainActor () -> Bool)?
     /// Asks the sink to call back once it has parsed everything it was given so far.
     var drained: (@MainActor (@escaping @MainActor () -> Void) -> Void)?
@@ -245,7 +249,7 @@ final class CatchUpFence {
     /// told. Work that waited for it (`whenDown`) is dropped.
     func reset() {
         epoch += 1
-        held.removeAll()
+        discardHeld()
         waiters.removeAll()
         dropped = false
         guard isUp else { return }
@@ -260,6 +264,7 @@ final class CatchUpFence {
         guard isUp else { return false }
         // A pane that shows nothing has no screen to type at; after a drop the rest goes too.
         guard exact || overScreen, !dropped else {
+            onDiscarded?()
             drop()
             return true
         }
@@ -281,8 +286,14 @@ final class CatchUpFence {
         waiters.append(body)
     }
 
-    private func drop() {
+    private func discardHeld() {
+        guard !held.isEmpty else { return }
         held.removeAll()
+        onDiscarded?()
+    }
+
+    private func drop() {
+        discardHeld()
         guard !dropped else { return }
         dropped = true
         onDropped?(changedSince ? .changed : .waiting)
@@ -372,21 +383,24 @@ final class CatchUpFence {
 
     private func lower() {
         let keys = held
-        held.removeAll()
         // Over a screen that changed, the keys go only if it came back the same: a program that
         // redrew for a new size, or for the size it had, shows what the user typed at.
         let same = !keys.isEmpty && !exact && overScreen && !dropped && (sameScreen?() ?? false)
-        let send = (exact || same) && !dropped && !keys.isEmpty
-        if !keys.isEmpty, !send { drop() }
-        // Keys typed at the old screen that had not left yet go the same way.
-        if !exact, onStale?() == true, !dropped {
-            dropped = true
-            onDropped?(changedSince ? .changed : .waiting)
+        // What waits in the queue was typed before the held keys: both go, in that order, or
+        // neither, so a later key never arrives without the ones before it.
+        let send = (exact || same) && !dropped
+        if !send {
+            if !keys.isEmpty { drop() }
+            if onStale?() == true, !dropped {
+                dropped = true
+                onDropped?(changedSince ? .changed : .waiting)
+            }
         }
+        held.removeAll()
         epoch += 1
         isUp = false
         onChange?(false)
-        if send { onFlush?(keys) }
+        if send, !keys.isEmpty { onFlush?(keys) }
         let waiting = waiters
         waiters.removeAll()
         for body in waiting { body() }

@@ -653,8 +653,9 @@ final class AppModel {
             }
             // A server that is gone from the list: its helper's secret must stop working.
             push.serverRemoved(id)
-            forward.serverRemoved(s)
-            treeBlocks.serverRemoved(s)
+            // Its panes off screen go now; one on screen goes as it leaves it (`TerminalHostPool.keep`).
+            palette.pool?.evictParked { $0.server == id }
+            stop(s, after: [forward.serverRemoved(s), treeBlocks.serverRemoved(s)].compactMap { $0 })
         }
         servers = configs.map { cfg in
             if let s = old[cfg.id], s.config == cfg { return s }
@@ -671,6 +672,11 @@ final class AppModel {
             }
             wire(s)
             return s
+        }
+        // The tab on screen went with its computer: pick one as at a launch.
+        if let sel = selection, server(sel.serverID) == nil {
+            selection = nil
+            autoSelect()
         }
         #if DEBUG
         if let kind = Self.simulatedProblem {
@@ -692,6 +698,25 @@ final class AppModel {
         laterTurns = []
         waitingToStart = []
         for s in servers { startServer(s) }
+    }
+
+    /// How long a removed computer's connection waits for its clean-ups.
+    static let removalLimit: Duration = .seconds(5)
+
+    /// Ends a removed computer's connection for good: at once, or when the clean-ups that need it
+    /// are done, `removalLimit` later at most. It is this connection's own end: the same computer
+    /// added again meanwhile has another one.
+    private func stop(_ s: ServerConnection, after cleanUps: [Task<Void, Never>]) {
+        guard !cleanUps.isEmpty else { return s.stop() }
+        let limit = Task {
+            try? await Task.sleep(for: Self.removalLimit)
+            if !Task.isCancelled { s.stop() }
+        }
+        Task {
+            for c in cleanUps { await c.value }
+            limit.cancel()
+            s.stop()
+        }
     }
 
     /// The sample computer's connection, over the one `SampleRex` it keeps while it is in the

@@ -312,6 +312,118 @@ final class StreamFenceTests: XCTestCase {
         XCTAssertEqual(notices, [])
     }
 
+    /// "b" waits in the queue and Return is held: one line, judged as one.
+    private func queuedAndHeld(_ link: FakeLink) async -> (TerminalStream, Sink, SleepLog, FakeSocket) {
+        let (s, sink, log) = await current(link)
+        link.held = [Self.write]
+        s.send(text: "a")
+        _ = await eventually { link.waitingCount == 1 }
+        s.send(text: "b")
+        let socket = await dropAndWaitForResume(link, s)
+        s.send(text: "\r")
+        link.held = []
+        link.release()
+        await settle()
+        return (s, sink, log, socket)
+    }
+
+    func testQueuedAndHeldKeysGoTogetherInOrderWhenTheScreenCameBackTheSame() async {
+        let link = FakeLink()
+        let (s, sink, _, socket) = await queuedAndHeld(link)
+        sink.screenItHeld = true
+        socket.push(FakeLink.welcome())
+        socket.push(Array("redrawn".utf8))
+        let sent = await eventually { !s.isFenced && !s.hasPendingInput }
+        XCTAssertTrue(sent)
+        await settle()
+        XCTAssertEqual(link.written.joined(), "ab\r")
+        XCTAssertEqual(notices, [])
+    }
+
+    func testQueuedAndHeldKeysAreDroppedTogether() async {
+        // The screen changed, or the held key's life ran out over an exact screen.
+        for changes in [true, false] {
+            notices = []
+            let link = FakeLink()
+            let (s, _, log, socket) = await queuedAndHeld(link)
+            if !changes {
+                log.release(s.fence.timing.heldLife)
+                let told = await eventually { self.notices == [self.waiting] }
+                XCTAssertTrue(told)
+            }
+            socket.push(FakeLink.welcome())
+            if changes { socket.push(Array("changed".utf8)) }
+            let down = await eventually { !s.isFenced }
+            XCTAssertTrue(down)
+            await settle()
+            XCTAssertEqual(link.written, ["a"], "nothing was sent, as the notice says")
+            XCTAssertEqual(notices, [changes ? message : waiting])
+        }
+    }
+
+    // MARK: Whoever mirrors the program's line hears of every drop
+
+    func testEveryDropOfTypedTextIsTold() async {
+        var told = 0
+        func fresh(_ link: FakeLink) async -> TerminalStream {
+            let (s, _, _) = await current(link)
+            told = 0
+            s.onInputDropped = { told += 1 }
+            return s
+        }
+        // Held, then dropped with the notice; and what the same fence drops silently after it.
+        var link = FakeLink()
+        var s = await fresh(link)
+        let socket = await dropAndWaitForResume(link, s)
+        s.send(text: "x")
+        XCTAssertEqual(told, 0, "held is not dropped")
+        s.noteFenceDrop()
+        XCTAssertEqual(told, 1)
+        s.send(text: "y")
+        XCTAssertEqual(told, 2)
+        socket.push(FakeLink.welcome())
+        _ = await eventually { !s.isFenced }
+        XCTAssertEqual(told, 2)
+        // Queued offline, then parked; then typed at a stream that is set aside.
+        link.disconnect()
+        s.send(text: "z")
+        XCTAssertEqual(told, 2, "it waits for the connection")
+        s.park()
+        XCTAssertEqual(told, 3)
+        XCTAssertFalse(s.send(text: "z"))
+        XCTAssertEqual(told, 4)
+        // Refused, or lost on the way.
+        for failure in [RexError(code: "not_found", message: "gone", status: 404), RexError.local("connection lost")] {
+            link = FakeLink()
+            s = await fresh(link)
+            link.failures[Self.write] = [failure]
+            s.send(text: "x")
+            let heard = await eventually { told > 0 }
+            XCTAssertTrue(heard, failure.code)
+        }
+        // Out at a park: told then, and its late failure says nothing of what is typed since.
+        link = FakeLink()
+        s = await fresh(link)
+        link.held = [Self.write]
+        s.send(text: "x")
+        s.park()
+        XCTAssertEqual(told, 1)
+        s.unpark()
+        let back = await eventually { !s.isFenced }
+        XCTAssertTrue(back)
+        link.disconnect()
+        await settle()
+        XCTAssertEqual(told, 1)
+        // Not taken by the socket: it goes again, and nothing was dropped.
+        link = FakeLink()
+        s = await fresh(link)
+        link.failures[Self.write] = [RexError.unsent("busy")]
+        s.send(text: "x")
+        let sent = await eventually { link.written == ["x"] && !s.hasPendingInput }
+        XCTAssertTrue(sent)
+        XCTAssertEqual(told, 0)
+    }
+
     func testInputQueuedBeforeTheFenceIsDroppedWhenTheScreenChanged() async {
         let link = FakeLink()
         let (s, _, _) = await current(link)
