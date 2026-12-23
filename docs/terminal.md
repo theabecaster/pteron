@@ -1926,7 +1926,8 @@ chose the link and the moment, so nothing opens by itself (`OpenLink`, `LinkLimi
 - **Refused, with the reason to the program,** so `rex open` fails at once and the program can
   print its link: another scheme, a pane that isn't on screen (another tab, a parked pane), the
   app in the background, more than 3 links in a minute, a port the app can't pass on. The sample
-  computer has no such action.
+  computer has no such action. Once iOS has suspended the app nothing can answer, and `rex open`
+  fails after the server's 10 s.
 - **Under a sheet,** the palette, the setup guide or the agent board, the newest link waits up to a
   minute and shows when the pane is in view again.
 - **Open** sends an ordinary link to the system's browser. A link to the computer's loopback opens
