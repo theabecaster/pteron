@@ -29,6 +29,7 @@ struct PaneView: View {
         } else {
             PaneHostView(server: server, sessionID: sessionID, blockID: blockID, active: active,
                          onFocus: onFocus, onSwipe: onSwipe, onCommand: onCommand, restSize: restSize, sheetCover: sheetCover)
+                .overlay(alignment: .top) { LinkNoticeSlot(serverID: server.id, blockID: blockID) }
         }
     }
 }

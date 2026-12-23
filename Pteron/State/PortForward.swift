@@ -87,6 +87,8 @@ final class PortForward {
         /// One notice per browser for a refused block, and one for a lost server.
         var refusedShown = false
         var offlineShown = false
+        /// A connection was passed on to the computer and has ended.
+        var onServed: (() -> Void)?
         var listening = false
         var closed = false
 
@@ -143,15 +145,30 @@ final class PortForward {
 
     // MARK: Browser
 
+    /// The phone couldn't listen on the very port asked for.
+    struct PortTaken: Error {}
+    /// Between tries for a port that must be the same: a forward just closed may still hold it.
+    var portRetry: Duration = .milliseconds(300)
+
     /// Starts listening for a browser on `target`, closing any other forward first. Returns the
-    /// phone's port.
-    func open(_ target: Target, on server: any TunnelServer) async throws -> Int {
+    /// phone's port. `exactly`: no other port will do, since a sign-in page comes back to this
+    /// one; throws `PortTaken` when it can't be had.
+    func open(_ target: Target, on server: any TunnelServer, exactly: Bool = false) async throws -> Int {
         if forward != nil { close() }
         let f = Forward(server: server, target: target, listener: makeListener())
         forward = f
         f.session = server.makeTunnelSession()
         do {
             try await listen(f, preferring: target.port)
+            var tries = 1
+            while exactly, f.localPort != target.port {
+                f.listener.stop()
+                f.listening = false
+                guard tries < 5, !f.closed else { throw PortTaken() }
+                tries += 1
+                try await Task.sleep(for: portRetry)
+                try await listen(f, preferring: target.port)
+            }
         } catch {
             if forward === f { close() }
             throw error
@@ -299,6 +316,8 @@ final class PortForward {
             default:
                 break
             }
+            // Something came back from the computer, so nothing can be sent again.
+            if !local.rewind() { f.onServed?() }
             return
         }
     }

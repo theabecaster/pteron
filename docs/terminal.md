@@ -1908,3 +1908,39 @@ machine, so nobody scrolls a pane's history for a link (`State/ServerConnection+
   sooner than 300 ms after its `block_created`. A detached tunnel never reaches one, so it costs
   no terminal calls. This app's tunnel events (`block_created` while it makes one,
   `block_owner_changed`, `block_closed`) read no view.
+
+## Links a program opens
+
+`rex open <url>` in a pane this app owns, and a command-line sign-in that uses `$BROWSER`, ask the
+app to open a link ([rex-protocol.md](rex-protocol.md), Actions other clients ask for). A program
+chose the link and the moment, so nothing opens by itself (`OpenLink`, `LinkLimiter` in RexKit;
+`State/LinkCenter.swift`, `Features/Links/`).
+
+- **The notice.** The link's host and Open, in the notice's capsule, at the top of the pane that
+  asked. It makes no sound and goes after 10 s (30 s with VoiceOver). A newer link takes its
+  place. A tap in its first 0.7 s, counted again when it is replaced or its tab comes back, does
+  nothing: it was meant for the terminal.
+- **The host** is the one the browser goes to: no user name or password before it, a name in
+  another script in its `xn--` form, the port when there is one, cut at its start when it doesn't
+  fit. Only `http` and `https`, at most 16 KB, no backslash, space or control character.
+- **Refused, with the reason to the program,** so `rex open` fails at once and the program can
+  print its link: another scheme, a pane that isn't on screen (another tab, a parked pane), the
+  app in the background, more than 3 links in a minute, a port the app can't pass on. The sample
+  computer has no such action.
+- **Under a sheet,** the palette, the setup guide or the agent board, the newest link waits up to a
+  minute and shows when the pane is in view again.
+- **Open** sends an ordinary link to the system's browser. A link to the computer's loopback opens
+  through Ports, as a tapped one does. A link in a remote pane or on a server without tunnels
+  that needs either of those is refused.
+- **A sign-in that comes back to the computer** (`forward`, or a loopback `redirect_uri` in the link
+  from an older `rex`) opens in the app in `SFSafariViewController` (`LinkSignIn`). The phone listens
+  on that very port of 127.0.0.1 and passes the callback through a dial tunnel (`PortForward`,
+  `exactly`).
+  - Not in Safari: iOS suspends the app behind it, and nothing would listen when the page comes
+    back. Not in a web view: Google and others refuse sign-ins there. The in-app browser keeps its
+    own cookies, so someone signed in in Safari signs in again.
+  - The listener exists from the tap on Open until 10 s after the callback was answered, until
+    Done, or for 5 minutes. A trip to another app for a code stops it, and the return starts it.
+  - The port must be free on the phone and above 1024, and the callback's host `localhost` or
+    `127.0.0.1`. A port in use is known only at the tap: a notice says so and no page opens. The
+    others are refused before anything shows.
