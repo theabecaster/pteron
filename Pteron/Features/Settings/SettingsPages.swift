@@ -21,6 +21,16 @@ struct ServersPage: View {
                 NavigationLink(value: SettingsPage.addServer) {
                     Label("Add Computer", systemImage: "plus")
                 }
+                // The last one was removed: the sample is a way on from here too.
+                if model.servers.isEmpty {
+                    Button {
+                        model.showSettings = false
+                        model.exploreSample()
+                    } label: {
+                        Label(ExploreSampleLink.title, systemImage: "play.desktopcomputer")
+                    }
+                    .accessibilityHint(ExploreSampleLink.hint)
+                }
             } footer: {
                 SettingsFooter(Self.footer, theme)
                     .accessibilityLabel(PairingCopy.spoken(Self.footer))
@@ -107,7 +117,7 @@ struct AppearancePage: View {
                     LabeledContent("Text Size", value: "\(p.fontSize.formatted()) pt")
                 }
                 .accessibilityValue("\(p.fontSize.formatted()) points")
-                Text("~/agents $ claude --resume")
+                Text("~/agents $ git log --oneline")
                     .font(Font(RexFont.ui(p.fontSize)))
                     .foregroundStyle(theme.fg)
                     .lineLimit(1)

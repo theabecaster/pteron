@@ -27,7 +27,10 @@ struct NotificationStatusTests {
     @Test func masterOffByTheUser() {
         let s = MasterStatus.make(MasterFacts(permission: .allowed, choice: false))
         #expect(s == MasterStatus(switchOn: false, switchEnabled: true, line: nil, fix: nil, showsComputers: false))
-        #expect(MasterStatus.footer == "Get notified when an agent finishes or needs you. Each computer needs \(Brand.beaconName) to send notifications.")
+        #expect(MasterStatus.footer == "Get notified when an agent finishes or needs you. Each computer needs \(Brand.beaconName), a small free program that sends the notifications.")
+        #expect(MasterStatus.noComputer(hasSample: true)
+            == "The sample computer can't send notifications. Add your own computer to get them.")
+        #expect(MasterStatus.noComputer(hasSample: false) == "Add your computer to get its notifications.")
         #expect(MasterStatus.title == "Notifications")
     }
 
@@ -537,6 +540,7 @@ struct NotificationStatusTests {
     private func everySentence() -> [String] {
         let name = "Studio"
         var out = [MasterStatus.title, MasterStatus.computersHeader, MasterStatus.footer, ComputerStatus.fullLine,
+                   MasterStatus.noComputer(hasSample: true), MasterStatus.noComputer(hasSample: false),
                    ComputerStatus.connectingLine.text, NotificationCopy.manualTitle, NotificationCopy.turnOnInSettings,
                    NotificationCopy.noDetails(name: name)] + NotificationCopy.manualSteps.map(\.text)
         for confirm in [NotificationCopy.removeConfirm(name: name, devices: nil), NotificationCopy.removeConfirm(name: name, devices: 3),

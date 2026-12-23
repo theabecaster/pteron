@@ -118,7 +118,7 @@ import Testing
 
     /// Counts what the guide asked for outside itself.
     private final class Spy {
-        var pair = 0, enterAddress = 0, getTailscale = 0, close = 0
+        var pair = 0, enterAddress = 0, getTailscale = 0, close = 0, warmRenderer = 0
         var total: Int { pair + enterAddress + getTailscale + close }
         /// What `NetworkWatch` says.
         var onTailnet = false
@@ -129,10 +129,18 @@ import Testing
     private func flow(_ start: OnboardingStart = .welcome) -> (OnboardingModel, Spy) {
         let spy = Spy()
         let flow = OnboardingModel(start: start, effects: .init(
-            pair: { spy.pair += 1 }, enterAddress: { spy.enterAddress += 1 },
+            warmRenderer: { spy.warmRenderer += 1 }, pair: { spy.pair += 1 }, enterAddress: { spy.enterAddress += 1 },
             getTailscale: { closed in spy.getTailscale += 1; spy.closeStore = closed }, close: { spy.close += 1 },
             onTailnet: { spy.onTailnet }))
         return (flow, spy)
+    }
+
+    /// The renderer is made ready while the guide is read, not by the first pane's first frame.
+    @Test func theGuideWarmsTheRendererAsItAppears() {
+        let (flow, spy) = flow()
+        #expect(spy.warmRenderer == 0)
+        flow.appeared()
+        #expect(spy.warmRenderer == 1)
     }
 
     // MARK: I Have a Pairing Code
@@ -272,6 +280,27 @@ import Testing
         #expect(f.step == .tour && f.card == .sessions)
         f.back()
         #expect(f.step == .welcome)
+    }
+
+    /// Back from the checklist goes where it was opened from, never to a card not seen yet.
+    @Test func backFromTheChecklistGoesWhereItWasOpenedFrom() {
+        let (code, _) = flow()
+        code.havePairingCode()
+        code.back()
+        #expect(code.step == .welcome)
+        let (skipped, _) = flow()
+        skipped.skip()
+        skipped.back()
+        #expect(skipped.step == .welcome)
+        let (card, _) = flow()
+        card.getStarted()
+        card.skip()
+        card.back()
+        #expect(card.step == .tour && card.card == .sessions)
+        // Walked to the end afterwards: the last card, as ever.
+        card.next(); card.next()
+        card.back()
+        #expect(card.step == .tour && card.card == .agents)
     }
 
     @Test func skipGoesToTheChecklistFromEveryScreenBeforeIt() {

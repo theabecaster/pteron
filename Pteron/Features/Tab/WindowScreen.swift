@@ -167,6 +167,7 @@ struct WindowScreen: View {
         .background(theme.chrome.canvas.ignoresSafeArea())
         .toolbar { barItems(theme, p) }
         .background(CommandListener { handle($0) })
+        .selectsName(whileRenaming: renaming)
         .alert("Rename Tab", isPresented: $renaming) {
             TextField("Name", text: $renameText)
             Button("Cancel", role: .cancel) {}

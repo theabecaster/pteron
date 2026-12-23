@@ -92,6 +92,18 @@ final class GhosttyCore: @unchecked Sendable {
 
     /// Terminals alive in the process. Tests use it to check teardown.
     static let liveTerminals = Atomic<Int>(0)
+    /// This core's own terminals alive. An object of its own, so a test can read it after the
+    /// core is gone, whatever other cores are being freed meanwhile.
+    final class TerminalCount: Sendable {
+        let live = Atomic<Int>(0)
+    }
+    let terminalCount = TerminalCount()
+
+    private func countTerminal(_ change: Int) {
+        Self.liveTerminals.add(change, ordering: .relaxed)
+        terminalCount.live.add(change, ordering: .relaxed)
+    }
+
     #if DEBUG || BENCH
     /// The benchmark (`PerfProbe`) measures the render thread's longest wait for `termLock`.
     static let measuresLockWait = Atomic<Bool>(false)
@@ -239,7 +251,7 @@ final class GhosttyCore: @unchecked Sendable {
         var t: GhosttyTerminal?
         if ghostty_terminal_new(nil, &t, UInt16(clamping: self.cols), UInt16(clamping: self.rows)) == GHOSTTY_SUCCESS, let t {
             terminal = t
-            Self.liveTerminals.add(1, ordering: .relaxed)
+            countTerminal(1)
             configure(t)
             // Grapheme clustering (mode 2027) is on by default in Ghostty, which is what the Rex
             // server runs. A restored terminal brings the server's real modes instead.
@@ -258,7 +270,7 @@ final class GhosttyCore: @unchecked Sendable {
         freeRenderState()
         if let t = terminal {
             ghostty_terminal_free(t)
-            Self.liveTerminals.subtract(1, ordering: .relaxed)
+            countTerminal(-1)
         }
     }
 
@@ -682,7 +694,7 @@ final class GhosttyCore: @unchecked Sendable {
                 completion(nil)
                 return
             }
-            Self.liveTerminals.add(1, ordering: .relaxed)
+            countTerminal(1)
 
             termLock.lock()
             // First, what borrows the old terminal. The main thread reads a drag's anchor under
@@ -730,7 +742,7 @@ final class GhosttyCore: @unchecked Sendable {
             // while it is torn down.
             if let old {
                 ghostty_terminal_free(old)
-                Self.liveTerminals.subtract(1, ordering: .relaxed)
+                countTerminal(-1)
             }
             let settled = echoInvalidate(replaced: true)
             termLock.unlock()

@@ -400,6 +400,12 @@ extension TerminalHost: FindBarOwner {
     /// the same turn: the frames are today's dismissal.
     private func focusAfterCover(_ record: KeyboardRecord) {
         guard let f = finder, !covered, window != nil, findFieldHoldingKeyboard == nil else { return }
+        // The setup guide came as the sheet went: the field waits for it to go too.
+        if underGuide {
+            f.pendingFocus = true
+            f.pendingFocusRecord = record
+            return
+        }
         switch record {
         case .quiet:
             setKeyboardQuiet(true)

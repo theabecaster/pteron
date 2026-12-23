@@ -21,6 +21,12 @@ struct OnboardingCover: ViewModifier {
                 // Not Now, or a computer added: the guide dissolves into what is under it.
                 .animation(.easeInOut(duration: 0.35), value: start)
             }
+            // A field under the guide (the sidebar's search) gives the keyboard up. The panes do
+            // so by themselves (`TerminalHost.setUnderGuide`).
+            .onChange(of: start != nil) { _, up in
+                let holder = UIResponder.rexCurrentFirstResponder()
+                if up, KeyboardFocusPolicy.holder(holder, own: nil) == .textInput { _ = holder?.resignFirstResponder() }
+            }
     }
 }
 
@@ -41,6 +47,7 @@ struct OnboardingScreen: View {
 
     init(start: OnboardingStart, model: AppModel) {
         _flow = State(initialValue: OnboardingModel(start: start, effects: .init(
+            warmRenderer: { GhosttyMetal.warm() },
             pair: { [weak model] in
                 model?.pairingStart = nil
                 model?.showPairing = true
@@ -83,6 +90,7 @@ struct OnboardingScreen: View {
         }
         .tint(theme.accent)
         .animation(.smooth(duration: 0.35), value: flow.step)
+        .onAppear { flow.appeared() }
         .onChange(of: flow.step) { _, step in
             // VoiceOver starts again at the top of the new screen. A pairing code that has to wait
             // for Tailscale says why the checklist came instead of the camera.
@@ -255,10 +263,9 @@ struct GuideCardBackground: View {
     }
 }
 
-/// The offline screen's second button: accent text, a full-size touch target, wrapping with
-/// large text. `quiet` greys it, for a way out.
-/// Explore a Sample Computer: the quiet link under the guide's other ways in, and under the
-/// empty state's buttons. Last, so nothing above it moves.
+/// Explore a Sample Computer: the second button under the guide's other ways in, and under the
+/// empty state's buttons. An outline in the text's color, so it shows clearly and the filled
+/// button stays the first one. Last, so nothing above it moves.
 struct ExploreSampleLink: View {
     static let title = "Explore a Sample Computer"
     static let hint = "Adds a sample computer that runs inside \(Brand.appName), to try the app without your own."
@@ -266,22 +273,36 @@ struct ExploreSampleLink: View {
     let action: () -> Void
 
     var body: some View {
-        GuideLink(title: Self.title, theme: theme, quiet: true, action: action)
-            .accessibilityHint(Self.hint)
+        Button(action: action) {
+            Text(Self.title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(theme.fg)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 8)
+                .frame(minWidth: 200, minHeight: 44)
+                .background(Capsule().strokeBorder(theme.chrome.secondary, lineWidth: 1))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .padding(.top, 4)
+        .accessibilityHint(Self.hint)
     }
 }
 
+/// The offline screen's second button: accent text, a full-size touch target, wrapping with
+/// large text.
 struct GuideLink: View {
     let title: String
     let theme: TermTheme
-    var quiet = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Text(title)
                 .font(.subheadline.weight(.medium))
-                .foregroundStyle(quiet ? theme.chrome.secondary : theme.accent)
+                .foregroundStyle(theme.accent)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 12)

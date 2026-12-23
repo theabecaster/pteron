@@ -11,6 +11,13 @@ final class GhosttyMetal: Sendable {
     /// Compiles the shaders on first use (tens of milliseconds), so first touch it off the main thread.
     static let shared: GhosttyMetal? = GhosttyMetal()
 
+    /// Compiles the shaders in the background, for a pane that can't come yet (the setup guide is
+    /// up). Left to the first pane's first frame, a slow machine kept that pane empty for seconds
+    /// with its text already there. A frame that comes first waits for this same work.
+    static func warm() {
+        Task.detached(priority: .userInitiated) { _ = shared }
+    }
+
     let device: MTLDevice
     let queue: MTLCommandQueue
     let rectPipeline: MTLRenderPipelineState
@@ -155,8 +162,10 @@ final class GhosttyRenderer: @unchecked Sendable {
     /// `nextDrawable` blocks while the layer has no free drawable, and every pane draws on this
     /// thread. A layer that showed none of its frames (clipped away, hidden by an ancestor) has
     /// none free. After a call that came back empty or late, the pane asks for no drawable
-    /// until `drawableRetryAt`: the other panes go on drawing, and each further miss doubles
-    /// the wait, up to `drawableBackoffLimit`.
+    /// until `drawableRetryAt`: the other panes go on drawing. Each further empty call doubles
+    /// the wait, up to `drawableBackoffLimit`. A late drawable is still one: its layer works, on
+    /// a machine that is slow just now, so the wait doesn't grow. It is as long as the call was,
+    /// so such a pane never takes more than half of the thread.
     static let drawableBackoffStart: CFTimeInterval = 0.25
     static let drawableBackoffLimit: CFTimeInterval = 4
     /// A wait for a drawable longer than this counts as a miss. A healthy layer answers within
@@ -352,12 +361,17 @@ final class GhosttyRenderer: @unchecked Sendable {
         let asked = CACurrentMediaTime()
         let drawable = layer.nextDrawable()
         let start = CACurrentMediaTime()
-        if drawable == nil || start - asked > Self.slowDrawable {
+        let took = start - asked
+        if drawable == nil {
             misses.add(1, ordering: .relaxed)
             drawableBackoff = min(Self.drawableBackoffLimit, max(Self.drawableBackoffStart, drawableBackoff * 2))
             drawableRetryAt = start + drawableBackoff
         } else {
             drawableBackoff = 0
+            if took > Self.slowDrawable {
+                misses.add(1, ordering: .relaxed)
+                drawableRetryAt = start + max(Self.drawableBackoffStart, took)
+            }
         }
         guard let drawable else {
             inFlight.signal()

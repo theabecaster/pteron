@@ -116,6 +116,8 @@ struct AppShortcutCommands: Commands {
             if case .goTo(let scope) = command { model.palette.keyPressed(scope) }
             return
         }
+        // Under the setup guide no key acts on the panes it covers.
+        guard model.guide == nil else { return }
         let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
         let holder = KeyboardFocusPolicy.holder(UIResponder.rexCurrentFirstResponder(), own: nil)
         guard KeyboardFocusPolicy.runsAppShortcut(holder: holder, sheetUp: KeyboardFocusPolicy.sheetUp(in: window)) else { return }
