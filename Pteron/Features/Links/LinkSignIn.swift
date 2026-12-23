@@ -30,7 +30,7 @@ final class LinkSignIn {
     var sleep: @MainActor (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
     var notify: @MainActor (String) -> Void = { Notice.shared.show($0, style: .neutral) }
     /// Shows the page; false when there is nothing to show it from. Tests put their own here.
-    var present: @MainActor (URL, @escaping @MainActor () -> Void) -> Bool = { SignInBrowser.present($0, onClose: $1) }
+    var present: @MainActor (URL, @escaping @MainActor () -> Void) async -> Bool = { await SignInBrowser.present($0, onClose: $1) }
 
     init(forward: PortForward) { self.forward = forward }
 
@@ -43,13 +43,13 @@ final class LinkSignIn {
         guard let f = forward.forward, f.target == target else { return }
         opened = f
         f.onServed = { [weak self] in self?.passedOn() }
-        limitTask = Task { [weak self, sleep] in
+        // Holds this object, so the listener ends in time whatever became of the page.
+        limitTask = Task { [self, sleep] in
             do { try await sleep(Self.limit) } catch { return }
-            guard let self else { return }
-            self.expired = !self.served
-            self.stop()
+            expired = !served
+            stop()
         }
-        guard present(link.url, { self.closed(link) }) else {
+        guard await present(link.url, { self.closed(link) }) else {
             stop()
             return notify("Couldn't open \(link.shown). Try again.")
         }
@@ -92,9 +92,13 @@ final class SignInBrowser: SFSafariViewController {
     /// The pane's view that held the keyboard when the page came up.
     private weak var keyboardHolder: UIResponder?
 
-    static func present(_ url: URL, onClose: @escaping @MainActor () -> Void) -> Bool {
+    static func present(_ url: URL, onClose: @escaping @MainActor () -> Void) async -> Bool {
         guard var top = ScreenInspector.keyWindow?.rootViewController else { return false }
         while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
+        // UIKit drops a page presented while a sheet is still on its way out.
+        for _ in 0..<20 where top.presentedViewController != nil {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
         let browser = SignInBrowser(url: url, configuration: Configuration())
         browser.onClose = onClose
         browser.keyboardHolder = UIResponder.rexCurrentFirstResponder()
@@ -102,7 +106,7 @@ final class SignInBrowser: SFSafariViewController {
         // A stray swipe down would lose a half-finished sign-in; Done closes it.
         browser.isModalInPresentation = true
         top.present(browser, animated: true)
-        return true
+        return top.presentedViewController === browser
     }
 
     override func viewDidDisappear(_ animated: Bool) {

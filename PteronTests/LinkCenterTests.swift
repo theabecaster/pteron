@@ -16,6 +16,9 @@ import UIKit
         var time = Date(timeIntervalSince1970: 10_000)
         var screen = LinkCenter.Screen(panes: ["block:1"])
         var opened: [(String, LinkCenter.Way)] = []
+        var reaches = true
+        private var ended = false
+        var notices: [String] = []
         private var sleepers: [(until: Date, go: CheckedContinuation<Void, Never>)] = []
         private var calls = 0
 
@@ -24,7 +27,11 @@ import UIKit
             links.screen = { [unowned self] in screen }
             links.open = { [unowned self] in opened.append(($0.link.shown, $1)) }
             links.announce = { _ in }
-            links.sleep = { [unowned self] s in
+            links.reaches = { [unowned self] in $0.reachesPorts && reaches }
+            links.notify = { [unowned self] in notices.append($0) }
+            // Weak: a wait may start after a short test has ended.
+            links.sleep = { [weak self] s in
+                guard let self, !ended else { throw CancellationError() }
                 await withCheckedContinuation { self.sleepers.append((self.time.addingTimeInterval(s), $0)) }
                 try Task.checkCancellation()
             }
@@ -59,6 +66,7 @@ import UIKit
 
         /// Ends every wait, so no continuation is left behind.
         func finish() {
+            ended = true
             links.clear()
             for s in sleepers { s.go.resume() }
             sleepers = []
@@ -141,6 +149,21 @@ import UIKit
         #expect(rig.refusal(rig.ask("https://again.example")) != nil, "still quiet")
         await rig.pass(LinkLimiter.window)
         #expect(rig.ask("https://later.example") == .done)
+    }
+
+    /// The server came back without tunnels while the notice was up: on this phone the address
+    /// would be the phone itself.
+    @Test func aLocalhostLinkNeverGoesToThePhonesBrowser() async {
+        let rig = Rig()
+        defer { rig.finish() }
+        rig.ask("http://localhost:3000/")
+        await rig.pass(2)
+        rig.reaches = false
+        #expect(!rig.links.tapped(rig.links.shown!.id))
+        #expect(rig.opened.isEmpty && rig.links.shown == nil && rig.notices.count == 1)
+        rig.ask("https://a.example")
+        await rig.pass(2)
+        #expect(rig.links.tapped(rig.links.shown!.id), "any other link needs no tunnel")
     }
 
     // MARK: Where it may show
@@ -235,6 +258,7 @@ import UIKit
         #expect(way(page, forward: ["port": 80, "host": "localhost"]) == nil, "the phone can't listen there")
         #expect(way(page, forward: ["port": 1024, "host": "localhost"]) == nil)
         #expect(way(page, forward: ["port": 1025, "host": "localhost"]) != nil)
+        #expect(way(page + "?redirect_uri=http://localhost:70000/cb") == nil)
         #expect(way(page, forward: ["port": 9229, "host": "localhost"]) == nil)
         #expect(way(page, forward: ["port": 8085, "host": "::1"]) == nil, "the phone listens on 127.0.0.1")
         #expect(way(page, forward: ["port": 8085, "host": "localhost"], reaches: false) == nil)
@@ -299,6 +323,7 @@ import UIKit
         var close: (@MainActor () -> Void)?
         var sleeps: [(seconds: TimeInterval, go: CheckedContinuation<Void, Never>)] = []
         var shows = true
+        private var ended = false
 
         init() {
             let name = "LinkSignInTests-\(UUID().uuidString)"
@@ -314,7 +339,8 @@ import UIKit
                 self.close = close
                 return shows
             }
-            signIn.sleep = { [unowned self] s in
+            signIn.sleep = { [weak self] s in
+                guard let self, !ended else { throw CancellationError() }
                 await withCheckedContinuation { self.sleeps.append((s, $0)) }
                 try Task.checkCancellation()
             }
@@ -336,6 +362,7 @@ import UIKit
         }
 
         func finish() {
+            ended = true
             for s in sleeps { s.go.resume() }
             sleeps = []
         }

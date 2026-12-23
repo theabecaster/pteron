@@ -11,6 +11,9 @@ extension AppModel {
                               panes: VisiblePanes.onScreen(),
                               covered: ScreenInspector.modalPresented() || self?.boardShown == true || self?.goTo != nil || self?.guide != nil)
         }
+        links.reaches = { [weak self] place in
+            self?.server(place.serverID).flatMap { LinkCenter.place(place.blockID, on: $0) }?.reachesPorts == true
+        }
         links.open = { [weak self] item, way in
             guard let self, let server = self.server(item.place.serverID) else { return }
             let place = item.place

@@ -71,6 +71,9 @@ final class LinkCenter {
 
     @ObservationIgnored var screen: @MainActor () -> Screen = { Screen() }
     @ObservationIgnored var open: @MainActor (Item, Way) -> Void = { _, _ in }
+    /// Whether the computer's ports can be reached from the place now.
+    @ObservationIgnored var reaches: @MainActor (Place) -> Bool = { $0.reachesPorts }
+    @ObservationIgnored var notify: @MainActor (String) -> Void = { Notice.shared.show($0, style: .neutral) }
     @ObservationIgnored var now: @MainActor () -> Date = { Date() }
     @ObservationIgnored var sleep: @MainActor (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
     @ObservationIgnored var announce: @MainActor (String) -> Void = {
@@ -121,7 +124,7 @@ final class LinkCenter {
         }
         guard let back = link.callback else { return .success(.browser) }
         // The phone's listener is on 127.0.0.1, above 1024.
-        guard place.reachesPorts, ["localhost", "127.0.0.1"].contains(back.host), back.port > 1024,
+        guard place.reachesPorts, ["localhost", "127.0.0.1"].contains(back.host), (1025...65_535).contains(back.port),
               !PortRules.debuggerPorts.contains(back.port) else {
             return .failure(NoWay(message: "This sign-in comes back to port \(back.port) on the computer, which this app can't pass on."))
         }
@@ -160,8 +163,16 @@ final class LinkCenter {
     /// Open was tapped. True when the link opens.
     @discardableResult
     func tapped(_ id: Int) -> Bool {
-        guard let item = shown, item.id == id, now() >= settledAt, case .success(let way) = Self.way(item.link, item.place) else { return false }
+        guard let item = shown, item.id == id, now() >= settledAt else { return false }
         end(id)
+        // Read again: the server may have come back without tunnels since the link arrived, and a
+        // localhost link must never go to this phone's own browser.
+        var place = item.place
+        place.reachesPorts = reaches(place)
+        guard case .success(let way) = Self.way(item.link, place) else {
+            notify("Couldn't open \(item.link.shown). Try again.")
+            return false
+        }
         open(item, way)
         return true
     }
