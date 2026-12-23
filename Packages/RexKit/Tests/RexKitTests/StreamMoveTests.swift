@@ -184,6 +184,28 @@ final class StreamMoveTests: XCTestCase {
         XCTAssertTrue(ended)
     }
 
+    /// A pane that leaves the screen while its close waits is not moving any more: once it is
+    /// back, a later drop is a drop like any other.
+    func testAParkDuringAHeldCloseEndsTheWait() async {
+        let link = FakeLink()
+        let (stream, sink, log) = await holdingStream(link)
+        link.sockets[0].drop(code: 4000)
+        await settle()
+        XCTAssertTrue(stream.isMoving)
+        stream.park()
+        log.release(TerminalStream.closeHold)
+        await settle()
+        XCTAssertFalse(stream.isMoving)
+        stream.unpark()
+        let back = await eventually { link.sockets.count == 2 && sink.statuses.last == .live }
+        XCTAssertTrue(back)
+        XCTAssertTrue(link.sockets[1].isHello, "the server ended the old stream: no RESUME")
+        await catchUp(stream, link)
+        link.sockets[1].drop()
+        let resumed = await eventually { link.sockets.count == 3 && sink.statuses.last == .live }
+        XCTAssertTrue(resumed, "not stuck on Reconnecting")
+    }
+
     func testBelowRevision22ACloseEndsAtOnce() async {
         let link = FakeLink()
         let (stream, sink) = await liveStream(link)
