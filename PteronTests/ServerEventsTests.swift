@@ -287,9 +287,6 @@ final class ServerEventsTests: XCTestCase {
 
     // MARK: Return to the front (`ReturnRead`)
 
-    /// Waits for what a return does by itself, so a read that should not come had its time.
-    private func quiet() async { try? await Task.sleep(for: .milliseconds(400)) }
-
     /// Control Center over a live connection: nothing is read again, and events go on.
     func testAGlanceAwayReadsNothingAgain() async throws {
         let rig = try await Rig(revision: 18)
