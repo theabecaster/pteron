@@ -215,6 +215,11 @@ What it is and when it runs: [terminal.md](terminal.md), Predicted echo. In the 
 - **A parked pane** has no drawables: `releaseDrawables` shrinks the layer's drawable size to one
   pixel and the renderer draws nothing; `restoreDrawables` puts the size back and the first frame
   makes them again.
+- **Waiting for a drawable.** `nextDrawable` can block the thread all panes share. After a call
+  that came back empty the pane asks for none for 0.25 s, doubled by each further empty call up to
+  4 s: its layer shows nothing (hidden, clipped away). A drawable that came late (over 0.1 s) is
+  drawn into, and the pane then waits as long as the call took, at least 0.25 s, never longer for
+  coming late again: doubled too, it kept text that had arrived off the screen for up to 4 s.
 - **Renderer.** `CAMetalLayer`, bgra8Unorm, premultiplied blending. The layer shows a frame at
   its own pixels, anchored top-left (`contentMode = .topLeft`), never scaled: between a change of
   the view's size and the first frame drawn for it, the last frame keeps its scale. Three

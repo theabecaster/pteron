@@ -1,4 +1,5 @@
 import Metal
+import Synchronization
 import XCTest
 @testable import Pteron
 
@@ -645,6 +646,63 @@ final class GhosttyRenderTests: XCTestCase {
         covered = nil
         shown = nil
         window.isHidden = true
+    }
+
+    /// A layer that hands over every drawable late, as on a machine that is short of time.
+    private final class LateLayer: CAMetalLayer, @unchecked Sendable {
+        let empty = Atomic<Int>(0)
+        override func nextDrawable() -> (any CAMetalDrawable)? {
+            Thread.sleep(forTimeInterval: GhosttyRenderer.slowDrawable + 0.05)
+            let drawable = super.nextDrawable()
+            if drawable == nil { empty.add(1, ordering: .relaxed) }
+            return drawable
+        }
+    }
+
+    /// Late drawables are still drawables: however many came late in a row, text that arrives
+    /// after them is drawn soon. (Each one doubled the wait, so a pane that opened on a slow
+    /// machine stayed empty for up to 4 s after its text was there.)
+    @MainActor
+    func testTextAfterLateDrawablesIsDrawnSoon() async throws {
+        let window = makeWindow()
+        var view: GhosttyTerminalView? = GhosttyTerminalView(frame: window.bounds, fontSize: 12, cols: 40, rows: 10)
+        let renderer = view!.renderer, own = view!.metalView.metalLayer
+        let late = LateLayer()
+        late.device = own.device
+        late.pixelFormat = own.pixelFormat
+        late.frame = window.bounds
+        late.contentsScale = own.contentsScale
+        view!.apply(theme: ThemeStore.fallback)
+        window.addSubview(view!)
+        view!.layoutIfNeeded()
+        late.drawableSize = own.drawableSize
+        window.layer.addSublayer(late)
+        view!.feed(text: "before\u{1b}[2 q")
+        let settled = try await eventually { renderer.framesDrawn > 0 }
+        XCTAssertTrue(settled)
+        try await Task.sleep(nanoseconds: 500_000_000)
+        // From here every frame is a late one, and each is counted once it was handed over.
+        let base = renderer.framesDrawn, missed = renderer.drawableMisses
+        renderer.setLayer(late)
+        for n in 1...6 {
+            view!.feed(text: "\r\nlate \(n)")
+            let drew = try await eventually(8) {
+                let drawn = renderer.framesDrawn - base
+                return drawn >= n && renderer.drawableMisses - missed == drawn
+            }
+            XCTAssertTrue(drew, "late frame \(n)")
+        }
+        let frames = renderer.framesDrawn, start = CACurrentMediaTime()
+        view!.feed(text: "\r\nthe text")
+        let drew = try await eventually(8) { renderer.framesDrawn > frames }
+        let took = CACurrentMediaTime() - start
+        view!.removeFromSuperview()
+        view = nil
+        late.removeFromSuperlayer()
+        window.isHidden = true
+        try XCTSkipIf(late.empty.load(ordering: .relaxed) > 0, "this machine's layer ran dry, which is another case")
+        XCTAssertTrue(drew)
+        XCTAssertLessThan(took, 1.5, "the wait grew with every late drawable")
     }
 
     /// The page of a shared atlas is wiped: every pane that uses it draws again, also one with
