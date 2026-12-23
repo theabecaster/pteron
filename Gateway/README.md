@@ -251,7 +251,9 @@ All of them are constants in `src/limits.ts`.
 | Limit | Value | Window | Kept in |
 |---|---|---|---|
 | Requests per client address | 120 | 60 s | Rate Limiting binding `RL_ADDRESS` |
-| Requests, everyone | 3,000 | 60 s | Rate Limiting binding `RL_GLOBAL` |
+| Requests per IPv6 /48 | 600 | 60 s | Rate Limiting binding `RL_WIDE` |
+| Pushes (`POST /v1/push`), everyone | 3,000 | 60 s | Rate Limiting binding `RL_PUSH` |
+| Other requests, everyone | 3,000 | 60 s | Rate Limiting binding `RL_GLOBAL` |
 | Pushes per secret | 30 | 60 s | Rate Limiting binding `RL_SECRET` |
 | Presence leases per secret | 30 | 60 s | `RL_SECRET`, under a key of its own |
 | Presence leases written per phone (removals not counted) | 1,500 | UTC day | the phone's Durable Object |
@@ -306,7 +308,8 @@ needs room under both. An IPv4 client has the one key.
 
 How a request is checked, cheapest first:
 
-1. The two per-minute limits that apply to every request (address, then everyone), including
+1. The per-minute limits that apply to every request (address, then its /48, then the one
+   everyone shares: pushes have their own, so a flood of other requests stops none), including
    requests that will answer `400`, `401`, `404` or `405`.
 2. The route and method, the shape of the bearer credential (43 url-safe characters), the body
    size (8 KB) and the body itself. For the two `PUT` routes also the form of the key, that
@@ -339,8 +342,11 @@ every request passes step 1 and 3 and only the D1 caps apply.
 
 A cron trigger runs once a day (03:17 UTC) and deletes devices whose token is dead, devices
 that were not registered, updated, managed or pushed to for 180 days, all with their secrets,
-and counters whose window has ended. It deletes at most 200 devices and 500 counters per run
-and takes the rest on the next days.
+and counters whose window has ended. Counters go first, 1,000 at a time until none that has ended
+is left, which keeps PRIVACY.md's "within a day". A day can make 6,004 of them at most (four for
+each registration, two for each mint or token change, four global ones) and a run deletes up to
+7,000, so only a backlog from failed runs takes a second day. At most 200 devices go per run and
+the rest on the next days. The run's log line says `more: true` when counters may be left.
 
 ## Costs (Workers Paid plan)
 
@@ -362,8 +368,8 @@ two address counters, and a device that holds 10 secrets):
 | Registrations | 1,000 | 7 (four address counters, the global counter, the device and its token-hash index entry) | 7,000 |
 | Secrets minted and token changes | 1,000 | 7 at most (see below) | 7,000 |
 | Secrets and devices deleted | 600 | 23 at most (see below) | 13,800 |
-| Daily purge | 200 devices with up to 10 secrets each, 500 counters | 22 and 1 | 4,900 |
-| Total | | | 92,700 |
+| Daily purge | 200 devices with up to 10 secrets each, 7,000 counters | 22 and 1 | 11,400 |
+| Total | | | 99,200 |
 
 A mint or a token change first counts itself in four rows (the device, the two address
 counters, the global counter). Minting a secret then writes 2 more (the secret and its index
@@ -383,7 +389,7 @@ table uses for every delete.
 An index entry counts as a row written, so the tables are `WITHOUT ROWID` and carry two
 secondary indexes between them. Refused requests write nothing (see "How a request is
 checked"). Past a cap the Worker answers
-`429` until 00:00 UTC, and the helper drops those pushes.
+`429` until 00:00 UTC. The helper keeps a question for an hour and drops any other push.
 
 **Worker requests.** Cloudflare counts a request when it arrives, before any code here runs,
 so a request this Worker refuses with `429` is a billed request like any other. The limits

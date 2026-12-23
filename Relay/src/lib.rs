@@ -30,6 +30,7 @@ mod relay;
 #[cfg(any(target_os = "macos", test))]
 mod rename;
 mod rex;
+mod seen;
 mod service;
 mod setup;
 mod share;

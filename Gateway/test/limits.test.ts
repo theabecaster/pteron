@@ -7,6 +7,8 @@ import {
   MAX_DEVICES_PER_TOKEN,
   MAX_SECRETS_PER_DEVICE,
   ROWS,
+  COUNTERS_PER_DAY,
+  PURGE_COUNTERS_PER_RUN,
   WORST_DAY_ROWS,
   allowedBy,
   counterKey,
@@ -74,6 +76,8 @@ describe("the limits", () => {
       addressPerMinute: { max: 120, windowSeconds: 60 },
       secretPerMinute: { max: 30, windowSeconds: 60 },
       allPerMinute: { max: 3000, windowSeconds: 60 },
+      wideAddressPerMinute: { max: 600, windowSeconds: 60 },
+      allPushesPerMinute: { max: 3000, windowSeconds: 60 },
       registerPerAddressPerHour: { max: 10, windowSeconds: 3600 },
       registerPerAddressPerDay: { max: 20, windowSeconds: DAY },
       registerPerWideAddressPerHour: { max: 30, windowSeconds: 3600 },
@@ -92,10 +96,13 @@ describe("the limits", () => {
   });
 
   it("fit the daily budget of 100,000 rows written to D1, by the arithmetic in src/limits.ts", () => {
-    expect(ROWS).toEqual({ push: 2, registration: 7, manage: 7, delete: 23, purge: 4900 });
-    expect(WORST_DAY_ROWS).toBe(60_000 + 7_000 + 7_000 + 13_800 + 4_900);
-    expect(WORST_DAY_ROWS).toBe(92_700);
+    expect(ROWS).toEqual({ push: 2, registration: 7, manage: 7, delete: 23, purge: 11_400 });
+    expect(WORST_DAY_ROWS).toBe(60_000 + 7_000 + 7_000 + 13_800 + 11_400);
+    expect(WORST_DAY_ROWS).toBe(99_200);
     expect(WORST_DAY_ROWS).toBeLessThan(100_000);
+    // One purge run takes every counter a day can make, and more, so no backlog builds up.
+    expect(COUNTERS_PER_DAY).toBe(6_004);
+    expect(PURGE_COUNTERS_PER_RUN).toBeGreaterThan(COUNTERS_PER_DAY);
   });
 
   it("give one token, one device and one address a fixed share of the global budgets", () => {
@@ -119,10 +126,12 @@ describe("the limits", () => {
     expect(bindings.map((m) => [m[1], Number(m[3]), Number(m[4])])).toEqual([
       ["RL_ADDRESS", LIMITS.addressPerMinute.max, LIMITS.addressPerMinute.windowSeconds],
       ["RL_SECRET", LIMITS.secretPerMinute.max, LIMITS.secretPerMinute.windowSeconds],
+      ["RL_WIDE", LIMITS.wideAddressPerMinute.max, LIMITS.wideAddressPerMinute.windowSeconds],
+      ["RL_PUSH", LIMITS.allPushesPerMinute.max, LIMITS.allPushesPerMinute.windowSeconds],
       ["RL_GLOBAL", LIMITS.allPerMinute.max, LIMITS.allPerMinute.windowSeconds],
     ]);
     // Bindings that share a namespace share their counters.
-    expect(new Set(bindings.map((m) => m[2])).size).toBe(3);
+    expect(new Set(bindings.map((m) => m[2])).size).toBe(5);
     expect(wranglerToml).toMatch(/\[triggers\]\s+crons = \["17 3 \* \* \*"\]/);
   });
 });
@@ -165,13 +174,17 @@ describe("the Rate Limiting bindings", () => {
   let address: FakeLimiter;
   let secret: FakeLimiter;
   let all: FakeLimiter;
+  let wide: FakeLimiter;
+  let pushes: FakeLimiter;
   beforeEach(() => {
     address = new FakeLimiter();
     secret = new FakeLimiter();
     all = new FakeLimiter();
+    wide = new FakeLimiter();
+    pushes = new FakeLimiter();
   });
   const withLimiters = (): void => {
-    gw.env = { ...testEnv, RL_ADDRESS: address, RL_SECRET: secret, RL_GLOBAL: all };
+    gw.env = { ...testEnv, RL_ADDRESS: address, RL_SECRET: secret, RL_GLOBAL: all, RL_WIDE: wide, RL_PUSH: pushes };
   };
 
   it("are asked on every request, with hashes as keys, and let an allowed request through", async () => {
@@ -190,7 +203,11 @@ describe("the Rate Limiting bindings", () => {
 
     const addressHash = await sha256Hex("203.0.113.7");
     expect(address.keys).toEqual(new Array(7).fill(addressHash));
-    expect(all.keys).toEqual(new Array(7).fill("all"));
+    // The two `POST /v1/push` have a brake of their own.
+    expect(all.keys).toEqual(new Array(5).fill("all"));
+    expect(pushes.keys).toEqual(["all", "all"]);
+    // An IPv4 client has no /48.
+    expect(wide.keys).toEqual([]);
     // Only a well-formed push reaches the per-secret limiter.
     expect(secret.keys).toEqual([await sha256Hex(device.push_secret)]);
     const keys = [...address.keys, ...all.keys, ...secret.keys].join();
@@ -233,12 +250,43 @@ describe("the Rate Limiting bindings", () => {
     withLimiters();
     gw.env = { ...gw.env, DB: db };
     all.refuse = () => true;
+    pushes.refuse = () => true;
     await expectLimited(await gw.push(device.push_secret), 60);
     await expectLimited(await gw.request("GET", "/v1/health"), 60);
     await expectLimited(await gw.request("POST", "/v1/devices", { body: {} }), 60);
     expect(log.statements).toEqual([]);
     expect(log.otherCalls).toBe(0);
     expect(gw.calls).toHaveLength(0);
+  });
+
+  it("let pushes through while a flood of other requests has the global brake on, and the other way round", async () => {
+    const device = await gw.register();
+    withLimiters();
+    all.refuse = () => true;
+    expect((await gw.push(device.push_secret)).status).toBe(200);
+    await expectLimited(await gw.request("GET", "/v1/push"), 60);
+    all.refuse = () => false;
+    pushes.refuse = () => true;
+    await expectLimited(await gw.push(device.push_secret), 60);
+    expect((await gw.request("GET", "/v1/health")).status).toBe(200);
+    // A deployment without the binding for pushes keeps the one brake for everything.
+    all.refuse = () => true;
+    gw.env = { ...gw.env, RL_PUSH: undefined };
+    await expectLimited(await gw.push(device.push_secret), 60);
+  });
+
+  it("stop a /48 that changes its /64 before it uses up the brake everyone shares", async () => {
+    withLimiters();
+    const site = await sha256Hex("2001:db8:1::/48");
+    wide.refuse = (key) => key === site && wide.keys.length > 3;
+    for (const net of [1, 2, 3]) {
+      expect((await gw.request("GET", "/v1/health", { ip: `2001:db8:1:${net}::1` })).status).toBe(200);
+    }
+    await expectLimited(await gw.request("GET", "/v1/health", { ip: "2001:db8:1:4::1" }), 60);
+    expect(new Set(address.keys).size).toBe(4);
+    expect(all.keys).toHaveLength(3);
+    // Its neighbour goes on.
+    expect((await gw.request("GET", "/v1/health", { ip: "2001:db8:2:4::1" })).status).toBe(200);
   });
 
   it("answer 429 with Retry-After for a secret over its limit, without D1, and leave other secrets alone", async () => {
@@ -316,7 +364,7 @@ describe("the Rate Limiting bindings", () => {
     const device = await gw.register();
     expect((await gw.push(device.push_secret)).status).toBe(200);
 
-    gw.env = { ...testEnv, RL_ADDRESS: failing, RL_SECRET: failing, RL_GLOBAL: failing };
+    gw.env = { ...testEnv, RL_ADDRESS: failing, RL_SECRET: failing, RL_GLOBAL: failing, RL_WIDE: failing, RL_PUSH: failing };
     expect((await gw.push(device.push_secret)).status).toBe(200);
     expect((await gw.request("GET", "/v1/health")).status).toBe(200);
   });

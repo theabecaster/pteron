@@ -1,7 +1,7 @@
 import { createScheduledController, env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { handleScheduled } from "../src/index";
-import { IDLE_SECONDS, PURGE_COUNTERS_PER_RUN, PURGE_DEVICES_PER_RUN } from "../src/limits";
+import { IDLE_SECONDS, PURGE_COUNTERS_PER_BATCH, PURGE_COUNTERS_PER_RUN, PURGE_DEVICES_PER_RUN } from "../src/limits";
 import { purge } from "../src/purge";
 import { Gateway, T0, counter, deviceRows, reset, secretRows, seedCounter, testEnv } from "./helpers";
 
@@ -25,7 +25,8 @@ describe("the daily purge", () => {
   it("is 180 days, and bounded", () => {
     expect(IDLE_SECONDS).toBe(180 * DAY);
     expect(PURGE_DEVICES_PER_RUN).toBeLessThanOrEqual(200);
-    expect(PURGE_COUNTERS_PER_RUN).toBeLessThanOrEqual(500);
+    // D1 allows 50 queries in one run on the free plan.
+    expect(PURGE_COUNTERS_PER_RUN / PURGE_COUNTERS_PER_BATCH).toBeLessThanOrEqual(40);
   });
 
   it("deletes a device idle for 180 days with all its secrets, and keeps a recent one", async () => {
@@ -37,7 +38,7 @@ describe("the daily purge", () => {
     const recent = await gw.register();
 
     // One second short of 180 days after the old ones: nothing goes yet.
-    expect(await purge(env.DB, T0 + IDLE_SECONDS)).toEqual({ devices: 0, counters: expect.any(Number) });
+    expect(await purge(env.DB, T0 + IDLE_SECONDS)).toEqual({ devices: 0, counters: expect.any(Number), more: false });
     expect(await deviceRows()).toHaveLength(3);
 
     const result = await purge(env.DB, T0 + IDLE_SECONDS + DAY);
@@ -94,6 +95,21 @@ describe("the daily purge", () => {
     expect(await counter("live")).toEqual({ count: 5, expires_at: T0 + 1 });
   });
 
+  it("leaves no ended counter after a day that made as many as it can", async () => {
+    // The rows of a day that spends every budget: more than one batch, and well over the 500
+    // a run used to take.
+    const n = 6004;
+    await env.DB.prepare(
+      `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+       INSERT INTO counters (key, count, expires_at) SELECT 'day' || i, 1, ?2 FROM n`,
+    )
+      .bind(n, T0)
+      .run();
+    await seedCounter("live", 5, T0 + 1);
+    expect(await purge(env.DB, T0)).toEqual({ devices: 0, counters: n, more: false });
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM counters").first<{ n: number }>())?.n).toBe(1);
+  });
+
   it("does a bounded amount of work per run and finishes on the next ones", async () => {
     const devices = PURGE_DEVICES_PER_RUN + 5;
     const counters = PURGE_COUNTERS_PER_RUN + 5;
@@ -114,11 +130,11 @@ describe("the daily purge", () => {
     await env.DB.batch(statements);
 
     const now = T0 + 200 * DAY;
-    expect(await purge(env.DB, now)).toEqual({ devices: PURGE_DEVICES_PER_RUN, counters: PURGE_COUNTERS_PER_RUN });
+    expect(await purge(env.DB, now)).toEqual({ devices: PURGE_DEVICES_PER_RUN, counters: PURGE_COUNTERS_PER_RUN, more: true });
     expect(await deviceRows()).toHaveLength(5);
     expect(await secretRows()).toHaveLength(5);
-    expect(await purge(env.DB, now)).toEqual({ devices: 5, counters: 5 });
-    expect(await purge(env.DB, now)).toEqual({ devices: 0, counters: 0 });
+    expect(await purge(env.DB, now)).toEqual({ devices: 5, counters: 5, more: false });
+    expect(await purge(env.DB, now)).toEqual({ devices: 0, counters: 0, more: false });
     expect(await secretRows()).toEqual([]);
   });
 

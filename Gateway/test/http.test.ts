@@ -225,7 +225,7 @@ describe("logging", () => {
     // The purge logs how many rows it deleted, and no more.
     const purges = all.filter((line) => "task" in line);
     // Two devices: the one whose token Apple refused, and the one registered last, by then idle.
-    expect(purges).toEqual([{ task: "purge", devices: 2, counters: expect.any(Number) }]);
+    expect(purges).toEqual([{ task: "purge", devices: 2, counters: expect.any(Number) , more: false}]);
     const lines = all.filter((line) => !("task" in line));
     // One line per request and nothing else.
     expect(lines).toHaveLength(gw.requests);

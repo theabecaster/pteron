@@ -2,7 +2,7 @@
  * Every limit the gateway enforces, and the counters behind the ones kept in D1.
  *
  * The short windows (per minute) are not in D1: they use the Workers Rate Limiting binding,
- * which counts in memory at each Cloudflare location. Its three limits are repeated in
+ * which counts in memory at each Cloudflare location. Its five limits are repeated in
  * wrangler.toml because the config can't read this file; a test compares the two.
  *
  * The daily limits are in D1, in two layers.
@@ -76,7 +76,12 @@
  *                     the secret and its index entry                                    =  4
  *                     the device: the `deletes` counter (its row is not counted, it
  *                     goes) + the device, its `token_hash` entry and 10 secrets x 2     = 23
- *   daily purge       200 devices x (1 + 1 + 10 secrets x 2) + 500 counters             = 4,900
+ *   daily purge       200 devices x (1 + 1 + 10 secrets x 2) + 7,000 counters           = 11,400
+ *
+ * The counters a day can leave behind are bounded by the budgets: four for each of 1,000
+ * registrations, two for each of 1,000 mints and token changes, and the four global ones,
+ * 6,004 in all. A run may delete more than that, so each run ends with none left and a backlog
+ * gets shorter every day.
  *
  * The worst day spends every budget in full, and every management write and delete is the
  * dearest of its kind (WORST_DAY_ROWS below):
@@ -85,8 +90,8 @@
  *   registrations         1,000 x  7 =  7,000
  *   management writes     1,000 x  7 =  7,000
  *   deletes                 600 x 23 = 13,800
- *   daily purge                         4,900
- *                              total   92,700 of 100,000
+ *   daily purge                        11,400
+ *                              total   99,200 of 100,000
  *
  * A refused request writes nothing and counts nothing: each cap, and each limit on how many
  * rows there may be (devices a token, secrets a device), is checked against what the
@@ -106,10 +111,14 @@ export const DAY = 86400;
 export const LIMITS = {
   /** Rate Limiting binding RL_ADDRESS: every request, per client address (IPv6 by /64). */
   addressPerMinute: { max: 120, windowSeconds: 60 },
+  /** Rate Limiting binding RL_WIDE: every request, per IPv6 /48. A fifth of what everyone shares. */
+  wideAddressPerMinute: { max: 600, windowSeconds: 60 },
   /** Rate Limiting binding RL_SECRET: pushes per secret. */
   secretPerMinute: { max: 30, windowSeconds: 60 },
-  /** Rate Limiting binding RL_GLOBAL: every request, one key. A brake on floods. */
+  /** Rate Limiting binding RL_GLOBAL: every request but a push, one key. A brake on floods. */
   allPerMinute: { max: 3000, windowSeconds: 60 },
+  /** Rate Limiting binding RL_PUSH: every `POST /v1/push`, one key, so a flood elsewhere stops no push. */
+  allPushesPerMinute: { max: 3000, windowSeconds: 60 },
 
   /** D1: registrations per client address (an IPv4 address or an IPv6 /64), per hour and per day. */
   registerPerAddressPerHour: { max: 10, windowSeconds: 3600 },
@@ -147,7 +156,10 @@ export const MAX_DEVICES_PER_TOKEN = 3;
 export const IDLE_SECONDS = 180 * DAY;
 /** The most one purge run deletes, so a backlog is spread over several days. */
 export const PURGE_DEVICES_PER_RUN = 200;
-export const PURGE_COUNTERS_PER_RUN = 500;
+/** More than one day can leave behind (`COUNTERS_PER_DAY`), so only an old backlog ever meets it. */
+export const PURGE_COUNTERS_PER_RUN = 7000;
+/** Counters deleted by one statement. A run is a few of them: D1 allows 50 queries a run on the free plan. */
+export const PURGE_COUNTERS_PER_BATCH = 1000;
 
 /** D1 rows written by one operation. The comment at the top of this file explains each. */
 const DEVICE_WITH_SECRETS = 1 + 1 + MAX_SECRETS_PER_DEVICE * 2;
@@ -161,7 +173,10 @@ export const ROWS = {
   purge: PURGE_DEVICES_PER_RUN * DEVICE_WITH_SECRETS + PURGE_COUNTERS_PER_RUN,
 } as const;
 
-/** Rows written on a day that spends every budget in full: 92,700 of the budget of 100,000. */
+/** The most counter rows one day can make: the address keys of each registration, mint and token change, and the global ones. */
+export const COUNTERS_PER_DAY = LIMITS.registerPerDay.max * 4 + LIMITS.managePerDay.max * 2 + 4;
+
+/** Rows written on a day that spends every budget in full: 99,200 of the budget of 100,000. */
 export const WORST_DAY_ROWS =
   LIMITS.pushPerDay.max * ROWS.push +
   LIMITS.registerPerDay.max * ROWS.registration +

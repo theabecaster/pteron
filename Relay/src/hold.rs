@@ -5,6 +5,8 @@
 //!   sent when that desk goes away; one the gateway held for a desk elsewhere (`remote`) when a
 //!   look at the gateway finds nobody there (`probes`); either after `HOLD_CAP` at most, if the
 //!   agent still waits.
+//!   A question that could not be sent, and one asked while the phone app was in front, are kept
+//!   here too (`later`), and go once they can, for `KEEP` at most.
 //! - delivered.json: what each phone was last sent for each pane, so a `done` at a desk still
 //!   replaces a question the phone shows.
 //!
@@ -27,6 +29,14 @@ pub const DELIVERED_FILE: &str = "delivered.json";
 pub const DELIVERED_LIMIT: usize = 512;
 /// The most questions held at once. Past it a question is sent rather than held.
 pub const PARKED_LIMIT: usize = 256;
+/// A question older than this is not sent any more. Apple keeps a push for a phone that is off
+/// as long (`gateway::KEEP_SECONDS`).
+pub const KEEP: f64 = 3600.0;
+/// The wait after a phone's first push that did not get through. It doubles with each further
+/// one up to `RETRY_MOST`, and each is made up to half as long again, so that the Beacons of
+/// one gateway don't come back in step.
+const RETRY_FIRST: f64 = 15.0;
+const RETRY_MOST: f64 = 300.0;
 
 /// Why a push goes out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,15 +52,17 @@ pub enum SendKind {
     /// A question the gateway holds for a desk elsewhere, asked about again (`PROBE_EVERY`):
     /// sent if nobody is at that desk any more, held again if someone is.
     Probe,
+    /// A question that could not be sent before, or was asked while the app was in front.
+    Later,
 }
 
 impl SendKind {
-    /// Only a fresh event, and the gateway's own question held for a desk asked about again,
-    /// may be held at the gateway (`hold_if_desk`). A send that ends a hold (the cap, a desk
+    /// Only a fresh event, one no desk has held yet, and the gateway's own question held for a
+    /// desk asked about again, may be held at the gateway (`hold_if_desk`). A send that ends a hold (the cap, a desk
     /// here going away, a done replacing a question) never may, so a desk that wrongly looks
     /// present delays a question by `HOLD_CAP` at most.
     pub fn may_hold(self) -> bool {
-        matches!(self, SendKind::Fresh | SendKind::Probe)
+        matches!(self, SendKind::Fresh | SendKind::Probe | SendKind::Later)
     }
 
     pub fn as_str(self) -> &'static str {
@@ -59,6 +71,7 @@ impl SendKind {
             SendKind::Cap => "held 10 min",
             SendKind::Away => "desk away",
             SendKind::Replace => "replaces the question",
+            SendKind::Later => "it could not go before",
             SendKind::Probe => "nobody at the desk any more",
         }
     }
@@ -88,6 +101,12 @@ pub struct Parked {
     /// Held by the gateway for a desk elsewhere, not by this computer's desk.
     #[serde(default)]
     pub remote: bool,
+    /// Not held for a desk: it could not be sent, or the phone app was in front.
+    #[serde(default)]
+    pub later: bool,
+    /// The phone may have it already (`gateway::Loss::maybe`): sent again it makes no sound.
+    #[serde(default)]
+    pub maybe: bool,
 }
 
 impl Parked {
@@ -127,6 +146,23 @@ fn same_block(a: &BlockRef, b: &BlockRef) -> bool {
     a.server == b.server && a.block_id == b.block_id
 }
 
+/// How long a phone's held questions wait after a push to it did not get through.
+#[derive(Clone, Copy, Debug)]
+struct Quiet {
+    times: u32,
+    at: Moment,
+    wait: f64,
+    /// An allowance was used up: a fresh question waits as well.
+    limited: bool,
+}
+
+impl Quiet {
+    fn left(&self, now: Moment) -> Option<f64> {
+        let left = self.wait - self.at.elapsed_to(&now);
+        (left > 0.0).then_some(left)
+    }
+}
+
 fn record(i: &PushIntent) -> &str {
     i.record_id.as_deref().unwrap_or("")
 }
@@ -140,6 +176,8 @@ pub struct Holds {
     cap: f64,
     /// (phone, server) -> when the gateway was last asked about its questions held elsewhere.
     asked: HashMap<(String, String), Moment>,
+    /// Phones whose last push did not get through. In memory only.
+    quiet: HashMap<String, Quiet>,
 }
 
 /// The entries of a file that read as `T` and pass `ok`. A file that doesn't read, or has
@@ -184,7 +222,7 @@ impl Holds {
             ),
             None => (vec![], vec![]),
         };
-        Holds { parked, delivered, dir: dir.map(Path::to_path_buf), cap: HOLD_CAP, asked: HashMap::new() }
+        Holds { parked, delivered, dir: dir.map(Path::to_path_buf), cap: HOLD_CAP, asked: HashMap::new(), quiet: HashMap::new() }
     }
 
     /// A shorter cap, for a dry run that tries it out.
@@ -229,11 +267,12 @@ impl Holds {
                         // Same question, new words: the wait goes on, now at this desk.
                         self.parked[i].intent = intent.clone();
                         self.parked[i].remote = false;
+                        self.parked[i].maybe = false;
                         self.save_parked();
                         return Verdict::Updated;
                     }
                     // Another question: its wait starts now.
-                    self.parked[i] = Parked { device_id: device_id.into(), intent: intent.clone(), parked_at: now.wall, mono: now.mono, remote: false };
+                    self.parked[i] = Parked { device_id: device_id.into(), intent: intent.clone(), parked_at: now.wall, mono: now.mono, remote: false, later: false, maybe: false };
                     self.save_parked();
                     return Verdict::Park;
                 }
@@ -244,7 +283,7 @@ impl Holds {
                 if self.parked.len() >= PARKED_LIMIT {
                     return Verdict::Send(SendKind::Fresh, None);
                 }
-                self.parked.push(Parked { device_id: device_id.into(), intent: intent.clone(), parked_at: now.wall, mono: now.mono, remote: false });
+                self.parked.push(Parked { device_id: device_id.into(), intent: intent.clone(), parked_at: now.wall, mono: now.mono, remote: false, later: false, maybe: false });
                 self.save_parked();
                 Verdict::Park
             }
@@ -355,9 +394,10 @@ impl Holds {
         self.asked.insert((device_id.to_string(), b.server.clone()), now);
         if let Some(i) = self.parked.iter().position(|p| p.is(device_id, b)) {
             if self.parked[i].record() == record(intent) {
+                self.parked[i].maybe &= self.parked[i].intent == *intent;
                 self.parked[i].intent = intent.clone();
             } else {
-                self.parked[i] = Parked { device_id: device_id.into(), intent: intent.clone(), parked_at: now.wall, mono: now.mono, remote: true };
+                self.parked[i] = Parked { device_id: device_id.into(), intent: intent.clone(), parked_at: now.wall, mono: now.mono, remote: true, later: false, maybe: false };
             }
             self.parked[i].remote = true;
             self.save_parked();
@@ -366,13 +406,127 @@ impl Holds {
         if self.parked.len() >= PARKED_LIMIT {
             return false;
         }
-        self.parked.push(Parked { device_id: device_id.into(), intent: intent.clone(), parked_at: now.wall, mono: now.mono, remote: true });
+        self.parked.push(Parked { device_id: device_id.into(), intent: intent.clone(), parked_at: now.wall, mono: now.mono, remote: true, later: false, maybe: false });
         self.save_parked();
         true
     }
 
+    /// Keeps a question that could not go now, for this phone. The same question keeps the time
+    /// it was first held; one of the pane that was asked since stays instead. False when no
+    /// more may be held.
+    pub fn park_later(&mut self, device_id: &str, intent: &PushIntent, maybe: bool, now: Moment) -> bool {
+        let new = Parked { device_id: device_id.into(), intent: intent.clone(), parked_at: now.wall, mono: now.mono, remote: false, later: true, maybe };
+        let full = self.parked.len() >= PARKED_LIMIT;
+        match self.parked.iter_mut().find(|p| p.is(device_id, &intent.block)) {
+            Some(p) if p.intent == *intent => {
+                p.later = true;
+                p.remote = false;
+                p.maybe |= maybe;
+            }
+            Some(p) if p.parked_at > now.wall => return true,
+            Some(p) => *p = new,
+            None if full => return false,
+            None => self.parked.push(new),
+        }
+        self.save_parked();
+        true
+    }
+
+    /// A held question went out and nobody said what came of it.
+    pub fn maybe_sent(&mut self, device_id: &str, intent: &PushIntent) {
+        if let Some(p) = self.parked.iter_mut().find(|p| !p.maybe && p.device_id == device_id && p.intent == *intent) {
+            p.maybe = true;
+            self.save_parked();
+        }
+    }
+
+    /// The gateway refused this question for what it is, so it is not held any more.
+    pub fn refused(&mut self, device_id: &str, intent: &PushIntent) {
+        let n = self.parked.len();
+        self.parked.retain(|p| !(p.device_id == device_id && p.intent == *intent));
+        if self.parked.len() != n {
+            self.save_parked();
+        }
+    }
+
+    /// A push to this phone did not get through. Its held questions wait: as long as the
+    /// answer asked (`after`), else longer each time. `spread` (0 to 1) is this wait's share of
+    /// the extra half. Pushes that fail while it waits don't lengthen the wait.
+    pub fn failed(&mut self, device_id: &str, now: Moment, after: Option<f64>, limited: bool, spread: f64) {
+        let last = self.quiet.get(device_id).copied();
+        let waiting = last.and_then(|q| q.left(now)).unwrap_or(0.0);
+        let times = last.map_or(0, |q| if waiting > 0.0 { q.times } else { q.times + 1 });
+        let own = (RETRY_FIRST * 2f64.powi(times.min(10) as i32)).min(RETRY_MOST);
+        let wait = after.unwrap_or(own) * (1.0 + spread.clamp(0.0, 1.0) / 2.0);
+        if wait <= waiting || (waiting > 0.0 && after.is_none()) {
+            return;
+        }
+        self.quiet.insert(device_id.into(), Quiet { times, at: now, wait, limited });
+    }
+
+    /// The gateway answered for this phone: nothing waits any more.
+    pub fn reached(&mut self, device_id: &str) {
+        self.quiet.remove(device_id);
+    }
+
+    /// The seconds this phone's held questions still wait, or None.
+    pub fn waits(&self, device_id: &str, now: Moment) -> Option<f64> {
+        self.quiet.get(device_id)?.left(now)
+    }
+
+    /// Whether an allowance of this phone is used up, so that a fresh question waits too.
+    pub fn limited(&self, device_id: &str, now: Moment) -> bool {
+        self.quiet.get(device_id).is_some_and(|q| q.limited && q.left(now).is_some())
+    }
+
+    /// The seconds until the next phone with a held question may be tried again.
+    pub fn next_try(&self, now: Moment) -> Option<f64> {
+        self.parked.iter().filter_map(|p| self.waits(&p.device_id, now)).reduce(f64::min)
+    }
+
+    /// Drops the questions older than `KEEP`. A clock that was set back tells no age.
+    pub fn expire(&mut self, now: Moment) -> usize {
+        let n = self.parked.len();
+        self.parked.retain(|p| {
+            let age = p.since().elapsed_to(&now);
+            age <= KEEP || age.is_infinite()
+        });
+        let gone = n - self.parked.len();
+        if gone > 0 {
+            self.save_parked();
+        }
+        gone
+    }
+
+    /// The server `old` is called `new` now. Of two entries for one pane the later one stays.
+    pub fn rename_server(&mut self, old: &str, new: &str) {
+        if self.parked.iter().any(|p| p.intent.block.server == old) {
+            for i in 0..self.parked.len() {
+                if self.parked[i].intent.block.server == old {
+                    self.parked[i].intent.block.server = new.into();
+                }
+            }
+            self.parked.sort_by(|a, b| b.parked_at.total_cmp(&a.parked_at));
+            let mut seen = std::collections::HashSet::new();
+            self.parked.retain(|p| seen.insert((p.device_id.clone(), p.intent.block.server.clone(), p.intent.block.block_id.clone())));
+            self.parked.reverse();
+            self.save_parked();
+        }
+        if self.delivered.iter().any(|e| e.server == old) {
+            for e in self.delivered.iter_mut().filter(|e| e.server == old) {
+                e.server = new.into();
+            }
+            self.delivered.sort_by(|a, b| b.at.total_cmp(&a.at));
+            let mut seen = std::collections::HashSet::new();
+            self.delivered.retain(|e| seen.insert((e.device_id.clone(), e.server.clone(), e.block_id.clone())));
+            self.delivered.reverse();
+            self.save_delivered();
+        }
+    }
+
     /// Questions to send now: those held the cap (`Cap`), then those held at this computer's
-    /// desk whose server no desk here shows any more (`away(server)`, `Away`). They stay held
+    /// desk whose server no desk here shows any more (`away(server)`: `Away`, or `Later` for one
+    /// no desk held). They stay held
     /// until `sent`, so one that could not be sent is tried again.
     pub fn due(&self, now: Moment, away: impl Fn(&str) -> bool) -> Vec<(Parked, SendKind)> {
         let mut out = vec![];
@@ -380,7 +534,7 @@ impl Holds {
             if p.since().elapsed_to(&now) >= self.cap {
                 out.push((p.clone(), SendKind::Cap));
             } else if !p.remote && away(&p.intent.block.server) {
-                out.push((p.clone(), SendKind::Away));
+                out.push((p.clone(), if p.later { SendKind::Later } else { SendKind::Away }));
             }
         }
         out
@@ -821,5 +975,76 @@ mod tests {
         h.keep_devices(|d| d == OTHER);
         assert_eq!(h.parked().len(), 1);
         assert_eq!(h.parked()[0].device_id, OTHER);
+    }
+
+    #[test]
+    fn a_phones_wait_doubles_to_a_limit_and_an_answer_ends_it() {
+        let mut h = Holds::load(None);
+        let mut t = 0.0;
+        for want in [15.0, 30.0, 60.0, 120.0, 240.0, 300.0, 300.0] {
+            h.failed(PHONE, at(t), None, false, 0.0);
+            // Others that fail meanwhile change nothing.
+            h.failed(PHONE, at(t + 1.0), None, false, 1.0);
+            assert_eq!(h.waits(PHONE, at(t)), Some(want));
+            assert!(!h.limited(PHONE, at(t)) && h.waits(OTHER, at(t)).is_none());
+            t += want;
+            assert_eq!(h.waits(PHONE, at(t)), None);
+        }
+        h.reached(PHONE);
+        h.failed(PHONE, at(t), None, false, 1.0);
+        assert_eq!(h.waits(PHONE, at(t)), Some(22.5), "from the start again, up to half as long again");
+        // What the gateway asks for wins when it is longer.
+        h.failed(PHONE, at(t), Some(900.0), true, 0.0);
+        assert_eq!(h.waits(PHONE, at(t)), Some(900.0));
+        assert!(h.limited(PHONE, at(t)) && !h.limited(PHONE, at(t + 900.0)));
+    }
+
+    #[test]
+    fn a_question_kept_for_later_may_be_held_ages_out_and_gives_way_to_a_newer_one() {
+        let dir = temp("later");
+        let mut h = Holds::load(Some(&dir));
+        assert!(h.park_later(PHONE, &blocked("r1", "Q1"), false, at(0.0)));
+        // The same question again keeps its time; whether the phone may have it adds up.
+        assert!(h.park_later(PHONE, &blocked("r1", "Q1"), true, at(60.0)));
+        assert_eq!((h.parked()[0].parked_at, h.parked()[0].maybe), (T0, true));
+        assert_eq!(h.due(at(61.0), |_| true)[0].1, SendKind::Later);
+        assert!(SendKind::Later.may_hold());
+        assert!(h.due(at(61.0), |_| false).is_empty(), "someone is at the desk here");
+        assert_eq!(h.due(at(HOLD_CAP), |_| false)[0].1, SendKind::Cap);
+        // One asked since replaces it; one asked before does not come back.
+        assert!(h.park_later(PHONE, &blocked("r2", "Q2"), false, at(70.0)));
+        assert!(h.park_later(PHONE, &blocked("r1", "Q1"), false, at(65.0)));
+        assert_eq!((h.parked().len(), h.parked()[0].record(), h.parked()[0].maybe), (1, "r2", false));
+        let mut h = Holds::load(Some(&dir));
+        assert!(h.parked()[0].later, "kept across a restart");
+        assert_eq!(h.expire(at(70.0 + KEEP)), 0);
+        assert_eq!(h.expire(at(-1000.0)), 0, "a clock set back tells no age");
+        assert_eq!(h.expire(at(71.0 + KEEP)), 1);
+        assert!(Holds::load(Some(&dir)).parked().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_question_parked_by_an_earlier_version_reads_as_one_held_at_a_desk() {
+        let mut v = serde_json::to_value(Parked { device_id: PHONE.into(), intent: blocked("r", "Q"), parked_at: T0, mono: None, remote: false, later: true, maybe: true }).unwrap();
+        for k in ["later", "maybe"] {
+            v.as_object_mut().unwrap().remove(k);
+        }
+        let p: Parked = serde_json::from_value(v).unwrap();
+        assert!(!p.later && !p.maybe);
+    }
+
+    #[test]
+    fn what_is_held_and_shown_follows_the_servers_name() {
+        let mut h = Holds::load(None);
+        let old = "unix:///rex.sock";
+        let mut q = blocked("r1", "Q1");
+        q.block.server = old.into();
+        h.sent(PHONE, &q, Some("c"), T0);
+        h.sent(PHONE, &done("r1"), Some("d"), T0 + 5.0);
+        h.park_later(PHONE, &q, false, at(1.0));
+        h.rename_server(old, SERVER);
+        assert_eq!(h.parked()[0].intent.block.server, SERVER);
+        assert_eq!((h.delivered().len(), h.delivered()[0].category), (1, PushCategory::Done), "the later one stays");
     }
 }
