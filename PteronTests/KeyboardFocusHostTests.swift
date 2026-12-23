@@ -40,6 +40,9 @@ final class KeyboardFocusHostTests: XCTestCase {
         }
     }
 
+    /// Blocks the main thread for longer than a pane may claim the keyboard it had (a second).
+    private func stall() { Thread.sleep(forTimeInterval: 1.1) }
+
     /// The first responders among the hosts' terminals.
     private func holders(_ hosts: [TerminalHost]) -> [Int] {
         hosts.indices.filter { hosts[$0].term.isFirstResponder }
@@ -208,6 +211,32 @@ final class KeyboardFocusHostTests: XCTestCase {
             a.isActive = false
             a.removeFromSuperview()
         }
+    }
+
+    /// The main thread stalls for longer than a pane may claim the keyboard it had, right as the
+    /// cover goes: the pane still gets it back, and only what it had.
+    func testAStallAsTheCoverGoesDoesNotCostThePaneItsKeyboard() async throws {
+        hardware = false
+        let a = makeHost()
+        a.isActive = true
+        a.focusKeyboard()
+        try XCTSkipUnless(a.term.isFirstResponder, "the test host gave no first responder")
+        a.coverChanged(covered: true)
+        XCTAssertFalse(a.term.isFirstResponder)
+        a.coverChanged(covered: false)
+        stall()
+        await settle()
+        XCTAssertTrue(a.term.isFirstResponder)
+        XCTAssertFalse(a.keyboardQuiet)
+
+        // The user hides the keyboard: a cover and the same stall bring nothing up.
+        a.hideKeyboard()
+        XCTAssertFalse(a.term.isFirstResponder)
+        a.coverChanged(covered: true)
+        a.coverChanged(covered: false)
+        stall()
+        await settle()
+        XCTAssertFalse(a.term.isFirstResponder)
     }
 
     func testTheTintDimmingOfASheetIsWhatCoversAPane() async throws {

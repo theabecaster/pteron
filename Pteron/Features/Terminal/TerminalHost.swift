@@ -1287,6 +1287,9 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // Cheap checks first: this runs for every pane on every notification. The pane's own find
         // field holding the keyboard counts as holding it.
         guard isActive, window != nil, !term.isFirstResponder, findFieldHoldingKeyboard == nil, !composeHoldsKeyboard else { return }
+        // The second `hadKeyboard` allows ends at the ask, not at the turn below: a main thread
+        // that stalls in between must not cost the pane its keyboard. Nil when it had none.
+        let hadSince = hadKeyboard ? movedWithKeyboardAt : nil
         // Later: the view may still be on its way into the window, or the app into the foreground.
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
@@ -1297,7 +1300,10 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                 _ = self.term.becomeFirstResponder()
                 return
             }
-            guard KeyboardFocusPolicy.takesKeyboard(self.keyboardSituation) else { return }
+            var situation = self.keyboardSituation
+            // Unless this pane has held the keyboard since: that sets the time anew.
+            if let hadSince, hadSince == self.movedWithKeyboardAt { situation.hadKeyboard = true }
+            guard KeyboardFocusPolicy.takesKeyboard(situation) else { return }
             if afterMove, !self.moveRetakes.allows(at: CACurrentMediaTime()) {
                 // The layout keeps moving this pane as it takes the keyboard: leave the keyboard down.
                 self.movedWithKeyboardAt = -10
@@ -1305,7 +1311,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             }
             // A fold moved the pane while its overlay find field had the keyboard: the field gets it back.
             if afterMove, self.findRetakesAfterMove() { return }
-            self.setKeyboardQuiet(KeyboardFocusPolicy.takesQuietly(self.keyboardSituation))
+            self.setKeyboardQuiet(KeyboardFocusPolicy.takesQuietly(situation))
             _ = self.term.becomeFirstResponder()
         }
     }

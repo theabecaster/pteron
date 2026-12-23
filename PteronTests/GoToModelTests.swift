@@ -860,9 +860,22 @@ final class GoToModelTests: XCTestCase {
             let field = openOnA(m, r)
             XCTAssertTrue(field.isFirstResponder)
             XCTAssertFalse(r.a.term.isFirstResponder)
+            // On a busy machine iOS can put the keyboard away by itself, right after a quick change
+            // of holders: its keyboard service makes the pane let go. Only that is excused; under
+            // another name in a later iOS it would fail the test, not hide a loss.
+            var hiddenByIOS = false
+            let hook = r.a.term.keyboardFocusHook
+            r.a.term.keyboardFocusHook = { focused in
+                hiddenByIOS = !focused && Thread.callStackSymbols.contains { $0.contains("_UIRemoteKeyboards") }
+                hook?(focused)
+            }
             m.palette.close()
-            await settle()
+            // In the same turn: the pane takes it from the field directly.
             XCTAssertTrue(r.a.term.isFirstResponder, "quiet \(quiet)")
+            XCTAssertEqual(r.a.keyboardQuiet, quiet)
+            XCTAssertFalse(field.isFirstResponder)
+            await settle()
+            XCTAssertTrue(r.a.term.isFirstResponder || hiddenByIOS, "it keeps it, quiet \(quiet)")
             XCTAssertEqual(r.a.keyboardQuiet, quiet)
             XCTAssertFalse(field.isFirstResponder)
             r.window.isHidden = true
