@@ -47,7 +47,6 @@ struct OnboardingScreen: View {
 
     init(start: OnboardingStart, model: AppModel) {
         _flow = State(initialValue: OnboardingModel(start: start, effects: .init(
-            warmRenderer: { GhosttyMetal.warm() },
             pair: { [weak model] in
                 model?.pairingStart = nil
                 model?.showPairing = true
@@ -90,7 +89,6 @@ struct OnboardingScreen: View {
         }
         .tint(theme.accent)
         .animation(.smooth(duration: 0.35), value: flow.step)
-        .onAppear { flow.appeared() }
         .onChange(of: flow.step) { _, step in
             // VoiceOver starts again at the top of the new screen. A pairing code that has to wait
             // for Tailscale says why the checklist came instead of the camera.

@@ -1,9 +1,7 @@
-/// The Metal shaders, compiled at run time on the render thread.
-///
-/// They are a Swift string, not a .metal file, because building .metal needs Xcode's optional
-/// Metal Toolchain component, which the build machines don't have installed.
-enum GhosttyShaders {
-    static let source = #"""
+// The terminal's shaders. Xcode compiles them into the app's default library with the launch
+// peel's (App/StickerPeel.metal); nothing is compiled from source at run time.
+// Building them needs Xcode's Metal toolchain (docs/development.md, Requirements).
+
 #include <metal_stdlib>
 using namespace metal;
 
@@ -115,6 +113,4 @@ fragment float4 ghosttyGlyphFragment(GlyphOut in [[stage_in]],
     }
     float a = mask.read(texel).r * in.color.a;
     return float4(in.color.rgb * a, a);
-}
-"""#
 }

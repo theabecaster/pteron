@@ -226,6 +226,17 @@ extension ServerConnection {
         if let wait { scheduleFlush(after: wait) }
     }
 
+    /// Applies every buffered block update now, whatever is held for the look of it: the agent
+    /// states are about to be called current.
+    func applyPendingMeta() {
+        let now = Date()
+        for (bid, m) in pendingMeta {
+            if meta[bid]?.topStatus?.state != m.topStatus?.state { statusShownAt[bid] = now }
+            meta[bid] = m
+        }
+        pendingMeta = [:]
+    }
+
     func notifyBlocked(_ sid: String, _ bid: String, _ st: ProgramStatus, _ m: BlockMeta) {
         let who = m.agentKind?.displayName ?? st.app ?? "A program"
         let place = label(for: sid, block: bid)
@@ -311,7 +322,12 @@ extension ServerConnection {
             while self.sessionListAgain {
                 self.sessionListAgain = false
                 let generation = self.sessionListGeneration
-                guard let r = try? await self.control.call("session.list"), serial == self.connectionSerial else { return }
+                let r = try? await self.control.call("session.list")
+                guard serial == self.connectionSerial else { return }
+                guard let r else {
+                    self.readFailed = true
+                    return
+                }
                 guard generation == self.sessionListGeneration else { continue }
                 await self.applySessionList(r)
             }
