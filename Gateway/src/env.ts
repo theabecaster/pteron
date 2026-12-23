@@ -12,8 +12,10 @@ export interface Env {
    * deployment or a test without them still works and relies on the caps kept in D1.
    */
   RL_ADDRESS?: RateLimit;
+  RL_WIDE?: RateLimit;
   RL_SECRET?: RateLimit;
   RL_GLOBAL?: RateLimit;
+  RL_PUSH?: RateLimit;
   /**
    * Desk presence (src/presence.ts): one Durable Object per phone. Optional: a deployment
    * without the binding has no presence, and pushes and answers as before presence existed.

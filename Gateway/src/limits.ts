@@ -2,7 +2,7 @@
  * Every limit the gateway enforces, and the counters behind the ones kept in D1.
  *
  * The short windows (per minute) are not in D1: they use the Workers Rate Limiting binding,
- * which counts in memory at each Cloudflare location. Its three limits are repeated in
+ * which counts in memory at each Cloudflare location. Its five limits are repeated in
  * wrangler.toml because the config can't read this file; a test compares the two.
  *
  * The daily limits are in D1, in two layers.
@@ -34,20 +34,21 @@
  *
  * The most one token, device or address can take of a global budget is fixed:
  *
- *   pushes          one token       1,500 of 30,000 =  5 %
- *   registrations   one /64 or IPv4    20 of  1,000 =  2 %     one /48    60 =  6 %
- *   management      one device         60 of  1,000 =  6 %
- *                   one /64 or IPv4   120 of  1,000 = 12 %     one /48   240 = 24 %
- *   deletes         one device         60 of    600 = 10 %
+ *   pushes          one token       1,500 of 500,000 = 0.3 %
+ *   registrations   one /64            20 of  10,000 = 0.2 %    one /48 or IPv4    60 = 0.6 %
+ *   management      one device         60 of  10,000 = 0.6 %
+ *                   one /64 or IPv4   120 of  10,000 = 1.2 %    one /48           240 = 2.4 %
+ *   deletes         one device         60 of   6,000 = 1 %
  *
  * A delete counts on the same device counter as the other management writes, so the two
  * kinds together stay within 60 a device. It counts on no address counter: a phone can turn
  * a helper or itself off whatever else its address did that day.
  *
- * The global budgets are sized by the gateway's own daily budget for D1: 100,000 rows
- * written a day. The account is on the Workers Paid plan, whose D1 allowance is 50 million
- * rows written a month, so the budget is a small part of it, and it is what keeps the
- * usage-based bill small. An index entry counts as a row. Rows written by each operation,
+ * The global budgets are sized by what the Workers Paid plan includes for D1: 50 million rows
+ * written a month (https://developers.cloudflare.com/d1/platform/pricing/). A month of 31 days
+ * leaves 1,612,903 a day, and the gateway's own budget is 1,450,000 (DAY_ROWS_BUDGET), 10 %
+ * less, so a month of worst days is still inside the allowance. They need that plan: the free
+ * one stops D1 at 100,000 rows a day. An index entry counts as a row. Rows written by each operation,
  * at most, for an IPv6 client, which has two address counters where an IPv4 client has one
  * (ROWS below):
  *
@@ -76,17 +77,23 @@
  *                     the secret and its index entry                                    =  4
  *                     the device: the `deletes` counter (its row is not counted, it
  *                     goes) + the device, its `token_hash` entry and 10 secrets x 2     = 23
- *   daily purge       200 devices x (1 + 1 + 10 secrets x 2) + 500 counters             = 4,900
+ *   daily purge       200 devices x (1 + 1 + 10 secrets x 2) + 82,000 counters          = 86,400
+ *
+ * The counters a day can leave behind are bounded by the budgets: four for each of 10,000
+ * registrations, two for each of 10,000 mints and token changes, and the four global ones,
+ * 60,004 in all. The purge runs at 03:17 UTC, when up to 20,000 hourly counters of the new day
+ * have ended as well: 80,004 (COUNTERS_PER_PURGE). A run may delete more than that, so each run ends with none left and a backlog
+ * gets shorter every day.
  *
  * The worst day spends every budget in full, and every management write and delete is the
  * dearest of its kind (WORST_DAY_ROWS below):
  *
- *   pushes               30,000 x  2 = 60,000
- *   registrations         1,000 x  7 =  7,000
- *   management writes     1,000 x  7 =  7,000
- *   deletes                 600 x 23 = 13,800
- *   daily purge                         4,900
- *                              total   92,700 of 100,000
+ *   pushes              500,000 x  2 = 1,000,000
+ *   registrations        10,000 x  7 =    70,000
+ *   management writes    10,000 x  7 =    70,000
+ *   deletes               6,000 x 23 =   138,000
+ *   daily purge                           86,400
+ *                              total   1,364,400 of 1,450,000
  *
  * A refused request writes nothing and counts nothing: each cap, and each limit on how many
  * rows there may be (devices a token, secrets a device), is checked against what the
@@ -106,19 +113,31 @@ export const DAY = 86400;
 export const LIMITS = {
   /** Rate Limiting binding RL_ADDRESS: every request, per client address (IPv6 by /64). */
   addressPerMinute: { max: 120, windowSeconds: 60 },
+  /** Rate Limiting binding RL_WIDE: every request, per IPv6 /48. A fifth of what everyone shares. */
+  wideAddressPerMinute: { max: 600, windowSeconds: 60 },
   /** Rate Limiting binding RL_SECRET: pushes per secret. */
   secretPerMinute: { max: 30, windowSeconds: 60 },
-  /** Rate Limiting binding RL_GLOBAL: every request, one key. A brake on floods. */
+  /** Rate Limiting binding RL_GLOBAL: every request but a push, one key. A brake on floods. */
   allPerMinute: { max: 3000, windowSeconds: 60 },
+  /** Rate Limiting binding RL_PUSH: every `POST /v1/push`, one key, so a flood elsewhere stops no push. */
+  allPushesPerMinute: { max: 3000, windowSeconds: 60 },
 
-  /** D1: registrations per client address (an IPv4 address or an IPv6 /64), per hour and per day. */
+  /** D1: registrations per IPv6 /64, per hour and per day. */
   registerPerAddressPerHour: { max: 10, windowSeconds: 3600 },
   registerPerAddressPerDay: { max: 20, windowSeconds: DAY },
+  /**
+   * D1: registrations per IPv4 address, per hour and per day. An office or a campus often has
+   * one IPv4 address for everyone, so it gets what a /48, the prefix of a whole site, gets.
+   * 60 is a phone each for a large office on one day, and 30 an hour lets a room of people set
+   * up together. It is still 0.6 % of the day's registrations, so using them up takes 167 addresses.
+   */
+  registerPerIpv4PerHour: { max: 30, windowSeconds: 3600 },
+  registerPerIpv4PerDay: { max: 60, windowSeconds: DAY },
   /** D1: registrations per IPv6 /48, per hour and per day. */
   registerPerWideAddressPerHour: { max: 30, windowSeconds: 3600 },
   registerPerWideAddressPerDay: { max: 60, windowSeconds: DAY },
   /** D1: registrations from everyone. */
-  registerPerDay: { max: 1000, windowSeconds: DAY },
+  registerPerDay: { max: 10_000, windowSeconds: DAY },
 
   /** D1: management writes per device, counted on the device's row. Deletes count. */
   managePerDevicePerDay: { max: 60, windowSeconds: DAY },
@@ -127,14 +146,14 @@ export const LIMITS = {
   /** D1: management writes per IPv6 /48. Deletes count. */
   managePerWideAddressPerDay: { max: 240, windowSeconds: DAY },
   /** D1: secrets minted and token changes, from everyone. */
-  managePerDay: { max: 1000, windowSeconds: DAY },
+  managePerDay: { max: 10_000, windowSeconds: DAY },
   /** D1: secrets and devices deleted, from everyone. */
-  deletesPerDay: { max: 600, windowSeconds: DAY },
+  deletesPerDay: { max: 6000, windowSeconds: DAY },
 
   /** D1: pushes per APNs token, summed over the devices that share it and all their secrets. */
   pushPerTokenPerDay: { max: 1500, windowSeconds: DAY },
   /** D1: pushes from everyone. */
-  pushPerDay: { max: 30000, windowSeconds: DAY },
+  pushPerDay: { max: 500_000, windowSeconds: DAY },
 } as const satisfies Record<string, Limit>;
 
 /** One per helper, and a phone pairs with a handful of computers. */
@@ -147,7 +166,15 @@ export const MAX_DEVICES_PER_TOKEN = 3;
 export const IDLE_SECONDS = 180 * DAY;
 /** The most one purge run deletes, so a backlog is spread over several days. */
 export const PURGE_DEVICES_PER_RUN = 200;
-export const PURGE_COUNTERS_PER_RUN = 500;
+/** More than can have ended since the last run (`COUNTERS_PER_PURGE`), so only an old backlog ever meets it. */
+export const PURGE_COUNTERS_PER_RUN = 82_000;
+/**
+ * Counters deleted by one statement. D1 wants large deletes in chunks, because a statement may
+ * take 30 seconds. A full run is 41 of these and one for the devices, inside the 1,000 queries
+ * one invocation may make, and also inside the free plan's 50
+ * (https://developers.cloudflare.com/d1/platform/limits/).
+ */
+export const PURGE_COUNTERS_PER_BATCH = 2000;
 
 /** D1 rows written by one operation. The comment at the top of this file explains each. */
 const DEVICE_WITH_SECRETS = 1 + 1 + MAX_SECRETS_PER_DEVICE * 2;
@@ -161,7 +188,17 @@ export const ROWS = {
   purge: PURGE_DEVICES_PER_RUN * DEVICE_WITH_SECRETS + PURGE_COUNTERS_PER_RUN,
 } as const;
 
-/** Rows written on a day that spends every budget in full: 92,700 of the budget of 100,000. */
+/** The most counter rows one day can make: the address keys of each registration, mint and token change, and the global ones. */
+export const COUNTERS_PER_DAY = LIMITS.registerPerDay.max * 4 + LIMITS.managePerDay.max * 2 + 4;
+/** The most that have ended when the purge runs: a day's, and the hourly ones of the day that has just begun. */
+export const COUNTERS_PER_PURGE = COUNTERS_PER_DAY + LIMITS.registerPerDay.max * 2;
+
+/** D1 rows written a month that the Workers Paid plan includes. */
+export const PLAN_ROWS_PER_MONTH = 50_000_000;
+/** The gateway's own budget for one day: a 31st of that, less 10 %. */
+export const DAY_ROWS_BUDGET = 1_450_000;
+
+/** Rows written on a day that spends every budget in full: 1,364,400 of the budget of 1,450,000. */
 export const WORST_DAY_ROWS =
   LIMITS.pushPerDay.max * ROWS.push +
   LIMITS.registerPerDay.max * ROWS.registration +
@@ -246,9 +283,11 @@ export async function hit(db: D1Database, key: string, limit: Limit, now: number
 
 /** The registration counters of one client, each with its limit: the address's, then the global one. */
 function registrationChecks(client: Client): [string, Limit][] {
+  // Only an IPv6 client has a /48. Every other one is an IPv4 address (src/address.ts).
+  const ipv4 = client.wide === null;
   const checks: [string, Limit][] = [
-    [counterKey.register(client.address), LIMITS.registerPerAddressPerHour],
-    [counterKey.registerDay(client.address), LIMITS.registerPerAddressPerDay],
+    [counterKey.register(client.address), ipv4 ? LIMITS.registerPerIpv4PerHour : LIMITS.registerPerAddressPerHour],
+    [counterKey.registerDay(client.address), ipv4 ? LIMITS.registerPerIpv4PerDay : LIMITS.registerPerAddressPerDay],
   ];
   if (client.wide !== null) {
     checks.push(

@@ -48,6 +48,16 @@ pub fn open_private(path: &Path) -> std::io::Result<File> {
     std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(path)
 }
 
+/// The log at `path`, open for adding to its end, for this user only. One that was there and
+/// that others could read is taken away from them; a file that can't be changed is used as it is.
+pub fn open_log(path: &Path) -> std::io::Result<File> {
+    let f = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(path)?;
+    if f.metadata().is_ok_and(|m| m.is_file() && m.mode() & 0o077 != 0) {
+        let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(f)
+}
+
 /// Writes `path` through a temporary file beside it (`<name>.json.tmp`) that only this user
 /// can read from the moment it exists, then renames it into place: a reader sees the old file
 /// or the whole new one. `fill` writes what the file holds.
@@ -1403,6 +1413,21 @@ mod tests {
         assert!(open_owned_private(&link, me).is_none());
         assert!(open_owned_private(&dir, me).is_none());
         assert!(open_owned_private(&dir.join("missing"), me).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_log_is_this_users_alone_also_one_that_was_open_to_all() {
+        let dir = temp("log");
+        let (new, old) = (dir.join("new.log"), dir.join("old.log"));
+        std::fs::write(&old, "before\n").unwrap();
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o644)).unwrap();
+        for path in [&new, &old] {
+            use std::io::Write;
+            open_log(path).unwrap().write_all(b"line\n").unwrap();
+            assert_eq!(mode(path), 0o600);
+        }
+        assert_eq!(std::fs::read(&old).unwrap(), b"before\nline\n");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

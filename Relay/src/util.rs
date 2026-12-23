@@ -193,7 +193,12 @@ pub fn log_to_file(path: PathBuf) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         crate::platform::create_state_dir(dir)?;
     }
-    let file = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
+    let file = crate::platform::open_log(&path)?;
+    // The one it was rotated to may be from before the log was private.
+    let old = path.with_extension("old.log");
+    if old.exists() {
+        let _ = crate::platform::open_log(&old);
+    }
     let size = file.metadata().map(|m| m.len()).unwrap_or(0);
     *FILE.lock().unwrap() = Some(LogFile { path, file, size });
     Ok(())
@@ -235,7 +240,7 @@ pub fn emit(line: &str) {
         if f.size > LOG_LIMIT {
             let old = f.path.with_extension("old.log");
             let _ = std::fs::rename(&f.path, old);
-            if let Ok(nf) = std::fs::OpenOptions::new().create(true).append(true).open(&f.path) {
+            if let Ok(nf) = crate::platform::open_log(&f.path) {
                 f.file = nf;
                 f.size = 0;
             }

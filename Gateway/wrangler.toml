@@ -57,7 +57,25 @@ namespace_id = "4102"
   limit = 30
   period = 60
 
-# Every request, one key: a brake on floods.
+# Every request, per IPv6 /48, which holds 65,536 of the /64s above.
+[[ratelimits]]
+name = "RL_WIDE"
+namespace_id = "4104"
+
+  [ratelimits.simple]
+  limit = 600
+  period = 60
+
+# Every POST /v1/push, one key: a flood of other requests stops no push.
+[[ratelimits]]
+name = "RL_PUSH"
+namespace_id = "4105"
+
+  [ratelimits.simple]
+  limit = 3000
+  period = 60
+
+# Every other request, one key: a brake on floods.
 [[ratelimits]]
 name = "RL_GLOBAL"
 namespace_id = "4103"

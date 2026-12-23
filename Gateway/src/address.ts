@@ -3,7 +3,7 @@
  * usually owns a whole /64 and can change the other 64 bits at will, so its key is the /64
  * prefix: otherwise one machine would have 2^64 separate allowances. A site is often given
  * a /48, which holds 65,536 such /64s, so an IPv6 client has a second, wider key, its /48,
- * and the daily caps in D1 count it under both.
+ * and the per-minute limits and the daily caps in D1 count it under both.
  */
 
 /** The keys of one client address. */
@@ -96,7 +96,7 @@ export function addressKeys(raw: string | null | undefined): AddressKeys {
   return { key: prefix(4), wide: prefix(3) };
 }
 
-/** The one key the per-minute limiter uses: the IPv4 address or the /64. */
+/** The narrow key alone: the IPv4 address or the /64. */
 export function addressKey(raw: string | null | undefined): string {
   return addressKeys(raw).key;
 }

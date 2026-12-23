@@ -7,6 +7,11 @@ import {
   MAX_DEVICES_PER_TOKEN,
   MAX_SECRETS_PER_DEVICE,
   ROWS,
+  COUNTERS_PER_DAY,
+  COUNTERS_PER_PURGE,
+  DAY_ROWS_BUDGET,
+  PLAN_ROWS_PER_MONTH,
+  PURGE_COUNTERS_PER_RUN,
   WORST_DAY_ROWS,
   allowedBy,
   counterKey,
@@ -74,38 +79,51 @@ describe("the limits", () => {
       addressPerMinute: { max: 120, windowSeconds: 60 },
       secretPerMinute: { max: 30, windowSeconds: 60 },
       allPerMinute: { max: 3000, windowSeconds: 60 },
+      wideAddressPerMinute: { max: 600, windowSeconds: 60 },
+      allPushesPerMinute: { max: 3000, windowSeconds: 60 },
       registerPerAddressPerHour: { max: 10, windowSeconds: 3600 },
       registerPerAddressPerDay: { max: 20, windowSeconds: DAY },
+      registerPerIpv4PerHour: { max: 30, windowSeconds: 3600 },
+      registerPerIpv4PerDay: { max: 60, windowSeconds: DAY },
       registerPerWideAddressPerHour: { max: 30, windowSeconds: 3600 },
       registerPerWideAddressPerDay: { max: 60, windowSeconds: DAY },
-      registerPerDay: { max: 1000, windowSeconds: DAY },
+      registerPerDay: { max: 10_000, windowSeconds: DAY },
       managePerDevicePerDay: { max: 60, windowSeconds: DAY },
       managePerAddressPerDay: { max: 120, windowSeconds: DAY },
       managePerWideAddressPerDay: { max: 240, windowSeconds: DAY },
-      managePerDay: { max: 1000, windowSeconds: DAY },
-      deletesPerDay: { max: 600, windowSeconds: DAY },
+      managePerDay: { max: 10_000, windowSeconds: DAY },
+      deletesPerDay: { max: 6000, windowSeconds: DAY },
       pushPerTokenPerDay: { max: 1500, windowSeconds: DAY },
-      pushPerDay: { max: 30000, windowSeconds: DAY },
+      pushPerDay: { max: 500_000, windowSeconds: DAY },
     });
     expect(MAX_SECRETS_PER_DEVICE).toBe(10);
     expect(MAX_DEVICES_PER_TOKEN).toBe(3);
   });
 
-  it("fit the daily budget of 100,000 rows written to D1, by the arithmetic in src/limits.ts", () => {
-    expect(ROWS).toEqual({ push: 2, registration: 7, manage: 7, delete: 23, purge: 4900 });
-    expect(WORST_DAY_ROWS).toBe(60_000 + 7_000 + 7_000 + 13_800 + 4_900);
-    expect(WORST_DAY_ROWS).toBe(92_700);
-    expect(WORST_DAY_ROWS).toBeLessThan(100_000);
+  it("fit what the paid plan includes of rows written to D1, by the arithmetic in src/limits.ts", () => {
+    expect(ROWS).toEqual({ push: 2, registration: 7, manage: 7, delete: 23, purge: 86_400 });
+    expect(WORST_DAY_ROWS).toBe(1_000_000 + 70_000 + 70_000 + 138_000 + 86_400);
+    expect(WORST_DAY_ROWS).toBe(1_364_400);
+    expect(WORST_DAY_ROWS).toBeLessThan(DAY_ROWS_BUDGET);
+    // A month of 31 such days is inside the allowance, with a tenth of it to spare.
+    expect(PLAN_ROWS_PER_MONTH).toBe(50_000_000);
+    expect(DAY_ROWS_BUDGET * 31).toBeLessThanOrEqual(PLAN_ROWS_PER_MONTH * 0.9);
+    // One purge run takes every counter a day can make, and more, so no backlog builds up.
+    expect(COUNTERS_PER_DAY).toBe(60_004);
+    // It runs a few hours into the next day, whose first hourly counters have ended too.
+    expect(COUNTERS_PER_PURGE).toBe(80_004);
+    expect(PURGE_COUNTERS_PER_RUN).toBeGreaterThan(COUNTERS_PER_PURGE);
   });
 
   it("give one token, one device and one address a fixed share of the global budgets", () => {
-    expect(LIMITS.pushPerTokenPerDay.max / LIMITS.pushPerDay.max).toBe(0.05);
-    expect(LIMITS.registerPerAddressPerDay.max / LIMITS.registerPerDay.max).toBe(0.02);
-    expect(LIMITS.registerPerWideAddressPerDay.max / LIMITS.registerPerDay.max).toBe(0.06);
-    expect(LIMITS.managePerDevicePerDay.max / LIMITS.managePerDay.max).toBe(0.06);
-    expect(LIMITS.managePerAddressPerDay.max / LIMITS.managePerDay.max).toBe(0.12);
-    expect(LIMITS.managePerWideAddressPerDay.max / LIMITS.managePerDay.max).toBe(0.24);
-    expect(LIMITS.managePerDevicePerDay.max / LIMITS.deletesPerDay.max).toBe(0.1);
+    expect(LIMITS.pushPerTokenPerDay.max / LIMITS.pushPerDay.max).toBe(0.003);
+    expect(LIMITS.registerPerAddressPerDay.max / LIMITS.registerPerDay.max).toBe(0.002);
+    expect(LIMITS.registerPerIpv4PerDay.max / LIMITS.registerPerDay.max).toBe(0.006);
+    expect(LIMITS.registerPerWideAddressPerDay.max / LIMITS.registerPerDay.max).toBe(0.006);
+    expect(LIMITS.managePerDevicePerDay.max / LIMITS.managePerDay.max).toBe(0.006);
+    expect(LIMITS.managePerAddressPerDay.max / LIMITS.managePerDay.max).toBe(0.012);
+    expect(LIMITS.managePerWideAddressPerDay.max / LIMITS.managePerDay.max).toBe(0.024);
+    expect(LIMITS.managePerDevicePerDay.max / LIMITS.deletesPerDay.max).toBe(0.01);
   });
 
   it("give a /48 more than a /64, in every window", () => {
@@ -119,10 +137,12 @@ describe("the limits", () => {
     expect(bindings.map((m) => [m[1], Number(m[3]), Number(m[4])])).toEqual([
       ["RL_ADDRESS", LIMITS.addressPerMinute.max, LIMITS.addressPerMinute.windowSeconds],
       ["RL_SECRET", LIMITS.secretPerMinute.max, LIMITS.secretPerMinute.windowSeconds],
+      ["RL_WIDE", LIMITS.wideAddressPerMinute.max, LIMITS.wideAddressPerMinute.windowSeconds],
+      ["RL_PUSH", LIMITS.allPushesPerMinute.max, LIMITS.allPushesPerMinute.windowSeconds],
       ["RL_GLOBAL", LIMITS.allPerMinute.max, LIMITS.allPerMinute.windowSeconds],
     ]);
     // Bindings that share a namespace share their counters.
-    expect(new Set(bindings.map((m) => m[2])).size).toBe(3);
+    expect(new Set(bindings.map((m) => m[2])).size).toBe(5);
     expect(wranglerToml).toMatch(/\[triggers\]\s+crons = \["17 3 \* \* \*"\]/);
   });
 });
@@ -165,13 +185,17 @@ describe("the Rate Limiting bindings", () => {
   let address: FakeLimiter;
   let secret: FakeLimiter;
   let all: FakeLimiter;
+  let wide: FakeLimiter;
+  let pushes: FakeLimiter;
   beforeEach(() => {
     address = new FakeLimiter();
     secret = new FakeLimiter();
     all = new FakeLimiter();
+    wide = new FakeLimiter();
+    pushes = new FakeLimiter();
   });
   const withLimiters = (): void => {
-    gw.env = { ...testEnv, RL_ADDRESS: address, RL_SECRET: secret, RL_GLOBAL: all };
+    gw.env = { ...testEnv, RL_ADDRESS: address, RL_SECRET: secret, RL_GLOBAL: all, RL_WIDE: wide, RL_PUSH: pushes };
   };
 
   it("are asked on every request, with hashes as keys, and let an allowed request through", async () => {
@@ -190,7 +214,11 @@ describe("the Rate Limiting bindings", () => {
 
     const addressHash = await sha256Hex("203.0.113.7");
     expect(address.keys).toEqual(new Array(7).fill(addressHash));
-    expect(all.keys).toEqual(new Array(7).fill("all"));
+    // The two `POST /v1/push` have a brake of their own.
+    expect(all.keys).toEqual(new Array(5).fill("all"));
+    expect(pushes.keys).toEqual(["all", "all"]);
+    // An IPv4 client has no /48.
+    expect(wide.keys).toEqual([]);
     // Only a well-formed push reaches the per-secret limiter.
     expect(secret.keys).toEqual([await sha256Hex(device.push_secret)]);
     const keys = [...address.keys, ...all.keys, ...secret.keys].join();
@@ -233,12 +261,43 @@ describe("the Rate Limiting bindings", () => {
     withLimiters();
     gw.env = { ...gw.env, DB: db };
     all.refuse = () => true;
+    pushes.refuse = () => true;
     await expectLimited(await gw.push(device.push_secret), 60);
     await expectLimited(await gw.request("GET", "/v1/health"), 60);
     await expectLimited(await gw.request("POST", "/v1/devices", { body: {} }), 60);
     expect(log.statements).toEqual([]);
     expect(log.otherCalls).toBe(0);
     expect(gw.calls).toHaveLength(0);
+  });
+
+  it("let pushes through while a flood of other requests has the global brake on, and the other way round", async () => {
+    const device = await gw.register();
+    withLimiters();
+    all.refuse = () => true;
+    expect((await gw.push(device.push_secret)).status).toBe(200);
+    await expectLimited(await gw.request("GET", "/v1/push"), 60);
+    all.refuse = () => false;
+    pushes.refuse = () => true;
+    await expectLimited(await gw.push(device.push_secret), 60);
+    expect((await gw.request("GET", "/v1/health")).status).toBe(200);
+    // A deployment without the binding for pushes keeps the one brake for everything.
+    all.refuse = () => true;
+    gw.env = { ...gw.env, RL_PUSH: undefined };
+    await expectLimited(await gw.push(device.push_secret), 60);
+  });
+
+  it("stop a /48 that changes its /64 before it uses up the brake everyone shares", async () => {
+    withLimiters();
+    const site = await sha256Hex("2001:db8:1::/48");
+    wide.refuse = (key) => key === site && wide.keys.length > 3;
+    for (const net of [1, 2, 3]) {
+      expect((await gw.request("GET", "/v1/health", { ip: `2001:db8:1:${net}::1` })).status).toBe(200);
+    }
+    await expectLimited(await gw.request("GET", "/v1/health", { ip: "2001:db8:1:4::1" }), 60);
+    expect(new Set(address.keys).size).toBe(4);
+    expect(all.keys).toHaveLength(3);
+    // Its neighbour goes on.
+    expect((await gw.request("GET", "/v1/health", { ip: "2001:db8:2:4::1" })).status).toBe(200);
   });
 
   it("answer 429 with Retry-After for a secret over its limit, without D1, and leave other secrets alone", async () => {
@@ -316,7 +375,7 @@ describe("the Rate Limiting bindings", () => {
     const device = await gw.register();
     expect((await gw.push(device.push_secret)).status).toBe(200);
 
-    gw.env = { ...testEnv, RL_ADDRESS: failing, RL_SECRET: failing, RL_GLOBAL: failing };
+    gw.env = { ...testEnv, RL_ADDRESS: failing, RL_SECRET: failing, RL_GLOBAL: failing, RL_WIDE: failing, RL_PUSH: failing };
     expect((await gw.push(device.push_secret)).status).toBe(200);
     expect((await gw.request("GET", "/v1/health")).status).toBe(200);
   });
@@ -335,11 +394,11 @@ describe("registration caps", () => {
   const daily = (key: string): Promise<{ count: number; expires_at: number } | null> =>
     sha256Hex(key).then((hash) => counter(counterKey.registerDay(hash)));
 
-  it("allow 10 an hour per client address", async () => {
-    for (let i = 0; i < 10; i++) expect((await registerFrom()).status).toBe(201);
+  it("allow 30 an hour per IPv4 address, which can be a whole office", async () => {
+    for (let i = 0; i < 30; i++) expect((await registerFrom()).status).toBe(201);
     gw.now = T0 + 600;
     await expectLimited(await registerFrom(), 3000);
-    expect(await deviceRows()).toHaveLength(10);
+    expect(await deviceRows()).toHaveLength(30);
 
     // Another address has its own allowance.
     expect((await registerFrom("198.51.100.9")).status).toBe(201);
@@ -347,18 +406,18 @@ describe("registration caps", () => {
     expect((await registerFrom()).status).toBe(201);
   });
 
-  it("allow 20 per UTC day per client address", async () => {
-    expect(LIMITS.registerPerAddressPerDay.max).toBe(20);
+  it("allow 60 per UTC day per IPv4 address", async () => {
+    expect(LIMITS.registerPerIpv4PerDay.max).toBe(60);
     for (const hour of [0, 1]) {
       gw.now = T0 + hour * 3600;
-      for (let i = 0; i < 10; i++) expect((await registerFrom()).status).toBe(201);
+      for (let i = 0; i < 30; i++) expect((await registerFrom()).status).toBe(201);
     }
     // A new hour has room, the day has none.
     gw.now = T0 + 2 * 3600;
     await expectLimited(await registerFrom(), DAY - 2 * 3600);
-    expect(await deviceRows()).toHaveLength(20);
-    expect(await daily("203.0.113.7")).toEqual({ count: 20, expires_at: T0 + DAY });
-    expect((await hourly("203.0.113.7"))?.count).toBe(10);
+    expect(await deviceRows()).toHaveLength(60);
+    expect(await daily("203.0.113.7")).toEqual({ count: 60, expires_at: T0 + DAY });
+    expect((await hourly("203.0.113.7"))?.count).toBe(30);
 
     expect((await registerFrom("198.51.100.9")).status).toBe(201);
     gw.now = T0 + DAY;
@@ -460,8 +519,8 @@ describe("registration caps", () => {
     for (const key of keys) expect((await counter(key))?.count).toBe(key === counterKey.registrations() ? 2 : 1);
   });
 
-  it("cap registrations from everyone at 1000 per UTC day, and write nothing past the cap", async () => {
-    expect(LIMITS.registerPerDay.max).toBe(1000);
+  it("cap registrations from everyone at 10,000 per UTC day, and write nothing past the cap", async () => {
+    expect(LIMITS.registerPerDay.max).toBe(10_000);
     await seedCounter(counterKey.registrations(), LIMITS.registerPerDay.max - 1, T0 + DAY);
     gw.now = T0 + 7200;
     expect((await registerFrom()).status).toBe(201);
@@ -700,8 +759,8 @@ describe("management caps", () => {
     expect((await mintAt(device, "2001:db8:1:c::1")).status).toBe(201);
   });
 
-  it("cap mints and token changes from everyone at 1000 per UTC day, and write nothing past the cap", async () => {
-    expect(LIMITS.managePerDay.max).toBe(1000);
+  it("cap mints and token changes from everyone at 10,000 per UTC day, and write nothing past the cap", async () => {
+    expect(LIMITS.managePerDay.max).toBe(10_000);
     const device = await gw.register();
     const other = await gw.register(undefined, "sandbox", "198.51.100.20");
     await env.DB.prepare("UPDATE counters SET count = ?2 WHERE key = ?1")
@@ -763,8 +822,8 @@ describe("management caps", () => {
     expect((await counter(counterKey.deletes()))?.count).toBe(3);
   });
 
-  it("cap deletes from everyone at 600 per UTC day, and write nothing past the cap", async () => {
-    expect(LIMITS.deletesPerDay.max).toBe(600);
+  it("cap deletes from everyone at 6000 per UTC day, and write nothing past the cap", async () => {
+    expect(LIMITS.deletesPerDay.max).toBe(6000);
     const device = await gw.register();
     const other = await gw.register(undefined, "sandbox", "198.51.100.20");
     await seedCounter(counterKey.deletes(), LIMITS.deletesPerDay.max - 1, T0 + DAY);
@@ -891,8 +950,8 @@ describe("push caps", () => {
     expect(await pushCount(other.device_id)).toEqual([TODAY, 1]);
   });
 
-  it("cap all sends at 30000 per UTC day", async () => {
-    expect(LIMITS.pushPerDay.max).toBe(30000);
+  it("cap all sends at 500,000 per UTC day", async () => {
+    expect(LIMITS.pushPerDay.max).toBe(500_000);
     const device = await gw.register();
     const other = await gw.register();
     await seedCounter(counterKey.sends(), LIMITS.pushPerDay.max - 1, T0 + DAY);

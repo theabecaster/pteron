@@ -320,6 +320,11 @@ wire contract, and how to verify by hand.
   the phone's presence key, which the app gives only to computers it confirmed as its owner's
   own ("Whose computer"); without it the phone is pushed to as before. There is no switch. Rules
   and files: Relay/README.md and Gateway/README.md, Desk presence.
+- **A question that can't go at once** isn't lost: no network, a fault or a limit at the gateway,
+  Beacon's own rate limit, or Pteron in front. Beacon keeps it and sends it once that is over,
+  while the agent still waits, for an hour at most. One asked while Beacon wasn't running or
+  connected goes after it connects. A question the phone may already have replaces that one
+  without a sound. Relay/README.md, "Questions that go later".
 - Pteron counts as in front only while it renews a claim (`push_presence {active: true}`, good
   for 3 minutes; the app renews every 60 s: "In front" below).
 

@@ -4,6 +4,7 @@
 //! compression. Built on tokio, rustls and `httparse`, which the WebSocket client already uses.
 
 use crate::rex::Io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -142,6 +143,12 @@ impl Exchange {
     /// Connects, sends the request and reads the response head. Plain `http` only goes to this
     /// machine. The caller sets the time limit.
     pub async fn open(method: &str, url: &Url, headers: &[(&str, String)], body: Option<&[u8]>) -> Result<Exchange, String> {
+        Exchange::open_noting(method, url, headers, body, &AtomicBool::new(false)).await
+    }
+
+    /// `open`, which sets `began` just before the first byte of the request goes out. A request
+    /// that failed with it unset reached nobody; with it set, the other end may have acted on it.
+    pub async fn open_noting(method: &str, url: &Url, headers: &[(&str, String)], body: Option<&[u8]>, began: &AtomicBool) -> Result<Exchange, String> {
         if !url.secure && !url.is_loopback() {
             return Err("refusing plain http".into());
         }
@@ -167,6 +174,7 @@ impl Exchange {
         };
         let mut out = head.into_bytes();
         out.extend_from_slice(body.unwrap_or_default());
+        began.store(true, Ordering::Relaxed);
         io.write_all(&out).await.map_err(|e| e.to_string())?;
         io.flush().await.map_err(|e| e.to_string())?;
 

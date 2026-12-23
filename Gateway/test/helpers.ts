@@ -42,6 +42,8 @@ export const testEnv: Env = {
   RL_ADDRESS: undefined,
   RL_SECRET: undefined,
   RL_GLOBAL: undefined,
+  RL_WIDE: undefined,
+  RL_PUSH: undefined,
 };
 
 /** A Rate Limiting binding that records the keys it is asked about and refuses on demand. */
