@@ -560,7 +560,7 @@ struct RootView: View {
         default:
             let others = server.orderedWindowIDs(sid).filter { $0 != cur.window.id }
             guard !others.isEmpty else { Haptic.bump(); return }
-            let agent = others.contains { id in cur.view.window(id).map { server.windowAgent($0) != nil } ?? false }
+            let agent = others.contains { id in cur.view.window(id).map { server.windowHasAgent($0) } ?? false }
             commandDialogs.closingOthers = .init(target: .init(server: server, sessionID: sid, windowID: cur.window.id,
                                                                label: cur.window.label),
                                                  tabs: others, agent: agent)

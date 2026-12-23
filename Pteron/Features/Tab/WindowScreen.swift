@@ -499,12 +499,12 @@ struct WindowScreen: View {
 
     /// Closing stops whatever runs there; ask first when that's an agent.
     private func requestClose(_ b: String) {
-        if server.meta[b]?.agentKind != nil { ask(.pane(b)); return }
+        if server.meta[b]?.hasAgent == true { ask(.pane(b)); return }
         Task { await server.closeBlock(sessionID, b) }
     }
 
     private func requestCloseTab() {
-        if let w = window, let ask = CloseTabAsk.decide(panes: w.allBlocks.count, agent: server.windowAgent(w) != nil) {
+        if let w = window, let ask = CloseTabAsk.decide(panes: w.allBlocks.count, agent: server.windowHasAgent(w)) {
             self.ask(.tab(ask))
             return
         }
@@ -731,7 +731,7 @@ struct WindowScreen: View {
         guard let t = arrangeTarget(.closeOthers) else { Haptic.bump(); return }
         let ids = PaneScope.arrangeable(window: t.window).filter { $0 != t.block }
         guard !ids.isEmpty else { Haptic.bump(); return }
-        ask(.others(ids, agent: ids.contains { server.meta[$0]?.agentKind != nil }))
+        ask(.others(ids, agent: ids.contains { server.meta[$0]?.hasAgent == true }))
     }
 
     private func closeOthers(_ ids: [String]) {
@@ -1721,7 +1721,10 @@ struct TabCard: View {
                                 .monospacedDigit()
                                 .foregroundStyle(theme.chrome.tertiary)
                         }
+                        // Hidden: the card's label says the state, and the tick of "done" would
+                        // make VoiceOver call the card selected.
                         WindowBadge(server: server, window: window, theme: theme, showsProgress: true)
+                            .accessibilityHidden(true)
                     }
                     .fixedSize()
                     .layoutPriority(1)
@@ -1760,7 +1763,7 @@ struct TabCard: View {
 
     /// Asks first where every other Close Tab does.
     private func requestClose() {
-        ask = CloseTabAsk.decide(panes: window.allBlocks.count, agent: server.windowAgent(window) != nil)
+        ask = CloseTabAsk.decide(panes: window.allBlocks.count, agent: server.windowHasAgent(window))
         if ask == nil { close() }
     }
 

@@ -203,6 +203,18 @@ struct StatusTests {
         #expect(s.waitingFor == "question")
     }
 
+    /// An agent the app has no name for counts too, by the status it reports; a program doesn't.
+    @Test func anAgentOfAnyKindIsAnAgent() {
+        var m = BlockMeta()
+        m.foreground = "vim"
+        #expect(!m.hasAgent)
+        m.statuses = ["x": status("blocked", app: "Agent")]
+        #expect(m.agentKind == nil && m.hasAgent)
+        m.statuses = [:]
+        m.foreground = "codex"
+        #expect(m.hasAgent)
+    }
+
     @Test func agentKindFromStatusThenProcessThenTitle() {
         var m = BlockMeta()
         m.title = "Gemini - api"
