@@ -7,7 +7,7 @@ import UserNotifications
 /// the tap that cold-launched the app; that tap waits here until the app hands over its model,
 /// and an action waits for it in `NotificationActions`, for a limited time.
 @MainActor
-final class AppDelegate: NSObject, UIApplicationDelegate {
+final class AppDelegate: UIResponder, UIApplicationDelegate {
     /// The helper's push categories without actions (docs/notifications.md): a tap opens the
     /// pane. A question from a Beacon that names no wait is one of them.
     static let categories = [PushAction.plain, "AGENT_DONE", "NOTICE"]
@@ -82,6 +82,26 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         center.setNotificationCategories(Self.notificationCategories)
         takeLaunchModel()
         return true
+    }
+
+    /// Puts ⌘, in the place of the system's Settings item (`AppShortcuts.settingsItem`). The rest of
+    /// the menu is SwiftUI's (`AppShortcutCommands`).
+    override func buildMenu(with builder: any UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        guard builder.system === UIMenuSystem.main, let model = model ?? Self.launchModel else { return }
+        let item = AppShortcuts.settingsItem(AppShortcutCommands.list(model), action: #selector(runSettingsItem))
+        if builder.menu(for: .preferences) != nil {
+            builder.replaceChildren(ofMenu: .preferences) { _ in [item] }
+        } else {
+            builder.insertChild(UIMenu(identifier: .preferences, options: .displayInline, children: [item]), atEndOfMenu: .application)
+        }
+    }
+
+    /// Reads the keymap again: the menu may be older than it.
+    @objc private func runSettingsItem() {
+        guard let model = model ?? Self.launchModel else { return }
+        let bound = AppShortcutCommands.list(model).first(where: AppShortcuts.isSettingsKey)
+        AppShortcutCommands.run(bound?.command ?? .settings, model)
     }
 
     /// The app is on screen: start push registration, open a pane a push asked for, and let a

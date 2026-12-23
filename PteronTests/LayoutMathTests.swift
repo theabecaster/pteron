@@ -210,6 +210,21 @@ struct KeyboardCoverLayoutTests {
         #expect(PaneLayout.splitRest(lower, canvas: .zero) == nil)
     }
 
+    /// `insetBy` on a rect smaller than the padding is the null rect, at infinity.
+    @Test func aSplitPaneSmallerThanItsPaddingKeepsAFinitePlace() {
+        let halves = [CGRect(x: 0, y: 0, width: 0.5, height: 1), CGRect(x: 0.5, y: 0, width: 0.5, height: 1),
+                      CGRect(x: 0, y: 0, width: 1, height: 0.5), CGRect(x: 0, y: 0.5, width: 1, height: 0.5)]
+        for r in halves {
+            for side in [0, 1, 5.9, 6, 11.9, 12, 40] as [CGFloat] {
+                for size in [CGSize(width: 800, height: side), CGSize(width: side, height: 300), CGSize(width: side, height: side)] {
+                    let f = PaneLayout.split(r, in: size)
+                    #expect(f.minX == r.minX * size.width + 3 && f.minY == r.minY * size.height + 3, "\(r) in \(size)")
+                    #expect(f.width >= 10 && f.height >= 10 && f.width.isFinite && f.height.isFinite, "\(r) in \(size)")
+                }
+            }
+        }
+    }
+
     @Test func cornerCellsClearARoundedPanesCurve() {
         for radius in [PaneLayout.singleRadius, PaneLayout.splitRadius] {
             let c = PaneLayout.clearance(radius: radius)

@@ -924,8 +924,9 @@ Around that:
   fold, a text field done, the app active again). Never from a text field, under a sheet, or
   after the key bar's hide key. Without a hardware keyboard a pane only keeps what it had.
 - The keymap's app commands are also menu shortcuts (`AppShortcutCommands`), so ⌘/ and the rest
-  work with no terminal first responder (no tab open, keyboard put away). The menu replaces the
-  system's Settings item, whose ⌘, would open the Settings app before the keymap sees it.
+  work with no terminal first responder (no tab open, keyboard put away). `AppDelegate`
+  replaces the system's Settings item, whose ⌘, would open the Settings app before the keymap
+  sees it (SwiftUI's own way to replace it does nothing on iOS 27).
 
 ## Compose
 
