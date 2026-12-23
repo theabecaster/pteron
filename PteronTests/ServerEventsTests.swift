@@ -301,6 +301,8 @@ final class ServerEventsTests: XCTestCase {
 
             await s.write("session:1", "block:v", "j")
             _ = await s.preview("session:1", "block:v")
+            let none = await s.preview("session:1", "block:o")
+            XCTAssertNil(none)
             await s.clear("session:1", "block:v")
             // No program of a viewer's reaches the agents, whatever an event says.
             rig.fake.send(session: "session:1", event: "block_event",
@@ -312,6 +314,12 @@ final class ServerEventsTests: XCTestCase {
             let titled = await eventually { s.currentMeta("block:v")?.title == "b.txt" }
             XCTAssertTrue(titled)
             XCTAssertNil(s.currentMeta("block:v")?.foreground)
+
+            // A method the viewer turns out to lack hides its own rows only.
+            s.capabilities.record(method: ServerConnection.outputProbe(OutputReader.format, viewer), host: "host-a", .absent,
+                                  serial: s.connectionSerial)
+            XCTAssertFalse(s.sharesAllOutput(session: "session:1", block: "block:v"))
+            XCTAssertTrue(s.sharesAllOutput(session: "session:1", block: "block:1a"))
 
             let named = rig.fake.requests.filter { ["block:v", "block:o"].contains($0.payload.str("block_id") ?? "") }
             XCTAssertEqual(Set(named.map(\.method)), ["block.method"], "revision \(revision)")

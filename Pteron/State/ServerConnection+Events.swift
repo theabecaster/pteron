@@ -134,7 +134,7 @@ extension ServerConnection {
         var m = pendingMeta[bid] ?? meta[bid] ?? BlockMeta()
         // Another creator's pane (a file viewer, a plugin) has a title and a folder, and no
         // program the app may take for an agent.
-        m.isShell = BlockCall.isShell(creator: p.str("creator_name") ?? blockInfo(session: sid, block: bid)?.creator ?? "")
+        if let creator = p.str("creator_name") { m.isShell = BlockCall.isShell(creator: creator) }
         if !m.isShell, ["process_changed", "program_status_changed", "program_status_removed", "ports_changed"].contains(name) { return }
         switch name {
         case "title_changed":
