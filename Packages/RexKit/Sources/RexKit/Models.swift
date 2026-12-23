@@ -67,6 +67,9 @@ public struct BlockInfo: Identifiable, Equatable, Sendable {
     public var flavor: String
     public var hostID: String?
     public var owner: String?
+    /// The kinds of user interface the block presents, from revision 47 (`RexAPI.blockUI`). Nil
+    /// when the server names none.
+    public var ui: [String]?
 
     public init(_ o: JSONObject) {
         id = o.str("block_id") ?? ""
@@ -75,11 +78,27 @@ public struct BlockInfo: Identifiable, Equatable, Sendable {
         flavor = o.str("flavor") ?? ""
         hostID = o.str("host_id")
         owner = o.str("owner")
+        ui = (o["ui"] as? [Any])?.compactMap { $0 as? String }
+        if ui?.isEmpty == true { ui = nil }
     }
-    public var isTerminal: Bool { creator == "com.superlogical.terminal" }
-    /// The server says another creator made it (Rex's onboarding, a file viewer, a browser): it has
-    /// no terminal stream. A block with no creator said is taken for a terminal.
-    public var isKnownNonTerminal: Bool { !creator.isEmpty && !isTerminal }
+    /// The terminal creator made it: a shell or a command, which can run an agent, take files
+    /// and list ports.
+    public var isTerminal: Bool { creator == BlockCall.terminalCreator }
+    /// As `isTerminal`, and true too when the server names no creator.
+    public var isShell: Bool { BlockCall.isShell(creator: creator) }
+
+    /// Blocks of other creators known to serve a terminal's stream and methods, for servers from
+    /// before `ui`.
+    static let terminalFlavors: Set<String> = ["com.superlogical.viewer.file", "com.superlogical.fs.browser"]
+
+    /// Whether the pane can be drawn as a terminal: a shell, Rex's file viewer and file browser,
+    /// a plugin's pane. `ui` decides where the server sends it. `serverSaysUI`: the connection is
+    /// at `RexAPI.blockUI` or later, so a block of another creator without `ui` has nothing to
+    /// draw. On an older one the flavor decides.
+    public func drawsAsTerminal(serverSaysUI: Bool) -> Bool {
+        if let ui { return ui.contains("terminal") }
+        return isShell || (!serverSaysUI && Self.terminalFlavors.contains(flavor))
+    }
 }
 
 public struct LayerInfo: Identifiable, Equatable, Sendable {
@@ -296,6 +315,8 @@ public struct BlockMeta: Equatable, Sendable {
     public var statuses: [String: ProgramStatus] = [:]
     public var bellAt: Date?
     public var exited: Bool = false
+    /// False for a pane another creator made (a file viewer): it runs no agent, whatever its title.
+    public var isShell = true
 
     public init() {}
 
@@ -317,6 +338,7 @@ public struct BlockMeta: Equatable, Sendable {
     /// then by a title in an agent's own format. A word in a path or a shell's title
     /// ("~/claude-notes") is never an agent.
     public var agentKind: AgentKind? {
+        guard isShell else { return nil }
         if let app = topStatus?.app, let k = AgentKind.fromApp(app) { return k }
         if let fg = foreground, let k = AgentKind.fromProgram(fg) { return k }
         if let t = title, let k = AgentKind.fromTitle(t) { return k }

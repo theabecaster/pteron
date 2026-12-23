@@ -21,6 +21,21 @@ public enum RexAPI {
     /// The revision that added `client.undo_close` and `undoable` on `block.close`,
     /// `session.close_window` and `session.destroy` (a server below it refuses the field).
     public static let undoClose = 20
+    /// The revision that replaced `undoable` with `undoable_for_secs`. The old field is then taken
+    /// and ignored: the close can't be undone.
+    public static let undoSeconds = 33
+    /// How long a close can be undone: what `undoable` gave.
+    public static let undoWindow = 60
+    /// The revision from which a block says what draws it (`BlockInfo.ui`).
+    public static let blockUI = 47
+
+    /// What a close carries so that `client.undo_close` can bring it back, at a revision: nothing
+    /// below 20, where the server refuses the field.
+    public static func undoFields(revision: Int) -> JSONObject {
+        if revision >= undoSeconds { return ["undoable_for_secs": undoWindow] }
+        return revision >= undoClose ? ["undoable": true] : [:]
+    }
+
     /// The revision that split a window's zoom in two (`tiled_zoomed_block_id`).
     public static let zoomsApart = 21
 

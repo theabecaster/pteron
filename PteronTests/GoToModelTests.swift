@@ -578,7 +578,7 @@ final class GoToModelTests: XCTestCase {
         let s = server(m)
         load(s, [("api", [("w1", ["b1"])])])
         let t = GoToTarget(serverID: s.id, sessionID: "api", windowID: "w1", blockID: "b1")
-        for (revision, shows) in [(13, false), (19, false), (20, true), (24, true)] {
+        for (revision, shows) in [(13, false), (19, false), (20, true), (24, true), (33, true), (47, true)] {
             s.capabilities.connected(serial: revision, revision: revision, serverRevision: revision, features: [])
             let row = commands(m, target: t).items.first { $0.title == "Undo Close" }
             XCTAssertEqual(row != nil, shows, "revision \(revision)")

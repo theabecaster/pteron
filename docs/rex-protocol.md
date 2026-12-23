@@ -7,7 +7,7 @@ app relies on; update it when you use a new method or event.
 
 - `wss://<server>/api/control`, subprotocol `rex.control.v1`. Only servers with Rex's Tailscale on
   are reachable (`rex server tailscale on`), and the phone must be on the same tailnet and user.
-- The client sends `hello` with `api_revision` (`RexControl.apiRevision`, 24), `client`
+- The client sends `hello` with `api_revision` (`RexControl.apiRevision`, 47), `client`
   (`kind`, `platform`, `name` "Pteron", `version`, `label` = device name) and
   `reconnect_token` when resuming, and no `api_min_revision` (see API revisions). The server
   answers `welcome` with `client.id`, `client.reconnect_token`, `limits.max_message_bytes` and
@@ -31,9 +31,9 @@ app relies on; update it when you use a new method or event.
 ## API revisions
 
 Every server speaks revisions 0 up to its own newest, and translates each connection to the
-revision its welcome names. The app says 24 and no minimum, so the server picks the newest
+revision its welcome names. The app says 47 and no minimum, so the server picks the newest
 revision both have: an older server connects at its own revision, a newer one translates down
-to 24. What each revision added, as the app uses it:
+to 47. What each revision added, as the app uses it:
 
 | Revision | Added | The app |
 | --- | --- | --- |
@@ -44,11 +44,21 @@ to 24. What each revision added, as the app uses it:
 | 21 | two zooms per window: `tiled_zoomed_block_id`, and a layout change no longer ends a zoom | Zoom |
 | 22 | `session.transfer_window` | Move to Session (below) |
 | 24 at the latest | the `com.superlogical.fs` block (tar upload and download), `terminal.program_resume_records` | folders and several items (The fs block); `program_resume_records` not used |
+| 33 | `undoable_for_secs` in place of `undoable`, which is then accepted and ignored | Undo Close |
+| 36 | `creator_name`, `flavor` and `label` on `block_created` and `block_closed`, a `reason` on `block_closed`; `layer_id` in `session.list_blocks` | not used |
+| 42 | `availability` on blocks, `block_availability_changed` | not used |
+| 43, 44 | `block_creators_changed`; `plugins_changed`, `plugins` in `server.status` | not used; `creator_changed` still comes |
+| 47 | `ui` on blocks and flavors | Blocks of other creators |
 
-Newer servers were checked on 2026-12-22: Rex 1.0.1 (revision 31) and 1.1.0-preview.2 (revision
-64) both negotiate down to 24.
+47 is the lowest revision that says what draws a block, and the newest thing the app needs. Of 25
+to 47, the revisions not in the table (25 to 32, 34, 35, 37 to 41, 45, 46) changed nothing the app
+calls or reads. The server documents no changes per revision, so this was found on 2026-12-23 by
+making the app's calls and collecting its events at each revision against Rex 1.0.1 (revision 31)
+and 1.1.0-preview.3 (revision 65), and by comparing the two servers' API listings. Revisions 32 and
+later were in previews only at that time: a server that lacks one of them loses that feature and
+nothing else.
 
-The oldest revision the app serves stays 13: servers at 13, 18, 19 and 24 connect and work
+The oldest revision the app serves stays 13: servers at 13, 18, 19, 24, 31, 40 and 47 connect and work
 (`RevisionTests`, `ServerEventsTests`).
 
 - `RexControl` keeps `negotiatedRevision` (the welcome's `api_revision`; left out means 0),
@@ -150,10 +160,12 @@ on its way.
 
 ## Undo Close (revision 20)
 
-`block.close`, `session.close_window` and `session.destroy` take `undoable: true`: the server holds
-what closed for about a minute, out of every view, and `client.undo_close` (no arguments) puts the
+`block.close`, `session.close_window` and `session.destroy` take `undoable: true` at revisions 20 to
+32, and `undoable_for_secs` (up to 600; the app sends 60) from 33 (`RexAPI.undoFields`). A server
+takes the wrong one of the two without an error and the close can't be undone. The server holds
+what closed for that time (about a minute with `undoable`), out of every view, and `client.undo_close` (no arguments) puts the
 caller's newest one back with its old IDs and answers `session_id`, `window_id` and `block_id`;
-`not_found` means nothing is left. The app sends `undoable` only for a close a person made, and
+`not_found` means nothing is left. The app sends the field only for a close a person made, and
 only at revision 20 or later (an older connection refuses the field). A held block's
 `block_closed` comes when it is freed, up to a minute later; the app follows the view, as
 always. Its streams end at the close (data close 4000), so a pane kept for it is let go when Undo
@@ -253,12 +265,29 @@ Folders, several items in one stream and folder downloads go through an fs block
   ticket used after `expires_in_ms` is refused with 0x01: a lost transfer starts over with a new
   `…_begin`. The app opens the data connection right after the answer.
 
-## Blocks that are no terminal
+## Blocks of other creators
 
-Rex 1.x has blocks of other creators than `com.superlogical.terminal`: 1.0.1's onboarding, 1.1's
-file viewer and browser. They have no terminal stream, and typing at them goes nowhere. The app
-reads the block's `creator_name` (`BlockInfo.isKnownNonTerminal`) and shows `NoTerminalPane` in the
-pane's place: no stream, no claim. A block whose server names no creator is a terminal, as before.
+Rex 1.x has blocks of other creators than `com.superlogical.terminal`: the onboarding, 1.1's file
+viewer (`com.superlogical.viewer.file`) and file browser (`com.superlogical.fs.browser`), and the
+panes of plugins. Two questions are kept apart:
+
+- **Is it drawn as a terminal?** (`BlockInfo.drawsAsTerminal`) From revision 47 a block has `ui`,
+  the kinds of interface it presents: with `terminal` in it the block serves the terminal's data
+  stream and methods. Null, empty or missing means it presents nothing. Below 47 no block has it,
+  and the viewer and the browser are known by flavor; plugin panes are not drawn there. A block of
+  the terminal creator, or with no creator named, is always drawn. For the rest `NoTerminalPane`
+  stands in the pane's place: no stream, no claim.
+- **Is it a shell?** (`BlockInfo.isShell`) Only the terminal creator's blocks run programs. Other
+  panes are asked for their title and nothing else, are never an agent whatever that title says
+  (`BlockMeta.isShell`), and get no ports, no files, no attach key and no Clear Terminal.
+
+A method named in full (`com.superlogical.terminal.write`) answers `conflict` on another creator's
+block. `BlockCall` sends it as `block.method` instead, with the short name in `method` beside
+`session_id`, `block_id` and `args`. `<creator>.write` works too, but not while the creator's
+plugin is unloaded. Checked at revisions 24, 40 and 47: `size`, `resize`, `write`, `format`,
+`blob_read`, `title` and the data stream, with its snapshot. `input_mode`, `ports` and `list_dir`
+answer `method_not_found`. The viewer and the browser draw nothing until their first `resize`,
+one to the size they already have included, so fit mode always sends it to them.
 
 ## Pairing codes
 

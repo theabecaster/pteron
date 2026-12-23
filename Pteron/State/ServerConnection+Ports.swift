@@ -73,6 +73,19 @@ extension ServerConnection {
         views[sid]?.windowContaining(block: bid)?.block(bid)
     }
 
+    /// Whether a pane is drawn as a terminal here: the server says so, or its flavor does on a
+    /// server from before `ui` (`BlockInfo.drawsAsTerminal`).
+    func drawsAsTerminal(_ b: BlockInfo) -> Bool {
+        b.drawsAsTerminal(serverSaysUI: capabilities.supports(RexAPI.blockUI))
+    }
+
+    /// Calls a terminal method on any pane drawn as a terminal, the way its creator takes it.
+    @discardableResult
+    func paneCall(_ method: String, session sid: String, block bid: String, args: JSONObject = [:]) async throws -> JSONObject {
+        try await control.blockCall(method, session: sid, block: bid,
+                                    creator: blockInfo(session: sid, block: bid)?.creator ?? "", args: args)
+    }
+
     /// The pane menu's row, the ports list and links show for this block: a local terminal on
     /// a server that lists ports and makes tunnels.
     func showsPorts(session sid: String, block bid: String) -> Bool {
@@ -316,7 +329,7 @@ extension ServerConnection {
         createdAt[bid] = now
     }
 
-    /// A view arrived: its terminal blocks that are new to it, marked by `block_created` and
+    /// A view arrived: its blocks drawn as terminals that are new to it, marked by `block_created` and
     /// without metadata, get their read now or when the delay is up.
     func createdBlocksShown(_ view: SessionView, old: SessionView?, now: Date = Date()) {
         // A new block's ports may have come before its view.
@@ -325,7 +338,7 @@ extension ServerConnection {
         let before = Set(old?.windows.flatMap(\.allBlocks).map(\.id) ?? [])
         var due: [(String, TimeInterval)] = []
         for w in view.windows {
-            for b in w.allBlocks where b.isTerminal && !before.contains(b.id) {
+            for b in w.allBlocks where drawsAsTerminal(b) && !before.contains(b.id) {
                 guard let at = createdAt.removeValue(forKey: b.id) else { continue }
                 guard currentMeta(b.id) == nil else { continue }
                 due.append((b.id, max(0, Self.createdMetaDelay - now.timeIntervalSince(at))))

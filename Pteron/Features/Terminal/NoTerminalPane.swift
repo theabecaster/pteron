@@ -1,7 +1,7 @@
 import GlanceModel
 import SwiftUI
 
-/// A pane whose block is no terminal (`BlockInfo.isKnownNonTerminal`): it says where to see it.
+/// A pane whose block can't be drawn as a terminal (`BlockInfo.drawsAsTerminal`): it says where to see it.
 /// Taps and swipes do what they do on a terminal, so the pane is never a dead end.
 struct NoTerminalPane: View {
     let onFocus: () -> Void

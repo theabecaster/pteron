@@ -132,6 +132,10 @@ extension ServerConnection {
         let name = p.str("name") ?? ""
         let e = p.obj("payload") ?? [:]
         var m = pendingMeta[bid] ?? meta[bid] ?? BlockMeta()
+        // Another creator's pane (a file viewer, a plugin) has a title and a folder, and no
+        // program the app may take for an agent.
+        if let creator = p.str("creator_name") { m.isShell = BlockCall.isShell(creator: creator) }
+        if !m.isShell, ["process_changed", "program_status_changed", "program_status_removed", "ports_changed"].contains(name) { return }
         switch name {
         case "title_changed":
             m.title = e.str("title")
@@ -277,6 +281,7 @@ extension ServerConnection {
             try? await Task.sleep(nanoseconds: UInt64(Self.coalesce * 1_000_000_000))
             guard let self else { return }
             let blocks = self.droppedBlocks.map { (session: $0.value, block: $0.key) }
+                .filter { self.blockInfo(session: $0.session, block: $0.block).map(self.drawsAsTerminal) != false }
             self.droppedBlocks = [:]
             self.droppedBlocksTask = nil
             await self.loadMeta(blocks)

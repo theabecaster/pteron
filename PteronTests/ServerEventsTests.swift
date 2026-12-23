@@ -28,6 +28,12 @@ final class ServerEventsTests: XCTestCase {
             private var more: [String] = []
             private var failing: Set<String> = []
             private var records: [String: [JSONObject]] = [:]
+            private var others: [JSONObject] = []
+            /// Whole blocks added to session 1's view: another creator's, for one.
+            var otherBlocks: [JSONObject] {
+                get { lock.withLock { others } }
+                set { lock.withLock { others = newValue } }
+            }
             /// A block's own status records, in place of the usual one.
             func status(_ block: String) -> [JSONObject]? { lock.withLock { records[block] } }
             func setStatus(_ block: String, _ value: [JSONObject]?) { lock.withLock { records[block] = value } }
@@ -77,7 +83,8 @@ final class ServerEventsTests: XCTestCase {
                 switch r.method {
                 case "session.attach", "session.view":
                     let sid = r.payload.str("session_id") ?? ""
-                    return .result(["view": ServerEventsTests.view(sid, extra: sid == "session:1" ? listed.extra : [])])
+                    return .result(["view": ServerEventsTests.view(sid, extra: sid == "session:1" ? listed.extra : [],
+                                                                           others: sid == "session:1" ? listed.otherBlocks : [])])
                 case "session.bootstrap":
                     return .result(ServerEventsTests.bootstrap(listed.value, instance: listed.instance))
                 case "session.list":
@@ -108,6 +115,8 @@ final class ServerEventsTests: XCTestCase {
         func setStatus(_ block: String, _ records: [JSONObject]?) { listed.setStatus(block, records) }
         /// Places another pane in session 1's first tab, in a newer view.
         func setViewExtra(_ block: String) { listed.extra.append(block) }
+        /// Places a block of any creator there too.
+        func setOther(_ block: JSONObject) { listed.otherBlocks.append(block) }
         /// The server process the next bootstrap names (`instance_id`).
         func setInstance(_ id: String) { listed.instance = id }
 
@@ -137,18 +146,18 @@ final class ServerEventsTests: XCTestCase {
         }
     }
 
-    nonisolated static func view(_ sid: String, extra: [String] = []) -> JSONObject {
+    nonisolated static func view(_ sid: String, extra: [String] = [], others: [JSONObject] = []) -> JSONObject {
         let n = sid.split(separator: ":").last.map(String.init) ?? "0"
         func block(_ id: String) -> JSONObject {
             ["block_id": id, "creator_name": terminal, "flavor": "\(terminal).shell", "host_id": "host-a", "label": "shell"]
         }
         return [
-            "session_id": sid, "label": "label \(sid)", "revision": 3 + extra.count, "active_window_id": "window:\(n)",
+            "session_id": sid, "label": "label \(sid)", "revision": 3 + extra.count + others.count, "active_window_id": "window:\(n)",
             "windows": [[
                 "window_id": "window:\(n)", "label": "tab", "focused_block_id": "block:\(n)a",
                 "layers": [[
                     "kind": "tiled", "layer_id": "layer:\(n)", "bounds": [0, 0, 1, 1],
-                    "blocks": [block("block:\(n)a"), block("block:\(n)b")] + extra.map(block),
+                    "blocks": [block("block:\(n)a"), block("block:\(n)b")] + extra.map(block) + others,
                     "layout": ["rect": [0, 0, 1, 1], "split": [
                         "split_id": "split:\(n)", "direction": "horizontal", "ratio": 0.5,
                         "before": ["block_id": "block:\(n)a", "rect": [0, 0, 0.5, 1]],
@@ -195,10 +204,11 @@ final class ServerEventsTests: XCTestCase {
 
     /// Servers at revisions 0, 13, 16 and 18, and one that answers `method_not_found` for
     /// everything newer than 13, give the same sessions, tabs, panes, statuses and agents.
-    /// A close the person makes asks to be undoable from revision 20, and Undo Close asks the
+    /// A close the person makes asks to be undoable from revision 20, in the field its revision
+    /// knows (`undoable_for_secs` from 33, where `undoable` is ignored without an error), and Undo Close asks the
     /// server for the newest one; below 20 neither is sent.
     func testClosesAreUndoableFromRevision20() async throws {
-        for revision in [13, 18, 19, 20, 24] {
+        for revision in [13, 18, 19, 20, 24, 31, 32, 33, 46, 47] {
             let rig = try await Rig(revision: revision)
             await rig.connect()
             for m in ["block.close", "session.close_window", "session.destroy"] { rig.fake.reply(m, [:]) }
@@ -212,7 +222,8 @@ final class ServerEventsTests: XCTestCase {
             for m in ["block.close", "session.close_window", "session.destroy"] {
                 let calls = rig.fake.calls(m)
                 XCTAssertFalse(calls.isEmpty, "\(m) at \(revision)")
-                XCTAssertTrue(calls.allSatisfy { ($0.bool("undoable") == true) == undoable }, "\(m) at \(revision)")
+                XCTAssertTrue(calls.allSatisfy { ($0["undoable"] != nil) == (undoable && revision < 33) }, "\(m) at \(revision)")
+                XCTAssertTrue(calls.allSatisfy { ($0.int("undoable_for_secs") == 60) == (revision >= 33) }, "\(m) at \(revision)")
             }
             XCTAssertEqual(s.canUndoClose, undoable, "revision \(revision)")
             if undoable {
@@ -230,7 +241,7 @@ final class ServerEventsTests: XCTestCase {
         var baseline: String?
         var baselineMethods: Set<String>?
         let cases: [(String, Int?, FakeRexServer.Reply?)] = [
-            ("13", 13, nil), ("0", nil, nil), ("16", 16, nil), ("18", 18, nil), ("19", 19, nil), ("24", 24, nil),
+            ("13", 13, nil), ("0", nil, nil), ("16", 16, nil), ("18", 18, nil), ("19", 19, nil), ("24", 24, nil), ("31", 31, nil), ("40", 40, nil), ("47", 47, nil),
             ("18 without the creator list", 18, .error(code: "method_not_found", status: 404)),
             ("0 answering not_found", nil, .error(code: "not_found", status: 404)),
         ]
@@ -255,6 +266,83 @@ final class ServerEventsTests: XCTestCase {
             XCTAssertNil(rig.server.lastError, name)
             rig.stop()
         }
+    }
+
+    // MARK: Panes of other creators
+
+    private nonisolated static func viewer(ui: [String]?) -> JSONObject {
+        var b: JSONObject = ["block_id": "block:v", "creator_name": "com.superlogical.viewer",
+                             "flavor": "com.superlogical.viewer.file", "host_id": "host-a", "label": "File"]
+        if let ui { b["ui"] = ui }
+        return b
+    }
+
+    /// Rex's file viewer is drawn as a terminal at every revision, by `ui` from 47 and by its
+    /// flavor below, and no call to it names a terminal method in full, which it refuses.
+    func testAFileViewerIsDrawnAndCalledByShortNames() async throws {
+        for (revision, ui) in [(24, nil), (31, nil), (40, nil), (47, ["terminal"])] as [(Int, [String]?)] {
+            let rig = try await Rig(revision: revision)
+            rig.setOther(Self.viewer(ui: ui))
+            rig.setOther(["block_id": "block:o", "creator_name": "com.superlogical.onboarding",
+                          "flavor": "com.superlogical.onboarding.onboarding", "host_id": "host-a", "label": "Welcome"])
+            // A title that would be an agent's in a shell.
+            rig.fake.reply("block.method", ["title": "claude", "content": "text"])
+            await rig.connect()
+            let s = rig.server
+            let viewer = try XCTUnwrap(s.blockInfo(session: "session:1", block: "block:v"))
+            let onboarding = try XCTUnwrap(s.blockInfo(session: "session:1", block: "block:o"))
+            XCTAssertTrue(s.drawsAsTerminal(viewer), "revision \(revision)")
+            XCTAssertFalse(s.drawsAsTerminal(onboarding), "revision \(revision)")
+            XCTAssertEqual(s.meta["block:v"]?.title, "claude")
+            XCTAssertNil(s.meta["block:v"]?.agentKind, "a file viewer is no agent, whatever its title")
+            XCTAssertFalse(s.currentAgentKeys().contains { $0.blockID == "block:v" })
+            XCTAssertTrue(s.sharesAllOutput(session: "session:1", block: "block:v"))
+            XCTAssertFalse(s.sharesAllOutput(session: "session:1", block: "block:o"))
+
+            await s.write("session:1", "block:v", "j")
+            _ = await s.preview("session:1", "block:v")
+            let none = await s.preview("session:1", "block:o")
+            XCTAssertNil(none)
+            await s.clear("session:1", "block:v")
+            // No program of a viewer's reaches the agents, whatever an event says.
+            rig.fake.send(session: "session:1", event: "block_event",
+                          ["block_id": "block:v", "creator_name": "com.superlogical.viewer", "name": "process_changed",
+                           "payload": ["foreground": ["name": "claude"] as JSONObject] as JSONObject])
+            rig.fake.send(session: "session:1", event: "block_event",
+                          ["block_id": "block:v", "creator_name": "com.superlogical.viewer", "name": "title_changed",
+                           "payload": ["title": "b.txt"] as JSONObject])
+            let titled = await eventually { s.currentMeta("block:v")?.title == "b.txt" }
+            XCTAssertTrue(titled)
+            XCTAssertNil(s.currentMeta("block:v")?.foreground)
+
+            // A method the viewer turns out to lack hides its own rows only.
+            s.capabilities.record(method: ServerConnection.outputProbe(OutputReader.format, viewer), host: "host-a", .absent,
+                                  serial: s.connectionSerial)
+            XCTAssertFalse(s.sharesAllOutput(session: "session:1", block: "block:v"))
+            XCTAssertNil(s.capabilities.probe(method: OutputReader.format, host: "host-a"), "the shells' own slot is untouched")
+
+            let named = rig.fake.requests.filter { ["block:v", "block:o"].contains($0.payload.str("block_id") ?? "") }
+            XCTAssertEqual(Set(named.map(\.method)), ["block.method"], "revision \(revision)")
+            XCTAssertEqual(Set(named.compactMap { $0.payload.str("method") }), ["title", "write", "format"])
+            XCTAssertFalse(named.contains { $0.payload.str("block_id") == "block:o" }, "nothing is asked of what isn't drawn")
+            rig.stop()
+        }
+    }
+
+    /// From 47 `ui` decides: a plugin's pane that says terminal is one, and a pane that says
+    /// something else, or nothing, is not, whatever its flavor.
+    func testUIDecidesFromRevision47() async throws {
+        let rig = try await Rig(revision: 47)
+        rig.setOther(Self.viewer(ui: nil))
+        rig.setOther(["block_id": "block:p", "creator_name": "example.demo", "flavor": "example.demo.counter",
+                      "host_id": "host-a", "label": "Counter", "ui": ["terminal"]])
+        rig.fake.reply("block.method", ["title": "Counter"])
+        await rig.connect()
+        let s = rig.server
+        XCTAssertFalse(s.drawsAsTerminal(try XCTUnwrap(s.blockInfo(session: "session:1", block: "block:v"))))
+        XCTAssertTrue(s.drawsAsTerminal(try XCTUnwrap(s.blockInfo(session: "session:1", block: "block:p"))))
+        XCTAssertEqual(rig.fake.calls("block.method").compactMap { $0.str("block_id") }, ["block:p"])
+        rig.stop()
     }
 
     // MARK: Capabilities

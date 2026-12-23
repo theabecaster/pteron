@@ -968,8 +968,8 @@ final class OutputShare {
                                })
         case .unsupported(let method):
             // The creator list vouched for it, the server didn't: the rows go for this connection.
-            let host = server.views[sessionID]?.windowContaining(block: blockID)?.block(blockID)?.hostID
-            server.capabilities.record(method: method, host: host, .absent, serial: server.connectionSerial)
+            let block = server.blockInfo(session: sessionID, block: blockID)
+            server.capabilities.record(method: ServerConnection.outputProbe(method, block), host: block?.hostID, .absent, serial: server.connectionSerial)
             Notice.shared.show("Couldn't read the output.")
         case .connection, .notFound, .refused:
             if paneExists {

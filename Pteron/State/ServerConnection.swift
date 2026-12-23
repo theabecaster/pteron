@@ -972,7 +972,7 @@ final class ServerConnection: Identifiable {
     /// when it failed.
     private func sendReread(_ sid: String, _ bid: String, _ reread: StatusReread) async -> BlockMeta?? {
         guard isCurrent(reread, bid), control.state == .connected else { return nil }
-        return .some(await readStatuses(sid, bid))
+        return .some(await readStatuses(sid, bid, creator: blockInfo(session: sid, block: bid)?.creator ?? ""))
     }
 
     private func finishReread(_ sid: String, _ bid: String, _ reread: StatusReread, _ sent: BlockMeta??) {
@@ -1091,7 +1091,7 @@ final class ServerConnection: Identifiable {
             }
             for sid in touchedSessions { refreshView(sid) }
             let blocks = fresh.values.flatMap { v in
-                v.windows.flatMap(\.allBlocks).filter(\.isTerminal).map { (v.sessionID, $0.id) }
+                v.windows.flatMap(\.allBlocks).filter(drawsAsTerminal).map { (v.sessionID, $0.id) }
             }
             await loadMeta(Self.shownFirst(blocks, shown: shown) { $0.0 })
             if stale == agentsStale, !syncAgain, control.state == .connected { agentsWereRead() }
@@ -1166,7 +1166,7 @@ final class ServerConnection: Identifiable {
         guard !hiddenSessions().contains(sessionID) else { return }
         guard let v = await fetchView(sessionID) else { return }
         apply(view: v)
-        await loadMeta(v.windows.flatMap(\.allBlocks).filter(\.isTerminal).map { (sessionID, $0.id) })
+        await loadMeta(v.windows.flatMap(\.allBlocks).filter(drawsAsTerminal).map { (sessionID, $0.id) })
     }
 
     func apply(view: SessionView) {
@@ -1203,19 +1203,22 @@ final class ServerConnection: Identifiable {
         }
     }
 
-    private func readStatuses(_ sid: String, _ bid: String) async -> BlockMeta? {
+    private func readStatuses(_ sid: String, _ bid: String, creator: String) async -> BlockMeta? {
+        // Only the terminal creator's panes run programs: the others are asked for their title.
+        guard BlockCall.isShell(creator: creator) else { return BlockMeta() }
         guard let r = try? await control.blockCall("com.superlogical.terminal.program_status", session: sid, block: bid) else { return nil }
         var m = BlockMeta()
         for rec in r.arr("records") { m.statuses[rec.str("id") ?? ""] = ProgramStatus(rec) }
         return m
     }
 
-    private func readTitle(_ sid: String, _ bid: String) async -> String?? {
-        guard let r = try? await control.blockCall("com.superlogical.terminal.title", session: sid, block: bid) else { return nil }
+    private func readTitle(_ sid: String, _ bid: String, creator: String) async -> String?? {
+        guard let r = try? await control.blockCall("com.superlogical.terminal.title", session: sid, block: bid, creator: creator) else { return nil }
         return .some(r.str("title"))
     }
 
-    private func readProcess(_ sid: String, _ bid: String) async -> (name: String?, pid: Int?)? {
+    private func readProcess(_ sid: String, _ bid: String, creator: String) async -> (name: String?, pid: Int?)? {
+        guard BlockCall.isShell(creator: creator) else { return (nil, nil) }
         guard let r = try? await control.blockCall("com.superlogical.terminal.process", session: sid, block: bid) else { return nil }
         let fg = r.obj("foreground")
         return (fg.map(ProcessNames.label), fg?.int("pid"))
@@ -1248,6 +1251,18 @@ final class ServerConnection: Identifiable {
         var views: [String: SessionView] = [:]
     }
 
+    /// The creators of the blocks that aren't shells, by block: found once for a whole read, since
+    /// looking a block up goes through its session's tabs.
+    private func otherCreators(_ blocks: [(session: String, block: String)]) -> [String: String] {
+        var found: [String: String] = [:]
+        for sid in Set(blocks.map(\.session)) {
+            for w in views[sid]?.windows ?? [] {
+                for b in w.allBlocks where !b.isShell { found[b.id] = b.creator }
+            }
+        }
+        return found
+    }
+
     /// Reads status, title and process for the blocks, in their order, and replaces what we had
     /// for them: three calls for each block, each block applied when its three have answered.
     /// On Wi-Fi every call goes out in one turn; on cellular four are under way at a time
@@ -1258,17 +1273,19 @@ final class ServerConnection: Identifiable {
         let read = nextMetaRead
         metaReads[read] = [:]
         defer { metaReads[read] = nil }
+        let creators = otherCreators(blocks)
         guard gatesSync else {
             await withTaskGroup(of: (String, String, MetaAnswer).self) { g in
                 for (sid, bid) in blocks {
+                    let creator = creators[bid] ?? ""
                     g.addTask {
-                        async let st = self.readStatuses(sid, bid)
-                        async let ti = self.readTitle(sid, bid)
-                        async let pr = self.readProcess(sid, bid)
+                        async let st = self.readStatuses(sid, bid, creator: creator)
+                        async let ti = self.readTitle(sid, bid, creator: creator)
+                        async let pr = self.readProcess(sid, bid, creator: creator)
                         return (sid, bid, MetaAnswer(statuses: await st, title: await ti, process: await pr, left: 0))
                     }
                 }
-                for await (sid, bid, answer) in g { applyMeta(sid, bid, answer, read: read) }
+                for await (sid, bid, answer) in g { applyMeta(sid, bid, answer, read: read, isShell: creators[bid] == nil) }
             }
             return
         }
@@ -1280,13 +1297,14 @@ final class ServerConnection: Identifiable {
         await syncCalls.each(reads) { [weak self] r in
             guard let self else { return }
             var a = MetaAnswer()
+            let creator = creators[r.block] ?? ""
             // A read whose turn comes after its connection is gone is not sent on the next one:
             // it counts as failed, and the reads of that connection's own sync don't wait behind it.
             if serial == self.connectionSerial, self.control.state == .connected {
                 switch r.part {
-                case .statuses: a.statuses = await self.readStatuses(r.session, r.block)
-                case .title: a.title = await self.readTitle(r.session, r.block)
-                case .process: a.process = await self.readProcess(r.session, r.block)
+                case .statuses: a.statuses = await self.readStatuses(r.session, r.block, creator: creator)
+                case .title: a.title = await self.readTitle(r.session, r.block, creator: creator)
+                case .process: a.process = await self.readProcess(r.session, r.block, creator: creator)
                 }
             }
             // The block's other reads may have answered meanwhile: only this part is taken.
@@ -1300,11 +1318,11 @@ final class ServerConnection: Identifiable {
             answers.blocks[r.block] = now
             guard now.left == 0 else { return }
             answers.blocks[r.block] = nil
-            self.applyMeta(r.session, r.block, now, read: read)
+            self.applyMeta(r.session, r.block, now, read: read, isShell: creators[r.block] == nil)
         }
     }
 
-    private func applyMeta(_ sid: String, _ bid: String, _ a: MetaAnswer, read: Int) {
+    private func applyMeta(_ sid: String, _ bid: String, _ a: MetaAnswer, read: Int, isShell: Bool) {
         guard !touchedBlocks.contains(bid) else {
             // An event during the sync: none of this answer is applied.
             statusesNotApplied(sid, bid, failed: a.statuses == nil)
@@ -1314,6 +1332,7 @@ final class ServerConnection: Identifiable {
         var cur = pendingMeta[bid] ?? meta[bid] ?? BlockMeta()
         if let statuses = a.statuses, !live.contains(.statuses) { cur.statuses = statuses.statuses }
         if let title = a.title, !live.contains(.title) { cur.title = title }
+        cur.isShell = isShell
         if let fg = a.process, !live.contains(.foreground) {
             cur.foreground = fg.name
             cur.foregroundPID = fg.pid
@@ -1379,14 +1398,11 @@ final class ServerConnection: Identifiable {
         }
     }
 
-    /// A close the person asked for, as the server takes it: from revision 20 with `undoable`,
-    /// so Undo Close can bring it back (`client.undo_close`). Never for a close the app makes by
-    /// itself (a placeholder, a tunnel, the helper's setup tab).
+    /// A close the person asked for, as the server takes it: from revision 20 with the field that
+    /// lets Undo Close bring it back (`RexAPI.undoFields`, `client.undo_close`). Never for a close
+    /// the app makes by itself (a placeholder, a tunnel, the helper's setup tab).
     func personsClose(_ payload: JSONObject) -> JSONObject {
-        guard capabilities.supports(RexAPI.undoClose) else { return payload }
-        var p = payload
-        p["undoable"] = true
-        return p
+        payload.merging(RexAPI.undoFields(revision: capabilities.revision)) { _, new in new }
     }
 
     func closeBlock(_ sid: String, _ bid: String) async {
@@ -1470,19 +1486,21 @@ final class ServerConnection: Identifiable {
     /// Types text into a pane. Escape sequences work: "\u{1b}" is Esc, "\r" is Enter.
     func write(_ sid: String, _ bid: String, _ text: String) async {
         await act("send to the pane", session: nil) {
-            try await self.control.blockCall("com.superlogical.terminal.write", session: sid, block: bid, args: ["data": text])
+            try await self.paneCall("com.superlogical.terminal.write", session: sid, block: bid, args: ["data": text])
         }
     }
 
     /// The last lines of a pane as plain text (tab overview cards).
     func preview(_ sid: String, _ bid: String, lines: Int = 16) async -> String? {
+        // Nothing is asked of a pane with no terminal: its creator may mean something else by `format`.
+        if let b = blockInfo(session: sid, block: bid), !drawsAsTerminal(b) { return nil }
         let window = 6000
-        guard let r = try? await control.blockCall("com.superlogical.terminal.format", session: sid, block: bid,
-                                                   args: ["format": "text", "trim": true, "max_bytes": window]) else { return nil }
+        guard let r = try? await paneCall("com.superlogical.terminal.format", session: sid, block: bid,
+                                          args: ["format": "text", "trim": true, "max_bytes": window]) else { return nil }
         var text = r.str("content") ?? ""
         if let id = r.int("id"), let total = r.int("total"), total > window,
-           let tail = try? await control.blockCall("com.superlogical.terminal.blob_read", session: sid, block: bid,
-                                                   args: ["id": id, "offset": total - window, "max_bytes": window]) {
+           let tail = try? await paneCall("com.superlogical.terminal.blob_read", session: sid, block: bid,
+                                          args: ["id": id, "offset": total - window, "max_bytes": window]) {
             text = tail.str("data") ?? text
         }
         let rows = text.split(separator: "\n", omittingEmptySubsequences: false)
@@ -1500,6 +1518,8 @@ final class ServerConnection: Identifiable {
     }
 
     func clear(_ sid: String, _ bid: String) async {
+        // A file viewer's screen is its program's, and nothing would draw it again.
+        guard blockInfo(session: sid, block: bid)?.isShell != false else { return }
         await act("clear the pane", session: nil) {
             try await self.control.blockCall("com.superlogical.terminal.clear", session: sid, block: bid)
         }
@@ -1558,7 +1578,7 @@ final class ServerConnection: Identifiable {
 
 extension ServerConnection: OutputSource {
     func outputCall(_ method: String, session: String, block: String, args: JSONObject) async throws -> JSONObject {
-        try await control.blockCall(method, session: session, block: block, args: args)
+        try await paneCall(method, session: session, block: block, args: args)
     }
 
     var outputConnected: Bool { control.state == .connected }

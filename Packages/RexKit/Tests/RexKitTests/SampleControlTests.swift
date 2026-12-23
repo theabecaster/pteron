@@ -139,7 +139,7 @@ final class SampleControlTests: XCTestCase {
         XCTAssertEqual(moved.int("revision"), v.revision)
         XCTAssertEqual(v.windows.first?.id, win)
 
-        try await c.call("block.close", ["session_id": sid, "block_id": first, "undoable": true])
+        try await c.call("block.close", ["session_id": sid, "block_id": first, "undoable_for_secs": 60])
         v = try await changed("block.close")
         XCTAssertEqual(v.window(web.windowID)?.orderedBlockIDs, [web.blockIDs[0]])
         let undone = try await c.call("client.undo_close", [:])
@@ -147,7 +147,7 @@ final class SampleControlTests: XCTestCase {
         v = try await changed("undo_close")
         XCTAssertEqual(v.window(web.windowID)?.orderedBlockIDs, [web.blockIDs[0], first])
 
-        try await c.call("session.close_window", ["session_id": sid, "window_id": win, "undoable": false])
+        try await c.call("session.close_window", ["session_id": sid, "window_id": win, "undoable_for_secs": 0])
         v = try await changed("close_window")
         XCTAssertNil(v.window(win))
         do {
@@ -183,7 +183,7 @@ final class SampleControlTests: XCTestCase {
         try await c.call("session.move", ["session_id": scratch, "before_session_id": sid])
         let order = try await c.call("session.list").arr("sessions").compactMap { $0.str("label") }
         XCTAssertEqual(order, ["scratch", "frontend", "api", "notes"])
-        try await c.call("session.destroy", ["session_id": scratch, "undoable": true])
+        try await c.call("session.destroy", ["session_id": scratch, "undoable_for_secs": 60])
         let restored = try await c.call("client.undo_close", [:])
         XCTAssertEqual(restored.str("session_id"), scratch)
 
