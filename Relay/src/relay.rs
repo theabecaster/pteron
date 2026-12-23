@@ -4958,7 +4958,7 @@ mod tests {
                                 }
                             }
                             match self.answer(method, &q["payload"]) {
-                                Value::Null => json!({"type": "error", "id": q["id"], "error": {"code": "not_found", "message": "no such pane"}}),
+                                Value::Null => json!({"type": "response", "id": q["id"], "error": {"code": "not_found", "message": "no such pane"}}),
                                 answer => json!({"type": "response", "id": q["id"], "payload": answer}),
                             }
                         }
