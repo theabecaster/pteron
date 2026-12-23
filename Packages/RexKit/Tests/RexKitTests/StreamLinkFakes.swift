@@ -427,9 +427,9 @@ final class SleepLog {
 }
 
 @MainActor
-func makeStream(link: FakeLink, sink: TerminalSink) -> (TerminalStream, SleepLog) {
+func makeStream(link: FakeLink, sink: TerminalSink, creator: String = "") -> (TerminalStream, SleepLog) {
     let control = RexControl(address: "http://127.0.0.1:9", client: ClientInfo(name: "test", version: "0", label: "test"))
-    let s = TerminalStream(control: control, link: link, sessionID: "session:test", blockID: "block:test")
+    let s = TerminalStream(control: control, link: link, sessionID: "session:test", blockID: "block:test", creator: creator)
     s.sink = sink
     // Time stands still unless a test moves it: an early socket is as old as the test says.
     let start = ContinuousClock.now

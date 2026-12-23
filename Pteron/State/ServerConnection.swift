@@ -1091,7 +1091,7 @@ final class ServerConnection: Identifiable {
             }
             for sid in touchedSessions { refreshView(sid) }
             let blocks = fresh.values.flatMap { v in
-                v.windows.flatMap(\.allBlocks).filter(\.isTerminal).map { (v.sessionID, $0.id) }
+                v.windows.flatMap(\.allBlocks).filter(drawsAsTerminal).map { (v.sessionID, $0.id) }
             }
             await loadMeta(Self.shownFirst(blocks, shown: shown) { $0.0 })
             if stale == agentsStale, !syncAgain, control.state == .connected { agentsWereRead() }
@@ -1166,7 +1166,7 @@ final class ServerConnection: Identifiable {
         guard !hiddenSessions().contains(sessionID) else { return }
         guard let v = await fetchView(sessionID) else { return }
         apply(view: v)
-        await loadMeta(v.windows.flatMap(\.allBlocks).filter(\.isTerminal).map { (sessionID, $0.id) })
+        await loadMeta(v.windows.flatMap(\.allBlocks).filter(drawsAsTerminal).map { (sessionID, $0.id) })
     }
 
     func apply(view: SessionView) {
@@ -1204,6 +1204,8 @@ final class ServerConnection: Identifiable {
     }
 
     private func readStatuses(_ sid: String, _ bid: String) async -> BlockMeta? {
+        // Only the terminal creator's panes run programs: the others are asked for their title.
+        guard blockInfo(session: sid, block: bid)?.isShell != false else { return BlockMeta() }
         guard let r = try? await control.blockCall("com.superlogical.terminal.program_status", session: sid, block: bid) else { return nil }
         var m = BlockMeta()
         for rec in r.arr("records") { m.statuses[rec.str("id") ?? ""] = ProgramStatus(rec) }
@@ -1211,11 +1213,12 @@ final class ServerConnection: Identifiable {
     }
 
     private func readTitle(_ sid: String, _ bid: String) async -> String?? {
-        guard let r = try? await control.blockCall("com.superlogical.terminal.title", session: sid, block: bid) else { return nil }
+        guard let r = try? await paneCall("com.superlogical.terminal.title", session: sid, block: bid) else { return nil }
         return .some(r.str("title"))
     }
 
     private func readProcess(_ sid: String, _ bid: String) async -> (name: String?, pid: Int?)? {
+        guard blockInfo(session: sid, block: bid)?.isShell != false else { return (nil, nil) }
         guard let r = try? await control.blockCall("com.superlogical.terminal.process", session: sid, block: bid) else { return nil }
         let fg = r.obj("foreground")
         return (fg.map(ProcessNames.label), fg?.int("pid"))
@@ -1314,6 +1317,7 @@ final class ServerConnection: Identifiable {
         var cur = pendingMeta[bid] ?? meta[bid] ?? BlockMeta()
         if let statuses = a.statuses, !live.contains(.statuses) { cur.statuses = statuses.statuses }
         if let title = a.title, !live.contains(.title) { cur.title = title }
+        if let b = blockInfo(session: sid, block: bid) { cur.isShell = b.isShell }
         if let fg = a.process, !live.contains(.foreground) {
             cur.foreground = fg.name
             cur.foregroundPID = fg.pid
@@ -1379,14 +1383,11 @@ final class ServerConnection: Identifiable {
         }
     }
 
-    /// A close the person asked for, as the server takes it: from revision 20 with `undoable`,
-    /// so Undo Close can bring it back (`client.undo_close`). Never for a close the app makes by
-    /// itself (a placeholder, a tunnel, the helper's setup tab).
+    /// A close the person asked for, as the server takes it: from revision 20 with the field that
+    /// lets Undo Close bring it back (`RexAPI.undoFields`, `client.undo_close`). Never for a close
+    /// the app makes by itself (a placeholder, a tunnel, the helper's setup tab).
     func personsClose(_ payload: JSONObject) -> JSONObject {
-        guard capabilities.supports(RexAPI.undoClose) else { return payload }
-        var p = payload
-        p["undoable"] = true
-        return p
+        payload.merging(RexAPI.undoFields(revision: capabilities.revision)) { _, new in new }
     }
 
     func closeBlock(_ sid: String, _ bid: String) async {
@@ -1470,19 +1471,19 @@ final class ServerConnection: Identifiable {
     /// Types text into a pane. Escape sequences work: "\u{1b}" is Esc, "\r" is Enter.
     func write(_ sid: String, _ bid: String, _ text: String) async {
         await act("send to the pane", session: nil) {
-            try await self.control.blockCall("com.superlogical.terminal.write", session: sid, block: bid, args: ["data": text])
+            try await self.paneCall("com.superlogical.terminal.write", session: sid, block: bid, args: ["data": text])
         }
     }
 
     /// The last lines of a pane as plain text (tab overview cards).
     func preview(_ sid: String, _ bid: String, lines: Int = 16) async -> String? {
         let window = 6000
-        guard let r = try? await control.blockCall("com.superlogical.terminal.format", session: sid, block: bid,
-                                                   args: ["format": "text", "trim": true, "max_bytes": window]) else { return nil }
+        guard let r = try? await paneCall("com.superlogical.terminal.format", session: sid, block: bid,
+                                          args: ["format": "text", "trim": true, "max_bytes": window]) else { return nil }
         var text = r.str("content") ?? ""
         if let id = r.int("id"), let total = r.int("total"), total > window,
-           let tail = try? await control.blockCall("com.superlogical.terminal.blob_read", session: sid, block: bid,
-                                                   args: ["id": id, "offset": total - window, "max_bytes": window]) {
+           let tail = try? await paneCall("com.superlogical.terminal.blob_read", session: sid, block: bid,
+                                          args: ["id": id, "offset": total - window, "max_bytes": window]) {
             text = tail.str("data") ?? text
         }
         let rows = text.split(separator: "\n", omittingEmptySubsequences: false)
@@ -1500,6 +1501,8 @@ final class ServerConnection: Identifiable {
     }
 
     func clear(_ sid: String, _ bid: String) async {
+        // A file viewer's screen is its program's, and nothing would draw it again.
+        guard blockInfo(session: sid, block: bid)?.isShell != false else { return }
         await act("clear the pane", session: nil) {
             try await self.control.blockCall("com.superlogical.terminal.clear", session: sid, block: bid)
         }
@@ -1558,7 +1561,7 @@ final class ServerConnection: Identifiable {
 
 extension ServerConnection: OutputSource {
     func outputCall(_ method: String, session: String, block: String, args: JSONObject) async throws -> JSONObject {
-        try await control.blockCall(method, session: session, block: block, args: args)
+        try await paneCall(method, session: session, block: block, args: args)
     }
 
     var outputConnected: Bool { control.state == .connected }

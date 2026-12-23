@@ -485,7 +485,8 @@ final class StreamFitTransport: FitClaimTransport {
         #endif
         return await Self.answer {
             try await self.stream.control.blockCall("com.superlogical.terminal.resize", session: self.stream.sessionID,
-                                                    block: self.stream.blockID, args: ["columns": cols, "rows": rows])
+                                                    block: self.stream.blockID, creator: self.stream.creator,
+                                                    args: ["columns": cols, "rows": rows])
         }
     }
 

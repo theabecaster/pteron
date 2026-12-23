@@ -67,6 +67,7 @@ enum SampleWire {
     static func block(_ id: String, label: String, owner: String?) -> JSONObject {
         var b: JSONObject = [
             "block_id": id, "label": label, "creator_name": terminalCreator, "flavor": shellFlavor, "host_id": hostID,
+            "ui": ["terminal"],
         ]
         if let owner { b["owner"] = owner }
         return b
@@ -83,7 +84,7 @@ enum SampleWire {
         let events = ["title_changed", "process_changed", "program_status_changed", "program_status_removed", "bell", "child_exited"]
         return ["creators": [[
             "name": terminalCreator, "host_id": hostID, "label": "Terminal",
-            "flavors": [["flavor": shellFlavor, "label": "Shell"] as JSONObject],
+            "flavors": [["flavor": shellFlavor, "label": "Shell", "ui": ["terminal"]] as JSONObject],
             "api": [
                 "methods": Dictionary(uniqueKeysWithValues: methods.map { ($0, [:] as JSONObject) }),
                 "events": Dictionary(uniqueKeysWithValues: events.map { ($0, [:] as JSONObject) }),

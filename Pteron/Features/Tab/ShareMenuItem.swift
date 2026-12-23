@@ -34,6 +34,8 @@ extension ServerConnection {
     /// as there: both methods exist from revision 13 and below.
     func sharesAllOutput(session: String, block: String) -> Bool {
         let b = views[session]?.windowContaining(block: block)?.block(block)
+        // Another creator's pane that is drawn as a terminal has both, though its list names neither.
+        if let b, !b.isShell { return drawsAsTerminal(b) }
         let creator = b.map(\.creator).flatMap { $0.isEmpty ? nil : $0 } ?? Self.terminalCreator
         for (short, method) in [("format", OutputReader.format), ("blob_read", OutputReader.blobRead)] {
             if capabilities.method(short, creator: creator, host: b?.hostID) == .absent { return false }

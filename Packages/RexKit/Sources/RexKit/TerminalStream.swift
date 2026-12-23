@@ -398,6 +398,8 @@ public final class TerminalStream {
     /// another session (`moved(to:)`).
     public private(set) var sessionID: String
     public let blockID: String
+    /// The creator that made the block: it decides how the pane's methods are called (`BlockCall`).
+    public let creator: String
     public weak var sink: TerminalSink?
     /// Called when a key-bound server action fails, or when typed input was dropped because the
     /// connection broke while it was being sent (see `send`). The app words it (`Notice`).
@@ -563,19 +565,20 @@ public final class TerminalStream {
     /// write of typed text (two clock reads, no traffic). `syncCalls` is the server's gate for
     /// the reads of a sync on a costly path: a write timed while one is out is no sample, and
     /// the stream's own `inputMode` read goes through it ahead of them.
-    public convenience init(control: RexControl, sessionID: String, blockID: String,
+    public convenience init(control: RexControl, sessionID: String, blockID: String, creator: String = "",
                             echoGate: EchoGate? = nil, syncCalls: CallGate? = nil) {
-        self.init(control: control, link: control, sessionID: sessionID, blockID: blockID,
+        self.init(control: control, link: control, sessionID: sessionID, blockID: blockID, creator: creator,
                   echoGate: echoGate, syncCalls: syncCalls)
     }
 
     /// `link` stands in for `control` in tests.
-    init(control: RexControl, link: any StreamLink, sessionID: String, blockID: String,
+    init(control: RexControl, link: any StreamLink, sessionID: String, blockID: String, creator: String = "",
          echoGate: EchoGate? = nil, syncCalls: CallGate? = nil) {
         self.control = control
         self.link = link
         self.sessionID = sessionID
         self.blockID = blockID
+        self.creator = creator
         self.echoGate = echoGate
         self.syncCalls = syncCalls
         link.observeConnected { [weak self] in
@@ -692,12 +695,13 @@ public final class TerminalStream {
     ///
     /// It reads `terminal.input_mode` only when nothing nearer answers:
     /// - never while the server's gate is off, or without one: nothing predicts then;
+    /// - never for another creator's pane, which has no such method;
     /// - never when `marked`: the shell sends OSC 133, and its marks say where input is read;
     /// - otherwise one read, outside the input queue (its order against writes does not
     ///   matter). On a costly path it goes through the sync's gate as a call for the user: at
     ///   once, ahead of every sync read, which yield a place to it.
     public func inputMode(marked: Bool) async -> EchoInputMode? {
-        guard let gate = echoGate, gate.effective != .off, !marked else { return nil }
+        guard let gate = echoGate, gate.effective != .off, !marked, BlockCall.isShell(creator: creator) else { return nil }
         let reply: JSONObject?
         if control.onExpensivePath, let syncCalls {
             reply = await syncCalls.run(priority: .user) { try? await self.blockCall("com.superlogical.terminal.input_mode") }
@@ -1635,7 +1639,14 @@ public final class TerminalStream {
     }
 
     private func blockCall(_ method: String, args: JSONObject = [:]) async throws -> JSONObject {
-        try await link.call(method, ["session_id": sessionID, "block_id": blockID, "args": args])
+        let r = BlockCall.request(method, creator: creator, session: sessionID, block: blockID, args: args)
+        return try await link.call(r.method, r.payload)
+    }
+
+    /// A write of `text` to the pane, as its creator takes it.
+    private func writeRequest(_ text: String) -> (method: String, payload: JSONObject) {
+        BlockCall.request("com.superlogical.terminal.write", creator: creator, session: sessionID, block: blockID,
+                          args: ["data": text])
     }
 
     /// The screen and the newest scrollback as escape sequences (`format` vt).
@@ -2054,8 +2065,8 @@ public final class TerminalStream {
         guard !after.isEmpty else { return send(bytes) }
         guard !fence.isUp else { return send(bytes + after) }
         guard !stopped, let tail = String(bytes: after, encoding: .utf8), send(bytes) else { return false }
-        var work = Work(action: nil) { [sessionID, blockID, link] in
-            _ = try await link.call("com.superlogical.terminal.write", ["session_id": sessionID, "block_id": blockID, "args": ["data": tail]])
+        var work = Work(action: nil) { [link, write = writeRequest(tail)] in
+            _ = try await link.call(write.method, write.payload)
         }
         // Like a key: never sent twice, and no notice of its own.
         work.once = { _ in }
@@ -2121,13 +2132,13 @@ public final class TerminalStream {
                 if failure == nil { self.onWritten?() }
                 self.finished(item, failure: failure, id: id, epoch: epoch, timed: timed)
             }
-            let method = "com.superlogical.terminal.write"
-            if now, link.start(method, ["session_id": sessionID, "block_id": blockID, "args": ["data": text]], answer: { reply in
+            let write = writeRequest(text)
+            if now, link.start(write.method, write.payload, answer: { reply in
                 if case .failure(let error) = reply { ended(error) } else { ended(nil) }
             }) { return }
             Task {
                 var failure: Error?
-                do { _ = try await self.blockCall(method, args: ["data": text]) } catch { failure = error }
+                do { _ = try await self.blockCall("com.superlogical.terminal.write", args: ["data": text]) } catch { failure = error }
                 ended(failure)
             }
         case .work(let work, _):
@@ -2158,10 +2169,11 @@ public final class TerminalStream {
 
     /// The bytes of a `terminal.write` request for this pane around an empty `data`, with the
     /// longest request id there can be.
-    private lazy var writeEnvelope: Int = JSONCodec.encode([
-        "type": "request", "id": String(UInt64.max), "method": "com.superlogical.terminal.write",
-        "payload": ["session_id": sessionID, "block_id": blockID, "args": ["data": ""] as JSONObject] as JSONObject,
-    ] as JSONObject).utf8.count
+    private lazy var writeEnvelope: Int = {
+        let write = writeRequest("")
+        return JSONCodec.encode(["type": "request", "id": String(UInt64.max), "method": write.method,
+                                 "payload": write.payload] as JSONObject).utf8.count
+    }()
 
     /// How many bytes of JSON string one write's `data` may take (`WriteChunks.cost`).
     var writeBudget: Int {
@@ -2362,11 +2374,11 @@ public final class TerminalStream {
         // Behind the fence it is not sent later either: what it answered may be gone.
         guard !stopped, link.isConnected, !text.isEmpty, !fence.isUp else { ended(.unsent); return false }
         let latest = ContinuousClock.now + limit
-        var work = Work(action: nil) { [sessionID, blockID, link, sleep] in
+        var work = Work(action: nil) { [link, sleep, write = writeRequest(text)] in
             guard ContinuousClock.now <= latest else { throw RexError.unsent("too late") }
             if let wait = hold?(), wait > .zero { await sleep(wait) }
             if let still, !still() { throw RexError.unsent("no longer wanted") }
-            _ = try await link.call("com.superlogical.terminal.write", ["session_id": sessionID, "block_id": blockID, "args": ["data": text]])
+            _ = try await link.call(write.method, write.payload)
         }
         work.once = ended
         enqueue(work, kind: EchoInputClassifier.boundary(text.utf8))
@@ -2379,9 +2391,9 @@ public final class TerminalStream {
     @discardableResult
     public func send(report bytes: [UInt8], left: @escaping @MainActor () -> Void) -> Bool {
         guard !stopped, !fence.isUp, !bytes.isEmpty, let text = String(bytes: bytes, encoding: .utf8) else { return false }
-        var work = Work(action: nil) { [sessionID, blockID, link] in
+        var work = Work(action: nil) { [link, write = writeRequest(text)] in
             left()
-            _ = try await link.call("com.superlogical.terminal.write", ["session_id": sessionID, "block_id": blockID, "args": ["data": text]])
+            _ = try await link.call(write.method, write.payload)
         }
         work.once = { _ in }
         enqueue(work, kind: EchoInputClassifier.boundary(bytes))

@@ -18,8 +18,8 @@ final class RevisionTests: XCTestCase {
 
     // MARK: Hello
 
-    func testTheHelloOffersRevision24AndNoMinimum() async throws {
-        let server = try FakeRexServer(revision: 24, serverRevision: 24)
+    func testTheHelloOffersOurRevisionAndNoMinimum() async throws {
+        let server = try FakeRexServer(revision: 47, serverRevision: 47)
         let address = await server.start()
         defer { server.stop() }
         // The longest label Rex keeps is 64 bytes.
@@ -28,7 +28,7 @@ final class RevisionTests: XCTestCase {
         try await c.connect()
 
         let hello = try XCTUnwrap(server.lastHello)
-        XCTAssertEqual(hello.int("api_revision"), 24)
+        XCTAssertEqual(hello.int("api_revision"), 47)
         XCTAssertNil(hello["api_min_revision"], "no minimum: a server on any revision connects, as before")
         XCTAssertEqual(Set(hello.keys), ["type", "api_revision", "client"])
         XCTAssertEqual(hello.obj("client")?.str("name"), "Sample App")
@@ -55,7 +55,9 @@ final class RevisionTests: XCTestCase {
             (19, 19, 19, 19),
             (21, 21, 21, 21),
             (24, 24, 24, 24),
-            (24, 25, 24, 25),    // a newer server translates down to ours
+            (31, 31, 31, 31),
+            (46, 46, 46, 46),
+            (47, 65, 47, 65),    // a newer server translates down to ours
         ]
         for (revision, newest, wantNegotiated, wantServer) in cases {
             let server = try FakeRexServer(revision: revision, serverRevision: newest)
@@ -66,7 +68,7 @@ final class RevisionTests: XCTestCase {
             XCTAssertEqual(c.negotiatedRevision, wantNegotiated)
             XCTAssertEqual(c.serverRevision, wantServer)
             XCTAssertEqual(c.features, [])
-            XCTAssertEqual(server.lastHello?.int("api_revision"), 24, "the hello is the same for every server")
+            XCTAssertEqual(server.lastHello?.int("api_revision"), 47, "the hello is the same for every server")
             c.disconnect()
             server.stop()
         }
