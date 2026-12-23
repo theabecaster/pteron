@@ -65,7 +65,8 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   `GlanceWriter` (the snapshot's one writer), `GlanceBridge` (sends each written snapshot to the
   watch), `GlanceActions` (answers the watch's Enter and Interrupt: status read, guard, one
   write), `NotificationActions` (the same two on a question's notification, through
-  `GlanceActions`), `ScenePhases` (what each scene phase asks; servers
+  `GlanceActions`), `ReturnRead` (whether a return to the front reads a
+  computer again; docs/architecture.md, Return to the front), `ScenePhases` (what each scene phase asks; servers
   start at the first one that shows the app), `CloseNext` (what shows when the tab on screen
   closes; docs/architecture.md), `SampleComputer` (the sample computer's id, name and pairing
   code; docs/architecture.md, The sample computer).
@@ -123,6 +124,8 @@ cargo test --manifest-path Relay/Cargo.toml       # helper: push policy, payload
 (cd Gateway && npm ci && npx vitest run)          # gateway: API, limits, the APNs call (mocked)
 ```
 
+- The shaders (`*.metal`) need Xcode's Metal toolchain, a separate download (docs/development.md,
+  Requirements). Never compile one from source at run time.
 - Every app build runs `scripts/check-ghostty.sh` first. A missing or stale framework stops the build
   with one line saying to run `scripts/build-ghostty.sh`. How the build, patches and symbol check
   work: [docs/ghostty-engine.md](docs/ghostty-engine.md), Toolchain.

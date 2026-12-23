@@ -285,6 +285,93 @@ final class ServerEventsTests: XCTestCase {
         XCTAssertFalse(rig.server.agentsCurrent)
     }
 
+    // MARK: Return to the front (`ReturnRead`)
+
+    /// Waits for what a return does by itself, so a read that should not come had its time.
+    private func quiet() async { try? await Task.sleep(for: .milliseconds(400)) }
+
+    /// Control Center over a live connection: nothing is read again, and events go on.
+    func testAGlanceAwayReadsNothingAgain() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        await rig.connect()
+        let before = snapshot(rig.server)
+        rig.fake.forget()
+        rig.server.resume()
+        await quiet()
+        XCTAssertEqual(rig.fake.requests.map(\.method), [])
+        XCTAssertTrue(rig.server.agentsCurrent)
+        XCTAssertEqual(snapshot(rig.server), before)
+        rig.fake.send(session: "session:2", event: "session_label_changed", ["label": "renamed"])
+        let heard = await eventually { rig.server.views["session:2"]?.label == "renamed" }
+        XCTAssertTrue(heard)
+    }
+
+    /// In the background but never suspended: the pong settles it, with no read.
+    func testAReturnWithoutSuspensionReadsNothingOnceTheConnectionAnswers() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        await rig.connect()
+        rig.fake.forget()
+        rig.server.enteredBackground()
+        rig.server.resume(fromBackground: true, suspended: .milliseconds(500))
+        XCTAssertFalse(rig.server.agentsCurrent, "not before the connection answered")
+        let current = await eventually { rig.server.agentsCurrent }
+        XCTAssertTrue(current)
+        await quiet()
+        XCTAssertEqual(rig.fake.count("session.bootstrap"), 0)
+        XCTAssertEqual(rig.fake.count("session.attach"), 0)
+    }
+
+    /// A suspended app, a failed read or an event gap: the return reads everything.
+    func testAReturnInDoubtReadsAgain() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        await rig.connect()
+
+        rig.fake.forget()
+        rig.server.enteredBackground()
+        rig.server.resume(fromBackground: true, suspended: .seconds(20))
+        await rig.settle()
+        XCTAssertEqual(rig.fake.count("session.bootstrap"), 1, "suspended")
+
+        // A sync that could not read one pane's statuses, then a glance away.
+        rig.failStatus(["block:2a"])
+        rig.fake.forget()
+        rig.server.scheduleResync(after: 0)
+        await rig.settle()
+        rig.failStatus([])
+        rig.fake.forget()
+        rig.server.resume()
+        await rig.settle()
+        XCTAssertEqual(rig.fake.count("session.bootstrap"), 1, "a read had failed")
+
+        // A gap asks for a sync a moment later; the return doesn't take the old read's word.
+        rig.fake.forget()
+        rig.server.receive(seq: rig.server.lastSeq + 1, event: ["type": "nothing"])
+        rig.server.receive(seq: rig.server.lastSeq + 5, event: ["type": "nothing"])
+        rig.server.resume()
+        await rig.settle()
+        XCTAssertGreaterThanOrEqual(rig.fake.count("session.bootstrap"), 1, "a gap")
+    }
+
+    /// The connection went while the app was away: the new one reads, and the old one's proof
+    /// counts for nothing.
+    func testAReturnToADroppedConnectionReadsOnTheNewOne() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        await rig.connect()
+        rig.fake.forget()
+        rig.server.enteredBackground()
+        rig.fake.dropAll()
+        rig.server.resume(fromBackground: true, suspended: .zero)
+        let again = await eventually { rig.server.connectionSerial == 2 }
+        XCTAssertTrue(again)
+        await rig.settle()
+        XCTAssertGreaterThanOrEqual(rig.fake.count("session.bootstrap"), 1)
+        XCTAssertTrue(rig.server.agentsCurrent)
+    }
+
     /// After a reconnect, a pane whose status read fails keeps its old status in `meta`, but the
     /// pickers don't show it until its statuses are known again: a read that answers or a live
     /// event. A read that fails while the states are loaded hides nothing, and a pane that

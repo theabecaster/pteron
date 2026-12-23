@@ -1235,13 +1235,14 @@ final class AppModel {
     /// Back in the foreground: reconnect where needed and resync every server with its real state.
     func foregroundResumed() {
         let fromBackground = inBackground
+        let suspended = suspension.ended()
         inBackground = false
         // The selected server is first in every order the governor keeps.
         reconnect.select(selection.flatMap { sel in servers.first { $0.id == sel.serverID && !$0.isSample } }?.control)
         // Back from the background: whoever still waited a turn starts now. At a launch they
         // keep their turns: `resume` would start them all at once.
         if fromBackground { startAllWaiting() }
-        for s in servers where !waitingToStart.contains(s.id) { s.resume(fromBackground: fromBackground) }
+        for s in servers where !waitingToStart.contains(s.id) { s.resume(fromBackground: fromBackground, suspended: suspended) }
         forward.becameActive()
         push.becameActive()
         glance.becameActive()
@@ -1311,6 +1312,8 @@ final class AppModel {
     /// Set from the background until the app is active again, so a return from Control Center or
     /// the app switcher's peek isn't taken for a wake.
     @ObservationIgnored private var inBackground = false
+    /// How long iOS stops the app while it is in the background (`ReturnRead`).
+    @ObservationIgnored private let suspension = SuspensionWatch()
 
     /// The app went to the background: a connection that drops from now on is waking up when the
     /// app returns, not a problem (`ForegroundWake`).
@@ -1318,6 +1321,7 @@ final class AppModel {
         // First: its background task must begin before anything else is queued.
         forward.enteredBackground()
         inBackground = true
+        suspension.began()
         tidy.enteredBackground()
         for s in servers { s.enteredBackground() }
         // The seconds in front don't run on through the background.
