@@ -110,8 +110,9 @@ final class PanePorts {
         switch route(url, asked: asked) {
         case .elsewhere:
             let name = url.host ?? "this link"
-            openElsewhere(url) { [weak self] opened in
-                if !opened { self?.notify("Couldn't open \(name).") }
+            // Holds the router until the answer: a link a program asked for has no pane that does.
+            openElsewhere(url) { [self] opened in
+                if !opened { notify("Couldn't open \(name).") }
             }
         case .refuse:
             notify("Debugger ports don't open on this \(DeviceWord.current).")

@@ -520,6 +520,8 @@ final class AppModel {
     @ObservationIgnored let treeBlocks = TreeBlocks()
     /// What a row of each machine's ports list does: open, copy its link, show its pane, stop.
     @ObservationIgnored private(set) lazy var ports = PortActions(model: self)
+    /// Links that programs in a pane ask to open, each a short notice with Open.
+    @ObservationIgnored private(set) lazy var links = makeLinks()
     /// The sample computer's world, one for as long as the sample is in the app
     /// (`SampleComputer`); nil otherwise.
     @ObservationIgnored private(set) var sampleRex: SampleRex?
@@ -753,6 +755,10 @@ final class AppModel {
             return sel.sessionID
         }
         palette.attach(s)
+        s.prompts.onPerform = { [weak self, weak s] request in
+            guard let self, let s else { return .unknownAction }
+            return self.links.receive(request, place: request.blockID.flatMap { LinkCenter.place($0, on: s) })
+        }
     }
 
     // MARK: Connecting only once a scene shows
@@ -1347,6 +1353,7 @@ final class AppModel {
         forward.enteredBackground()
         inBackground = true
         suspension.began()
+        links.clear()
         tidy.enteredBackground()
         for s in servers { s.enteredBackground() }
         // The seconds in front don't run on through the background.

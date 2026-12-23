@@ -453,8 +453,8 @@ showed, and `BytesStream` in RexKit records it.
 
 - Top level: `session_created`, `session_destroyed`, `session_moved` (`session.list`, read as for
   a dropped one below), `hosts_changed` (hosts, then creators), `keymap_changed`, `client_joined`,
-  `client_left`, `client_prompt_requested`, `client_prompt_ended`, `event_dropped`,
-  `session_event`.
+  `client_left`, `client_prompt_requested`, `client_prompt_ended`, `client_perform_requested`,
+  `event_dropped`, `session_event`.
 - Inside `session_event`: `session_view_changed` (re-read if the revision is newer),
   `session_label_changed`, `block_created`, `block_event`, `creator_changed` (re-read the
   creators), and `window_created`, `window_closed`, `window_label_changed`,
@@ -532,6 +532,31 @@ with `client.reply` straight on `RexControl`, never through the pane's input que
 waiting `client.action` holds the one slot: `{"text": …}`, `{"ids": […]}` or
 `{"cancelled": true}`. A `bad_request` answer keeps the question open; anything else closes it.
 Questions taken while one shows wait their turn and keep their `timeout_ms`.
+
+## Actions other clients ask for (`client_perform_requested`)
+
+`client.perform` asks one client to perform one of its own actions. The server passes it on as
+`client_perform_requested` (`call_id`, `action`, `args`, `origin`, unchecked `session_id` and
+`block_id`, `requester`), waits 10 s for that client's `client.reply`, and holds its next request
+to the client until then. The reply is `{call_id, result: null}` or an error with `not_supported`,
+`refused` or `internal`, whose message the caller sees. Once a client has listed its actions with
+`client.keymap`, the server itself refuses any other action for it.
+
+The app takes one action, `client.url.open`, and lists it (`KeyActions.declared`); every other is
+answered `not_supported`. The answer always goes out in the turn the event arrives
+(`prompts.onPerform`, `RexControl.post`): taken means the person was shown the link, not that they
+opened it. What it does: [terminal.md](terminal.md), Links a program opens.
+
+`rex open <url>` sends it to the client that owns the pane it runs in (or the one `-C` names), and
+Linux servers set `BROWSER=rex-open` in their terminals. Seen on 1.0.1 and 1.1.0-preview.3:
+
+- `args.url` is the link as given: any scheme, `file:` for a path.
+- 1.1 adds `args.forward` when a link names a loopback address to come back to (an OAuth
+  `redirect_uri`): `port`, `host` as the link spells it (`localhost`, `127.0.0.1`, `::1`), and
+  `address` and `pid` when a program in the pane listens on that port already. 1.0 sends the link
+  alone.
+- A link to localhost comes with no `forward`; the client is expected to reach the computer.
+- An error makes `rex open` print the message and exit with a failure.
 
 ## Program status (OSC 7501)
 

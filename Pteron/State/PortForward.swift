@@ -75,6 +75,8 @@ final class PortForward {
         let server: any TunnelServer
         let target: Target
         let listener: any PortListener
+        /// Only the target's own port will do, at the start and at every return.
+        let exactly: Bool
         /// The phone's port, kept for a return from the background.
         var localPort = 0
         var block: (id: String, clientID: String?)?
@@ -87,10 +89,13 @@ final class PortForward {
         /// One notice per browser for a refused block, and one for a lost server.
         var refusedShown = false
         var offlineShown = false
+        /// A connection was passed on to the computer and has ended.
+        var onServed: (() -> Void)?
         var listening = false
         var closed = false
 
-        init(server: any TunnelServer, target: Target, listener: any PortListener) {
+        init(server: any TunnelServer, target: Target, listener: any PortListener, exactly: Bool = false) {
+            self.exactly = exactly
             self.server = server
             self.target = target
             self.listener = listener
@@ -143,11 +148,17 @@ final class PortForward {
 
     // MARK: Browser
 
+    /// The phone couldn't listen on the very port asked for.
+    struct PortTaken: Error {}
+    /// Between tries for a port that must be the same: a forward just closed may still hold it.
+    var portRetry: Duration = .milliseconds(300)
+
     /// Starts listening for a browser on `target`, closing any other forward first. Returns the
-    /// phone's port.
-    func open(_ target: Target, on server: any TunnelServer) async throws -> Int {
+    /// phone's port. `exactly`: no other port will do, since a sign-in page comes back to this
+    /// one; throws `PortTaken` when it can't be had.
+    func open(_ target: Target, on server: any TunnelServer, exactly: Bool = false) async throws -> Int {
         if forward != nil { close() }
-        let f = Forward(server: server, target: target, listener: makeListener())
+        let f = Forward(server: server, target: target, listener: makeListener(), exactly: exactly)
         forward = f
         f.session = server.makeTunnelSession()
         do {
@@ -182,18 +193,39 @@ final class PortForward {
     func becameActive() {
         inBackground = false
         guard let f = forward, !f.closed, !f.listening, f.server.tunnelsAvailable else { return }
-        Task { try? await self.listen(f, preferring: f.localPort) }
+        Task { await self.listenAgain(f) }
+    }
+
+    private func listenAgain(_ f: Forward) async {
+        do {
+            try await listen(f, preferring: f.localPort)
+        } catch is PortTaken {
+            notify("Port \(f.target.port) is now in use on this \(DeviceWord.current), so the open page can't reach \(f.server.tunnelName).")
+        } catch {
+            // The page's next connection fails, and says so itself.
+        }
     }
 
     private func listen(_ f: Forward, preferring port: Int) async throws {
         // Set before the wait, so a sync meanwhile doesn't start a second one.
         f.listening = true
-        let got: Int
+        var got: Int
         do {
-            got = try await f.listener.start(preferring: port) { [weak self, weak f] local in
-                guard let self, let f else { return local.reset() }
-                self.accept(local, f)
-            }
+            var tries = 0
+            repeat {
+                if tries > 0 {
+                    f.listener.stop()
+                    guard tries < 5, !f.closed else { throw PortTaken() }
+                    try await Task.sleep(for: portRetry)
+                    // Stopped meanwhile: the app left the screen.
+                    guard f.listening else { throw CancellationError() }
+                }
+                tries += 1
+                got = try await f.listener.start(preferring: port) { [weak self, weak f] local in
+                    guard let self, let f else { return local.reset() }
+                    self.accept(local, f)
+                }
+            } while f.exactly && got != f.target.port
         } catch {
             f.listening = false
             throw error
@@ -299,6 +331,8 @@ final class PortForward {
             default:
                 break
             }
+            // Something came back from the computer, so nothing can be sent again.
+            if !local.rewind() { f.onServed?() }
             return
         }
     }
@@ -474,7 +508,7 @@ final class PortForward {
                 // The server can make tunnels again: the browser's next connection goes through.
                 if !f.listening, !f.closed, !inBackground {
                     f.offlineShown = false
-                    Task { try? await self.listen(f, preferring: f.localPort) }
+                    Task { await self.listenAgain(f) }
                 }
             }
             let waiters = f.syncWaiters
