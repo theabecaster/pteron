@@ -29,6 +29,9 @@ jobs:
           sudo xcode-select -s /Applications/Xcode_27.2.app
           xcodebuild -version
           xcrun simctl list runtimes
+      # The app's shaders are compiled with it, and Xcode ships it as a separate download.
+      - name: Metal toolchain
+        run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
       # Packages run at normal priority: a wall-time test passes at background priority when it
       # should fail (F0 H-F0c).
       - name: RexKit tests
