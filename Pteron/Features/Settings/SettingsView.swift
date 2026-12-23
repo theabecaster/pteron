@@ -282,7 +282,7 @@ struct AddServerView: View {
             .settingsRows(theme)
 
             Section {
-                TextField("Address", text: $address, prompt: Text(verbatim: ServerConfig.addressExample))
+                TextField("Address", text: $address, prompt: Text(verbatim: ServerConfig.addressExample).foregroundStyle(theme.chrome.tertiary))
                     .textInputAutocapitalization(.never)
                     .keyboardType(.URL)
                     .autocorrectionDisabled()
@@ -290,7 +290,7 @@ struct AddServerView: View {
                     .focused($addressFocused)
                     .submitLabel(.done)
                     .onSubmit { add(url, sample: sample) }
-                TextField("Name", text: $name, prompt: Text(url.map(ServerConfig.name) ?? "Name (optional)"))
+                TextField("Name", text: $name, prompt: Text(url.map(ServerConfig.name) ?? "Name (optional)").foregroundStyle(theme.chrome.tertiary))
                     .autocorrectionDisabled()
                     .submitLabel(.done)
                     .onSubmit { add(url, sample: sample) }
