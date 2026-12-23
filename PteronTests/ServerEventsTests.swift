@@ -415,6 +415,207 @@ final class ServerEventsTests: XCTestCase {
         XCTAssertFalse(rig.server.agentsCurrent)
     }
 
+    /// A sync that reads what is known already tells no reader of the sessions or the views, and
+    /// one that reads something new does.
+    func testASyncThatChangesNothingRedrawsNothing() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        await rig.connect()
+        let s = rig.server
+        final class Told: @unchecked Sendable { var count = 0 }   // Only the main actor changes what is observed.
+        func watch() -> Told {
+            let told = Told()
+            withObservationTracking { _ = (s.sessions, s.views) } onChange: { told.count += 1 }
+            return told
+        }
+        let quiet = watch()
+        rig.fake.forget()
+        s.scheduleResync(after: 0)
+        await rig.settle()
+        XCTAssertEqual(rig.fake.count("session.bootstrap"), 1)
+        XCTAssertEqual(quiet.count, 0)
+
+        let changed = watch()
+        rig.setSessions(["session:1"])
+        rig.fake.forget()
+        s.scheduleResync(after: 0)
+        await rig.settle()
+        XCTAssertEqual(changed.count, 1)
+        XCTAssertEqual(s.sessions.map(\.id), ["session:1"])
+    }
+
+    // MARK: Return to the front (`ReturnRead`)
+
+    /// Control Center over a live connection: nothing is read again, and events go on.
+    func testAGlanceAwayReadsNothingAgain() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        await rig.connect()
+        let before = snapshot(rig.server)
+        rig.fake.forget()
+        rig.server.resume()
+        await quiet()
+        XCTAssertEqual(rig.fake.requests.map(\.method), [])
+        XCTAssertTrue(rig.server.agentsCurrent)
+        XCTAssertEqual(snapshot(rig.server), before)
+        rig.fake.send(session: "session:2", event: "session_label_changed", ["label": "renamed"])
+        let heard = await eventually { rig.server.views["session:2"]?.label == "renamed" }
+        XCTAssertTrue(heard)
+    }
+
+    /// A file viewer and a plugin's pane are read whole like a shell, with a title that a plugin
+    /// doesn't serve or an event that beat a sync: neither makes the return read again, and a
+    /// sync that finds them unchanged redraws nothing.
+    func testAGlanceAwayReadsNothingAgainWithOtherCreatorsPanes() async throws {
+        for reply in [.result(["title": "a.txt"]), .error(code: "method_not_found", status: 404)] as [FakeRexServer.Reply] {
+            let rig = try await Rig(revision: 47)
+            defer { rig.stop() }
+            rig.setOther(Self.viewer(ui: ["terminal"]))
+            rig.fake.reply("block.method", reply)
+            await rig.connect()
+            let s = rig.server
+            XCTAssertNotNil(s.meta["block:v"])
+            XCTAssertEqual(s.meta["block:v"]?.isShell, false)
+
+            final class Told: @unchecked Sendable { var count = 0 }   // Only the main actor changes what is observed.
+            let told = Told()
+            withObservationTracking { _ = (s.sessions, s.views) } onChange: { told.count += 1 }
+            rig.fake.forget()
+            s.scheduleResync(after: 0)
+            // A sync with the fake is shorter than `eventually`'s step.
+            let end = Date().addingTimeInterval(10)
+            while !s.syncing, Date() < end { await Task.yield() }
+            XCTAssertTrue(s.syncing)
+            s.handleBlockEvent(sessionID: "session:1", [
+                "block_id": "block:v", "creator_name": "com.superlogical.viewer", "name": "title_changed",
+                "payload": ["title": "b.txt"] as JSONObject])
+            await rig.settle()
+            XCTAssertEqual(rig.fake.count("session.bootstrap"), 1)
+            XCTAssertEqual(told.count, 0)
+            XCTAssertNil(s.currentMeta("block:v")?.agentKind)
+
+            rig.fake.forget()
+            s.resume()
+            await quiet()
+            XCTAssertEqual(rig.fake.requests.map(\.method), [])
+            XCTAssertTrue(s.agentsCurrent)
+        }
+    }
+
+    /// In the background but never suspended: the pong settles it, with no read.
+    func testAReturnWithoutSuspensionReadsNothingOnceTheConnectionAnswers() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        await rig.connect()
+        rig.fake.forget()
+        rig.server.enteredBackground()
+        rig.server.resume(fromBackground: true, suspended: .milliseconds(500))
+        XCTAssertFalse(rig.server.agentsCurrent, "not before the connection answered")
+        let current = await eventually { rig.server.agentsCurrent }
+        XCTAssertTrue(current)
+        await quiet()
+        XCTAssertEqual(rig.fake.count("session.bootstrap"), 0)
+        XCTAssertEqual(rig.fake.count("session.attach"), 0)
+    }
+
+    /// An event that came just before the pong is in what the pong calls current.
+    func testAReturnCountsAnEventThatWaitsForItsTurn() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        await rig.connect()
+        rig.server.enteredBackground()
+        rig.server.resume(fromBackground: true, suspended: .zero)
+        rig.server.handleBlockEvent(sessionID: "session:2", [
+            "block_id": "block:2b", "name": "program_status_changed",
+            "payload": ["id": "claude", "record": ["id": "claude", "app": "claude", "state": "done"] as JSONObject] as JSONObject,
+        ])
+        var states: [String?]?
+        rig.server.agentsKnown = { [weak s = rig.server] in
+            if states == nil { states = s?.agentKeys.filter { $0.blockID == "block:2b" }.map(\.state) }
+        }
+        let current = await eventually { rig.server.agentsCurrent }
+        XCTAssertTrue(current)
+        XCTAssertEqual(states, ["done"])
+    }
+
+    /// An event asked for a view that isn't in when the pong comes: the return reads everything.
+    func testAReturnWithAnEventsReadStillOutReadsAgain() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        await rig.connect()
+        rig.fake.forget()
+        rig.fake.delay("session.view", seconds: 1)
+        rig.server.enteredBackground()
+        rig.server.refreshView("session:2")
+        rig.server.resume(fromBackground: true, suspended: .zero)
+        XCTAssertFalse(rig.server.agentsCurrent)
+        await rig.settle()
+        XCTAssertEqual(rig.fake.count("session.bootstrap"), 1)
+    }
+
+    /// A read a sync makes without waiting on it failed: the next return asks again.
+    func testAFailedTitleOrKeymapReadIsAskedForAgain() async throws {
+        for method in ["\(Self.terminal).title", "\(Self.terminal).process", "client.keymap", "server.whoami"] {
+            let rig = try await Rig(revision: 18)
+            defer { rig.stop() }
+            rig.fake.reply(method, .error(code: "internal", status: 500))
+            await rig.connect()
+            rig.fake.forget()
+            rig.server.resume()
+            await rig.settle()
+            XCTAssertEqual(rig.fake.count("session.bootstrap"), 1, method)
+        }
+    }
+
+    /// A suspended app, a failed read or an event gap: the return reads everything.
+    func testAReturnInDoubtReadsAgain() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        await rig.connect()
+
+        rig.fake.forget()
+        rig.server.enteredBackground()
+        rig.server.resume(fromBackground: true, suspended: .seconds(20))
+        await rig.settle()
+        XCTAssertEqual(rig.fake.count("session.bootstrap"), 1, "suspended")
+
+        // A sync that could not read one pane's statuses, then a glance away.
+        rig.failStatus(["block:2a"])
+        rig.fake.forget()
+        rig.server.scheduleResync(after: 0)
+        await rig.settle()
+        rig.failStatus([])
+        rig.fake.forget()
+        rig.server.resume()
+        await rig.settle()
+        XCTAssertEqual(rig.fake.count("session.bootstrap"), 1, "a read had failed")
+
+        // A gap asks for a sync a moment later; the return doesn't take the old read's word.
+        rig.fake.forget()
+        rig.server.receive(seq: rig.server.lastSeq + 1, event: ["type": "nothing"])
+        rig.server.receive(seq: rig.server.lastSeq + 5, event: ["type": "nothing"])
+        rig.server.resume()
+        await rig.settle()
+        XCTAssertGreaterThanOrEqual(rig.fake.count("session.bootstrap"), 1, "a gap")
+    }
+
+    /// The connection went while the app was away: the new one reads, and the old one's proof
+    /// counts for nothing.
+    func testAReturnToADroppedConnectionReadsOnTheNewOne() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        await rig.connect()
+        rig.fake.forget()
+        rig.server.enteredBackground()
+        rig.fake.dropAll()
+        rig.server.resume(fromBackground: true, suspended: .zero)
+        let again = await eventually { rig.server.connectionSerial == 2 }
+        XCTAssertTrue(again)
+        await rig.settle()
+        XCTAssertGreaterThanOrEqual(rig.fake.count("session.bootstrap"), 1)
+        XCTAssertTrue(rig.server.agentsCurrent)
+    }
+
     /// After a reconnect, a pane whose status read fails keeps its old status in `meta`, but the
     /// pickers don't show it until its statuses are known again: a read that answers or a live
     /// event. A read that fails while the states are loaded hides nothing, and a pane that

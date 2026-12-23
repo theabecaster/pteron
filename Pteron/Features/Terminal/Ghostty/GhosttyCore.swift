@@ -538,6 +538,7 @@ final class GhosttyCore: @unchecked Sendable {
 
     /// Bumped on the feed queue whenever work ran, so a pending idle step knows it is stale.
     private var workEpoch = 0
+    private var idle = IdleWait(delay: 0.25)
     private var compressionToken: UInt64 = 0
     private var compressionDone = false
 
@@ -545,8 +546,16 @@ final class GhosttyCore: @unchecked Sendable {
     /// been idle for 250 ms, then compress old history in small steps, off the main thread.
     private func scheduleCompression() {
         workEpoch &+= 1
-        let epoch = workEpoch
-        queue.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.compressStep(epoch) }
+        if let wait = idle.worked(at: ProcessInfo.processInfo.systemUptime) { waitForIdle(wait) }
+    }
+
+    /// One timer however many batches come: when it fires too early for the last batch it is set
+    /// again for what is left.
+    private func waitForIdle(_ seconds: TimeInterval) {
+        queue.asyncAfter(deadline: .now() + seconds) { [weak self] in
+            guard let self else { return }
+            if let left = idle.fired(at: ProcessInfo.processInfo.systemUptime) { waitForIdle(left) } else { compressStep(workEpoch) }
+        }
     }
 
     private func compressStep(_ epoch: Int) {

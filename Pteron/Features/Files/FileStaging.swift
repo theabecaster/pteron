@@ -108,11 +108,27 @@ enum FileStaging {
         try? FileManager.default.removeItem(at: folder)
     }
 
-    /// At launch: whatever an earlier run left.
-    static func clearAll() {
-        try? FileManager.default.removeItem(at: outgoing)
-        try? FileManager.default.removeItem(at: incoming)
-        try? FileManager.default.removeItem(at: shared)
+    /// At launch, before anything is staged: whatever an earlier run left. The folders are moved
+    /// aside, which costs the same however much is in them, and deleted in the background, so
+    /// nothing this run stages is ever in what is deleted. What a kill leaves aside goes at the
+    /// launch after.
+    @discardableResult
+    static func clearAll(in root: URL = FileManager.default.temporaryDirectory) -> Task<Void, Never>? {
+        let files = FileManager.default
+        let aside = root.appendingPathComponent("Leftover", isDirectory: true)
+        let now = aside.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        for name in [outgoing, incoming, shared].map(\.lastPathComponent) {
+            let folder = root.appendingPathComponent(name, isDirectory: true)
+            guard files.fileExists(atPath: folder.path) else { continue }
+            do {
+                try files.createDirectory(at: now, withIntermediateDirectories: true)
+                try files.moveItem(at: folder, to: now.appendingPathComponent(name, isDirectory: true))
+            } catch {
+                try? files.removeItem(at: folder)
+            }
+        }
+        guard files.fileExists(atPath: aside.path) else { return nil }
+        return Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: aside) }
     }
 
     /// Whether the phone's network costs money now (cellular, a hotspot). Asks the system once.

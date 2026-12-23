@@ -133,7 +133,7 @@ public struct LayerInfo: Identifiable, Equatable, Sendable {
     public var isDrawnFloat: Bool { !minimized && hasBounds && !(layout?.leaves.isEmpty ?? true) }
 }
 
-public struct WindowInfo: Identifiable, Sendable {
+public struct WindowInfo: Identifiable, Equatable, Sendable {
     public var id: String
     public var label: String
     public var focusedBlockID: String?
@@ -249,7 +249,7 @@ public struct WindowInfo: Identifiable, Sendable {
     public func isMinimized(_ block: String) -> Bool { floatingLayer(of: block)?.minimized ?? false }
 }
 
-public struct SessionView: Sendable {
+public struct SessionView: Equatable, Sendable {
     public var revision: Int
     public var sessionID: String
     public var label: String

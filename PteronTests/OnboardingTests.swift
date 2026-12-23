@@ -118,7 +118,7 @@ import Testing
 
     /// Counts what the guide asked for outside itself.
     private final class Spy {
-        var pair = 0, enterAddress = 0, getTailscale = 0, close = 0, warmRenderer = 0
+        var pair = 0, enterAddress = 0, getTailscale = 0, close = 0
         var total: Int { pair + enterAddress + getTailscale + close }
         /// What `NetworkWatch` says.
         var onTailnet = false
@@ -129,18 +129,10 @@ import Testing
     private func flow(_ start: OnboardingStart = .welcome) -> (OnboardingModel, Spy) {
         let spy = Spy()
         let flow = OnboardingModel(start: start, effects: .init(
-            warmRenderer: { spy.warmRenderer += 1 }, pair: { spy.pair += 1 }, enterAddress: { spy.enterAddress += 1 },
+            pair: { spy.pair += 1 }, enterAddress: { spy.enterAddress += 1 },
             getTailscale: { closed in spy.getTailscale += 1; spy.closeStore = closed }, close: { spy.close += 1 },
             onTailnet: { spy.onTailnet }))
         return (flow, spy)
-    }
-
-    /// The renderer is made ready while the guide is read, not by the first pane's first frame.
-    @Test func theGuideWarmsTheRendererAsItAppears() {
-        let (flow, spy) = flow()
-        #expect(spy.warmRenderer == 0)
-        flow.appeared()
-        #expect(spy.warmRenderer == 1)
     }
 
     // MARK: I Have a Pairing Code
