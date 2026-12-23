@@ -32,6 +32,9 @@ extension TerminalHost {
         for name in [UITextView.textDidBeginEditingNotification, UITextView.textDidEndEditingNotification] {
             nc.addObserver(self, selector: #selector(composeFocusChanged), name: name, object: card.field)
         }
+        // What was typed and dropped is not on the program's line: the keyboard's shadow of that
+        // line must not delete for it.
+        stream.onInputDropped = { [weak self] in self?.term.sentInputDropped() }
         // A message dropped by the fence soon after it was sent comes back into an empty field.
         // A stream with no notice of its own for the fence says it as any other (`onActionFailed`).
         let say = stream.onFenceNotice

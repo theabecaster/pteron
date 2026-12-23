@@ -39,6 +39,10 @@ struct GhosttyInputDocument: Equatable {
     /// replacement. Dictation's text comes so (a swiped word and a tapped suggestion too), text
     /// typed key by key does not (`isRevision(_:with:)`). It follows the text through every edit.
     private var cameWhole = IndexSet()
+    /// Where `text` is not known to be on the program's line, in UTF-16 units: what was sent
+    /// before a drop (`loseSent()`). The keyboard still has it, but no key is sent for it: no
+    /// Backspace, no arrow, and it is not typed again. It follows the text through every edit.
+    private var lost = IndexSet()
 
     var length: Int { (text as NSString).length }
     var isEmpty: Bool { text.isEmpty }
@@ -63,31 +67,57 @@ struct GhosttyInputDocument: Equatable {
         to > from ? (text as NSString).substring(with: NSRange(location: from, length: to - from)) : ""
     }
 
+    /// The part of `slice` that is on the program's line.
+    private func onLine(_ from: Int, _ to: Int) -> String {
+        guard !lost.isEmpty, to > from else { return slice(from, to) }
+        return IndexSet(integersIn: from..<to).subtracting(lost).rangeView.map { slice($0.lowerBound, $0.upperBound) }.joined()
+    }
+
+    /// Whether `r` holds text that is not known to be on the program's line.
+    func isLost(_ r: NSRange) -> Bool {
+        let r = clamped(r)
+        return r.length > 0 && lost.intersects(integersIn: r.location..<NSMaxRange(r))
+    }
+
     mutating func reset() {
         self = GhosttyInputDocument()
+    }
+
+    /// Text sent from here was dropped or may not have arrived, so where the program's line
+    /// stands is not known: none of it may be deleted or moved over any more. The text itself and
+    /// a composition stay as the keyboard knows them, so dictation and an input method go on.
+    mutating func loseSent() {
+        lost = IndexSet(integersIn: 0..<length)
+        if let m = marked { lost.remove(integersIn: m.location..<NSMaxRange(m)) }
     }
 
     mutating func select(_ r: NSRange) {
         selected = clamped(r)
     }
 
+    /// Moves the marks of `set` with the text as `n` units replace `r`; the new ones have none.
+    private static func follow(_ set: inout IndexSet, _ r: NSRange, _ n: Int) {
+        // A key at the line's end moves nothing.
+        guard let last = set.last, last >= r.location else { return }
+        let end = NSMaxRange(r)
+        var moved = IndexSet()
+        for run in set.rangeView {
+            if run.lowerBound < r.location {
+                moved.insert(integersIn: run.lowerBound..<min(run.upperBound, r.location))
+            }
+            if run.upperBound > end {
+                moved.insert(integersIn: (max(run.lowerBound, end) + n - r.length)..<(run.upperBound + n - r.length))
+            }
+        }
+        set = moved
+    }
+
     /// `whole`: `s` came whole (`cameWhole`).
     private mutating func splice(_ r: NSRange, _ s: String, whole: Bool = false) {
         text = (text as NSString).replacingCharacters(in: r, with: s)
-        let n = (s as NSString).length, end = NSMaxRange(r)
-        // A key at the line's end moves nothing.
-        if let last = cameWhole.last, last >= r.location {
-            var moved = IndexSet()
-            for run in cameWhole.rangeView {
-                if run.lowerBound < r.location {
-                    moved.insert(integersIn: run.lowerBound..<min(run.upperBound, r.location))
-                }
-                if run.upperBound > end {
-                    moved.insert(integersIn: (max(run.lowerBound, end) + n - r.length)..<(run.upperBound + n - r.length))
-                }
-            }
-            cameWhole = moved
-        }
+        let n = (s as NSString).length
+        Self.follow(&cameWhole, r, n)
+        Self.follow(&lost, r, n)
         if whole, n > 0 { cameWhole.insert(integersIn: r.location..<(r.location + n)) }
     }
 
@@ -163,15 +193,15 @@ struct GhosttyInputDocument: Equatable {
         if programCaret >= end {
             // Delete back to the start of the edit, taking the text behind it too, and type
             // that text again after the new one.
-            let tail = slice(end, programCaret)
-            edit.backspaces = slice(r.location, programCaret).count
+            let tail = onLine(end, programCaret)
+            edit.backspaces = onLine(r.location, programCaret).count
             edit.text = s + tail
             programCaret += n - r.length
         } else {
             // The program's cursor is before the end of the edit (the space-bar trackpad moved
             // it): go to the end first.
-            edit.move = slice(programCaret, end).count
-            edit.backspaces = slice(r.location, end).count
+            edit.move = onLine(programCaret, end).count
+            edit.backspaces = onLine(r.location, end).count
             edit.text = s
             programCaret = r.location + n
         }
@@ -239,20 +269,30 @@ struct GhosttyInputDocument: Equatable {
             return GhosttyInputEdit()
         }
         let sel = clamped(selected)
-        if sel.length > 0 {
-            let edit = change(sel, to: "")
-            selected = NSRange(location: sel.location, length: 0)
-            return edit
-        }
+        if sel.length > 0 { return delete(sel) }
         guard sel.location > 0 else {
             // Nothing of ours before the caret (after a paste, a Return, a prompt that was already
             // there): the program still has something to delete, before the start of this text.
-            let edit = GhosttyInputEdit(move: -slice(0, programCaret).count, backspaces: 1)
+            let edit = GhosttyInputEdit(move: -onLine(0, programCaret).count, backspaces: 1)
             programCaret = 0
             return edit
         }
-        let r = (text as NSString).rangeOfComposedCharacterSequence(at: sel.location - 1)
-        let edit = change(r, to: "")
+        return delete((text as NSString).rangeOfComposedCharacterSequence(at: sel.location - 1))
+    }
+
+    /// Deletes `r` for the delete key. The key always deletes something: with nothing of `r` on
+    /// the program's line, one character before it, as with an empty document. That may be one of
+    /// this text, which is then not counted on any more.
+    private mutating func delete(_ r: NSRange) -> GhosttyInputEdit {
+        let nothing = onLine(r.location, NSMaxRange(r)).isEmpty
+        var edit = change(r, to: "")
+        if nothing {
+            edit.backspaces += 1
+            if let last = IndexSet(integersIn: 0..<r.location).subtracting(lost).last {
+                let c = (text as NSString).rangeOfComposedCharacterSequence(at: last)
+                lost.insert(integersIn: c.location..<NSMaxRange(c))
+            }
+        }
         selected = NSRange(location: r.location, length: 0)
         return edit
     }
@@ -275,11 +315,13 @@ struct GhosttyInputDocument: Equatable {
     /// Moves the caret by whole characters (the space-bar trackpad), and the program's cursor
     /// with it: the caller sends one arrow key per character asked for. Returns how far the
     /// program's cursor went in the text; less than asked means it left what was typed, where
-    /// the document no longer knows the line.
+    /// the document no longer knows the line. So does text that never reached the program.
     @discardableResult
     mutating func moveCaret(by characters: Int) -> Int {
         selected = NSRange(location: offset(clamped(selected).location, movedBy: characters).at, length: 0)
         let program = offset(programCaret, movedBy: characters)
+        let from = min(program.at, programCaret), to = max(program.at, programCaret)
+        if isLost(NSRange(location: from, length: to - from)) { return 0 }
         programCaret = program.at
         return program.moved
     }
@@ -375,6 +417,14 @@ extension GhosttyTerminalView: UITextInput {
         editInputDocument { $0.reset() }
     }
 
+    /// Text typed here was dropped on its way to the program, or may not have arrived
+    /// (`TerminalStream.onInputDropped`). The keyboard is not told: its text is as it was, and
+    /// telling it would end dictation. A correction of that text is refused later (`replace`).
+    func sentInputDropped() {
+        guard !document.isEmpty else { return }
+        inputState.document.loseSent()
+    }
+
     private func nsRange(_ r: UITextRange) -> NSRange? {
         if let r = r as? GhosttyTextRange { return r.range }
         guard let a = r.start as? GhosttyTextPosition, let b = r.end as? GhosttyTextPosition else { return nil }
@@ -398,7 +448,12 @@ extension GhosttyTerminalView: UITextInput {
         // text that came whole is no correction and is always made: dictation replaces its last
         // guess this way, and cancels when it does not find that guess in the text.
         let outside = NSMaxRange(r) > document.length
-        let correcting = typingAids.corrects && !isDictating && !document.isRevision(r, with: text)
+        let revising = isDictating || document.isRevision(r, with: text)
+        // A correction of a word that was dropped, or of which a part was: what is left of it at
+        // the program is unknown, so the shadow starts over. A revision goes on: its new text is
+        // typed, and nothing is deleted for the part that was dropped.
+        if !outside, !revising, document.isLost(r) { return resetInputDocument() }
+        let correcting = typingAids.corrects && !revising
         if outside || (correcting && (!wantedTypingAids.corrects || TypingAids.keepsTyped(document.text, replacing: r))) {
             editInputDocument { _ in }
             return

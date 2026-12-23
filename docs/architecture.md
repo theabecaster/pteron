@@ -46,7 +46,13 @@ of the app builds the extension, and `PteronWatch`, which embeds `PteronWatchWid
    Settings and theme are pushed into the host from `updateUIView`. Each `ServerConnection` also
    owns an `EchoGate`, which its panes' streams feed with their writes' round trips and their
    hosts follow ([terminal.md](terminal.md), Predicted echo).
-7. Reconnects, returning to the foreground and an event `seq` gap all trigger a full resync.
+7. Reconnects, returning to the foreground and an event `seq` gap all trigger a full resync. A
+   sync whose connection was lost before its reads finished changes no session or view: the last
+   screen stays until the next connection's sync, which also takes away sessions that are gone.
+8. Removing a computer (`AppModel.rebuildServers`) stops its connection for good: at once when it
+   is down or has nothing to clean up, else after the tunnel and file blocks this phone made
+   there are closed, within 5 s (`removalLimit`). Its parked panes go too. If the tab on screen
+   was on it, another is picked as at launch.
 
 Phone-only view state (zoomed tabs, when agents started waiting) lives in `PhoneState` and never
 goes to the server, so the Mac's layout doesn't change because of the phone.

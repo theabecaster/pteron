@@ -283,6 +283,8 @@ final class TerminalHostPool {
         return WarmPolicy.limit(WarmPolicy.Facts(foreground: backgroundedAt == nil, lowPower: p.lowPower, hot: p.hot,
                                                  expensive: expensiveNetwork()))
     }
+    /// The computers of the app, as `keep` last heard them. Nil: not told yet.
+    @ObservationIgnored private var servers: Set<UUID>?
     @ObservationIgnored var limits = ParkLimits()
     /// The clock the time in the background is read from. Tests put their own here.
     @ObservationIgnored var now: () -> CFTimeInterval = { CACurrentMediaTime() }
@@ -373,6 +375,8 @@ final class TerminalHostPool {
     /// more, and the warm panes over the limit park, oldest first.
     private func didLeave(_ key: Key) {
         guard let host = hosts[key] else { return }
+        // Its computer was removed while it was on screen: there is nothing to come back to.
+        if let servers, !servers.contains(key.server) { return host.evict() }
         guard warmLimit > 0 else { return host.park() }
         warm.removeAll { $0 == key }
         warm.append(key)
@@ -396,6 +400,7 @@ final class TerminalHostPool {
     /// What the app shows changed: parked panes of a server the user left, of a server that is
     /// gone, and of a session that closed are let go (`ParkPolicy.isStale`).
     func keep(selected: UUID?, servers: Set<UUID>, sessions: [UUID: Set<String>]) {
+        self.servers = servers
         evictParked { key in
             ParkPolicy.isStale(server: key.server, session: key.session, selected: selected, servers: servers, sessions: sessions)
         }

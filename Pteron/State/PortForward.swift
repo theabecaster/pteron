@@ -487,29 +487,35 @@ final class PortForward {
     }
 
     /// A server was removed in Settings: its blocks close when it is connected, else they are
-    /// forgotten.
-    func serverRemoved(_ server: any TunnelServer) {
+    /// forgotten. Returns the work that still needs the connection, if there is any.
+    @discardableResult
+    func serverRemoved(_ server: any TunnelServer) -> Task<Void, Never>? {
         if let f = forward, f.server === server { close() }
         let sessions = ledger.sessions(server: server.id)
-        guard !sessions.isEmpty else { return }
-        guard server.tunnelConnected else { return ledger.forget(server: server.id) }
-        Task {
-            await jobs.run { await self.sweep(server, sessions: sessions) }
+        guard !sessions.isEmpty else { return nil }
+        guard server.tunnelConnected else {
+            ledger.forget(server: server.id)
+            return nil
+        }
+        return Task {
+            await jobs.run { await self.sweep(server, sessions: sessions, removed: true) }
             ledger.forget(server: server.id)
         }
     }
 
     /// Closes every dial block in the sessions that carries this phone's tag and no browser
     /// uses, whoever owns it, and forgets what is gone. Runs on the job queue.
-    private func sweep(_ server: any TunnelServer, sessions: [String]) async {
+    private func sweep(_ server: any TunnelServer, sessions: [String], removed: Bool = false) async {
         #if DEBUG
         trace.append("sweep \(sessions.sorted().joined(separator: ","))")
         NSLog("PORTS_SWEEP %@", sessions.sorted().joined(separator: ","))
         #endif
         // The browser's block and the probes' are in use.
-        var live = probing
-        if forward?.server === server, let b = forward?.block?.id { live.insert(b) }
+        var used = probing
+        if forward?.server === server, let b = forward?.block?.id { used.insert(b) }
         for sid in sessions {
+            // On a removed server nothing gets to finish: a probe's block closes too.
+            let live = removed ? used.subtracting(ledger.blocks(server: server.id, session: sid)) : used
             do {
                 let r = try await server.tunnelCall("session.list_blocks", ["session_id": sid])
                 let mine = r.arr("blocks").filter {
