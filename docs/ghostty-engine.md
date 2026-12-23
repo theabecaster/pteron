@@ -58,7 +58,7 @@ Files in `Pteron/Features/Terminal/Ghostty/`:
 | `GhosttyCore.swift` | `GhosttyCore`: terminal, feed queue, locks, restore, render-state access, memory limits |
 | `GhosttyCore+Input.swift`, `+Scroll.swift`, `+Selection.swift`, `+Find.swift`, `+ScreenPrint.swift` | the mode mirror and key encoder; scroll math and state; selection; find's passes; the held screen's print (`GhosttyScreenPrint`) |
 | `GhosttyRenderer.swift` | `GhosttyMetal`, `GhosttyRenderer`, `GhosttyRenderThread` |
-| `GhosttyRowBuilder.swift`, `GhosttyShaders.swift` | cells to instances (`GhosttyRowBuilder`, `GhosttyFrameBuilder`); the Metal source |
+| `GhosttyRowBuilder.swift`, `GhosttyShaders.metal` | cells to instances (`GhosttyRowBuilder`, `GhosttyFrameBuilder`); the shaders, compiled with the app into its default library |
 | `GhosttyGlyphAtlas.swift`, `GhosttySprites.swift` | metrics, atlas pages, the glyph worker; box, block, braille and Powerline glyphs drawn by rule |
 | `GhosttyTerminalView*.swift` | the view `TerminalHost` holds: output, input, scrolling, selection, find, what the selection UI asks |
 | `GhosttyScroller.swift`, `GhosttyMouseReporter.swift`, `PanePixelMap.swift` | native scrolling; wheel, mouse and arrow reports; pointer positions in pane pixels (SGR-Pixels) |

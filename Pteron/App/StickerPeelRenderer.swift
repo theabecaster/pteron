@@ -27,7 +27,7 @@ enum StickerPeel {
 
     static let log = Logger(subsystem: "dev.abrahamgonzalez.rexduo", category: "launch")
 
-    /// Starts compiling the shaders and uploading the art off the main thread. Call it as early in
+    /// Starts making the pipelines and uploading the art off the main thread. Call it as early in
     /// launch as possible; later calls do nothing.
     @MainActor static func prewarm() {
         guard !UIAccessibility.isReduceMotionEnabled else { return }
@@ -90,6 +90,7 @@ struct StickerPeelError: Error, CustomStringConvertible {
 final class StickerPeelKit: @unchecked Sendable {
     /// Vertices per side of the mesh: about 2.8 pt per cell over the 182 pt art, so the tightest
     /// curl's arc spans about nine cells. A constant, so new art never changes what the peel costs.
+    /// `N` in StickerPeel.metal is the same number.
     static let grid = 64
     static let sampleCount = 4
 
@@ -109,7 +110,7 @@ final class StickerPeelKit: @unchecked Sendable {
     let backing: MTLTexture
     let indices: MTLBuffer
     let indexCount: Int
-    /// Library compile plus both pipelines, and the whole build, in seconds.
+    /// Loading the library plus making both pipelines, and the whole build, in seconds.
     let compileTime: CFTimeInterval
     let buildTime: CFTimeInterval
 
@@ -121,7 +122,7 @@ final class StickerPeelKit: @unchecked Sendable {
         self.device = device
         self.queue = queue
 
-        let library = try device.makeLibrary(source: stickerPeelShaderSource, options: nil)
+        let library = try device.makeDefaultLibrary(bundle: .main)
         func pipeline(_ vertex: String, _ fragment: String) throws -> MTLRenderPipelineState {
             let d = MTLRenderPipelineDescriptor()
             d.vertexFunction = library.makeFunction(name: vertex)
@@ -304,7 +305,7 @@ final class StickerPeelKit: @unchecked Sendable {
     }
 }
 
-/// Mirrors `Uniforms` in StickerPeelShader.swift.
+/// Mirrors `Uniforms` in StickerPeel.metal.
 struct StickerPeelUniforms {
     var art: SIMD4<Float>
     var peel: SIMD4<Float>

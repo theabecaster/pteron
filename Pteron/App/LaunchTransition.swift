@@ -5,9 +5,11 @@ import Darwin
 extension View {
     /// Covers the app with the launch splash, then peels Glide off the screen like a sticker and
     /// flies the app out of the Glide-shaped hole it leaves (iris-out). Apply once, to the root view.
-    /// The first call, during the app's first body, starts compiling the peel's shaders.
+    /// The first call, during the app's first body, starts making the peel's
+    /// pipelines, and the terminal's for the first pane.
     func launchTransition() -> some View {
         StickerPeel.prewarm()
+        GhosttyMetal.warm()
         return modifier(LaunchTransition())
     }
 }
