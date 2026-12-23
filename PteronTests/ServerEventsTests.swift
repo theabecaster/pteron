@@ -319,7 +319,7 @@ final class ServerEventsTests: XCTestCase {
             s.capabilities.record(method: ServerConnection.outputProbe(OutputReader.format, viewer), host: "host-a", .absent,
                                   serial: s.connectionSerial)
             XCTAssertFalse(s.sharesAllOutput(session: "session:1", block: "block:v"))
-            XCTAssertTrue(s.sharesAllOutput(session: "session:1", block: "block:1a"))
+            XCTAssertNil(s.capabilities.probe(method: OutputReader.format, host: "host-a"), "the shells' own slot is untouched")
 
             let named = rig.fake.requests.filter { ["block:v", "block:o"].contains($0.payload.str("block_id") ?? "") }
             XCTAssertEqual(Set(named.map(\.method)), ["block.method"], "revision \(revision)")
