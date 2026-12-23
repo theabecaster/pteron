@@ -100,9 +100,6 @@ final class OnboardingModel {
 
     /// What the guide makes happen outside itself.
     struct Effects {
-        /// Gets the terminal's renderer ready while the guide is read (`GhosttyMetal.warm`), so
-        /// the first pane draws at once.
-        var warmRenderer: @MainActor () -> Void = {}
         /// "Pair via QR Code", over the guide.
         var pair: @MainActor () -> Void = {}
         /// Settings → Add Computer, over the guide.
@@ -155,9 +152,6 @@ final class OnboardingModel {
         computer = Computer(named: UserDefaults.standard.string(forKey: "guideComputer"))
         #endif
     }
-
-    /// The guide is on screen.
-    func appeared() { effects.warmRenderer() }
 
     /// Back goes to the previous card or step; the welcome and a reopened checklist have none.
     var canGoBack: Bool { step == .tour || (step == .connect && !reopened) }

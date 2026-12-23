@@ -46,8 +46,9 @@ of the app builds the extension, and `PteronWatch`, which embeds `PteronWatchWid
    Settings and theme are pushed into the host from `updateUIView`. Each `ServerConnection` also
    owns an `EchoGate`, which its panes' streams feed with their writes' round trips and their
    hosts follow ([terminal.md](terminal.md), Predicted echo).
-7. Reconnects, returning to the foreground and an event `seq` gap all trigger a full resync. A
-   sync whose connection was lost before its reads finished changes no session or view: the last
+7. Reconnects and an event `seq` gap trigger a full resync. So does returning to the foreground,
+   unless the connection proves that nothing was missed (`ReturnRead`; Return to the front, below).
+   A sync whose connection was lost before its reads finished changes no session or view: the last
    screen stays until the next connection's sync, which also takes away sessions that are gone.
 8. Removing a computer (`AppModel.rebuildServers`) stops its connection for good: at once when it
    is down or has nothing to clean up, else after the tunnel and file blocks this phone made
@@ -139,6 +140,25 @@ A launch opens no connection until the app is on its way to the screen.
   SwiftUI runs `App.init` before `UIApplicationMain`, where it reads as active, and
   `didFinishLaunching` reports background for an ordinary launch too.
 - A Debug build logs one `SCENE_VISIBLE servers=<n>` line when the servers are started.
+- The first body makes the Metal pipelines in the background: the launch peel's
+  (`StickerPeel.prewarm`) and the terminal's (`GhosttyMetal.warm`), so the first pane's first
+  frame doesn't wait for them. Both shader files are compiled with the app.
+
+## Return to the front
+
+A return to the front reads a connected computer again unless `ReturnRead` (pure) says that what
+the app shows is still what the server has:
+
+- The last full read was whole (no session's or pane's read failed) and was made on the
+  connection that is up now. Events have come in on it since with no gap; a gap, a drop, a failed
+  read, and a sync or an event's own read that is still out take that away.
+- The app was never in the background (Control Center, the app switcher's peek): it ran all
+  along, so nothing is read. The connection is pinged, and no pong drops it as ever.
+- The app was in the background and iOS did not suspend it (`SuspensionGauge`: a tick every half
+  second with no gap over 1.5 s): it waits for the pong to `RexControl.wake()`'s ping, looks at
+  the proof again, and then nothing is read. No pong is a drop, and the new connection reads.
+- Anything else, a suspension above all, is read at once. Events that came meanwhile may still
+  be on their way in when the pong is here, so the pong alone doesn't prove a screen fresh.
 
 ## The snapshot for the widgets
 
@@ -477,8 +497,6 @@ hotspot), read from the same word the cellular deadlines go by (`RexControl.onEx
   `-autoOpen`, `-boardDemo`, `-simulateOffline`, `-sample`) and the test host never do.
 - **Where:** `OnboardingCover`, one modifier in `RootView`, lays it over the root while
   `AppModel.guide` is set, so the launch peel opens onto it. Otherwise nothing of it exists.
-  As it appears it has the renderer's shaders compiled in the background (`GhosttyMetal.warm`),
-  so the sample's first pane doesn't wait for them.
 - **Steps** (`OnboardingModel`): the welcome (Glide over `SignalStatic`, Get Started, I Have a
   Pairing Code); two cards (what the app is, answering agents), paged with a spring, each with
   one motion the first time it shows; the checklist (`ChecklistCopy`): Rex on the computer (Get

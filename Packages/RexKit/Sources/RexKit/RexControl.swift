@@ -567,8 +567,9 @@ public final class RexControl {
 
     /// Asks the connection whether it is alive, now: a ping with the pong deadline, unless one
     /// waits already. For a data socket that got no answer to its handshake while this
-    /// connection looked up (`TerminalStream`): no pong drops the host as any missed pong does.
-    func checkLiveness() {
+    /// connection looked up (`TerminalStream`), and for a return to the front that reads nothing
+    /// again: no pong drops the host as any missed pong does.
+    public func checkLiveness() {
         ping(deadline: policy.pongDeadline(expensive: pathExpensive))
     }
 

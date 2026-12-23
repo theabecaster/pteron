@@ -8,12 +8,13 @@ import Synchronization
 final class GhosttyMetal: Sendable {
     /// Cheap. Safe to touch on the main thread.
     static let systemDevice: MTLDevice? = MTLCreateSystemDefaultDevice()
-    /// Compiles the shaders on first use (tens of milliseconds), so first touch it off the main thread.
+    /// Makes the pipelines on first use (milliseconds), so first touch it off the main thread.
     static let shared: GhosttyMetal? = GhosttyMetal()
 
-    /// Compiles the shaders in the background, for a pane that can't come yet (the setup guide is
-    /// up). Left to the first pane's first frame, a slow machine kept that pane empty for seconds
-    /// with its text already there. A frame that comes first waits for this same work.
+    /// Makes the pipelines in the background as the app launches (`launchTransition`), so the
+    /// render thread finds them made. The shaders are compiled with the app, but a pipeline is
+    /// still finished for the device's GPU at run time. A frame that comes first waits for this
+    /// same work. Called again it does nothing.
     static func warm() {
         Task.detached(priority: .userInitiated) { _ = shared }
     }
@@ -26,7 +27,7 @@ final class GhosttyMetal: Sendable {
 
     private init?() {
         guard let device = Self.systemDevice, let queue = device.makeCommandQueue(),
-              let library = try? device.makeLibrary(source: GhosttyShaders.source, options: nil) else { return nil }
+              let library = try? device.makeDefaultLibrary(bundle: .main) else { return nil }
         func pipeline(_ vertex: String, _ fragment: String) -> MTLRenderPipelineState? {
             let d = MTLRenderPipelineDescriptor()
             d.vertexFunction = library.makeFunction(name: vertex)

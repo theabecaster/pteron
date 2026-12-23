@@ -165,7 +165,7 @@ final class ServerConnection: Identifiable {
     var sessions: [SessionEntry] = [] {
         didSet {
             agentsMayHaveChanged()
-            if pendingOrder.sessions != nil { releaseSessionHold() }
+            sessionsConfirmed()
         }
     }
     var views: [String: SessionView] = [:] {
@@ -177,6 +177,14 @@ final class ServerConnection: Identifiable {
             if !transfers.isEmpty { releaseTransfers() }
             viewsChanged?(self, oldValue)
         }
+    }
+    /// The server gave these sessions, or these views, again or anew: what waits for that lets go.
+    private func sessionsConfirmed() {
+        if pendingOrder.sessions != nil { releaseSessionHold() }
+    }
+    private func viewsConfirmed() {
+        if !pendingOrder.tabs.isEmpty { releaseTabHolds() }
+        if !transfers.isEmpty { releaseTransfers() }
     }
     /// Told of every change to `views`, with the views before it, in the same turn: the app moves
     /// off a tab that closed before anything draws the empty state (`CloseNext`).
@@ -304,12 +312,22 @@ final class ServerConnection: Identifiable {
     @ObservationIgnored private var simulated: ConnectionProblem.Kind?
     #endif
     @ObservationIgnored private var refreshScheduled: Set<String> = []
+    /// `refreshView`s scheduled or under way.
+    @ObservationIgnored private var viewReads = 0
     @ObservationIgnored private var started = false
     // Resync bookkeeping.
     @ObservationIgnored var lastSeq = 0
     @ObservationIgnored private var resyncTask: Task<Void, Never>?
     @ObservationIgnored var syncing = false
     @ObservationIgnored private var syncAgain = false
+    /// The connection (`connectionSerial`) the last full read was made on, while nothing has put
+    /// it in doubt: nil from when a sync is asked for until one has read everything.
+    @ObservationIgnored private var wholeRead: Int?
+    /// A read of the sessions, a pane or the hosts failed since the last sync began:
+    /// what shows may be old.
+    @ObservationIgnored var readFailed = false
+    /// Counts returns and leaves, so only the newest return's pong is heard.
+    @ObservationIgnored private var returns = 0
     @ObservationIgnored var touchedBlocks: Set<String> = []
     @ObservationIgnored var touchedSessions: Set<String> = []
     @ObservationIgnored var creatorsTask: Task<Void, Never>?
@@ -678,6 +696,7 @@ final class ServerConnection: Identifiable {
         wake.enteredBackground(online: phase == .online && control.state == .connected)
         // No events arrive while the app is suspended.
         agentsWentStale()
+        returns += 1
         #if DEBUG
         // `-wakeTest drop|unreachable` (testing): lose the connection as the app goes, as iOS does.
         if let t = UserDefaults.standard.string(forKey: "wakeTest") {
@@ -768,14 +787,21 @@ final class ServerConnection: Identifiable {
         show(.idle)
     }
 
-    /// Back in the foreground: reconnect if needed (which resyncs), or resync the live connection.
+    /// Back in the foreground: reconnect if needed (which resyncs), or resync the live connection,
+    /// unless it proves that nothing was missed (`ReturnRead`). `suspended`: how long iOS had
+    /// stopped the app while it was in the background, nil when that isn't known.
     /// From the background, the connection is also pinged (`RexControl.wake`): it may have died
     /// while the app was suspended, and a dead one is made again at once. Drops meanwhile are
     /// held (`beginWake`).
-    func resume(fromBackground: Bool = false) {
+    func resume(fromBackground: Bool = false, suspended: Duration? = nil) {
         guard fromBackground, started else {
             start()
-            if control.state == .connected { scheduleResync(after: 0) }
+            guard control.state == .connected else { return }
+            if returnRead(.front) == .keep {
+                control.checkLiveness()
+            } else {
+                scheduleResync(after: 0)
+            }
             return
         }
         #if DEBUG
@@ -783,9 +809,48 @@ final class ServerConnection: Identifiable {
         #endif
         beginWake()
         let wasConnected = control.state == .connected
+        returns += 1
+        let mine = returns
         control.wake()
-        // A connection that answers is resynced; one that drops resyncs when it is back.
-        if wasConnected { scheduleResync(after: 0) }
+        // One that drops resyncs when it is back.
+        guard wasConnected else { return }
+        // `awaitsVerdict`: the ping of the return is out, and its pong will be heard.
+        guard control.awaitsVerdict, returnRead(.background(suspended: suspended, answered: false)) == .askConnection else {
+            return scheduleResync(after: 0)
+        }
+        control.observeVerdict { [weak self] in
+            guard let self, mine == self.returns else { return false }
+            if self.returnRead(.background(suspended: suspended, answered: true)) == .keep {
+                // An event just in still waits for its turn on screen (`flush`).
+                self.applyPendingMeta()
+                self.agentsWereRead()
+                self.tellSynced()
+            } else {
+                self.scheduleResync(after: 0)
+            }
+            return false
+        }
+    }
+
+    private func returnRead(_ away: ReturnRead.Away) -> ReturnRead.Verdict {
+        // What a sync asks for again when it has no answer yet counts as failed.
+        let missing = !unreadStates.isEmpty || capabilities.needsCreatorRead || !keymap.isCurrent || platform == nil || identity == nil
+        // An event asked for a read that isn't in yet: a session or a pane may be missing.
+        let reading = viewReads > 0 || !metaReads.isEmpty || droppedBlocksTask != nil || sessionListTask != nil
+            || sessions.contains { e in
+                guard let v = views[e.id] else { return true }
+                return v.windows.contains { $0.allBlocks.contains { $0.isTerminal && currentMeta($0.id) == nil } }
+            }
+        return ReturnRead.verdict(connection: control.state == .connected ? connectionSerial : nil, wholeRead: wholeRead,
+                                  incomplete: readFailed || missing || reading, away: away)
+    }
+
+    /// The server's state is known on a live connection: whoever waits for that hears it.
+    private func tellSynced() {
+        push?.serverReady(self)
+        forward?.serverSynced(self)
+        treeBlocks?.serverSynced(self)
+        setupSignals?(.ready)
     }
 
     /// The phone's network changed: whatever failed may work now, so try at once.
@@ -901,6 +966,7 @@ final class ServerConnection: Identifiable {
     // MARK: Full sync
 
     func scheduleResync(after delay: Double = 0.25) {
+        wholeRead = nil
         agentsWentStale()
         resyncTask?.cancel()
         resyncTask = Task { [weak self] in
@@ -1032,6 +1098,8 @@ final class ServerConnection: Identifiable {
         let progressMark = ContinuousClock.now
         touchedBlocks = []
         touchedSessions = []
+        wholeRead = nil
+        readFailed = false
         // A session list read that began before this sync is older than it.
         sessionListGeneration += 1
         defer {
@@ -1080,8 +1148,12 @@ final class ServerConnection: Identifiable {
             // server. The last screen stays, and the next connection's own sync replaces it.
             guard connection == connectionSerial, control.state == .connected else { return }
             // Replace, don't merge. Sessions changed by events during the sync get one more read.
-            sessions = list.map { e in SessionEntry(id: e.id, label: fresh[e.id]?.label ?? e.label) }
-            views = held(fresh, server: Set(fresh.keys))
+            // What reads the same is not set again: every reader of it would draw again.
+            let entries = list.map { e in SessionEntry(id: e.id, label: fresh[e.id]?.label ?? e.label) }
+            if entries != sessions { sessions = entries } else { sessionsConfirmed() }
+            let next = held(fresh, server: Set(fresh.keys))
+            if next != views { views = next } else { viewsConfirmed() }
+            if fresh.count < list.count { readFailed = true }
             let live = Set(fresh.values.flatMap { $0.windows.flatMap(\.allBlocks).map(\.id) })
             paneNames.removeAll { !live.contains($0) }
             if !unreadStates.isSubset(of: live) { unreadStates.formIntersection(live) }
@@ -1108,10 +1180,9 @@ final class ServerConnection: Identifiable {
             }
             await keymap.load()
             lastError = nil
-            push?.serverReady(self)
-            forward?.serverSynced(self)
-            treeBlocks?.serverSynced(self)
-            setupSignals?(.ready)
+            // `stale`: the app may have left, or a gap shown, while this was read.
+            if stale == agentsStale, !syncAgain, control.state == .connected { wholeRead = connection }
+            tellSynced()
         } catch {
             lastError = error.localizedDescription
             // Connected but the server refused the sync: show the app with what it has rather than
@@ -1155,6 +1226,8 @@ final class ServerConnection: Identifiable {
         if let r = try? await control.call("hosts.list") {
             hosts = r.arr("hosts").map { HostEntry(id: $0.str("id") ?? "", label: $0.str("label") ?? "host",
                                                    endpoints: ($0["endpoints"] as? [String]) ?? []) }
+        } else {
+            readFailed = true
         }
     }
 
@@ -1170,7 +1243,10 @@ final class ServerConnection: Identifiable {
     /// Attaches one new session (for `session_created`).
     func attach(_ sessionID: String) async {
         guard !hiddenSessions().contains(sessionID) else { return }
-        guard let v = await fetchView(sessionID) else { return }
+        guard let v = await fetchView(sessionID) else {
+            readFailed = true
+            return
+        }
         apply(view: v)
         await loadMeta(v.windows.flatMap(\.allBlocks).filter(drawsAsTerminal).map { (sessionID, $0.id) })
     }
@@ -1199,12 +1275,16 @@ final class ServerConnection: Identifiable {
     func refreshView(_ sessionID: String) {
         guard !refreshScheduled.contains(sessionID) else { return }
         refreshScheduled.insert(sessionID)
+        viewReads += 1
         Task {
+            defer { viewReads -= 1 }
             try? await Task.sleep(nanoseconds: 80_000_000)
             refreshScheduled.remove(sessionID)
             if let r = try? await control.call("session.view", ["session_id": sessionID]) {
                 let v = r.obj("view") ?? r
                 apply(view: SessionView(v))
+            } else {
+                readFailed = true
             }
         }
     }
@@ -1219,8 +1299,13 @@ final class ServerConnection: Identifiable {
     }
 
     private func readTitle(_ sid: String, _ bid: String, creator: String) async -> String?? {
-        guard let r = try? await control.blockCall("com.superlogical.terminal.title", session: sid, block: bid, creator: creator) else { return nil }
-        return .some(r.str("title"))
+        do {
+            return .some(try await control.blockCall("com.superlogical.terminal.title", session: sid, block: bid, creator: creator).str("title"))
+        } catch {
+            // A pane whose creator has no such method has no title to miss: reading again won't help.
+            if (error as? RexError)?.code != "method_not_found" { readFailed = true }
+            return nil
+        }
     }
 
     private func readProcess(_ sid: String, _ bid: String, creator: String) async -> (name: String?, pid: Int?)? {
@@ -1329,20 +1414,26 @@ final class ServerConnection: Identifiable {
     }
 
     private func applyMeta(_ sid: String, _ bid: String, _ a: MetaAnswer, read: Int, isShell: Bool) {
-        guard !touchedBlocks.contains(bid) else {
-            // An event during the sync: none of this answer is applied.
-            statusesNotApplied(sid, bid, failed: a.statuses == nil)
-            return
-        }
+        if a.statuses == nil || a.process == nil { readFailed = true }
         let live = metaReads[read]?[bid] ?? []
         var cur = pendingMeta[bid] ?? meta[bid] ?? BlockMeta()
-        if let statuses = a.statuses, !live.contains(.statuses) { cur.statuses = statuses.statuses }
         if let title = a.title, !live.contains(.title) { cur.title = title }
         cur.isShell = isShell
         if let fg = a.process, !live.contains(.foreground) {
             cur.foreground = fg.name
             cur.foregroundPID = fg.pid
         }
+        guard !touchedBlocks.contains(bid) else {
+            // An event during the sync: the statuses of this answer are not applied. What the
+            // event left on its way to the screen stays on its way (`flush`).
+            if pendingMeta[bid] != nil { pendingMeta[bid] = cur } else { meta[bid] = cur }
+            // Read on their own only in the first full read after a connect. Another creator's
+            // pane has none to read.
+            if statesLoaded, isShell { readFailed = true }
+            statusesNotApplied(sid, bid, failed: a.statuses == nil)
+            return
+        }
+        if let statuses = a.statuses, !live.contains(.statuses) { cur.statuses = statuses.statuses }
         pendingMeta[bid] = nil
         statusShownAt[bid] = Date()
         meta[bid] = cur

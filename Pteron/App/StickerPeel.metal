@@ -1,17 +1,17 @@
-/// Metal source for the launch sticker peel, compiled at runtime with `makeLibrary(source:)` so the
-/// build needs no Metal toolchain.
-///
-/// The sticker is a `StickerPeelKit.grid` x `grid` vertex mesh over the art rect, in UIKit points
-/// (y down, z toward the viewer). A cylinder of radius R rolls along `d` from the art's corner: points
-/// behind the fold line wrap around it, and past `phiMax` they leave it as a straight tail. Both
-/// passes bend the same vertices: the sticker (two-sided, lit) and its shadow on the screen.
-///
-/// `Uniforms` must match `StickerPeelUniforms` in StickerPeelRenderer.swift, field for field.
-let stickerPeelShaderSource = """
+// The launch sticker peel's shaders, compiled into the app's default library with the terminal's
+// (Features/Terminal/Ghostty/GhosttyShaders.metal).
+//
+// The sticker is an N x N vertex mesh over the art rect, in UIKit points (y down, z toward the
+// viewer). A cylinder of radius R rolls along `d` from the art's corner: points behind the fold
+// line wrap around it, and past `phiMax` they leave it as a straight tail. Both passes bend the
+// same vertices: the sticker (two-sided, lit) and its shadow on the screen.
+//
+// `Uniforms` must match `StickerPeelUniforms` in StickerPeelRenderer.swift, field for field.
+
 #include <metal_stdlib>
 using namespace metal;
 
-constant uint N = \(StickerPeelKit.grid);
+constant uint N = 64; // StickerPeelKit.grid; ShaderLibraryTests holds the two together
 
 struct Uniforms {
     float4 art;     // art rect origin.xy, size.wh (points)
@@ -121,4 +121,3 @@ fragment float4 shadow_fragment(ShadowOut in [[stage_in]], texture2d<float> art 
     if (o <= 0.002) { discard_fragment(); }
     return float4(0.0, 0.0, 0.0, o);
 }
-"""

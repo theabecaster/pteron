@@ -33,6 +33,10 @@ The repository holds three programs:
 ## Requirements
 
 - An Apple silicon Mac with Xcode 27.2 and XcodeGen (`brew install xcodegen`).
+- Xcode's Metal toolchain, a separate download (once per Xcode): `xcodebuild -downloadComponent
+  MetalToolchain`. The app's shaders (`*.metal`) are compiled with it. Without it the app build
+  stops with "cannot execute tool 'metal' due to missing Metal Toolchain" and that command.
+  `xcrun metal --version` says whether it is there.
 - Rust and Cargo, for the helper.
 - Node and npm, for the gateway.
 - To run the app against something real: a computer with Rex and Tailscale serving on (see the
