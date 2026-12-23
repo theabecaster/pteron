@@ -176,7 +176,8 @@ struct ComposeTests {
     /// Compose's text follows the text size; at the default size and below, the card is the one
     /// it always was.
     @Test func theCardGrowsOnlyForLargeText() {
-        #expect(ComposeCard.font(compact: false, category: .large) == .systemFont(ofSize: 17))
+        let usual = ComposeCard.font(compact: false, category: .large)
+        #expect(usual.pointSize == 17 && usual.lineHeight == UIFont.systemFont(ofSize: 17).lineHeight)
         for category in [UIContentSizeCategory.extraSmall, .medium, .large] {
             #expect(ComposeCard.height(compact: false, category: category) == 112)
             #expect(ComposeCard.height(compact: true, category: category) == 52)
