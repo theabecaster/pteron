@@ -23,7 +23,7 @@ final class ShaderLibraryTests: XCTestCase {
     func testNothingIsCompiledFromSource() throws {
         let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         var swift = 0
-        for folder in ["Pteron", "PteronWidgets", "PteronWatch", "PteronWatchWidgets", "Packages/RexKit/Sources", "Packages/RexGlance/Sources"] {
+        for folder in ["Pteron/", "PteronWidgets", "PteronWatch", "PteronWatchWidgets", "Packages/RexKit/Sources", "Packages/RexGlance/Sources"] {
             let files = FileManager.default.enumerator(at: root.appending(path: folder), includingPropertiesForKeys: nil)
             for case let url as URL in try XCTUnwrap(files) where url.pathExtension == "swift" {
                 let text = try String(contentsOf: url, encoding: .utf8)

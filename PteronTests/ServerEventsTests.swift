@@ -482,8 +482,10 @@ final class ServerEventsTests: XCTestCase {
             withObservationTracking { _ = (s.sessions, s.views) } onChange: { told.count += 1 }
             rig.fake.forget()
             s.scheduleResync(after: 0)
-            let began = await eventually { s.syncing }
-            XCTAssertTrue(began)
+            // A sync with the fake is shorter than `eventually`'s step.
+            let end = Date().addingTimeInterval(10)
+            while !s.syncing, Date() < end { await Task.yield() }
+            XCTAssertTrue(s.syncing)
             s.handleBlockEvent(sessionID: "session:1", [
                 "block_id": "block:v", "creator_name": "com.superlogical.viewer", "name": "title_changed",
                 "payload": ["title": "b.txt"] as JSONObject])
