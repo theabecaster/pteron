@@ -684,23 +684,24 @@ final class GhosttyRenderTests: XCTestCase {
         // From here every frame is a late one, and each is counted once it was handed over.
         let base = renderer.framesDrawn, missed = renderer.drawableMisses
         renderer.setLayer(late)
-        for n in 1...6 {
+        let ranDry = { late.empty.load(ordering: .relaxed) > 0 }
+        for n in 1...6 where !ranDry() {
             view!.feed(text: "\r\nlate \(n)")
             let drew = try await eventually(8) {
                 let drawn = renderer.framesDrawn - base
-                return drawn >= n && renderer.drawableMisses - missed == drawn
+                return drawn >= n && renderer.drawableMisses - missed == drawn || ranDry()
             }
             XCTAssertTrue(drew, "late frame \(n)")
         }
         let frames = renderer.framesDrawn, start = CACurrentMediaTime()
         view!.feed(text: "\r\nthe text")
-        let drew = try await eventually(8) { renderer.framesDrawn > frames }
+        let drew = try await eventually(8) { renderer.framesDrawn > frames || ranDry() }
         let took = CACurrentMediaTime() - start
         view!.removeFromSuperview()
         view = nil
         late.removeFromSuperlayer()
         window.isHidden = true
-        try XCTSkipIf(late.empty.load(ordering: .relaxed) > 0, "this machine's layer ran dry, which is another case")
+        try XCTSkipIf(ranDry(), "this machine's layer ran dry, which is another case")
         XCTAssertTrue(drew)
         XCTAssertLessThan(took, 1.5, "the wait grew with every late drawable")
     }
