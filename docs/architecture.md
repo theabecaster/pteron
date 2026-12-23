@@ -145,7 +145,7 @@ the app shows is still what the server has:
 
 - The last full read was whole (no session's or pane's read failed) and was made on the
   connection that is up now. Events have come in on it since with no gap; a gap, a drop, a failed
-  read or a sync that is due or under way takes that away.
+  read, and a sync or an event's own read that is still out take that away.
 - The app was never in the background (Control Center, the app switcher's peek): it ran all
   along, so nothing is read. The connection is pinged, and no pong drops it as ever.
 - The app was in the background and iOS did not suspend it (`SuspensionGauge`: a tick every half

@@ -29,9 +29,10 @@ enum ReturnRead {
     static let ran: Duration = .milliseconds(1500)
 
     /// `connection`: the serial of the connection that is up, nil when none is. `wholeRead`: the
-    /// serial of the one the last full read was made on, nil when none holds.
-    static func verdict(connection: Int?, wholeRead: Int?, readFailed: Bool, away: Away) -> Verdict {
-        guard let connection, connection == wholeRead, !readFailed else { return .read }
+    /// serial of the one the last full read was made on, nil when none holds. `incomplete`: a
+    /// part of what shows could not be read, or a read an event asked for isn't in yet.
+    static func verdict(connection: Int?, wholeRead: Int?, incomplete: Bool, away: Away) -> Verdict {
+        guard let connection, connection == wholeRead, !incomplete else { return .read }
         switch away {
         case .front: return .keep
         case .background(let suspended, let answered):

@@ -4,7 +4,7 @@ import Testing
 /// When a return to the front reads a computer again, and how a suspension is measured.
 struct ReturnReadTests {
     private func verdict(connection: Int? = 3, whole: Int? = 3, failed: Bool = false, _ away: ReturnRead.Away) -> ReturnRead.Verdict {
-        ReturnRead.verdict(connection: connection, wholeRead: whole, readFailed: failed, away: away)
+        ReturnRead.verdict(connection: connection, wholeRead: whole, incomplete: failed, away: away)
     }
 
     @Test func aGlanceAwayKeepsWhatWasReadOnThisConnection() {

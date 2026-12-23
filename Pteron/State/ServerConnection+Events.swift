@@ -314,7 +314,9 @@ extension ServerConnection {
             while self.sessionListAgain {
                 self.sessionListAgain = false
                 let generation = self.sessionListGeneration
-                guard let r = try? await self.control.call("session.list"), serial == self.connectionSerial else {
+                let r = try? await self.control.call("session.list")
+                guard serial == self.connectionSerial else { return }
+                guard let r else {
                     self.readFailed = true
                     return
                 }

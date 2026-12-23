@@ -304,6 +304,8 @@ final class ServerConnection: Identifiable {
     @ObservationIgnored private var simulated: ConnectionProblem.Kind?
     #endif
     @ObservationIgnored private var refreshScheduled: Set<String> = []
+    /// `refreshView`s scheduled or under way.
+    @ObservationIgnored private var viewReads = 0
     @ObservationIgnored private var started = false
     // Resync bookkeeping.
     @ObservationIgnored var lastSeq = 0
@@ -823,8 +825,14 @@ final class ServerConnection: Identifiable {
     private func returnRead(_ away: ReturnRead.Away) -> ReturnRead.Verdict {
         // What a sync asks for again when it has no answer yet counts as failed.
         let missing = !unreadStates.isEmpty || capabilities.needsCreatorRead || !keymap.isCurrent || platform == nil || identity == nil
+        // An event asked for a read that isn't in yet: a session or a pane may be missing.
+        let reading = viewReads > 0 || !metaReads.isEmpty || droppedBlocksTask != nil || sessionListTask != nil
+            || sessions.contains { e in
+                guard let v = views[e.id] else { return true }
+                return v.windows.contains { $0.allBlocks.contains { $0.isTerminal && currentMeta($0.id) == nil } }
+            }
         return ReturnRead.verdict(connection: control.state == .connected ? connectionSerial : nil, wholeRead: wholeRead,
-                                  readFailed: readFailed || missing, away: away)
+                                  incomplete: readFailed || missing || reading, away: away)
     }
 
     /// The server's state is known on a live connection: whoever waits for that hears it.
@@ -1251,7 +1259,9 @@ final class ServerConnection: Identifiable {
     func refreshView(_ sessionID: String) {
         guard !refreshScheduled.contains(sessionID) else { return }
         refreshScheduled.insert(sessionID)
+        viewReads += 1
         Task {
+            defer { viewReads -= 1 }
             try? await Task.sleep(nanoseconds: 80_000_000)
             refreshScheduled.remove(sessionID)
             if let r = try? await control.call("session.view", ["session_id": sessionID]) {
@@ -1366,19 +1376,23 @@ final class ServerConnection: Identifiable {
 
     private func applyMeta(_ sid: String, _ bid: String, _ a: MetaAnswer, read: Int) {
         if a.statuses == nil || a.title == nil || a.process == nil { readFailed = true }
-        guard !touchedBlocks.contains(bid) else {
-            // An event during the sync: none of this answer is applied.
-            statusesNotApplied(sid, bid, failed: a.statuses == nil)
-            return
-        }
         let live = metaReads[read]?[bid] ?? []
         var cur = pendingMeta[bid] ?? meta[bid] ?? BlockMeta()
-        if let statuses = a.statuses, !live.contains(.statuses) { cur.statuses = statuses.statuses }
         if let title = a.title, !live.contains(.title) { cur.title = title }
         if let fg = a.process, !live.contains(.foreground) {
             cur.foreground = fg.name
             cur.foregroundPID = fg.pid
         }
+        guard !touchedBlocks.contains(bid) else {
+            // An event during the sync: the statuses of this answer are not applied. What the
+            // event left on its way to the screen stays on its way (`flush`).
+            if pendingMeta[bid] != nil { pendingMeta[bid] = cur } else { meta[bid] = cur }
+            // Read on their own only in the first full read after a connect.
+            if statesLoaded { readFailed = true }
+            statusesNotApplied(sid, bid, failed: a.statuses == nil)
+            return
+        }
+        if let statuses = a.statuses, !live.contains(.statuses) { cur.statuses = statuses.statuses }
         pendingMeta[bid] = nil
         statusShownAt[bid] = Date()
         meta[bid] = cur

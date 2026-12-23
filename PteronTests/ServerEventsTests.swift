@@ -343,6 +343,21 @@ final class ServerEventsTests: XCTestCase {
         XCTAssertEqual(states, ["done"])
     }
 
+    /// An event asked for a view that isn't in when the pong comes: the return reads everything.
+    func testAReturnWithAnEventsReadStillOutReadsAgain() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        await rig.connect()
+        rig.fake.forget()
+        rig.fake.delay("session.view", seconds: 1)
+        rig.server.enteredBackground()
+        rig.server.refreshView("session:2")
+        rig.server.resume(fromBackground: true, suspended: .zero)
+        XCTAssertFalse(rig.server.agentsCurrent)
+        await rig.settle()
+        XCTAssertEqual(rig.fake.count("session.bootstrap"), 1)
+    }
+
     /// A read a sync makes without waiting on it failed: the next return asks again.
     func testAFailedTitleOrKeymapReadIsAskedForAgain() async throws {
         for method in ["\(Self.terminal).title", "\(Self.terminal).process", "client.keymap", "server.whoami"] {
