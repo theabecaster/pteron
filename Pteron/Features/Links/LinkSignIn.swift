@@ -83,43 +83,26 @@ final class LinkSignIn {
     }
 }
 
-/// The sign-in page in a sheet: the system's in-app browser, with its own address and Done.
-/// The sheet, not the browser, is what is presented, so every way it can go ends the sign-in.
+/// The system's in-app browser in a sheet, with its own address and Done. Presented as it is,
+/// which is the only way the system supports. It tells when it has gone, however it went: Done,
+/// or the app closing its sheets to show a pane from a notification.
 @MainActor
-final class SignInBrowser: UIViewController, SFSafariViewControllerDelegate {
-    private let safari: SFSafariViewController
+final class SignInBrowser: SFSafariViewController {
     private var onClose: (@MainActor () -> Void)?
     /// The pane's view that held the keyboard when the page came up.
     private weak var keyboardHolder: UIResponder?
 
-    init(_ url: URL, onClose: @escaping @MainActor () -> Void) {
-        safari = SFSafariViewController(url: url)
-        self.onClose = onClose
-        super.init(nibName: nil, bundle: nil)
-        // A stray swipe down would lose a half-finished sign-in; Done closes it.
-        isModalInPresentation = true
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("not used") }
-
     static func present(_ url: URL, onClose: @escaping @MainActor () -> Void) -> Bool {
         guard var top = ScreenInspector.keyWindow?.rootViewController else { return false }
         while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
-        let browser = SignInBrowser(url, onClose: onClose)
+        let browser = SignInBrowser(url: url, configuration: Configuration())
+        browser.onClose = onClose
         browser.keyboardHolder = UIResponder.rexCurrentFirstResponder()
+        browser.modalPresentationStyle = .pageSheet
+        // A stray swipe down would lose a half-finished sign-in; Done closes it.
+        browser.isModalInPresentation = true
         top.present(browser, animated: true)
         return true
-    }
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        safari.delegate = self
-        addChild(safari)
-        safari.view.frame = view.bounds
-        safari.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        view.addSubview(safari.view)
-        safari.didMove(toParent: self)
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -128,9 +111,5 @@ final class SignInBrowser: UIViewController, SFSafariViewControllerDelegate {
         self.onClose = nil
         onClose()
         if let keyboardHolder { PreviewBrowser.giveKeyboardBack(to: keyboardHolder, tries: 20) }
-    }
-
-    func safariViewControllerDidFinish(_ controller: SFSafariViewController) {
-        dismiss(animated: true)
     }
 }

@@ -18,8 +18,9 @@ extension AppModel {
             case .browser, .port:
                 self.ports.open(server, session: place.sessionID, block: place.blockID, link: item.link.url)
             case .signIn(let back):
-                // Where a program already listens is where the computer dials.
-                let dial = server.ports.value(place.blockID)?.entry(back.port)?.dialHost ?? back.dialHost
+                // Where a program already listens on the computer's loopback is where it dials.
+                let listed = server.ports.value(place.blockID)?.entry(back.port)?.dialHost
+                let dial = listed.flatMap { OpenLink.isLoopback($0) ? $0 : nil } ?? back.dialHost
                 let target = PortForward.Target(sessionID: place.sessionID, port: back.port, dialHost: dial)
                 let signIn = LinkSignIn(forward: self.forward)
                 Task { await signIn.start(item.link, target: target, on: server) }

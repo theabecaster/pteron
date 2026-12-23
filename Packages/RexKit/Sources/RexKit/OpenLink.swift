@@ -67,7 +67,7 @@ public struct OpenLink: Equatable, Sendable {
     /// `app.localhost`, `127.1`, `0x7f.1`, `0.0.0.0`, `::1`.
     public var isLoopback: Bool { url.host.map(Self.isLoopback) ?? false }
 
-    static func isLoopback(_ host: String) -> Bool {
+    public static func isLoopback(_ host: String) -> Bool {
         var h = host.lowercased()
         if h.hasSuffix(".") { h.removeLast() }
         if h == "localhost" || h.hasSuffix(".localhost") { return true }

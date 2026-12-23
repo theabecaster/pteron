@@ -408,6 +408,22 @@ import UIKit
         #expect(rig.forward.forward == nil && rig.notices.count == 1)
     }
 
+    /// On the return the port is someone else's: another port would never see the callback.
+    @Test func aPortLostWhileAwayIsSaid() async {
+        let rig = Rig()
+        defer { rig.finish() }
+        var said: [String] = []
+        rig.forward.notify = { said.append($0) }
+        await rig.start()
+        rig.forward.enteredBackground()
+        #expect(await Hosted.settle { rig.listener.stops > 0 })
+        rig.listener.taken = [8085]
+        rig.forward.becameActive()
+        #expect(await Hosted.settle { !said.isEmpty })
+        #expect(said.count == 1 && said[0].contains("8085"))
+        #expect(rig.forward.forward?.listening == false)
+    }
+
     /// Off to another app for a code and back: the same port listens again.
     @Test func aTripToAnotherAppKeepsTheSignIn() async {
         let rig = Rig()
