@@ -143,6 +143,23 @@ import Testing
         #expect(r.dialogs.closingTab == nil)
     }
 
+    /// An agent of a kind the app has no name for counts, for Close Tab and Close Other Tabs.
+    @Test func closingATabWithAnUnnamedAgentAsks() throws {
+        let r = try rig()
+        var agent = BlockMeta()
+        agent.statuses = ["newagent": ProgramStatus(["id": "newagent", "app": "newagent", "state": "working"])]
+        r.server.meta["b-logs"] = agent
+        #expect(agent.agentKind == nil)
+        r.routes.run(.close, tab: "logs", session: "work", server: r.server)
+        #expect(r.dialogs.closingTab?.windowID == "logs")
+        #expect(r.dialogs.closingTabAsk == CloseTabAsk(panes: 1, agent: true))
+
+        r.dialogs.closingTab = nil
+        r.server.meta["b-web"] = nil
+        r.routes.run(.closeOthers, tab: "web", session: "work", server: r.server)
+        #expect(r.dialogs.closingOthers?.agent == true)
+    }
+
     /// A tab with two panes asks before it closes, as Close Other Panes does (`CloseTabAsk`).
     @Test func closingATabWithTwoPanesAsks() throws {
         let r = try rig()
