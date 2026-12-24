@@ -344,6 +344,10 @@ public struct BlockMeta: Equatable, Sendable {
         if let t = title, let k = AgentKind.fromTitle(t) { return k }
         return nil
     }
+
+    /// An agent runs in this pane, of a kind the app knows or any other that reports its status:
+    /// what a close asks about.
+    public var hasAgent: Bool { agentKind != nil || topStatus != nil }
 }
 
 public enum AgentKind: String, Sendable, CaseIterable {

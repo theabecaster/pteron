@@ -499,12 +499,12 @@ struct WindowScreen: View {
 
     /// Closing stops whatever runs there; ask first when that's an agent.
     private func requestClose(_ b: String) {
-        if server.meta[b]?.agentKind != nil { ask(.pane(b)); return }
+        if server.meta[b]?.hasAgent == true { ask(.pane(b)); return }
         Task { await server.closeBlock(sessionID, b) }
     }
 
     private func requestCloseTab() {
-        if let w = window, let ask = CloseTabAsk.decide(panes: w.allBlocks.count, agent: server.windowAgent(w) != nil) {
+        if let w = window, let ask = CloseTabAsk.decide(panes: w.allBlocks.count, agent: server.windowHasAgent(w)) {
             self.ask(.tab(ask))
             return
         }
@@ -731,7 +731,7 @@ struct WindowScreen: View {
         guard let t = arrangeTarget(.closeOthers) else { Haptic.bump(); return }
         let ids = PaneScope.arrangeable(window: t.window).filter { $0 != t.block }
         guard !ids.isEmpty else { Haptic.bump(); return }
-        ask(.others(ids, agent: ids.contains { server.meta[$0]?.agentKind != nil }))
+        ask(.others(ids, agent: ids.contains { server.meta[$0]?.hasAgent == true }))
     }
 
     private func closeOthers(_ ids: [String]) {
@@ -1568,7 +1568,7 @@ struct PaneDots: View {
                     ForEach(ids, id: \.self) { bid in
                         let on = bid == current
                         Capsule()
-                            .fill(on ? theme.fg : theme.chrome.tertiary)
+                            .fill(on ? theme.fg : theme.chrome.mark)
                             .frame(width: on ? 9 : 4, height: 4)
                     }
                 }
@@ -1697,6 +1697,8 @@ struct TabCard: View {
     let onOpen: () -> Void
 
     @State private var preview: String?
+    /// The question Close Tab asks first, while it is up.
+    @State private var ask: CloseTabAsk?
 
     private var block: String? { window.focusedBlockID ?? window.orderedBlockIDs.first }
 
@@ -1722,7 +1724,10 @@ struct TabCard: View {
                                 .monospacedDigit()
                                 .foregroundStyle(theme.chrome.tertiary)
                         }
+                        // Hidden: the card's label says the state, and the tick of "done" would
+                        // make VoiceOver call the card selected.
                         WindowBadge(server: server, window: window, theme: theme, showsProgress: true)
+                            .accessibilityHidden(true)
                     }
                     .fixedSize()
                     .layoutPriority(1)
@@ -1738,15 +1743,45 @@ struct TabCard: View {
             .contentShape(RoundedRectangle(cornerRadius: 14))
         }
         .buttonStyle(PressScale())
+        .accessibilityLabel(Self.spoken(title: WindowTitle.of(window, server: server),
+                                        badge: WindowStatusBadge.badge(window, server: server), panes: window.allBlocks.count))
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .contextMenu {
-            Button(role: .destructive) { Task { await server.closeWindow(sessionID, window.id) } } label: {
+            Button(role: .destructive, action: requestClose) {
                 Label("Close Tab", systemImage: "xmark")
             }
+        }
+        .confirmationDialog(CloseTabAsk.title, isPresented: Binding(get: { ask != nil }, set: { if !$0 { ask = nil } }),
+                            titleVisibility: .visible, presenting: ask) { _ in
+            Button("Close Tab", role: .destructive, action: close)
+            Button("Cancel", role: .cancel) {}
+        } message: { ask in
+            Text(ask.message(computer: server.config.name))
         }
         .task(id: block) {
             guard let b = block else { return }
             preview = await server.preview(sessionID, b)
         }
+    }
+
+    /// Asks first where every other Close Tab does.
+    private func requestClose() {
+        ask = CloseTabAsk.decide(panes: window.allBlocks.count, agent: server.windowHasAgent(window))
+        if ask == nil { close() }
+    }
+
+    private func close() {
+        Task { await server.closeWindow(sessionID, window.id) }
+    }
+
+    /// What VoiceOver reads for a card: "build, Waiting for you, 2 panes". Not the preview, which
+    /// is a screenful of terminal text.
+    static func spoken(title: String, badge: TabBadge, panes: Int) -> String {
+        var parts = [title]
+        let state = TabChip.spoken(badge)
+        if !state.isEmpty { parts.append(state) }
+        if panes > 1 { parts.append("\(panes) panes") }
+        return parts.joined(separator: ", ")
     }
 }
 

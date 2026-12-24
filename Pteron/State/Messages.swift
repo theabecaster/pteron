@@ -47,6 +47,14 @@ enum Messages {
     /// A pane that isn't on screen, or that the user acted on a moment ago, closed.
     static let paneClosed = "That pane closed."
 
+    // MARK: Files
+
+    /// The camera's photo couldn't be read or put aside for sending.
+    static let photoLost = "Couldn't keep the photo. Take it again."
+    /// The file Send Diagnostics shares couldn't be written: this device is out of room.
+    static let diagnosticsNotWritten = "Couldn't write the diagnostics file. Free up some space on this \(DeviceWord.current), then try again."
+    static let downloadFailed = "Couldn't download that file. Try again."
+
     // MARK: Rex
 
     /// Rex on the computer lacks what this needs.

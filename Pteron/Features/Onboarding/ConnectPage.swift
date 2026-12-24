@@ -49,6 +49,7 @@ struct ConnectPage: View {
                                     .padding(.bottom, 20)
                             }
                             checklist
+                            if typeSize.isAccessibilitySize { otherWays.padding(.top, 12) }
                         }
                         .frame(height: steps)
                         actions
@@ -175,6 +176,13 @@ struct ConnectPage: View {
                 flow.pair()
             }
             .accessibilityHint("Opens the camera, to scan the code the computer shows.")
+            // The largest text leaves the steps the room: the other ways in come after them.
+            if !typeSize.isAccessibilitySize { otherWays }
+        }
+    }
+
+    private var otherWays: some View {
+        VStack(spacing: 4) {
             // Not Now is in the bar, with Back.
             GuideLink(title: "Enter Address", theme: theme) { flow.enterAddress() }
             // Not for the sample's own Set Up Your Computer: it is already there.

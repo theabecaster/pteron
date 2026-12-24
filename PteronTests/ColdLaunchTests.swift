@@ -136,6 +136,9 @@ struct LaunchHoldTests {
         #expect(!AppModel.launchHasTab(last: nil, servers: [], autoOpen: false))
         #expect(AppModel.launchHasTab(last: nil, servers: [id], autoOpen: true))
         #expect(!AppModel.launchHasTab(last: nil, servers: [], autoOpen: true))
+        // The sample's tabs are never saved: alone it has one to show, beside a real computer no.
+        #expect(AppModel.launchHasTab(last: nil, servers: [SampleComputer.id], autoOpen: false))
+        #expect(!AppModel.launchHasTab(last: nil, servers: [id, SampleComputer.id], autoOpen: false))
     }
 }
 

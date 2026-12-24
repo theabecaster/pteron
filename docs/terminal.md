@@ -967,6 +967,8 @@ and paths stay as typed. Only a tap on ✎ opens it.
   opening) first hands it to the terminal (`yieldComposeToTerminal`). Another pane takes the
   keyboard from a compose field as from a terminal (`KeyboardFocusPolicy.Holder.composeField`);
   app shortcuts don't run from it, as from any text field.
+- **Text size.** The field's text follows the system's, up to 40 pt (28 pt in a short window), and
+  the card is taller only above the default size, by what its lines need (`ComposeCard.height`).
 - **One keyboard height.** The field's keyboard has the suggestion bar (27 pt). While compose is
   open the terminal brings the keyboard up with the same aids (`TypingAids.prose`,
   `GhosttyTerminalView.composeOpen`), and a terminal taking the keyboard from the field keeps them
