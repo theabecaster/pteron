@@ -220,7 +220,7 @@ enum KeyActions {
         Info(name: "session.rename", title: "Rename Session…", category: "Session", repeats: false),
         Info(name: "session.close", title: "Close Session", category: "Session", repeats: false),
         Info(name: "session.undo_close", title: "Undo Close", category: "Session", repeats: false),
-        Info(name: "client.host.add", title: "Add Computer…", category: "Host", repeats: false),
+        Info(name: "client.host.add", title: "Add Computer…", category: "Computer", repeats: false),
         Info(name: "client.tab.new", title: "New Tab", category: "Tab", repeats: false),
         Info(name: "client.tab.close", title: "Close Tab", category: "Tab", repeats: false),
         Info(name: "client.tab.close_others", title: "Close Other Tabs", category: "Tab", repeats: false),

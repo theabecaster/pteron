@@ -162,7 +162,7 @@ struct SidebarSplit<Sidebar: View, Tab: View>: View {
                 .fill(dragging ? theme.accent : Color.clear)
                 .frame(width: 2)
             Capsule()
-                .fill(dragging ? theme.accent : theme.chrome.tertiary)
+                .fill(dragging ? theme.accent : theme.chrome.mark)
                 .frame(width: 4, height: 36)
                 .opacity(dragging ? 1 : 0.8)
         }

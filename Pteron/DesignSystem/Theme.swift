@@ -1,3 +1,5 @@
+import GlanceModel
+import os
 import SwiftUI
 import UIKit
 
@@ -29,15 +31,57 @@ struct TermTheme: Identifiable, Decodable, Equatable {
         let theme: TermTheme
         var sidebar: Color { theme.bg.mix(with: theme.isDark ? .black : .white, by: theme.isDark ? 0.18 : 0.04) }
         var canvas: Color { theme.bg.mix(with: theme.isDark ? .black : .white, by: theme.isDark ? 0.28 : 0.08) }
-        var rowSelected: Color { theme.fg.opacity(theme.isDark ? 0.12 : 0.10) }
-        var secondary: Color { theme.fg.opacity(0.55) }
-        var tertiary: Color { theme.fg.opacity(0.35) }
+        var rowSelected: Color { theme.fg.opacity(GlancePalette.Mix.rowSelected(dark: theme.isDark)) }
+        /// Quiet text, readable in every theme (`TextContrast`).
+        var secondary: Color { Color(uiColor: uiSecondary) }
+        /// The quietest text and the glyphs beside it.
+        var tertiary: Color { Color(uiColor: uiTertiary) }
+        /// Shapes that are no text and tell nothing on their own: grips, page dots, a dashed
+        /// edge. Fainter than any text, so they stay in the background.
+        var mark: Color { Color(uiColor: QuietColors.of(theme).mark) }
+        var uiSecondary: UIColor { QuietColors.of(theme).secondary }
+        var uiTertiary: UIColor { QuietColors.of(theme).tertiary }
         var divider: Color { theme.fg.opacity(0.10) }
         var activeBorder: Color { theme.accent }
         var working: Color { theme.ansiColor(4) }
         var blocked: Color { theme.ansiColor(3) }
         var done: Color { theme.ansiColor(2) }
         var error: Color { theme.ansiColor(1) }
+    }
+}
+
+/// A theme's quiet colors. They follow the system's Increase Contrast by themselves, wherever they
+/// are drawn. Made once per theme: rows ask for them on every draw, and the same instance compares
+/// equal, so a view that takes one isn't drawn again for it.
+private struct QuietColors: Sendable {
+    let secondary: UIColor
+    let tertiary: UIColor
+    let mark: UIColor
+
+    private struct Key: Hashable { let bg, fg, appearance: String }
+    private static let made = OSAllocatedUnfairLock(initialState: [Key: QuietColors]())
+
+    static func of(_ theme: TermTheme) -> QuietColors {
+        let key = Key(bg: theme.background, fg: theme.foreground, appearance: theme.appearance)
+        return made.withLock { all in
+            if let known = all[key] { return known }
+            let new = QuietColors(theme)
+            all[key] = new
+            return new
+        }
+    }
+
+    private init(_ theme: TermTheme) {
+        let normal = TextContrast(bg: theme.background, fg: theme.foreground, dark: theme.isDark)
+        let more = TextContrast(bg: theme.background, fg: theme.foreground, dark: theme.isDark, increased: true)
+        let fg = theme.uiFG
+        func color(_ opacity: Double, _ increased: Double) -> UIColor {
+            let plain = fg.withAlphaComponent(opacity), strong = fg.withAlphaComponent(increased)
+            return UIColor { $0.accessibilityContrast == .high ? strong : plain }
+        }
+        secondary = color(normal.secondary, more.secondary)
+        tertiary = color(normal.tertiary, more.tertiary)
+        mark = color(0.35, 0.55)
     }
 }
 

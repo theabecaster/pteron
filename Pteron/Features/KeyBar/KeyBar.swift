@@ -113,13 +113,15 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
     private var compact: Bool { traitCollection.verticalSizeClass == .compact }
     private var keyHeight: CGFloat { compact ? Self.compactKeyHeight : Self.keyHeight }
     /// The bar's height: the row of capsules, and the compose card above it while it is open.
-    static func height(compact: Bool, composeOpen: Bool) -> CGFloat {
-        (compact ? compactBarHeight : barHeight) + (composeOpen ? ComposeCard.height(compact: compact) + cardGap : 0)
+    static func height(compact: Bool, composeOpen: Bool, category: UIContentSizeCategory = .large) -> CGFloat {
+        (compact ? compactBarHeight : barHeight) + (composeOpen ? ComposeCard.height(compact: compact, category: category) + cardGap : 0)
     }
+    private var category: UIContentSizeCategory { traitCollection.preferredContentSizeCategory }
+    private var cardHeight: CGFloat { ComposeCard.height(compact: compact, category: category) }
 
     /// The part of the bar's height Compose's card takes, with its gap: 0 while it is closed.
     var cardRoom: CGFloat {
-        Self.height(compact: compact, composeOpen: composeOpen) - Self.height(compact: compact, composeOpen: false)
+        composeOpen ? cardHeight + Self.cardGap : 0
     }
 
     private let leftCapsule = UIVisualEffectView()
@@ -254,7 +256,7 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
         ])
         rebuild()
         NotificationCenter.default.addObserver(self, selector: #selector(prefsChanged), name: .keyBarChanged, object: nil)
-        registerForTraitChanges([UITraitVerticalSizeClass.self, UITraitDisplayScale.self]) { (bar: KeyBar, _) in bar.applySize() }
+        registerForTraitChanges([UITraitVerticalSizeClass.self, UITraitDisplayScale.self, UITraitPreferredContentSizeCategory.self]) { (bar: KeyBar, _) in bar.applySize() }
     }
 
     private var pinnedStack = UIStackView()
@@ -264,15 +266,15 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
     var onHeightChange: (() -> Void)?
 
     override var intrinsicContentSize: CGSize {
-        CGSize(width: UIView.noIntrinsicMetric, height: Self.height(compact: compact, composeOpen: composeOpen))
+        CGSize(width: UIView.noIntrinsicMetric, height: Self.height(compact: compact, composeOpen: composeOpen, category: category))
     }
 
     /// Thinner bar and keys under a short window; taller by the card while compose is open.
     private func applySize() {
-        let height = Self.height(compact: compact, composeOpen: composeOpen)
+        let height = Self.height(compact: compact, composeOpen: composeOpen, category: category)
         let changed = barHeightConstraint?.constant != height
         barHeightConstraint?.constant = height
-        compose.compact = compact
+        compose.fit(compact: compact, category: category)
         for cap in leftCaps + caps + pinnedCaps + rightCaps { cap.heightConstraint?.constant = keyHeight }
         dividerWidth?.constant = 1 / max(traitCollection.displayScale, 1)
         invalidateIntrinsicContentSize()
@@ -383,7 +385,7 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
     /// (`KeyBarPlacement.tightening`).
     private func layoutGlass() {
         let h = keyHeight + 2 * Self.ring
-        let card = composeOpen ? ComposeCard.height(compact: compact) + Self.cardGap : 0
+        let card = composeOpen ? cardHeight + Self.cardGap : 0
         let rowHeight = max(bounds.height - safeAreaInsets.bottom - card, h)
         let y = card + ((rowHeight - h) / 2).rounded()
         let leftW = Self.width(leftCaps), rightW = Self.width(rightCaps)
@@ -440,7 +442,7 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
         // By bounds and center, which a transform doesn't change: a layout pass while the
         // handle is dragged leaves the card where the finger has it.
         let cardFrame = CGRect(x: span.lowerBound, y: 0, width: span.upperBound - span.lowerBound,
-                               height: ComposeCard.height(compact: compact))
+                               height: cardHeight)
         compose.bounds = CGRect(origin: .zero, size: cardFrame.size)
         compose.center = CGPoint(x: cardFrame.midX, y: cardFrame.midY)
     }

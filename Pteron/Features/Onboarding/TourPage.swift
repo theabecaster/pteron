@@ -152,7 +152,7 @@ struct TourPage: View {
             HStack(spacing: 6) {
                 ForEach(cards) { c in
                     Capsule()
-                        .fill(c.rawValue == index ? theme.accent : theme.chrome.tertiary)
+                        .fill(c.rawValue == index ? theme.accent : theme.chrome.mark)
                         .frame(width: c.rawValue == index ? 18 : 6, height: 6)
                 }
             }

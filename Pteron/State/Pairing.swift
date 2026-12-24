@@ -88,6 +88,8 @@ enum PairingCode {
         /// Worked out from the listing server's own address, not stated by the host list. It may
         /// not exist, so a failed check says to pair with a code instead of offering to add it.
         var guessed: Bool
+        /// Typed by hand (Settings, Add Computer), so a failed check says to look at the address.
+        var typed = false
     }
 
     /// The address of a host a server lists (`hosts.list`). An endpoint that is an https address
@@ -159,11 +161,15 @@ struct PairingProblem: Equatable {
     /// The computer is on a tailnet and this iPhone is on none: Get Tailscale while that lasts,
     /// Try Again once the tailnet is up.
     var needsTailnet = false
+    /// The address was typed by hand, so the tailnet may not be what is wrong: Try Again is there
+    /// off the tailnet too.
+    var typed = false
 
     /// What the card offers now. Only a problem that waits on the tailnet changes with it.
     func offered(onTailnet: Bool) -> [Action] {
         guard needsTailnet else { return actions }
-        return onTailnet ? [.tryAgain] : [.getTailscale]
+        if onTailnet { return [.tryAgain] }
+        return typed ? [.getTailscale, .tryAgain] : [.getTailscale]
     }
 
     /// A code's computer at a tailnet name didn't answer, and this iPhone is on no tailnet: the
@@ -173,6 +179,12 @@ struct PairingProblem: Equatable {
         symbol: "antenna.radiowaves.left.and.right.slash", title: nil,
         message: "This computer is on a private network this \(DeviceWord.current) isn't part of yet. Connect this \(DeviceWord.current) with Tailscale, then try again.",
         actions: [.getTailscale, .tryAgain], needsTailnet: true)
+
+    /// The same for an address typed by hand, which may be mistyped.
+    static let typedOffTailnet = PairingProblem(
+        symbol: "antenna.radiowaves.left.and.right.slash", title: nil,
+        message: "That address is on a private network this \(DeviceWord.current) isn't part of yet. Check the address and connect this \(DeviceWord.current) with Tailscale, then try again.",
+        actions: [.getTailscale, .tryAgain], needsTailnet: true, typed: true)
 
     /// Whether a failed check is `offTailnet`'s case: a tailnet name, a failure that means it
     /// wasn't reached (a refusal, TLS, a version mismatch or no network at all keep their own
@@ -230,6 +242,14 @@ struct PairingProblem: Equatable {
                                   message: "Something stopped this \(DeviceWord.current) from reaching that computer.",
                                   detail: problem.detail, actions: [.tryAgain, .addAnyway])
         }
+    }
+
+    /// A tailnet name typed by hand that this iPhone's tailnet doesn't have: mistyped, or on
+    /// another account.
+    static func typedNotFound(_ name: String) -> PairingProblem {
+        var problem = otherAccount(name)
+        problem.message = "Check the address. If it's right, " + problem.message
+        return problem
     }
 
     /// The address belongs to a website.
@@ -391,6 +411,8 @@ final class PairingModel {
     @ObservationIgnored private var check: Task<Void, Never>?
     /// The address being checked was worked out, not read from a code or a host list.
     @ObservationIgnored private var guessed = false
+    /// The address being checked was typed by hand.
+    @ObservationIgnored private var typed = false
     /// The code the camera last reported and when. The camera reports a code on every frame it is
     /// in view, so a code is handled once per stay in view: cancelling a check with the code still
     /// in front of the camera doesn't start the check again.
@@ -443,7 +465,7 @@ final class PairingModel {
     /// address. `name` is what the list calls it.
     func start(_ candidate: PairingCode.Candidate, name: String) {
         guard step == .scanning else { return }
-        take(candidate.url, guessed: candidate.guessed)
+        take(candidate.url, guessed: candidate.guessed, typed: candidate.typed)
         if case .checking = step { self.name = name }
     }
 
@@ -466,7 +488,7 @@ final class PairingModel {
         step = .found(URL(string: SampleComputer.config.url)!, SampleComputer.identity)
     }
 
-    private func take(_ url: URL, guessed: Bool) {
+    private func take(_ url: URL, guessed: Bool, typed: Bool = false) {
         // A server that is already saved keeps the name its owner gave it.
         if let saved = PairingCode.existing(url, in: servers()) {
             step = .done
@@ -474,6 +496,7 @@ final class PairingModel {
             return
         }
         self.guessed = guessed
+        self.typed = typed
         name = ServerConfig.name(for: url)
         check(url)
     }
@@ -529,10 +552,14 @@ final class PairingModel {
             guard let self, mine == self.attempt, !Task.isCancelled else { return }
             switch result {
             case .problem(let problem) where !self.guessed && PairingProblem.needsTailnet(problem, at: url, onTailnet: self.onTailnet()):
-                self.step = .problem(url, .offTailnet)
+                self.step = .problem(url, self.typed ? .typedOffTailnet : .offTailnet)
             case .problem(let problem):
                 let foreign = PairingCode.isForeignTailnet(url, servers: self.servers())
                 let tailnetName = PairingCode.tailnet(of: url) != nil ? self.displayName(url) : nil
+                if self.typed, let tailnetName, problem.kind == .hostNotFound {
+                    self.step = .problem(url, .typedNotFound(tailnetName))
+                    return
+                }
                 self.step = .problem(url, self.guessed ? .guessed(problem, foreignTailnet: foreign)
                                                         : .of(problem, foreignTailnet: foreign, tailnetName: tailnetName))
             case .website:

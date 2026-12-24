@@ -40,11 +40,37 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         }
     }
     /// Under a short window the card is one row: + , the field, ↑.
-    var compact = false { didSet { if compact != oldValue { setNeedsLayout() } } }
+    private var compact = false
 
     /// The card's height, fixed so that the panes resize once when compose opens or closes and
-    /// never while the message grows.
-    static func height(compact: Bool) -> CGFloat { compact ? 52 : 112 }
+    /// never while the message grows. Taller only for text above the system's default size, by
+    /// what its lines need.
+    static func height(compact: Bool, category: UIContentSizeCategory = .large) -> CGFloat {
+        let base: CGFloat = compact ? 52 : 112
+        guard category > .large else { return base }
+        let line = font(compact: compact, category: category).lineHeight
+        // Compact: one line. Else the default card's line and two thirds.
+        return max(base, (compact ? line + 28 : 78 + line * 1.67).rounded(.up))
+    }
+
+    /// The system's text font at the person's text size, up to a size that leaves the pane and
+    /// the keyboard their room.
+    static func font(compact: Bool, category: UIContentSizeCategory) -> UIFont {
+        UIFontMetrics(forTextStyle: .body).scaledFont(for: .systemFont(ofSize: 17), maximumPointSize: compact ? 28 : 40,
+                                                      compatibleWith: UITraitCollection(preferredContentSizeCategory: category))
+    }
+
+    /// The window's height or the text size changed.
+    func fit(compact: Bool, category: UIContentSizeCategory) {
+        self.compact = compact
+        let font = Self.font(compact: compact, category: category)
+        if field.font != font {
+            field.font = font
+            placeholderLabel.font = font
+        }
+        setNeedsLayout()
+    }
+
     static let radius: CGFloat = 22
     private static let button: CGFloat = 36
 
@@ -60,7 +86,7 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         addSubview(grab)
         field.backgroundColor = .clear
         // The system's text font, as any iOS text field: a message is prose, not a terminal line.
-        field.font = UIFont.systemFont(ofSize: 17)
+        field.font = Self.font(compact: false, category: .large)
         field.textContainerInset = UIEdgeInsets(top: 8, left: 2, bottom: 8, right: 2)
         field.smartQuotesType = .no
         field.smartDashesType = .no
@@ -107,7 +133,7 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         field.textColor = theme.uiFG
         field.tintColor = theme.uiCursor
         field.keyboardAppearance = theme.isDark ? .dark : .light
-        placeholderLabel.textColor = theme.uiFG.withAlphaComponent(0.42)
+        placeholderLabel.textColor = theme.chrome.uiTertiary
         handle.backgroundColor = theme.uiFG.withAlphaComponent(0.3)
         attachButton.tintColor = theme.uiFG
         attachButton.backgroundColor = theme.uiFG.withAlphaComponent(theme.isDark ? 0.14 : 0.1)

@@ -210,7 +210,12 @@ struct PairingSheet: View {
                     }
                     .accessibilityHint("Opens Tailscale in the App Store.")
                 }
-                if offered.contains(.tryAgain) {
+                if offered.contains(.tryAgain), offered.contains(.getTailscale) {
+                    SecondaryButton(title: "Try Again", theme: theme) {
+                        Haptic.tap()
+                        pairing.tryAgain()
+                    }
+                } else if offered.contains(.tryAgain) {
                     PrimaryButton(title: "Try Again", busy: false, theme: theme) {
                         Haptic.tap()
                         pairing.tryAgain()

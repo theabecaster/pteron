@@ -51,6 +51,38 @@ import Testing
         }
     }
 
+    /// Quiet text is readable in every theme on everything the app draws it on, stays quieter
+    /// than the text it stands beside, and goes up with Increase Contrast.
+    @Test func quietTextIsReadableInEveryTheme() {
+        func rgb(_ c: Color, high: Bool = false) -> (color: TextContrast.RGB, alpha: Double) {
+            let traits = UITraitCollection(accessibilityContrast: high ? .high : .normal)
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            UIColor(c).resolvedColor(with: traits).getRed(&r, green: &g, blue: &b, alpha: &a)
+            return ((Double(r), Double(g), Double(b)), Double(a))
+        }
+        for theme in ThemeStore.all {
+            let chrome = theme.chrome
+            let row = rgb(chrome.rowSelected)
+            for (name, ground) in [("terminal", theme.bg), ("sidebar", chrome.sidebar), ("canvas", chrome.canvas)] {
+                let plain = rgb(ground).color
+                for (place, under) in [(name, plain), ("row on \(name)", TextContrast.over(row.color, plain, row.alpha))] {
+                    func contrast(_ c: Color, high: Bool = false) -> Double {
+                        let text = rgb(c, high: high)
+                        return TextContrast.ratio(TextContrast.over(text.color, under, text.alpha), under)
+                    }
+                    let note = "\(theme.id), \(place)"
+                    let fg = contrast(theme.fg), second = contrast(chrome.secondary), third = contrast(chrome.tertiary)
+                    #expect(third >= 4.45, "\(note): \(third)")
+                    #expect(second > third && fg > second, "\(note): \(fg), \(second), \(third)")
+                    #expect(contrast(chrome.tertiary, high: true) > third * 1.05, "\(note)")
+                    #expect(contrast(chrome.secondary, high: true) > second * 1.05, "\(note)")
+                    #expect(contrast(chrome.mark) < third, "\(note)")
+                }
+            }
+            #expect(chrome.secondary == theme.chrome.secondary, "a view that takes it isn't drawn again")
+        }
+    }
+
     @Test func everyAgentKindHasTheSidebarsTintInEveryTheme() throws {
         let kinds: [AgentKind?] = [.claude, .codex, .gemini, .opencode, .amp, .aider, .cursor, nil]
         let p = try prefs()

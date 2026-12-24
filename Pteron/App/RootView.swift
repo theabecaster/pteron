@@ -49,6 +49,8 @@ struct RootView: View {
     /// The close questions of the keymap's and the palette's Close Session and Close Other Tabs,
     /// for the session on screen. Their own, so a strip's or a list's question never shows twice.
     @State private var commandDialogs = SidebarActions()
+    /// The tab that was on screen as the drawer came over it.
+    @State private var tabUnderDrawer: Selection?
     /// What a row of the ports sheet opens, held until the sheet has gone.
     @State private var portsWait = DismissalWait()
     #if DEBUG
@@ -120,6 +122,16 @@ struct RootView: View {
             .onChange(of: sidebar.mode) { _, m in if prefs.sidebarMode != m { prefs.sidebarMode = m } }
             // `open`, not what shows: book mode concerns only the inline sidebar, which shows `open`.
             .onChange(of: sidebar.open) { _, open in bookSidebar.sidebarChanged(open: open) }
+            // The keyboard makes room for the drawer, and is back when it goes, whichever way it
+            // does, unless another tab was picked.
+            .onChange(of: drawerShown) { _, shown in
+                if shown {
+                    tabUnderDrawer = model.selection
+                    if PaneBottom.softwareKeyboard(keyboardHeight - min(composeRoom, keyboardPad)) { hostPool.setUnderDrawer(true) }
+                } else {
+                    hostPool.setUnderDrawer(false, restore: tabUnderDrawer == model.selection)
+                }
+            }
             // The tab on screen always has a row: its folded session and machine open (a tap, Jump to
             // Waiting, a push, a toast, a new session).
             .onChange(of: model.selection) { _, sel in
@@ -437,6 +449,9 @@ struct RootView: View {
         .onChange(of: model.current == nil) { _, none in if none { bookFits = nil } }
     }
 
+    /// The sidebar lies over the tab, not beside it.
+    private var drawerShown: Bool { prefs.navigation == .sidebar && !inline && sidebar.shows(inline: false) }
+
     private var sidebarBinding: Binding<Bool> {
         Binding(get: { sidebar.shows(inline: inline) }, set: { if $0 != sidebar.shows(inline: inline) { toggleSidebar() } })
     }
@@ -545,7 +560,7 @@ struct RootView: View {
         default:
             let others = server.orderedWindowIDs(sid).filter { $0 != cur.window.id }
             guard !others.isEmpty else { Haptic.bump(); return }
-            let agent = others.contains { id in cur.view.window(id).map { server.windowAgent($0) != nil } ?? false }
+            let agent = others.contains { id in cur.view.window(id).map { server.windowHasAgent($0) } ?? false }
             commandDialogs.closingOthers = .init(target: .init(server: server, sessionID: sid, windowID: cur.window.id,
                                                                label: cur.window.label),
                                                  tabs: others, agent: agent)
@@ -684,14 +699,28 @@ struct EmptyState: View {
         let copy = EmptyStateCopy.decide(model.servers.map {
             EmptyStateCopy.Computer(name: $0.config.name, online: $0.phase == .online, synced: $0.synced, sessions: $0.sessions.count)
         }, tabs: prefs.navigation == .tabs)
-        return VStack(spacing: 14) {
+        // Centered, and scrolls when large text needs more than the window.
+        return GeometryReader { geo in
+            ScrollView {
+                messageStack(copy, theme)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, minHeight: geo.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+        .background(theme.bg.ignoresSafeArea())
+    }
+
+    private func messageStack(_ copy: EmptyStateCopy, _ theme: TermTheme) -> some View {
+        VStack(spacing: 14) {
             Image(systemName: "terminal")
                 .font(.system(size: 40, weight: .light))
-                .foregroundStyle(theme.chrome.tertiary)
+                .foregroundStyle(theme.chrome.mark)
             Text(LocalizedStringKey(copy.text))
                 .font(.subheadline)
                 .foregroundStyle(theme.chrome.secondary)
                 .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 30)
                 .accessibilityLabel(PairingCopy.spoken(copy.text))
             switch copy {
@@ -717,8 +746,6 @@ struct EmptyState: View {
                 EmptyView()
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(theme.bg.ignoresSafeArea())
     }
 
     /// The first session on a computer that has none, through the same call as New Session

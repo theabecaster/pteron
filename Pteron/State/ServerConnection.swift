@@ -1671,6 +1671,11 @@ final class ServerConnection: Identifiable {
     func windowAgent(_ w: WindowInfo) -> AgentKind? {
         w.allBlocks.lazy.compactMap { self.meta[$0.id]?.agentKind }.first
     }
+
+    /// An agent runs in one of the tab's panes, also one of a kind the app has no name for.
+    func windowHasAgent(_ w: WindowInfo) -> Bool {
+        w.allBlocks.contains { meta[$0.id]?.hasAgent == true }
+    }
 }
 
 extension ServerConnection: OutputSource {

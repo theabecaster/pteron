@@ -43,8 +43,8 @@ import Testing
             let toward: Color = p.isDark ? .black : .white
             same(c.canvas, hex(p.bg).mix(with: toward, by: p.isDark ? 0.28 : 0.08), "canvas \(p.appearance)")
             same(c.sidebar, hex(p.bg).mix(with: toward, by: p.isDark ? 0.18 : 0.04), "sidebar \(p.appearance)")
-            same(c.secondary, hex(p.fg).opacity(0.55), "secondary")
-            same(c.tertiary, hex(p.fg).opacity(0.35), "tertiary")
+            same(c.secondary, hex(p.fg).opacity(p.textContrast.secondary), "secondary")
+            same(c.tertiary, hex(p.fg).opacity(p.textContrast.tertiary), "tertiary")
             same(c.blocked, hex(p.ansi[3])); same(c.error, hex(p.ansi[1]))
             same(c.working, hex(p.ansi[4])); same(c.done, hex(p.ansi[2]))
             #expect(c.scheme == (p.isDark ? .dark : .light))
@@ -88,7 +88,7 @@ import Testing
             same(AgentGlyph.tint(kind: "codex", c), hex(p.fg))
             same(AgentGlyph.tint(kind: "gemini", c), hex(p.ansi[4]))
             for other in ["opencode", "amp", "aider", "cursor", "something-new"] { same(AgentGlyph.tint(kind: other, c), hex(p.ansi[5])) }
-            same(AgentGlyph.tint(kind: nil, c), hex(p.fg).opacity(0.55))
+            same(AgentGlyph.tint(kind: nil, c), c.secondary)
         }
     }
 

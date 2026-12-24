@@ -293,7 +293,7 @@ struct AboutPage: View {
                 return
             }
             guard let url = written else {
-                Notice.shared.show("Couldn't write the diagnostics file.")
+                Notice.shared.show(Messages.diagnosticsNotWritten)
                 return
             }
             shared = DiagnosticsShare(url: url)
