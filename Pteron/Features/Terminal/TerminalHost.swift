@@ -284,6 +284,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     var underPalette = false
     /// The setup guide lies over the app (`AppModel.guide`), as `PaneHostView` last said.
     private(set) var underGuide = false
+    /// The drawer is over the pane and put its keyboard away (`setUnderDrawer`).
+    private(set) var drawerTookKeyboard = false
     /// The app is the one in front, as its notifications last said (`appActiveChanged`).
     private var appActive = false
     /// The cover took the keyboard from a pane that showed only its key bar; it gets it back.
@@ -1218,7 +1220,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             holdsKeyboard: term.isFirstResponder || findFieldHoldingKeyboard != nil || composeHoldsKeyboard,
             hardwareKeyboard: hardwareKeyboard(),
             hadKeyboard: hadKeyboard, userHidKeyboard: userHidKeyboard,
-            sheetUp: covered || underGuide || KeyboardFocusPolicy.sheetUp(in: window),
+            sheetUp: covered || underGuide || drawerTookKeyboard || KeyboardFocusPolicy.sheetUp(in: window),
             holder: KeyboardFocusPolicy.holder(UIResponder.rexCurrentFirstResponder(), own: term, ownFields: ownFindFields))
     }
 
@@ -1296,7 +1298,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             // The palette showed this pane with the keyboard up: it takes it, as it was.
-            if self.isActive, self.window != nil, !self.term.isFirstResponder, !self.covered, !self.underGuide,
+            if self.isActive, self.window != nil, !self.term.isFirstResponder, !self.covered, !self.underGuide, !self.drawerTookKeyboard,
                !KeyboardFocusPolicy.sheetUp(in: self.window), let quiet = self.takeOwedKeyboard?(asked) {
                 self.setKeyboardQuiet(quiet)
                 _ = self.term.becomeFirstResponder()
@@ -1405,7 +1407,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             dimmed = covered
             refreshProgramFocus()
         }
-        coverMoved(covered: covered || underGuide)
+        coverMoved(covered: covered || underGuide || drawerTookKeyboard)
     }
 
     /// The setup guide came over the app, or went. It is no sheet, so UIKit dims nothing under
@@ -1416,9 +1418,38 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         refreshProgramFocus()
         // The sheet went first and the keyboard is on its way back: it waits for the guide too.
         if up, hadKeyboard { resignedUnderCover = true }
-        coverMoved(covered: dimmed || up)
+        coverMoved(covered: dimmed || up || drawerTookKeyboard)
         // A hardware keyboard may have come while the guide was up: the policy looks again.
         if !up { reclaimKeyboard() }
+    }
+
+    /// The sidebar slid over the pane as a drawer with the software keyboard up, or went
+    /// (`TerminalHostPool.setUnderDrawer`). The keyboard goes away for the drawer's rows and comes
+    /// back as it was, in the terminal, compose or find. `restore` false: another tab was picked,
+    /// and the keyboard stays down as after any tab switch. Text the keyboard is still composing
+    /// or dictating would be cut short, so then it stays up. The program isn't told: the pane
+    /// still shows beside the drawer.
+    func setUnderDrawer(_ up: Bool, restore: Bool = true) {
+        guard up != drawerTookKeyboard else { return }
+        if up {
+            guard isActive, keyboardUp || composeHoldsKeyboard || findFieldHoldingKeyboard == .accessory, !isComposingText else { return }
+            drawerTookKeyboard = true
+            coverMoved(covered: true)
+        } else {
+            drawerTookKeyboard = false
+            if !restore {
+                resignedUnderCover = false
+                finder?.fieldHadKeyboard = nil
+            }
+            coverMoved(covered: dimmed || underGuide)
+        }
+    }
+
+    /// The field with the keyboard holds text that isn't final: marked text or dictation.
+    private var isComposingText: Bool {
+        let holder = UIResponder.rexCurrentFirstResponder()
+        return (holder as? UITextInput)?.markedTextRange != nil || term.isDictating
+            || holder?.textInputMode?.primaryLanguage == "dictation"
     }
 
     /// Gives the keyboard up under a cover, and takes it back when the last one is gone.

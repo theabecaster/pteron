@@ -272,7 +272,7 @@ final class GoToModelTests: XCTestCase {
         let sections = GoToRanker.empty(items, scope: .commands, waiting: [], recents: [])
         let headers = sections.compactMap(\.header)
         let mac = MacPalette.groups.map(\.category)
-        XCTAssertEqual(headers, ["App", "Session", "Host", "Tab", "Pane", "Find", "View"])
+        XCTAssertEqual(headers, ["App", "Session", "Computer", "Tab", "Pane", "Find", "View"])
         XCTAssertEqual(headers.map { mac.firstIndex(of: $0)! }, headers.map { mac.firstIndex(of: $0)! }.sorted())
         let session = try XCTUnwrap(sections.first { $0.header == "Session" }).indices.map { items[$0].title }
         XCTAssertEqual(session, ["New Session", "Change Session…", "Next Session", "Rename Session…", "Close Session"],

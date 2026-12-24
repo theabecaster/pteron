@@ -605,7 +605,7 @@ struct FloatSheetView: View {
             .frame(maxHeight: .infinity)
             .overlay(alignment: .top) {
                 // The sheet's handle, as iOS draws one.
-                Capsule().fill(theme.chrome.tertiary.opacity(0.6)).frame(width: 36, height: 4).padding(.top, 5)
+                Capsule().fill(theme.chrome.mark.opacity(0.6)).frame(width: 36, height: 4).padding(.top, 5)
             }
             .contentShape(Rectangle())
             .gesture(grabberDrag(g))
@@ -734,7 +734,7 @@ private struct Dots: View {
             HStack(spacing: small ? 2 : 3) {
                 ForEach(0..<count, id: \.self) { i in
                     Capsule()
-                        .fill(i == index ? theme.fg : theme.chrome.tertiary)
+                        .fill(i == index ? theme.fg : theme.chrome.mark)
                         .frame(width: i == index ? (small ? 7 : 9) : (small ? 3 : 4), height: small ? 3 : 4)
                 }
             }

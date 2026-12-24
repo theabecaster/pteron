@@ -20,7 +20,7 @@ enum MacPalette {
         ("Session", ["session.new", "session.new.on_host", "session.switch", "session.select", "session.next",
                      "session.previous", "session.rename", "session.close", "session.undo_close", "session.refresh",
                      "session.collapse", "session.expand", "session.collapse_others"]),
-        ("Host", ["client.host.switch", "client.host.add", "client.host.remove", "client.host.disconnect",
+        ("Computer", ["client.host.switch", "client.host.add", "client.host.remove", "client.host.disconnect",
                   "client.host.connect", "client.host.forward_port"]),
         ("Tab", ["client.tab.new", "client.tab.close", "client.tab.close_others", "client.tab.rename", "client.tab.next",
                  "client.tab.previous", "client.tab.goto", "client.tab.overview", "client.tab.move",

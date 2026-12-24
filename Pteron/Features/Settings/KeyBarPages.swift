@@ -365,7 +365,7 @@ struct AddShortcutSheet: View {
         NavigationStack {
             SettingsList(theme: theme) {
                 Section {
-                    TextField("Label", text: $label, prompt: Text(shownLabel.isEmpty ? "Label" : shownLabel))
+                    TextField("Label", text: $label, prompt: Text(shownLabel.isEmpty ? "Label" : shownLabel).foregroundStyle(theme.chrome.tertiary))
                     Picker("Sends", selection: $kind) {
                         ForEach(Kind.allCases) { Text($0.title).tag($0) }
                     }

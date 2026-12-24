@@ -455,6 +455,12 @@ final class TerminalHostPool {
         for host in hosts.values { host.setCovered(c, softwareKeyboard: softwareKeyboard) }
     }
 
+    /// The sidebar's drawer came over the panes with the software keyboard up, or went
+    /// (`TerminalHost.setUnderDrawer`).
+    func setUnderDrawer(_ up: Bool, restore: Bool = true) {
+        for host in hosts.values { host.setUnderDrawer(up, restore: restore) }
+    }
+
     /// A keyboard the palette owes the pane it showed (`owe`): shown or quiet, until it expires.
     @ObservationIgnored private var owed: (key: Key, quiet: Bool, until: CFTimeInterval)?
     @ObservationIgnored private var owedExpiry: DispatchWorkItem?

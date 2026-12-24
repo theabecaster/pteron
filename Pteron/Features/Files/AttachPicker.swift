@@ -133,7 +133,7 @@ final class AttachPicker: NSObject, PHPickerViewControllerDelegate, UIDocumentPi
                                didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
         picker.dismiss(animated: true)
         guard let image = info[.originalImage] as? UIImage else {
-            Notice.shared.show("Couldn't keep the photo.")
+            Notice.shared.show(Messages.photoLost)
             return
         }
         let name = UploadName.stamped("Photo", at: Date(), ext: "jpg")
@@ -146,7 +146,7 @@ final class AttachPicker: NSObject, PHPickerViewControllerDelegate, UIDocumentPi
                       let f = try? FileStaging.stage(data: data, as: name) else { return nil }
                 return prepare(f)
             }.value
-            guard let result else { return Notice.shared.show("Couldn't keep the photo.") }
+            guard let result else { return Notice.shared.show(Messages.photoLost) }
             self.onPicked?([result])
         }
     }

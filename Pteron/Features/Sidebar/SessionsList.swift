@@ -172,7 +172,7 @@ struct SessionsList: View {
                     .modifier(SidebarStackRow(theme: theme, selected: selected, selectionLeading: SidebarMetrics.tabLeading))
                     .modifier(SidebarSwipe(id: row.id, trailing: [
                         SwipeAction(title: "Close", symbol: "xmark", tint: theme.chrome.error) {
-                            actions.closeTab(target, hasAgent: server.windowAgent(w) != nil, panes: w.allBlocks.count)
+                            actions.closeTab(target, hasAgent: server.windowHasAgent(w), panes: w.allBlocks.count)
                         },
                         SwipeAction(title: "Rename", symbol: "pencil", tint: theme.chrome.secondary) {
                             actions.rename(target, current: w.label)
@@ -604,7 +604,7 @@ struct TabRow: View, Equatable {
         #endif
         let server = server, w = window, sid = sessionID, actions = actions
         let target = SidebarActions.Target(server: server, sessionID: sid, windowID: w.id, label: w.label)
-        let close = { actions.closeTab(target, hasAgent: server.windowAgent(w) != nil, panes: w.allBlocks.count) }
+        let close = { actions.closeTab(target, hasAgent: server.windowHasAgent(w), panes: w.allBlocks.count) }
         let rename = { actions.rename(target, current: w.label) }
         let open = {
             model.select(server, session: sid, window: w.id)
