@@ -324,6 +324,45 @@ final class NavigationSwitchTests: XCTestCase {
         XCTAssertEqual(try paneMinY(), rest, "the strip is back")
     }
 
+    /// Split tabs in a window the keyboard leaves almost nothing of, in both modes: every height
+    /// draws. A pane whose share was smaller than its padding was placed at infinity, and Core
+    /// Animation raised on its clip.
+    func testASplitTabDrawsAtEveryHeightTheKeyboardLeaves() async throws {
+        let (model, s) = model()
+        for (direction, second) in [("horizontal", [0.5, 0, 0.5, 1]), ("vertical", [0, 0.5, 1, 0.5])] {
+            let first = direction == "horizontal" ? [0, 0, 0.5, 1] : [0, 0, 1, 0.5]
+            let layout: JSONObject = ["rect": [0, 0, 1, 1], "split": [
+                "split_id": "s", "direction": direction, "ratio": 0.5,
+                "before": ["rect": first, "block_id": "a"] as JSONObject,
+                "after": ["rect": second, "block_id": "b"] as JSONObject] as JSONObject]
+            let blocks = ["a", "b"].map { id -> JSONObject in
+                ["block_id": id, "creator_name": "com.superlogical.terminal", "label": "shell"]
+            }
+            let tiled: JSONObject = ["kind": "tiled", "layer_id": "l", "bounds": [0, 0, 1, 1], "blocks": blocks, "layout": layout]
+            s.views = ["work": SessionView(["revision": 2, "session_id": "work", "label": "work", "active_window_id": "w0",
+                                            "windows": [["window_id": "w0", "label": "api", "focused_block_id": "a",
+                                                         "layers": [tiled]] as JSONObject]])]
+            for navigation in [NavigationStyle.sidebar, .tabs] {
+                prefs.navigation = navigation
+                let screen = WindowScreen(server: s, sessionID: "work", windowID: "w0", mode: .wide(), sidebarVisible: .constant(false))
+                    .environment(\.keyboardRoom, 300)
+                    .environment(model).environment(prefs).environment(TerminalHostPool())
+                let host = UIHostingController(rootView: screen)
+                host.safeAreaRegions = []
+                window.frame = CGRect(x: 0, y: 0, width: 900, height: 420)
+                window.rootViewController = host
+                window.makeKeyAndVisible()
+                await settle()
+                for height in stride(from: 80, through: 0, by: -2) {
+                    window.frame.size.height = CGFloat(height)
+                    await settle(3)
+                    CATransaction.flush()
+                }
+                XCTAssertNotNil(terminal(in: host.view), "\(direction) \(navigation): the panes are on screen")
+            }
+        }
+    }
+
     /// A title change in one tab draws that tab's chip again, and neither the strip nor the
     /// other chips.
     func testATitleChangeDrawsOnlyItsChip() async throws {

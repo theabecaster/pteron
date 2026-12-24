@@ -84,7 +84,7 @@ struct StripRoutes {
         case .rename:
             dialogs.rename(target, current: window.label)
         case .close:
-            if let ask = CloseTabAsk.decide(panes: window.allBlocks.count, agent: server.windowAgent(window) != nil) {
+            if let ask = CloseTabAsk.decide(panes: window.allBlocks.count, agent: server.windowHasAgent(window)) {
                 dialogs.closingTabAsk = ask
                 dialogs.closingTab = target
             } else {
@@ -93,7 +93,7 @@ struct StripRoutes {
         case .closeOthers:
             let others = ids.filter { $0 != tab }
             guard !others.isEmpty else { return }
-            let agent = others.contains { id in server.views[session]?.window(id).map { server.windowAgent($0) != nil } ?? false }
+            let agent = others.contains { id in server.views[session]?.window(id).map { server.windowHasAgent($0) } ?? false }
             dialogs.closingOthers = .init(target: target, tabs: others, agent: agent)
         case .moveLeft, .moveRight:
             guard server.capabilities.paneSupport.has(.moveTab),

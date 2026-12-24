@@ -273,6 +273,20 @@ struct AppShortcutTests {
         #expect(s.title == "Show/Hide Sidebar")
     }
 
+    @Test func theSettingsItemHasWhatTheKeymapHasOnCmdComma() throws {
+        let action = #selector(UIResponder.selectAll(_:))
+        let item = try #require(AppShortcuts.settingsItem(AppShortcuts.list(KeyDefaults.resolved), action: action) as? UIKeyCommand)
+        #expect(item.input == "," && item.modifierFlags == .command && item.title == "Settings…")
+        // Nothing on ⌘,: the item stays, so the system's doesn't, and has no key.
+        let none = AppShortcuts.settingsItem([], action: action)
+        #expect(!(none is UIKeyCommand) && none.title == "Settings…")
+        // init.lua puts something else there: the item runs that.
+        let rebound = [KeyBinding(chord: KeyChord(spelling: "cmd+,")!, action: "client.tab.new", args: nil)] + KeyDefaults.resolved
+        let list = AppShortcuts.list(rebound)
+        #expect(AppShortcuts.settingsItem(list, action: action).title == list.first(where: AppShortcuts.isSettingsKey)?.title)
+        #expect(list.first(where: AppShortcuts.isSettingsKey)?.command != .settings)
+    }
+
     @Test func onlyAppCommandsAndOneShortcutPerKey() {
         let list = AppShortcuts.list(KeyDefaults.resolved)
         // Keys a pane handles (send a key, jump to a prompt) need a pane.

@@ -40,6 +40,17 @@ enum AppShortcuts {
         return out
     }
 
+    /// Whether the shortcut is on ⌘,, the key of the system's own Settings item.
+    static func isSettingsKey(_ s: AppShortcut) -> Bool { s.key == "," && s.modifiers == .command }
+
+    /// The item that takes the place of the system's Settings item, which opens the Settings app:
+    /// what the keymap has on ⌘,, or Settings without a key when ⌘, is not an app command.
+    @MainActor
+    static func settingsItem(_ list: [AppShortcut], action: Selector) -> UICommand {
+        guard let s = list.first(where: isSettingsKey) else { return UICommand(title: "Settings…", action: action) }
+        return UIKeyCommand(title: s.title, action: action, input: ",", modifierFlags: .command)
+    }
+
     static func keyEquivalent(_ c: KeyChord) -> KeyEquivalent? {
         var k = c.key
         if c.isPhysical {
@@ -75,41 +86,28 @@ enum AppShortcuts {
     }
 }
 
-/// The app's menu: the keymap's app commands, and no system Settings item.
+/// The app's menu: the keymap's app commands. The one on ⌘, is not here: SwiftUI on iOS 27 leaves
+/// the system's Settings item in place whatever `CommandGroup(replacing: .appSettings)` holds,
+/// and drops a second item with its key, so `AppDelegate.buildMenu` puts that one in.
 struct AppShortcutCommands: Commands {
     let model: AppModel
 
     var body: some Commands {
-        let all = AppShortcuts.list(bindings, panes: keymap?.panes ?? .none)
-        // The system's own Settings item takes ⌘, before any responder sees the key, and opens the
-        // Settings app. Ours replaces it: the item must not be empty, or the system's stays and a
-        // second ⌘, in the menu conflicts with it.
-        CommandGroup(replacing: .appSettings) {
-            let settings = all.filter { $0.command == .settings }
-            if settings.isEmpty {
-                Button("Settings…") { run(.settings) }
-            } else {
-                items(settings)
+        CommandMenu(Brand.appName) {
+            ForEach(Self.list(model).filter { !AppShortcuts.isSettingsKey($0) }) { s in
+                Button(s.title) { Self.run(s.command, model) }
+                    .keyboardShortcut(s.key, modifiers: s.modifiers)
             }
         }
-        CommandMenu(Brand.appName) {
-            items(all.filter { $0.command != .settings })
-        }
     }
 
-    private func items(_ list: [AppShortcut]) -> some View {
-        ForEach(list) { s in
-            Button(s.title) { run(s.command) }
-                .keyboardShortcut(s.key, modifiers: s.modifiers)
-        }
+    /// The shortcuts of the server on screen, else the first server's, else the built-in defaults.
+    static func list(_ model: AppModel) -> [AppShortcut] {
+        let keymap = (model.current?.server ?? model.servers.first)?.keymap
+        return AppShortcuts.list(keymap?.bindings ?? KeyDefaults.resolved, panes: keymap?.panes ?? .none)
     }
 
-    /// The keymap of the server on screen, else the first server's, else the built-in defaults.
-    private var bindings: [KeyBinding] { keymap?.bindings ?? KeyDefaults.resolved }
-
-    private var keymap: KeymapStore? { (model.current?.server ?? model.servers.first)?.keymap }
-
-    private func run(_ command: RexCommand) {
+    static func run(_ command: RexCommand, _ model: AppModel) {
         // The palette's own keys reach it first, from its field too: the same key closes it,
         // another palette key switches its scope. Every other menu key waits until it closes.
         if model.goTo != nil {

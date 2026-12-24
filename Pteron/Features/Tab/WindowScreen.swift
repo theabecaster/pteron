@@ -1432,10 +1432,13 @@ enum PaneLayout {
     /// the area's bottom edge runs `reach` further, under the home indicator (`PaneBottom`); the
     /// splits themselves stay proportional to the area.
     static func split(_ r: CGRect, in size: CGSize, reach: CGFloat = 0) -> CGRect {
-        let frame = CGRect(x: r.minX * size.width, y: r.minY * size.height, width: r.width * size.width, height: r.height * size.height)
-            .insetBy(dx: splitPadding, dy: splitPadding)
+        // Not `insetBy`: it gives a pane smaller than its padding the null rect, whose origin is
+        // infinite, and a view placed there raises in Core Animation. The keyboard can leave the
+        // area only a few points high.
         let below = onBottomEdge(r) ? max(reach, 0) : 0
-        return CGRect(x: frame.minX, y: frame.minY, width: max(frame.width, 10), height: max(frame.height, 10) + below)
+        return CGRect(x: r.minX * size.width + splitPadding, y: r.minY * size.height + splitPadding,
+                      width: max(r.width * size.width - splitPadding * 2, 10),
+                      height: max(r.height * size.height - splitPadding * 2, 10) + below)
     }
 
     /// The normalized rect reaches the bottom of its area.
