@@ -705,27 +705,27 @@ final class BrowserKeyboardTests: XCTestCase {
     }
 
     /// Once the cover's own hand-back has run, the browser's is a no-op: the responder that holds
-    /// the keyboard is not asked again, so the keyboard moves once.
+    /// the keyboard is not asked again, so the keyboard moves once. Seen at the terminal's own
+    /// gains and losses: iOS goes on moving the keyboard's frame by itself for a while (its
+    /// suggestions row comes and goes), late on a busy machine.
     func testTheHandBackAfterTheCoversIsANoOp() async throws {
         hardware = false
         let (host, _) = makeHost()
         host.focusKeyboard()
         try XCTSkipUnless(host.term.isFirstResponder, "the test host gave no first responder")
-        var changes = 0
-        let watch = NotificationCenter.default.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { changes += 1 }
-        }
-        defer { NotificationCenter.default.removeObserver(watch) }
+        var moves: [Bool] = []
+        let hook = host.term.keyboardFocusHook
+        host.term.keyboardFocusHook = { moves.append($0); hook?($0) }
         let record = KeyboardRecord.capture(host)
         host.coverChanged(covered: true)
         host.coverChanged(covered: false)
         let back = await eventually { host.term.isFirstResponder }
         XCTAssertTrue(back)
-        try? await Task.sleep(nanoseconds: 300_000_000)
-        let afterCover = changes
+        XCTAssertEqual(moves, [false, true], "given up once, taken back once")
+        let accessory = host.term.inputAccessoryView
         host.retakeKeyboard(record)
-        try? await Task.sleep(nanoseconds: 300_000_000)
-        XCTAssertEqual(changes, afterCover, "no second keyboard move")
+        XCTAssertEqual(moves, [false, true], "no second keyboard move")
+        XCTAssertTrue(host.term.inputAccessoryView === accessory)
         XCTAssertEqual(KeyboardRecord.capture(host), record)
     }
 

@@ -40,6 +40,9 @@ final class KeyboardFocusHostTests: XCTestCase {
         }
     }
 
+    /// Blocks the main thread for longer than a pane may claim the keyboard it had (a second).
+    private func stall() { Thread.sleep(forTimeInterval: 1.1) }
+
     /// The first responders among the hosts' terminals.
     private func holders(_ hosts: [TerminalHost]) -> [Int] {
         hosts.indices.filter { hosts[$0].term.isFirstResponder }
@@ -281,6 +284,57 @@ final class KeyboardFocusHostTests: XCTestCase {
             a.isActive = false
             a.removeFromSuperview()
         }
+    }
+
+    /// The main thread stalls for longer than a pane may claim the keyboard it had, right as the
+    /// cover goes: the pane still gets it back, and only what it had.
+    func testAStallAsTheCoverGoesDoesNotCostThePaneItsKeyboard() async throws {
+        hardware = false
+        let a = makeHost()
+        a.isActive = true
+        a.focusKeyboard()
+        try XCTSkipUnless(a.term.isFirstResponder, "the test host gave no first responder")
+        a.coverChanged(covered: true)
+        XCTAssertFalse(a.term.isFirstResponder)
+        a.coverChanged(covered: false)
+        stall()
+        await settle()
+        XCTAssertTrue(a.term.isFirstResponder)
+        XCTAssertFalse(a.keyboardQuiet)
+
+        // The user hides the keyboard: a cover and the same stall bring nothing up.
+        a.hideKeyboard()
+        XCTAssertFalse(a.term.isFirstResponder)
+        a.coverChanged(covered: true)
+        a.coverChanged(covered: false)
+        stall()
+        await settle()
+        XCTAssertFalse(a.term.isFirstResponder)
+    }
+
+    /// The same stall as the drawer closes: on the same tab the keyboard comes back; with another
+    /// tab picked it stays down, in the pane that was left and in the one that shows.
+    func testAStallAsTheDrawerClosesKeepsWhatTheDrawerDecided() async throws {
+        hardware = false
+        let a = makeHost(), b = makeHost()
+        a.isActive = true
+        a.focusKeyboard()
+        try XCTSkipUnless(a.term.isFirstResponder, "the test host gave no first responder")
+        a.setUnderDrawer(true)
+        XCTAssertFalse(a.term.isFirstResponder)
+        a.setUnderDrawer(false)
+        stall()
+        await settle()
+        XCTAssertTrue(a.term.isFirstResponder)
+
+        a.setUnderDrawer(true)
+        XCTAssertFalse(a.term.isFirstResponder)
+        a.setUnderDrawer(false, restore: false)
+        a.isActive = false
+        b.isActive = true
+        stall()
+        await settle()
+        XCTAssertEqual(holders([a, b]), [])
     }
 
     func testTheTintDimmingOfASheetIsWhatCoversAPane() async throws {

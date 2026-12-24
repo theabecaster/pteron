@@ -170,27 +170,28 @@ final class GoToCenter {
     func close(_ hand: HandBack = .stay) {
         guard let s = model.goTo else { return }
         s.finish()
-        var owed = false
+        var owed: (key: TerminalHostPool.Key, quiet: Bool)?
         switch hand {
         case .stay:
             // The terminal takes the keyboard from the field directly: no second frame change.
             if let r = record, let host = pool?.host(for: r.key) { host.retakeKeyboard(r.record) }
         case .other(let key):
             if let r = record, r.key != key, let quiet = Self.owedQuiet(r.record) {
-                pool?.owe(key, quiet: quiet)
-                owed = true
+                owed = (key, quiet)
             } else if let r = record, let host = pool?.host(for: r.key) {
                 host.retakeKeyboard(r.record)
             }
         }
         let window = s.field?.window ?? Self.keyWindow()
         if let f = s.field, f.isFirstResponder { _ = f.resignFirstResponder() }
+        // Its time runs from here: letting the keyboard go can take long on a slow phone.
+        if let owed { pool?.owe(owed.key, quiet: owed.quiet) }
         record = nil
         model.goTo = nil
         // After the hand-back: a find field that has the keyboard again keeps its hold.
         FitHoldDeferral.set(false, in: window)
         // An owed keyboard ends the hold once a pane takes it, or it runs out.
-        if !owed { padHold.release() }
+        if owed == nil { padHold.release() }
     }
 
     /// Whether a pane given the keyboard from `record` takes it quietly; nil when none was up.

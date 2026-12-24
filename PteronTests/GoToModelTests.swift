@@ -849,6 +849,20 @@ final class GoToModelTests: XCTestCase {
         return field
     }
 
+    /// On a busy machine iOS can put the keyboard away by itself, right after a quick change of
+    /// holders: its keyboard service makes the pane let go. Says whether that is how `host` lost
+    /// it last. Under another name in a later iOS a test would fail, not hide a loss.
+    private func watchForIOSHiding(_ host: TerminalHost) -> () -> Bool {
+        final class Seen { var hidden = false }
+        let seen = Seen()
+        let hook = host.term.keyboardFocusHook
+        host.term.keyboardFocusHook = { focused in
+            seen.hidden = !focused && Thread.callStackSymbols.contains { $0.contains("_UIRemoteKeyboards") }
+            hook?(focused)
+        }
+        return { seen.hidden }
+    }
+
     func testTheKeyboardComesBackAsItWas() async throws {
         for quiet in [false, true] {
             let m = model()
@@ -860,9 +874,14 @@ final class GoToModelTests: XCTestCase {
             let field = openOnA(m, r)
             XCTAssertTrue(field.isFirstResponder)
             XCTAssertFalse(r.a.term.isFirstResponder)
+            let hiddenByIOS = watchForIOSHiding(r.a)
             m.palette.close()
-            await settle()
+            // In the same turn: the pane takes it from the field directly.
             XCTAssertTrue(r.a.term.isFirstResponder, "quiet \(quiet)")
+            XCTAssertEqual(r.a.keyboardQuiet, quiet)
+            XCTAssertFalse(field.isFirstResponder)
+            await settle()
+            XCTAssertTrue(r.a.term.isFirstResponder || hiddenByIOS(), "it keeps it, quiet \(quiet)")
             XCTAssertEqual(r.a.keyboardQuiet, quiet)
             XCTAssertFalse(field.isFirstResponder)
             r.window.isHidden = true
@@ -891,12 +910,13 @@ final class GoToModelTests: XCTestCase {
         await settle()
         try XCTSkipUnless(r.a.term.isFirstResponder, "the test host gave no first responder")
         _ = openOnA(m, r)
+        let hiddenByIOS = watchForIOSHiding(r.b)
         m.palette.close(.other(r.keyB))
         // The new pane becomes the active one, as the tab switch makes it.
         r.a.isActive = false
         r.b.isActive = true
         await settle()
-        XCTAssertTrue(r.b.term.isFirstResponder)
+        XCTAssertTrue(r.b.term.isFirstResponder || hiddenByIOS())
         XCTAssertFalse(r.a.term.isFirstResponder)
         XCTAssertFalse(r.b.keyboardQuiet)
         // Owed once: the next time A becomes active it doesn't take one unasked.
@@ -907,6 +927,28 @@ final class GoToModelTests: XCTestCase {
         XCTAssertFalse(r.a.term.isFirstResponder)
         r.window.isHidden = true
     }
+
+    /// The main thread stalls past the owed keyboard's time after the new pane asked for it: the
+    /// pane still gets it.
+    func testAStallAfterAPickDoesNotCostThePaneItsKeyboard() async throws {
+        let m = model()
+        let r = try hostRig()
+        r.a.isActive = true
+        r.a.retakeKeyboard(.shown)
+        await settle()
+        try XCTSkipUnless(r.a.term.isFirstResponder, "the test host gave no first responder")
+        _ = openOnA(m, r)
+        let hiddenByIOS = watchForIOSHiding(r.b)
+        m.palette.close(.other(r.keyB))
+        r.a.isActive = false
+        r.b.isActive = true
+        stall(TerminalHostPool.owedLifetime + 0.1)
+        await settle()
+        XCTAssertTrue(r.b.term.isFirstResponder || hiddenByIOS())
+        r.window.isHidden = true
+    }
+
+    private func stall(_ seconds: TimeInterval) { Thread.sleep(forTimeInterval: seconds) }
 
     func testAnOwedKeyboardRunsOut() async throws {
         let pool = TerminalHostPool()

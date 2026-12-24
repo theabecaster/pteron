@@ -298,7 +298,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     var onKeyPress: (() -> Void)?
     /// The keyboard the palette owes this pane, taken once (`TerminalHostPool.owe`): whether
     /// quietly, or nil when none is owed here.
-    var takeOwedKeyboard: (() -> Bool?)?
+    var takeOwedKeyboard: ((_ asked: CFTimeInterval) -> Bool?)?
     /// A key ran a Lua or block action here (name, title). Returns what to call when its
     /// `client.action` answers. The palette keeps the run, so a question it asks shows here.
     var onServerRun: ((String, String) -> (@MainActor (Bool) -> Void)?)?
@@ -1289,17 +1289,25 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // Cheap checks first: this runs for every pane on every notification. The pane's own find
         // field holding the keyboard counts as holding it.
         guard isActive, window != nil, !term.isFirstResponder, findFieldHoldingKeyboard == nil, !composeHoldsKeyboard else { return }
+        // The time a pane has to take a keyboard (`hadKeyboard`, one owed by the palette) ends at
+        // the ask, not at the turn below: a main thread that stalls in between must not cost the
+        // pane its keyboard. `hadSince` is nil when it had none.
+        let asked = CACurrentMediaTime()
+        let hadSince = hadKeyboard ? movedWithKeyboardAt : nil
         // Later: the view may still be on its way into the window, or the app into the foreground.
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             // The palette showed this pane with the keyboard up: it takes it, as it was.
             if self.isActive, self.window != nil, !self.term.isFirstResponder, !self.covered, !self.underGuide, !self.drawerTookKeyboard,
-               !KeyboardFocusPolicy.sheetUp(in: self.window), let quiet = self.takeOwedKeyboard?() {
+               !KeyboardFocusPolicy.sheetUp(in: self.window), let quiet = self.takeOwedKeyboard?(asked) {
                 self.setKeyboardQuiet(quiet)
                 _ = self.term.becomeFirstResponder()
                 return
             }
-            guard KeyboardFocusPolicy.takesKeyboard(self.keyboardSituation) else { return }
+            var situation = self.keyboardSituation
+            // Unless this pane has held the keyboard since: that sets the time anew.
+            if let hadSince, hadSince == self.movedWithKeyboardAt { situation.hadKeyboard = true }
+            guard KeyboardFocusPolicy.takesKeyboard(situation) else { return }
             if afterMove, !self.moveRetakes.allows(at: CACurrentMediaTime()) {
                 // The layout keeps moving this pane as it takes the keyboard: leave the keyboard down.
                 self.movedWithKeyboardAt = -10
@@ -1307,7 +1315,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             }
             // A fold moved the pane while its overlay find field had the keyboard: the field gets it back.
             if afterMove, self.findRetakesAfterMove() { return }
-            self.setKeyboardQuiet(KeyboardFocusPolicy.takesQuietly(self.keyboardSituation))
+            self.setKeyboardQuiet(KeyboardFocusPolicy.takesQuietly(situation))
             _ = self.term.becomeFirstResponder()
         }
     }
