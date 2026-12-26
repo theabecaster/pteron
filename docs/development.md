@@ -111,7 +111,7 @@ covers the layers, the data flow and where new code goes. The other documents:
 used.
 
 - `build`: RexKit and RexGlance tests, the engine build and the app tests, on GitHub's `xcode-27`
-  macOS runner (Xcode 27.2), for every push to main, pull request and manual run. The built engine
+  macOS runner (Xcode 27.2), for every push to main or dev, pull request and manual run. The built engine
   is cached, keyed on its pins and patches, so it builds again only when they change.
 - `helper`: the brand check and `cargo test` on GitHub's Linux runner.
 - `helper-windows`: `cargo test` and the self-test of Windows's installer

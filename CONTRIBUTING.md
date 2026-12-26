@@ -3,6 +3,9 @@
 Issues and pull requests are welcome. [docs/development.md](docs/development.md) explains how to
 build and test the project, and [AGENTS.md](AGENTS.md) has the full working guide.
 
+Start from the `dev` branch and open pull requests against it. `main` holds what is on the App
+Store and changes only at a release.
+
 ## Licence of contributions
 
 By submitting a contribution (code, documentation or anything else) you agree that:

@@ -18,9 +18,12 @@ video is in the repository at [docs/media/pteron-demo.mp4](docs/media/pteron-dem
 
 ## Get it
 
-Join the public beta on TestFlight: https://testflight.apple.com/join/zf8heFAX
+- **App Store:** [Download Pteron](https://apps.apple.com/app/id6835558559). This is the released version, and the one to
+  get if you're not sure.
+- **TestFlight:** [Join the public beta](https://testflight.apple.com/join/zf8heFAX) to get the next version early. Open the link on
+  your iPhone or iPad; it installs TestFlight first if you don't have it.
 
-Open the link on your iPhone. It installs TestFlight first if you don't have it.
+Both are the same app, so installing one replaces the other and keeps your computers and settings.
 
 ## Set up
 

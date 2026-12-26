@@ -55,6 +55,21 @@ lines, then deletes the simulator and `build/` (only its own folders there when 
 before). When a step fails it copies the two logs to a temporary folder first, prints the path,
 and exits 1.
 
+## Branches
+
+| Branch | Holds |
+| --- | --- |
+| `main` | What is on the App Store, and the docs of the Beacon that is live. The default branch. |
+| `dev` | What is on TestFlight, and the work after it. `MARKETING_VERSION` in `project.yml` is already the next version. |
+| `release/<version>` | The exact commit a store version was built from, for looking back or a hotfix. |
+
+- Work branches start from `dev` and merge into `dev`. TestFlight builds come from `dev`.
+- When a version goes live on the App Store: create `release/<version>` at the commit of its
+  build, merge that commit into `main`, then raise `MARKETING_VERSION` on `dev`.
+- A change made on `main` itself (a link, a doc) is merged back into `dev` right away.
+- `main` and `dev` can't be deleted or force-pushed, and take changes through a reviewed pull
+  request with CI passing. Only the owner's account can bypass that.
+
 ## TestFlight
 
 ```sh
@@ -64,7 +79,7 @@ scripts/testflight.sh notes.txt --dry-run     # print the steps; changes nothing
 ```
 
 `scripts/testflight.sh <notes-file> [--build N] [--skip-upload] [--dry-run]` makes the whole
-release, from the checkout it is in (normally main, committed):
+release, from the checkout it is in (normally dev, committed):
 
 1. It loads `.asc.env` from the main checkout (`ASC_ENV` overrides; a worktree finds it through the
    shared repository) and prints none of it.
@@ -97,18 +112,18 @@ ssh <build host> "sudo launchctl asuser \$(id -u) sudo -u \$USER zsh -lc '~/rexd
 ```
 
 Or upload from GitHub's machines, when the build Macs are busy: the workflow `TestFlight`
-(`.github/workflows/testflight.yml`) archives main and uploads it, then step 3 on finishes it.
-Push main first and let CI's tests pass for that commit; the workflow runs no tests.
+(`.github/workflows/testflight.yml`) archives dev and uploads it, then step 3 on finishes it.
+Push dev first and let CI's tests pass for that commit; the workflow runs no tests.
 
 ```sh
-gh workflow run testflight.yml --ref main -f build=<build>
+gh workflow run testflight.yml --ref dev -f build=<build>
 gh run watch <run id> --exit-status
 scripts/testflight.sh notes.txt --skip-upload --build <build>
 ```
 
 - It signs with the App Store Connect API key (`ASC_AUTH_KEY`, `ASC_AUTH_KEY_ID` and
   `ASC_AUTH_ISSUER` for `ship-macdesk.sh`), held in the secrets of the repository's `testflight`
-  environment. GitHub gives that environment's secrets to runs on main only, so pull requests,
+  environment. GitHub gives that environment's secrets to runs on dev only, so pull requests,
   forks and other branches never reach the key. Nothing prints it, and the runner deletes it.
 - It is started by hand only, and one runs at a time.
 
@@ -187,7 +202,8 @@ in the environment (`source .asc.env`; the file is gitignored) and reads the key
 
 ## App Store
 
-A store release needs, beyond a TestFlight build:
+The store page is https://apps.apple.com/app/id6835558559 and the public beta is
+https://testflight.apple.com/join/zf8heFAX. A store release needs, beyond a TestFlight build:
 
 - **Privacy manifests.** Each target carries its own `PrivacyInfo.xcprivacy`, picked up from its
   folder by project.yml and copied to its bundle's root: `Pteron/Resources/`, `PteronWidgets/`,

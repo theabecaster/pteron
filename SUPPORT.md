@@ -5,6 +5,7 @@ in to the same Tailscale account as your iPhone or iPad.
 
 ## Get started
 
+- Get Pteron from the [App Store](https://apps.apple.com/app/id6835558559), or [join the beta on TestFlight](https://testflight.apple.com/join/zf8heFAX).
 - [Set up](README.md#set-up) walks through Tailscale, Rex and adding a computer. In the app,
   **Setup Guide** in Settings → About opens the same checklist again.
 - [Notifications](README.md#notifications) explains Pteron Beacon, which sends you a notification
