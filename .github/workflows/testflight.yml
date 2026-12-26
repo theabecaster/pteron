@@ -1,7 +1,7 @@
 name: TestFlight
 
-# Archives main and uploads it to App Store Connect on GitHub's machines, so a release doesn't wait
-# for a busy build Mac. Started by hand only (`gh workflow run testflight.yml --ref main -f
+# Archives dev and uploads it to App Store Connect on GitHub's machines, so a release doesn't wait
+# for a busy build Mac. Started by hand only (`gh workflow run testflight.yml --ref dev -f
 # build=<n>`); scripts/testflight.sh --skip-upload --build <n> then sets the notes, waits for
 # review and adds the build to the testers' group (docs/release.md, TestFlight).
 on:
@@ -21,8 +21,8 @@ concurrency:
 jobs:
   upload:
     # The App Store Connect key lives only in the testflight environment's secrets, which GitHub
-    # hands to runs on main alone. Pull requests, forks and other branches never reach them.
-    if: github.ref == 'refs/heads/main'
+    # hands to runs on dev alone. Pull requests, forks and other branches never reach them.
+    if: github.ref == 'refs/heads/dev'
     environment: testflight
     runs-on: xcode-27
     timeout-minutes: 60
@@ -35,7 +35,7 @@ jobs:
         run: |
           sudo xcode-select -s /Applications/Xcode_27.2.app
           xcodebuild -version
-      # The same cache as ci.yml's, so main's test run has usually built the framework already.
+      # The same cache as ci.yml's, so dev's test run has usually built the framework already.
       - name: Restore the Ghostty framework
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:

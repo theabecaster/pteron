@@ -151,9 +151,11 @@ cargo test --manifest-path Relay/Cargo.toml       # helper: push policy, payload
   workflow, for when the build Macs are busy).
 - CI (`.github/workflows/ci.yml`) runs RexKit, RexGlance and app tests on GitHub's `xcode-27` runner
   (job `build`), the brand check and `cargo test` on Linux (job `helper`), and `cargo test` and
-  install.ps1's test on Windows (job `helper-windows`), for pushes to main and pull requests.
+  install.ps1's test on Windows (job `helper-windows`), for pushes to main and dev and pull requests.
   Fork pull requests run only after the owner approves them. The owner and their agents may merge
-  straight to main (admin bypass) after building and testing locally; don't wait on CI.
+  straight to dev (admin bypass) after building and testing locally; don't wait on CI.
+- Branches: work starts from `dev` and merges into it (docs/release.md, Branches). `main` holds
+  what is on the App Store; it changes only when a version goes live there.
 
 ## Debug launch arguments
 
@@ -227,7 +229,7 @@ shell.
   `observeConnected` instead of polling.
 - Other sessions work in parallel worktrees. Keep diffs to what the task needs; move files with `git mv`.
 - Put worktrees in the repository's `.claude/worktrees/<name>` (gitignored), never beside the
-  checkout or in the home folder: `git worktree add .claude/worktrees/<name> -b <branch> main`.
+  checkout or in the home folder: `git worktree add .claude/worktrees/<name> -b <branch> dev`.
   Remove a worktree and its branch once the branch is merged or dropped.
 - Commits: imperative subject, plain message, no AI attribution or trailers.
 - Clean up what you create: simulators (`xcrun simctl delete <id>`), `build/`, `.build/`,

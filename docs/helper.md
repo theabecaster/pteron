@@ -4,6 +4,9 @@ Pteron Beacon sends your phone a notification while the Pteron app is closed: wh
 needs you, finishes, or a terminal asks for attention. Install it on each computer that runs a Rex
 server. It needs no account and no key, and it keeps itself up to date.
 
+Don't have the app yet? Get Pteron from the [App Store](https://apps.apple.com/app/id6835558559), or
+[join the beta on TestFlight](https://testflight.apple.com/join/zf8heFAX).
+
 Works with Rex by Superlogical. Not affiliated.
 
 ## From the phone
