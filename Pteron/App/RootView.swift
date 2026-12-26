@@ -205,7 +205,7 @@ struct RootView: View {
                     .environment(\.horizontalSizeClass, sim.horizontal)
                     .environment(\.verticalSizeClass, sim.vertical)
                     .overlay(alignment: .topLeading) {
-                        if let d = sim.division {
+                        if let d = sim.division, !DuoSimulation.plain {
                             Path { p in
                                 if d.isVertical {
                                     p.move(to: CGPoint(x: d.frame.midX, y: 0))
@@ -219,7 +219,7 @@ struct RootView: View {
                             .allowsHitTesting(false)
                         }
                     }
-                    .border(Color.gray)
+                    .border(DuoSimulation.plain ? .clear : .gray)
                 Spacer(minLength: 0)
             }
         }

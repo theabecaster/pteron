@@ -1,0 +1,1081 @@
+{
+ "shots": {
+  "iphone/01.png": {
+   "size": [
+    1320,
+    2868
+   ],
+   "backdrop": "night",
+   "items": [
+    {
+     "kind": "text",
+     "text": "See which agent\nneeds you",
+     "x": 90,
+     "y": 150,
+     "size": 158
+    },
+    {
+     "kind": "bird",
+     "x": 690,
+     "y": 500,
+     "w": 690,
+     "glow": "rgba(40,120,255,.45)"
+    },
+    {
+     "kind": "screen",
+     "capture": "iphone-question",
+     "x": 140,
+     "y": 960,
+     "w": 1040,
+     "radius": 125,
+     "edge": 18
+    },
+    {
+     "kind": "screen",
+     "capture": "iphone-agents-light",
+     "crop": [
+      80,
+      548,
+      1240,
+      240
+     ],
+     "x": 40,
+     "y": 1330,
+     "w": 1240,
+     "radius": 60,
+     "move": "rotate(-2.5deg)"
+    },
+    {
+     "kind": "screen",
+     "capture": "iphone-agents-light",
+     "crop": [
+      96,
+      795,
+      1208,
+      222
+     ],
+     "x": 40,
+     "y": 1590,
+     "w": 1240,
+     "radius": 60,
+     "move": "rotate(-2.5deg)"
+    }
+   ]
+  },
+  "iphone/02.png": {
+   "size": [
+    1320,
+    2868
+   ],
+   "backdrop": "dusk",
+   "items": [
+    {
+     "kind": "text",
+     "text": "Answer from\nanywhere",
+     "x": 90,
+     "y": 140,
+     "size": 186
+    },
+    {
+     "kind": "bird",
+     "tone": "rgba(255,255,255,.09)",
+     "x": 420,
+     "y": -60,
+     "w": 1500
+    },
+    {
+     "kind": "screen",
+     "capture": "iphone-answer",
+     "x": 70,
+     "y": 640,
+     "w": 1180,
+     "radius": 140,
+     "edge": 20
+    }
+   ]
+  },
+  "iphone/03.png": {
+   "size": [
+    1320,
+    2868
+   ],
+   "backdrop": "flight",
+   "items": [
+    {
+     "kind": "text",
+     "text": "Split panes,\nside by side",
+     "x": 90,
+     "y": 140,
+     "size": 186,
+     "color": "#0b1040"
+    },
+    {
+     "kind": "bird",
+     "tone": "rgba(11,16,64,.12)",
+     "x": -500,
+     "y": 1500,
+     "w": 1900
+    },
+    {
+     "kind": "screen",
+     "capture": "iphone-split",
+     "x": 70,
+     "y": 1000,
+     "w": 1900,
+     "radius": 125,
+     "edge": 22,
+     "move": "rotate(-12deg)",
+     "origin": "0 100%"
+    },
+    {
+     "kind": "screen",
+     "capture": "iphone-split-light",
+     "x": 70,
+     "y": 2010,
+     "w": 1900,
+     "radius": 125,
+     "edge": 22,
+     "move": "rotate(-12deg)",
+     "origin": "0 100%"
+    }
+   ]
+  },
+  "iphone/04.png": {
+   "size": [
+    1320,
+    2868
+   ],
+   "backdrop": "dawn",
+   "items": [
+    {
+     "kind": "text",
+     "text": "A real terminal,\nmade for touch",
+     "x": 90,
+     "y": 150,
+     "size": 160,
+     "color": "#121c4a"
+    },
+    {
+     "kind": "screen",
+     "capture": "iphone-terminal",
+     "x": 150,
+     "y": 620,
+     "w": 1020,
+     "radius": 120,
+     "edge": 18
+    },
+    {
+     "kind": "screen",
+     "capture": "iphone-terminal",
+     "crop": [
+      0,
+      1756,
+      1320,
+      150
+     ],
+     "x": 30,
+     "y": 1945,
+     "w": 1260,
+     "radius": 80
+    }
+   ]
+  },
+  "iphone/05.png": {
+   "size": [
+    1320,
+    2868
+   ],
+   "backdrop": "night",
+   "items": [
+    {
+     "kind": "text",
+     "text": "Jump to\nany tab",
+     "x": 90,
+     "y": 140,
+     "size": 200
+    },
+    {
+     "kind": "glow",
+     "x": 100,
+     "y": 900,
+     "w": 1700,
+     "color": "rgba(138,92,248,.75)"
+    },
+    {
+     "kind": "bird",
+     "x": 180,
+     "y": 1960,
+     "w": 1130,
+     "glow": "rgba(40,120,255,.45)"
+    },
+    {
+     "kind": "screen",
+     "capture": "iphone-goto",
+     "crop": [
+      26,
+      312,
+      1268,
+      1560
+     ],
+     "x": 60,
+     "y": 660,
+     "w": 1200,
+     "radius": 66
+    }
+   ]
+  },
+  "iphone/06.png": {
+   "size": [
+    1320,
+    2868
+   ],
+   "backdrop": "dawn",
+   "items": [
+    {
+     "kind": "shape",
+     "x": 0,
+     "y": 0,
+     "w": 1320,
+     "css": "height:2868px;background:radial-gradient(130% 95% at 100% 100%, #7a55f0 0%, #4b3fc4 30%, #231f74 62%, #12123f 100%);clip-path:polygon(1320px 0, 1320px 2868px, 0 2868px, 0 2280px, 1320px 1000px)"
+    },
+    {
+     "kind": "text",
+     "text": "Light by day,\ndark by night",
+     "x": 90,
+     "y": 140,
+     "size": 178,
+     "color": "#121c4a"
+    },
+    {
+     "kind": "screen",
+     "capture": "iphone-tests-light",
+     "x": 130,
+     "y": 640,
+     "w": 1060,
+     "radius": 125,
+     "edge": 18
+    },
+    {
+     "kind": "screen",
+     "capture": "iphone-tests-dark",
+     "x": 130,
+     "y": 640,
+     "w": 1060,
+     "radius": 125,
+     "edge": 18,
+     "css": "clip-path:polygon(1100px 460px, 1100px 2400px, -30px 2400px, -30px 1556px);",
+     "shadow": "0 0 transparent"
+    }
+   ]
+  },
+  "iphone/07.png": {
+   "size": [
+    1320,
+    2868
+   ],
+   "backdrop": "flight",
+   "items": [
+    {
+     "kind": "text",
+     "text": "Waiting agents\non your\nHome Screen",
+     "x": 90,
+     "y": 140,
+     "size": 162,
+     "color": "#0b1040"
+    },
+    {
+     "kind": "screen",
+     "capture": "iphone-widgets",
+     "x": 130,
+     "y": 860,
+     "w": 1060,
+     "radius": 128,
+     "edge": 20
+    },
+    {
+     "kind": "screen",
+     "capture": "iphone-widgets",
+     "crop": [
+      94,
+      281,
+      1132,
+      530
+     ],
+     "x": 40,
+     "y": 1010,
+     "w": 1240,
+     "radius": 112,
+     "move": "rotate(-3deg)"
+    },
+    {
+     "kind": "bird",
+     "x": 420,
+     "y": 2140,
+     "w": 1080,
+     "glow": "rgba(40,120,255,.55)"
+    }
+   ]
+  },
+  "iphone/08.png": {
+   "size": [
+    1320,
+    2868
+   ],
+   "backdrop": "dusk",
+   "items": [
+    {
+     "kind": "text",
+     "text": "Find any line",
+     "x": 90,
+     "y": 170,
+     "size": 184
+    },
+    {
+     "kind": "screen",
+     "capture": "iphone-find",
+     "x": 70,
+     "y": 520,
+     "w": 1180,
+     "radius": 140,
+     "edge": 20
+    },
+    {
+     "kind": "screen",
+     "capture": "iphone-find",
+     "crop": [
+      16,
+      1752,
+      1288,
+      150
+     ],
+     "x": 20,
+     "y": 2070,
+     "w": 1280,
+     "radius": 80
+    }
+   ]
+  },
+  "iphone/09.png": {
+   "size": [
+    1320,
+    2868
+   ],
+   "backdrop": "dawn",
+   "items": [
+    {
+     "kind": "text",
+     "text": "Copy exactly\nwhat you need",
+     "x": 90,
+     "y": 140,
+     "size": 176,
+     "color": "#121c4a"
+    },
+    {
+     "kind": "bird",
+     "tone": "rgba(63,147,255,.16)",
+     "x": 300,
+     "y": 350,
+     "w": 1500
+    },
+    {
+     "kind": "screen",
+     "capture": "iphone-select",
+     "crop": [
+      0,
+      180,
+      1320,
+      2330
+     ],
+     "x": 60,
+     "y": 660,
+     "w": 1200,
+     "radius": 80
+    }
+   ]
+  },
+  "ipad/01.png": {
+   "size": [
+    2064,
+    2752
+   ],
+   "backdrop": "night",
+   "items": [
+    {
+     "kind": "text",
+     "text": "See which agent\nneeds you",
+     "x": 140,
+     "y": 170,
+     "size": 220,
+     "color": "#fff"
+    },
+    {
+     "kind": "bird",
+     "x": 1300,
+     "y": 420,
+     "w": 800,
+     "glow": "rgba(40,120,255,.45)"
+    },
+    {
+     "kind": "screen",
+     "capture": "ipad-answer",
+     "x": 182,
+     "y": 900,
+     "w": 1700,
+     "radius": 56,
+     "edge": 26
+    },
+    {
+     "kind": "screen",
+     "capture": "iphone-agents-light",
+     "x": 80,
+     "y": 1290,
+     "w": 1240,
+     "crop": [
+      80,
+      548,
+      1240,
+      240
+     ],
+     "radius": 60,
+     "move": "rotate(-2.5deg)"
+    },
+    {
+     "kind": "screen",
+     "capture": "iphone-agents-light",
+     "x": 80,
+     "y": 1560,
+     "w": 1240,
+     "crop": [
+      96,
+      795,
+      1208,
+      222
+     ],
+     "radius": 60,
+     "move": "rotate(-2.5deg)"
+    }
+   ]
+  },
+  "ipad/02.png": {
+   "size": [
+    2064,
+    2752
+   ],
+   "backdrop": "flight",
+   "items": [
+    {
+     "kind": "text",
+     "text": "Every pane\nin view",
+     "x": 140,
+     "y": 170,
+     "size": 230,
+     "color": "#0b1040"
+    },
+    {
+     "kind": "bird",
+     "tone": "rgba(11,16,64,.12)",
+     "x": 700,
+     "y": -100,
+     "w": 1900
+    },
+    {
+     "kind": "screen",
+     "capture": "ipad-panes",
+     "x": 142,
+     "y": 760,
+     "w": 1780,
+     "radius": 56,
+     "edge": 26
+    }
+   ]
+  },
+  "ipad/03.png": {
+   "size": [
+    2064,
+    2752
+   ],
+   "backdrop": "dusk",
+   "items": [
+    {
+     "kind": "text",
+     "text": "Jump to any tab",
+     "x": 140,
+     "y": 170,
+     "size": 230,
+     "color": "#fff"
+    },
+    {
+     "kind": "bird",
+     "tone": "rgba(255,255,255,.09)",
+     "x": 600,
+     "y": -160,
+     "w": 1900
+    },
+    {
+     "kind": "screen",
+     "capture": "ipad-goto",
+     "x": 132,
+     "y": 580,
+     "w": 1800,
+     "radius": 56,
+     "edge": 26
+    }
+   ]
+  },
+  "ipad/04.png": {
+   "size": [
+    2064,
+    2752
+   ],
+   "backdrop": "dawn",
+   "items": [
+    {
+     "kind": "shape",
+     "x": 0,
+     "y": 0,
+     "w": 2064,
+     "css": "height:2752px;background:radial-gradient(130% 95% at 100% 100%, #7a55f0 0%, #4b3fc4 30%, #231f74 62%, #12123f 100%);clip-path:polygon(2064px 0, 2064px 2752px, 0 2752px, 0 2400px, 2064px 900px)"
+    },
+    {
+     "kind": "text",
+     "text": "Light by day,\ndark by night",
+     "x": 140,
+     "y": 170,
+     "size": 230,
+     "color": "#121c4a"
+    },
+    {
+     "kind": "screen",
+     "capture": "ipad-light",
+     "x": 182,
+     "y": 760,
+     "w": 1700,
+     "radius": 56,
+     "edge": 26
+    },
+    {
+     "kind": "screen",
+     "capture": "ipad-dark",
+     "x": 182,
+     "y": 760,
+     "w": 1700,
+     "radius": 56,
+     "edge": 26,
+     "css": "clip-path:polygon(1760px 220px, 1760px 2400px, -40px 2400px, -40px 1528px);",
+     "shadow": "0 0 transparent"
+    }
+   ]
+  },
+  "ipad/05.png": {
+   "size": [
+    2064,
+    2752
+   ],
+   "backdrop": "dawn",
+   "items": [
+    {
+     "kind": "text",
+     "text": "Prefer tabs?\nUse tabs",
+     "x": 140,
+     "y": 170,
+     "size": 230,
+     "color": "#121c4a"
+    },
+    {
+     "kind": "bird",
+     "x": 1440,
+     "y": 200,
+     "w": 600
+    },
+    {
+     "kind": "screen",
+     "capture": "ipad-tabs",
+     "x": 142,
+     "y": 780,
+     "w": 2500,
+     "radius": 56,
+     "edge": 26
+    }
+   ]
+  },
+  "ipad/06.png": {
+   "size": [
+    2064,
+    2752
+   ],
+   "backdrop": "night",
+   "items": [
+    {
+     "kind": "text",
+     "text": "Find any line",
+     "x": 140,
+     "y": 170,
+     "size": 240,
+     "color": "#fff"
+    },
+    {
+     "kind": "glow",
+     "x": 300,
+     "y": 300,
+     "w": 1900,
+     "color": "rgba(61,214,248,.4)"
+    },
+    {
+     "kind": "screen",
+     "capture": "ipad-find",
+     "x": 132,
+     "y": 580,
+     "w": 1800,
+     "radius": 56,
+     "edge": 26
+    }
+   ]
+  },
+  "duo/01.png": {
+   "size": [
+    2853,
+    2007
+   ],
+   "backdrop": "night",
+   "items": [
+    {
+     "kind": "text",
+     "text": "Open it up. Every pane in view",
+     "x": 140,
+     "y": 120,
+     "size": 150,
+     "color": "#fff"
+    },
+    {
+     "kind": "glow",
+     "x": 900,
+     "y": 0,
+     "w": 2200,
+     "color": "rgba(63,147,255,.45)"
+    },
+    {
+     "kind": "bird",
+     "x": 2230,
+     "y": 140,
+     "w": 560,
+     "glow": "rgba(40,120,255,.45)"
+    },
+    {
+     "kind": "screen",
+     "capture": "duo-open-panes",
+     "x": 340,
+     "y": 420,
+     "w": 2173,
+     "radius": 70,
+     "edge": 22,
+     "crop": [
+      0,
+      0,
+      1746,
+      1338
+     ]
+    }
+   ]
+  },
+  "duo/02.png": {
+   "size": [
+    1398,
+    2034
+   ],
+   "backdrop": "dusk",
+   "items": [
+    {
+     "kind": "text",
+     "text": "Answer from\nanywhere",
+     "x": 100,
+     "y": 110,
+     "size": 176,
+     "color": "#fff"
+    },
+    {
+     "kind": "bird",
+     "tone": "rgba(255,255,255,.09)",
+     "x": 420,
+     "y": -100,
+     "w": 1500
+    },
+    {
+     "kind": "screen",
+     "capture": "duo-answer",
+     "x": 100,
+     "y": 560,
+     "w": 1198,
+     "radius": 100,
+     "edge": 20
+    }
+   ]
+  },
+  "duo/03.png": {
+   "size": [
+    2853,
+    2007
+   ],
+   "backdrop": "flight",
+   "items": [
+    {
+     "kind": "text",
+     "text": "Stand it up and watch your agents",
+     "x": 140,
+     "y": 120,
+     "size": 158,
+     "color": "#0b1040"
+    },
+    {
+     "kind": "shape",
+     "x": 380,
+     "y": 1850,
+     "w": 2093,
+     "css": "height:120px;border-radius:50%;background:radial-gradient(closest-side,rgba(5,7,30,.75),transparent)"
+    },
+    {
+     "kind": "screen",
+     "capture": "duo-tent",
+     "x": 376,
+     "y": 300,
+     "w": 2100,
+     "radius": 100,
+     "edge": 24,
+     "move": "perspective(3600px) rotateX(16deg)",
+     "origin": "50% 100%",
+     "crop": [
+      0,
+      0,
+      1800,
+      1398
+     ]
+    }
+   ]
+  },
+  "duo/04.png": {
+   "size": [
+    1398,
+    2034
+   ],
+   "backdrop": "night",
+   "items": [
+    {
+     "kind": "text",
+     "text": "See which agent\nneeds you",
+     "x": 100,
+     "y": 120,
+     "size": 152,
+     "color": "#fff"
+    },
+    {
+     "kind": "bird",
+     "x": 850,
+     "y": 370,
+     "w": 520,
+     "glow": "rgba(40,120,255,.45)"
+    },
+    {
+     "kind": "screen",
+     "capture": "duo-agents",
+     "x": 130,
+     "y": 720,
+     "w": 1138,
+     "radius": 100,
+     "edge": 20
+    }
+   ]
+  },
+  "duo/05.png": {
+   "size": [
+    2853,
+    2007
+   ],
+   "backdrop": "dawn",
+   "items": [
+    {
+     "kind": "text",
+     "text": "Agents beside your terminal",
+     "x": 140,
+     "y": 120,
+     "size": 168,
+     "color": "#121c4a"
+    },
+    {
+     "kind": "bird",
+     "tone": "rgba(63,147,255,.16)",
+     "x": 1500,
+     "y": 300,
+     "w": 1700
+    },
+    {
+     "kind": "screen",
+     "capture": "duo-open-sidebar",
+     "x": 340,
+     "y": 420,
+     "w": 2173,
+     "radius": 70,
+     "edge": 22,
+     "crop": [
+      0,
+      0,
+      1746,
+      1338
+     ]
+    }
+   ]
+  },
+  "duo/06.png": {
+   "size": [
+    1398,
+    2034
+   ],
+   "backdrop": "flight",
+   "items": [
+    {
+     "kind": "text",
+     "text": "Watch your\ndev server live",
+     "x": 100,
+     "y": 110,
+     "size": 168,
+     "color": "#0b1040"
+    },
+    {
+     "kind": "screen",
+     "capture": "duo-log",
+     "x": 100,
+     "y": 560,
+     "w": 1198,
+     "radius": 100,
+     "edge": 20
+    }
+   ]
+  },
+  "search.png": {
+   "size": [
+    3840,
+    2560
+   ],
+   "backdrop": "night",
+   "items": [
+    {
+     "kind": "glow",
+     "x": 1500,
+     "y": -200,
+     "w": 2900,
+     "color": "rgba(90,106,248,.6)"
+    },
+    {
+     "kind": "screen",
+     "capture": "iphone-terminal",
+     "x": 20,
+     "y": 1290,
+     "w": 700,
+     "radius": 84,
+     "edge": 15,
+     "move": "rotate(-9deg)"
+    },
+    {
+     "kind": "screen",
+     "capture": "iphone-tests-light",
+     "x": 3180,
+     "y": 1180,
+     "w": 700,
+     "radius": 84,
+     "edge": 15,
+     "move": "rotate(12deg)"
+    },
+    {
+     "kind": "bird",
+     "tone": "rgba(255,255,255,.05)",
+     "x": -300,
+     "y": 300,
+     "w": 2600
+    },
+    {
+     "kind": "bird",
+     "x": 2080,
+     "y": 300,
+     "w": 1060,
+     "glow": "rgba(40,120,255,.45)"
+    },
+    {
+     "kind": "text",
+     "text": "Your terminals\nand agents,\nin your pocket",
+     "x": 836,
+     "y": 930,
+     "size": 204,
+     "color": "#fff"
+    },
+    {
+     "kind": "screen",
+     "capture": "iphone-answer",
+     "x": 2230,
+     "y": 880,
+     "w": 800,
+     "radius": 105,
+     "edge": 18,
+     "move": "rotate(5deg)"
+    }
+   ]
+  },
+  "header.png": {
+   "size": [
+    3840,
+    1646
+   ],
+   "backdrop": "night",
+   "items": [
+    {
+     "kind": "glow",
+     "x": 1020,
+     "y": -477,
+     "w": 3400,
+     "color": "rgba(90,106,248,.55)"
+    },
+    {
+     "kind": "bird",
+     "tone": "rgba(255,255,255,.04)",
+     "x": -380,
+     "y": -277,
+     "w": 4600
+    },
+    {
+     "kind": "screen",
+     "capture": "iphone-answer",
+     "x": 2970,
+     "y": 183,
+     "w": 640,
+     "radius": 78,
+     "edge": 13,
+     "move": "rotate(8deg)"
+    },
+    {
+     "kind": "screen",
+     "capture": "iphone-terminal",
+     "x": 200,
+     "y": 363,
+     "w": 640,
+     "radius": 78,
+     "edge": 13,
+     "move": "rotate(-10deg)"
+    },
+    {
+     "kind": "bird",
+     "x": 1370,
+     "y": 400,
+     "w": 1130,
+     "glow": "rgba(40,120,255,.45)"
+    },
+    {
+     "kind": "screen",
+     "capture": "iphone-agents-light",
+     "x": 790,
+     "y": 943,
+     "w": 900,
+     "crop": [
+      80,
+      548,
+      1240,
+      240
+     ],
+     "radius": 44,
+     "move": "rotate(-6deg)"
+    },
+    {
+     "kind": "screen",
+     "capture": "iphone-agents-light",
+     "x": 2160,
+     "y": 1073,
+     "w": 900,
+     "crop": [
+      96,
+      795,
+      1208,
+      222
+     ],
+     "radius": 44,
+     "move": "rotate(-6deg)"
+    }
+   ]
+  },
+  "universal.png": {
+   "size": [
+    5244,
+    2950
+   ],
+   "backdrop": "night",
+   "items": [
+    {
+     "kind": "glow",
+     "x": 1182,
+     "y": -939,
+     "w": 5440,
+     "color": "rgba(90,106,248,.55)"
+    },
+    {
+     "kind": "bird",
+     "tone": "rgba(255,255,255,.04)",
+     "x": -1058,
+     "y": -619,
+     "w": 7360
+    },
+    {
+     "kind": "screen",
+     "capture": "iphone-answer",
+     "x": 4030,
+     "y": 325,
+     "w": 1024,
+     "radius": 125,
+     "edge": 21,
+     "move": "rotate(8deg)"
+    },
+    {
+     "kind": "screen",
+     "capture": "iphone-terminal",
+     "x": 232,
+     "y": 613,
+     "w": 1024,
+     "radius": 125,
+     "edge": 21,
+     "move": "rotate(-10deg)"
+    },
+    {
+     "kind": "bird",
+     "x": 1890,
+     "y": 590,
+     "w": 1450,
+     "glow": "rgba(40,120,255,.45)"
+    },
+    {
+     "kind": "screen",
+     "capture": "iphone-agents-light",
+     "x": 814,
+     "y": 1333,
+     "w": 1440,
+     "crop": [
+      80,
+      548,
+      1240,
+      240
+     ],
+     "radius": 70,
+     "move": "rotate(-6deg)"
+    },
+    {
+     "kind": "screen",
+     "capture": "iphone-agents-light",
+     "x": 3006,
+     "y": 1541,
+     "w": 1440,
+     "crop": [
+      96,
+      795,
+      1208,
+      222
+     ],
+     "radius": 70,
+     "move": "rotate(-6deg)"
+    }
+   ]
+  }
+ }
+}

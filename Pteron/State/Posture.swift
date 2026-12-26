@@ -326,5 +326,8 @@ struct DuoSimulation: Equatable {
         let v = UserDefaults.standard.double(forKey: "simulateDuoEvery")
         return v > 0 ? v : 10
     }
+
+    /// `-simulateDuoPlain YES`: no fold line and no border, for store screenshots.
+    static let plain = UserDefaults.standard.bool(forKey: "simulateDuoPlain")
 }
 #endif

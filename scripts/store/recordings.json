@@ -1,0 +1,19 @@
+{
+  "about": "What scripts/store/record.py films for the App Store previews, and how preview.py cuts it. `from` and `to` are seconds from the moment the app's first screen shows, however long the launch took. `caption`, if there is one, shows for the first `hold` seconds. The app takes the system's light or dark look when it comes to the front, so each look is a clip.",
+  "clips": [
+    { "id": "follow", "look": "dark", "from": -0.8, "to": 5.0, "caption": "Follow your agents live", "hold": 3.4,
+      "args": ["-sample", "web-app/filters", "-focus", "none", "-themeID", "abyssal-trench"] },
+    { "id": "answer", "look": "dark", "from": 2.2, "to": 8.2, "caption": "Answer from anywhere", "hold": 2.2,
+      "args": ["-sample", "web-app/filters", "-keyboardTest", "up;wait:3.5;type:1", "-themeID", "heliotrope-haze"] },
+    { "id": "goto", "look": "dark", "from": 0.4, "to": 5.8, "caption": "Go to any tab", "hold": 2.0,
+      "args": ["-sample", "web-app/tests", "-goTo", "anything", "-goToQuery", "dev", "-goToRun", "2.2", "-themeID", "velvet-dusk"] },
+    { "id": "shell", "look": "light", "from": 2.0, "to": 6.4, "caption": "Type into a real terminal", "hold": 2.2,
+      "args": ["-sample", "notes/shell", "-keyboardTest", "up;type:cd ~/code/web-app\\n;type:npm test;type:\\n", "-lightThemeID", "glacier-mint"] },
+    { "id": "find", "look": "dark", "from": 2.8, "to": 7.2, "caption": "Find it in the history", "hold": 2.2,
+      "args": ["-sample", "web-app/tests", "-findScript", "up;open;type:date;prev;prev;prev", "-findScriptEvery", "1", "-themeID", "polar-aurora"] },
+    { "id": "light", "look": "light", "from": 1.0, "to": 3.6, "caption": "Light and dark themes", "hold": 2.0,
+      "args": ["-sample", "web-app/tests", "-focus", "none", "-lightThemeID", "lavender-postcard"] },
+    { "id": "dark", "look": "dark", "from": 1.0, "to": 3.2,
+      "args": ["-sample", "web-app/tests", "-focus", "none", "-themeID", "heliotrope-haze"] }
+  ]
+}
