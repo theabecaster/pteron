@@ -16,7 +16,7 @@ concurrency:
 jobs:
   # Everything runs on GitHub's own machines; the owner's Macs are not used. The repository is
   # public, so these runners cost nothing. Fork pull requests run only after the owner approves
-  # them; read the workflow diff before approving one. No step uses a secret.
+  # them; read the workflow diff before approving one. No test job uses a secret.
   build:
     # GitHub's macOS 27 image with Xcode 27 (arm64, which the Ghostty build needs).
     runs-on: xcode-27
@@ -109,3 +109,12 @@ jobs:
       - name: install.ps1 self-test
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File Relay/tests-setup/install-ps1-test.ps1
+
+  # Every push to dev that passes goes to TestFlight, so the latest build is always dev's latest
+  # commit. A newer push cancels this run, and its own build takes over. The secrets come from the
+  # testflight environment, which GitHub opens to dev alone.
+  testflight:
+    needs: [build, helper, helper-windows]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    uses: ./.github/workflows/testflight.yml
+    secrets: inherit

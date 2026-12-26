@@ -1,15 +1,16 @@
 name: TestFlight
 
-# Archives dev and uploads it to App Store Connect on GitHub's machines, so a release doesn't wait
-# for a busy build Mac. Started by hand only (`gh workflow run testflight.yml --ref dev -f
-# build=<n>`); scripts/testflight.sh --skip-upload --build <n> then sets the notes, waits for
-# review and adds the build to the testers' group (docs/release.md, TestFlight).
+# Puts dev on TestFlight from GitHub's machines: archives and uploads it, sets the "What to Test"
+# text from docs/whats-new.txt, submits it to Beta App Review and gives it to the testers once
+# Apple approves it. ci.yml calls it for every push to dev, after all its tests passed. By hand:
+# `gh workflow run testflight.yml --ref dev` (docs/release.md, TestFlight).
 on:
+  workflow_call:
   workflow_dispatch:
     inputs:
       build:
-        description: Build number, higher than the last upload (such as 2611280140)
-        required: true
+        description: Build number, higher than the last upload (empty for the date and time)
+        required: false
 
 permissions:
   contents: read
@@ -26,6 +27,8 @@ jobs:
     environment: testflight
     runs-on: xcode-27
     timeout-minutes: 60
+    outputs:
+      build: ${{ steps.number.outputs.build }}
     steps:
       # Pinned by commit: this job holds a secret. They are the commits of the v4 tags ci.yml uses.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -52,12 +55,21 @@ jobs:
         run: |
           HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           xcodegen generate --quiet
+      # The date and time in New York, as scripts/testflight.sh numbers builds on the owner's Mac.
+      - name: Build number
+        id: number
+        env:
+          BUILD: ${{ inputs.build }}
+        run: |
+          BUILD=${BUILD:-$(TZ=America/New_York date +%y%m%d%H%M)}
+          [[ $BUILD =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || { echo "not a build number"; exit 1; }
+          echo "build=$BUILD" >> "$GITHUB_OUTPUT"
       # The key is written to the runner's temp folder, readable by this user only, and removed
       # at the end. Nothing prints it. The build number arrives through the environment, never
       # pasted into the script, and ship-macdesk.sh refuses anything but digits and dots.
       - name: Archive and upload
         env:
-          BUILD: ${{ inputs.build }}
+          BUILD: ${{ steps.number.outputs.build }}
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
           ASC_AUTH_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_AUTH_ISSUER: ${{ secrets.ASC_ISSUER_ID }}
@@ -69,3 +81,42 @@ jobs:
           rc=0; zsh scripts/ship-macdesk.sh "$BUILD" || rc=$?
           cat build/ship.log 2>/dev/null || true
           exit $rc
+      # Also after a failed or cancelled upload: the certificate exists as soon as the archive starts.
+      - name: Revoke this run's signing certificate
+        if: always()
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISS: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          export ASC_KEY="$RUNNER_TEMP/asc-key.p8"
+          trap 'rm -f "$ASC_KEY"' EXIT
+          (umask 077; printf '%s\n' "$ASC_KEY_P8" > "$ASC_KEY")
+          unset ASC_KEY_P8
+          zsh scripts/drop-ci-certificate.sh
+
+  # Waiting for Apple needs no Mac.
+  testers:
+    needs: upload
+    if: github.ref == 'refs/heads/dev'
+    environment: testflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: zsh
+        run: sudo apt-get update -q && sudo apt-get install -qy zsh
+      - name: Notes, beta review and the testers' group
+        env:
+          BUILD: ${{ needs.upload.outputs.build }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISS: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          export ASC_KEY="$RUNNER_TEMP/asc-key.p8" ASC_ENV=/dev/null
+          trap 'rm -f "$ASC_KEY"' EXIT
+          (umask 077; printf '%s\n' "$ASC_KEY_P8" > "$ASC_KEY")
+          unset ASC_KEY_P8
+          zsh scripts/testflight.sh docs/whats-new.txt --skip-upload --build "$BUILD"

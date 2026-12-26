@@ -72,6 +72,27 @@ and exits 1.
 
 ## TestFlight
 
+**Pushing to `dev` ships it.** When CI's three test jobs pass, `ci.yml` runs
+`.github/workflows/testflight.yml`: it archives and uploads `dev`, sets the notes, submits the
+build to Beta App Review and adds it to the testers' group when Apple approves it. The latest
+build is always the latest commit of `dev` that passed.
+
+- Update `docs/whats-new.txt` in the same push: it is the "What to Test" text, everything new in
+  this version, at most 4000 characters. Say only what changed.
+- Batch pushes. A newer push cancels the older run, and Apple limits how many builds a day it
+  reviews. A push that changes only docs makes a build too.
+- `MARKETING_VERSION` must be higher than the version on the App Store: Apple refuses new builds
+  of a version that is out.
+- The build number is the date and time in New York. By hand:
+  `gh workflow run testflight.yml --ref dev`.
+- It signs with the App Store Connect API key, held in the secrets of the repository's
+  `testflight` environment. GitHub gives them to runs on dev only, so pull requests, forks and
+  other branches never reach the key. Nothing prints it, and the runner deletes it.
+- Archiving makes a development certificate on each fresh machine. The run revokes its own at the
+  end (`scripts/drop-ci-certificate.sh`), because Apple stops the archives once too many exist.
+
+To ship through a build Mac instead:
+
 ```sh
 scripts/testflight.sh notes.txt               # ship this checkout as build `date +%y%m%d%H%M`
 scripts/testflight.sh notes.txt --build 42    # a chosen build number
@@ -110,22 +131,6 @@ By hand, the upload alone is:
 scripts/sync-macdesk.sh
 ssh <build host> "sudo launchctl asuser \$(id -u) sudo -u \$USER zsh -lc '~/rexduo-build/scripts/ship-macdesk.sh <build>'"
 ```
-
-Or upload from GitHub's machines, when the build Macs are busy: the workflow `TestFlight`
-(`.github/workflows/testflight.yml`) archives dev and uploads it, then step 3 on finishes it.
-Push dev first and let CI's tests pass for that commit; the workflow runs no tests.
-
-```sh
-gh workflow run testflight.yml --ref dev -f build=<build>
-gh run watch <run id> --exit-status
-scripts/testflight.sh notes.txt --skip-upload --build <build>
-```
-
-- It signs with the App Store Connect API key (`ASC_AUTH_KEY`, `ASC_AUTH_KEY_ID` and
-  `ASC_AUTH_ISSUER` for `ship-macdesk.sh`), held in the secrets of the repository's `testflight`
-  environment. GitHub gives that environment's secrets to runs on dev only, so pull requests,
-  forks and other branches never reach the key. Nothing prints it, and the runner deletes it.
-- It is started by hand only, and one runs at a time.
 
 `launchctl asuser` runs the script inside the GUI session; plain ssh can't reach the keychain.
 `ship-macdesk.sh` archives, exports with `destination=upload` (set `DEST=export` to only export) and

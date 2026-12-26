@@ -152,8 +152,8 @@ cargo test --manifest-path Relay/Cargo.toml       # helper: push policy, payload
   copies the tree (`PTERON_BUILD_HOST` picks the host), then run it there over ssh. Other work shares
   those Macs: hold the `~/rexduo-build.lock` folder (`mkdir`) while you use one, and check its load.
 - Releases (device installs, TestFlight, Beacon's packaging): [docs/release.md](docs/release.md).
-  TestFlight uploads run on a build Mac (`scripts/testflight.sh`) or on GitHub (the `TestFlight`
-  workflow, for when the build Macs are busy).
+  Every push to `dev` that passes CI goes to TestFlight and its testers by itself, so push only
+  what is ready for them and update `docs/whats-new.txt` with it.
 - CI (`.github/workflows/ci.yml`) runs RexKit, RexGlance and app tests on GitHub's `xcode-27` runner
   (job `build`), the brand check and `cargo test` on Linux (job `helper`), and `cargo test` and
   install.ps1's test on Windows (job `helper-windows`), for pushes to main and dev and pull requests.

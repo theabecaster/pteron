@@ -66,7 +66,7 @@ command -v node >/dev/null || die "node is needed for scripts/asc.mjs"
 # Its values are exported for asc.mjs and never printed.
 MAIN_CHECKOUT="$(cd "$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/.." 2>/dev/null && pwd || echo "$REPO")"
 ASC_ENV=${ASC_ENV:-$MAIN_CHECKOUT/.asc.env}
-[[ -f $ASC_ENV ]] || die "no $ASC_ENV (it sets ASC_ISS for scripts/asc.mjs)"
+[[ -e $ASC_ENV ]] || die "no $ASC_ENV (it sets ASC_ISS for scripts/asc.mjs)"
 set -a; source "$ASC_ENV" >/dev/null; set +a
 [[ -n ${ASC_ISS:-} ]] || die "$ASC_ENV does not set ASC_ISS"
 
@@ -79,7 +79,7 @@ asc() {
   code=${out%%$'\n'*}
   [[ $out == *$'\n'* ]] && body=${out#*$'\n'} || body=""
   if [[ $code != 2?? ]]; then
-    echo "testflight.sh: $1 $2 answered $code: $(print -r -- "$body" | json 'd.errors?.map(e=>e.detail||e.title).join("; ")' 2>/dev/null)" >&2
+    echo "testflight.sh: $1 $2 answered $code: $(print -r -- "$body" | json 'd.errors?.map(e=>(e.code||"")+" "+(e.detail||e.title)).join("; ")' 2>/dev/null)" >&2
     return 1
   fi
   print -r -- "$body"
@@ -169,10 +169,21 @@ fi
 say "notes set"
 
 # A run with --skip-upload may find the build already submitted.
+# Apple reviews one build of a version at a time, so this one waits (up to 2 hours) while an earlier
+# one is in review. Any other refusal ends the run.
 RS=$(review_state $ID)
 if [[ -z $RS ]]; then
-  asc POST /v1/betaAppReviewSubmissions "{\"data\":{\"type\":\"betaAppReviewSubmissions\",\"relationships\":{\"build\":{\"data\":{\"type\":\"builds\",\"id\":\"$ID\"}}}}}" >/dev/null \
-    || die "could not submit build $BUILD for Beta App Review"
+  SUBMITTED=0
+  for i in {1..120}; do
+    if ERR=$(asc POST /v1/betaAppReviewSubmissions "{\"data\":{\"type\":\"betaAppReviewSubmissions\",\"relationships\":{\"build\":{\"data\":{\"type\":\"builds\",\"id\":\"$ID\"}}}}}" 2>&1 >/dev/null); then
+      SUBMITTED=1; break
+    fi
+    print -r -- "$ERR" >&2
+    [[ ${ERR:l} == *another*build* ]] || die "could not submit build $BUILD for Beta App Review"
+    say "waiting for an earlier build's review"
+    sleep 60
+  done
+  (( SUBMITTED )) || die "an earlier build was in review for 2 hours; rerun with --skip-upload --build $BUILD"
   say "submitted for Beta App Review"
 fi
 for i in {1..120}; do
@@ -186,7 +197,8 @@ done
 
 # The group sometimes refuses a build for a while after approval.
 for i in {1..5}; do
-  if asc POST "/v1/betaGroups/$GROUP_ID/relationships/builds" "{\"data\":[{\"type\":\"builds\",\"id\":\"$ID\"}]}" >/dev/null; then
+  # From the build's side: the group's side has answered 404 for half an hour for an approved build.
+  if asc POST "/v1/builds/$ID/relationships/betaGroups" "{\"data\":[{\"type\":\"betaGroups\",\"id\":\"$GROUP_ID\"}]}" >/dev/null; then
     say "added to the group"
     say "done: build $BUILD ($ID)"
     exit 0
