@@ -3,7 +3,7 @@
   "clips": [
     { "id": "follow", "look": "dark", "from": -0.8, "to": 5.0, "caption": "Follow your agents live", "hold": 3.4,
       "args": ["-sample", "web-app/filters", "-focus", "none", "-themeID", "abyssal-trench"] },
-    { "id": "answer", "look": "dark", "from": 2.2, "to": 8.2, "caption": "Answer from anywhere", "hold": 2.2,
+    { "id": "answer", "look": "dark", "from": 2.2, "to": 8.2, "caption": "Answer with a tap", "hold": 2.2,
       "args": ["-sample", "web-app/filters", "-keyboardTest", "up;wait:3.5;type:1", "-themeID", "heliotrope-haze"] },
     { "id": "goto", "look": "dark", "from": 0.4, "to": 5.8, "caption": "Go to any tab", "hold": 2.0,
       "args": ["-sample", "web-app/tests", "-goTo", "anything", "-goToQuery", "dev", "-goToRun", "2.2", "-themeID", "velvet-dusk"] },

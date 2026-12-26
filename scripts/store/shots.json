@@ -71,7 +71,7 @@
    "items": [
     {
      "kind": "text",
-     "text": "Answer from\nanywhere",
+     "text": "Answer\nwith a tap",
      "x": 90,
      "y": 140,
      "size": 186
@@ -686,7 +686,7 @@
    "items": [
     {
      "kind": "text",
-     "text": "Answer from\nanywhere",
+     "text": "Answer\nwith a tap",
      "x": 100,
      "y": 110,
      "size": 176,
