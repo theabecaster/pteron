@@ -1,6 +1,7 @@
 //! What a computer and its paired phone say to each other so that a person can approve one
-//! root command: the bytes of each message (`format`, `phone`), how they are sealed for the
-//! phone (`seal`), the phone's signature (`approve`) and the pairing (`pairing`).
+//! root command, and which commands can be asked for: the bytes of each message (`format`,
+//! `phone`), how they are sealed for the phone (`seal`), the phone's signature (`approve`),
+//! the pairing (`pairing`), the list (`list`) and the check of the program file (`program`).
 //!
 //! Nothing here runs a command, changes a file, opens a socket or needs any privilege.
 //!
@@ -11,8 +12,10 @@
 
 pub mod approve;
 pub mod format;
+pub mod list;
 pub mod pairing;
 pub mod phone;
+pub mod program;
 pub mod seal;
 #[cfg(test)]
 mod tests;

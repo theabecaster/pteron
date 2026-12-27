@@ -72,3 +72,32 @@ fn no_reader_panics_or_takes_two_forms_of_one_message() {
     let from_phone = [FromPhone::Ask([1; 16]), FromPhone::Approve { about, signature: [5; 64] }, FromPhone::Deny(about), FromPhone::Pair, FromPhone::Reply(reply)];
     throw(&from_phone.map(|m| m.encode()), FromPhone::decode, FromPhone::encode);
 }
+
+#[test]
+fn the_list_takes_only_words_that_can_be_shown() {
+    use crate::list::{check, Tool};
+    let good = [
+        "apt-get install -y ripgrep=1.2-3 g++:amd64", "apt-get remove -y -qq foo", "dnf install -y foo-1.2-3.fc45.x86_64", "dnf upgrade -y",
+        "pacman -Syu --noconfirm --needed foo", "systemctl enable --now nginx.service", "systemctl restart docker php8.3-fpm",
+    ];
+    let good: Vec<Vec<u8>> = good.iter().map(|line| line.as_bytes().to_vec()).collect();
+    let mut dice = Dice(0x5eed_0000_0000_0002);
+    let mut accepted = 0;
+    for _ in 0..ROUNDS {
+        let mut line = good[dice.roll(good.len())].clone();
+        for _ in 0..=dice.roll(3) {
+            dice.change(&mut line);
+        }
+        let words: Vec<String> = String::from_utf8_lossy(&line).split(' ').map(String::from).collect();
+        if let Ok(listed) = check(&words, &Tool::ALL) {
+            accepted += 1;
+            for word in listed.arguments() {
+                let plain = |c: char| c.is_ascii_alphanumeric() || "-_.:=+~^".contains(c);
+                assert!(!word.is_empty() && word.chars().all(plain), "{word:?}");
+            }
+            // Asking again with what was shown gives the same.
+            assert_eq!(check(listed.arguments(), &Tool::ALL).as_ref(), Ok(&listed));
+        }
+    }
+    assert!(accepted > ROUNDS / 100, "only {accepted} were accepted");
+}

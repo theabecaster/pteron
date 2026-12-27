@@ -1,3 +1,4 @@
+mod commands;
 mod fuzz;
 mod messages;
 mod sealing;
