@@ -62,6 +62,7 @@ final class ComposeIntake {
             self.ended.append(id)
             self.changed()
         }
+        slots.opened = { [weak self] in self?.draftsChanged?() }
     }
 
     /// The items added last, newest last.
@@ -142,38 +143,69 @@ final class ComposeIntake {
         return copies.compactMap(DraftFile.init)
     }
 
-    /// The panes of a computer with something still to be sent. Nil until the drafts were read.
-    func panesWithDrafts(server: UUID) -> Set<String>? {
-        loaded ? slots.panesWithDrafts(server: server) : nil
-    }
+    // MARK: Replies from notifications
+
+    /// The replies taken, newest last, and those of them that an earlier launch took.
+    private var replies: [SavedReply] = []
+    private var earlier: [SavedReply] = []
+    /// How long a reply of an earlier launch holds back another to the same result: the longest one
+    /// may take, and then as long as in one launch (`GlanceActions.Parts`).
+    static let replyHold: TimeInterval = 40
+    /// Which drafts there are, or which of them the person has seen, changed. Set by `AppModel`.
+    var draftsChanged: (() -> Void)?
+    private var ids: Set<UUID> = []
+
+    /// The drafts of a computer that Compose hasn't opened with. Nil until the drafts were read.
+    func unopened(server: UUID) -> Set<UUID>? { loaded ? slots.unopened(server: server) : nil }
 
     enum Held {
-        /// On disk, as a message of the slot that is on its way (`ComposeSlot.startSend`).
+        /// On disk, beside its pane's draft. `replyEnded` says what became of it.
         case held(ComposeSlot, ComposeDraft)
-        /// It was held before. `isDraft`: it is still to be sent, so nothing of it ever left.
-        case taken(isDraft: Bool)
+        /// It was taken before, by an earlier launch: how it ended, nil when that isn't known.
+        case taken(SavedReply.End?)
         /// It couldn't be written.
         case notSaved
     }
 
-    /// Takes a message that is to be sent without the pane on screen, and returns once it is on
-    /// disk: iOS may end the app at any moment after. The same `id` is held once, also after a
-    /// relaunch.
-    func hold(_ text: String, id: UUID, for key: TerminalHostPool.Key) async -> Held {
+    /// Takes a reply that is to be sent without the pane on screen, and returns once it is on disk
+    /// as one that may have been typed, with its text as a draft: iOS may end the app at any moment
+    /// after. The same `id` is held once, also after a relaunch. Without this nothing may be typed.
+    func hold(_ text: String, id: UUID, answering wait: String, for key: TerminalHostPool.Key, now: Date) async -> Held {
         read()
         await loading?.value
         guard loaded else { return .notSaved }
+        if let known = replies.first(where: { $0.id == id }) { return .taken(known.end) }
         let slot = slots.slot(for: key)
-        guard !taken.contains(id) else { return .taken(isDraft: slot.holds(id)) }
-        taken = (taken + [id]).suffix(Self.takenLimit)
-        let message = ComposeDraft(id: id, text: text, edited: Date())
-        slot.startSend(message)
+        // Nothing of the sample computer is ever written.
+        guard slot.kept || store == nil else { return .notSaved }
+        replies = (replies + [SavedReply(id: id, wait: wait, at: now)]).suffix(Self.takenLimit)
+        let message = ComposeDraft(id: id, text: text, edited: now)
+        slot.startReply(message)
         changed()
         guard await flush() else {
-            slot.sendEnded(message, .unsent)
+            replyEnded(message, .kept, in: slot)
             return .notSaved
         }
         return .held(slot, message)
+    }
+
+    /// What became of a held reply. Written with the next `flush`.
+    func replyEnded(_ message: ComposeDraft, _ end: SavedReply.End, in slot: ComposeSlot) {
+        if let i = replies.firstIndex(where: { $0.id == message.id }) { replies[i].end = end }
+        slot.replyEnded(message, sent: end == .sent)
+        changed()
+    }
+
+    /// An earlier launch may have typed a reply to the same result a moment ago.
+    func answeredEarlier(_ wait: String, now: Date) -> Bool {
+        earlier.contains { $0.wait == wait && $0.end != .kept && abs(now.timeIntervalSince($0.at)) < Self.replyHold }
+    }
+
+    /// Tells of a change to the drafts there are, not of every letter.
+    private func tellDrafts() {
+        guard slots.ids != ids else { return }
+        ids = slots.ids
+        draftsChanged?()
     }
 
     // MARK: On disk
@@ -204,7 +236,11 @@ final class ComposeIntake {
             guard let read = await store.load() else { return }
             loaded = true
             taken = Array((read.drafts.taken + taken).suffix(Self.takenLimit))
+            earlier = read.drafts.replies ?? []
+            replies = earlier
             slots.restore(read.drafts.entries)
+            ids = slots.ids
+            draftsChanged?()
             let handed = early
             early = []
             // Nobody is left to take back files that don't fit.
@@ -241,8 +277,10 @@ final class ComposeIntake {
         saving = nil
         unsaved = false
         number += 1
+        tellDrafts()
         let ended = self.ended, gone = slots.unneeded
-        if await store.save(SavedDrafts(entries: slots.saved, taken: taken), number: number, ended: ended, gone: gone) {
+        let drafts = SavedDrafts(entries: slots.saved, taken: taken, replies: replies.isEmpty ? nil : replies)
+        if await store.save(drafts, number: number, ended: ended, gone: gone) {
             self.ended.removeAll { ended.contains($0) }
             slots.removed(gone)
             failures = 0

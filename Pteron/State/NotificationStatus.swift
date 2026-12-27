@@ -721,9 +721,13 @@ enum NotificationCopy {
     static func replyLost(_ text: String) -> String { "Not sent. Your reply: “\(text)”" }
     static let replyEmpty = "Not sent: the reply was empty."
     /// The text arrived, and Return was held back.
-    static let replyTyped = "Your reply was typed but not sent. Check the pane."
+    static let replyTyped = "Your reply was typed but not sent. Check the pane. A copy is a draft there."
     /// It left, and nobody knows whether it arrived.
-    static let replyUnknown = "Your reply may not have been sent. Check the pane before sending it again."
+    static let replyUnknown = "Your reply may not have been sent. Check the pane before sending it again. A copy is a draft there."
+    /// The app ended before any of this was known, maybe before there was a draft.
+    static func replyCutOff(_ text: String) -> String {
+        "Your reply may not have been sent. Check the pane before sending it again. Your reply: “\(text)”"
+    }
 
     struct Confirm: Equatable, Sendable {
         var title: String

@@ -26,8 +26,8 @@ enum NotificationTidy {
         /// The panes whose agent waits for the person now. Nil while that is not known: the
         /// server is not connected, or its agents' states have not all been read since.
         var waiting: Set<String>?
-        /// The panes whose Compose holds something still to be sent. Nil until that was read.
-        var drafts: Set<String>?
+        /// Its drafts that the person hasn't seen in Compose. Nil until they were read.
+        var drafts: Set<UUID>?
     }
 
     /// The categories of a push about an agent's state (docs/notifications.md).
@@ -40,8 +40,8 @@ enum NotificationTidy {
     /// - for a server that is not in the app, both kinds, but only while every server of the
     ///   app is known, since a server that has not yet said its name can't be ruled out.
     ///
-    /// A notification that says a reply waits as a draft (`PushAction.replyKept`) goes once its pane
-    /// holds no draft any more, whatever the agent does.
+    /// A notification that says a reply waits as a draft (`PushAction.replyKept`) goes once that very
+    /// draft was opened, sent or emptied, whatever the agent does and whatever else is written there.
     ///
     /// Anything that can't be told stays: no server or pane in the payload, a server whose
     /// states are not known.
@@ -56,8 +56,11 @@ enum NotificationTidy {
         let route = PushRoute(server: server, sessionID: "")
         let from = servers.filter { route.matches(serverURL: $0.url, hostName: $0.hostName) }
         guard !from.isEmpty else { return servers.allSatisfy { $0.waiting != nil } }
+        if kept {
+            guard let id = PushAction.replyID(n.identifier) else { return false }
+            return from.allSatisfy { $0.drafts.map { !$0.contains(id) } ?? false }
+        }
         guard let block = n.blockID, !block.isEmpty else { return false }
-        if kept { return from.allSatisfy { $0.drafts.map { !$0.contains(block) } ?? false } }
         return from.allSatisfy { $0.waiting.map { !$0.contains(block) } ?? false }
     }
 

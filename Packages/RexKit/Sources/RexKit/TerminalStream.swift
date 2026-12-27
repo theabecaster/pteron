@@ -671,7 +671,7 @@ public final class TerminalStream {
     /// only counts: the item carries the last number given, and `echoAttached` covers it.
     @inline(__always)
     private func noteInput(_ kind: @autoclosure () -> EchoInputKind) -> Int {
-        inputCalls += 1
+        control.inputActivity.noteTyped(in: blockID)
         guard let observer = inputObserver else { return inputSeq }
         inputSeq += 1
         observer.input(kind(), seq: inputSeq)
@@ -2125,9 +2125,6 @@ public final class TerminalStream {
         hasPendingInput = pending
         control.inputActivity.set(self, pending: pending)
     }
-    /// Counts what was given to this stream to type or run, also what waits behind the fence. Two
-    /// equal counts: nothing was typed here between them.
-    public private(set) var inputCalls = 0
     private var flightID = 0
     /// Whether the request in flight is a write of typed text.
     private var textIsOut = false

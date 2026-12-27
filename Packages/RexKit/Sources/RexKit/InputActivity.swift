@@ -19,6 +19,13 @@ public final class InputActivity {
     /// The connection is up. `RexControl` says so on every change of its state.
     public private(set) var connected = true
 
+    /// How often something was given to a stream of each pane to type or run, also what waits
+    /// behind its fence. It outlives streams and connections. Two equal counts: nothing was typed
+    /// in that pane on this phone between them.
+    private var typed: [String: Int] = [:]
+    public func typed(in block: String) -> Int { typed[block] ?? 0 }
+    func noteTyped(in block: String) { typed[block, default: 0] += 1 }
+
     public init() {}
 
     /// True while some stream has input on its way.

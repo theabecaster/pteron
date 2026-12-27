@@ -42,6 +42,10 @@ import UserNotifications
         var posted: [NotificationActions.Replacement] = []
         /// Due by themselves, should the app end first.
         var scheduled: [NotificationActions.Replacement] = []
+        /// Whether Notification Center takes those.
+        var takesScheduled = true
+        /// The results the person answered.
+        var answered: [ResultRef] = []
         /// How often iOS was told the response was handled.
         var handled = 0
         /// Plays the moment the system's time for the background runs out.
@@ -143,7 +147,8 @@ import UserNotifications
                 return gated ?? channel
             }
             self.typing = typing
-            replies = ReplySender(compose: compose, actions: typing) { _, _ in nil }
+            replies = ReplySender(compose: compose, actions: typing, holding: { _, _ in nil },
+                                  answered: { [seen] _, _, result in seen.answered.append(result) }, now: { [clock] in clock.now })
             let center = NotificationActions.Center(
                 remove: { [seen] ids in
                     seen.log.append("remove")
@@ -160,6 +165,7 @@ import UserNotifications
                 schedule: { [seen] replacement, seconds in
                     seen.log.append("schedule \(Int(seconds))")
                     seen.scheduled.append(replacement)
+                    return seen.takesScheduled
                 })
             var parts = NotificationActions.Parts()
             parts.sleep = { [limits] limit in

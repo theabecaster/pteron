@@ -358,7 +358,7 @@ Back and Forward keep the phone's own history (docs/goto.md). Why, from probes:
 - Before a server is added (`ServerPreview`, one short connection that attaches to nothing):
   `server.status` (owner, session count), `server.version` (platform), `server.whoami` (account,
   this device's login), `session.list`, `client.list` (is a helper there).
-- Terminal block: `size`, `format` (`vt` with the `extra_*` flags for the screen, `text` for tab
+- Terminal block: `size`, `format` (`vt` with the `extra_*` flags for the screen, and with `extra_cursor` alone before a reply from a notification, `text` for tab
   previews, `text` with `trim` and `unwrap` or `html` for Share's All Output), `blob_read`,
   `write`, `resize`, `clear`, `title`, `process`, `program_status`, `modes` (bracketed paste, before a reply
   from a notification), `input_mode` (predicted echo,

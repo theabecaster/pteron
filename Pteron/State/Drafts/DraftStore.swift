@@ -16,6 +16,28 @@ struct SavedDrafts: Codable, Equatable, Sendable {
     var entries: [Entry] = []
     /// The items added last (`ComposeIntake.taken`).
     var taken: [UUID] = []
+    /// The replies taken from notifications, newest last. Nil: written before there were any.
+    var replies: [SavedReply]?
+}
+
+/// A reply taken from a finished agent's notification (`ReplySender`). It is on disk before
+/// anything goes to the computer, so a later launch knows that it may have been typed.
+struct SavedReply: Codable, Equatable, Sendable {
+    enum End: String, Codable, Sendable {
+        case sent
+        /// Nothing was typed.
+        case kept
+        /// Some of it was typed, or may have been.
+        case unsure
+    }
+
+    /// Names the tap and its text (`ReplySender.id`), and the text's draft.
+    var id: UUID
+    /// The result it answers (`GlanceActions.waitKey`).
+    var wait: String
+    var at: Date
+    /// Nil while it is under way, and for good when the app ended meanwhile.
+    var end: End?
 }
 
 /// Keeps the drafts in Application Support, so they outlive the app. An actor: the drafts are

@@ -919,36 +919,50 @@ phone only. What is typed goes to that agent as a message with Return, without o
   to an app that registered with `push_version` 3 (`PushRegistration.version`), with `fp`, `at` and
   `record` as for a question. `AGENT_DONE` has no action.
 - **What happens** (`ReplySender`, then `GlanceActions.reply`, over the connections the other actions use):
-  1. The text becomes one line without control characters. It is written to disk as a message of the
-     pane's Compose ([architecture.md](architecture.md), Drafts) before anything goes to the computer.
-  2. The pane is looked at (`PaneLook`): `program_status`, `process`, `modes` and the end of `format`.
-     Nothing is typed unless all of this holds: the top record is that very result (`ReplyGuard`:
-     record, words and `at`); the process that reported it (the record's `owner`, id and name) is in front or
-     a parent of what is; what is in front is an agent the app knows, so no shell, `ssh` or editor;
-     bracketed paste is on.
-  3. The draft is marked as leaving, on disk, and the text goes once, as a bracketed paste.
-  4. The pane is looked at again, up to 8 times 0.3 s apart, until it shows the end of the text once more
-     than before, or an agent's mark for a long paste (`EchoCheck`). Each look checks all of step 2 again.
+  1. The text becomes one line without control characters. Before anything else, also before the app's
+     model is there, a local notification with the text is due in 60 s, for the case that iOS ends the
+     app without a word. If Notification Center doesn't take it, nothing is typed.
+  2. The text is written to disk as a draft of the pane, with a note of the reply (`SavedReply`: its id, the
+     result it answers, the time; [architecture.md](architecture.md), Drafts). If that fails, nothing is typed
+     and no other draft is touched. From here on the reply counts as one that may have been typed.
+  3. The pane is looked at (`PaneLook`): `program_status`, `process`, `modes`, and the screen down to the cursor
+     (`size`, and `format` as `vt` with `extra_cursor`, drawn once by `GhosttyInputRows`). Nothing is typed
+     unless all of this holds: the top record is that very result (`ReplyGuard`: record, words and `at`);
+     the program in front is the very process that reported it (the record's `owner`, id and name) and the
+     agent the record names, so no shell, `ssh`, editor, or other agent that this one started; bracketed
+     paste is on. No launcher in front of or behind an agent is made an exception.
+  4. The text goes once, as a bracketed paste.
+  5. The pane is looked at again, up to 8 times 0.3 s apart, until the input shows the text (`EchoCheck`): the
+     cursor's row as it was, then all of the text, wrapped or not, right up to the cursor. The same words
+     elsewhere, or an agent's mark for a long paste, don't count. Each look checks all of step 3 again.
      An open menu ignores a paste, and Return would pick its row.
-  5. Return goes once, as a write of its own. Input typed on the phone in that pane since step 3
-     holds it back.
+  6. Return goes once, as a write of its own. Anything typed on the phone in that pane since step 4 holds
+     it back, whatever connection or stream it went through (`InputActivity.typed`).
 - **Limits.** 20 s in all after the app's model is there (`Parts.replyLimit`), inside the about 30 s iOS
-  gives. When iOS's time ends first, nothing more is typed and the person is told in that moment.
-  Should iOS end the app without a word, a notification that was due since step 1 shows after 60 s.
-- **What the person sees.** Sent: the notification goes. Otherwise a quiet one of its own
-  (`reply-<id of the reply>`, so the agent's next result doesn't replace it) says why:
+  gives. When iOS's time ends first, nothing more is typed and the person is told in that moment. A text
+  over 700 characters is kept as a draft: agents show such a paste as a mark, so its Return would never go.
+- **Once.** A tap that reaches the app again types nothing, also after a relaunch. Another reply to the same
+  result is held back for 15 s after the first was typed, and for 40 s when an earlier launch took the
+  first (`ComposeIntake.replyHold`).
+- **What the person sees.** Sent: nothing, and the result counts as seen (`SeenResults.answered`). iOS clears the
+  notification that was answered. The app never removes it, because its identifier is the pane's and the
+  record's (`collapse_id` in `Relay/src/push.rs`), which the agent's next question has too. Otherwise a quiet
+  one of its own (`reply-<id of the reply>`) says why:
 
   | What happened | Where the text is |
   |---|---|
-  | nothing was typed | a draft in the pane; a tap opens it in Compose (`AGENT_REPLY_KEPT`) |
+  | nothing was typed | a draft in the pane; a tap opens it in Compose (`AGENT_REPLY_KEPT`, which goes once that very draft was opened, sent or emptied) |
   | nothing was typed, and there is no pane or no room on disk to keep it | in the notification |
-  | typed, Return held back | in the agent's input |
-  | nobody knows | not offered again, as for any message of Compose; the notification says to check the pane |
+  | typed, Return held back | in the agent's input as far as is known, and a copy as a draft |
+  | nobody knows | a copy as a draft; the notification says to check the pane first |
 
+  Nothing ever sends such a draft by itself.
 - **What can't be known.** Text left half typed at the desk is not told by the server: the reply joins it.
-  Between the last look and a write the agent can move on; Rex has no write that depends on a report.
+  Between the last look and a write the agent can move on; Rex has no write that depends on a report. A
+  list the agent opened that takes typing as a filter looks like its input.
 - **An agent over `ssh`**, one the app doesn't know, and a Rex that tells no `owner` or `modes` get no
-  reply: it is kept as a draft.
+  reply: it is kept as a draft. An agent that leaves the terminal's cursor elsewhere than in its input
+  gets the text without Return.
 
 Tests: `PteronTests/NotificationReplyTests.swift`, `ReplyGuard` in `WatchActionTests`.
 

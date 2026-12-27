@@ -20,6 +20,11 @@ enum PushAction {
     static let reply = "REPLY"
     /// The app's own: a reply that wasn't sent and is a draft in its pane.
     static let replyKept = "AGENT_REPLY_KEPT"
+    /// Names the notification about one reply, and through it that reply's draft.
+    static func replyIdentifier(_ id: UUID) -> String { "reply-\(id.uuidString)" }
+    static func replyID(_ identifier: String) -> UUID? {
+        identifier.hasPrefix("reply-") ? UUID(uuidString: String(identifier.dropFirst("reply-".count))) : nil
+    }
     /// A notice that is its own and only copy.
     static let notice = "NOTICE"
 
@@ -176,7 +181,8 @@ final class NotificationActions {
         /// The same, handed over and not waited for: for the moment the system's time ends.
         var post: @MainActor (Replacement) -> Void
         /// Puts one in the list after so many seconds, unless it is removed or replaced first.
-        var schedule: @MainActor (Replacement, TimeInterval) -> Void
+        /// Returns once that is certain, false when Notification Center doesn't take it.
+        var schedule: @MainActor (Replacement, TimeInterval) async -> Bool
 
         static let live = Center(
             remove: {
@@ -194,7 +200,8 @@ final class NotificationActions {
             schedule: { replacement, seconds in
                 let later = UNTimeIntervalNotificationTrigger(timeInterval: seconds, repeats: false)
                 let request = UNNotificationRequest(identifier: replacement.identifier, content: replacement.content, trigger: later)
-                UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+                do { try await UNUserNotificationCenter.current().add(request) } catch { return false }
+                return true
             })
     }
 
@@ -296,6 +303,8 @@ final class NotificationActions {
     private let background: @MainActor (@escaping @MainActor () -> Void) -> @MainActor () -> Void
     private var model: Model?
     private var waiting: [CheckedContinuation<Model?, Never>] = []
+    /// The replies taken since the launch, by their notification's identifier.
+    private var replies: Set<String> = []
 
     init(center: Center = .live, parts: Parts = Parts(),
          background: @escaping @MainActor (@escaping @MainActor () -> Void) -> @MainActor () -> Void = { expired in
@@ -364,15 +373,15 @@ final class NotificationActions {
     }
 
     /// Reply, from its text to what the person is told: nothing when it was sent, else one quiet
-    /// notification that says where the text is. It has the limits of the other actions. From the
-    /// moment the text is on disk a notification is due as well, which shows only if iOS ends the
-    /// app before the end of this is known.
+    /// notification that says where the text is. It has the limits of the other actions. Before
+    /// anything else a notification with the text is due, which shows only if iOS ends the app
+    /// before the end of this is known. Without it nothing is typed.
     private func reply(_ response: PushActionResponse, handled: @escaping @MainActor () -> Void) async {
         let text = ReplyText.clean(response.text ?? "")
         let tap = PushAction.actionID(request: response.request, delivered: response.delivered, action: PushAction.reply)
         // A notification of its own: under the push's identifier the agent's next result would take
         // its place.
-        let identifier = "reply-\(ReplySender.id(tap: tap, text: text).uuidString)"
+        let identifier = PushAction.replyIdentifier(ReplySender.id(tap: tap, text: text))
         func word(_ words: String, category: String = PushAction.notice) -> Replacement {
             Replacement(identifier: identifier, title: response.title, subtitle: response.subtitle,
                         body: words, thread: response.thread, info: response.info, category: category)
@@ -389,12 +398,8 @@ final class NotificationActions {
         let job = Job(handled)
         let expiry = Expiry()
         let progress = ReplySender.Progress()
-        progress.onSaved = { [center, parts] in
-            // Not once the end is told: this would come after it.
-            if !expiry.expired { center.schedule(word(NotificationCopy.replyUnknown), parts.replyWord) }
-        }
         let end = background { [center] in
-            if job.settle(), !text.isEmpty, let told = told(progress.outcome) { center.post(told) }
+            if job.settle(), !text.isEmpty, let told = told(progress.tell()) { center.post(told) }
             job.tell()
             expiry.expire()
         }
@@ -406,14 +411,23 @@ final class NotificationActions {
             if job.settle() { await put(word(NotificationCopy.replyEmpty)) }
             return
         }
+        // The same tap again: the first one decides, and what is due belongs to it.
+        guard replies.insert(identifier).inserted else {
+            _ = job.settle()
+            return
+        }
+        let schedule = center.schedule, after = parts.replyWord
+        let due = await within(parts.centerLimit) { await schedule(word(NotificationCopy.replyCutOff(text)), after) } ?? false
         let answer = await run(until: expiry) { [weak self] () -> ReplySender.Outcome? in
             guard let self, let model = await self.attached(), !expiry.expired,
                   let target = PushAction.target(response.info, servers: model.servers()) else { return nil }
-            return await model.reply(text, tap, target, progress) { !expiry.expired }
+            return await model.reply(text, tap, target, progress) { due && !expiry.expired }
         }
         guard job.settle() else { return }
         let outcome = answer ?? .lost
-        if outcome == .sent { center.remove([response.request, identifier]) }
+        // Only what is this reply's own. iOS has cleared the notification that was answered, and its
+        // identifier is the pane's and record's: by now it may name the agent's next question.
+        if outcome == .sent || outcome == .again { center.remove([identifier]) }
         if let told = told(outcome) { await put(told) }
     }
 

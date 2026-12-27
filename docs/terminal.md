@@ -1000,7 +1000,7 @@ and paths stay as typed. Only a tap on ✎ opens it.
   interrupts).
 - **+** opens the attach menu (Files). The server types the files' paths into the pane, so they
   arrive before the message that follows them.
-- **A reply from a finished agent's notification** that typed nothing is a draft here, behind one
+- **A reply from a finished agent's notification** that isn't known to be sent is a draft here, behind one
   that is there already, and ✎ shows it as any draft. A tap on the notification that says so opens the
   pane with Compose ([notifications.md](notifications.md), Replying from a notification).
 - **Open until closed.** Compose stays open for its pane across tab and pane switches until a

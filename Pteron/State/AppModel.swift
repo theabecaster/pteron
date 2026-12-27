@@ -550,9 +550,11 @@ final class AppModel {
     /// Answers an action from the watch: Enter or Interrupt for one waiting agent.
     @ObservationIgnored let actions = GlanceActions()
     /// Sends a reply from a finished agent's notification.
-    @ObservationIgnored private(set) lazy var replies = ReplySender(compose: compose, actions: actions) { [weak self] server, block in
+    @ObservationIgnored private(set) lazy var replies = ReplySender(compose: compose, actions: actions, holding: { [weak self] server, block in
         self?.server(server)?.session(holding: block)
-    }
+    }, answered: { [weak self] server, block, result in
+        await self?.results.answered(result, in: .init(server: server, block: block))
+    })
     /// The tasks whose message may not have arrived yet, and the messages that came back.
     @ObservationIgnored let tasks = PendingTasks()
     /// Opens computers' dev servers on the phone, one browser at a time.
@@ -1402,9 +1404,10 @@ final class AppModel {
                 let known = s.agentsCurrent && s.control.state == .connected
                 return NotificationTidy.Server(url: s.config.url, hostName: s.hostName,
                                                waiting: known ? Set(s.agentKeys.filter { $0.state == "blocked" }.map(\.blockID)) : nil,
-                                               drafts: self?.compose.panesWithDrafts(server: s.id))
+                                               drafts: self?.compose.unopened(server: s.id))
             }
         }
+        compose.draftsChanged = { [weak self] in self?.tidy.request() }
     }
 
     /// Hands the watch's actions to `actions` and tells it how to reach a pane. Only a launch
@@ -1467,7 +1470,11 @@ final class AppModel {
         // A computer that has stopped answering, or a tunnel that looks down: no socket is
         // opened for the action, and it is answered as one that couldn't reach the computer.
         if server.control.dormant || reconnect.breakerOpen { return UnreachableActionChannel() }
-        return OneShotActionChannel(address: server.config.url, client: previewClient)
+        return OneShotActionChannel(address: server.config.url, client: previewClient) { [weak self, weak server] block in
+            // A server that was replaced meanwhile counts anew.
+            guard let server, self?.server(server.id) === server else { return nil }
+            return server.control.inputActivity.typed(in: block)
+        }
     }
 
     /// A short connection's client: labelled without the device id.

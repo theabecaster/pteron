@@ -58,6 +58,8 @@ import Testing
 
         /// Runs before the write asks whether it may.
         var beforeWrite: (() -> Void)?
+        /// Runs once the computer has the text, before the app hears of it.
+        var afterWrite: (() -> Void)?
         /// The answers to the writes, in turn; then `delivery`.
         var deliveries: [TerminalStream.Delivery] = []
 
@@ -69,6 +71,7 @@ import Testing
             leaving()
             calls.append("write")
             written.append(text)
+            afterWrite?()
             if silent.contains("write") { await hang() }
             return deliveries.isEmpty ? delivery : deliveries.removeFirst()
         }

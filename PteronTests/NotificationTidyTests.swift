@@ -36,11 +36,12 @@ struct NotificationTidyTests {
         #expect(NotificationTidy.agentCategories == ["AGENT_BLOCKED", "AGENT_BLOCKED_ACT", "AGENT_DONE", "AGENT_DONE_ACT"])
     }
 
-    /// A reply that waits as a draft: its notification stays while the draft does, whatever the
-    /// agent does, and while the drafts aren't read. A finish with Reply goes as any other.
+    /// A reply that waits as a draft: its notification stays while that very draft does, whatever
+    /// the agent does, and while the drafts aren't read. A finish with Reply goes as any other.
     @Test func aReplysNotificationGoesWithItsDraft() {
-        let delivered = [note("a", "AGENT_REPLY_KEPT", block: "block:a"), note("b", "AGENT_DONE_ACT", block: "block:a")]
-        for (drafts, gone) in [(Set(["block:a"]), ["b"]), (["block:b"], ["a", "b"]), (nil, ["b"])] as [(Set<String>?, [String])] {
+        let id = UUID(), a = PushAction.replyIdentifier(id)
+        let delivered = [note(a, "AGENT_REPLY_KEPT", block: "block:a"), note("b", "AGENT_DONE_ACT", block: "block:a")]
+        for (drafts, gone) in [([id], ["b"]), ([UUID()], [a, "b"]), (nil, ["b"])] as [(Set<UUID>?, [String])] {
             var server = studio(waiting: [])
             server.drafts = drafts
             #expect(NotificationTidy.stale(delivered, servers: [server]) == gone)
