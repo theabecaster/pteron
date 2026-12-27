@@ -50,7 +50,7 @@ struct ComposeTests {
         host.keyBar.compose.textViewDidChange(host.keyBar.compose.field)
     }
 
-    private static let bracketed = "\u{1b}[?2004h"
+    private nonisolated static let bracketed = "\u{1b}[?2004h"
 
     @Test func aLineToAShellIsItsTextThenReturnAlone() {
         let (host, writes, _) = makeHost()
