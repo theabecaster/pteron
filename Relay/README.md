@@ -1731,14 +1731,15 @@ the fewest commits since. Without commits of its own the branch has no base.
   given (`truncated`); `total`, `added` and `removed` count all.
 - `kind` is `modified`, `new`, `deleted`, `renamed`, `conflict`, `submodule`, `link`, `type`,
   `staged_only` (staged, while the file on disk is as in the last commit) or `repository`
-  (another repository inside this one that git doesn't track).
+  (another repository inside this one that git doesn't track, or that is where it tracks a file).
 - `added` and `removed` are null when nothing was counted: `binary`, `large` (over 2 MB before or after), a
   `filter` (`lfs` for Git LFS), or more than 2,000 new files. A file with a filter may turn out
   to be unchanged, since the filter is not run. `path_exact: false` marks a name that is not
   UTF-8 or has a control character; it can't be opened.
 - `untracked: false`: the rules of what to ignore could not all be read, so new files are left
   out rather than show one the user hides. `submodules` names up to 20 submodules: changes
-  inside them are not looked at.
+  inside them are not looked at, nor which commit is checked out there. A submodule has a row
+  when another commit of it is staged, or committed on the branch.
 - `patch` holds the hunks alone, at most 5,000 lines and 256 KB (`truncated`). Bytes that are
   not UTF-8 become U+FFFD (`inexact`). `stamp` covers the whole diff as git gave it.
 
@@ -1763,7 +1764,7 @@ ignore rules and attributes, the real objects by reference, and a config that Be
 | `core.fsmonitor`, `core.hooksPath`, `.git/hooks` | The private folder has none, and the real index is never read in place |
 | `core.pager`, `alias.*` | `--no-pager`; git's own commands can't be aliased |
 | Fetching a missing object, `core.sshCommand`, `ext::` addresses, credential helpers | No remote in the config, no lazy fetch, no protocol allowed |
-| A submodule's own config | `--ignore-submodules=dirty`: git runs nothing inside. It does read that config to learn the submodule's commit, so its includes are checked like the repository's |
+| A submodule's own config | No diff gets to see it. Before the first one, every entry of the copied index that has a folder with a `.git` in its place, be it a submodule's or a file's and whoever owns it, is marked as unchanged on disk, so git doesn't look there |
 
 git itself is one of a few fixed paths (`GIT` in `src/platform`), never found through `PATH`, and
 starts with an environment of its own. The test
@@ -1780,7 +1781,7 @@ A repository that a copy can't stand in for is refused with `failed`: an extensi
 version Beacon doesn't know, replaced objects or grafts, a config value it doesn't know, a
 working tree that is not the folder's own (`core.worktree`), objects borrowed from outside both
 the repository and the home folder or through a link in a folder of objects, an index that names
-a file outside the working tree, an attributes file the repository names outside of it, a missing
+a file outside the working tree or is out of order, an attributes file the repository names outside of it, a missing
 object, a partial clone when git is too old to be told not to fetch (before 2.45 and the fixes of
 May 2024), and an `includeIf` whose file sets a value that matters to a diff. An ignore file that
 the repository names outside of it is not read: new files are left out then. The user's unconditional includes count; one the repository's own config

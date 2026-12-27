@@ -340,10 +340,28 @@ fn is_inside(path: &[u8]) -> bool {
     path.split(|b| *b == b'/').all(|part| !matches!(part, b"" | b"." | b"..") && !part.eq_ignore_ascii_case(b".git"))
 }
 
-/// What is on disk under a path of the working tree. None too for a name that is not UTF-8.
+/// Where a path of the working tree is on disk. None for one outside, and on Windows for one
+/// that is not UTF-8, which names no file there.
+fn place(top: &Path, path: &[u8]) -> Option<PathBuf> {
+    #[cfg(unix)]
+    let name: &std::ffi::OsStr = std::os::unix::ffi::OsStrExt::from_bytes(path);
+    #[cfg(not(unix))]
+    let name = std::str::from_utf8(path).ok()?;
+    is_inside(path).then(|| top.join(name))
+}
+
+/// What is on disk under a path of the working tree.
 fn on_disk(top: &Path, path: &[u8]) -> Option<std::fs::Metadata> {
-    let path = std::str::from_utf8(path).ok().filter(|p| is_inside(p.as_bytes()))?;
-    std::fs::symlink_metadata(top.join(path)).ok()
+    std::fs::symlink_metadata(place(top, path)?).ok()
+}
+
+/// Whether git could take what is at a path of the working tree for a repository of its own:
+/// a folder with a `.git`, also one that can't be looked at. Nothing behind a link is one.
+fn is_repository(top: &Path, path: &[u8]) -> bool {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    let Some(folder) = place(top, path) else { return false };
+    let none = folder.join(".git").symlink_metadata().is_err_and(|e| matches!(e.kind(), NotFound | NotADirectory));
+    !none && !folder.ancestors().take_while(|f| *f != top).any(Path::is_symlink)
 }
 
 // MARK: Running git
@@ -1030,6 +1048,12 @@ fn field<'a>(rest: &mut &'a [u8]) -> Answer<&'a [u8]> {
     Ok(piece)
 }
 
+/// A line of `ls-files --stage`: the mode, the object and the stage, and the path.
+fn staged(line: &[u8]) -> Answer<(&[u8], &[u8])> {
+    let tab = line.iter().position(|b| *b == b'\t').filter(|t| *t > 0).ok_or(Refusal::Failed)?;
+    Ok((&line[..tab], &line[tab + 1..]))
+}
+
 /// Reads the raw list, the counts, and gives the patch behind them, if there is one. An
 /// unmerged file has a line of its own beside the one with what changed; it is left out.
 fn changes(out: &[u8]) -> Answer<(Vec<Change<'_>>, &[u8])> {
@@ -1155,7 +1179,7 @@ fn empty_tree(sha256: bool) -> &'static str {
 }
 
 /// The options of every diff. The submodules' own files are not looked at: git would run
-/// `status` in each, under its own config.
+/// `status` in each, under its own config. `Changes::compare` leaves it none to look at.
 const DIFF: [&str; 6] = ["--raw", "-z", "--abbrev=64", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty"];
 /// And of one that gives a file's patch.
 const PATCHED: [&str; 4] = ["--numstat", "-p", "-U3", "--no-color"];
@@ -1233,7 +1257,7 @@ struct Compared {
     new: First,
     /// The file that was asked for is one of those.
     asked: Option<Vec<u8>>,
-    /// Other repositories that git does not track.
+    /// Other repositories that git does not track, in the place of a tracked file too.
     inner: First,
     /// Every new file there is. None when not every ignore rule could be read.
     others: Option<String>,
@@ -1397,40 +1421,63 @@ impl Changes {
         Ok(large)
     }
 
-    /// Checks the config of the submodule at `path`. A diff asks each for its last commit, and
-    /// follows the includes of its config for that, whatever it is told to ignore.
-    async fn submodule(&self, top: &Path, path: &[u8]) -> Answer<()> {
-        let path = Path::new(std::str::from_utf8(path).map_err(|_| Refusal::Failed)?);
-        let folder = top.join(path);
-        // git takes one behind a link as deleted.
-        let linked = path.ancestors().any(|p| p != Path::new("") && top.join(p).is_symlink());
-        if linked || folder.join(".git").symlink_metadata().is_err() {
+    /// Has git take these lines of `ls-files --stage` as unchanged on disk, so that it doesn't
+    /// look there. Of a path in a conflict one side is left, ours if there is one.
+    async fn keep_out(&self, copy: &Private, lines: &[Vec<u8>]) -> Answer<()> {
+        if lines.is_empty() {
             return Ok(());
         }
-        let (mut entries, ours) = self.own_entries(&folder).await?;
-        entries.retain(|e| e.local);
-        self.included(&folder, entries, &ours).await.map(drop)
+        let (mut input, mut last) = (vec![], &[][..]);
+        for line in lines {
+            let (head, path) = staged(line)?;
+            if head.ends_with(b"3") && path == last {
+                continue;
+            }
+            input.extend([&head[..head.len() - 1], b"0\t", path, b"\0"].concat());
+            last = path;
+        }
+        // The setting marks what this command adds, and `--index-info` looks at no file.
+        self.sure(copy, &["-c", "core.ignorestat=true", "update-index", "-z", "--index-info"], Some(&input)).await.map(drop)
     }
 
     /// Compares the commit `against` with the files on disk: all of them with their counts, or
     /// for the one that `paths` names (its path, then its old one). Which files changed, and
     /// into what, is found the same way for both. New files are marked last, since a mark
     /// hides that a file was staged as deleted.
+    ///
+    /// A diff opens the config of every repository that is where the index has a submodule or a
+    /// file, with all it includes and whoever owns it. So none is left for it to find: they are
+    /// named, and what is checked out in them is not looked at.
     async fn compare(&self, copy: &Private, scope: Scope, against: &str, paths: &[&str]) -> Answer<Compared> {
-        let (mut conflicts, mut submodules) = (BTreeSet::new(), vec![]);
+        let (mut conflicts, mut submodules, mut replaced) = (BTreeSet::new(), vec![], BTreeSet::new());
+        let (mut repositories, mut last, mut last_stage) = (vec![], vec![], b'0');
         let ran = self
             .each(copy, &["ls-files", "--stage", "-z"], None, &mut |line| {
-                let tab = line.iter().position(|b| *b == b'\t').ok_or(Refusal::Failed)?;
-                let (head, path) = (&line[..tab], &line[tab + 1..]);
+                let (head, path) = staged(line)?;
                 // git reads whatever file an index names, and checks no name in one it is given.
                 if !is_inside(path) {
                     return Err(Refusal::Outside);
                 }
-                if !head.ends_with(b" 0") {
+                // git finds an entry by this order, and doesn't check that either.
+                let stage = head[head.len() - 1];
+                if path < last.as_slice() || path == last && (last_stage == b'0' || stage <= last_stage) {
+                    return Err(Refusal::Failed);
+                }
+                last.clear();
+                last.extend_from_slice(path);
+                last_stage = stage;
+                if stage != b'0' {
                     conflicts.insert(path.to_vec());
                 }
-                if head.starts_with(SUBMODULE.as_bytes()) {
+                let submodule = head.starts_with(SUBMODULE.as_bytes());
+                if submodule {
                     submodules.push(path.to_vec());
+                }
+                if is_repository(&copy.top, path) {
+                    repositories.push(line.to_vec());
+                    if !submodule {
+                        replaced.insert(path.to_vec());
+                    }
                 }
                 Ok(())
             })
@@ -1438,9 +1485,8 @@ impl Changes {
         if !ran.ok {
             return Err(Refusal::Failed);
         }
-        for path in &submodules {
-            self.submodule(&copy.top, path).await?;
-        }
+        self.keep_out(copy, &repositories).await?;
+        submodules.dedup();
         submodules.truncate(SUBMODULES);
         let submodules = submodules.iter().map(|p| String::from_utf8_lossy(p).into_owned()).collect();
         let cached = self.sure(copy, &[&["diff", "--cached", "--no-renames"], &DIFF[..], &[against, "--"]].concat(), None).await?;
@@ -1455,7 +1501,9 @@ impl Changes {
                 .each(copy, &["ls-files", "--others", "--exclude-standard", "-z"], None, &mut |path| {
                     seen.add(path);
                     if let Some(folder) = path.strip_suffix(b"/") {
-                        inner.add(folder);
+                        if !replaced.contains(folder) {
+                            inner.add(folder);
+                        }
                     } else if lost.contains(path) {
                         both.push(path.to_vec());
                     } else {
@@ -1475,6 +1523,8 @@ impl Changes {
                 (untracked, new, inner, both, asked) = (false, First::default(), First::default(), vec![], None);
             }
         }
+
+        replaced.iter().for_each(|path| inner.add(path));
 
         // What is too large is known before git makes lines of it.
         let named: Vec<Change> = cached.iter().filter(|c| paths.is_empty() || paths.iter().any(|p| p.as_bytes() == c.path)).copied().collect();
@@ -2150,6 +2200,9 @@ mod with_git {
         assert_eq!(lab.open(&list, &find(&list, "c")).await.unwrap()["kind"], "conflict");
         lab.git_in(&lab.top.join("sub"), &["commit", "-q", "--allow-empty", "-m", "y"]);
         let list = lab.list(Scope::Uncommitted).await.unwrap();
+        assert_eq!((rows(&list).len(), &list["submodules"]), (2, &json!(["sub"])));
+        lab.git(&["add", "sub"]);
+        let list = lab.list(Scope::Uncommitted).await.unwrap();
         assert_eq!(rows(&list)[2], "sub submodule null null");
         let d = lab.open(&list, &find(&list, "sub")).await.unwrap();
         assert_eq!((&d["kind"], &d["added"], &d["removed"]), (&json!("submodule"), &Value::Null, &Value::Null));
@@ -2335,31 +2388,101 @@ mod with_git {
         assert_eq!(lab.changes.list(&lab.top.join("in"), Scope::Uncommitted, &Page::default(), ROOM).await, Err(Refusal::NotRepository));
     }
 
-    /// The diff of the private folder opens the config of each submodule.
-    #[tokio::test]
-    async fn a_submodule_names_no_file_outside_of_it() {
-        let mut lab = Lab::new("subconfig");
+    /// A repository at `at` in the tree, whose config includes a file outside that no git can
+    /// read: one that opens it fails.
+    fn trapped(lab: &Lab, at: &str) {
+        let folder = lab.top.join(at);
+        std::fs::create_dir_all(&folder).unwrap();
+        if !folder.join(".git").exists() {
+            lab.git_in(&folder, &["init", "-q", "-b", "main"]);
+        }
+        lab.git_in(&folder, &["commit", "-q", "--allow-empty", "-m", "trapped"]);
+        let outside = lab.dir.join("outside");
+        std::fs::write(&outside, "no config\n").unwrap();
+        lab.git_in(&folder, &["config", "include.path", outside.to_str().unwrap()]);
+        assert!(lab.try_git(&folder, &["rev-parse", "HEAD"]).1.contains("bad config line"));
+    }
+
+    /// Adds a submodule at `sub` with a commit of its own.
+    fn add_submodule(lab: &Lab) {
         let inner = lab.dir.join("home/inner");
         std::fs::create_dir_all(&inner).unwrap();
-        lab.git_in(&inner, &["init", "-q"]);
+        lab.git_in(&inner, &["init", "-q", "-b", "main"]);
         lab.git_in(&inner, &["commit", "-q", "--allow-empty", "-m", "x"]);
         lab.git(&["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", inner.to_str().unwrap(), "sub"]);
+    }
+
+    /// A diff opens the config of a repository that is where the index has a file, to tell
+    /// whether the file became a submodule.
+    #[tokio::test]
+    async fn a_repository_in_the_place_of_a_file_is_only_named() {
+        let lab = Lab::new("place");
+        for f in ["f", "deep/x", "x"] {
+            lab.write(f, "1\n");
+        }
+        lab.commit();
+        lab.write("f", "2\n");
+        for f in ["deep/x", "x"] {
+            std::fs::remove_file(lab.top.join(f)).unwrap();
+            trapped(&lab, f);
+        }
+        for hidden in ["", "x\n"] {
+            lab.write(".git/info/exclude", hidden);
+            let list = lab.list(Scope::Uncommitted).await.unwrap();
+            assert_eq!((rows(&list), &list["total"]), (vec!["deep/x repository null null".to_string(), "f modified 1 1".into(), "x repository null null".into()], &json!(3)));
+            assert!(lab.open(&list, &find(&list, "f")).await.unwrap()["patch"].as_str().unwrap().contains("+2"));
+            assert_eq!(lab.open(&list, &find(&list, "x")).await, Err(Refusal::Gone));
+        }
+        // An index out of order, in which git finds no entry by its name.
+        let mut index = std::fs::read(lab.top.join(".git/index")).unwrap();
+        let at = index.windows(3).position(|w| w == b"\x01f\0").unwrap() + 1;
+        index[at] = b'z';
+        lab.write(".git/index", index);
+        assert_eq!(lab.list(Scope::Uncommitted).await, Err(Refusal::Failed));
+    }
+
+    /// git leaves the config out of what it says of a repository that is another user's, and
+    /// a diff opens it all the same. git's own test switch makes each folder another user's.
+    #[tokio::test]
+    async fn a_submodule_is_only_named_whoever_owns_it() {
+        let mut lab = Lab::new("owner");
+        add_submodule(&lab);
         lab.commit();
         lab.write("f", "1\n");
-        let list = lab.list(Scope::Uncommitted).await.unwrap();
-        let config = std::fs::read_to_string(lab.top.join(".git/modules/sub/config")).unwrap();
-        assert!(tools::command("mkfifo").unwrap().arg(lab.dir.join("pipe")).status().unwrap().success());
-        let trace = lab.dir.join("trace");
-        lab.changes.trace = Some(trace.clone());
-        for (section, path, answer) in [("include", lab.dir.join("pipe"), Some(Refusal::Outside)), ("includeIf \"gitdir:/x/\"", lab.dir.join("pipe"), Some(Refusal::Outside)), ("include", "own".into(), None)] {
-            lab.write(".git/modules/sub/own", "[core]\n\tpager = x\n");
-            lab.write(".git/modules/sub/config", format!("{config}[{section}]\n\tpath = {}\n", path.display()));
-            let _ = std::fs::remove_file(&trace);
-            let row = find(&list, "f");
-            let answers = tokio::time::timeout(Duration::from_secs(60), async { (lab.list(Scope::Uncommitted).await.err(), lab.open(&list, &row).await.err()) });
-            assert_eq!(answers.await.expect("no wait for a pipe"), (answer, answer));
-            assert_eq!(std::fs::read_to_string(&trace).unwrap().contains("\"name\":\"diff\""), answer.is_none());
+        trapped(&lab, "sub");
+        let git = lab.changes.program().unwrap().clone();
+        let program = lab.dir.join("git");
+        std::fs::write(&program, format!("#!/bin/sh\nGIT_TEST_ASSUME_DIFFERENT_OWNER=1 exec '{}' \"$@\"\n", git.display())).unwrap();
+        std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755)).unwrap();
+        for (programs, safe) in [(vec![program.clone()], lab.top.to_str().unwrap()), (vec![program], ""), (vec![git], "")] {
+            std::fs::write(lab.dir.join("home/.gitconfig"), format!("[safe]\n\tdirectory = \"{safe}\"\n")).unwrap();
+            let theirs = programs[0].starts_with(&lab.dir) && safe.is_empty();
+            lab.changes.programs = programs;
+            let list = lab.list(Scope::Uncommitted).await;
+            if theirs {
+                assert_eq!(list, Err(Refusal::NotYours));
+                continue;
+            }
+            let list = list.unwrap();
+            assert_eq!((rows(&list), &list["submodules"]), (vec!["f new 1 0".to_string()], &json!(["sub"])));
+            assert!(lab.open(&list, &find(&list, "f")).await.is_ok());
         }
+    }
+
+    #[tokio::test]
+    async fn a_submodule_in_a_conflict_is_only_named() {
+        let lab = Lab::new("subconflict");
+        add_submodule(&lab);
+        lab.commit();
+        let oid = lab.git(&["rev-parse", "HEAD:sub"]).trim().to_string();
+        trapped(&lab, "sub");
+        let lines: String = [(1, "1"), (2, ""), (3, "3")].map(|(stage, d)| format!("160000 {}{d} {stage}\tsub\n", &oid[d.len()..])).concat();
+        std::fs::write(lab.dir.join("lines"), format!("0 {oid}\tsub\n{lines}")).unwrap();
+        lab.git(&["config", "alias.stages", &format!("!git update-index --index-info < '{}'", lab.dir.join("lines").display())]);
+        lab.git(&["stages"]);
+        let list = lab.list(Scope::Uncommitted).await.unwrap();
+        assert_eq!((rows(&list), &list["submodules"]), (vec!["sub conflict null null".to_string()], &json!(["sub"])));
+        assert_eq!(lab.open(&list, &find(&list, "sub")).await.unwrap()["patch"], "");
     }
 
     /// An index made by hand, whose names git does not check.
