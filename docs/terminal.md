@@ -1007,6 +1007,8 @@ and paths stay as typed. Only a tap on ✎ opens it.
   on screen is edited in place, so undo and what an input method is composing stay
   (`composeAppend`). It can open compose with the keyboard (`showCompose`); for a pane that isn't
   on screen, compose is open and the keyboard is owed when the pane is.
+- **New Task** puts its message here until the agent has it ([new-task.md](new-task.md)): the draft
+  then goes, unless it was edited, and never while compose is open (`ComposeSlot.wasDelivered`).
 - **Closing.** A send, ✎ again, or the handle dragged down. The handle is a 30 pt strip across the
   card's top (the compact card too), under the field's top edge but not under + or ↑
   (`ComposeDrag`). A drag starting there that goes down more than sideways is the handle's,

@@ -304,6 +304,8 @@ enum RexCommand: Equatable {
     case closeOtherTabs
     /// Settings → Add Computer (`client.host.add`).
     case addComputer
+    /// The New Task sheet (`client.tab.new_task`, the app's own).
+    case newTask
     case nextTab, previousTab, goToTab(Int), nextPane, previousPane
     case toggleZoom, clear, toggleSidebar, toggleAgents, tabOverview, jumpToWaiting
     /// The next agent that waits, failed or finished (`NextAgent`; `client.agents.next`, the app's own).
@@ -366,6 +368,7 @@ final class AppModel {
         didSet {
             for s in servers where s.viewsChanged == nil {
                 s.viewsChanged = { [weak self] s, old in self?.viewsChanged(on: s, old: old) }
+                s.paneNews = { [weak self] s, block, meta in self?.tasks.heard(server: s.id, block: block, meta) }
                 s.tabMoved = { [weak self] s, move in self?.tabMoved(on: s, move) }
                 s.tabMoving = { [weak self] s, moving in self?.tabMoving(on: s, moving) }
                 s.shownTab = { [weak self, weak s] in
@@ -429,7 +432,7 @@ final class AppModel {
     /// "+K more"); the sidebar keeps its own Agents mode. Does nothing while Settings or the
     /// scanner is up, which would hold the one sheet the root can show.
     func showAgents() {
-        guard !showSettings, !showPairing else { return }
+        guard !showSettings, !showPairing, newTask == nil else { return }
         agentsShown = true
     }
 
@@ -440,9 +443,13 @@ final class AppModel {
     /// Shows a machine's ports in a sheet: the list its sidebar header opens. Does nothing while
     /// another sheet or the scanner is up, which would hold the one sheet the root can show.
     func showPorts(_ id: UUID) {
-        guard !showSettings, !showPairing, !agentsShown, server(id) != nil else { return }
+        guard !showSettings, !showPairing, !agentsShown, newTask == nil, server(id) != nil else { return }
         portsShown = id
     }
+
+    /// The New Task sheet while it is up. Open it with `showNewTask()`, and close it with
+    /// `closeNewTask()`, which keeps its message.
+    var newTask: NewTaskModel?
 
     /// Keeps the screen on: the one owner of the idle timer. Tests put their own.
     @ObservationIgnored var awake = ScreenAwake()
@@ -542,6 +549,8 @@ final class AppModel {
     @ObservationIgnored let bridge: GlanceBridge
     /// Answers an action from the watch: Enter or Interrupt for one waiting agent.
     @ObservationIgnored let actions = GlanceActions()
+    /// The tasks whose message may not have arrived yet, and the messages that came back.
+    @ObservationIgnored let tasks = PendingTasks()
     /// Opens computers' dev servers on the phone, one browser at a time.
     @ObservationIgnored let forward = PortForward()
     /// The fs blocks folder transfers make, one per transfer (`TreeBlocks`).
@@ -603,7 +612,7 @@ final class AppModel {
         helperSetup.servers = { [weak self] in self?.servers.filter { !$0.isSample } ?? [] }
         helperSetup.sheetIsUp = { [weak self] in
             self?.showSettings == true || self?.showPairing == true || self?.agentsShown == true
-                || self?.portsShown != nil
+                || self?.portsShown != nil || self?.newTask != nil
         }
         helperSetup.shownSession = { [weak self] server in
             guard let self else { return nil }
@@ -1245,6 +1254,7 @@ final class AppModel {
     /// was closed, its session ended), shows the next one `CloseNext` picks, in this same turn,
     /// so the empty state never draws in between. Changes elsewhere move nothing.
     private func viewsChanged(on server: ServerConnection, old: [String: SessionView]) {
+        if tasks.count > 0 { tasks.viewsChanged(on: server, old: old) }
         guard let sel = selection, sel.serverID == server.id else { return }
         // The tab a launch picked has loaded: where Navigate Back comes back to.
         if navHistory.current == nil { noteVisit() }
@@ -1605,7 +1615,7 @@ final class AppModel {
             break
         case .plain(.pair):
             // Only onto the bare app: a sheet or a cover that is up stays, and the link is dropped.
-            guard !showSettings, !showPairing, !agentsShown, portsShown == nil, helperSetup.active == nil else { return }
+            guard !showSettings, !showPairing, !agentsShown, portsShown == nil, newTask == nil, helperSetup.active == nil else { return }
             pairingStart = nil
             showPairing = true
             // Straight to pairing: the guide steps aside for this run (a cancel lands on the
@@ -1616,7 +1626,7 @@ final class AppModel {
             if hasSample { return exploreSample() }
             // The card a scan of the code in the app gives, so adding it stays the person's tap,
             // with the same rule for what is up as `pair`.
-            guard !showSettings, !showPairing, !agentsShown, portsShown == nil, helperSetup.active == nil else { return }
+            guard !showSettings, !showPairing, !agentsShown, portsShown == nil, newTask == nil, helperSetup.active == nil else { return }
             prepareSamplePairing()
             showPairing = true
             guide = nil

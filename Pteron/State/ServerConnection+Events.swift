@@ -172,6 +172,7 @@ extension ServerConnection {
             m.bellAt = Date()
         case "child_exited":
             m.exited = true
+            paneNews?(self, bid, m)
             stageProgress(bid, nil)
         case "progress_report":
             receiveProgress(bid, e)

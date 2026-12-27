@@ -333,6 +333,10 @@ Back and Forward keep the phone's own history (docs/goto.md). Why, from probes:
   `foreground.cwd` from `terminal.process`, else the first of `ancestors` with one, else
   `child.cwd` (`PaneFolder`). A `cwd` that is empty, missing, not a folder or not allowed starts
   the shell in the home folder; the call doesn't fail.
+- New Task ([new-task.md](new-task.md)) also sends `command`, the program and its arguments as a
+  list, and `interactive: true`, which runs it through the person's interactive shell, each only when
+  the schema lists it. `session.create` answers with the new tab in `initial_windows[0]`
+  (`window_id`, `block_ids`).
 - Floating layers come in the view: `layers[]` back to front, the tiled one first. A floating
   layer's `bounds` and its layout's rects are window fractions; `state: "minimized"` isn't
   drawn. An unknown `kind` is drawn as floating, an unknown `state` as normal, a null

@@ -38,13 +38,23 @@ struct SidebarView: View {
             // Only computers that are connected can make one; with one such computer, + makes it there.
             let targets = NewSession.targets(model.servers)
             if targets.count == 1, let s = targets.first {
-                Button { newSession(on: s) } label: { plus }
-                    .accessibilityLabel("New Session on \(s.config.name)")
+                if s.startsTasks {
+                    // A tap makes a session, as ever; a long press has New Task as well.
+                    Menu {
+                        Button("New Session") { newSession(on: s) }
+                        NewTaskMenuItem()
+                    } label: { plus } primaryAction: { newSession(on: s) }
+                        .accessibilityLabel("New Session on \(s.config.name)")
+                } else {
+                    Button { newSession(on: s) } label: { plus }
+                        .accessibilityLabel("New Session on \(s.config.name)")
+                }
             } else {
                 Menu {
                     ForEach(targets) { s in
                         Button("New Session on \(s.config.name)") { newSession(on: s) }
                     }
+                    NewTaskMenuItem()
                 } label: { plus }
                 .disabled(targets.isEmpty)
                 .accessibilityLabel("New Session")

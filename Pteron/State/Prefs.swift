@@ -171,6 +171,9 @@ final class Prefs {
     /// The paths last inserted with Insert Path, newest first, per server and host
     /// (`PathRecents`): the browser's "Recent" in insert mode.
     @ObservationIgnored var pathRecents: [String: [String]] { didSet { d.set(pathRecents, forKey: "pathRecents") } }
+    /// The folders tasks started in, and the agents seen, per server, newest first (New Task).
+    @ObservationIgnored var taskFolders: [String: [String]] { didSet { d.set(taskFolders, forKey: "taskFolders") } }
+    @ObservationIgnored var taskAgents: [String: [String]] { didSet { d.set(taskAgents, forKey: "taskAgents") } }
     /// The system's Light or Dark Mode, which `PteronApp` reads each time the app becomes active.
     /// Views can't read it from the environment: the root forces the app's scheme to the theme's own.
     var systemScheme: ColorScheme
@@ -232,6 +235,10 @@ final class Prefs {
     // become JPEG; a screenshot or a PNG stays PNG at full size up to 3,000 px, a photo becomes
     // JPEG at 0.85 with its long side at most 2,048 px, and a prepared image weighs at most about
     // 5 MB (`ImagePrep`). Videos and files picked in Files go as they are.
+    // New Task has no settings: it opens with the folder and the agent of the pane on screen, lists
+    // at most 8 folders and asks at most 24 panes for theirs; a message over 16 KB, or for a
+    // computer not known to be a Mac or Linux, waits in Compose; a message comes back when its
+    // agent ends within 15 s of the start (`TaskFolders`, `TaskMessage`, `PendingTasks`).
     // Drafts have no settings: they are kept on this device until sent, saved 0.5 s after a
     // change and as the app leaves the front (`ComposeIntake.saveDelay`), and go with their
     // computer or session, or 30 days after the last change (`DraftStore.life`).
@@ -293,6 +300,8 @@ final class Prefs {
         sidebarWidths = d.dictionary(forKey: "sidebarWidths") as? [String: Double] ?? [:]
         sidebarCollapsed = Set(d.stringArray(forKey: "sidebarCollapsed") ?? [])
         pathRecents = d.dictionary(forKey: "pathRecents") as? [String: [String]] ?? [:]
+        taskFolders = d.dictionary(forKey: "taskFolders") as? [String: [String]] ?? [:]
+        taskAgents = d.dictionary(forKey: "taskAgents") as? [String: [String]] ?? [:]
         sidebarMode = d.string(forKey: "sidebarMode").flatMap(SidebarMode.init(rawValue:)) ?? .sessions
         lastSelection = d.data(forKey: "lastSelection").flatMap { try? JSONDecoder().decode(Selection.self, from: $0) }
         recentTabs = d.data(forKey: "recentTabs").flatMap { try? JSONDecoder().decode([Selection].self, from: $0) } ?? []

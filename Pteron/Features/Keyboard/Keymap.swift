@@ -120,6 +120,7 @@ enum AppAction {
         if let c = FilesCommand.forAction(name) { return .files(c) }
         switch name {
         case "client.tab.new": return .command(.newTab)
+        case "client.tab.new_task": return .command(.newTask)
         case "client.tab.close": return .command(.closeTab)
         case "client.tab.rename": return .command(.renameTab)
         case "client.tab.next": return .command(.nextTab)
@@ -223,6 +224,8 @@ enum KeyActions {
         Info(name: "session.undo_close", title: "Undo Close", category: "Session", repeats: false),
         Info(name: "client.host.add", title: "Add Computer…", category: "Computer", repeats: false),
         Info(name: "client.tab.new", title: "New Tab", category: "Tab", repeats: false),
+        // The app's own: the Rex app has no action that starts an agent with a message.
+        Info(name: "client.tab.new_task", title: "New Task…", category: "Tab", repeats: false),
         Info(name: "client.tab.close", title: "Close Tab", category: "Tab", repeats: false),
         Info(name: "client.tab.close_others", title: "Close Other Tabs", category: "Tab", repeats: false),
         Info(name: "client.tab.rename", title: "Rename Tab…", category: "Tab", repeats: false),

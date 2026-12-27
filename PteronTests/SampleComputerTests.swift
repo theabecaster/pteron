@@ -35,6 +35,19 @@ import UIKit
         throw CancellationError()
     }
 
+    /// The sample runs no programs, so nothing offers to start one there.
+    @Test func newTaskIsNotOffered() async throws {
+        let (prefs, _) = try prefs()
+        prefs.sampleComputer = true
+        let m = model(prefs, start: true)
+        m.sceneVisible()
+        let s = try await synced(m)
+        _ = await Poll.until { s.capabilities.catalog }
+        #expect(s.capabilities.hasOption("cwd", flavor: PaneFolder.shellFlavor, host: s.capabilities.hostID))
+        #expect(!m.startsTasks)
+        #expect(prefs.taskAgents.isEmpty)
+    }
+
     // MARK: Hazard 1: never saved as a computer
 
     @Test func exploringAddsTheSampleWithoutSavingAComputer() throws {

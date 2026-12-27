@@ -353,6 +353,7 @@ enum GoToCommands {
             }
         }
         switch c {
+        case .newTask: return servers.contains(where: \.startsTasks)
         case .jumpToWaiting: return waitingCount > 0 || nextAgent
         case .nextAgent: return nextAgent
         case .undoClose:
@@ -374,6 +375,7 @@ enum GoToCommands {
     static func symbol(_ c: RexCommand) -> String {
         switch c {
         case .newTab: "plus.square"
+        case .newTask: TabAction.newTask.symbol
         case .newSession: "plus.rectangle.on.rectangle"
         case .splitRight, .splitLeft: "rectangle.split.2x1"
         case .splitDown, .splitUp: "rectangle.split.1x2"
