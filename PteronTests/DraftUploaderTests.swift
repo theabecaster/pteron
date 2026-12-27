@@ -97,6 +97,27 @@ final class DraftUploaderTests {
         #expect(uploads.count == 2)
     }
 
+    /// Whatever became of the work on a file, nothing of it is left beside the draft's own copies.
+    @Test func preparingLeavesNothingBehind() async throws {
+        up.prepare = { file, root in
+            let made = try? FileStaging.stage(data: Data("yy".utf8), as: "a.jpg", in: root)
+            return made.map { .ready($0) } ?? .locationKept(file)
+        }
+        try add("a.heic")
+        let first = slot.draft.files[0].id
+        #expect(await eventually { ready })
+        let new = slot.draft.files[0]
+        #expect(new.name == "a.jpg" && new.size == 2 && FileManager.default.fileExists(atPath: slot.url(of: new).path))
+        #expect(try Set(FileManager.default.contentsOfDirectory(atPath: folder.path)) == [first.uuidString, new.id.uuidString])
+        // Taken out of the draft while it is worked on.
+        try add("b.heic")
+        let second = slot.draft.files[1].id
+        slot.remove(file: second)
+        await settle()
+        #expect(try Set(FileManager.default.contentsOfDirectory(atPath: folder.path))
+            == [first.uuidString, new.id.uuidString, second.uuidString])
+    }
+
     @Test func anImageThatKeptItsLocationWaitsForAYes() async throws {
         up.prepare = { file, _ in .locationKept(file) }
         try add("a.jpg")

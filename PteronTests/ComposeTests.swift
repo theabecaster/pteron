@@ -290,6 +290,28 @@ struct ComposeTests {
         #expect(host.composeSlot.draft.files.count == 1 && host.composeSlot.open)
     }
 
+    /// Another program came to the front while the question was up: the answer wasn't about it.
+    @Test func aProgramThatChangedDuringTheQuestionGetsNothing() async throws {
+        let (host, writes, model) = try fileHost(program: "zsh")
+        defer { withExtendedLifetime(model) {} }
+        try addFile("a b.png", to: host)
+        host.openCompose()
+        #expect(await ready(host))
+        type(host, "echo")
+        var answer: (@MainActor (Bool) -> Void)?
+        host.confirmPaste = { answer = $1 }
+        for (program, sent) in [("ssh", 0), ("vim", 0), ("zsh", 1)] {
+            host.files?.server.meta["b"]?.foreground = "zsh"
+            host.sendCompose()
+            host.files?.server.meta["b"]?.foreground = program
+            answer?(true)
+            #expect(writes.all.count == sent, "\(program)")
+            #expect(host.composeSlot.draft.files.count == 1 - sent)
+        }
+        #expect(writes.all.last?.bytes == b("echo\r\r/tmp/pteron-1/a\\ b.png"))
+        Notice.shared.dismiss()
+    }
+
     @Test func theCapsuleSitsBetweenAttachAndSend() {
         let card = ComposeCard()
         card.attachAvailable = true

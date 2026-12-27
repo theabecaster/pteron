@@ -219,9 +219,16 @@ extension TerminalHost {
         // Its files are on the computer, now and not only when ↑ was drawn.
         guard draft.files.isEmpty || files?.drafts.isReady(draft.files) == true else { return showDraft() }
         guard let text = files?.message(draft) ?? (draft.files.isEmpty ? draft.text : nil) else { return }
+        let decision = draft.files.isEmpty ? nil : files?.insertDecision
         let deliver: @MainActor () -> Void = { [weak self] in
             // What was added while the question was up was not part of the answer.
             guard let self, self.composeSlot.draft == draft else { return }
+            // Nor was another program: the paths would go into an ssh, or in the wrong form.
+            if let decision, self.files?.insertDecision != decision {
+                return Notice.shared.show("Another program is in front now, so nothing was sent. Check the pane, then send again.",
+                                          style: .neutral)
+            }
+            guard draft.files.isEmpty || self.files?.drafts.isReady(draft.files) == true else { return self.showDraft() }
             let bytes = self.term.messageBytes(text)
             guard !bytes.isEmpty else { return }
             self.keyBar.consumedModifiers()
@@ -243,7 +250,7 @@ extension TerminalHost {
             self.used()
         }
         let answer: @MainActor (Bool) -> Void = { yes in if yes { deliver() } }
-        if !draft.files.isEmpty, case .ask(let program)? = files?.insertDecision, !term.pasteNeedsConfirmation(text) {
+        if !draft.files.isEmpty, case .ask(let program)? = decision, !term.pasteNeedsConfirmation(text) {
             // Paths into a program that didn't ask for text, as Insert Path asks.
             return TerminalPrompt.ask(over: self, title: PathInsert.question(program: program), message: text,
                                       confirm: "Insert", answer: answer)

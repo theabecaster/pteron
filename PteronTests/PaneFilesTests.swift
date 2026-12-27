@@ -256,6 +256,29 @@ final class PaneFilesTests: XCTestCase {
         Notice.shared.dismiss()
     }
 
+    /// The pane's tab moved to another session after its files were made: a send goes through the
+    /// session it is in now. A draft's file that wasn't taken is back in the draft, with no Try
+    /// Again beside it.
+    func testASendUsesTheSessionThePaneIsInNow() async throws {
+        let (rig, files) = try await pane(creators: Self.creators(["write", "upload_begin"]))
+        defer { rig.stop(); Notice.shared.dismiss() }
+        rig.fake.reply(Self.upload, .error(code: "bad_request", status: 400))
+        rig.server.views["session:2"] = rig.server.views["session:1"]
+        files.sessionID = "session:2"
+        let slot = ComposeSlot()
+        let copy = try FileStaging.stage(data: Data("zz".utf8), as: "zz.txt")
+        defer { FileStaging.discard([copy]) }
+        slot.draft.files = [try XCTUnwrap(DraftFile(copy))]
+        files.insert(slot.draft.files[0], of: slot)
+        XCTAssertTrue(slot.draft.files.isEmpty, "on its way")
+        let back = await eventually { slot.draft.files.count == 1 }
+        XCTAssertTrue(back)
+        XCTAssertEqual(rig.fake.calls(Self.upload).first?.str("session_id"), "session:2")
+        let said = await eventually { Notice.shared.progress == nil && Notice.shared.message != nil }
+        XCTAssertTrue(said)
+        XCTAssertNil(Notice.shared.actionTitle)
+    }
+
     /// A creator for another host says nothing about this pane's: each method is asked, once.
     func testWithoutAnAnswerEachMethodIsProbedOnItsOwn() async throws {
         let cases: [(missing: Set<String>, expect: FileSupport)] = [

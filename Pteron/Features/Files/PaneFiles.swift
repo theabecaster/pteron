@@ -73,7 +73,8 @@ enum PathRecents {
 @MainActor
 final class PaneFiles {
     let server: ServerConnection
-    var sessionID: String
+    /// The session the pane is in now (`TerminalHost.moved`).
+    var sessionID: String { didSet { sender.sessionID = sessionID } }
     let blockID: String
     /// The pane's view: pickers, the browser and questions show over it.
     weak var view: UIView?
@@ -87,7 +88,7 @@ final class PaneFiles {
     var currentWait: Duration = .seconds(10)
     var sleep: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     /// The files waiting for the pane to be current.
-    private var waiting: (id: Int, files: [StagedFile], onSent: @MainActor () -> Void)?
+    private var waiting: (id: Int, files: [StagedFile], owner: FileSender.Owner?)?
     private var waitSerial = 0
     /// Whether the pane's program asked for bracketed paste.
     var bracketedPaste: () -> Bool = { false }
@@ -133,9 +134,9 @@ final class PaneFiles {
             self.send(urls, staged: [])
         }
         let withFsBlock: (_ body: @escaping @MainActor (String, @escaping FsOpen) async throws -> Void) async throws -> Void = {
-            [weak server] body in
-            guard let server, let keeper = server.treeBlocks else { throw RexError.local("no fs block") }
-            try await keeper.with(server, session: sessionID) { blockID in
+            [weak self, weak server] body in
+            guard let self, let server, let keeper = server.treeBlocks else { throw RexError.local("no fs block") }
+            try await keeper.with(server, session: self.sessionID) { blockID in
                 let tunnels = server.makeTunnelSession()
                 defer { tunnels?.invalidate() }
                 try await body(blockID) { ticket in try await server.openTunnel(ticket: ticket, in: tunnels) }
@@ -555,27 +556,28 @@ final class PaneFiles {
     }
 
     /// Today's send: one `upload_begin` batch of the pane's terminal, which types the paths.
-    /// `onSent` is told once they are there.
-    func sendAsFiles(_ files: [StagedFile], onSent: @escaping @MainActor () -> Void = {}) {
+    func sendAsFiles(_ files: [StagedFile], for owner: FileSender.Owner? = nil) {
         guard support.upload == true else {
             FileStaging.discard(files)
+            owner?.ended(.unsent)
             Notice.shared.show(Messages.updateRex(machineName, to: "send files"))
             return
         }
         // The user picked files, not a place on the screen: they go once the pane is current.
-        guard let whenCurrent else { return sender.send(files, over: view, onSent: onSent) }
+        guard let whenCurrent else { return sender.send(files, over: view, for: owner) }
         guard waiting == nil else {
             FileStaging.discard(files)
+            owner?.ended(.unsent)
             Notice.shared.show("Wait for the files on their way to finish.")
             return
         }
         waitSerial += 1
         let id = waitSerial
-        waiting = (id, files, onSent)
+        waiting = (id, files, owner)
         whenCurrent { [weak self] in
             guard let self, self.waiting?.id == id else { return }
             self.waiting = nil
-            self.sender.send(files, over: self.view, onSent: onSent)
+            self.sender.send(files, over: self.view, for: owner)
         }
         guard waiting?.id == id else { return }
         // Not for ever: a pane that stays behind says so, and the user sends again when it is back.
@@ -590,10 +592,15 @@ final class PaneFiles {
     /// The files that waited for the pane to be current don't go: the pane left the screen,
     /// closed, or stayed behind for `currentWait`. Said as any send that didn't happen, with Try Again.
     private func notSent() {
-        guard let (_, files, onSent) = waiting else { return }
+        guard let (_, files, owner) = waiting else { return }
         waiting = nil
+        if let owner {
+            FileStaging.discard(files)
+            Notice.shared.show(Self.notSentText(files.map(\.name)), style: .neutral)
+            return owner.ended(.unsent)
+        }
         let retry = Notice.Action(title: "Try Again") { [weak self] in
-            if let self { self.sendAsFiles(files, onSent: onSent) } else { FileStaging.discard(files) }
+            if let self { self.send(files) } else { FileStaging.discard(files) }
         }
         Notice.shared.show(Self.notSentText(files.map(\.name)), style: .neutral, action: retry)
     }
@@ -632,10 +639,11 @@ final class PaneFiles {
     private func uploadForDraft(_ file: URL, name: String, job: DraftUploader.Job,
                                 progress: @escaping @MainActor (Double) -> Void) async throws -> String {
         guard let keeper = server.treeBlocks else { throw RexError.local("no fs block") }
-        let landing = FileSender.landingName(), server = self.server, sessionID = self.sessionID
+        let landing = FileSender.landingName(), server = self.server
         let plan = try await Task.detached(priority: .userInitiated) {
             try TarPlan.build([TarPlan.Root(url: file, name: name)], inside: landing)
         }.value
+        let sessionID = self.sessionID
         let dest = try await keeper.with(server, session: sessionID) { blockID in
             let tunnels = server.makeTunnelSession()
             defer { tunnels?.invalidate() }
@@ -653,12 +661,15 @@ final class PaneFiles {
     }
 
     /// The capsule's Insert, where the computer only takes files that it types the path of: a copy
-    /// goes as any file sent to the pane, and the draft's own leaves the draft once it is there.
+    /// goes as any file sent to the pane, and the draft's own leaves the draft with it. It is back
+    /// there only when nothing of it was typed.
     func insert(_ file: DraftFile, of slot: ComposeSlot) {
         guard let copy = try? FileStaging.stage(copying: slot.url(of: file), as: file.name) else {
             return Notice.shared.show("Couldn't read \(file.name) on this \(DeviceWord.current).")
         }
-        sendAsFiles([copy]) { slot.remove(file: file.id) }
+        guard let message = slot.startSend(file: file.id) else { return FileStaging.discard([copy]) }
+        sendAsFiles([copy], for: .init(leaves: { slot.sendLeaves(message) },
+                                       ended: { _ = slot.sendEnded(message, $0, joins: true) }))
     }
 
     /// The message with its files' paths under it, one a line, as the pane's program takes them.

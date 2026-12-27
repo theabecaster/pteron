@@ -263,7 +263,7 @@ struct DraftStoreTests {
         try FileStaging.stage(data: Data(text.utf8), as: name)
     }
 
-    private func onDisk() -> [String] {
+    private func copies() -> [String] {
         ((try? FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("files").path)) ?? []).sorted()
     }
 
@@ -279,11 +279,89 @@ struct DraftStoreTests {
         #expect(try String(contentsOf: slot.url(of: slot.draft.files[0]), encoding: .utf8) == "x")
         let message = slot.startSend()
         await second.flush()
-        #expect(onDisk().count == 1, "on its way: it may come back")
-        #expect(slot.sendEnded(message, .unsent) && slot.draft.files.count == 1)
+        #expect(copies().count == 1, "on its way: it may come back")
+        slot.sendLeaves(message)
+        await second.flush()
+        #expect(copies().count == 1, "the server may still refuse it")
+        #expect(slot.sendEnded(message, .refused) && slot.draft.files.count == 1)
+        await second.flush()
+        #expect(copies().count == 1)
         _ = slot.sendEnded(slot.startSend(), .delivered)
         await second.flush()
-        #expect(onDisk().isEmpty)
+        #expect(copies().isEmpty)
+    }
+
+    /// The app ended while a message with a file, or a file that goes by itself, was on its way:
+    /// it may have arrived, so neither is offered again and the copy goes.
+    @Test func aFileThatMayHaveBeenSentIsNeverOfferedAgain() async throws {
+        defer { clean() }
+        for alone in [false, true] {
+            let first = await relaunched()
+            first.add(DraftItem(pieces: [.text("look"), .file(try file("a.txt"))]), to: key, show: .quietly)
+            await first.flush()
+            let slot = first.slots.slot(for: key)
+            let message = alone ? try #require(slot.startSend(file: slot.draft.files[0].id)) : slot.startSend()
+            await first.flush()
+            slot.sendLeaves(message)
+            // No write after this one.
+            try await Task.sleep(for: .milliseconds(20))
+            let next = await relaunched().slots.slot(for: key)
+            #expect(next.draft.files.isEmpty && next.unsent.isEmpty && next.text == (alone ? "look" : ""))
+            #expect(copies().isEmpty)
+            next.text = ""
+        }
+    }
+
+    /// A file that went by itself and never arrived is one of the draft's again, beside what the
+    /// person wrote meanwhile; one whose fate isn't known is not.
+    @Test func aFileSentAloneComesBackOnlyWhenNothingArrived() async throws {
+        defer { clean() }
+        let app = await relaunched(), slot = app.slots.slot(for: key)
+        for (end, back) in [(TerminalStream.Delivery.refused, true), (.unsent, true), (.unknown, false)] {
+            app.add(DraftItem(pieces: [.file(try file("a.txt"))]), to: key, show: .quietly)
+            let message = try #require(slot.startSend(file: slot.draft.files[0].id))
+            #expect(slot.startSend(file: message.files[0].id) == nil, "once")
+            slot.text = "typed"
+            slot.sendLeaves(message)
+            #expect(slot.sendEnded(message, end, joins: true) == back)
+            #expect(slot.draft.files.count == (back ? 1 : 0) && slot.text == "typed" && slot.unsent.isEmpty)
+            slot.draft = ComposeDraft()
+        }
+        await app.flush()
+        #expect(copies().isEmpty)
+    }
+
+    /// A copy that was replaced (`ImagePrep`) or removed before any write named it goes too.
+    @Test func aCopyNoWriteEverNamedGoes() async throws {
+        defer { clean() }
+        let app = await relaunched(), slot = app.slots.slot(for: key)
+        app.add(DraftItem(pieces: [.file(try file("a.txt")), .file(try file("b.txt"))]), to: key, show: .quietly)
+        let better = try #require(DraftFile(FileStaging.stage(data: Data("y".utf8), as: "a.jpg", in: slot.folder)))
+        #expect(slot.change(file: slot.draft.files[0].id) { $0 = better })
+        slot.remove(file: slot.draft.files[1].id)
+        #expect(copies().count == 3)
+        await app.flush()
+        #expect(copies() == [better.id.uuidString])
+    }
+
+    /// A write that fails keeps the copies the drafts on disk still name.
+    @Test func aFailedWriteKeepsTheCopies() async throws {
+        defer { clean() }
+        let app = ComposeIntake(store: DraftStore(folder: folder), retries: [], say: { _ in })
+        app.load()
+        await app.flush()
+        app.add(DraftItem(pieces: [.file(try file("a.txt"))]), to: key, show: .quietly)
+        await app.flush()
+        // A folder in the file's place: no write can succeed.
+        let list = folder.appendingPathComponent("drafts.json")
+        try FileManager.default.removeItem(at: list)
+        try FileManager.default.createDirectory(at: list.appendingPathComponent("x"), withIntermediateDirectories: true)
+        app.slots.slot(for: key).draft = ComposeDraft()
+        await app.flush()
+        #expect(copies().count == 1)
+        try FileManager.default.removeItem(at: list)
+        await app.flush()
+        #expect(copies().isEmpty)
     }
 
     /// What a killed run left goes at the next launch; what a list set aside may name stays.
@@ -292,14 +370,14 @@ struct DraftStoreTests {
         let first = await relaunched()
         first.add(DraftItem(pieces: [.file(try file("kept"))]), to: key, show: .quietly)
         await first.flush()
-        let kept = onDisk()
+        let kept = copies()
         _ = try FileStaging.stage(data: Data(), as: "left", in: folder.appendingPathComponent("files"))
         try await Task.sleep(for: .milliseconds(20))
         _ = await relaunched()
-        #expect(onDisk() == kept)
+        #expect(copies() == kept)
         try Data("{ damaged".utf8).write(to: folder.appendingPathComponent("drafts.json"))
         _ = await relaunched()
-        #expect(onDisk() == kept)
+        #expect(copies() == kept)
     }
 
     /// Over a limit nothing is added, and the files are still the caller's.
@@ -318,13 +396,25 @@ struct DraftStoreTests {
         FileStaging.discard([more])
     }
 
-    @Test func theSampleComputersDraftsAreNotSaved() async {
+    @Test func theSampleComputersDraftsAreNotSaved() async throws {
         defer { clean() }
         let app = await relaunched()
-        let slot = app.slots.slot(for: .init(server: SampleComputer.id, session: "s", block: "b"))
+        let sample = TerminalHostPool.Key(server: SampleComputer.id, session: "s", block: "b")
+        let slot = app.slots.slot(for: sample)
         slot.text = "try"
         slot.sendLeaves(slot.startSend())
         slot.text = "again"
+        // Its copies are never in the drafts' folder, and go as soon as nothing needs them.
+        #expect(app.add(DraftItem(pieces: [.file(try file("a.txt")), .file(try file("b.txt"))]), to: sample, show: .quietly))
+        let urls = slot.draft.files.map(slot.url)
+        #expect(urls.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+        slot.remove(file: slot.draft.files[0].id)
+        #expect(!FileManager.default.fileExists(atPath: urls[0].path) && FileManager.default.fileExists(atPath: urls[1].path))
+        let message = slot.startSend()
+        #expect(slot.sendEnded(message, .unsent) && FileManager.default.fileExists(atPath: urls[1].path))
+        _ = slot.sendEnded(slot.startSend(), .delivered)
+        #expect(!FileManager.default.fileExists(atPath: urls[1].path))
+        slot.text = "last"
         await app.flush()
         #expect(!FileManager.default.fileExists(atPath: folder.path))
         #expect(await relaunched().slots.count == 0)

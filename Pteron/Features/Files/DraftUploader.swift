@@ -86,16 +86,27 @@ final class DraftUploader {
     }
 
     private func prepare(_ f: DraftFile, _ job: Job, _ slot: ComposeSlot) async {
+        // Everything made here is in one folder, which goes with the work however that ends.
         let url = slot.url(of: f), root = slot.folder, prepare = self.prepare
-        // A copy: the one the saved draft names stays until the draft names another.
+        let work = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { FileStaging.remove(work) }
+        // From a copy: the one the saved draft names stays until the draft names another.
         let result = await Task.detached(priority: .userInitiated) { () -> ImagePrep.Result? in
-            (try? FileStaging.stage(copying: url, as: f.name, in: root)).map { prepare($0, root) }
+            (try? FileStaging.stage(copying: url, as: f.name, in: work)).map { prepare($0, work) }
         }.value
+        guard !job.cancelled, slot.draft.files.contains(where: { $0.id == f.id }) else { return }
         guard let result, var new = DraftFile(result.file) else {
-            if !job.cancelled { failed.insert(f.id) }
+            failed.insert(f.id)
             return
         }
-        guard !job.cancelled else { return FileStaging.discard([result.file]) }
+        // Out of that folder in the turn the draft names it.
+        do {
+            try FileManager.default.moveItem(at: result.file.url.deletingLastPathComponent(),
+                                             to: root.appendingPathComponent(new.id.uuidString, isDirectory: true))
+        } catch {
+            failed.insert(f.id)
+            return
+        }
         new.prepared = true
         if case .locationKept = result { new.locationKept = true }
         job.file = new.id
