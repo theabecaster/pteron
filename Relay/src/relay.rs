@@ -78,6 +78,35 @@ fn not_saved() -> Value {
     error("not_saved", concat!(crate::beacon_name!(), " couldn't save that. Try again."))
 }
 
+/// The events that `handle` and `handle_session_event` read and that tell of something Rex can be
+/// asked for again. Another name there belongs in here too, or a dropped one is lost unseen.
+const READ_EVENTS: [&str; 8] = [
+    "session_created", "session_destroyed", "client_left", "tailscale_status_changed", "session_view_changed", "session_label_changed", "block_created", "block_closed",
+];
+/// The same of the events of a pane (`block_event`), by their own name.
+const READ_BLOCK_EVENTS: [&str; 3] = ["program_status_changed", "program_status_removed", "ports_changed"];
+
+/// What Rex's word that it left out an event (`event_dropped`) means for Beacon.
+#[derive(Debug, PartialEq)]
+enum Missed {
+    /// One that is read here, or it isn't said which one it was.
+    Read,
+    Notification,
+    Other,
+}
+
+impl Missed {
+    fn of(p: &Value) -> Missed {
+        match (p.str("event_type"), p.str("block_event_name")) {
+            (None, _) | (Some("block_event"), None) => Missed::Read,
+            (Some("block_event"), Some("desktop_notification")) => Missed::Notification,
+            (Some("block_event"), Some(name)) if READ_BLOCK_EVENTS.contains(&name) => Missed::Read,
+            (Some(kind), _) if READ_EVENTS.contains(&kind) => Missed::Read,
+            _ => Missed::Other,
+        }
+    }
+}
+
 /// Actions the relay offers to other Rex clients (declared with `client.keymap`).
 /// The server checks `client.perform` args against these schemas. Nothing is `required` in
 /// them and the old `token` stays listed, so a call from an app that predates the push gateway
@@ -918,7 +947,7 @@ impl Relay {
                 let (relay, srv) = (self.clone(), s.clone());
                 tokio::spawn(async move { relay.perform(&srv, p).await });
             }
-            Some("event_dropped") => self.missed(s),
+            Some("event_dropped") => self.missed(s, &p),
             Some("session_event") => {
                 if let (Some(sid), Some(inner)) = (p.str("session_id"), p.obj("event")) {
                     self.handle_session_event(s, sid, inner);
@@ -930,16 +959,24 @@ impl Relay {
 
     /// Rex left out an event that was too large to send: from revision 19 it says so and stays,
     /// where it ended the connection before. What was in it isn't known, a question perhaps, so
-    /// Beacon connects again and reads everything, as it did then.
-    fn missed(&self, s: &Server) {
-        info!("[{}] an event was too large to send; connecting again", s.host());
-        s.conn.close(CloseCode::Away);
+    /// for one that is read here Beacon connects again and reads everything, as it did then. A
+    /// plugin may send others without end, and those change nothing here.
+    fn missed(&self, s: &Server, p: &Value) {
+        match Missed::of(p) {
+            Missed::Read => {
+                info!("[{}] an event was too large to send; connecting again", s.host());
+                s.conn.close(CloseCode::Away);
+            }
+            // It is no state that could be read again.
+            Missed::Notification => info!("[{}] a notification was too large to send", s.host()),
+            Missed::Other => debug!("[{}] an event that isn't read here was too large to send", s.host()),
+        }
     }
 
     fn handle_session_event(self: &Arc<Self>, s: &Arc<Server>, sid: &str, ev: &Value) {
         let p = ev.obj("payload").cloned().unwrap_or(Value::Null);
         match ev.str("type") {
-            Some("event_dropped") => self.missed(s),
+            Some("event_dropped") => self.missed(s, &p),
             Some("session_view_changed") => {
                 if let Some(r) = p.int("revision") {
                     let mut st = s.st.lock().unwrap();
@@ -7291,11 +7328,17 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// The question itself was in an event too large to send, told for the server or for a session.
+    /// Rex's word that it left out an event of a pane, in the form 1.1.0-preview.4 sends it.
+    fn dropped(name: Option<&str>) -> Value {
+        json!({"type": "event_dropped", "payload": {"event_type": "block_event", "session_id": "session:1", "block_id": "block:1", "creator_name": "com.example.em", "block_event_name": name, "size": 2_400_259}})
+    }
+
+    /// The question itself was in an event too large to send, told for the server or for a session,
+    /// or in one of which Rex doesn't say what it was.
     #[tokio::test]
     async fn a_question_in_an_event_that_was_dropped_is_still_told() {
-        let dropped = json!({"type": "event_dropped", "payload": {"event_type": "block_event", "block_id": "block:1", "size_bytes": 200_000}});
-        for event in [dropped.clone(), json!({"type": "session_event", "payload": {"session_id": "session:1", "event": dropped}})] {
+        let status = dropped(Some("program_status_changed"));
+        for event in [status.clone(), json!({"type": "session_event", "payload": {"session_id": "session:1", "event": status}}), dropped(None)] {
             let dir = temp("dropped");
             let (base, seen) = serve(vec![canned(200, "{}")]).await;
             let (rex, at) = FakeRex::start().await;
@@ -7309,6 +7352,55 @@ mod tests {
             stopped(r).await;
             std::fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    /// A plugin that sends large events without end must not keep Beacon connecting.
+    #[tokio::test]
+    async fn a_dropped_event_that_beacon_does_not_read_keeps_the_connection() {
+        let dir = temp("dropped-other");
+        let (base, seen) = serve(vec![canned(200, "{}")]).await;
+        let (rex, at) = FakeRex::start().await;
+        let r = beacon(&dir, &at, &base).await;
+        for name in ["big", "clipboard_written", "desktop_notification"] {
+            rex.event(dropped(Some(name)));
+            rex.event(json!({"type": "session_event", "payload": {"session_id": "session:1", "event": dropped(Some(name))}}));
+        }
+        rex.report("block:1", "blocked", "Which database?");
+        assert_eq!(requests(&seen, 1).await, 1);
+        a_moment().await;
+        assert_eq!((rex.connections.load(Ordering::SeqCst), sent(&seen)), (1, 1));
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn every_event_that_is_read_is_missed_when_it_is_dropped() {
+        // The names that the two functions match, out of their own text, which a checkout on
+        // Windows gives other ends of lines.
+        let code = include_str!("relay.rs").replace("\r\n", "\n");
+        let body = |from: &str| {
+            let start = code.find(from).unwrap();
+            &code[start..start + code[start..].find("\n    }\n").unwrap()]
+        };
+        let names = |text: &str, before: &str| -> Vec<String> {
+            text.lines().filter_map(|l| l.trim_start().strip_prefix(before)?.split_once('"').filter(|(_, rest)| rest.contains("=>")).map(|(name, _)| name.to_string())).collect()
+        };
+        let (server, session) = (body("    fn handle(self"), body("    fn handle_session_event(self"));
+        let events = [names(server, "Some(\""), names(session, "Some(\"")].concat();
+        let of_panes = names(session, "\"");
+        assert!(events.len() > READ_EVENTS.len() && of_panes.len() > READ_BLOCK_EVENTS.len(), "{events:?} {of_panes:?}");
+        for name in events {
+            // The words around an event, and a call, which Rex refuses its caller instead.
+            if !["event_dropped", "session_event", "block_event", "client_perform_requested"].contains(&name.as_str()) {
+                assert_eq!(Missed::of(&json!({"event_type": name})), Missed::Read, "{name}");
+            }
+        }
+        for name in of_panes {
+            let told = if name == "desktop_notification" { Missed::Notification } else { Missed::Read };
+            assert_eq!(Missed::of(&json!({"event_type": "block_event", "block_event_name": name})), told, "{name}");
+        }
+        assert_eq!(Missed::of(&json!({})), Missed::Read);
+        assert_eq!(Missed::of(&json!({"event_type": "client_performed"})), Missed::Other);
     }
 
     #[tokio::test]
