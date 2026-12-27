@@ -1,4 +1,5 @@
 import Foundation
+import RexKit
 import Testing
 @testable import Pteron
 
@@ -18,6 +19,12 @@ struct DraftStoreTests {
         return next
     }
 
+    private func onDisk() throws -> String {
+        try String(contentsOf: folder.appendingPathComponent("drafts.json"), encoding: .utf8)
+    }
+
+    private func files() throws -> [String] { try FileManager.default.contentsOfDirectory(atPath: folder.path) }
+
     private func clean() { try? FileManager.default.removeItem(at: folder) }
 
     @Test func aDraftAndItsItemsOutliveTheApp() async {
@@ -32,6 +39,23 @@ struct DraftStoreTests {
         #expect(second.slots.slot(for: key).text == "> a\n\n", "an item handed over again")
     }
 
+    /// An item handed over during a launch, before the drafts were read, waits for them: it goes
+    /// behind what was saved, and one already taken is not added again.
+    @Test func anItemHandedOverBeforeTheReadWaitsForIt() async {
+        defer { clean() }
+        let first = await relaunched(), item = DraftItem(pieces: [.quote("a")])
+        first.add(item, to: key, show: .quietly)
+        await first.flush()
+        let second = intake()
+        second.add(item, to: key, show: .quietly)
+        second.add(DraftItem(pieces: [.quote("b")]), to: key, show: .open)
+        #expect(second.slots.count == 0, "nothing yet")
+        second.load()
+        await second.flush()
+        let slot = second.slots.slot(for: key)
+        #expect(slot.text == "> a\n\n> b\n\n" && slot.unsent.isEmpty && slot.open)
+    }
+
     /// What was typed before the drafts were read stays, and so does what was read.
     @Test func aDraftTypedBeforeTheReadKeepsBoth() async {
         defer { clean() }
@@ -43,23 +67,116 @@ struct DraftStoreTests {
         second.load()
         await second.flush()
         #expect(second.slots.slot(for: key).text == "typed")
-        #expect(second.slots.slot(for: key).unsent.text == "saved")
+        #expect(second.slots.slot(for: key).unsent.map(\.text) == ["saved"])
         let third = await relaunched()
-        #expect(third.slots.slot(for: key).text == "typed" && third.slots.slot(for: key).unsent.text == "saved")
+        #expect(third.slots.slot(for: key).text == "typed" && third.slots.slot(for: key).unsent.map(\.text) == ["saved"])
     }
 
-    /// Sent: gone from disk once it left, and there again if the app ended before that was known.
-    @Test func sentDraftIsGone() async {
+    /// A launch after the app ended at any moment of a send. Waiting to leave, the message is a
+    /// draft again. From its first byte on it may have been sent: it is never offered again, also
+    /// when nothing was written since, and a launch says once that nobody knows.
+    @Test func sentDraftIsGone() async throws {
         defer { clean() }
-        let first = await relaunched(), slot = first.slots.slot(for: key)
+        var said: [String] = []
+        func launch() async -> ComposeIntake {
+            let app = ComposeIntake(store: DraftStore(folder: folder), say: { said.append($0) })
+            app.load()
+            await app.flush()
+            return app
+        }
+        let first = await launch(), slot = first.slots.slot(for: key)
         slot.text = "message"
         let message = slot.startSend()
         #expect(slot.text.isEmpty)
         await first.flush()
-        #expect(await relaunched().slots.slot(for: key).text == "message")
-        #expect(!slot.sendEnded(message, .delivered))
-        await first.flush()
-        #expect(await relaunched().slots.count == 0)
+        #expect(await launch().slots.slot(for: key).text == "message")
+        #expect(said.isEmpty)
+        // No write after this one: the drafts on disk still hold it.
+        slot.sendLeaves(message)
+        #expect(try onDisk().contains("message"))
+        let second = await launch()
+        #expect(second.slots.count == 0)
+        #expect(said == [Messages.sentUnknown])
+        #expect(try !onDisk().contains("message"))
+        #expect(await launch().slots.count == 0)
+        #expect(said.count == 1, "said once")
+    }
+
+    /// Once it is known what became of a message nothing of it is left on disk, and one of which
+    /// nothing arrived is a draft like any other.
+    @Test func theMarkOfASentMessageGoesWithItsFate() async throws {
+        defer { clean() }
+        for (end, text) in [(TerminalStream.Delivery.delivered, ""), (.unknown, ""), (.partial, ""), (.refused, "message")] {
+            var said: [String] = []
+            let app = await relaunched(), slot = app.slots.slot(for: key)
+            slot.text = "message"
+            await app.flush()
+            let message = slot.startSend()
+            slot.sendLeaves(message)
+            #expect(slot.sendEnded(message, end) == !text.isEmpty)
+            await app.flush()
+            #expect(try files() == ["drafts.json"], "\(end)")
+            let next = ComposeIntake(store: DraftStore(folder: folder), say: { said.append($0) })
+            next.load()
+            await next.flush()
+            #expect(next.slots.slot(for: key).text == text && said.isEmpty, "\(end)")
+            next.slots.slot(for: key).text = ""
+            await next.flush()
+        }
+    }
+
+    /// The mark can't be made: the drafts on disk go, so none of them is what was sent.
+    @Test func aMessageThatCantBeMarkedTakesTheFileAlong() async throws {
+        defer { clean() }
+        let app = await relaunched(), slot = app.slots.slot(for: key)
+        slot.text = "message"
+        await app.flush()
+        let message = slot.startSend()
+        // A folder in the mark's place.
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("sent-\(message.id.uuidString)"),
+                                                withIntermediateDirectories: false)
+        slot.sendLeaves(message)
+        #expect(try !files().contains("drafts.json"))
+    }
+
+    /// A full disk: the person hears of it once, and the drafts are written as soon as they can be.
+    @Test func aFailedWriteIsSaidOnceAndTriedAgain() async throws {
+        defer { clean() }
+        var said: [String] = []
+        let app = ComposeIntake(store: DraftStore(folder: folder), retries: [.milliseconds(50), .milliseconds(50), .seconds(60)],
+                                say: { said.append($0) })
+        app.load()
+        await app.flush()
+        // A file where the folder goes: no write can succeed.
+        try Data().write(to: folder)
+        app.slots.slot(for: key).text = "kept"
+        await app.flush()
+        await app.flush()
+        #expect(said == [Messages.draftsNotSaved])
+        // By itself, with no other change and no flush.
+        try FileManager.default.removeItem(at: folder)
+        for _ in 0..<200 where !FileManager.default.fileExists(atPath: folder.appendingPathComponent("drafts.json").path) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(try onDisk().contains("kept"))
+        #expect(said.count == 1)
+    }
+
+    /// The retries are used up: the return to the app tries again.
+    @Test func aReturnToTheAppWritesWhatFailed() async throws {
+        defer { clean() }
+        let app = ComposeIntake(store: DraftStore(folder: folder), retries: [], say: { _ in })
+        app.load()
+        await app.flush()
+        try Data().write(to: folder)
+        app.slots.slot(for: key).text = "kept"
+        await app.flush()
+        try FileManager.default.removeItem(at: folder)
+        app.load()
+        for _ in 0..<200 where !FileManager.default.fileExists(atPath: folder.appendingPathComponent("drafts.json").path) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(try onDisk().contains("kept"))
     }
 
     @Test func emptyListBeforeSyncKeepsDrafts() {
@@ -83,14 +200,27 @@ struct DraftStoreTests {
         #expect(slots.count == 0)
     }
 
-    @Test func expiry() async {
+    /// Past its life a draft goes from disk too, with nobody editing another.
+    @Test func expiry() async throws {
         defer { clean() }
         let first = await relaunched()
-        first.slots.slot(for: key).text = "old"
+        var old = ComposeDraft()
+        old.text = "old"
+        old.edited = Date().addingTimeInterval(60 - DraftStore.life)
+        first.slots.slot(for: key).draft = old
         await first.flush()
-        let nearly = Date().addingTimeInterval(DraftStore.life - 60), past = Date().addingTimeInterval(DraftStore.life + 60)
-        #expect(await DraftStore(folder: folder).load(now: nearly)?.entries.count == 1)
-        #expect(await DraftStore(folder: folder).load(now: past)?.entries.isEmpty == true)
+        #expect(await relaunched().slots.slot(for: key).text == "old", "not yet")
+        old.edited = Date().addingTimeInterval(-60 - DraftStore.life)
+        first.slots.slot(for: key).draft = old
+        // A file set aside holds drafts too.
+        let aside = folder.appendingPathComponent("aside-x.json")
+        try Data("old".utf8).write(to: aside)
+        try FileManager.default.setAttributes([.modificationDate: old.edited], ofItemAtPath: aside.path)
+        await first.flush()
+        #expect(try onDisk().contains("old"))
+        #expect(await relaunched().slots.count == 0)
+        #expect(try !onDisk().contains("old"))
+        #expect(try files() == ["drafts.json"])
     }
 
     /// A newer app's file, or a damaged one, is kept beside and never written over.
@@ -130,8 +260,12 @@ struct DraftStoreTests {
     @Test func theSampleComputersDraftsAreNotSaved() async {
         defer { clean() }
         let app = await relaunched()
-        app.slots.slot(for: .init(server: SampleComputer.id, session: "s", block: "b")).text = "try"
+        let slot = app.slots.slot(for: .init(server: SampleComputer.id, session: "s", block: "b"))
+        slot.text = "try"
+        slot.sendLeaves(slot.startSend())
+        slot.text = "again"
         await app.flush()
+        #expect(!FileManager.default.fileExists(atPath: folder.path))
         #expect(await relaunched().slots.count == 0)
     }
 }

@@ -2,17 +2,13 @@ import Foundation
 
 /// What waits in a pane's Compose until the person sends it.
 struct ComposeDraft: Codable, Equatable, Sendable {
+    /// Which one it is, from its first character until it is sent, however often it changes.
+    var id = UUID()
     var text = ""
     /// When the person or something they asked for last changed it.
     var edited = Date.distantPast
 
     var isEmpty: Bool { text.isEmpty }
-
-    /// Puts `other` behind this one, as one draft. Nothing of either is changed or left out.
-    mutating func append(_ other: ComposeDraft) {
-        if !other.text.isEmpty { text += DraftInsert.suffix(for: [.text(other.text)], after: text) }
-        edited = max(edited, other.edited)
-    }
 }
 
 /// What a source adds to a draft (`ComposeIntake`).

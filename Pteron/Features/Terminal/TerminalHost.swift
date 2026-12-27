@@ -216,12 +216,13 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// Reply in the edit menu: hands a cleaned quote to the pane's draft and opens compose. Nil
     /// where nothing can take it.
     var onQuote: ((String) -> Void)?
-    /// Writes a message: its bytes, then Return as a write of its own, and says once what became
-    /// of it. Tests put their own here.
-    lazy var composeWrite: ([UInt8], [UInt8], @escaping @MainActor (TerminalStream.Delivery) -> Void) -> Void = {
-        [weak self] bytes, then, ended in
+    /// Writes a message: its bytes, then Return as a write of its own, and says once that it
+    /// leaves and once what became of it. Tests put their own here.
+    lazy var composeWrite: ([UInt8], [UInt8], _ leaving: @escaping @MainActor () -> Void,
+                            _ ended: @escaping @MainActor (TerminalStream.Delivery) -> Void) -> Void = {
+        [weak self] bytes, then, leaving, ended in
         guard let self else { return ended(.unsent) }
-        self.stream.send(bytes, thenAlone: then, ended: ended)
+        self.stream.send(bytes, thenAlone: then, leaving: leaving, ended: ended)
     }
     /// Counts what the user did to the pane (a tap, a long press, the hide key): a keyboard
     /// that waits for a click comes only if nothing else was done since.

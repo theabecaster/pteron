@@ -667,6 +667,8 @@ call's response before you send the second").
     `rm x⏎` again could run it twice, worse than a visible lost keystroke. It is dropped with
     everything queued behind it (typed assuming it arrived), with a notice ("The connection
     dropped while sending. Check the pane before typing that again.").
+  A message of Compose is never joined with other text, and what fails for one of its writes
+  ends all of it (Compose, One fate).
 - **`stop()` and `park()` drop the queue**: a closed or left pane must not get old keys when
   opened again. `restart()` leaves it to the fence, whose new snapshot drops it.
 - **UTF-8 only.** `data` is a JSON string, so invalid UTF-8 can't be typed. `send` drops such a
@@ -945,19 +947,25 @@ and paths stay as typed. Only a tap on ✎ opens it.
   paste: bracketed (`ESC [200~ … ESC [201~`) when it asked for bracketed paste (agents and modern
   shells do), so it arrives whole and the following Return is a Return; plain text otherwise.
   Return (CR) goes as its own write after the message's write was answered
-  (`TerminalStream.send(_:thenAlone:)`), so a program reading a quick burst as a paste can't
-  swallow it. Single-line text to a shell without bracketed paste is the text and CR. A message
+  (`TerminalStream.send(_:thenAlone:leaving:ended:)`), so a program reading a quick burst as a
+  paste can't swallow it. Single-line text to a shell without bracketed paste is the text and CR. A message
   with a line end to a program without bracketed paste would run each line, so it is asked about
   first, as such a paste is (`PasteConfirmation`). An input method's composition is committed
-  first. Emoji, CJK and long text (10,000 characters) go as one write of their UTF-8 bytes. The
+  first. Emoji, CJK and long text go as their UTF-8 bytes, in one write up to 64 KiB (Input). The
   text is sent as typed, whatever the program shows (a permission prompt, a menu).
 - **The catch-up fence** applies as to any key: the message and its Return are held together and
-  go as one write only over an exact screen. The stream says once what became of every message
-  (`TerminalStream.send(_:thenAlone:ended:)`). One that never left, dropped by the fence, by a
-  lost connection or refused, is the pane's draft again and compose reopens with it, never sent
-  by itself. Where something newer is in the field by then, the message waits behind it
-  (`ComposeSlot.unsent`) and comes back once the field is empty. A Return whose message was
-  refused doesn't go either.
+  go as one write only over an exact screen.
+- **One fate.** The text, in as many writes as it takes, and its Return are one message, and the
+  stream says once what became of it (`TerminalStream.Delivery`):
+  - nothing of it arrived (dropped by the fence or with the queue before it left, or its first
+    write refused): it is the pane's draft again and compose reopens with it, never sent by
+    itself. Where something newer is in the field by then, the message waits behind it
+    (`ComposeSlot.unsent`) and comes back once the field is empty;
+  - the connection broke before an answer: nobody knows whether it ran. It doesn't come back, and
+    the notice says to check the pane;
+  - a piece arrived and a later one was refused or dropped: nothing further of it goes, above all
+    not the Return, which would answer whatever is on screen. It doesn't come back, and the notice
+    says that only a part was sent (the fence's "Nothing was sent" is left out).
 - **After a send** the field is empty and compose closes exactly as ✎ closes it: the terminal
   takes the keyboard back in the same key bar, no flicker, and the panes get one resize back to
   the keyboard-up grid. A send waiting for a paste confirmation closes compose only once it goes;

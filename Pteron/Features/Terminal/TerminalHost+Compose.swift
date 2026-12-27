@@ -86,23 +86,30 @@ extension TerminalHost {
     }
 
     /// The longest selection Reply quotes, in bytes.
-    static let quoteLimit = 64 * 1024
+    nonisolated static let quoteLimit = 64 * 1024
 
     /// Reply: the selection as it is at the tap, as a quote at the end of the draft, with the
-    /// cursor under it. The selection stays where nothing was quoted.
-    func quoteSelection() {
-        let extent = term.core.selectionExtent
-        guard let raw = term.selectedText else { return }
-        guard raw.utf8.count <= Self.quoteLimit else {
-            return Notice.shared.show("That's too much to quote. Select less.", style: .neutral)
-        }
+    /// cursor under it. Read and cleaned off the main thread: Select All takes the whole
+    /// history. The selection stays where nothing was quoted, and nothing is quoted where it
+    /// changed meanwhile.
+    @discardableResult
+    func quoteSelection() -> Task<Void, Never> {
+        let core = term.core, serial = core.selectionSerial.load(ordering: .relaxed)
         // Not known where the selection starts above what is in view.
-        let start = extent.flatMap { $0.startClipped ? nil : $0.rectangle ? 0 : $0.startCol }
-        guard let quote = QuoteCleaner.clean(raw, startColumn: start) else {
-            return Notice.shared.show("Nothing to quote in this selection.", style: .neutral)
+        let start = core.selectionExtent.flatMap { $0.startClipped ? nil : $0.rectangle ? 0 : $0.startCol }
+        return Task { [weak self] in
+            let (tooLong, quote) = await Task.detached(priority: .userInitiated) { () -> (Bool, String?) in
+                guard let raw = core.selectedText else { return (false, nil) }
+                guard raw.utf8.count <= Self.quoteLimit else { return (true, nil) }
+                return (false, QuoteCleaner.clean(raw, startColumn: start))
+            }.value
+            guard let self, self.term.core === core, self.term.hasActiveSelection,
+                  core.selectionSerial.load(ordering: .relaxed) == serial else { return }
+            if tooLong { return Notice.shared.show("That's too much to quote. Select less.", style: .neutral) }
+            guard let quote else { return Notice.shared.show("Nothing to quote in this selection.", style: .neutral) }
+            self.clearSelection()
+            self.onQuote?(quote)
         }
-        clearSelection()
-        onQuote?(quote)
     }
 
     /// ✎.
@@ -196,11 +203,15 @@ extension TerminalHost {
             let slot = self.composeSlot
             let message = slot.startSend()
             self.closeCompose()
-            self.composeWrite(bytes, [0x0d]) { [weak self] delivery in
-                // The slot outlives the pane's view: the message is in it either way.
-                let back = slot.sendEnded(message, delivery)
-                if back { self?.composeCameBack(in: slot) }
-            }
+            self.composeWrite(bytes, [0x0d], { slot.sendLeaves(message) }, { [weak self] delivery in
+                // The slot outlives the pane's view, and so does what has to be said.
+                if slot.sendEnded(message, delivery) { self?.composeCameBack(in: slot) }
+                switch delivery {
+                case .unknown: Notice.shared.show(Messages.sentUnknown)
+                case .partial: Notice.shared.show(Messages.sentPartly)
+                case .delivered, .unsent, .refused: break
+                }
+            })
             slot.takeUnsent()
         }
         guard term.pasteNeedsConfirmation(text) else { return deliver() }

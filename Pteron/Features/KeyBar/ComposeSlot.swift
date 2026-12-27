@@ -9,18 +9,19 @@ final class ComposeSlot {
     var draft = ComposeDraft() {
         didSet { if draft != oldValue { changed() } }
     }
-    /// Messages that never left, while the draft holds something newer: they come back into it
-    /// once it is empty (`takeUnsent`), so neither replaces the other.
-    private(set) var unsent = ComposeDraft() {
+    /// Messages that never left, oldest first, while the draft holds something newer: each comes
+    /// back into it once it is empty (`takeUnsent`), so none replaces another.
+    private(set) var unsent: [ComposeDraft] = [] {
         didSet { if unsent != oldValue { changed() } }
     }
-    /// Messages on their way, until it is known what became of them. On disk they count as
-    /// unsent: an app that ends meanwhile shows them again and never sends them again.
-    private var sending: [ComposeDraft] = []
+    /// Messages that were sent and wait to leave (behind other input, or for a connection).
+    private var waiting: [ComposeDraft] = [] {
+        didSet { if waiting != oldValue { owner?.changed?() } }
+    }
     /// Shows the draft where the pane is on screen. Set by its host.
     var shown: (() -> Void)?
-    /// Told of every change, to save it. Set by `ComposeSlots`.
-    fileprivate var toSave: (() -> Void)?
+    /// Who keeps it on disk; nil for the sample computer's, which are not kept.
+    fileprivate weak var owner: ComposeSlots?
 
     /// The draft's text, as typed or added.
     var text: String {
@@ -37,8 +38,8 @@ final class ComposeSlot {
     /// Something waits to be sent.
     var hasDraft: Bool { !draft.isEmpty || !unsent.isEmpty }
 
-    /// A message that was sent and never left, or a draft this slot didn't know of. Into an empty
-    /// draft at once: true. Else it waits.
+    /// A message that never left, or a draft read from disk. Into an empty draft at once: true.
+    /// Else it waits.
     @discardableResult
     func putBack(_ message: ComposeDraft) -> Bool {
         guard !message.isEmpty else { return false }
@@ -50,41 +51,47 @@ final class ComposeSlot {
         return true
     }
 
-    /// The draft goes out as `message`; what became of it is told to `sendEnded`.
+    /// The draft goes out as `message`; `sendLeaves` and `sendEnded` say how it goes on.
     func startSend() -> ComposeDraft {
         let message = draft
-        sending.append(message)
+        waiting.append(message)
         draft = ComposeDraft()
         return message
     }
 
-    /// What became of a message sent from here. One that never left comes back (true: into the
-    /// draft). With an answer lost on the way nobody knows, and the pane's notice says to look.
+    /// The first byte of `message` is about to leave. From here on it may have been sent, so it
+    /// is neither in memory nor offered from disk any more (`DraftStore.leaves`).
+    func sendLeaves(_ message: ComposeDraft) {
+        owner?.leaves?(message.id)
+        waiting.removeAll { $0.id == message.id }
+    }
+
+    /// What became of a message sent from here. Only one of which nothing arrived comes back
+    /// (true: into the draft), as a new draft: the old one may be marked as sent on disk.
     func sendEnded(_ message: ComposeDraft, _ delivery: TerminalStream.Delivery) -> Bool {
-        if let i = sending.firstIndex(of: message) { sending.remove(at: i) }
-        defer { toSave?() }
+        owner?.ended?(message.id)
+        waiting.removeAll { $0.id == message.id }
         switch delivery {
-        case .delivered, .unknown: false
-        case .unsent, .refused: putBack(message)
+        case .delivered, .unknown, .partial: return false
+        case .unsent, .refused:
+            var back = message
+            back.id = UUID()
+            return putBack(back)
         }
     }
 
-    /// The draft is empty and the person is not writing: what waited behind it comes back.
+    /// The draft is empty and the person is not writing: what waited behind it longest comes back.
     func takeUnsent() {
         guard draft.isEmpty, !unsent.isEmpty else { return }
-        let back = unsent
-        unsent = ComposeDraft()
-        draft = back
+        draft = unsent.removeFirst()
     }
 
-    /// What waits behind the draft, as it goes to disk.
-    fileprivate var behind: ComposeDraft {
-        sending.reduce(into: unsent) { $0.append($1) }
-    }
+    /// What goes to disk, the draft first. A message that waits to leave is still unsent there.
+    fileprivate var saved: [ComposeDraft] { ([draft] + unsent + waiting).filter { !$0.isEmpty } }
 
     private func changed() {
         shown?()
-        toSave?()
+        owner?.changed?()
     }
 }
 
@@ -94,9 +101,15 @@ final class ComposeSlots {
     private var slots: [TerminalHostPool.Key: ComposeSlot] = [:]
     /// A draft, or where it belongs, changed.
     var changed: (() -> Void)?
+    /// A message of a kept draft is about to leave, and what became of it is known.
+    var leaves: ((UUID) -> Void)?
+    var ended: ((UUID) -> Void)?
+
+    var count: Int { slots.count }
 
     /// The pane's slot, made on first use. A pane keeps its id when its tab moves, so a draft of
-    /// another session's pane with this id is this pane's, moved while nobody looked.
+    /// another session's pane with this id is this pane's, moved while nobody looked: there is
+    /// never more than one slot for a pane.
     func slot(for key: TerminalHostPool.Key) -> ComposeSlot {
         if let s = slots[key] { return s }
         if let old = slots.keys.first(where: { $0.server == key.server && $0.block == key.block }) {
@@ -104,7 +117,7 @@ final class ComposeSlots {
             if let s = slots[key] { return s }
         }
         let s = ComposeSlot()
-        s.toSave = { [weak self] in self?.changed?() }
+        if !SampleComputer.isSample(key.server) { s.owner = self }
         slots[key] = s
         return s
     }
@@ -139,39 +152,32 @@ final class ComposeSlots {
     }
 
     private func drop(_ key: TerminalHostPool.Key) {
-        guard let s = slots.removeValue(forKey: key) else { return }
-        s.toSave = nil
+        guard slots.removeValue(forKey: key) != nil else { return }
         changed?()
     }
 
-    /// A pane's tab moved to another session: its slot, and the draft in it, go along. A slot
-    /// the new place already has gives its draft over.
+    /// A pane's tab moved to another session: its slot, and the draft in it, go along.
     func rekey(_ old: TerminalHostPool.Key, to new: TerminalHostPool.Key) {
         guard old != new, let s = slots.removeValue(forKey: old) else { return }
-        defer { changed?() }
-        if let other = slots[new] {
-            other.toSave = nil
-            s.putBack(other.draft)
-            s.putBack(other.unsent)
-        }
         slots[new] = s
+        changed?()
     }
 
     /// The drafts to keep on disk. The sample computer's never are.
     var saved: [SavedDrafts.Entry] {
         slots.compactMap { key, slot in
-            let behind = slot.behind
-            guard !slot.draft.isEmpty || !behind.isEmpty, !SampleComputer.isSample(key.server) else { return nil }
-            return .init(server: key.server, session: key.session, block: key.block, draft: slot.draft, unsent: behind)
+            let drafts = slot.saved
+            guard !drafts.isEmpty, !SampleComputer.isSample(key.server) else { return nil }
+            return .init(server: key.server, session: key.session, block: key.block, drafts: drafts)
         }
     }
 
-    /// The drafts read from disk. What a pane got meanwhile stays, with its saved one behind it.
+    /// The drafts read from disk. What was typed in a pane meanwhile stays, with its saved ones
+    /// behind it.
     func restore(_ entries: [SavedDrafts.Entry]) {
         for e in entries {
             let slot = slot(for: .init(server: e.server, session: e.session, block: e.block))
-            slot.putBack(e.draft)
-            slot.putBack(e.unsent)
+            for draft in e.drafts { slot.putBack(draft) }
         }
     }
 }

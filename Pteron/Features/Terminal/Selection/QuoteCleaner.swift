@@ -95,15 +95,15 @@ enum QuoteCleaner {
         line.count == 1 || line.dropFirst().first == " " || line.dropFirst().first == "\u{A0}"
     }
 
-    /// The indent all lines share goes. A selection that starts inside a line starts after that
-    /// line's own indent, which then can't be more than `startColumn`; where that isn't known, no
-    /// more goes than agents put under a message.
+    /// The indent all lines share goes. A selection that starts inside a line leaves out
+    /// `startColumn` columns of it, so only what the shared indent takes beyond those goes there;
+    /// where that isn't known, no more goes than agents put under a message.
     private static func clearIndent(_ lines: inout [String], startColumn: Int?) {
         func indent(_ line: String) -> Int { line.prefix { $0 == " " }.count }
         let rest = lines.indices.dropFirst().filter { !lines[$0].isEmpty }
         let own = lines.first.map { $0.isEmpty ? Int.max : indent($0) + (startColumn ?? 0) } ?? .max
         let shared = min(rest.map { indent(lines[$0]) }.min() ?? .max, startColumn == nil ? 2 : own)
-        if startColumn == 0, shared < .max { lines[0] = String(lines[0].dropFirst(shared)) }
+        if let startColumn, shared < .max { lines[0] = String(lines[0].dropFirst(max(0, shared - startColumn))) }
         else if !lines.isEmpty { lines[0] = String(lines[0].drop { $0 == " " }) }
         guard shared < .max else { return }
         for i in rest { lines[i] = String(lines[i].dropFirst(shared)) }

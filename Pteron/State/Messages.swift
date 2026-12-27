@@ -36,6 +36,9 @@ enum Messages {
     /// It left, and the connection dropped before the answer: it may have run.
     static let sentUnknown = "The connection dropped while sending. Check the pane before trying again."
 
+    /// A long message's first part arrived and the rest was dropped or refused, its Return with it.
+    static let sentPartly = "Only part of the message was sent. Check the pane before trying again."
+
     /// The pane was still reconnecting, so nothing was sent.
     static let stillReconnecting = "Not sent: the pane was still reconnecting. Try again in a moment."
 
@@ -53,6 +56,8 @@ enum Messages {
     static let photoLost = "Couldn't keep the photo. Take it again."
     /// The file Send Diagnostics shares couldn't be written: this device is out of room.
     static let diagnosticsNotWritten = "Couldn't write the diagnostics file. Free up some space on this \(DeviceWord.current), then try again."
+    /// The drafts in Compose couldn't be written: this device is out of room.
+    static let draftsNotSaved = "Couldn't save your drafts. Free up some space on this \(DeviceWord.current)."
     static let downloadFailed = "Couldn't download that file. Try again."
 
     // MARK: Rex

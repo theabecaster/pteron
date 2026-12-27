@@ -18,8 +18,9 @@ private func b(_ s: String) -> [UInt8] { Array(s.utf8) }
 struct ComposeTests {
     private final class Writes {
         var all: [(bytes: [UInt8], then: [UInt8])] = []
-        /// Says what became of the newest write, as the stream does.
-        var end: ((TerminalStream.Delivery) -> Void)?
+        /// Says that the newest write leaves, and what became of it, as the stream does.
+        var leave: (@MainActor () -> Void)?
+        var end: (@MainActor (TerminalStream.Delivery) -> Void)?
     }
 
     private func makeHost(_ setup: String = "") -> (TerminalHost, Writes, Spy) {
@@ -31,8 +32,9 @@ struct ComposeTests {
             host.term.core.sync()
         }
         let writes = Writes()
-        host.composeWrite = { bytes, then, ended in
+        host.composeWrite = { bytes, then, leaving, ended in
             writes.all.append((bytes, then))
+            writes.leave = leaving
             writes.end = ended
         }
         let spy = Spy()
@@ -145,13 +147,48 @@ struct ComposeTests {
         writes.end?(.unsent)
         #expect(host.keyBar.compose.field.text == "keep me")
         #expect(host.composeSlot.text == "keep me")
-        // It arrived, or may have: it doesn't come back.
-        for end in [TerminalStream.Delivery.delivered, .unknown] {
+        writes.end = nil
+        // All of it was refused: nothing arrived.
+        host.sendCompose()
+        writes.leave?()
+        writes.end?(.refused)
+        #expect(host.composeSlot.text == "keep me")
+    }
+
+    /// It arrived, may have, or did in part: it doesn't come back, and where the pane has to be
+    /// looked at the notice says so.
+    @Test func aMessageThatLeftNeverComesBack() {
+        let (host, writes, _) = makeHost()
+        for (end, words) in [(TerminalStream.Delivery.delivered, nil), (.unknown, Messages.sentUnknown),
+                             (.partial, Messages.sentPartly)] as [(TerminalStream.Delivery, String?)] {
+            Notice.shared.show("before", style: .neutral)
             type(host, "gone")
             host.sendCompose()
+            writes.leave?()
             writes.end?(end)
             #expect(host.composeSlot.text.isEmpty && host.composeSlot.unsent.isEmpty)
+            #expect(!host.composeSlot.open)
+            #expect(Notice.shared.message == words ?? "before")
         }
+    }
+
+    /// Several messages that never left stay several, and come back oldest first.
+    @Test func messagesThatNeverLeftComeBackOneByOne() {
+        let (host, writes, _) = makeHost()
+        var ends: [(@MainActor (TerminalStream.Delivery) -> Void)?] = []
+        for text in ["one", "two"] {
+            type(host, text)
+            host.sendCompose()
+            ends.append(writes.end)
+        }
+        type(host, "new")
+        for end in ends { end?(.unsent) }
+        #expect(host.composeSlot.text == "new" && host.composeSlot.unsent.map(\.text) == ["one", "two"])
+        for next in ["one", "two", ""] {
+            host.sendCompose()
+            #expect(host.composeSlot.text == next)
+        }
+        #expect(writes.all.map(\.bytes) == ["one", "two", "new", "one", "two"].map(b))
     }
 
     /// Neither the message nor what was typed since is lost or changed: the message waits until
@@ -232,14 +269,19 @@ struct ComposeTests {
         #expect(host.keyBar.composeOpen && host.keyBar.compose.field.text == "look")
     }
 
-    @Test func aMovedTabNeverReplacesADraft() {
+    /// A pane has one slot, whichever session its tab is in: asked for under another session, or
+    /// told that the tab moved, it is the same one.
+    @Test func aMovedTabTakesItsDraftAlong() {
         let slots = ComposeSlots(), server = UUID()
         let a = TerminalHostPool.Key(server: server, session: "a", block: "b")
         let c = TerminalHostPool.Key(server: server, session: "c", block: "b")
-        slots.slot(for: a).text = "one"
-        slots.slot(for: c).text = "two"
-        slots.rekey(a, to: c)
-        #expect(slots.slot(for: c).text == "one" && slots.slot(for: c).unsent.text == "two")
+        let slot = slots.slot(for: a)
+        slot.text = "one"
+        #expect(slots.slot(for: c) === slot && slots.count == 1)
+        slots.rekey(c, to: a)
+        #expect(slots.slot(for: a) === slot && slots.count == 1 && slot.text == "one")
+        // The same pane id on another computer is another pane.
+        #expect(slots.slot(for: .init(server: UUID(), session: "a", block: "b")).text.isEmpty)
     }
 
     @Test func eachPaneKeepsItsDraftAndWhetherComposeIsOpen() {
@@ -422,7 +464,7 @@ struct ComposeHandleTests {
         let control = RexControl(address: "", client: ClientInfo(name: "test", version: "0", label: "test"))
         let host = TerminalHost(stream: TerminalStream(control: control, sessionID: "s", blockID: "b"), sizing: .mirror,
                                 fontSize: 12, theme: ThemeStore.fallback)
-        host.composeWrite = { _, _, _ in }
+        host.composeWrite = { _, _, _, _ in }
         host.openCompose()
         let card = host.keyBar.compose
         card.fit(compact: compact, category: .large)

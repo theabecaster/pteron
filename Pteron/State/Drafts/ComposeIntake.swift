@@ -3,7 +3,7 @@ import Foundation
 /// The one way into a pane's draft for anything but the person's own typing: a quoted reply and
 /// whatever else hands text to an agent. It only adds, at the end, and never sends. Owned by
 /// `AppModel`, so sources without a pane on screen reach it too. It also keeps the drafts on
-/// disk (`DraftStore`), read once, when the app first shows.
+/// disk (`DraftStore`), read once, when the app first shows, and adds nothing before that.
 @MainActor
 final class ComposeIntake {
     enum Show {
@@ -21,17 +21,42 @@ final class ComposeIntake {
 
     private let store: DraftStore?
     private var loading: Task<Void, Never>?
-    private var loaded = false
-    /// The write that is due, at most `saveDelay` after a change.
+    /// The drafts on disk were read, or none are kept.
+    private var loaded: Bool
+    /// What was handed over before that. It is added after: an item may be among those already
+    /// taken, and what is saved comes first.
+    private var early: [(item: DraftItem, key: TerminalHostPool.Key, show: Show)] = []
+    /// The write that is due: `saveDelay` after a change, or a failed one's next try.
     private var saving: Task<Void, Never>?
     private var unsaved = false
     private var number = 0
+    /// Messages whose fate is known since the last write: their marks go with the next one.
+    private var ended: [UUID] = []
+    /// How many writes failed in a row.
+    private var failures = 0
     static let saveDelay: Duration = .milliseconds(500)
+    /// When a failed write is tried again. After the last, the next change or return to the app is.
+    private let retries: [Duration]
+    /// Shows a notice.
+    private let say: @MainActor (String) -> Void
 
     /// `store` nil keeps the drafts for as long as the app runs (tests and test launches).
-    init(store: DraftStore? = nil) {
+    init(store: DraftStore? = nil, retries: [Duration] = [.seconds(2), .seconds(10), .seconds(60)],
+         say: @escaping @MainActor (String) -> Void = { Notice.shared.show($0) }) {
         self.store = store
+        self.retries = retries
+        self.say = say
+        loaded = store == nil
         slots.changed = { [weak self] in self?.changed() }
+        slots.leaves = { [weak self] id in
+            // Where the mark couldn't be made the drafts are gone from disk: written again soon.
+            if self?.store?.leaves(id) == false { self?.changed() }
+        }
+        slots.ended = { [weak self] id in
+            guard let self, self.store != nil else { return }
+            self.ended.append(id)
+            self.changed()
+        }
     }
 
     /// The items added last, newest last.
@@ -40,6 +65,7 @@ final class ComposeIntake {
 
     /// Adds `item` to the pane's draft. An item it has already added changes nothing.
     func add(_ item: DraftItem, to key: TerminalHostPool.Key, show: Show) {
+        guard loaded else { return early.append((item, key, show)) }
         let slot = slots.slot(for: key)
         let host = pool?.host(for: key)
         if !taken.contains(item.id) {
@@ -60,18 +86,31 @@ final class ComposeIntake {
     // MARK: On disk
 
     /// Reads the drafts, once. Called whenever the app shows: a launch before the phone's first
-    /// unlock can't read them, and tries again then.
+    /// unlock can't read them, and tries again then. Once they are read it writes what a full
+    /// disk refused before.
     func load() {
-        guard let store, !loaded, loading == nil else { return }
+        guard let store, loading == nil else { return }
+        guard !loaded else {
+            // Tries again as from the start, without a second notice.
+            failures = min(failures, 1)
+            if failures > 0 { schedule(after: .zero) }
+            return
+        }
         loading = Task {
             defer { loading = nil }
-            guard let saved = await store.load() else { return }
+            guard let read = await store.load() else { return }
             loaded = true
-            taken = Array((saved.taken + taken).suffix(Self.takenLimit))
-            slots.restore(saved.entries)
+            taken = Array((read.drafts.taken + taken).suffix(Self.takenLimit))
+            slots.restore(read.drafts.entries)
+            let handed = early
+            early = []
+            for h in handed { add(h.item, to: h.key, show: h.show) }
             // The computers may have been read before the drafts were.
             prune()
-            if unsaved { changed() }
+            ended += read.left
+            if unsaved || read.stale { changed() }
+            // The app ended while they were on their way: nobody knows whether they ran.
+            if !read.left.isEmpty { say(Messages.sentUnknown) }
         }
     }
 
@@ -91,15 +130,30 @@ final class ComposeIntake {
         saving = nil
         unsaved = false
         number += 1
-        if await !store.save(SavedDrafts(entries: slots.saved, taken: taken), number: number) { unsaved = true }
+        let ended = self.ended
+        if await store.save(SavedDrafts(entries: slots.saved, taken: taken), number: number, ended: ended) {
+            self.ended.removeAll { ended.contains($0) }
+            failures = 0
+        } else {
+            unsaved = true
+            failures += 1
+            if failures == 1 { say(Messages.draftsNotSaved) }
+            if saving == nil, failures <= retries.count { schedule(after: retries[failures - 1]) }
+        }
     }
 
     private func changed() {
         guard store != nil else { return }
         unsaved = true
-        guard loaded, saving == nil else { return }
+        // A write that is due takes this change along; a failed one's next try may be far off.
+        guard loaded, saving == nil || failures > 0 else { return }
+        schedule(after: Self.saveDelay)
+    }
+
+    private func schedule(after delay: Duration) {
+        saving?.cancel()
         saving = Task {
-            try? await Task.sleep(for: Self.saveDelay)
+            try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
             saving = nil
             await flush()

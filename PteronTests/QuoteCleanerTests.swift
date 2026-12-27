@@ -72,6 +72,10 @@ struct QuoteCleanerTests {
         #expect(clean("if x:\n        y()\n    z()", from: 4) == "if x:\n    y()\nz()")
         #expect(clean("def f(x):\n    return x", from: 0) == "def f(x):\n    return x")
         #expect(clean("def f(x):\n      return x\n      # end", from: 2) == "def f(x):\n    return x\n    # end")
+        // From inside the first line's own indent: what is left of it counts.
+        #expect(clean("    return x\n  y()", from: 2) == "    return x\ny()")
+        #expect(clean("  return x\n    y()\n  z()", from: 2) == "  return x\n  y()\nz()")
+        #expect(clean("   return x", from: 2) == "return x")
         #expect(clean("f(x):\n      return x", from: nil) == "f(x):\n    return x", "no more than an agent's own indent")
     }
 
