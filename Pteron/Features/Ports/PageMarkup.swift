@@ -17,8 +17,7 @@ struct MarkedPage {
 /// one place on the picture for good. Nothing of the page is written to disk here.
 ///
 /// A bitmap of the page is tens of megabytes, so there is one at a time: once Next has its PNG
-/// the picture and the canvas go (`Aside`), and `resume` makes them again for a person who comes
-/// back from Send To.
+/// the picture goes (`Aside`), and `resume` makes it again for a person who comes back from Send To.
 @MainActor
 final class PageMarkup: UIViewController, PKCanvasViewDelegate {
     /// Nil while the marked picture is handed over (`aside`).
@@ -26,7 +25,8 @@ final class PageMarkup: UIViewController, PKCanvasViewDelegate {
     private let size: CGSize
     /// Next, with the marked picture as a PNG.
     private let onNext: (PageMarkup, Data) -> Void
-    private(set) var canvas: PKCanvasView?
+    /// Stays while Send To is up: one made again with the same marks doesn't always show them.
+    let canvas = PKCanvasView()
     private let still = UIImageView()
     let board = UIView()
     private let bar = UIStackView()
@@ -36,11 +36,10 @@ final class PageMarkup: UIViewController, PKCanvasViewDelegate {
     /// The marked picture is being made.
     private var working = false
 
-    /// What is kept of the page and the marks while Send To is up: compressed, and strokes.
+    /// What is kept of the page while Send To is up, compressed.
     private struct Aside {
         var page: Data
         var scale: CGFloat
-        var drawing: PKDrawing
     }
     private var aside: Aside?
 
@@ -68,17 +67,6 @@ final class PageMarkup: UIViewController, PKCanvasViewDelegate {
         still.image = picture
         still.frame = board.bounds
         board.addSubview(still)
-        addCanvas(PKDrawing())
-        view.addSubview(board)
-        for v in [cancelButton, UIView(), undoButton, nextButton] { bar.addArrangedSubview(v) }
-        bar.spacing = 10
-        bar.alignment = .center
-        view.addSubview(bar)
-        refresh()
-    }
-
-    private func addCanvas(_ drawing: PKDrawing) {
-        let canvas = PKCanvasView()
         canvas.frame = board.bounds
         canvas.backgroundColor = .clear
         canvas.isOpaque = false
@@ -92,13 +80,17 @@ final class PageMarkup: UIViewController, PKCanvasViewDelegate {
         canvas.maximumZoomScale = 1
         canvas.contentInsetAdjustmentBehavior = .never
         canvas.contentSize = size
-        canvas.drawing = drawing
         canvas.delegate = self
         canvas.isAccessibilityElement = true
         canvas.accessibilityLabel = "Picture of the page"
         canvas.accessibilityTraits = [.image, .allowsDirectInteraction]
         board.addSubview(canvas)
-        self.canvas = canvas
+        view.addSubview(board)
+        for v in [cancelButton, UIView(), undoButton, nextButton] { bar.addArrangedSubview(v) }
+        bar.spacing = 10
+        bar.alignment = .center
+        view.addSubview(bar)
+        refresh()
     }
 
     override func viewDidLayoutSubviews() {
@@ -127,21 +119,21 @@ final class PageMarkup: UIViewController, PKCanvasViewDelegate {
     }
 
     private func refresh() {
-        undoButton.isEnabled = !working && canvas?.drawing.strokes.isEmpty == false
-        nextButton.isEnabled = !working && canvas != nil
-        canvas?.isUserInteractionEnabled = !working
+        undoButton.isEnabled = !working && picture != nil && !canvas.drawing.strokes.isEmpty
+        nextButton.isEnabled = !working && picture != nil
+        canvas.isUserInteractionEnabled = !working && picture != nil
     }
 
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) { refresh() }
 
     func undoStroke() {
-        guard let canvas else { return }
         canvas.drawing = PKDrawing(strokes: canvas.drawing.strokes.dropLast())
         refresh()
     }
 
     func makePicture() {
-        guard !working, let picture, let drawing = canvas?.drawing else { return }
+        guard !working, let picture else { return }
+        let drawing = canvas.drawing
         working = true
         refresh()
         let shown = min(1200, max(board.frame.width, board.frame.height) * 2)
@@ -149,17 +141,16 @@ final class PageMarkup: UIViewController, PKCanvasViewDelegate {
             // Tens of megabytes of pixels: not on the main thread.
             let (png, page, small) = await Task.detached(priority: .userInitiated) {
                 let png = MarkupPicture.png(picture, drawing)
-                return (png, drawing.strokes.isEmpty ? png : picture.pngData(), MarkupPicture.small(png, longest: shown))
+                let page = drawing.strokes.isEmpty ? png : picture.pngData()
+                return (png, page, MarkupPicture.small(page ?? png, longest: shown))
             }.value
             working = false
             // Cancelled, or the browser closed, meanwhile.
             guard viewIfLoaded?.window != nil, !isBeingDismissed, presentedViewController == nil else { return refresh() }
             if let page {
-                aside = Aside(page: page, scale: picture.scale, drawing: drawing)
+                aside = Aside(page: page, scale: picture.scale)
                 self.picture = nil
                 still.image = small
-                canvas?.removeFromSuperview()
-                canvas = nil
             }
             refresh()
             onNext(self, png)
@@ -172,12 +163,11 @@ final class PageMarkup: UIViewController, PKCanvasViewDelegate {
         self.aside = nil
         picture = page
         still.image = page
-        addCanvas(aside.drawing)
         refresh()
     }
 
     /// No full-size bitmap of the page is held (tests read it).
-    var isSetAside: Bool { picture == nil && canvas == nil }
+    var isSetAside: Bool { picture == nil }
 }
 
 /// The picture with the marks in it.

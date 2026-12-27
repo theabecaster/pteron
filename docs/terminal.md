@@ -1963,7 +1963,7 @@ machine, so nobody scrolls a pane's history for a link (`State/ServerConnection+
     (`DraftTargetList`): the computer's agents, the likeliest first and checked (`AgentGuess`): the
     port's own pane, then the agent whose folder is the port's or nearest over or under it, then
     its tab, its session, and the tab shown last. The rows don't move while it is open. Meanwhile
-    the page is kept compressed and the marks as strokes, for a Cancel that goes back to them.
+    the page is kept compressed, for a Cancel that goes back to them.
   - A tap closes the browser, then opens that agent's pane and its Compose, with the page's address as
     the computer knows it (never the phone's or a shared one), an empty line, and the picture.
     Nothing is sent. Only the run of the agent that was listed gets it. When that ended or its pane

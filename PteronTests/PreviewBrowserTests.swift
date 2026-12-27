@@ -502,7 +502,7 @@ final class PreviewBrowserTests: XCTestCase {
         b.markUp()
         let up = await drawing(on: b)
         let screen = try XCTUnwrap(up)
-        XCTAssertEqual(screen.canvas?.bounds.size, try XCTUnwrap(b.webView?.bounds.size), "what is on screen, no more")
+        XCTAssertEqual(screen.canvas.bounds.size, try XCTUnwrap(b.webView?.bounds.size), "what is on screen, no more")
         screen.makePicture()
         for _ in 0..<200 where seen.sent.isEmpty { try? await Task.sleep(for: .milliseconds(50)) }
         XCTAssertEqual(seen.sent.map(\.address), ["http://localhost:3000/"])
@@ -532,7 +532,7 @@ final class PreviewBrowserTests: XCTestCase {
         let rows = [2, 3, 4].map { (row: $0, y: (CGFloat($0) * 100 + 50) * zoom - at.y) }
         let edge = size.width / 2 * zoom - at.x
         XCTAssertTrue(rows.allSatisfy { $0.y > 0 && $0.y < size.height } && edge > 60 && edge < size.width - 10)
-        screen.canvas?.drawing = PKDrawing(strokes: [PageMarkupTests.line(CGPoint(x: 20, y: rows[2].y), CGPoint(x: edge - 40, y: rows[2].y))])
+        screen.canvas.drawing = PKDrawing(strokes: [PageMarkupTests.line(CGPoint(x: 20, y: rows[2].y), CGPoint(x: edge - 40, y: rows[2].y))])
         screen.makePicture()
         for _ in 0..<200 where seen.sent.isEmpty { try? await Task.sleep(for: .milliseconds(50)) }
         let sent = try XCTUnwrap(seen.sent.first)
