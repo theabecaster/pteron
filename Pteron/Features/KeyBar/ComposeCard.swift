@@ -47,6 +47,16 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             field.accessibilityLabel = placeholder
         }
     }
+    /// Over the text of a reply that may be in the pane already (`ComposeDraft.maybeTyped`).
+    private let note = UILabel()
+    var maybeTyped = false {
+        didSet {
+            guard maybeTyped != oldValue else { return }
+            note.isHidden = !maybeTyped
+            field.textContainerInset.top = maybeTyped ? 3 : 8
+            showCapsule()
+        }
+    }
     /// Under a short window the card is one row: + , the field, ↑.
     private var compact = false
 
@@ -75,6 +85,7 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             showCapsule()
         }
         let font = Self.font(compact: compact, category: category)
+        note.font = .systemFont(ofSize: compact ? 10 : 12)
         if field.font != font {
             field.font = font
             placeholderLabel.font = font
@@ -112,6 +123,12 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         placeholderLabel.isAccessibilityElement = false
         placeholderLabel.text = placeholder
         field.addSubview(placeholderLabel)
+        note.text = Messages.maybeInPane
+        note.font = .systemFont(ofSize: 12)
+        note.adjustsFontSizeToFitWidth = true
+        note.minimumScaleFactor = 0.7
+        note.isHidden = true
+        addSubview(note)
 
         let symbol = UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
         attachButton.setImage(UIImage(systemName: "plus", withConfiguration: symbol), for: .normal)
@@ -157,6 +174,7 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         field.tintColor = theme.uiCursor
         field.keyboardAppearance = theme.isDark ? .dark : .light
         placeholderLabel.textColor = theme.chrome.uiTertiary
+        note.textColor = theme.uiFG.withAlphaComponent(0.7)
         handle.backgroundColor = theme.uiFG.withAlphaComponent(0.3)
         attachButton.tintColor = theme.uiFG
         attachButton.backgroundColor = theme.uiFG.withAlphaComponent(theme.isDark ? 0.14 : 0.1)
@@ -168,7 +186,7 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     private func showCapsule() {
         filesButton.isHidden = capsule == nil
         removeButton.isHidden = capsule == nil || compact
-        accessibilityElements = [grab, field, attachButton] + (capsule == nil ? [] : compact ? [filesButton] : [filesButton, removeButton])
+        accessibilityElements = [grab] + (maybeTyped ? [note] : []) + [field, attachButton] + (capsule == nil ? [] : compact ? [filesButton] : [filesButton, removeButton])
             + [sendButton]
         defer {
             refreshSend()
@@ -258,6 +276,13 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         }
         let inset = field.textContainerInset
         let pad = field.textContainer.lineFragmentPadding
+        if maybeTyped {
+            // The card keeps its height: the text gives up what the line takes.
+            let text = field.frame, line: CGFloat = compact ? 12 : 14, above: CGFloat = compact ? 1 : 2
+            note.frame = CGRect(x: text.minX + inset.left + pad, y: text.minY - above,
+                                width: max(0, text.width - 2 * (inset.left + pad)), height: line)
+            field.frame = text.inset(by: UIEdgeInsets(top: line - above, left: 0, bottom: 0, right: 0))
+        }
         placeholderLabel.frame = CGRect(x: inset.left + pad, y: inset.top,
                                         width: max(0, field.bounds.width - inset.left - inset.right - 2 * pad),
                                         height: field.font?.lineHeight ?? 20)

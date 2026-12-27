@@ -391,8 +391,8 @@ final class NotificationActions {
             case .sent, .again: nil
             case .kept(let why): word(NotificationCopy.replyKept(why, text: text), category: why == .gone ? PushAction.notice : PushAction.replyKept)
             case .lost: word(NotificationCopy.replyLost(text))
-            case .typed: word(NotificationCopy.replyTyped)
-            case .unknown: word(NotificationCopy.replyUnknown)
+            case .typed: word(NotificationCopy.replyTyped(text))
+            case .unknown: word(NotificationCopy.replyUnknown(text))
             }
         }
         let job = Job(handled)

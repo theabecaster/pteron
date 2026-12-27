@@ -26,7 +26,7 @@ final class ReplySender {
     }
 
     /// Why a reply is a draft now.
-    enum Kept: Equatable, Sendable { case movedOn, gone, unreachable, unsure, answered, tooLong }
+    enum Kept: Equatable, Sendable { case movedOn, gone, unreachable, unsure, noPrompt, command, answered, tooLong }
 
     /// How far one reply is, for the moment the system's time ends.
     @MainActor
@@ -114,6 +114,8 @@ final class ReplySender {
         case .gone: return .kept(.gone)
         case .unreachable: return .kept(.unreachable)
         case .unsure: return .kept(.unsure)
+        case .noPrompt: return .kept(.noPrompt)
+        case .command: return .kept(.command)
         case .answered: return .kept(.answered)
         case nil: return .kept(.tooLong)
         }

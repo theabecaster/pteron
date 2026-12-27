@@ -179,7 +179,7 @@ final class ComposeIntake {
         // Nothing of the sample computer is ever written.
         guard slot.kept || store == nil else { return .notSaved }
         replies = (replies + [SavedReply(id: id, wait: wait, at: now)]).suffix(Self.takenLimit)
-        let message = ComposeDraft(id: id, text: text, edited: now)
+        let message = ComposeDraft(id: id, text: text, edited: now, maybeTyped: true)
         slot.startReply(message)
         changed()
         guard await flush() else {
@@ -192,7 +192,7 @@ final class ComposeIntake {
     /// What became of a held reply. Written with the next `flush`.
     func replyEnded(_ message: ComposeDraft, _ end: SavedReply.End, in slot: ComposeSlot) {
         if let i = replies.firstIndex(where: { $0.id == message.id }) { replies[i].end = end }
-        slot.replyEnded(message, sent: end == .sent)
+        slot.replyEnded(message, end)
         changed()
     }
 

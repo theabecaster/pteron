@@ -1404,7 +1404,8 @@ final class AppModel {
                 let known = s.agentsCurrent && s.control.state == .connected
                 return NotificationTidy.Server(url: s.config.url, hostName: s.hostName,
                                                waiting: known ? Set(s.agentKeys.filter { $0.state == "blocked" }.map(\.blockID)) : nil,
-                                               drafts: self?.compose.unopened(server: s.id))
+                                               drafts: self?.compose.unopened(server: s.id),
+                                               panes: known ? Set(s.views.values.flatMap(\.windows).flatMap(\.allBlocks).map(\.id)) : nil)
             }
         }
         compose.draftsChanged = { [weak self] in self?.tidy.request() }

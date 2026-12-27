@@ -48,7 +48,7 @@ final class ComposeSlot {
             guard newValue != draft.text else { return }
             var next = draft
             // Another draft than the one that was emptied by hand.
-            if draft.isEmpty { next.id = UUID() }
+            if draft.isEmpty { next = ComposeDraft() }
             next.text = newValue
             next.edited = Date()
             draft = next
@@ -103,10 +103,14 @@ final class ComposeSlot {
     /// is known to be sent: until then nothing else holds the person's words.
     func startReply(_ message: ComposeDraft) { waiting.append(message) }
 
-    /// Not known to be sent, it is a draft again, under its own id.
-    func replyEnded(_ message: ComposeDraft, sent: Bool) {
+    /// Not known to be sent, it is a draft again, under its own id, and one that was never typed is
+    /// like any other.
+    func replyEnded(_ message: ComposeDraft, _ end: SavedReply.End) {
         waiting.removeAll { $0.id == message.id }
-        if !sent { putBack(message) }
+        guard end != .sent else { return }
+        var back = message
+        if end == .kept { back.maybeTyped = nil }
+        putBack(back)
     }
 
     /// One of the draft's files goes by itself (`PaneFiles.insert`), as a message of its own with

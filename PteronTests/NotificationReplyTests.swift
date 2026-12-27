@@ -29,11 +29,16 @@ import UserNotifications
     }
     static let typed = "\u{1b}[200~now fix the docs\u{1b}[201~"
 
-    /// `text`: the screen down to the cursor.
-    static func look(_ text: String = "All tests pass.\n╭────╮\n│ >", record: JSONObject = Self.record, front: JSONObject = Self.claude,
+    /// `field`: what Claude Code's own shows, up to the cursor (`▮`).
+    static func look(_ field: String = "❯\u{A0}▮", record: JSONObject = Self.record, front: JSONObject = Self.claude,
+                     paste: Bool? = true) -> PaneLook {
+        look(screen: AgentPromptTests.claude(field), record: record, front: front, paste: paste)
+    }
+
+    static func look(screen: String, record: JSONObject = Self.record, front: JSONObject = Self.claude,
                      paste: Bool? = true) -> PaneLook {
         PaneLook(statuses: ["": ProgramStatus(record)], front: PaneLook.Program(["foreground": front]), takesPaste: paste,
-                 input: text.components(separatedBy: "\n"))
+                 screen: ScreenRows(drawn: screen))
     }
 
     static func with(_ changes: JSONObject) -> JSONObject { record.merging(changes) { $1 } }
@@ -44,7 +49,7 @@ import UserNotifications
     }
 
     /// A pane that shows the text once it was pasted.
-    static func channel(_ looks: [PaneLook?] = [Self.look(), Self.look("All tests pass.\n╭────╮\n│ > now fix the │\n│   docs")]) -> FakeChannel {
+    static func channel(_ looks: [PaneLook?] = [Self.look(), Self.look("❯\u{A0}now fix the\n  docs▮")]) -> FakeChannel {
         let c = FakeChannel()
         c.looks = looks
         return c
@@ -71,20 +76,34 @@ import UserNotifications
     @Test func theAgentMayBeAScriptAndDrawLate() async {
         let node: JSONObject = ["pid": 71, "name": "node", "script": "/x/codex.js"]
         let record = Self.with(["app": "codex", "owner": ["pid": 71, "name": "node"] as JSONObject])
-        func look(_ text: String) -> PaneLook { Self.look(text, record: record, front: node) }
-        let rig = Rig(channel: Self.channel([look("›"), look("›"), look("› now fix the docs")]))
+        func look(_ field: String) -> PaneLook { Self.look(screen: AgentPromptTests.codex(field), record: record, front: node) }
+        let empty = look("› ▮Ask Codex to do anything")
+        let rig = Rig(channel: Self.channel([empty, empty, look("› now fix the docs▮")]))
         await rig.handle(Self.reply())
         #expect(rig.channel?.written == [Self.typed, "\r"])
+    }
+
+    /// Claude Code's own installer on Linux: Rex names the program by its version there.
+    @Test func theAgentMayBeNamedByItsVersion() async {
+        let front = AgentDetectTests.claudeLinuxBare.merging(["pid": 71]) { $1 }
+        let record = Self.with(["app": "claude-code", "owner": ["pid": 71, "name": "2.1.329"] as JSONObject])
+        let rig = Rig(channel: Self.channel([Self.look(record: record, front: front), Self.look("❯\u{A0}now fix the docs▮", record: record, front: front)]))
+        await rig.handle(Self.reply())
+        #expect(rig.channel?.written == [Self.typed, "\r"])
+        #expect(ProcessNames.versioned("/opt/tool/versions/1.2/bin") == nil && ProcessNames.versioned("/x/claude/versions/next") == nil)
+        #expect(ProcessNames.versioned("/x/node/versions/24.1") == "node")
     }
 
     // MARK: Not sent
 
     @Test func whatIsNotThatAgentWithThatResultGetsNothingAndTheTextIsADraft() async {
         let ssh: JSONObject = ["pid": 80, "name": "ssh"], vim: JSONObject = ["pid": 81, "name": "vim"]
-        let moved = "Not sent: the agent has moved on. Your reply is a draft in its pane."
-        let unsure = "Not sent: couldn't check that the agent is still there. Your reply is a draft in its pane."
+        let moved = "Not sent: the agent has moved on. Your reply is a draft in its pane: “now fix the docs”"
+        let unsure = "Not sent: couldn't check that the agent is still there. Your reply is a draft in its pane: “now fix the docs”"
+        let nowhere = "Not sent: couldn't find where this agent takes a message. Your reply is a draft in its pane: “now fix the docs”"
+        let gemini = Self.with(["app": "gemini", "owner": ["pid": 71, "name": "gemini"] as JSONObject])
         var textless = Self.look()
-        textless.input = nil
+        textless.screen = nil
         var programless = Self.look()
         programless.front = nil
         let cases: [(String, PaneLook?, String)] = [
@@ -106,7 +125,9 @@ import UserNotifications
             ("no owner told", Self.look(record: Self.with(["owner": NSNull()])), unsure),
             ("no processes told", programless, unsure),
             ("no text told", textless, unsure),
-            ("no answer", nil, "Not sent: the computer couldn't be reached. Your reply is a draft in its pane."),
+            ("a filter", Self.look(screen: "╭───╮\n│ ⌕ ▮ │\n╰───╯\n❯ Fix the tests"), nowhere),
+            ("an agent whose field isn't known", Self.look(record: gemini, front: ["pid": 71, "name": "gemini"]), nowhere),
+            ("no answer", nil, "Not sent: the computer couldn't be reached. Your reply is a draft in its pane: “now fix the docs”"),
             ("no record", PaneLook(statuses: [:]), "Not sent: the agent is gone. Your reply: “now fix the docs”"),
         ]
         for (name, look, words) in cases {
@@ -117,6 +138,13 @@ import UserNotifications
             #expect(rig.seen.replaced.map(\.body) == [words], "\(name)")
             #expect(rig.seen.removed.isEmpty && rig.seen.handled == 1, "\(name)")
         }
+    }
+
+    @Test func aCommandIsNotTyped() async {
+        let rig = Rig(channel: Self.channel())
+        await rig.handle(Self.reply("/clear"))
+        #expect(rig.channel?.written.isEmpty == true && draft(rig) == "/clear")
+        #expect(rig.seen.replaced.first?.body.hasPrefix("Not sent: the agent would take it as a command or a mention.") == true)
     }
 
     @Test func theWordAboutAReplyIsQuietAndOpensThePane() async throws {
@@ -160,7 +188,7 @@ import UserNotifications
     // MARK: Between the text and its Return
 
     @Test func returnIsHeldBackWhenAnythingChangedAfterTheText() async {
-        let shown = "> now fix the docs"
+        let shown = "❯\u{A0}now fix the docs▮"
         let cases: [(String, PaneLook?)] = [
             ("the agent ended", Self.look(shown, front: Self.zsh)),
             ("another agent", Self.look(shown, front: ["pid": 99, "name": "claude"])),
@@ -170,17 +198,20 @@ import UserNotifications
             ("no answer", nil),
             ("the agent started another", Self.look(shown, front: ["pid": 72, "name": "codex"])),
             ("a menu that ignores it", Self.look()),
-            ("the same words elsewhere", Self.look("now fix the docs\n╭────╮\n│ >")),
-            ("a mark in place of the text", Self.look("│ > [Pasted text #1]")),
-            ("typed on at the desk", Self.look("│ > now fix the docs, and")),
-            ("the screen not told", { var l = Self.look(); l.input = nil; return l }()),
+            ("a menu that took it as its filter", Self.look(screen: "╭───╮\n│ ⌕ now fix the docs▮ │\n╰───╯\n❯ Fix the docs")),
+            ("the same words elsewhere", Self.look(screen: "⏺ now fix the docs\n" + AgentPromptTests.claude("❯\u{A0}▮"))),
+            ("a mark in place of the text", Self.look("❯\u{A0}[Pasted text #1]▮")),
+            ("typed on at the desk", Self.look("❯\u{A0}now fix the docs, and▮")),
+            ("text behind the cursor", Self.look("❯\u{A0}now fix the docs▮delete everything")),
+            ("the screen not told", { var l = Self.look(); l.screen = nil; return l }()),
         ]
         for (name, after) in cases {
             let rig = Rig(channel: Self.channel([Self.look(), after]))
             await rig.handle(Self.reply())
             #expect(rig.channel?.written == [Self.typed], "\(name)")
             // Whether it is there can't be seen: a copy stays, which nothing sends by itself.
-            #expect(draft(rig) == Self.words && rig.seen.replaced.map(\.body) == [NotificationCopy.replyTyped], "\(name)")
+            #expect(draft(rig) == Self.words && rig.seen.replaced.map(\.body) == [NotificationCopy.replyTyped(Self.words)], "\(name)")
+            #expect(rig.compose.slots.slot(for: Self.key).draft.maybeTyped == true, "\(name)")
         }
     }
 
@@ -194,7 +225,7 @@ import UserNotifications
         await enter.handle(Self.reply())
         #expect(enter.channel?.written == [Self.typed, "\r"])
         for rig in [paste, enter] {
-            #expect(rig.seen.replaced.map(\.body) == [NotificationCopy.replyUnknown] && draft(rig) == Self.words)
+            #expect(rig.seen.replaced.map(\.body) == [NotificationCopy.replyUnknown(Self.words)] && draft(rig) == Self.words)
             #expect(rig.seen.replaced.first?.category == "NOTICE" && rig.seen.removed.isEmpty)
             // Another reply to the same result right after is held back, and kept.
             await rig.handle(Self.reply("again"))
@@ -208,6 +239,7 @@ import UserNotifications
             rig.channel?.deliveries = [delivery]
             await rig.handle(Self.reply())
             #expect(rig.channel?.written == [Self.typed] && draft(rig) == "now fix the docs")
+            #expect(rig.compose.slots.slot(for: Self.key).draft.maybeTyped == nil, "a draft like any other")
         }
     }
 
@@ -236,7 +268,7 @@ import UserNotifications
         rig.channel?.beforeWrite = { if rig.channel?.written.count == 1 { rig.seen.expire?() } }
         await rig.handle(Self.reply())
         #expect(rig.channel?.written == [Self.typed])
-        #expect(rig.seen.posted.map(\.body) == [NotificationCopy.replyUnknown])
+        #expect(rig.seen.posted.map(\.body) == [NotificationCopy.replyUnknown(Self.words)])
         for _ in 0..<100 where draft(rig).isEmpty { await Task.yield() }
         #expect(draft(rig) == Self.words)
     }
@@ -246,7 +278,7 @@ import UserNotifications
         let rig = Rig(channel: Self.channel())
         rig.channel?.afterWrite = { if rig.channel?.written.count == 2 { rig.seen.expire?() } }
         await rig.handle(Self.reply())
-        #expect(rig.seen.posted.map(\.body) == [NotificationCopy.replyUnknown] && rig.seen.removed.isEmpty)
+        #expect(rig.seen.posted.map(\.body) == [NotificationCopy.replyUnknown(Self.words)] && rig.seen.removed.isEmpty)
         for _ in 0..<100 where draft(rig).isEmpty { await Task.yield() }
         #expect(draft(rig) == Self.words)
     }
@@ -300,7 +332,8 @@ import UserNotifications
             next.clock.advance(5)
             await next.handle(Self.reply())
             #expect(next.channel?.calls.isEmpty == true && draft(next) == (sent ? "" : Self.words), "\(n)")
-            #expect(next.seen.replaced.map(\.body) == (sent ? [] : [NotificationCopy.replyUnknown]), "\(n)")
+            #expect(next.compose.slots.slot(for: Self.key).draft.maybeTyped == (sent ? nil : true), "Compose says so, \(n)")
+            #expect(next.seen.replaced.map(\.body) == (sent ? [] : [NotificationCopy.replyUnknown(Self.words)]), "\(n)")
             // The word that is due goes with a reply that was sent, and only that.
             #expect(next.seen.removed == (sent ? [[Self.word()]] : []), "\(n)")
 
@@ -311,7 +344,7 @@ import UserNotifications
 
             // Much later the same result may be answered again.
             next.clock.advance(ComposeIntake.replyHold)
-            next.channel?.looks = [Self.look(), Self.look("│ > then the tests")]
+            next.channel?.looks = [Self.look(), Self.look("❯\u{A0}then the tests▮")]
             await next.handle(Self.reply("then the tests"))
             #expect(next.channel?.written.count == 2, "\(n)")
         }
@@ -368,6 +401,7 @@ import UserNotifications
         slot.text = ""
         slot.takeUnsent()
         let other = slot.draft.id
+        #expect(slot.draft.maybeTyped == nil)
         #expect(slot.text == "another" && rig.compose.unopened(server: Self.key.server) == [other])
         slot.text = ""
         slot.text = "mine"
@@ -395,31 +429,29 @@ import UserNotifications
         #expect(ReplyText.clean("\u{0}\n") == "")
     }
 
-    @Test func theEchoIsTheWholeTextRightBeforeTheCursor() {
-        #expect(EchoCheck.shows("yes", before: ["say yes", "> "], after: ["say yes", "> yes"]))
-        #expect(!EchoCheck.shows("yes", before: ["say yes", "> "], after: ["say yes", "> "]))
-        // Wrapped by the agent's input, and behind what was left there half typed.
-        #expect(EchoCheck.shows("please fix it now", before: ["│ >"], after: ["╭──╮", "│ > please fix │", "│   it now"]))
-        #expect(EchoCheck.shows("yes", before: ["> oh "], after: ["> oh yes"]))
-        // A menu that ignores the paste, and draws the same letter anew.
-        #expect(!EchoCheck.shows("y", before: ["Go on?", "❯ 1. "], after: ["Go on? y", "❯ 1. Yes", "  2. y"]))
-        #expect(!EchoCheck.shows("y", before: [""], after: ["Really"]))
-        // Marks, a part of it, more than it, nothing at all.
-        #expect(!EchoCheck.shows("a long one", before: ["> "], after: ["> [Pasted text #1]"]))
-        #expect(!EchoCheck.shows("a long one", before: ["> "], after: ["> long one"]))
-        #expect(!EchoCheck.shows("a long one", before: ["> "], after: ["> a long one!"]))
-        #expect(!EchoCheck.shows("──", before: ["> "], after: ["> "]))
-        #expect(!EchoCheck.shows("yes", before: [], after: []))
+    /// What an uncertain reply says in Compose goes with its text.
+    @Test func theLineInComposeGoesWithTheReply() {
+        let slot = ComposeSlot()
+        slot.replyEnded(ComposeDraft(text: "yes", maybeTyped: true), .unsure)
+        slot.text = "yes, please"
+        #expect(slot.draft.maybeTyped == true)
+        #expect(!slot.sendEnded(slot.startSend(), .delivered) && slot.draft.maybeTyped == nil)
+        slot.replyEnded(ComposeDraft(text: "yes", maybeTyped: true), .unsure)
+        slot.text = ""
+        slot.text = "another"
+        #expect(slot.draft.maybeTyped == nil)
     }
 
-    @Test func theInputIsReadDownToTheCursor() {
+    @Test func theScreenIsReadRowByRowWithItsCursor() {
         // Four rows on a screen of three: the first is history.
-        #expect(GhosttyInputRows.read(vt: "old\r\nb\r\n\u{1b}[1m> 日本x\u{1b}[0m\r\n\u{1b}[2;7H", cols: 10, rows: 3) == ["b", "> 日本"])
-        // Nothing before the cursor in its row, and blank rows above it.
-        #expect(GhosttyInputRows.read(vt: "a\r\n\r\n\r\n\u{1b}[3;1H", cols: 10, rows: 4) == ["a", "", ""])
-        #expect(GhosttyInputRows.read(vt: "a\r\n\u{1b}[1;1H", cols: 10, rows: 2) == [""])
-        // Behind a full row's last cell.
-        #expect(GhosttyInputRows.read(vt: "abcde", cols: 5, rows: 2) == ["abcde"])
+        #expect(GhosttyInputRows.read(vt: "old\r\nb\r\n\u{1b}[1m> 日本x y\u{1b}[0m\r\n\u{1b}[2;7H", cols: 10, rows: 3)
+            == ScreenRows(rows: ["b", "> 日本x y", ""], row: 1, before: "> 日本", after: "x y"))
+        // Blank rows above, at the top too, and nothing before the cursor in its row.
+        #expect(GhosttyInputRows.read(vt: "\r\na\r\n\r\nb\u{1b}[3;1H", cols: 10, rows: 5)
+            == ScreenRows(rows: ["", "a", "", "b", ""], row: 2, before: "", after: ""))
+        // Behind a full row's last cell, and a line over two rows.
+        #expect(GhosttyInputRows.read(vt: "abcde", cols: 5, rows: 2) == ScreenRows(rows: ["abcde", ""], row: 0, before: "abcde", after: ""))
+        #expect(GhosttyInputRows.read(vt: "abcdefg", cols: 5, rows: 2) == ScreenRows(rows: ["abcde", "fg"], row: 1, before: "fg", after: ""))
         #expect(GhosttyInputRows.read(vt: "a", cols: 0, rows: 2) == nil)
     }
 
@@ -443,7 +475,8 @@ import UserNotifications
         /// As `terminal.format` writes it: a row of history, then a screen of four.
         var screen: String {
             let input = lock.withLock { self.input }
-            return "old\r\nDone.\r\n> \(input)\r\n\r\n  ? for help\u{1b}[2;\(3 + input.count)H"
+            let rule = String(repeating: "─", count: 40)
+            return "old\r\n\(rule)\r\n❯\u{A0}\(input)\r\n\(rule)\r\n  ? for shortcuts\u{1b}[2;\(3 + input.count)H"
         }
     }
 
@@ -503,10 +536,31 @@ import UserNotifications
         #expect(end == .typed && typed(w).count == 1)
     }
 
+    /// The same before the text went, while the first look was under way: then not even that goes.
+    @Test func whatIsTypedDuringTheFirstLookHoldsTheReplyBack() async throws {
+        for live in [false, true] {
+            let (w, target) = try await world(Pane())
+            defer { w.fake.stop() }
+            let activity = w.server.control.inputActivity
+            if live { try await w.server.control.connect() }
+            defer { w.server.control.disconnect() }
+            let channel: ActionChannel = live ? LiveActionChannel(w.server)
+                : OneShotActionChannel(address: w.address, client: ClientInfo(name: "t", version: "0", label: "t")) { activity.typed(in: $0) }
+            async let look = channel.look(session: target.session, block: target.block)
+            // The look has begun, and its answers are still to come.
+            await Task.yield()
+            activity.noteTyped(in: target.block)
+            #expect(await look != nil)
+            #expect(await channel.write("text", session: target.session, block: target.block, within: 60) { true } == .refused, "live \(live)")
+            #expect(typed(w).isEmpty)
+            channel.close()
+        }
+    }
+
     /// The person types in the pane between the reply and its Return: that Return would send
     /// theirs. Also in a stream that came only after the reply, or that is gone again.
     @Test func whatIsTypedOnThePhoneMeanwhileHoldsReturnBack() async throws {
-        let w = try await GlanceActionsTests.World()
+        let (w, _) = try await world(Pane())
         defer { w.fake.stop() }
         try await w.server.control.connect()
         defer { w.server.control.disconnect() }
@@ -522,9 +576,10 @@ import UserNotifications
         for (late, types, leaves) in [(false, false, false), (false, true, false), (true, false, false), (true, true, false), (true, true, true)] {
             let channel = LiveActionChannel(w.server)
             var stream = late ? nil : open()
+            #expect(await channel.look(session: "session:1", block: "block:1a") != nil)
             #expect(await write(channel, "text") == .delivered)
             if late { stream = open() }
-            if types { stream?.send(text: "x") }
+            if types { stream?.send(text: "x") } else { stream?.send(report: Array("\u{1b}[I".utf8)) }
             if leaves { stream?.stop() }
             #expect(await write(channel, "\r") == (types ? .refused : .delivered), "\(late) \(types) \(leaves)")
             stream?.stop()

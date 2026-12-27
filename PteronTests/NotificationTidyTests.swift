@@ -44,7 +44,13 @@ struct NotificationTidyTests {
         for (drafts, gone) in [([id], ["b"]), ([UUID()], [a, "b"]), (nil, ["b"])] as [(Set<UUID>?, [String])] {
             var server = studio(waiting: [])
             server.drafts = drafts
+            server.panes = ["block:a", "block:b"]
             #expect(NotificationTidy.stale(delivered, servers: [server]) == gone)
+            // The pane is gone, and maybe its draft with it: the words are here only.
+            for panes in [["block:b"], nil] as [Set<String>?] {
+                server.panes = panes
+                #expect(NotificationTidy.stale(delivered, servers: [server]) == ["b"])
+            }
         }
     }
 

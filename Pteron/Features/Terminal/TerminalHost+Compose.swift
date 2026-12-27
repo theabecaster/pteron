@@ -56,6 +56,7 @@ extension TerminalHost {
     func showDraft() {
         keyBar.compose.capsule = files?.drafts.capsule(for: composeSlot.draft.files)
         keyBar.compose.show(text: composeSlot.text)
+        keyBar.compose.maybeTyped = composeSlot.draft.maybeTyped == true
         keyBar.hasDraft = composeSlot.hasDraft
         files?.drafts.poke()
     }

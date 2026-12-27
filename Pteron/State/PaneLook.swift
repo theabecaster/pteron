@@ -9,8 +9,8 @@ struct PaneLook: Equatable, Sendable {
     var front: Program?
     /// The program in front takes a paste as one block (bracketed paste, mode 2004).
     var takesPaste: Bool?
-    /// The screen's rows down to the cursor, the last one cut before it (`GhosttyInputRows`).
-    var input: [String]?
+    /// The screen and its cursor, where the agent's own field is looked for (`AgentPrompt`).
+    var screen: ScreenRows?
 
     /// The program in front, read for this look. `FrontProgram` is what the app last heard of it,
     /// which a launch in the background never has.
@@ -28,7 +28,9 @@ struct PaneLook: Equatable, Sendable {
             let label = ProcessNames.label(o)
             let paths = [o.str("name"), o.str("path"), o.str("invoked_path"), o.str("argv0"), o.str("script")]
             names = Set((paths.compactMap(\.self).map { ($0 as NSString).lastPathComponent } + [label]).filter { !$0.isEmpty })
-            agent = AgentKind.fromProgram(label)
+            // Claude Code's own installer names the program by its version, and Rex on Linux tells
+            // nothing but that and its path: ".../claude/versions/2.1.329".
+            agent = AgentKind.fromProgram(label) ?? o.str("path").flatMap(ProcessNames.versioned).flatMap(AgentKind.fromProgram)
         }
 
         /// It is the agent that reported `status`: the very process that was in front then, by id
@@ -57,32 +59,4 @@ enum ReplyText {
     }
 
     static func fits(_ text: String) -> Bool { text.count <= limit && text.utf8.count <= bytes }
-}
-
-/// Whether what was pasted is what the agent's input shows, and all of it. An open menu ignores a
-/// paste, and Return would pick a row. Pure.
-enum EchoCheck {
-    /// The rows down to the cursor (`PaneLook.input`) must end with a row that held `before`'s
-    /// last one, what stood before the cursor when nothing was typed yet, and right behind it all
-    /// of `text`, up to the cursor. So the same words elsewhere on the screen, a mark in place of
-    /// the text, and anything typed before or after it are no echo.
-    static func shows(_ text: String, before: [String], after: [String]) -> Bool {
-        let typed = plain(text), all = plain(before.last ?? "") + typed
-        guard !typed.isEmpty else { return false }
-        var found = ""
-        // The input box may have wrapped it.
-        for row in after.reversed() {
-            found = plain(row) + found
-            if found == all { return true }
-            if found.utf8.count > all.utf8.count { return false }
-        }
-        return false
-    }
-
-    /// Without what an input box adds when it wraps a line: spaces, line ends and its frame.
-    private static func plain(_ text: String) -> String {
-        String(String.UnicodeScalarView(text.unicodeScalars.filter {
-            !$0.properties.isWhitespace && !(0x2500...0x259F).contains($0.value)
-        }))
-    }
 }

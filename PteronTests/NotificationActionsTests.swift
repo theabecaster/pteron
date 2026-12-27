@@ -693,7 +693,7 @@ import UserNotifications
         let rig = Rig()
         rig.channel?.records = [:]
         let stuck = NotificationActions(
-            center: .init(remove: { _ in }, replace: { _ in await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in } }, post: { _ in }),
+            center: .init(remove: { _ in }, replace: { _ in await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in } }, post: { _ in }, schedule: { _, _ in true }),
             parts: .init(sleep: { _ in try? await Task.sleep(nanoseconds: 50_000_000) }),
             background: { [seen = rig.seen] _ in
                 seen.log.append("begin")
@@ -745,7 +745,8 @@ import UserNotifications
         parts.sleep = { _ in await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in } }
         let seen = Seen()
         let actions = NotificationActions(
-            center: .init(remove: { _ in seen.log.append("remove") }, replace: { seen.replaced.append($0) }, post: { seen.posted.append($0) }),
+            center: .init(remove: { _ in seen.log.append("remove") }, replace: { seen.replaced.append($0) }, post: { seen.posted.append($0) },
+                          schedule: { _, _ in true }),
             parts: parts,
             background: { expired in
                 seen.expire = expired
@@ -789,7 +790,8 @@ import UserNotifications
             center: .init(remove: { _ in }, replace: { replacement in
                 seen.replaced.append(replacement)
                 await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in }
-            }, post: { seen.posted.append($0) }),
+            }, post: { seen.posted.append($0) },
+                          schedule: { _, _ in true }),
             parts: .init(sleep: { _ in await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in } }),
             background: { expired in
                 seen.expire = expired

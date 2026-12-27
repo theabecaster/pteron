@@ -12,6 +12,9 @@ struct ComposeDraft: Codable, Equatable, Sendable {
     var files: [DraftFile] = []
     /// When the person or something they asked for last changed it.
     var edited = Date.distantPast
+    /// A reply from a notification (`ReplySender`) that may stand in the pane already, or was sent
+    /// there. Compose says so. Nil for any other.
+    var maybeTyped: Bool?
 
     var isEmpty: Bool { text.isEmpty && files.isEmpty }
 }

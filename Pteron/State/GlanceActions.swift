@@ -259,6 +259,10 @@ final class GlanceActions {
         case unreachable
         /// Nothing was typed: the computer didn't tell what must be known first.
         case unsure
+        /// Nothing was typed: the cursor doesn't stand in the agent's own field, as far as the app knows it.
+        case noPrompt
+        /// Nothing was typed: the agent would take it as a command, or offer a list that Return picks from.
+        case command
         /// Nothing was typed: something else was typed for this result a moment ago.
         case answered
         /// The text was typed. Its Return was held back.
@@ -269,7 +273,7 @@ final class GlanceActions {
         fileprivate var result: WatchActionResult {
             switch self {
             case .sent: .sent
-            case .movedOn, .gone, .unsure, .answered: .changed
+            case .movedOn, .gone, .unsure, .noPrompt, .command, .answered: .changed
             case .unreachable: .unreachable
             case .typed, .unknown: .unconfirmed
             }
@@ -288,10 +292,11 @@ final class GlanceActions {
     /// Types `text` (`ReplyText.clean`) as a message to the agent whose result `target` names.
     ///
     /// The pane is looked at first: the result still stands (`ReplyGuard`), the agent that
-    /// reported it is in front, and it takes a paste as one block. The text goes as such a paste.
-    /// Then the pane is looked at until its input shows the text (`EchoCheck`), and only while all
-    /// of that still holds, with nothing else typed there on this phone since, Return goes, as a
-    /// write of its own. Each of the two is written once at most.
+    /// reported it is in front with the cursor in its own field (`AgentPrompt`), and it takes a
+    /// paste as one block. The text goes as such a paste. Then the pane is looked at until that field
+    /// shows the text, and only while all of that still holds Return goes, as a write of its own.
+    /// Each of the two is written once at most, and neither once anything else was typed there on
+    /// this phone since before the first look.
     ///
     /// `mayWrite` is asked before each write; `leaving` is called as the text leaves.
     func reply(_ text: String, id: String, to target: WatchAction.Target, mayWrite: @escaping @MainActor () -> Bool,
@@ -326,8 +331,10 @@ final class GlanceActions {
         guard !first.statuses.isEmpty else { return .gone }
         guard ReplyGuard.allows(target, current: Self.current(first.statuses)) else { return .movedOn }
         guard let status = Self.top(first.statuses)?.status, status.owner != nil, let front = first.front,
-              let takesPaste = first.takesPaste, let before = first.input else { return .unsure }
-        guard takesPaste, front.reported(status) else { return .movedOn }
+              let takesPaste = first.takesPaste, let screen = first.screen else { return .unsure }
+        guard takesPaste, front.reported(status), let agent = front.agent else { return .movedOn }
+        guard let before = AgentPrompt(screen, of: agent) else { return .noPrompt }
+        guard !before.isCommand(with: text) else { return .command }
 
         let paste = String(decoding: GhosttyInputMirror.paste(text, bracketed: true), as: UTF8.self)
         guard !paste.isEmpty else { return .unsure }
@@ -356,7 +363,7 @@ final class GlanceActions {
             guard may(), let now = await look(), ReplyGuard.allows(target, current: Self.current(now.statuses)),
                   now.front == front, now.takesPaste == true
             else { return .typed }
-            shown = now.input.map { EchoCheck.shows(text, before: before, after: $0) } ?? false
+            shown = now.screen.flatMap { AgentPrompt($0, of: agent) }?.shows(text, after: before) ?? false
         }
         guard shown else { return .typed }
         let entered = await within(rest(parts.answerLimit)) {
@@ -436,8 +443,9 @@ final class LiveActionChannel: ActionChannel {
     /// and the count of the pane's news when that read was sent.
     private var read: ActionGuard.Current?
     private var news: Int?
-    /// How much was typed in the pane on this phone, counted as this job's first text went.
-    private var handed: Int?
+    /// How much was typed in the pane on this phone, counted before the job's first look, and with
+    /// what the job itself wrote since. Nil: a job that never looked, whose one key stands for itself.
+    private var typed: Int?
     /// The program in front as the app had heard of it before the look, and as the look read it.
     private var front: (heard: FrontProgram, pid: Int?)?
 
@@ -464,6 +472,7 @@ final class LiveActionChannel: ActionChannel {
     func look(session: String, block: String) async -> PaneLook? {
         let session = current(session, block)
         let control = server.control
+        if typed == nil { typed = control.inputActivity.typed(in: block) }
         let heard = FrontProgram(server.currentMeta(block))
         async let rest = ActionCalls.look(control, session: session, block: block)
         guard let statuses = await statuses(session: session, block: block) else { return nil }
@@ -502,20 +511,17 @@ final class LiveActionChannel: ActionChannel {
                 let now = FrontProgram(server.currentMeta(block))
                 if now != front.heard, now.pid != front.pid || now.exited { movedOn = true }
             }
+            // The person typed here since, through whatever stream: this was not meant for that.
+            if let typed, typed != server.control.inputActivity.typed(in: block) { movedOn = true }
             return !movedOn && mayWrite()
         }
-        let typed = server.control.inputActivity
-        // The person typed here since this job's first text, through whatever stream: the next one
-        // was not meant for that.
-        if let handed, handed != typed.typed(in: block) { return .refused }
         guard let stream = server.control.stream(block: block) else {
-            let delivery = await ActionCalls.write(server.control, text, session: current(session, block), block: block, mayWrite: still) {
-                handed = typed.typed(in: block)
-                leaving()
-            }
+            let delivery = await ActionCalls.write(server.control, text, session: current(session, block), block: block, mayWrite: still, leaving: leaving)
             return movedOn ? .refused : delivery
         }
         guard still() else { return movedOn ? .refused : .unsent }
+        // The stream counts this text too, as it takes it. `still` is asked again after that.
+        typed? += 1
         return await withCheckedContinuation { done in
             stream.sendOnce(text: text, within: .milliseconds(Int(limit * 1000)), still: {
                 guard still() else { return false }
@@ -524,8 +530,6 @@ final class LiveActionChannel: ActionChannel {
             }, settle: text == AgentInterrupt.escape ? Self.escapeSettle : .zero) {
                 done.resume(returning: movedOn ? .refused : $0)
             }
-            // This text counted too. What is typed from here on goes behind it.
-            handed = typed.typed(in: block)
         }
     }
 
@@ -547,8 +551,8 @@ final class OneShotActionChannel: ActionChannel {
     /// How much was typed in a pane on this phone (`InputActivity`), which this connection can't
     /// see: the person may open the app and type there while this job runs. Nil: not known.
     private let typed: @MainActor (_ block: String) -> Int?
-    /// The same, as this job's first text went.
-    private var handed: Int?
+    /// The same, before the job's first look. Nil: it never looked.
+    private var typedBefore: Int?
 
     init(address: String, client: ClientInfo, typed: @escaping @MainActor (_ block: String) -> Int?) {
         control = RexControl(address: address, client: client)
@@ -609,6 +613,8 @@ final class OneShotActionChannel: ActionChannel {
     }
 
     func look(session: String, block: String) async -> PaneLook? {
+        // Not known: no count is ever equal to this one.
+        if typedBefore == nil { typedBefore = typed(block) ?? -1 }
         guard let attached = await attached(session) else { return nil }
         guard attached else { return PaneLook(statuses: [:]) }
         let control = control
@@ -626,13 +632,9 @@ final class OneShotActionChannel: ActionChannel {
         guard await attached(session) == true else { return .unsent }
         var other = false
         let delivery = await ActionCalls.write(control, text, session: session, block: block, mayWrite: { [self] in
-            if let handed, typed(block) != handed { other = true }
+            if let typedBefore, typed(block) != typedBefore { other = true }
             return !other && mayWrite()
-        }, leaving: { [self] in
-            // Not known: no count is ever equal to this one.
-            handed = typed(block) ?? -1
-            leaving()
-        })
+        }, leaving: leaving)
         return other ? .refused : delivery
     }
 
@@ -682,8 +684,8 @@ enum ActionCalls {
     static func look(_ control: RexControl, session: String, block: String) async -> PaneLook {
         async let front = Self.front(control, session: session, block: block)
         async let takesPaste = Self.takesPaste(control, session: session, block: block)
-        async let input = Self.input(control, session: session, block: block)
-        return await PaneLook(statuses: [:], front: front, takesPaste: takesPaste, input: input)
+        async let screen = Self.screen(control, session: session, block: block)
+        return await PaneLook(statuses: [:], front: front, takesPaste: takesPaste, screen: screen)
     }
 
     private static func front(_ control: RexControl, session: String, block: String) async -> PaneLook.Program? {
@@ -698,7 +700,7 @@ enum ActionCalls {
     /// How much of the end of a pane's output a look reads, as escape sequences: a full screen.
     static let screenWindow = 64 * 1024
 
-    private static func input(_ control: RexControl, session: String, block: String) async -> [String]? {
+    private static func screen(_ control: RexControl, session: String, block: String) async -> ScreenRows? {
         guard let size = try? await control.blockCall("com.superlogical.terminal.size", session: session, block: block),
               let cols = size.int("columns"), let rows = size.int("rows"),
               let first = try? await control.blockCall("com.superlogical.terminal.format", session: session, block: block,

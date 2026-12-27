@@ -28,6 +28,8 @@ enum NotificationTidy {
         var waiting: Set<String>?
         /// Its drafts that the person hasn't seen in Compose. Nil until they were read.
         var drafts: Set<UUID>?
+        /// The panes it has now. Nil while they aren't all known.
+        var panes: Set<String>?
     }
 
     /// The categories of a push about an agent's state (docs/notifications.md).
@@ -42,6 +44,8 @@ enum NotificationTidy {
     ///
     /// A notification that says a reply waits as a draft (`PushAction.replyKept`) goes once that very
     /// draft was opened, sent or emptied, whatever the agent does and whatever else is written there.
+    /// Where the pane is gone the draft may have gone with it, unseen: the notification stays, as it
+    /// is the last that holds the person's words.
     ///
     /// Anything that can't be told stays: no server or pane in the payload, a server whose
     /// states are not known.
@@ -57,8 +61,8 @@ enum NotificationTidy {
         let from = servers.filter { route.matches(serverURL: $0.url, hostName: $0.hostName) }
         guard !from.isEmpty else { return servers.allSatisfy { $0.waiting != nil } }
         if kept {
-            guard let id = PushAction.replyID(n.identifier) else { return false }
-            return from.allSatisfy { $0.drafts.map { !$0.contains(id) } ?? false }
+            guard let id = PushAction.replyID(n.identifier), let block = n.blockID else { return false }
+            return from.allSatisfy { $0.drafts?.contains(id) == false && $0.panes?.contains(block) == true }
         }
         guard let block = n.blockID, !block.isEmpty else { return false }
         return from.allSatisfy { $0.waiting.map { !$0.contains(block) } ?? false }
