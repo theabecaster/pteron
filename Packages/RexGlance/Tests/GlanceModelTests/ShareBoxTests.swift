@@ -177,6 +177,13 @@ import Testing
         try box.commit(big, in: folder)
         #expect(throws: ShareProblem.full) { try add(text: long(60_000)) }
         box.remove(id)
+        // Two of the largest files, alone in the inbox: what is written beside them doesn't count.
+        for item in box.items() { box.remove(item.id) }
+        let full = try hollow("full.mov", bytes: ShareBox.fileBytes), two = try put([full, full])
+        #expect(box.items() == [two])
+        #expect(throws: ShareProblem.full) { try add(text: "a") }
+        box.remove(two.id)
+        try add(text: "a")
         for _ in 1..<ShareBox.itemLimit { try add(text: "a") }
         #expect(throws: ShareProblem.full) { try add(text: "a") }
     }
@@ -212,7 +219,6 @@ import Testing
         #expect(UploadName.sanitize(String(repeating: "a", count: 199) + " b") == String(repeating: "a", count: 199))
         let folder0 = try box.begin(UUID(), now: now)
         #expect(try box.copy(try source("a.txt"), as: "a\u{202E}txt.exe", index: 0, into: folder0, before: 0).name == "atxt.exe", "as the sheet shows it")
-        #expect(throws: ShareProblem.tooBig) { _ = try self.box.write(Data(count: ShareBox.looseBytes + 1), as: "a", index: 1, into: folder0, before: 0) }
         let id = UUID(), folder = try box.begin(id, now: now)
         let file = SharedItem.File(name: "../../../targets.json", size: 1)
         let item = SharedItem(id: id, made: now, target: target, files: [file])

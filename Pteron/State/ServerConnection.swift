@@ -403,7 +403,7 @@ final class ServerConnection: Identifiable {
     @ObservationIgnored var droppedBlocks: [String: String] = [:]
     @ObservationIgnored var droppedBlocksTask: Task<Void, Never>?
     /// What live events changed in each block while a metadata read is out, per read, so the
-    /// read's older answer doesn't replace it.
+    /// read's older answer doesn't replace it. Each read has all of its blocks here.
     @ObservationIgnored var metaReads: [Int: [String: MetaFields]] = [:]
     @ObservationIgnored private var nextMetaRead = 0
     /// What of each pane's program is known on this connection: its foreground program read or
@@ -1517,7 +1517,7 @@ final class ServerConnection: Identifiable {
     func loadMeta(_ blocks: [(session: String, block: String)]) async {
         nextMetaRead += 1
         let read = nextMetaRead
-        metaReads[read] = [:]
+        metaReads[read] = Dictionary(blocks.map { ($0.block, []) }, uniquingKeysWith: { a, _ in a })
         defer { metaReads[read] = nil }
         let creators = otherCreators(blocks)
         guard gatesSync else {

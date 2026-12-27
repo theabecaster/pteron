@@ -175,13 +175,16 @@ public struct SharedItem: Codable, Equatable, Sendable, Identifiable {
 public enum ShareProblem: Error, Equatable {
     case unreadable, tooBig, tooMany, tooLong, full, noRoom, busy
 
+    /// Nothing is wrong with the item: it can be added a moment later.
+    public var passes: Bool { self == .full || self == .busy }
+
     public var text: String {
         switch self {
         case .unreadable: "\(Brand.appName) can't take this item."
         case .tooBig: "That's too big to share to \(Brand.appName)."
         case .tooMany: "\(Brand.appName) takes up to \(ShareBox.fileLimit) files at a time."
         case .tooLong: "That text is too long to share to \(Brand.appName)."
-        case .full: "What you shared before is still waiting. Open \(Brand.appName), then share again."
+        case .full: "What you shared before is still waiting. Open \(Brand.appName), then try again."
         case .noRoom: "Couldn't save it. Free up some space, then share again."
         case .busy: "Something else is being shared to \(Brand.appName). Try again in a moment."
         }

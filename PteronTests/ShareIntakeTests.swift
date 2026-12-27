@@ -26,7 +26,9 @@ import Testing
         let id = UUID(), folder = try box.begin(id, now: date)
         var item = SharedItem(id: id, made: date, target: row ?? self.row(), text: text.isEmpty ? nil : text)
         for (i, name) in files.enumerated() {
-            item.files.append(try box.write(Data("file \(i)".utf8), as: name, index: i, into: folder, before: item.bytes))
+            let source = root.appendingPathComponent("source")
+            try Data("file \(i)".utf8).write(to: source)
+            item.files.append(try box.copy(source, as: name, index: i, into: folder, before: item.bytes))
         }
         try box.commit(item, in: folder)
         return item
@@ -46,8 +48,9 @@ import Testing
     /// doesn't reach it.
     private func death() throws -> URL {
         let disk = root.appendingPathComponent("death-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: disk, withIntermediateDirectories: true)
-        for name in ["share", "Drafts"] where FileManager.default.fileExists(atPath: root.appendingPathComponent(name).path) {
+        try FileManager.default.createDirectory(at: disk.appendingPathComponent("share"), withIntermediateDirectories: true)
+        // Not `share/tmp`: what was taken out is deleted from there meanwhile.
+        for name in ["share/inbox", "Drafts"] where FileManager.default.fileExists(atPath: root.appendingPathComponent(name).path) {
             try FileManager.default.copyItem(at: root.appendingPathComponent(name), to: disk.appendingPathComponent(name))
         }
         return disk
@@ -101,7 +104,7 @@ import Testing
         }
         #expect(await compose.ready())
         let slot = compose.slots.slot(for: key)
-        // As it joins the draft, and the item is still in the App Group.
+        // As it joins the draft, and the item has left the App Group.
         slot.shown = { if let disk = try? self.death() { deaths.append(disk) } }
         intake.look()
         await done(intake)
@@ -125,7 +128,7 @@ import Testing
             guard disk == nil, slot.draft.joined == [item.id], let file = slot.draft.files.first else { return }
             slot.shown = nil
             if let message = fileAlone ? slot.startSend(file: file.id) : slot.startSend() { slot.sendLeaves(message) }
-            #expect(self.box.items().count == 1, "still in the App Group")
+            #expect(self.box.ids() == [], "it left the App Group before it could be sent")
             disk = try? self.death()
         }
         intake.look()
@@ -157,9 +160,11 @@ import Testing
         let count = ComposeIntake.takenLimit + 6
         for i in 0..<count { try share("item \(i).") }
         let (intake, compose) = launch { [key] _ in .here(key) }
-        var disk: URL?
+        var disk: URL?, asked = 0
         intake.place = { [key] _, _ in
-            if disk == nil, compose.received.count == count { disk = try? self.death() }
+            asked += 1
+            // As the last one is on disk and still in the App Group.
+            if asked == count * 3 { disk = try? self.death() }
             return .here(key)
         }
         intake.look()
@@ -246,7 +251,7 @@ import Testing
                 var asked = 0
                 intake.place = { [key] _, _ in
                     asked += 1
-                    if asked == step - 1, deleted { intake.delete(item.id) }
+                    if asked == step - 1, deleted { Task { #expect(await intake.delete(item.id)) } }
                     return asked < step || deleted ? .here(key) : .unknown
                 }
                 intake.look()
@@ -262,6 +267,64 @@ import Testing
                 await compose.flush()
             }
         }
+    }
+
+    /// The person picks another agent, or deletes the item, while it is written to the first one's
+    /// draft: once the list has gone that holds, also for a launch after it.
+    @Test(arguments: [true, false]) func theLastWishWinsWhileAnItemIsAdded(deleted: Bool) async throws {
+        let item = try share("hers", files: ["a.txt"]), other = TerminalHostPool.Key(server: key.server, session: "s", block: "c")
+        let (intake, compose) = launch { _ in .unknown }, choice = row("c")
+        var asked = 0, wish: Task<Bool, Never>?
+        intake.place = { [key] row, _ in
+            asked += 1
+            if asked == 2 { wish = Task { deleted ? await intake.delete(item.id) : await intake.pick(choice, for: item.id) } }
+            // The other agent isn't known: only the choice can be on disk.
+            return row.block == "c" ? .unknown : .here(key)
+        }
+        intake.look()
+        await done(intake)
+        #expect(await wish?.value == true)
+        let disk = try death()
+        #expect(compose.slots.slot(for: key).draft.isEmpty && compose.received.isEmpty)
+        #expect(box.items().map(\.target.block) == (deleted ? [] : ["c"]))
+        let (next, after) = launch(on: disk) { [key] in .here($0.block == "c" ? other : key) }
+        next.look()
+        await done(next)
+        #expect(after.slots.slot(for: key).draft.isEmpty)
+        #expect(after.slots.slot(for: other).text == (deleted ? "" : "hers"))
+    }
+
+    /// The agent ends while the item is written to its draft: the drafts on disk hold nothing of it.
+    @Test func anItemThatIsTakenBackIsGoneFromDiskAtOnce() async throws {
+        try share("no", files: ["a.txt"])
+        let (intake, _) = launch { _ in .unknown }
+        var asked = 0
+        intake.place = { [key] _, _ in
+            asked += 1
+            return asked < 3 ? .here(key) : .gone(.agentEnded)
+        }
+        intake.look()
+        await done(intake)
+        let read = try #require(await DraftStore(folder: try death().appendingPathComponent("Drafts")).load())
+        #expect(asked >= 3 && read.drafts.entries.isEmpty && read.drafts.shared == nil)
+        #expect(box.items().count == 1)
+    }
+
+    /// A disk that is full only for a while: the item goes in by itself, and no copy stays meanwhile.
+    @Test func anItemIsTriedAgainOnceDraftsCanBeWritten() async throws {
+        try share("kept", files: ["a.txt"])
+        let folder = root.appendingPathComponent("Drafts"), files = folder.appendingPathComponent("files")
+        let (intake, compose) = launch { [key] _ in .here(key) }
+        #expect(await compose.ready())
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("drafts.json/x"), withIntermediateDirectories: true)
+        intake.look()
+        await done(intake)
+        await compose.flush()
+        #expect(try FileManager.default.contentsOfDirectory(atPath: files.path).isEmpty)
+        try FileManager.default.removeItem(at: folder.appendingPathComponent("drafts.json"))
+        await compose.flush()
+        await done(intake)
+        #expect(compose.slots.slot(for: key).text == "kept" && box.items().isEmpty)
     }
 
     @Test func aRemovedComputersItemGoesAndSoDoesAnOldOne() async throws {
@@ -350,6 +413,15 @@ import Testing
         server.meta["near"] = Self.claude()
         server.knownMeta["near"] = nil
         #expect(model.sharePlace(row) == .gone(.unsure))
+        #expect(model.sharePlace(row, picked: true) == .gone(.unsure), "also when it was just picked")
+        // It is being read again after an event that was dropped: nothing is said of the agent.
+        server.droppedBlocks["near"] = "s1"
+        #expect(model.sharePlace(row) == .unknown && model.sharePlace(row, picked: true) == .unknown)
+        server.droppedBlocks = [:]
+        server.metaReads[1] = ["near": []]
+        #expect(model.sharePlace(row, picked: true) == .unknown)
+        server.metaReads = [:]
+        server.knownMeta["near"] = [.foreground, .statuses]
         server.meta["near"] = Self.claude(pid: nil)
         let old = try #require(Self.rows(server).first)
         #expect(model.sharePlace(old) == .gone(.unsure))

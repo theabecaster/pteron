@@ -24,8 +24,6 @@ public struct ShareBox: Sendable {
     /// The longest text with its links, and the longest message, in bytes.
     public static let textBytes = 64 * 1024
     public static let messageBytes = 16 * 1024
-    /// The most that is taken of what an app hands over in memory, with no file behind it.
-    public static let looseBytes = 32_000_000
     /// An item the app never got to add goes after this long.
     public static let life: TimeInterval = 7 * 24 * 3600
     /// What the extension left half done, when the system ended it, goes after this long.
@@ -80,18 +78,6 @@ public struct ShareBox: Sendable {
         let source = source.resolvingSymlinksInPath()
         guard let facts = try? FileManager.default.attributesOfItem(atPath: source.path), facts[.type] as? FileAttributeType == .typeRegular,
               let size = (facts[.size] as? NSNumber)?.int64Value else { throw ShareProblem.unreadable }
-        return try add(as: name, size: size, index: index, into: item, before: before) {
-            try FileManager.default.copyItem(at: source, to: $0)
-        }
-    }
-
-    /// The same for what an app hands over as bytes, with no file behind it: a picture at most.
-    public func write(_ data: Data, as name: String, index: Int, into item: URL, before: Int64) throws -> SharedItem.File {
-        guard data.count <= Self.looseBytes else { throw ShareProblem.tooBig }
-        return try add(as: name, size: Int64(data.count), index: index, into: item, before: before) { try data.write(to: $0) }
-    }
-
-    private func add(as name: String, size: Int64, index: Int, into item: URL, before: Int64, put: (URL) throws -> Void) throws -> SharedItem.File {
         guard index < Self.fileLimit else { throw ShareProblem.tooMany }
         guard size <= Self.fileBytes, before + size <= Self.inboxBytes else { throw ShareProblem.tooBig }
         let file = SharedItem.File(name: UploadName.sanitize(name), size: size), url = Self.place(of: file, index, in: item)
@@ -99,7 +85,7 @@ public struct ShareBox: Sendable {
             // Not with the folders above it: a cancelled item's folder is gone and stays so.
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: false,
                                                     attributes: Self.protection)
-            try put(url)
+            try FileManager.default.copyItem(at: source, to: url)
             // A copy keeps its source's protection, which may be none or one the app can't read under.
             if let protection = Self.protection { try FileManager.default.setAttributes(protection, ofItemAtPath: url.path) }
         } catch {
@@ -120,10 +106,10 @@ public struct ShareBox: Sendable {
         }
         try locked {
             // By what is on disk, also for an item that can't be read; none is read for this.
-            let names = names(in: inbox), size = Self.weight(folder)
-            guard size <= Self.inboxBytes else { throw ShareProblem.tooBig }
-            guard names.count < Self.itemLimit,
-                  names.reduce(size, { $0 + Self.weight(inbox.appendingPathComponent($1)) }) <= Self.inboxBytes else { throw ShareProblem.full }
+            // One alone always fits: its files were measured as they were copied.
+            let names = names(in: inbox)
+            guard names.isEmpty || names.count < Self.itemLimit
+                && names.reduce(Self.weight(folder), { $0 + Self.weight(inbox.appendingPathComponent($1)) }) <= Self.inboxBytes else { throw ShareProblem.full }
             do {
                 try FileManager.default.moveItem(at: folder, to: inbox.appendingPathComponent(folder.lastPathComponent, isDirectory: true))
             } catch {
@@ -197,17 +183,23 @@ public struct ShareBox: Sendable {
     /// Removes an item. False when it is still there.
     @discardableResult
     public func remove(_ id: UUID) -> Bool {
-        guard let name = names(in: inbox).first(where: { $0.hasSuffix(id.uuidString) }) else { return true }
+        guard let deleteFiles = takeOut(id) else { return false }
+        deleteFiles()
+        return true
+    }
+
+    /// Takes an item out in one step, so half of one is never offered again. What it returns
+    /// deletes the item's files, after that and on any thread. Nil when the item is still there.
+    public func takeOut(_ id: UUID) -> (@Sendable () -> Void)? {
+        guard let name = names(in: inbox).first(where: { $0.hasSuffix(id.uuidString) }) else { return {} }
         return takeOut(name)
     }
 
-    /// In one step, so half of an item is never offered again; its files go after that.
-    private func takeOut(_ name: String) -> Bool {
+    private func takeOut(_ name: String) -> (@Sendable () -> Void)? {
         let aside = tmp.appendingPathComponent(name)
         guard (try? make(tmp)) != nil,
-              (try? FileManager.default.moveItem(at: inbox.appendingPathComponent(name), to: aside)) != nil else { return false }
-        try? FileManager.default.removeItem(at: aside)
-        return true
+              (try? FileManager.default.moveItem(at: inbox.appendingPathComponent(name), to: aside)) != nil else { return nil }
+        return { try? FileManager.default.removeItem(at: aside) }
     }
 
     /// Removes what is over its time. Run by the app and by the extension, so nothing stays
@@ -219,7 +211,7 @@ public struct ShareBox: Sendable {
         for name in names(in: inbox) where Self.age(name, now) > Self.life {
             // Noted first: nothing goes without a word, whenever this ends.
             guard (try? Data().write(to: expired)) != nil else { return }
-            _ = takeOut(name)
+            takeOut(name)?()
         }
     }
 

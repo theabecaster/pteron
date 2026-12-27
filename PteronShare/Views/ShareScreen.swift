@@ -47,6 +47,7 @@ struct ShareScreen: View {
                                   axis: .vertical)
                             .lineLimit(1...4)
                         if model.messageTooLong { Text("That message is too long.").font(.caption).foregroundStyle(colors.secondary) }
+                        if let trouble = model.trouble { Label(trouble, systemImage: "exclamationmark.triangle").font(.subheadline) }
                     }
                 }
                 .modifier(Rows(colors: colors))

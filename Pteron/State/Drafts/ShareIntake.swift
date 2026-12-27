@@ -5,9 +5,9 @@ import RexKit
 /// Puts what was shared from other apps into the drafts of the agents it was shared to
 /// (docs/architecture.md, Share to Pteron). It never sends, and shows no pane by itself.
 ///
-/// An item waits in the App Group until a draft holds it on disk. The drafts' file then names it
-/// (`ComposeIntake.received`) until it has left the App Group: that one record decides, so whenever
-/// the app ends nothing is lost and nothing is there twice, also when the draft was sent.
+/// An item waits in the App Group until a draft holds it on disk, and is taken out before the person
+/// can send it. The drafts' file names it (`ComposeIntake.received`) from the one to the other: that
+/// record decides, so whenever the app ends nothing is lost and nothing is there twice.
 @MainActor
 final class ShareIntake {
     /// Where an item's agent is now.
@@ -64,10 +64,13 @@ final class ShareIntake {
     private(set) var waiting: [SharedItem] = []
     /// Items the person was told of that couldn't be added. Told again at the next return.
     private var told: Set<UUID> = []
-    /// Those of them that wait for room: tried again once files of drafts went, or at a return.
+    /// Those of them that wait for room: tried again once files of drafts went or drafts can be
+    /// written again, or at a return.
     private var stuck: Set<UUID> = []
     /// Items the person picked another agent for since this launch.
     private var picked: Set<UUID> = []
+    /// Items the person deleted since this launch: a look that was under way may still find them.
+    private var deleted: Set<UUID> = []
     private var lookDue = false
     private var again = false
     private(set) var work: Task<Void, Never>?
@@ -98,29 +101,54 @@ final class ShareIntake {
         }
     }
 
-    /// The person picked another agent for an item. Returns once that is on disk; false when it
-    /// couldn't be written, and a notice said so.
+    /// The person picked another agent for an item. From here on it goes to no other: one that is
+    /// being added to its first agent is taken back from there (`add`). Returns once that is on
+    /// disk; false when it couldn't be written, and a notice said so.
     func pick(_ row: ShareTargets.Row, for id: UUID) async -> Bool {
-        // It may have been added meanwhile: its own agent is back.
-        guard let files, waiting.contains(where: { $0.id == id }) else { return true }
-        let kept = await files.retarget(id, to: row)
-        guard let i = waiting.firstIndex(where: { $0.id == id }) else { return true }
+        // It may have been added before this: its own agent is back.
+        guard let files, let first = waiting.first(where: { $0.id == id })?.target else { return true }
+        aim(id, at: row)
+        let isFirst = picked.insert(id).inserted
+        told.remove(id)
+        stuck.remove(id)
+        await work?.value
+        let back = await compose.flush()
+        // Added by now, to this agent. Or picked for a third one meanwhile: that one is written.
+        guard let target = waiting.first(where: { $0.id == id })?.target else { return true }
+        let kept = back ? await files.retarget(id, to: target) : false
+        guard let now = waiting.first(where: { $0.id == id })?.target else { return true }
         guard kept else {
+            if now == row {
+                aim(id, at: first)
+                if isFirst { picked.remove(id) }
+                told.insert(id)
+            }
             say(Messages.sharedPickNotSaved, nil)
             return false
         }
-        waiting[i].target = row
-        picked.insert(id)
-        told.remove(id)
-        stuck.remove(id)
         check()
         return true
     }
 
-    /// The person doesn't want it any more.
-    func delete(_ id: UUID) {
+    private func aim(_ id: UUID, at row: ShareTargets.Row) {
+        if let i = waiting.firstIndex(where: { $0.id == id }) { waiting[i].target = row }
+    }
+
+    /// The person doesn't want it any more: as `pick`, and it goes nowhere.
+    func delete(_ id: UUID) async -> Bool {
+        guard let files else { return true }
+        deleted.insert(id)
         waiting.removeAll { $0.id == id }
-        Task { _ = await files?.remove(id) }
+        await work?.value
+        // First, as it may be what fills the disk.
+        if await files.remove(id) {
+            await compose.flush()
+            return true
+        }
+        deleted.remove(id)
+        say(Messages.sharedNotDeleted, nil)
+        look()
+        return false
     }
 
     private func run() async {
@@ -133,7 +161,7 @@ final class ShareIntake {
             if let ids = found.ids { compose.forget(compose.received.subtracting(ids)) }
             // What the person picked since that was read wins.
             let now = Dictionary(waiting.map { ($0.id, $0.target) }, uniquingKeysWith: { $1 })
-            waiting = found.items.map { item in
+            waiting = found.items.filter { !deleted.contains($0.id) }.map { item in
                 var item = item
                 item.target = now[item.id] ?? item.target
                 return item
@@ -141,10 +169,12 @@ final class ShareIntake {
             expired = found.expired
             if expired { news.append(Messages.sharedExpired) }
         }
-        // In a draft since before this launch.
+        // In a draft since before this launch, which ended before they were taken out.
         await letGo(files)
         var added: [SharedItem] = [], gone: SharedItem?, full: SharedItem?
-        for item in waiting where !compose.received.contains(item.id) {
+        for id in waiting.map(\.id) where !compose.received.contains(id) {
+            // As it is now: the person may have picked or deleted while another one was added.
+            guard let item = waiting.first(where: { $0.id == id }) else { continue }
             switch place(item.target, picked.contains(item.id)) {
             case .unknown:
                 continue
@@ -160,9 +190,10 @@ final class ShareIntake {
                 guard !stuck.contains(item.id) else { continue }
                 switch await add(item, from: files) {
                 case .added:
+                    waiting.removeAll { $0.id == item.id }
                     added.append(item)
                 case .gone:
-                    // The pane closed, or its agent ended, meanwhile: looked at again.
+                    // The pane closed, its agent ended, or the person wants it elsewhere: looked at again.
                     again = true
                 case .refused(let refusal):
                     stuck.insert(item.id)
@@ -171,11 +202,15 @@ final class ShareIntake {
                     news.append(refusal.full ? Messages.sharedWaits(item, refusal.text) : Messages.sharedUnreadable(item))
                 case .notSaved:
                     stuck.insert(item.id)
-                    if told.insert(item.id).inserted { news.append(Messages.sharedUnreadable(item)) }
+                    if told.insert(item.id).inserted {
+                        news.append(Messages.sharedUnreadable(item))
+                    } else {
+                        // Not again and again on a disk that is full now and then: at the next look.
+                        waiting.removeAll { $0.id == item.id }
+                    }
                 }
             }
         }
-        await letGo(files)
         if !added.isEmpty { news.append(Messages.shared(added)) }
         guard !news.isEmpty else { return }
         // One notice for all of it: another would take the place of the first.
@@ -185,10 +220,11 @@ final class ShareIntake {
 
     private func add(_ item: SharedItem, from files: ShareFiles) async -> ComposeIntake.Shared {
         guard let copies = await files.copies(of: item) else { return .notSaved }
-        defer { FileStaging.discard(copies) }
+        defer { FileStaging.discard(copies.files) }
         // Asked again after each wait: the pane may have closed, or the person deleted the item
         // or picked another agent for it.
-        return await compose.addShared(item.id, item.texts.map(DraftPiece.text) + copies.map(DraftPiece.file)) { [weak self] in
+        return await compose.addShared(item.id, item.texts.map(DraftPiece.text) + copies.files.map(DraftPiece.file),
+                                       takeOut: copies.takeOut) { [weak self] in
             guard let self, self.waiting.contains(where: { $0.id == item.id && $0.target == item.target }),
                   case .here(let key) = self.place(item.target, self.picked.contains(item.id)) else { return nil }
             return key
@@ -263,6 +299,7 @@ extension Messages {
         "Couldn't add \(item.files.count == 1 ? item.files[0].name : "what you shared") to a draft. Free up some space on this \(DeviceWord.current)."
     }
     static var sharedPickNotSaved: String { "Couldn't save that on this \(DeviceWord.current). Free up some space, then choose again." }
+    static var sharedNotDeleted: String { "Couldn't delete that on this \(DeviceWord.current). Free up some space, then try again." }
     static func sharedGone(_ item: SharedItem, _ why: ShareIntake.Gone) -> String {
         switch why {
         case .paneClosed: "The pane for \(sharedName(item)) closed."

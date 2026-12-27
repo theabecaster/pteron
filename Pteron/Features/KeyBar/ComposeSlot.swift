@@ -187,6 +187,9 @@ final class ComposeSlots {
     /// Every file a draft or a message on its way still needs.
     var files: [DraftFile] { slots.values.flatMap(\.files) }
 
+    /// Those of the drafts that are kept on disk, or of the others.
+    func files(kept: Bool) -> [DraftFile] { slots.values.filter { $0.kept == kept }.flatMap(\.files) }
+
     /// The copies made for drafts that haven't been removed, from the moment a draft names them.
     private var copies: Set<UUID> = []
     /// Of the drafts that aren't kept, each with its own folder.

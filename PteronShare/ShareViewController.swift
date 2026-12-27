@@ -73,12 +73,15 @@ final class ShareViewController: UIViewController {
         guard model.canAdd, let row = model.selected, let box, let folder else { return }
         let item = SharedItem(id: id, made: Date(), target: row, message: model.message, text: content.text, link: content.link,
                               files: content.files)
+        model.trouble = nil
         model.phase = .adding(row)
         Task {
             do {
                 try await Task.detached(priority: .userInitiated) { try box.commit(item, in: folder) }.value
             } catch {
-                return fail(error)
+                // Swept away meanwhile: nobody is left to try again.
+                guard view.window != nil, model.tryAgain(after: error) else { return fail(error) }
+                return UIAccessibility.post(notification: .announcement, argument: model.trouble)
             }
             self.folder = nil
             // For the app beside the share sheet; one that isn't running looks when it opens.

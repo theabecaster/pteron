@@ -51,8 +51,10 @@ actor ShareFiles {
     func retarget(_ id: UUID, to row: ShareTargets.Row) -> Bool { box?.retarget(id, to: row) ?? false }
 
     /// Copies of an item's files for its draft to take: all of them, or nil. The item keeps its
-    /// own until it is removed.
-    func copies(of item: SharedItem) -> [StagedFile]? {
+    /// own until it is removed. `takeOut` takes it out of the App Group on the caller's thread, by
+    /// one rename, so nothing can come between that and what the caller does next; false when it
+    /// is still there.
+    func copies(of item: SharedItem) -> (files: [StagedFile], takeOut: @Sendable () -> Bool)? {
         guard let box else { return nil }
         let urls = box.files(of: item)
         guard urls.count == item.files.count else { return nil }
@@ -64,7 +66,11 @@ actor ShareFiles {
             }
             copies.append(copy)
         }
-        return copies
+        return (copies, { [id = item.id] in
+            guard let deleteFiles = box.takeOut(id) else { return false }
+            Task.detached(priority: .utility) { deleteFiles() }
+            return true
+        })
     }
 
     /// False when it is still there.

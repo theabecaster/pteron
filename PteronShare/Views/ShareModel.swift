@@ -40,6 +40,8 @@ final class ShareModel {
     }
 
     var phase = Phase.loading
+    /// Why it wasn't added just now, though it can be: Add works again.
+    var trouble: String?
     var what: What?
     var targets: ShareTargets?
     /// The list was looked for: without one, the screen says what to do.
@@ -74,6 +76,14 @@ final class ShareModel {
         if targets?.namesComputers == true { parts.append(row.serverName) }
         if targets?.isLeftOver(row) == true { parts.append("last seen \(ago(row.seen))") }
         return parts.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// Adding it didn't work. False when it never will: the sheet has nothing more to do.
+    func tryAgain(after error: any Error) -> Bool {
+        guard let problem = error as? ShareProblem, problem.passes else { return false }
+        trouble = problem.text
+        phase = .ready
+        return true
     }
 
     /// Where it went, once it is there.

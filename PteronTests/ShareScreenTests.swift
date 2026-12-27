@@ -46,6 +46,9 @@ import UIKit
             m.selected = m.targets?.rows[0]
             m.phase = state == "long" ? .ready : m.selected.map { .adding($0) } ?? .ready
             if state == "long" { m.message = String(repeating: "Too long. ", count: ShareBox.messageBytes / 10 + 1) }
+        case "full":
+            m.selected = m.targets?.rows[0]
+            _ = m.tryAgain(after: ShareProblem.full)
         case "failed": m.phase = .failed(ShareProblem.tooBig.text)
         case "added":
             if let row = m.targets?.rows[0] { m.phase = .added(row) }
@@ -55,7 +58,7 @@ import UIKit
         return m
     }
 
-    @Test(arguments: ["ready", "loading", "picked", "link", "failed", "adding", "long", "added", "none"])
+    @Test(arguments: ["ready", "loading", "picked", "link", "full", "failed", "adding", "long", "added", "none"])
     func everyStateIsDrawn(_ state: String) async throws {
         try FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
         for (device, size) in [("iphone", CGSize(width: 402, height: 800)), ("duo", CGSize(width: 382, height: 700))] {
@@ -81,6 +84,16 @@ import UIKit
         m.message = String(repeating: "a", count: ShareBox.messageBytes + 1)
         #expect(!m.canAdd && m.messageTooLong)
         #expect(!model("loading").canAdd && !model("failed").canAdd)
+    }
+
+    /// The inbox was full, or another sheet was adding: the same sheet can be used again.
+    @Test func addWorksAgainAfterWhatPasses() {
+        for problem in [ShareProblem.full, .busy] {
+            let m = model("adding")
+            #expect(m.tryAgain(after: problem) && m.canAdd && m.trouble == problem.text)
+        }
+        let m = model("adding")
+        #expect(!m.tryAgain(after: ShareProblem.noRoom) && !m.canAdd && m.trouble == nil)
     }
 
     /// A row tapped after Add changes neither where the item goes nor what the sheet says.
@@ -135,14 +148,60 @@ import UIKit
         }
         try await loading { loader, box in
             func take(_ item: any NSSecureCoding) throws -> SharedItem.File {
-                try ShareLoader.picture(item, "public.png", nil, index: 0, before: 0, box: box, into: loader.folder)
+                try ShareLoader.picture(item, nil, index: 0, before: 0, box: box, into: loader.folder)
             }
             #expect(throws: ShareProblem.tooBig) { _ = try take(picture(3000)) }
-            #expect(throws: ShareProblem.tooBig) { _ = try take(Data(count: ShareBox.looseBytes + 1) as NSData) }
+            #expect(throws: ShareProblem.unreadable) { _ = try take(Data(count: 9) as NSData) }
+            #expect(throws: ShareProblem.unreadable) { _ = try take(try #require(UIImage.animatedImage(with: [picture(9), picture(9)], duration: 1))) }
             #expect(throws: ShareProblem.unreadable) { _ = try take("text" as NSString) }
             let small = try take(picture(40))
             #expect(small.name == "Image.png" && small.size > 0)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: loader.folder.path) == ["0"], "nothing else is left there")
+            let read = try #require(UIImage(contentsOfFile: loader.folder.appendingPathComponent("0/Image.png").path))
+            #expect(read.size == CGSize(width: 40, height: 40))
         }
+    }
+
+    /// Its real bytes count: a wide-color picture takes twice as many for a pixel.
+    @Test func aPictureIsMeasuredByItsBitmap() async throws {
+        let space = try #require(CGColorSpace(name: CGColorSpace.extendedSRGB))
+        let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.floatComponents.rawValue | CGBitmapInfo.byteOrder16Little.rawValue
+        let wide = try #require(CGContext(data: nil, width: 2200, height: 2200, bitsPerComponent: 16, bytesPerRow: 0, space: space, bitmapInfo: info)?.makeImage())
+        try await loading { loader, box in
+            #expect(throws: ShareProblem.tooBig) {
+                _ = try ShareLoader.picture(UIImage(cgImage: wide), nil, index: 0, before: 0, box: box, into: loader.folder)
+            }
+        }
+    }
+
+    /// A screenshot's preview: the provider holds the picture and no file.
+    @Test func aPictureWithoutAFileIsLoaded() async throws {
+        let shot = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 40)).image { $0.fill(CGRect(x: 0, y: 0, width: 9, height: 9)) }
+        let provider = NSItemProvider(item: shot, typeIdentifier: "public.image")
+        let content = try await loading { loader, _ in try await loader.load([.init(providers: [provider])]) }
+        #expect(content.files.count == 1 && content.files[0].size > 0)
+    }
+
+    /// The app names a type and gives the file only by its address.
+    @Test func aFileGivenOnlyByItsAddressIsTaken() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("share-\(UUID().uuidString).pdf")
+        try Data("pdf".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let provider = NSItemProvider()
+        provider.registerDataRepresentation(forTypeIdentifier: "com.adobe.pdf", visibility: .all) { done in
+            done(nil, CocoaError(.fileNoSuchFile))
+            return nil
+        }
+        provider.registerObject(file as NSURL, visibility: .all)
+        let content = try await loading { loader, _ in try await loader.load([.init(providers: [provider])]) }
+        #expect(content.files.map(\.name) == [file.lastPathComponent] && content.files.first?.size == 3)
+    }
+
+    @Test func textIsReadAsWhatItSaysItIs() throws {
+        #expect(try ShareLoader.decode(Data("é".utf8)) == "é")
+        #expect(try ShareLoader.decode(try #require("é".data(using: .utf16))) == "é")
+        #expect(throws: ShareProblem.unreadable) { _ = try ShareLoader.decode(Data([0xE9])) }
+        #expect(throws: ShareProblem.tooLong) { _ = try ShareLoader.decode(Data(count: ShareBox.textBytes + 1)) }
     }
 
     @Test func theListSaysHowOldItIs() throws {

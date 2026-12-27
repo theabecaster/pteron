@@ -295,28 +295,34 @@ writer.
   old the list is, and picks nobody beforehand. The sample computer isn't listed.
 - **The extension** copies one thing after the other from disk to disk and never loads a file: the
   system ends a share extension that uses much memory. Only a picture is taken without a file behind
-  it, up to 32 MB in memory. All that is shared is kept, or the whole of it is refused with a
+  it, as a screenshot's preview hands it over: up to 32 MB in memory, written straight to disk. All that is shared is kept, or the whole of it is refused with a
   sentence: several links go into the text in their order, and so does a caption beside a file. An item
   is put together in `tmp/`, `item.json` last, and gets into `inbox/` by one rename, so the app
   never sees half of one. Limits: 10 files of 100 MB, 64 KB of text and 16 KB of message, and 100
   items or 200 MB waiting in all, with the texts. Two sheets can add at once, so one lock (`lock`)
-  is held from that check to the rename. It can't open the app, so it says to.
+  is held from that check to the rename. When the inbox is full or the lock is taken, the sheet says so
+  and Add works again. It can't open the app, so it says to.
 - **The app** (`ShareIntake`, owned by `AppModel`) looks at a launch, at each return to the front,
   and at a Darwin notification for a share beside it (iPad, the open Duo). It adds an item only
   when the agent's computer was fully read on this connection, the layout around the pane is known, and
   that very run of the agent is in it, by its process (`FrontProgram`), wherever its tab moved
   (`AppModel.sharePlace`). Until then nothing is decided and the item waits. When the pane closed, the
   agent ended, a shell is in front, or it can't be told whether it is the same agent (an older Rex that
-  names no process), a notice offers Choose Agent, once a visit; that list can also delete the item. The
-  choice is written into the item before the list goes. An item for a computer that was removed goes,
-  with a notice. One that finds no room in the draft waits, and is tried again once files of drafts went.
+  names no process), a notice offers Choose Agent, once a visit; that list can also delete the item.
+  While the pane is read again after a dropped event nothing is decided either, and `agentsKnown`
+  comes when that read ends. A choice or a deletion counts from the tap: an item that is being added to
+  its first agent is taken back from there, and the list goes once that is on disk. An item for a
+  computer that was removed goes, with a notice. One that finds no room in the draft waits, and is tried
+  again once files of drafts went; one whose draft couldn't be written, once more when that works again.
   One notice tells the outcome of all of them.
 - **Once.** `ComposeIntake.addShared` first writes the item into `drafts.json` as a draft of its own
-  under its own id, and in the same file names it in `shared`. Only then is it joined to the pane's
+  under its own id, and in the same file names it in `shared`. Then, in one turn, the agent is looked at
+  again, the item leaves the inbox by one rename, and it is joined to the pane's
   draft, where it can be sent; that draft remembers the id (`ComposeDraft.joined`), and the mark of a
   message that leaves names it. So whenever the app ends, a launch finds the item once: in the inbox,
-  or in a draft, or, sent, in neither. The id stays in `shared` until the item is gone from the
-  inbox, however many there are.
+  or in a draft, or, sent, in neither. The id is in `shared` only between that write and the rename: a
+  launch that finds it there removes the item from the inbox. When the item can't be added after all,
+  the drafts are written without it at once.
 - **In the draft** a picture loses its location as any other file does (Files, above). Compose is
   open when the person gets to the pane, unless the pane is on screen already; Show Pane in the
   notice goes there. That Compose is open isn't remembered by the next launch, the draft is.

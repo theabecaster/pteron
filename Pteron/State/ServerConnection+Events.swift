@@ -316,7 +316,14 @@ extension ServerConnection {
             self.droppedBlocks = [:]
             self.droppedBlocksTask = nil
             await self.loadMeta(blocks)
+            // The agent may be the one it was: whoever waited for this read hears it all the same.
+            if self.agentsCurrent { self.agentsKnown?() }
         }
+    }
+
+    /// The pane's metadata is being read, or is about to be for a dropped event.
+    func isReadingMeta(_ bid: String) -> Bool {
+        droppedBlocks[bid] != nil || metaReads.values.contains { $0[bid] != nil }
     }
 
     /// Reads which sessions exist and in what order (`session.list`), for `session_moved` and for

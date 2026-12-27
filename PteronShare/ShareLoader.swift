@@ -1,4 +1,5 @@
 import GlanceModel
+import ImageIO
 import UIKit
 import UniformTypeIdentifiers
 
@@ -19,6 +20,9 @@ struct ShareLoader {
         var providers: [NSItemProvider]
         var note: String?
     }
+
+    /// The most a picture that came without a file takes in memory: a screenshot of the largest iPad fits.
+    nonisolated static let pictureBytes = 32_000_000
 
     let box: ShareBox
     let folder: URL
@@ -66,34 +70,36 @@ struct ShareLoader {
             try box.copy(url, as: Self.name(name, url.pathExtension) ?? url.lastPathComponent, index: index, into: folder, before: before)
         }
         if let copied { return copied }
-        // The screenshot editor and some older apps hand over the picture itself. Nothing else is
-        // taken without a file behind it: a film or a document would be in memory as a whole.
+        // Some apps give the file by its address alone, whatever types they name beside it.
+        if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) { return try await fileAtAddress(provider, content) }
+        // A screenshot's preview hands over the picture itself. Nothing else is taken without a file
+        // behind it: a film or a document would be in memory as a whole.
         guard UTType(type)?.conforms(to: .image) == true else { throw ShareProblem.unreadable }
         return try await withCheckedThrowingContinuation { (c: CheckedContinuation<SharedItem.File, any Error>) in
             let done: @Sendable ((any NSSecureCoding)?, (any Error)?) -> Void = { item, _ in
-                c.resume(with: Result { try Self.picture(item, type, name, index: index, before: before, box: box, into: folder) })
+                c.resume(with: Result { try Self.picture(item, name, index: index, before: before, box: box, into: folder) })
             }
             provider.loadItem(forTypeIdentifier: type, options: nil, completionHandler: done)
         }
     }
 
     /// A picture that came with no file of the system's behind it: a small one at most.
-    nonisolated static func picture(_ item: (any NSSecureCoding)?, _ type: String, _ name: String?, index: Int, before: Int64,
+    nonisolated static func picture(_ item: (any NSSecureCoding)?, _ name: String?, index: Int, before: Int64,
                                     box: ShareBox, into folder: URL) throws -> SharedItem.File {
         if let url = item as? URL, url.isFileURL {
             return try scoped(url) { try box.copy($0, as: $0.lastPathComponent, index: index, into: folder, before: before) }
         }
-        if let image = item as? UIImage {
-            // What it takes in memory to write it, four bytes a pixel.
-            guard image.size.width * image.size.height * image.scale * image.scale * 4 <= CGFloat(ShareBox.looseBytes) else {
-                throw ShareProblem.tooBig
-            }
-            guard let png = image.pngData() else { throw ShareProblem.unreadable }
-            return try box.write(png, as: Self.name(name, "png") ?? "Image.png", index: index, into: folder, before: before)
+        guard let image = item as? UIImage, image.images == nil, let bitmap = image.cgImage else { throw ShareProblem.unreadable }
+        guard bitmap.bytesPerRow * bitmap.height <= pictureBytes else { throw ShareProblem.tooBig }
+        // Straight to disk: a second copy of it in memory may be one too many.
+        let file = folder.appendingPathComponent("picture.png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try autoreleasepool {
+            guard let png = CGImageDestinationCreateWithURL(file as CFURL, UTType.png.identifier as CFString, 1, nil) else { throw ShareProblem.noRoom }
+            CGImageDestinationAddImage(png, bitmap, nil)
+            guard CGImageDestinationFinalize(png) else { throw ShareProblem.noRoom }
         }
-        guard let data = item as? Data else { throw ShareProblem.unreadable }
-        let ext = UTType(type)?.preferredFilenameExtension ?? ""
-        return try box.write(data, as: Self.name(name, ext) ?? (ext.isEmpty ? "Image" : "Image." + ext), index: index, into: folder, before: before)
+        return try box.copy(file, as: Self.name(name, "png") ?? "Image.png", index: index, into: folder, before: before)
     }
 
     /// What `body` makes of the file the system gives for `type`; nil when it gives none.
@@ -135,18 +141,19 @@ struct ShareLoader {
 
     /// From a file where the system gives one, so a text that is too long is never read.
     private func text(_ provider: NSItemProvider, _ type: String) async throws -> String {
-        if let text = try await fileCopy(provider, type, Self.read) ?? nil { return text }
+        if let text = try await fileCopy(provider, type, Self.read) { return text }
         return try await withCheckedThrowingContinuation { (c: CheckedContinuation<String, any Error>) in
             let done: @Sendable ((any NSSecureCoding)?, (any Error)?) -> Void = { item, _ in
                 let result = Result<String, any Error> {
-                    if let text = item as? String { return text }
-                    if let rich = item as? NSAttributedString { return rich.string }
-                    if let data = item as? Data {
-                        guard data.count <= ShareBox.textBytes else { throw ShareProblem.tooLong }
-                        if let text = String(data: data, encoding: .utf8) { return text }
+                    if let url = item as? URL, url.isFileURL { return try Self.scoped(url, Self.read) }
+                    if let data = item as? Data { return try Self.decode(data) }
+                    let rich = item as? NSAttributedString
+                    // A picture in it would be left out without a word.
+                    guard let text = item as? String ?? rich?.string, rich?.containsAttachments(in: NSRange(location: 0, length: rich?.length ?? 0)) != true else {
+                        throw ShareProblem.unreadable
                     }
-                    if let url = item as? URL, url.isFileURL, let text = try Self.scoped(url, Self.read) { return text }
-                    throw ShareProblem.unreadable
+                    guard text.utf8.count <= ShareBox.textBytes else { throw ShareProblem.tooLong }
+                    return text
                 }
                 c.resume(with: result)
             }
@@ -154,10 +161,19 @@ struct ShareLoader {
         }
     }
 
-    /// Nil when it isn't UTF-8.
-    private nonisolated static func read(_ url: URL) throws -> String? {
-        guard try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? .max <= ShareBox.textBytes else { throw ShareProblem.tooLong }
-        return String(data: try Data(contentsOf: url), encoding: .utf8)
+    /// Reads no more than a text may have, whatever the file says of its size.
+    private nonisolated static func read(_ url: URL) throws -> String {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        return try decode(try file.read(upToCount: ShareBox.textBytes + 1) ?? Data())
+    }
+
+    /// UTF-8, or UTF-16 that says so at its start.
+    nonisolated static func decode(_ data: Data) throws -> String {
+        guard data.count <= ShareBox.textBytes else { throw ShareProblem.tooLong }
+        let wide = data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF])
+        guard let text = String(data: data, encoding: wide ? .utf16 : .utf8) else { throw ShareProblem.unreadable }
+        return text
     }
 
     /// The name the app suggests, which has no extension, with the file's.

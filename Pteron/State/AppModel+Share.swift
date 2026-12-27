@@ -46,7 +46,7 @@ extension AppModel {
             let place = [view?.label ?? "", WindowTitle.still(view?.window(key.windowID).map { WindowTitle.of($0, server: s) })]
             return ShareTargets.Row(server: id, serverName: name, session: key.sessionID, window: key.windowID, block: key.blockID,
                                     kind: key.kind?.rawValue, symbol: key.kind?.symbol ?? "cpu",
-                                    name: key.kind?.displayName ?? meta?.topStatus?.app ?? "Program",
+                                    name: shareName(meta, key.kind),
                                     place: place.filter { !$0.isEmpty }.joined(separator: " › "),
                                     pid: meta?.foregroundPID, program: meta?.foreground, seen: now)
         }
@@ -63,12 +63,16 @@ extension AppModel {
         return .init(id: id, name: name, rows: rows)
     }
 
+    private static func shareName(_ meta: BlockMeta?, _ kind: AgentKind?) -> String {
+        kind?.displayName ?? meta?.topStatus?.app ?? "Program"
+    }
+
     /// A shell would run what an agent reads, whatever title or status an agent left behind.
     private static func shellInFront(_ meta: BlockMeta?) -> Bool { meta?.foreground.map(ProcessNames.isShell) ?? false }
 
     /// That very run of the agent (`FrontProgram`) in the same pane, wherever its tab is now, by a
     /// full read on this connection. In doubt the person picks. `picked`: they just did, from what
-    /// ran here, so a computer that doesn't tell processes is as good as it gets.
+    /// ran here, so a computer that names no process is as good as it gets.
     func sharePlace(_ row: ShareTargets.Row, picked: Bool = false) -> ShareIntake.Place {
         guard let id = UUID(uuidString: row.server), let server = server(id) else { return .removed }
         guard server.programsKnown, server.agentsCurrent, !server.unreadStates.contains(row.block),
@@ -79,12 +83,15 @@ extension AppModel {
         }
         // A pane that closed stays in its session's view until that is read again.
         guard server.layoutKnown(session) else { return .unknown }
+        // An event for the pane was dropped and it is read again: `agentsKnown` comes after that.
+        let known = server.knownMeta[row.block]?.contains(.foreground) == true
+        guard known || !server.isReadingMeta(row.block) else { return .unknown }
         guard let meta = server.currentMeta(row.block), meta.hasAgent, !meta.exited, !Self.shellInFront(meta),
               meta.agentKind?.rawValue == row.kind else { return .gone(.agentEnded) }
-        if !picked, row.pid == nil || meta.foregroundPID == nil || server.knownMeta[row.block]?.contains(.foreground) != true {
-            return .gone(.unsure)
-        }
-        guard FrontProgram(meta) == FrontProgram(row) else { return .gone(.agentEnded) }
+        guard known, picked || (row.pid != nil && meta.foregroundPID != nil) else { return .gone(.unsure) }
+        guard FrontProgram(meta) == FrontProgram(row),
+              // Without a process its name is all that tells one unknown agent from another.
+              row.pid != nil || Self.shareName(meta, meta.agentKind) == row.name else { return .gone(.agentEnded) }
         return .here(.init(server: id, session: session, block: row.block))
     }
 
@@ -102,7 +109,12 @@ extension AppModel {
             choose: { [weak self] agent in
                 guard let self, let screen = sheet, !screen.saving else { return true }
                 guard self.ports.isThere(agent, on: server) else { return false }
-                guard let row = Self.shareMachine(server).rows?.first(where: { $0.block == agent.key.blockID }) else {
+                // Connected again, and its agents aren't all read yet.
+                guard let rows = Self.shareMachine(server).rows else {
+                    Notice.shared.show(Messages.notReached(server.config.name), style: .neutral)
+                    return false
+                }
+                guard let row = rows.first(where: { $0.block == agent.key.blockID }) else {
                     Notice.shared.show(Messages.agentNotRunning, style: .neutral)
                     return false
                 }
@@ -116,8 +128,12 @@ extension AppModel {
             },
             cancel: { sheet?.dismiss(animated: true) },
             delete: (item.files.count == 1 ? "Delete \(item.files[0].name)" : "Delete What You Shared", { [weak self] in
-                self?.share.delete(item.id)
-                sheet?.dismiss(animated: true)
+                guard let self, let screen = sheet, !screen.saving else { return }
+                screen.saving = true
+                Task {
+                    if await self.share.delete(item.id) { screen.dismiss(animated: true) }
+                    screen.saving = false
+                }
             }))
         let host = DraftTargetScreen(rootView: AnyView(list.environment(self).environment(prefs)))
         host.sheetPresentationController?.detents = [.medium(), .large()]
