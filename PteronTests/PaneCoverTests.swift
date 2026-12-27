@@ -371,6 +371,9 @@ final class PaneCoverTests: XCTestCase {
         let host = makeHost()
         host.isActive = true
         host.focusKeyboard()
+        // Compose takes the keyboard only once the key bar is in the keyboard's window, which
+        // takes a new simulator a while the first time.
+        for _ in 0..<100 where host.keyBar.window == nil { try await Task.sleep(for: .milliseconds(50)) }
         host.openCompose()
         // The key bar comes into the keyboard's window with the keyboard, which takes a new
         // simulator a while the first time.
