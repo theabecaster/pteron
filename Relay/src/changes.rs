@@ -7,8 +7,10 @@
 //! enough (`git status` and `git diff` start several whatever the flags say). So git never
 //! works on the real repository here:
 //!
-//! 1. In the real repository only `git rev-parse` and `git config --no-includes` run. Neither
-//!    reads the index, which is what starts the file system monitor and the filters.
+//! 1. In the real repository only `git config --no-includes` and `git rev-parse` run, in this
+//!    order. Neither reads the index, which is what starts the file system monitor and the
+//!    filters. `rev-parse` follows the includes of the config, so what they name is checked
+//!    first. No name the repository chose is given to git where it could be an option.
 //! 2. Every other command runs on a private git folder (`Private`) in Beacon's state folder,
 //!    with a copy of the index, the real objects read through `alternates`, and a config
 //!    Beacon wrote. No config of the repository, the user or the system is read there. A
@@ -78,6 +80,10 @@ pub enum Refusal {
     TooLarge,
     Busy,
     TimedOut,
+    /// The repository is made to read files that are not its own.
+    Outside,
+    /// A partial clone, and a git that fetches what is missing whatever it is told.
+    Partial,
     Failed,
 }
 
@@ -96,6 +102,8 @@ impl Refusal {
             Refusal::TooLarge => ("too_large", "This repository is too large to read this way."),
             Refusal::Busy => ("busy", "Another request is under way. Try again."),
             Refusal::TimedOut => ("timed_out", "Reading the changes took too long."),
+            Refusal::Outside => ("failed", "This repository uses files outside its own folder, so its changes can't be read."),
+            Refusal::Partial => ("failed", "This repository is a partial clone. Reading its changes needs a newer Git on this computer."),
             Refusal::Failed => ("failed", "The changes couldn't be read."),
         }
     }
@@ -295,7 +303,7 @@ fn is_plain(path: &str) -> bool {
 
 /// Where a git command works.
 enum Place<'a> {
-    /// In a folder of the real repository. Only `rev-parse` and `config`.
+    /// In the top folder of the real repository. Only `rev-parse` and `config`.
     Real(&'a Path),
     /// On a private git folder.
     Copy(&'a Private),
@@ -317,6 +325,9 @@ impl Changes {
         let cwd = match place {
             Place::Real(cwd) => {
                 git.env("HOME", &self.home);
+                // The repository of this very folder or none: not one further up, of which
+                // nothing was checked. Without a `:`, which `root_of` refuses.
+                git.env("GIT_CEILING_DIRECTORIES", cwd.parent().unwrap_or(cwd));
                 *cwd
             }
             Place::Copy(copy) => {
@@ -406,7 +417,7 @@ struct Settings {
 }
 
 /// The keys that are read, as `config --get-regexp` matches them.
-const KEYS: &str = r"^(core\.(repositoryformatversion|autocrlf|eol|filemode|symlinks|ignorecase|precomposeunicode|trustctime|checkstat|excludesfile|attributesfile)|extensions\..*|include\.path|includeif\..*\.path)$";
+const KEYS: &str = r"^(core\.(repositoryformatversion|autocrlf|eol|filemode|symlinks|ignorecase|precomposeunicode|trustctime|checkstat|excludesfile|attributesfile)|extensions\..*|remote\..*\.promisor|include\.path|includeif\..*\.path)$";
 
 /// The repository extensions that don't change how a copy has to be made.
 const EXTENSIONS: [&str; 7] = ["objectformat", "refstorage", "worktreeconfig", "partialclone", "noop", "preciousobjects", "relativeworktrees"];
@@ -414,6 +425,8 @@ const EXTENSIONS: [&str; 7] = ["objectformat", "refstorage", "worktreeconfig", "
 /// One value of a config.
 #[derive(Clone, Debug)]
 struct Entry {
+    /// It counts only under a condition. Whether that holds is not worked out.
+    conditional: bool,
     /// The repository's own config says it, not the user's or the system's.
     local: bool,
     /// The file it is in.
@@ -450,26 +463,40 @@ impl Entry {
     }
 }
 
-/// What the entries mean together: the last one of a key counts.
-fn settings(entries: &[Entry], ignore_unknown: bool, home: &Path) -> Answer<Settings> {
+/// What the entries mean together: the last one of a key counts. Of those under a condition,
+/// none may matter to a diff, but for where the ignore rules are. `ours` are the folders in
+/// which the repository itself may name files.
+fn settings(entries: &[Entry], home: &Path, ours: &[PathBuf]) -> Answer<Settings> {
     let mut s = Settings { core: BTreeMap::new(), ignore: Some(home.join(".config/git/ignore")), attributes: home.join(".config/git/attributes") };
+    let foreign = |e: &Entry, path: &Path| e.local && path.symlink_metadata().is_ok() && !within(path, ours);
+    let mut unknown = false;
     for e in entries {
+        if e.key.starts_with("remote.") {
+            continue;
+        }
         if let Some(name) = e.key.strip_prefix("extensions.") {
             if e.local && !EXTENSIONS.contains(&name) {
                 return Err(Refusal::Failed);
             }
             continue;
         }
+        if e.conditional && e.key != "core.excludesfile" {
+            return Err(Refusal::Failed);
+        }
         let (name, value) = match e.key.as_str() {
             "core.repositoryformatversion" if e.local && !matches!(e.value.as_deref(), Some("0" | "1")) => return Err(Refusal::Failed),
             "core.repositoryformatversion" => continue,
             "core.excludesfile" => {
                 // An empty value names no file, so no rules.
-                s.ignore = if e.value.as_deref() == Some("") { Some(home.join(".config/git/none/none")) } else { e.path(home) };
+                s.ignore = if e.value.as_deref() == Some("") { Some(home.join(".config/git/none/none")) } else { e.path(home).filter(|p| !foreign(e, p)) };
+                unknown |= e.conditional;
                 continue;
             }
             "core.attributesfile" => {
                 s.attributes = e.path(home).ok_or(Refusal::Failed)?;
+                if foreign(e, &s.attributes) {
+                    return Err(Refusal::Outside);
+                }
                 continue;
             }
             "core.autocrlf" => ("autocrlf", e.word(&["input"])?),
@@ -484,7 +511,7 @@ fn settings(entries: &[Entry], ignore_unknown: bool, home: &Path) -> Answer<Sett
         };
         s.core.insert(name, value);
     }
-    if ignore_unknown {
+    if unknown {
         s.ignore = None;
     }
     Ok(s)
@@ -502,9 +529,9 @@ fn small(path: &Path, most: u64) -> Answer<Option<Vec<u8>>> {
 }
 
 /// Whether `path`, with every link followed, is in one of `folders`.
-fn within(path: &Path, folders: &[&Path]) -> bool {
+fn within(path: &Path, folders: &[impl AsRef<Path>]) -> bool {
     let Ok(real) = path.canonicalize() else { return false };
-    folders.iter().any(|f| f.canonicalize().is_ok_and(|f| real.starts_with(f)))
+    folders.iter().any(|f| f.as_ref().canonicalize().is_ok_and(|f| real.starts_with(f)))
 }
 
 /// Whether both name the same place.
@@ -525,7 +552,7 @@ fn owns(top: &Path, git_dir: &Path) -> bool {
 }
 
 /// Whether every folder of objects this one borrows from, and those they borrow from, is in the
-/// repository's own folder or in the user's home.
+/// repository's own folder or in the user's home, and leads nowhere else by a link in it.
 fn stores_are_ours(objects: &Path, common: &Path, home: &Path) -> Answer<bool> {
     let mut left = vec![objects.to_path_buf()];
     let mut seen = 0;
@@ -534,17 +561,58 @@ fn stores_are_ours(objects: &Path, common: &Path, home: &Path) -> Answer<bool> {
         if seen > STORES || !within(&store, &[common, home]) {
             return Ok(false);
         }
+        for entry in std::fs::read_dir(&store).map_err(|_| Refusal::Failed)? {
+            if entry.and_then(|e| e.file_type()).map_err(|_| Refusal::Failed)?.is_symlink() {
+                return Ok(false);
+            }
+        }
         let Some(list) = small(&store.join("info/alternates"), RULES)? else { continue };
-        for line in std::str::from_utf8(&list).map_err(|_| Refusal::Failed)?.lines() {
+        // As git reads it: a line ends at a line feed and nothing else.
+        for line in std::str::from_utf8(&list).map_err(|_| Refusal::Failed)?.split('\n') {
             match line.as_bytes().first() {
                 None | Some(b'#') => {}
                 // A quoted path: rare, and git's quoting is not read here.
                 Some(b'"') => return Ok(false),
+                Some(_) if line.chars().any(char::is_control) => return Ok(false),
                 Some(_) => left.push(store.join(line)),
             }
         }
     }
     Ok(true)
+}
+
+/// The folder at or above `folder` that has a `.git`, all links followed.
+fn root_of(folder: &Path) -> Answer<PathBuf> {
+    let refusal = |e: std::io::Error, none: Refusal| match e.kind() {
+        std::io::ErrorKind::NotFound => none,
+        std::io::ErrorKind::PermissionDenied => Refusal::Denied,
+        _ => Refusal::Failed,
+    };
+    let folder = folder.canonicalize().map_err(|e| refusal(e, Refusal::NoFolder))?;
+    for top in folder.ancestors() {
+        match std::fs::symlink_metadata(top.join(".git")) {
+            // git takes a list of folders apart at each `:`.
+            Ok(_) if top.to_str().is_none_or(|t| t.contains(if cfg!(windows) { ';' } else { ':' })) => return Err(Refusal::Failed),
+            Ok(_) => return Ok(top.into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(refusal(e, Refusal::Failed)),
+        }
+    }
+    Err(Refusal::NotRepository)
+}
+
+/// Whether the git that says this `git version` can be told not to fetch what a partial clone
+/// lacks: `GIT_NO_LAZY_FETCH` came with 2.45 and with fixes of the versions before.
+fn fetches_only_when_asked(version: &str) -> bool {
+    let mut numbers = version.trim_start_matches("git version ").split(['.', ' ', '-']).map_while(|n| n.trim().parse::<u32>().ok());
+    let (Some(major), Some(minor), fix) = (numbers.next(), numbers.next(), numbers.next().unwrap_or(0)) else { return false };
+    let since = match minor {
+        39 | 43 => 4,
+        40 | 42 => 2,
+        41 | 44 => 1,
+        _ => return (major, minor) >= (2, 45),
+    };
+    (major, fix) >= (2, since)
 }
 
 fn is_oid(s: &str) -> bool {
@@ -554,12 +622,24 @@ fn is_oid(s: &str) -> bool {
 impl Changes {
     /// The repository around `folder`.
     async fn repo(&self, folder: &Path) -> Answer<Repo> {
+        let root = root_of(folder)?;
+        let entries = self.entries(&root, None).await?;
+        // The folder of the repository's own config is the one all its worktrees share.
+        let ours: Vec<PathBuf> = std::iter::once(root.clone()).chain(entries.iter().filter(|e| e.local).filter_map(|e| e.file.parent().map(Path::to_path_buf))).collect();
+        let entries = self.included(&root, entries, &ours).await?;
+        let partial = |e: &Entry| e.key == "extensions.partialclone" || e.key.starts_with("remote.");
+        if entries.iter().any(partial) {
+            let (_, version) = self.git(&Place::Real(&root), &["version"], None).await?;
+            if !fetches_only_when_asked(&String::from_utf8_lossy(&version)) {
+                return Err(Refusal::Partial);
+            }
+        }
         let args = [
             "rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir", "--git-path", "index", "--git-path", "objects",
             "--git-path", "info/exclude", "--git-path", "info/attributes", "--git-path", "shallow", "--git-path", "info/grafts", "--git-path", "HEAD",
             "--show-object-format", "--glob=refs/replace/",
         ];
-        let (ran, out) = self.git(&Place::Real(folder), &args, None).await?;
+        let (ran, out) = self.git(&Place::Real(&root), &args, None).await?;
         if !ran.ok {
             let says = |words: &str| ran.errors.contains(words);
             return Err(match () {
@@ -576,11 +656,11 @@ impl Changes {
         let [top, git_dir, common, index, objects, exclude, attributes, shallow, grafts, head_file, format] = lines[..] else { return Err(Refusal::Failed) };
         let path = PathBuf::from;
         let (top, git_dir, common) = (path(top), path(git_dir), path(common));
-        if !within(folder, &[&top]) {
-            return Err(Refusal::NotRepository);
-        }
-        if !owns(&top, &git_dir) || path(grafts).exists() || !matches!(format, "sha1" | "sha256") || !stores_are_ours(&path(objects), &common, &self.home)? {
+        if !same(&top, &root) || !owns(&top, &git_dir) || path(grafts).exists() || !matches!(format, "sha1" | "sha256") {
             return Err(Refusal::Failed);
+        }
+        if !stores_are_ours(&path(objects), &common, &self.home)? {
+            return Err(Refusal::Outside);
         }
         let head = self.rev(&top, false, "HEAD").await?;
         let branch = match &head {
@@ -588,7 +668,7 @@ impl Changes {
             Some(_) => self.rev(&top, true, "HEAD").await?.ok_or(Refusal::Failed)?,
             None => unborn(&path(head_file), &common)?,
         };
-        let settings = self.settings(&top, &common).await?;
+        let settings = settings(&entries, &self.home, &ours)?;
         Ok(Repo {
             index: path(index),
             objects: path(objects),
@@ -624,19 +704,18 @@ impl Changes {
                 let [scope, origin, entry] = entry else { return Err(Refusal::Failed) };
                 let (key, value) = entry.split_once('\n').map_or((*entry, None), |(k, v)| (k, Some(v.to_string())));
                 let file = top.join(origin.strip_prefix("file:").ok_or(Refusal::Failed)?);
-                Ok(Entry { local: matches!(*scope, "local" | "worktree"), file, key: key.to_string(), value })
+                Ok(Entry { conditional: false, local: matches!(*scope, "local" | "worktree"), file, key: key.to_string(), value })
             })
             .collect()
     }
 
-    /// The settings that count in the repository. git is never let follow an include; the file
-    /// one names is read here in its place, by the same command. The user's may be anywhere,
-    /// the repository's only inside it. Whether the condition of an `includeIf` holds is not
-    /// worked out: when its file sets nothing that matters here, it makes no difference.
-    async fn settings(&self, top: &Path, common: &Path) -> Answer<Settings> {
-        let (mut left, mut found) = (self.entries(top, None).await?, vec![]);
+    /// `entries` with those of the files they include in their place, read by the same command.
+    /// The user's may be anywhere, the repository's only in `ours`: git itself follows them
+    /// all in the next command, so no other file may be named, whatever the condition of an
+    /// `includeIf` says.
+    async fn included(&self, top: &Path, entries: Vec<Entry>, ours: &[PathBuf]) -> Answer<Vec<Entry>> {
+        let (mut left, mut found, mut files) = (entries, vec![], 0);
         left.reverse();
-        let (mut files, mut ignore_unknown) = (0, false);
         while let Some(e) = left.pop() {
             let always = e.key == "include.path";
             if !always && !e.key.starts_with("includeif.") {
@@ -644,24 +723,24 @@ impl Changes {
                 continue;
             }
             files += 1;
-            let path = e.path(&self.home).ok_or(Refusal::Failed)?;
-            if files > INCLUDES || small(&path, RULES)?.is_some_and(|_| e.local && !within(&path, &[top, common])) {
+            if files > INCLUDES {
                 return Err(Refusal::Failed);
             }
-            if !path.exists() {
+            let path = e.path(&self.home).ok_or(Refusal::Failed)?;
+            // git passes over one that is not there.
+            if path.symlink_metadata().is_err_and(|e| matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory)) {
                 continue;
             }
-            let mut inner = self.entries(top, Some(&path)).await?;
-            if always {
-                inner.iter_mut().for_each(|i| i.local = e.local);
-                left.extend(inner.into_iter().rev());
-            } else if inner.iter().all(|i| i.key == "core.excludesfile") {
-                ignore_unknown |= !inner.is_empty();
-            } else {
-                return Err(Refusal::Failed);
+            if e.local && !within(&path, ours) {
+                return Err(Refusal::Outside);
             }
+            if small(&path, RULES)?.is_none() {
+                continue;
+            }
+            let inner = self.entries(top, Some(&path)).await?;
+            left.extend(inner.into_iter().rev().map(|i| Entry { local: e.local, conditional: e.conditional || !always, ..i }));
         }
-        settings(&found, ignore_unknown, &self.home)
+        Ok(found)
     }
 }
 
@@ -1858,7 +1937,7 @@ mod with_git {
             assert!(lab.is_clean(), "{tag}");
             answer.map(|l| rows(&l).join(","))
         };
-        let failed = Err(Refusal::Failed);
+        let (failed, outside) = (Err(Refusal::Failed), Err(Refusal::Outside));
         assert_eq!(ask("extension", &|l| { l.git(&["config", "extensions.later", "1"]); }).await, failed);
         assert_eq!(ask("version", &|l| { l.git(&["config", "core.repositoryformatversion", "7"]); }).await, failed);
         assert_eq!(ask("value", &|l| { l.git(&["config", "core.autocrlf", "maybe"]); }).await, failed);
@@ -1869,13 +1948,21 @@ mod with_git {
         // The working tree is somewhere else than the folder that was opened says.
         assert_eq!(ask("worktree", &|l| { l.git(&["config", "core.worktree", l.dir.join("home").to_str().unwrap()]); }).await, failed);
         // Objects from outside the repository and the home folder; from the home folder is fine.
-        assert_eq!(ask("alternates", &|l| { std::fs::create_dir(l.dir.join("away")).unwrap(); l.write(".git/objects/info/alternates", l.dir.join("away").to_str().unwrap()); }).await, failed);
+        assert_eq!(ask("alternates", &|l| { std::fs::create_dir(l.dir.join("away")).unwrap(); l.write(".git/objects/info/alternates", l.dir.join("away").to_str().unwrap()); }).await, outside);
+        // A link in the store, and a line that is another name to git than it looks.
+        assert_eq!(ask("packs", &|l| { std::fs::remove_dir(l.top.join(".git/objects/pack")).unwrap(); symlink(&l.dir, l.top.join(".git/objects/pack")).unwrap(); }).await, outside);
+        assert_eq!(ask("return", &|l| {
+            std::fs::create_dir(l.dir.join("home/ok")).unwrap();
+            std::fs::create_dir(l.dir.join("away")).unwrap();
+            symlink(l.dir.join("away"), l.dir.join("home/ok\r")).unwrap();
+            l.write(".git/objects/info/alternates", format!("{}\r\n", l.dir.join("home/ok").display()));
+        }).await, outside);
         assert_eq!(ask("nested", &|l| {
             std::fs::create_dir(l.dir.join("away")).unwrap();
             std::fs::create_dir_all(l.dir.join("home/store/info")).unwrap();
             std::fs::write(l.dir.join("home/store/info/alternates"), l.dir.join("away").to_str().unwrap()).unwrap();
             l.write(".git/objects/info/alternates", "../../../store\n");
-        }).await, failed);
+        }).await, outside);
         assert_eq!(ask("home", &|l| { std::fs::create_dir(l.dir.join("home/store")).unwrap(); l.write(".git/objects/info/alternates", "../../../store\n"); }).await, Ok(String::new()));
         // The branch's file is there and git can't read it: not a repository without commits.
         assert_eq!(ask("broken", &|l| l.write(".git/refs/heads/main", "")).await, failed);
@@ -1885,6 +1972,70 @@ mod with_git {
         assert_eq!(lab.changes.list(&lab.dir.join("gone"), Scope::Uncommitted, &Page::default(), ROOM).await, Err(Refusal::NoFolder));
         lab.git(&["init", "-q", "--bare"]);
         assert_eq!(lab.list(Scope::Uncommitted).await, Err(Refusal::NotRepository));
+    }
+
+    /// `rev-parse` opens what the config includes, so that is checked before it runs.
+    #[tokio::test]
+    async fn a_repository_names_no_file_outside_of_it() {
+        let mut lab = Lab::new("names");
+        lab.write("f", "1\n");
+        lab.commit();
+        lab.write("f", "2\n");
+        let config = std::fs::read_to_string(lab.top.join(".git/config")).unwrap();
+        let away = |name: &str| lab.dir.join(name);
+        // git gives up at the first, and waits without end at the second.
+        std::fs::write(away("malformed"), "no config\n").unwrap();
+        assert!(tools::command("mkfifo").unwrap().args([away("pipe"), lab.top.join("pipe")]).status().unwrap().success());
+        symlink(away("malformed"), lab.top.join("link")).unwrap();
+        lab.write("more", format!("[include]\n\tpath = {}\n", away("malformed").display()));
+        let trace = away("trace");
+        lab.changes.trace = Some(trace.clone());
+        let with = async |text: &str| {
+            let _ = std::fs::remove_file(&trace);
+            lab.write(".git/config", format!("{config}{text}"));
+            let answer = tokio::time::timeout(Duration::from_secs(60), lab.list(Scope::Uncommitted)).await.expect("no wait for a pipe");
+            let ran = std::fs::read_to_string(&trace).unwrap();
+            (answer.map(|l| (rows(&l), l["untracked"] == true)), ran.contains("\"rev-parse\""))
+        };
+        for path in [away("malformed"), away("pipe"), "../link".into(), "../more".into()] {
+            for section in ["include", "includeIf \"gitdir:/nowhere/\""] {
+                assert_eq!(with(&format!("[{section}]\n\tpath = {}\n", path.display())).await, (Err(Refusal::Outside), false), "{section} {}", path.display());
+            }
+        }
+        assert_eq!(with("[include]\n\tpath = ../pipe\n").await, (Err(Refusal::Failed), false));
+        // Rules and attributes: without the first no new file is shown, without the second
+        // no diff can be right.
+        std::fs::write(away("rules"), "more\n").unwrap();
+        let found = vec!["f modified 1 1".to_string()];
+        assert_eq!(with(&format!("[core]\n\texcludesFile = {}\n", away("rules").display())).await, (Ok((found.clone(), false)), true));
+        assert_eq!(with(&format!("[core]\n\tattributesFile = {}\n", away("rules").display())).await.0, Err(Refusal::Outside));
+        lab.write("own", "*\n");
+        assert_eq!(with("[include]\n\tpath = ../missing\n[core]\n\texcludesFile = ../own\n\tattributesFile = ../own\n").await, (Ok((found, true)), true));
+        // A `.git` that is none doesn't lead to the repository around it, unchecked.
+        lab.write(".git/config", format!("{config}[include]\n\tpath = {}\n", away("malformed").display()));
+        lab.write("in/.git/config", "");
+        assert_eq!(lab.changes.list(&lab.top.join("in"), Scope::Uncommitted, &Page::default(), ROOM).await, Err(Refusal::NotRepository));
+    }
+
+    #[tokio::test]
+    async fn a_partial_clone_needs_a_git_that_can_be_told_not_to_fetch() {
+        for (version, can) in [("2.31.0", false), ("2.34.1", false), ("2.39.3 (Apple Git-146)", false), ("2.39.4", true), ("2.43.0", false), ("2.43.4", true), ("2.44.0", false), ("2.44.1", true), ("2.45.0", true), ("2.54.0 (Apple Git-157)", true), ("3.0.rc1", true), ("what", false)] {
+            assert_eq!(fetches_only_when_asked(&format!("git version {version}\n")), can, "{version}");
+        }
+        let mut lab = Lab::new("oldgit");
+        lab.write("f", "1\n");
+        lab.commit();
+        let (old, asked) = (lab.dir.join("old"), lab.dir.join("asked"));
+        std::fs::write(&old, format!("#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$*\" in *version) echo git version 2.34.1;; *) exec '{}' \"$@\";; esac\n", asked.display(), lab.changes.program().unwrap().display())).unwrap();
+        std::fs::set_permissions(&old, PermissionsExt::from_mode(0o755)).unwrap();
+        let real = std::mem::replace(&mut lab.changes.programs, vec![old]);
+        assert!(lab.list(Scope::Uncommitted).await.is_ok());
+        std::fs::remove_file(&asked).unwrap();
+        lab.write(".git/config", std::fs::read_to_string(lab.top.join(".git/config")).unwrap() + "[remote \"a.b\"]\n\tpromisor = true\n");
+        assert_eq!(lab.list(Scope::Uncommitted).await, Err(Refusal::Partial));
+        assert!(!std::fs::read_to_string(&asked).unwrap().contains("rev-parse"));
+        lab.changes.programs = real;
+        assert!(lab.list(Scope::Uncommitted).await.is_ok());
     }
 
     #[tokio::test]
