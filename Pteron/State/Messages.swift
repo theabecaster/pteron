@@ -47,6 +47,10 @@ enum Messages {
 
     /// Compose holds text for an agent that isn't in front in the pane now, or that can't be told.
     static let agentGone = "Not sent: the agent this message is for isn't running here now."
+    /// Another program came to the front in the pane before the message, or the file, left.
+    static let otherProgram = "Another program is in front now, so nothing was sent. Check the pane, then send again."
+    /// A file whose path the computer would type into a program that runs somewhere else.
+    static func cantInsert(into program: String) -> String { "Can't insert a file while \(program) is in front. Nothing was sent." }
 
     /// The pane on screen closed.
     static let thisPaneClosed = "This pane closed."
@@ -70,6 +74,12 @@ enum Messages {
     /// The drafts in Compose couldn't be written: this device is out of room.
     static let draftsNotSaved = "Couldn't save your drafts. Free up some space on this \(DeviceWord.current)."
     static let downloadFailed = "Couldn't download that file. Try again."
+
+    /// Mark Up Page: the page loaded, or went on to another address, as its picture was taken.
+    static let pageChanged = "The page changed. Try again."
+    /// The agent picked for a marked page can't take it: the list is there to pick another.
+    static let agentNotRunning = "That agent isn't running any more. Choose another."
+    static let agentPaneClosed = "That pane closed. Choose another."
 
     // MARK: Rex
 

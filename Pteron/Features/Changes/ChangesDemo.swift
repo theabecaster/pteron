@@ -15,7 +15,7 @@ enum ChangesDemo {
     private static var ran = false
     private static var isEdited = false
     /// The agent in every pane.
-    nonisolated static let agent = AgentInstance(pid: 4242, name: "agent")
+    nonisolated static let agent = FrontProgram(pid: 4242, name: "agent")
 
     static func run(on host: TerminalHost) {
         guard !ran, let script = UserDefaults.standard.string(forKey: "changesDemo"), let changes = host.changes else { return }

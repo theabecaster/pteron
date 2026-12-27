@@ -35,7 +35,7 @@ final class ChangesReview {
 
     /// The agent in the pane when the first comment was made: they go to no other. Nil when there
     /// was none.
-    private(set) var agent: AgentInstance?
+    private(set) var agent: FrontProgram?
     private var entries: [Place: [Entry]] = [:]
     private var unfinished: [Place: [Data: Unfinished]] = [:]
 
@@ -61,7 +61,7 @@ final class ChangesReview {
     }
 
     /// The comment being written joins the others. `agent`: the one in the pane now.
-    func finish(_ place: Place, file path: String, agent now: AgentInstance?) {
+    func finish(_ place: Place, file path: String, agent now: FrontProgram?) {
         guard let done = unfinished(place, file: path), !done.isBlank else { return }
         write(nil, place, file: path)
         if entries.values.allSatisfy(\.isEmpty) { agent = now }

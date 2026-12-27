@@ -18,7 +18,9 @@ private func b(_ s: String) -> [UInt8] { Array(s.utf8) }
 struct ComposeTests {
     private final class Writes {
         var all: [(bytes: [UInt8], then: [UInt8])] = []
-        /// Says that the newest write leaves, and what became of it, as the stream does.
+        /// Asks whether the newest write may leave, says that it does, and what became of it, as
+        /// the stream does.
+        var still: (@MainActor () -> Bool)?
         var leave: (@MainActor () -> Void)?
         var end: (@MainActor (TerminalStream.Delivery) -> Void)?
     }
@@ -32,8 +34,9 @@ struct ComposeTests {
             host.term.core.sync()
         }
         let writes = Writes()
-        host.composeWrite = { bytes, then, leaving, ended in
+        host.composeWrite = { bytes, then, still, leaving, ended in
             writes.all.append((bytes, then))
+            writes.still = still
             writes.leave = leaving
             writes.end = ended
         }
@@ -65,20 +68,20 @@ struct ComposeTests {
     /// Text for one agent never reaches the shell or the agent that came after it.
     @Test func aMessageForAnAgentGoesToNoOtherProgram() {
         let (host, writes, _) = makeHost()
-        let agent = AgentInstance(pid: 7, name: "claude")
+        let agent = FrontProgram(pid: 7, name: "claude")
         let intake = ComposeIntake(), key = TerminalHostPool.Key(server: UUID(), session: "s", block: "b")
         host.composeSlot = intake.slots.slot(for: key)
         type(host, "Hello.")
         host.composeSlot.text = "Hello."
         #expect(intake.add(DraftItem(pieces: [.text("Line one.\nLine two.")]), for: agent, to: key) == .added)
         #expect(host.composeSlot.text == "Hello.\n\nLine one.\nLine two.")
-        #expect(intake.add(DraftItem(pieces: [.text("x")]), for: AgentInstance(pid: 8, name: "claude"), to: key) == .otherAgent)
+        #expect(intake.add(DraftItem(pieces: [.text("x")]), for: FrontProgram(pid: 8, name: "claude"), to: key) == .otherAgent)
 
-        var now: AgentInstance? = nil
+        var now: FrontProgram? = nil
         host.composeAgent = { now }
         host.confirmPaste = { _, _ in Issue.record("nothing to ask: it goes nowhere") }
         host.sendCompose()
-        now = AgentInstance(pid: 8, name: "claude")
+        now = FrontProgram(pid: 8, name: "claude")
         host.sendCompose()
         // The agent leaves while the question is up.
         now = agent
@@ -98,7 +101,7 @@ struct ComposeTests {
     @Test func anEmptiedDraftIsForNobody() {
         let slot = ComposeSlot()
         slot.text = "a"
-        slot.draft.recipient = AgentInstance(pid: 7, name: "claude")
+        slot.draft.recipient = FrontProgram(pid: 7, name: "claude")
         slot.text = "ab"
         #expect(slot.draft.recipient != nil)
         slot.text = ""
@@ -106,17 +109,19 @@ struct ComposeTests {
     }
 
     @Test func onlyAKnownAgentInFrontIsOne() {
-        func meta(_ name: String?, _ pid: Int?, owner: Int? = nil) -> BlockMeta {
+        func meta(_ name: String?, _ pid: Int?, owner: (pid: Int, name: String?)? = nil) -> BlockMeta {
             var m = BlockMeta()
             (m.foreground, m.foregroundPID) = (name, pid)
-            if let owner { m.statuses["r"] = ProgramStatus(["state": "idle", "app": "x", "owner": ["pid": owner, "name": "x"] as JSONObject]) }
+            if let owner { m.statuses["r"] = ProgramStatus(["state": "idle", "app": "x", "owner": ["pid": owner.pid, "name": owner.name as Any? ?? NSNull()] as JSONObject]) }
             return m
         }
-        #expect(AgentInstance(meta("claude", 7)) == AgentInstance(pid: 7, name: "claude"))
-        #expect(AgentInstance(meta("robot", 7, owner: 7))?.pid == 7)
-        #expect(AgentInstance(meta("robot", 7, owner: 6)) == nil)
-        #expect(AgentInstance(meta("zsh", 7, owner: 7)) == nil)
-        #expect(AgentInstance(meta("claude", nil)) == nil)
+        #expect(FrontProgram.agent(meta("claude", 7)) == FrontProgram(pid: 7, name: "claude"))
+        #expect(FrontProgram.agent(meta("robot", 7, owner: (7, "robot"))) == FrontProgram(pid: 7, name: "robot"))
+        #expect(FrontProgram.agent(meta("robot", 7, owner: (6, "robot"))) == nil)
+        #expect(FrontProgram.agent(meta("robot", 7, owner: (7, "x"))) == nil, "another program had this number")
+        #expect(FrontProgram.agent(meta("robot", 7, owner: (7, nil))) == nil)
+        #expect(FrontProgram.agent(meta("zsh", 7, owner: (7, "zsh"))) == nil)
+        #expect(FrontProgram.agent(meta("claude", nil)) == nil)
     }
 
     @Test func sendClosesComposeAsItsKeyDoesAndClearsTheDraft() {
@@ -277,6 +282,174 @@ struct ComposeTests {
         host.sendCompose()
         #expect(host.composeSlot.text == "keep me" && host.keyBar.compose.field.text == "keep me")
         #expect(host.composeSlot.open)
+    }
+
+    // MARK: Files
+
+    /// A host with the files of a pane whose program is `program`; its uploads land at once.
+    private func fileHost(program: String) throws -> (TerminalHost, Writes, AppModel) {
+        let (host, writes, _) = makeHost(program == "claude" ? Self.bracketed : "")
+        let prefs = Prefs(defaults: UserDefaults(suiteName: "ComposeTests-\(UUID().uuidString)")!)
+        let model = AppModel(prefs: prefs, connect: false)
+        let server = ServerConnection(config: ServerConfig(name: "studio", url: "http://127.0.0.1:1"), prefs: prefs,
+                                      notifier: model.notifier, deviceID: "a1b2c3d4")
+        var meta = BlockMeta()
+        meta.foreground = program
+        server.meta["b"] = meta
+        server.phase = .online
+        server.synced = true
+        let files = PaneFiles(server: server, sessionID: "s", blockID: "b")
+        files.drafts.prepare = { file, _ in .ready(file) }
+        files.drafts.expensive = { false }
+        files.drafts.upload = { _, name, _, _ in "/tmp/pteron-1/" + name }
+        host.files = files
+        files.drafts.route = { .upload }
+        return (host, writes, model)
+    }
+
+    private func addFile(_ name: String, to host: TerminalHost) throws {
+        host.composeSlot.draft.files.append(try #require(DraftFile(FileStaging.stage(data: Data("x".utf8), as: name))))
+    }
+
+    private func ready(_ host: TerminalHost) async -> Bool {
+        for _ in 0..<1000 {
+            if host.keyBar.compose.capsule?.ready == true { return true }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return false
+    }
+
+    /// An upload's end sends nothing; Send then writes the paths under the text, and the files
+    /// come back with a message that never left.
+    @Test func uploadNeverSends() async throws {
+        let (host, writes, model) = try fileHost(program: "claude")
+        defer { withExtendedLifetime(model) {} }
+        try addFile("a b.png", to: host)
+        #expect(host.keyBar.hasDraft, "files alone are a draft")
+        host.openCompose()
+        #expect(host.keyBar.compose.capsule?.ready == false)
+        host.sendCompose()
+        #expect(writes.all.isEmpty, "not there yet")
+        #expect(await ready(host))
+        #expect(writes.all.isEmpty && host.composeSlot.open)
+        type(host, "Look:")
+        host.sendCompose()
+        #expect(writes.all.count == 1)
+        #expect(writes.all.last?.bytes == b("\u{1b}[200~Look:\n\n/tmp/pteron-1/a b.png\u{1b}[201~"))
+        #expect(host.composeSlot.draft.isEmpty && host.keyBar.compose.capsule == nil)
+        writes.end?(.unsent)
+        #expect(host.composeSlot.draft.files.map(\.name) == ["a b.png"] && host.composeSlot.text == "Look:")
+        #expect(host.keyBar.compose.capsule?.ready == true)
+    }
+
+    /// The paths are the pane's computer's: a program that runs elsewhere never gets them.
+    @Test func filesNeverGoToAProgramOnAnotherComputer() async throws {
+        let (host, writes, model) = try fileHost(program: "ssh")
+        defer { withExtendedLifetime(model) {} }
+        try addFile("a.png", to: host)
+        host.openCompose()
+        #expect(await ready(host))
+        host.sendCompose()
+        #expect(writes.all.isEmpty)
+        #expect(host.composeSlot.draft.files.count == 1 && host.composeSlot.open)
+    }
+
+    /// Another program came to the front while the question was up: the answer wasn't about it.
+    @Test func aProgramThatChangedDuringTheQuestionGetsNothing() async throws {
+        let (host, writes, model) = try fileHost(program: "zsh")
+        defer { withExtendedLifetime(model) {} }
+        try addFile("a b.png", to: host)
+        host.openCompose()
+        #expect(await ready(host))
+        type(host, "echo")
+        var answer: (@MainActor (Bool) -> Void)?
+        host.confirmPaste = { answer = $1 }
+        for (program, sent) in [("ssh", 0), ("vim", 0), ("zsh", 1)] {
+            host.files?.server.meta["b"]?.foreground = "zsh"
+            host.sendCompose()
+            host.files?.server.meta["b"]?.foreground = program
+            answer?(true)
+            #expect(writes.all.count == sent, "\(program)")
+            #expect(host.composeSlot.draft.files.count == 1 - sent)
+        }
+        #expect(writes.all.last?.bytes == b("echo\r\r/tmp/pteron-1/a\\ b.png"))
+        Notice.shared.dismiss()
+    }
+
+    /// The message waits behind other input: as its turn comes, the very program that was in front
+    /// at the tap has to be there still, by the newest word of it. Both agents here take the same
+    /// text in the same way.
+    @Test func aWaitingMessageGoesToNoOtherProgram() async throws {
+        let (host, writes, model) = try fileHost(program: "claude")
+        defer { withExtendedLifetime(model) {}; Notice.shared.dismiss() }
+        let server = try #require(host.files?.server)
+        var seen = BlockMeta()
+        seen.foreground = "claude"
+        seen.foregroundPID = 1
+        var codex = seen, again = seen, gone = seen
+        codex.foreground = "codex"
+        again.foregroundPID = 2
+        gone.exited = true
+        try addFile("a.png", to: host)
+        for withFile in [true, false] {
+            if !withFile { host.composeSlot.draft.files = [] }
+            for other in [codex, again, gone] {
+                server.pendingMeta = [:]
+                server.meta["b"] = seen
+                if !host.composeSlot.open { host.openCompose() }
+                #expect(withFile ? await ready(host) : true)
+                type(host, "look")
+                Notice.shared.dismiss()
+                host.sendCompose()
+                #expect(writes.still?() == true, "nothing changed")
+                // Heard, and not on screen yet.
+                server.pendingMeta["b"] = other
+                #expect(writes.still?() == false)
+                writes.end?(.unsent)
+                #expect(host.composeSlot.text == "look" && host.composeSlot.draft.files.count == (withFile ? 1 : 0))
+                #expect(host.composeSlot.open && Notice.shared.message == Messages.otherProgram)
+            }
+        }
+        // Changed before the tap, and the screen hadn't said so.
+        let sent = writes.all.count
+        host.sendCompose()
+        #expect(writes.all.count == sent && host.composeSlot.text == "look")
+    }
+
+    /// Paths go only where the program in front is known now; text goes over an exact screen.
+    @Test func filesWaitForTheComputerToBeReadAgain() async throws {
+        let (host, writes, model) = try fileHost(program: "claude")
+        defer { withExtendedLifetime(model) {}; Notice.shared.dismiss() }
+        try addFile("a.png", to: host)
+        host.openCompose()
+        #expect(await ready(host))
+        host.files?.server.synced = false
+        host.sendCompose()
+        #expect(writes.all.isEmpty && host.composeSlot.draft.files.count == 1)
+        #expect(Notice.shared.message == Messages.stillReconnecting)
+        host.composeSlot.draft.files = []
+        type(host, "text")
+        host.sendCompose()
+        #expect(writes.all.count == 1 && writes.still?() == true)
+    }
+
+    @Test func theCapsuleSitsBetweenAttachAndSend() {
+        let card = ComposeCard()
+        card.attachAvailable = true
+        #expect(card.accessibilityElements?.count == 4)
+        card.capsule = DraftCapsule(title: "shot.png · 40%", tap: nil, ready: false, files: [.init(id: UUID(), name: "shot.png")])
+        card.show(text: "text")
+        for (compact, width) in [(false, 360.0), (true, 360.0), (false, 240.0)] {
+            card.fit(compact: compact, category: .large)
+            card.frame = CGRect(x: 0, y: 0, width: width, height: ComposeCard.height(compact: compact))
+            card.layoutIfNeeded()
+            let shown = card.subviews.compactMap { $0 as? UIButton }.filter { !$0.isHidden }
+            #expect(shown.count == (compact ? 3 : 4))
+            let send = shown.first { $0.accessibilityLabel == "Send" }!, attach = shown.first { $0.accessibilityLabel == "Attach" }!
+            let files = shown.first { $0.accessibilityLabel == "shot.png · 40%" }!
+            #expect(files.frame.minX > attach.frame.maxX && files.frame.maxX < send.frame.minX && files.frame.width > 40)
+            #expect(!send.isEnabled, "text alone doesn't make it ready")
+        }
     }
 
     // MARK: Adding to a draft
@@ -521,7 +694,7 @@ struct ComposeHandleTests {
         let control = RexControl(address: "", client: ClientInfo(name: "test", version: "0", label: "test"))
         let host = TerminalHost(stream: TerminalStream(control: control, sessionID: "s", blockID: "b"), sizing: .mirror,
                                 fontSize: 12, theme: ThemeStore.fallback)
-        host.composeWrite = { _, _, _, _ in }
+        host.composeWrite = { _, _, _, _, _ in }
         host.openCompose()
         let card = host.keyBar.compose
         card.fit(compact: compact, category: .large)

@@ -59,11 +59,17 @@ enum FileStaging {
     }
 
     /// Copies `source` in, as `name` (sanitized).
-    static func stage(copying source: URL, as name: String) throws -> StagedFile {
+    static func stage(copying source: URL, as name: String, in root: URL = outgoing) throws -> StagedFile {
         let clean = UploadName.sanitize(name)
-        let dest = try folder(in: outgoing).appendingPathComponent(clean)
-        try FileManager.default.copyItem(at: source, to: dest)
-        return try staged(dest, name: clean)
+        let dir = try folder(in: root)
+        let dest = dir.appendingPathComponent(clean)
+        do {
+            try FileManager.default.copyItem(at: source, to: dest)
+            return try staged(dest, name: clean)
+        } catch {
+            remove(dir)
+            throw error
+        }
     }
 
     /// Moves `source`, a file the app already owns (a picker's copy), in as `name`.
@@ -86,10 +92,14 @@ enum FileStaging {
         return Outgoing(url: dest, name: clean, isFolder: true, owned: true, scoped: false)
     }
 
-    static func stage(data: Data, as name: String) throws -> StagedFile {
+    static func stage(data: Data, as name: String, in root: URL = outgoing) throws -> StagedFile {
         let clean = UploadName.sanitize(name)
-        let dest = try folder(in: outgoing).appendingPathComponent(clean)
-        try data.write(to: dest)
+        let dir = try folder(in: root)
+        let dest = dir.appendingPathComponent(clean)
+        do { try data.write(to: dest) } catch {
+            remove(dir)
+            throw error
+        }
         return StagedFile(url: dest, name: clean, size: Int64(data.count))
     }
 

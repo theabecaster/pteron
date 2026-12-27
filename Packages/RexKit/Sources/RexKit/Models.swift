@@ -284,6 +284,7 @@ public struct ProgramStatus: Equatable, Sendable {
     public var progress: Int?
     /// The program in front when the record came, where the server says (`owner`).
     public var ownerPID: Int?
+    public var ownerName: String?
     /// When the report of a blocked record arrived (`updated_at`): the server's own text, which
     /// names the report. It is only ever compared for being the same text, never with a clock.
     /// Nil for a record that isn't blocked, so a working agent that repeats itself is still the
@@ -299,6 +300,7 @@ public struct ProgramStatus: Equatable, Sendable {
         waitingFor = o.str("kind")
         progress = o.int("progress")
         ownerPID = o.obj("owner")?.int("pid")
+        ownerName = o.obj("owner")?.str("name")
     }
 
     /// How urgent a state is: blocked 5, error 4, working 3, done 2, idle 1, any other (or none) 0.

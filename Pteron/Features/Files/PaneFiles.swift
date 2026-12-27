@@ -73,7 +73,8 @@ enum PathRecents {
 @MainActor
 final class PaneFiles {
     let server: ServerConnection
-    var sessionID: String
+    /// The session the pane is in now (`TerminalHost.moved`).
+    var sessionID: String { didSet { sender.sessionID = sessionID } }
     let blockID: String
     /// The pane's view: pickers, the browser and questions show over it.
     weak var view: UIView?
@@ -87,7 +88,7 @@ final class PaneFiles {
     var currentWait: Duration = .seconds(10)
     var sleep: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     /// The files waiting for the pane to be current.
-    private var waiting: (id: Int, files: [StagedFile])?
+    private var waiting: (id: Int, files: [StagedFile], owner: FileSender.Owner?)?
     private var waitSerial = 0
     /// Whether the pane's program asked for bracketed paste.
     var bracketedPaste: () -> Bool = { false }
@@ -133,9 +134,9 @@ final class PaneFiles {
             self.send(urls, staged: [])
         }
         let withFsBlock: (_ body: @escaping @MainActor (String, @escaping FsOpen) async throws -> Void) async throws -> Void = {
-            [weak server] body in
-            guard let server, let keeper = server.treeBlocks else { throw RexError.local("no fs block") }
-            try await keeper.with(server, session: sessionID) { blockID in
+            [weak self, weak server] body in
+            guard let self, let server, let keeper = server.treeBlocks else { throw RexError.local("no fs block") }
+            try await keeper.with(server, session: self.sessionID) { blockID in
                 let tunnels = server.makeTunnelSession()
                 defer { tunnels?.invalidate() }
                 try await body(blockID) { ticket in try await server.openTunnel(ticket: ticket, in: tunnels) }
@@ -417,6 +418,7 @@ final class PaneFiles {
     /// The pane let go of its stream (closed, or long off screen): stop a download and drop its copy.
     func close() {
         opener.close()
+        drafts.cancel()
         notSent()
     }
 
@@ -554,26 +556,28 @@ final class PaneFiles {
     }
 
     /// Today's send: one `upload_begin` batch of the pane's terminal, which types the paths.
-    func sendAsFiles(_ files: [StagedFile]) {
+    func sendAsFiles(_ files: [StagedFile], for owner: FileSender.Owner? = nil) {
         guard support.upload == true else {
             FileStaging.discard(files)
+            owner?.ended(.unsent)
             Notice.shared.show(Messages.updateRex(machineName, to: "send files"))
             return
         }
         // The user picked files, not a place on the screen: they go once the pane is current.
-        guard let whenCurrent else { return sender.send(files, over: view) }
+        guard let whenCurrent else { return sender.send(files, over: view, for: owner) }
         guard waiting == nil else {
             FileStaging.discard(files)
+            owner?.ended(.unsent)
             Notice.shared.show("Wait for the files on their way to finish.")
             return
         }
         waitSerial += 1
         let id = waitSerial
-        waiting = (id, files)
+        waiting = (id, files, owner)
         whenCurrent { [weak self] in
             guard let self, self.waiting?.id == id else { return }
             self.waiting = nil
-            self.sender.send(files, over: self.view)
+            self.sender.send(files, over: self.view, for: owner)
         }
         guard waiting?.id == id else { return }
         // Not for ever: a pane that stays behind says so, and the user sends again when it is back.
@@ -588,8 +592,13 @@ final class PaneFiles {
     /// The files that waited for the pane to be current don't go: the pane left the screen,
     /// closed, or stayed behind for `currentWait`. Said as any send that didn't happen, with Try Again.
     private func notSent() {
-        guard let (_, files) = waiting else { return }
+        guard let (_, files, owner) = waiting else { return }
         waiting = nil
+        if let owner {
+            FileStaging.discard(files)
+            Notice.shared.show(Self.notSentText(files.map(\.name)), style: .neutral)
+            return owner.ended(.unsent)
+        }
         let retry = Notice.Action(title: "Try Again") { [weak self] in
             if let self { self.send(files) } else { FileStaging.discard(files) }
         }
@@ -602,11 +611,144 @@ final class PaneFiles {
 
     func cancel() { sender.cancel() }
 
+    // MARK: A draft's files
+
+    /// The files of the pane's draft, on their way while its Compose is open. The host hands it
+    /// the slot.
+    private(set) lazy var drafts: DraftUploader = {
+        let d = DraftUploader()
+        d.route = { [weak self] in self?.draftRoute }
+        d.upload = { [weak self] file, name, job, progress in
+            guard let self else { throw RexError.local("the pane is gone") }
+            return try await self.uploadForDraft(file, name: name, job: job, progress: progress)
+        }
+        return d
+    }()
+
+    private var draftRoute: DraftUploader.Route? {
+        guard server.phase == .online, block != nil else { return nil }
+        if takesFolders { return .upload }
+        // Not known yet, or an older Rex that never says: then `checkSupport` stops waiting.
+        if case .unknown = server.capabilities.creators, !creatorWaitOver { return nil }
+        return support.upload == nil ? nil : .insert
+    }
+
+    /// Uploads one file into a new folder under `/tmp`, through an fs block in the session the
+    /// pane is in now, and returns its path. Apart from the other sends: no notice, and it doesn't
+    /// keep the attach key busy.
+    private func uploadForDraft(_ file: URL, name: String, job: DraftUploader.Job,
+                                progress: @escaping @MainActor (Double) -> Void) async throws -> String {
+        guard let keeper = server.treeBlocks else { throw RexError.local("no fs block") }
+        let landing = FileSender.landingName(), server = self.server
+        let plan = try await Task.detached(priority: .userInitiated) {
+            try TarPlan.build([TarPlan.Root(url: file, name: name)], inside: landing)
+        }.value
+        let dest = try await inPanesSession { sessionID, begins in
+            try await keeper.with(server, session: sessionID) { blockID in
+                if job.cancelled { throw FsUploader.Failure.cancelled }
+                // The tab moved while the block was made: nothing goes through the session it left.
+                try begins()
+                let tunnels = server.makeTunnelSession()
+                defer { tunnels?.invalidate() }
+                let up = FsUploader(control: server.control, sessionID: sessionID, blockID: blockID) { ticket in
+                    try await server.openTunnel(ticket: ticket, in: tunnels)
+                }
+                job.stop = { up.cancel() }
+                defer { job.stop = nil }
+                return try await up.send(plan, to: ServerConnection.treeLanding) { sent, total in
+                    progress(total > 0 ? Double(sent) / Double(total) : 1)
+                }
+            }
+        }
+        return dest + "/" + landing + "/" + name
+    }
+
+    /// One try of a transfer through a session.
+    @MainActor
+    private final class Try {
+        var begun = false
+    }
+
+    /// Runs `body` with the session the pane is in now. It calls `begins` right before anything
+    /// goes: where the pane's tab changed sessions by then, or the session it left was gone
+    /// already, `body` runs again with the new one.
+    func inPanesSession<T>(_ body: @MainActor (_ session: String, _ begins: @escaping @MainActor () throws -> Void) async throws -> T) async throws -> T {
+        while true {
+            let session = sessionID, this = Try()
+            do {
+                return try await body(session) {
+                    guard self.sessionID == session else { throw RexError.local("the pane moved") }
+                    this.begun = true
+                }
+            } catch {
+                guard sessionID != session, !this.begun, error as? FsUploader.Failure != .cancelled else { throw error }
+            }
+        }
+    }
+
+    /// The capsule's Insert, where the computer only takes files that it types the path of: a copy
+    /// goes as any file sent to the pane, and the draft's own leaves the draft with it. It is back
+    /// there only when nothing of it was typed.
+    /// It goes only to the program the person saw in front at the tap, looked at again as it
+    /// leaves, and to none that runs somewhere else: Rex types the computer's own path.
+    func insert(_ file: DraftFile, of slot: ComposeSlot) {
+        let seen = programShown
+        let refusal: @MainActor () -> String? = { [weak self] in
+            guard let self else { return Messages.otherProgram }
+            if let why = self.refusal(seen, withFiles: true) { return why }
+            return seen.name.flatMap { ProcessNames.isRemoteWrapper($0) ? Messages.cantInsert(into: $0) : nil }
+        }
+        if let why = refusal() { return Notice.shared.show(why, style: .neutral) }
+        guard let copy = try? FileStaging.stage(copying: slot.url(of: file), as: file.name) else {
+            return Notice.shared.show("Couldn't read \(file.name) on this \(DeviceWord.current).")
+        }
+        guard let message = slot.startSend(file: file.id) else { return FileStaging.discard([copy]) }
+        sendAsFiles([copy], for: .init(refusal: refusal, leaves: { slot.sendLeaves(message) },
+                                       ended: { _ = slot.sendEnded(message, $0, joins: true) }))
+    }
+
+    /// The message with its files' paths under it, one a line, as the pane's program takes them.
+    /// Nil where it takes none (an ssh in front, a Windows computer): a notice says where they are.
+    func message(_ draft: ComposeDraft) -> String? {
+        guard !draft.files.isEmpty else { return draft.text }
+        let paths = draft.files.compactMap(\.remotePath), decision = insertDecision
+        guard decision.offered else {
+            let copy = Notice.Action(title: "Copy Path") { UIPasteboard.general.string = paths.joined(separator: " ") }
+            Notice.shared.show(SendTarget.done(draft.files.map(\.name), to: machineName) + ".", style: .neutral, action: copy)
+            return nil
+        }
+        var lines: [String] = []
+        for p in paths {
+            switch PathInsert.text(for: p, cwd: nil, home: "", quoting: decision.quoting) {
+            // Without the space it ends with, which is for typing on.
+            case .success(let t): lines.append(String(t.dropLast()))
+            case .failure(let refusal):
+                Notice.shared.show(refusal.message)
+                return nil
+            }
+        }
+        return draft.text + DraftInsert.suffix(for: [.text(lines.joined(separator: "\n"))], after: draft.text)
+    }
+
     // MARK: Browse and insert
 
-    /// What an insert into this pane would do now (`PathInsert.decide`).
+    /// The program in front as the app shows it, which may be a moment behind.
+    var programShown: FrontProgram { FrontProgram(server.meta[blockID]) }
+
+    /// Why nothing may be typed for the program the person saw in front: another is there by the
+    /// newest word of it, or, for files, that isn't known now. Nil when it is there. A message of
+    /// text alone goes over an exact screen too (the catch-up fence), before all is read again.
+    func refusal(_ seen: FrontProgram, withFiles: Bool) -> String? {
+        if withFiles, !server.programsKnown { return Messages.stillReconnecting }
+        return FrontProgram(server.currentMeta(blockID)) == seen ? nil : Messages.otherProgram
+    }
+
+    /// What an insert into this pane would do now (`PathInsert.decide`), by the newest word of
+    /// what is in front.
     var insertDecision: PathInsert.Decision {
-        PathInsert.decide(foreground: server.meta[blockID]?.foreground, bracketedPaste: bracketedPaste(),
+        // Read for whoever draws from this: what is on its way to the screen isn't observed.
+        let shown = server.meta[blockID]
+        return PathInsert.decide(foreground: (server.currentMeta(blockID) ?? shown)?.foreground, bracketedPaste: bracketedPaste(),
                           windows: server.platform?.hasPrefix("windows") == true)
     }
 

@@ -125,7 +125,7 @@ final class PortActions {
         var pid: Int
     }
 
-    @ObservationIgnored private weak var model: AppModel?
+    @ObservationIgnored private(set) weak var model: AppModel?
     /// The view pages are presented over. Tests put their own here.
     @ObservationIgnored var presenter: @MainActor () -> UIView? = { GoToCenter.keyWindow()?.rootViewController?.view }
     @ObservationIgnored var parts: Parts
@@ -506,6 +506,10 @@ final class PortActions {
         pane.outside = { [weak self, weak server] port in
             guard let self, let server else { return nil }
             return self.outside(server, block: block, port: port)
+        }
+        pane.markup = { [weak self, weak server] in
+            guard let self, let server else { return nil }
+            return self.markup(server, block: block)
         }
         return pane
     }

@@ -13,7 +13,7 @@ final class ChangesModel {
         var paneOpen: Bool
         /// Which agent is in the pane is known now.
         var agentKnown: Bool
-        var agent: AgentInstance?
+        var agent: FrontProgram?
     }
 
     enum Phase: Equatable {
@@ -46,7 +46,7 @@ final class ChangesModel {
     /// The comments whose lines changed are up.
     var showsChanged = false
     /// Puts the comments into the pane's Compose for that agent.
-    @ObservationIgnored var add: (String, AgentInstance) -> ComposeIntake.Handed = { _, _ in .notReady }
+    @ObservationIgnored var add: (String, FrontProgram) -> ComposeIntake.Handed = { _, _ in .notReady }
     @ObservationIgnored var copy: (String) -> Void = { _ in }
     /// Says what happened, over the sheet.
     @ObservationIgnored var say: (String) -> Void = { _ in }

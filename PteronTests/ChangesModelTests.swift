@@ -22,7 +22,7 @@ struct ChangesModelTests {
         }
         var asked: [Asked] = []
         var count = 0
-        var agent: AgentInstance? = AgentInstance(pid: 7, name: "claude")
+        var agent: FrontProgram? = FrontProgram(pid: 7, name: "claude")
 
         func send(_ action: String, _ args: JSONObject) async -> Result<JSONObject, HelperFailure>? {
             count += 1
@@ -293,7 +293,7 @@ struct ChangesModelTests {
         // It is replaced while the files are read again.
         m.handOver()
         #expect(await Hosted.settle { !beacon.asked.isEmpty })
-        beacon.agent = AgentInstance(pid: 8, name: "claude")
+        beacon.agent = FrontProgram(pid: 8, name: "claude")
         try await beacon.diff(Self.diff("a"))
         #expect(await Hosted.settle { !m.isHanding })
         #expect(added == 0 && m.comments.count == 1 && !m.reachesAgent)
