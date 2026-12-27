@@ -1,0 +1,14 @@
+[package]
+name = "pteron-root"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+description = "The formats and checks for approving one root command from the paired phone."
+
+[dependencies]
+# SHA-256, random bytes and P-256 signatures. Relay pins the same version.
+ring = "0.17"
+
+[dev-dependencies]
+serde_json = "1"
