@@ -1295,11 +1295,13 @@ every push. It has no `session_id`, `window_id` or `block_id`, and no collapse i
   phone that registered with `push_version` 3 or more gets it. Any other phone gets `AGENT_DONE`
   with none of the three, at the same moments as before 0.11.0.
   - Right before it leaves, Rex is asked for the pane's status, as for a question (Desk presence,
-    "Rex has the last word"), for 3 s at most. An agent that went on: nothing is sent. The same
-    finish told again with other words or another time: `AGENT_DONE`, since the push would name what
-    it does not show. No answer, or the record is gone: `AGENT_DONE` too. A finish is never held or tried again.
+    "Rex has the last word"), for 3 s at most. The phones below 3
+    are sent to first, so none of them waits for that. An agent that went on, or a question the
+    same pane asked since: nothing is sent. The same finish told again with other words or another
+    time: `AGENT_DONE`, since the push would name what it does not show. No answer, or the record is gone: `AGENT_DONE` too. A finish is never held or tried again.
 - A gateway refuses a push with a field it doesn't know (`400`). A finish then goes once more as
-  `AGENT_DONE`, without the three. A question goes once more without `at`, which keeps the actions but leaves it checked by its words alone (a
+  `AGENT_DONE`, without the three, unless Rex, asked again, says that the agent went on. A question
+  goes once more without `at`, which keeps the actions but leaves it checked by its words alone (a
   record without an id loses its actions then, and this is its last request). If
   that is refused too, or there was no `at`, it goes once more as `AGENT_BLOCKED` without
   `record` and `fp`, so the phone still gets the question, with no actions. Each of the two is
@@ -2024,11 +2026,7 @@ for real; nothing else does. `--idle-away`, `--client-name`, `--session`, `--des
 - **Blocked:** pushed when a record enters `blocked`, or reports a new message while blocked.
   At most one push per block per 30 s. A block that flaps (blocked, working, blocked) inside the
   window gets one trailing push when the window ends, and only if it's still blocked then.
-- **Done / error:** pushed on entering the state, once per block and state per 30 s. One more
-  inside the window goes at its end to the phones with `push_version` 3 or more, and to no other
-  phone: only if its push can name the report, Rex still has that very report, and no agent of the
-  pane waits. There is one per block at most, it moves no window, and it leaves the phone's last
-  push of the rate limit to a question.
+- **Done / error:** pushed on entering the state, once per block and state per 30 s.
 - **Notifications:** identical title and body from the same block within 30 s are dropped.
 - **Rate limit:** per device, a burst of 10, then 10 per minute. A question past it waits.
 - Re-reports of an unchanged state never push.

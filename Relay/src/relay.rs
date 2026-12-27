@@ -184,7 +184,7 @@ struct SessionView {
 const MOVE_WAIT: Duration = Duration::from_secs(2);
 /// How long Rex may take to say whether an agent is still finished. After that the push goes as
 /// one without an answer, so that no other phone waits long for its own.
-const FINISH_CHECK: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 3 });
+const FINISH_CHECK: Duration = Duration::from_secs(3);
 /// How often a pane that arrived is read before Beacon gives up on it, when no question of it
 /// waits.
 const ARRIVAL_READS: u32 = 5;
@@ -1267,7 +1267,7 @@ impl Relay {
                 tokio::spawn(self.clone().dispatch(i));
             }
             Decision::Deferred(until) => {
-                info!("blocked or finished again within the debounce window; holding for {:.0}s", (until - now()).max(0.0));
+                info!("blocked again within the debounce window; holding for {:.0}s", (until - now()).max(0.0));
                 self.schedule_due();
             }
             Decision::Drop(why) => debug!("no push: {why}"),
@@ -1371,7 +1371,7 @@ impl Relay {
                     info!("the gateway refused {who}'s secret; this push is dropped, the registration stays unless it happens again in a minute or more");
                 }
             }
-            SendResult::Held(_) => {}
+            SendResult::Held(_) | SendResult::Unnamed => {}
             SendResult::Limited(why, _) | SendResult::Failed(why) | SendResult::Lost(Loss { why, .. }) => info!("push to {who} failed: {why}"),
         }
     }
@@ -1581,7 +1581,7 @@ impl Relay {
             }
             SendResult::Limited(..) => Err(error("limit_reached", "The notification service has sent as many notifications as it allows for now. Try again later.")),
             // A test carries no `hold_if_desk`, so no gateway holds it; one that did reached no phone.
-            SendResult::Failed(_) | SendResult::Lost(_) | SendResult::Held(_) => Err(error("no_connection", "The notification service could not be reached.")),
+            SendResult::Failed(_) | SendResult::Lost(_) | SendResult::Held(_) | SendResult::Unnamed => Err(error("no_connection", "The notification service could not be reached.")),
         }
     }
 
@@ -1944,9 +1944,13 @@ impl Relay {
     /// the event's server); one that is sent and may be held names the desks among
     /// `on_server` (the event server's clients) for the gateway to hold it for.
     #[allow(clippy::too_many_arguments)]
-    async fn deliver(self: &Arc<Self>, intent: &PushIntent, msg: &PushMessage, devices: Vec<Device>, clients: &[ClientSnapshot], on_server: &[ClientSnapshot], here: bool, at: Moment) {
+    async fn deliver(self: &Arc<Self>, intent: &PushIntent, msg: &PushMessage, mut devices: Vec<Device>, clients: &[ClientSnapshot], on_server: &[ClientSnapshot], here: bool, at: Moment) {
         let msg = msg.clone().stacked();
         let claims = self.claims(clients);
+        if intent.category == PushCategory::Done {
+            // The others don't wait for what Rex is asked for these.
+            devices.sort_by_key(|d| d.push_version >= FINISH_REPLIES);
+        }
         for d in devices {
             let who = d.who();
             if d.paused {
@@ -2024,8 +2028,7 @@ impl Relay {
     /// None: that can't be told now (no connection, no answer, a pane between two sessions).
     ///
     /// The same for a finish the phone can answer. True: the agent did not go on, and `m` names the
-    /// report only when Rex has the very one the push shows. A late finish (`PushIntent::late`)
-    /// goes in no other case.
+    /// report only when Rex has the very one the push shows.
     async fn still_waits(self: &Arc<Self>, intent: &PushIntent, m: &mut PushMessage) -> Option<bool> {
         #[cfg(test)]
         if self.no_rex_in_test {
@@ -2076,7 +2079,7 @@ impl Relay {
                 }
                 let exact = rep.is_some_and(|rep| rep.words() == asked.words() && rep.fp == asked.fp && rep.at == asked.at);
                 m.wait = Wait::of(&asked).filter(|_| exact);
-                return Some(m.wait.is_some() || !asked.late);
+                return Some(true);
             }
             let same = |rep: &StatusReport| rep.question().is_some() && Some(&rep.record_id) == asked.record_id.as_ref() && rep.words() == asked.words();
             let Some(rep) = reports.into_iter().find(same) else { return Some(false) };
@@ -2107,11 +2110,26 @@ impl Relay {
         None
     }
 
+    /// Whether a finish may go to a phone that can answer it: `still_waits`, for `FINISH_CHECK` at
+    /// most. When Rex can't tell, it goes without the offer, as to an older app.
+    async fn still_finished(self: &Arc<Self>, d: &Device, intent: &PushIntent, m: &mut PushMessage) -> bool {
+        let stands = match tokio::time::timeout(FINISH_CHECK, self.still_waits(intent, m)).await.ok().flatten() {
+            Some(stands) => stands,
+            None => {
+                m.wait = None;
+                self.known(intent).1
+            }
+        };
+        if !stands {
+            info!("no {} to {}: the agent went on", m.category.as_str(), d.who());
+        }
+        stands
+    }
+
     /// One push to one phone at `at`, through the rate limiter. This is the one place a push for
     /// a pane goes out from, so a question is checked with Rex here (`still_waits`): one that
     /// can't be is held, and one that waits no more is dropped. None then. A finish that would
-    /// offer an answer is checked the same way, but never held: when Rex can't tell, it goes
-    /// without the offer, as to an older app, and a late one not at all. A fresh question that
+    /// offer an answer is checked too (`still_finished`), but never held. A fresh question that
     /// does not get through is kept (`keep`), and the phone's held ones wait (`Holds::failed`). When the gateway takes it, the
     /// phone shows it and a question of that pane is no longer held. When the gateway holds it
     /// for a desk elsewhere (`202`), a question waits (`Holds::park_remote`) and anything else
@@ -2137,21 +2155,8 @@ impl Relay {
         }
         let mut m = m.clone();
         // A finish this phone can answer.
-        let reply = intent.category == PushCategory::Done && m.for_version(d.push_version).wait.is_some();
-        // A late one is a phone's extra: it takes no allowance a question may need.
-        if intent.late && (!reply || self.limiter.lock().unwrap().left(&d.device_id, t) < 2.0 || self.holds.lock().unwrap().limited(&d.device_id, Moment::now())) {
-            debug!("no late {} to {who}", m.category.as_str());
+        if intent.category == PushCategory::Done && m.for_version(d.push_version).wait.is_some() && !self.still_finished(d, intent, &mut m).await {
             return None;
-        }
-        if reply {
-            match tokio::time::timeout(FINISH_CHECK, self.still_waits(intent, &mut m)).await.ok().flatten() {
-                Some(true) => {}
-                None if !intent.late && self.known(intent).1 => m.wait = None,
-                _ => {
-                    info!("no {} to {who}: the agent went on", m.category.as_str());
-                    return None;
-                }
-            }
         }
         if question {
             let waits = if fresh { self.waits_or_kept(d, intent, &mut m, at).await } else { self.still_waits(intent, &mut m).await };
@@ -2183,13 +2188,19 @@ impl Relay {
         }
         m.hold_if_desk = Self::hold_for(d, kind, on_server);
         let mut result = self.sender.send(&m, d).await;
+        if result == SendResult::Unnamed {
+            if !self.still_finished(d, intent, &mut m).await {
+                self.limiter.lock().unwrap().refund(&d.device_id);
+                return None;
+            }
+            m.wait = None;
+            result = self.sender.send(&m, d).await;
+        }
         // Meanwhile the server may have got its name, and the question another report.
         let intent = &self.retold(intent);
         self.settle(d, &result, t);
         match &result {
             SendResult::Sent(_) | SendResult::Held(_) => self.holds.lock().unwrap().reached(&d.device_id, Moment::now()),
-            // No question waits longer because of it.
-            SendResult::Lost(_) | SendResult::Limited(..) if intent.late => return Some(result),
             SendResult::Lost(_) | SendResult::Limited(..) => {
                 let (maybe, after, limited) = match &result {
                     SendResult::Lost(l) => (l.maybe, l.after, false),
@@ -2206,7 +2217,7 @@ impl Relay {
             }
             // Nothing more for a phone whose secret the gateway does not know.
             SendResult::Unauthorized | SendResult::Gone(_) => self.holds.lock().unwrap().keep_devices(|id| id != d.device_id),
-            SendResult::Failed(_) => self.holds.lock().unwrap().refused(&d.device_id, intent),
+            SendResult::Failed(_) | SendResult::Unnamed => self.holds.lock().unwrap().refused(&d.device_id, intent),
         }
         if let SendResult::Held(_) = result {
             self.limiter.lock().unwrap().refund(&d.device_id);
@@ -5320,7 +5331,7 @@ mod tests {
         /// The phone, while it is connected.
         phone: AtomicBool,
         /// Events that go out right before the answer to the next read of a pane. A pane whose
-        /// status they tell is there from then on.
+        /// status they tell is there from then on. What follows a null waits for the read after.
         on_read: Mutex<Vec<Value>>,
         /// So many of the next reads of a pane bring an error.
         failing: std::sync::atomic::AtomicUsize,
@@ -5397,7 +5408,12 @@ mod tests {
                                 continue;
                             }
                             if method.ends_with("program_status") {
-                                let first = std::mem::take(&mut *self.on_read.lock().unwrap());
+                                let first = {
+                                    let mut events = self.on_read.lock().unwrap();
+                                    let n = events.iter().position(Value::is_null).unwrap_or(events.len());
+                                    let later = events.split_off(n).into_iter().skip(1).collect();
+                                    std::mem::replace(&mut *events, later)
+                                };
                                 for e in first {
                                     let told = &e["payload"]["event"]["payload"];
                                     if told.str("name") == Some("program_status_changed") {
@@ -5992,7 +6008,6 @@ mod tests {
         let r = beacon(&dir, &at, &base).await;
         r.store.lock().unwrap().register(Device { push_version: FINISH_REPLIES, ..phone("a1b2c3d4", &base) }).unwrap();
         r.store.lock().unwrap().register(Device { push_version: FINISH_REPLIES - 1, ..phone("b1b2c3d4", &base) }).unwrap();
-        r.policy.lock().unwrap().debounce = 1.0;
         (r, rex, seen, dir)
     }
 
@@ -6008,26 +6023,37 @@ mod tests {
         (category.into(), words.into(), time.map(Into::into))
     }
 
+    /// An agent's record in `block:1`, as reported at the second `s`.
+    fn record(id: &str, state: &str, msg: &str, s: u32) -> Value {
+        json!({"id": id, "state": state, "app": id, "msg": msg, "updated_at": time(s)})
+    }
+
+    /// The agent of `block:1` finished with this report. Returns once every phone was dealt with.
+    async fn finished(r: &Arc<Relay>, done: Value) {
+        let e = RelayEvent::Status(
+            BlockRef { server: DESK_SERVER.into(), session_id: "session:1".into(), block_id: "block:1".into() },
+            StatusReport::from_event(&json!({"id": done["id"], "record": done})).unwrap(),
+        );
+        let decision = r.policy.lock().unwrap().decide(e, now());
+        let Decision::Push(i) = decision else { panic!("{decision:?}") };
+        r.clone().dispatch(i).await;
+    }
+
     #[tokio::test]
     async fn a_finish_names_its_report_only_for_an_app_that_can_answer_it() {
-        let (r, rex, seen, dir) = two_apps("finish", (0..5).map(|_| canned(200, "{}")).collect()).await;
+        let (r, rex, seen, dir) = two_apps("finish", vec![canned(200, "{}")]).await;
         rex.report_at("block:1", "done", "First", 1);
         assert_eq!(requests(&seen, 2).await, 2);
-        // Told again: no push. Finished again within the window: one push at its end, for the
-        // app that can answer it. The other gets none, as ever.
+        // Told again, and finished again within the window: no push to either.
         rex.report_at("block:1", "done", "First", 2);
         rex.report_at("block:1", "working", "", 3);
         rex.report_at("block:1", "done", "Second", 4);
-        a_moment().await;
-        assert_eq!(sent(&seen), 2);
-        assert_eq!(requests(&seen, 3).await, 3);
-        // That one moved no window: the next finish goes to both.
         rex.report_at("block:1", "working", "", 5);
         rex.report_at("block:1", "error", "Third", 6);
-        assert_eq!(requests(&seen, 5).await, 5);
-        a_moment().await;
-        assert_eq!(got(&seen, "a1b2c3d4"), [push("AGENT_DONE_ACT", "First", Some("01")), push("AGENT_DONE_ACT", "Second", Some("04")), push("AGENT_DONE_ACT", "Error: Third", Some("06"))]);
+        assert_eq!(requests(&seen, 4).await, 4);
+        assert_eq!(got(&seen, "a1b2c3d4"), [push("AGENT_DONE_ACT", "First", Some("01")), push("AGENT_DONE_ACT", "Error: Third", Some("06"))]);
         assert_eq!(got(&seen, "b1b2c3d4"), [push("AGENT_DONE", "First", None), push("AGENT_DONE", "Error: Third", None)]);
+        assert_eq!(r.policy.lock().unwrap().next_due(), None);
         for b in bodies(&seen) {
             assert_eq!(gateway_problem(&b, now() as i64), None);
             let named = b["payload"]["aps"]["category"] == "AGENT_DONE_ACT";
@@ -6039,22 +6065,35 @@ mod tests {
 
     #[tokio::test]
     async fn a_finish_the_agent_left_while_rex_was_asked_goes_only_to_an_app_that_never_asked() {
-        // The answer is newer than any event, and an event comes before the answer.
-        for told in [false, true] {
-            let (r, rex, seen, dir) = two_apps("finish-left", vec![canned(200, "{}"), canned(200, "{}")]).await;
-            let done = rex.set("block:1", "done", "Built");
-            let done = json!({"id": "claude", "state": "done", "app": "claude", "msg": done["msg"], "updated_at": time(1)});
-            let working = json!({"id": "claude", "state": "working", "app": "claude", "updated_at": time(2)});
-            if told {
-                rex.panes.lock().unwrap().insert("block:1".into(), vec![done.clone()]);
-                *rex.on_read.lock().unwrap() = vec![rex.news("block:1", working)];
-            } else {
-                rex.panes.lock().unwrap().insert("block:1".into(), vec![working]);
+        // The answer is newer than any event; an event comes before the answer; another agent of
+        // the pane asks something meanwhile, and that push must not be replaced by this one.
+        for how in ["answer", "event", "question"] {
+            let (r, rex, seen, dir) = two_apps("finish-left", vec![canned(200, "{}")]).await;
+            let done = record("claude", "done", "Built", 1);
+            let working = record("claude", "working", "", 2);
+            let asks = record("codex", "blocked", "Allow?", 2);
+            let there = match how {
+                "answer" => vec![working.clone()],
+                "event" => vec![done.clone()],
+                _ => vec![done.clone(), asks.clone()],
+            };
+            rex.panes.lock().unwrap().insert("block:1".into(), there);
+            match how {
+                "answer" => {}
+                "event" => *rex.on_read.lock().unwrap() = vec![rex.news("block:1", working)],
+                _ => {
+                    let mut e = rex.news("block:1", asks);
+                    e["payload"]["event"]["payload"]["payload"]["id"] = json!("codex");
+                    *rex.on_read.lock().unwrap() = vec![e];
+                }
             }
-            rex.tell("block:1", done);
-            assert_eq!(requests(&seen, 1).await, 1);
-            a_moment().await;
-            assert_eq!((got(&seen, "a1b2c3d4"), got(&seen, "b1b2c3d4")), (vec![], vec![push("AGENT_DONE", "Built", None)]), "{told}");
+            finished(&r, done).await;
+            let built = |id: &str| got(&seen, id).into_iter().filter(|p| p.1 == "Built").collect::<Vec<_>>();
+            assert_eq!((built("a1b2c3d4"), built("b1b2c3d4")), (vec![], vec![push("AGENT_DONE", "Built", None)]), "{how}");
+            if how == "question" {
+                assert_eq!(requests(&seen, 3).await, 3);
+                assert_eq!(got(&seen, "a1b2c3d4"), [push("AGENT_BLOCKED_ACT", "Allow?", Some("02"))]);
+            }
             stopped(r).await;
             std::fs::remove_dir_all(dir).unwrap();
         }
@@ -6063,21 +6102,26 @@ mod tests {
     #[tokio::test]
     async fn a_finish_rex_tells_nothing_of_or_tells_otherwise_goes_as_it_always_did() {
         for how in ["retold", "silent", "gone", "removed"] {
-            let (r, rex, seen, dir) = two_apps("finish-plain", vec![canned(200, "{}"), canned(200, "{}")]).await;
-            let record = |msg: &str, s: u32| json!({"id": "claude", "state": "done", "app": "claude", "msg": msg, "updated_at": time(s)});
+            let (r, rex, seen, dir) = two_apps("finish-plain", vec![canned(200, "{}")]).await;
             // Other words of the same finish: the push shows the old ones, so it offers nothing.
-            rex.panes.lock().unwrap().insert("block:1".into(), vec![record("Built and tested", 2)]);
+            let there = if how == "gone" || how == "removed" { vec![] } else { vec![record("claude", "done", "Built and tested", 2)] };
+            rex.panes.lock().unwrap().insert("block:1".into(), there);
             if how == "silent" {
                 *rex.silent.lock().unwrap() = Some((STATUS, "block:1"));
-            }
-            if how == "gone" || how == "removed" {
-                rex.panes.lock().unwrap().insert("block:1".into(), vec![]);
             }
             if how == "removed" {
                 *rex.on_read.lock().unwrap() = vec![rex.removed("block:1")];
             }
-            rex.tell("block:1", record("Built", 1));
-            assert_eq!(requests(&seen, 2).await, 2, "{how}");
+            let pushed = tokio::spawn({
+                let r = r.clone();
+                async move { finished(&r, record("claude", "done", "Built", 1)).await }
+            });
+            if how == "silent" {
+                // The app that asks for nothing has its push before Rex is asked for the other.
+                assert!(until(|| !rex.unanswered.lock().unwrap().is_empty()).await);
+                assert_eq!(got(&seen, "b1b2c3d4").len(), 1);
+            }
+            pushed.await.unwrap();
             for id in ["a1b2c3d4", "b1b2c3d4"] {
                 assert_eq!(got(&seen, id), [push("AGENT_DONE", "Built", None)], "{how}");
             }
@@ -6087,21 +6131,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_late_finish_takes_nothing_a_question_needs() {
-        let (r, rex, seen, dir) = two_apps("finish-late", vec![canned(200, "{}"), canned(200, "{}")]).await;
-        rex.report_at("block:1", "done", "First", 1);
-        assert_eq!(requests(&seen, 2).await, 2);
-        rex.report_at("block:1", "working", "", 2);
-        rex.report_at("block:1", "done", "Second", 3);
-        // One push is left for this phone: that is a question's.
-        while r.limiter.lock().unwrap().left("a1b2c3d4", now()) >= 2.0 {
-            assert!(r.limiter.lock().unwrap().allow("a1b2c3d4", now()));
+    async fn a_finish_an_older_gateway_refuses_goes_plain_only_if_the_agent_is_still_finished() {
+        for went_on in [false, true] {
+            let refusal = canned(400, r#"{"error":"invalid_request"}"#);
+            let (r, rex, seen, dir) = two_apps("finish-refused", vec![canned(200, "{}"), refusal, canned(200, "{}")]).await;
+            let done = record("claude", "done", "Built", 1);
+            rex.panes.lock().unwrap().insert("block:1".into(), vec![done.clone()]);
+            if went_on {
+                // Told at the second look at the pane, after the refusal.
+                *rex.on_read.lock().unwrap() = vec![Value::Null, rex.news("block:1", record("claude", "working", "", 2))];
+            }
+            finished(&r, done).await;
+            let mut expected = vec![push("AGENT_DONE_ACT", "Built", Some("01"))];
+            if !went_on {
+                expected.push(push("AGENT_DONE", "Built", None));
+            }
+            assert_eq!(got(&seen, "a1b2c3d4"), expected);
+            assert_eq!(got(&seen, "b1b2c3d4"), [push("AGENT_DONE", "Built", None)]);
+            stopped(r).await;
+            std::fs::remove_dir_all(dir).unwrap();
         }
-        tokio::time::sleep(Duration::from_millis(1300)).await;
-        assert_eq!(sent(&seen), 2);
-        assert!(r.limiter.lock().unwrap().left("a1b2c3d4", now()) >= 1.0);
-        stopped(r).await;
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

@@ -1,7 +1,6 @@
 //! Which Rex events become pushes: debounce, flap handling and per-device rate limits.
 //! Pure state machines, so they are unit-tested. Time is seconds since 1970 (`util::now`).
 
-use crate::push::Wait;
 use crate::util::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -168,10 +167,6 @@ pub struct PushIntent {
     /// none. One read back after a restart is counted anew (`PushPolicy::restore`). It tells the same words asked again from a repeated report.
     #[serde(skip)]
     pub wait: u64,
-    /// A finish the debounce held back: it goes only to a phone that can answer it, since any
-    /// other never got one (`Relay::send_one`).
-    #[serde(skip)]
-    pub late: bool,
 }
 
 impl PushIntent {
@@ -185,7 +180,7 @@ impl PushIntent {
     /// words asked again are another.
     pub fn same(&self, other: &PushIntent) -> bool {
         // Named one by one, so that a field added later has to be decided on here.
-        let PushIntent { category, block, state, record_id, blocked_kind, agent, headline, text, fp, at: _, wait, late: _ } = self;
+        let PushIntent { category, block, state, record_id, blocked_kind, agent, headline, text, fp, at: _, wait } = self;
         *category == other.category
             && (&block.server, &block.block_id) == (&other.block.server, &other.block.block_id)
             && *state == other.state
@@ -211,7 +206,6 @@ impl PushIntent {
             fp: None,
             at: None,
             wait: 0,
-            late: false,
         }
     }
 }
@@ -241,6 +235,10 @@ impl Asked {
     }
 }
 
+/// A finish is known only while its push may be on its way: after so many waits and finishes
+/// more it is forgotten, whether or not the end of its pane was heard.
+const FINISHES_KNOWN: u64 = 256;
+
 struct Pending {
     intent: PushIntent,
     due: f64,
@@ -250,20 +248,16 @@ struct Pending {
 /// - blocked: pushed when a record enters `blocked` (or reports a new message while blocked).
 ///   At most once per block per `debounce` window; a block that blocks again inside the window
 ///   gets one trailing push at the window's end if it's still blocked then.
-/// - done / error: pushed on entering the state, at most once per block and state per window. One
-///   more inside the window is deferred to its end if its push can name it, for the phones that
-///   can answer it (`PushIntent::late`). It changes no window, so every other phone gets what it
-///   would get without it, and it never takes a question's place.
+/// - done / error: pushed on entering the state, at most once per block and state per window.
 /// - desktop notifications: identical ones from the same block within the window are dropped.
 pub struct PushPolicy {
     pub debounce: f64,
     last_state: HashMap<String, String>, // record key -> state
     asked: HashMap<String, Asked>,       // record key -> its wait, while blocked
-    finished: HashMap<String, Asked>,    // record key -> its finish, while done or error
+    finished: HashMap<String, Asked>,    // record key -> its finish, until it goes on
     waits: u64,                          // how many waits and finishes there were so far
     last_push: HashMap<String, f64>,     // block key + category/state -> time
     pending: HashMap<String, Pending>,   // block key -> trailing blocked push
-    finishes: HashMap<String, Pending>,  // block key -> trailing done or error push
 }
 
 fn block_key(r: &BlockRef) -> String {
@@ -284,12 +278,11 @@ impl PushPolicy {
             waits: 0,
             last_push: HashMap::new(),
             pending: HashMap::new(),
-            finishes: HashMap::new(),
         }
     }
 
     pub fn next_due(&self) -> Option<f64> {
-        self.pending.values().chain(self.finishes.values()).map(|p| p.due).reduce(f64::min)
+        self.pending.values().map(|p| p.due).reduce(f64::min)
     }
 
     pub fn decide(&mut self, event: RelayEvent, now: f64) -> Decision {
@@ -319,10 +312,8 @@ impl PushPolicy {
                 let prefix = format!("{bkey}|");
                 self.last_state.retain(|k, _| !k.starts_with(&prefix));
                 self.asked.retain(|k, _| !k.starts_with(&prefix));
-                self.finished.retain(|k, _| !k.starts_with(&prefix));
                 self.last_push.retain(|k, _| !k.starts_with(&prefix));
                 self.pending.remove(&bkey);
-                self.finishes.remove(&bkey);
                 Decision::Drop("block closed")
             }
         }
@@ -335,7 +326,7 @@ impl PushPolicy {
 
         match rep.state.as_str() {
             "blocked" => {
-                self.goes_on(&rkey);
+                self.finished.remove(&rkey);
                 if self.asks(&rkey, &rep, prev.as_deref() == Some("blocked")) {
                     return Decision::Drop("repeat report");
                 }
@@ -351,7 +342,6 @@ impl PushPolicy {
                     fp: rep.fp,
                     at: rep.at,
                     wait: self.asked.get(&rkey).map_or(0, |a| a.wait),
-                    late: false,
                 };
                 let pkey = format!("{bkey}|blocked");
                 if let Some(&t) = self.last_push.get(&pkey) {
@@ -369,9 +359,18 @@ impl PushPolicy {
                 self.cancel_pending(&rkey, &bkey);
                 self.asked.remove(&rkey);
                 let again = prev.as_deref() == Some(rep.state.as_str());
-                let wait = self.finishes(&rkey, &rep, again);
+                self.finishes(&rkey, &rep, again);
+                if again {
+                    return Decision::Drop("repeat report");
+                }
                 let pkey = format!("{bkey}|{}", rep.state);
-                let intent = PushIntent {
+                if let Some(&t) = self.last_push.get(&pkey) {
+                    if now - t < self.debounce {
+                        return Decision::Drop("debounced");
+                    }
+                }
+                self.last_push.insert(pkey, now);
+                Decision::Push(PushIntent {
                     category: PushCategory::Done,
                     block: r,
                     state: Some(rep.state),
@@ -382,34 +381,14 @@ impl PushPolicy {
                     text: rep.msg,
                     fp: rep.fp,
                     at: rep.at,
-                    wait,
-                    late: false,
-                };
-                if again {
-                    // One that is deferred goes with the newest report's words.
-                    if let Some(p) = self.finishes.get_mut(&bkey).filter(|p| p.record_key == rkey) {
-                        p.intent = PushIntent { late: true, ..intent };
-                    }
-                    return Decision::Drop("repeat report");
-                }
-                if let Some(&t) = self.last_push.get(&pkey) {
-                    if now - t < self.debounce {
-                        if Wait::of(&intent).is_none() {
-                            return Decision::Drop("debounced");
-                        }
-                        let due = t + self.debounce;
-                        self.finishes.insert(bkey, Pending { intent: PushIntent { late: true, ..intent }, due, record_key: rkey });
-                        return Decision::Deferred(due);
-                    }
-                }
-                self.last_push.insert(pkey, now);
-                Decision::Push(intent)
+                    wait: self.waits,
+                })
             }
             _ => {
                 // idle, working, unknown
                 self.cancel_pending(&rkey, &bkey);
                 self.asked.remove(&rkey);
-                self.goes_on(&rkey);
+                self.finished.remove(&rkey);
                 Decision::Drop("not notable")
             }
         }
@@ -433,22 +412,20 @@ impl PushPolicy {
         }
     }
 
-    /// Takes over what a finished record says, and returns the number of that finish. `again`:
-    /// it was in that state before, so this is the same finish told again.
-    fn finishes(&mut self, rkey: &str, rep: &StatusReport, again: bool) -> u64 {
-        if !again {
-            self.goes_on(rkey);
-            self.waits += 1;
+    /// Takes over what a finished record says. `again`: it was in that state before, so this is
+    /// the same finish told again.
+    fn finishes(&mut self, rkey: &str, rep: &StatusReport, again: bool) {
+        let newest = Asked { wait: self.waits + 1, words: rep.words().into(), fp: rep.fp.clone(), at: rep.at.clone() };
+        if again {
+            if let Some(f) = self.finished.get_mut(rkey) {
+                *f = Asked { wait: f.wait, ..newest };
+            }
+            return;
         }
-        let wait = self.finished.get(rkey).map_or(self.waits, |f| f.wait);
-        self.finished.insert(rkey.into(), Asked { wait, words: rep.words().into(), fp: rep.fp.clone(), at: rep.at.clone() });
-        wait
-    }
-
-    /// The record is not in the finish it was in any more.
-    fn goes_on(&mut self, rkey: &str) {
-        self.finished.remove(rkey);
-        self.finishes.retain(|_, p| p.record_key != rkey);
+        self.waits += 1;
+        let old = self.waits.saturating_sub(FINISHES_KNOWN);
+        self.finished.retain(|_, f| f.wait > old);
+        self.finished.insert(rkey.into(), newest);
     }
 
     /// Counts the waits of the questions held before a restart, given in the order they were
@@ -489,16 +466,14 @@ impl PushPolicy {
     /// Whether the agent still waits with the question `i` is about, as far as it told: it did
     /// not go on, its record and pane are there, and it asked nothing since, not even the same
     /// again, which is another question with a push of its own. For a finish: whether the agent
-    /// did not go on. One whose record is gone since still counts, but not a late one, and that
-    /// one only while no agent of the pane waits: its push would take the question's place.
+    /// did not go on, though its record or pane may be gone, and no agent of the pane asked
+    /// anything since: the push could take that question's place on the phone.
     pub fn waits(&self, i: &PushIntent) -> bool {
         let key = record_key(&i.block, i.record_id.as_deref().unwrap_or(""));
         if i.category == PushCategory::Done {
-            let stands = match self.finished.get(&key) {
-                Some(f) => f.wait == i.wait,
-                None => !i.late && !self.last_state.contains_key(&key),
-            };
-            return i.wait == 0 || stands && !(i.late && self.waits_in(&i.block));
+            let pane = format!("{}|", block_key(&i.block));
+            let asked_since = self.asked.iter().any(|(k, a)| k.starts_with(&pane) && a.wait > i.wait);
+            return !asked_since && self.finished.get(&key).map_or(i.wait == 0, |f| f.wait == i.wait);
         }
         self.asked.get(&key).map_or(i.wait == 0, |a| a.is(i))
     }
@@ -526,14 +501,14 @@ impl PushPolicy {
         let prev = self.last_state.insert(rkey.clone(), rep.state.clone());
         let again = prev.as_deref() == Some(rep.state.as_str());
         if rep.state == "blocked" {
-            self.goes_on(&rkey);
+            self.finished.remove(&rkey);
             self.asks(&rkey, rep, again);
         } else {
             self.cancel_pending(&rkey, &block_key(r));
             self.asked.remove(&rkey);
             match rep.state.as_str() {
-                "done" | "error" => drop(self.finishes(&rkey, rep, again)),
-                _ => self.goes_on(&rkey),
+                "done" | "error" => self.finishes(&rkey, rep, again),
+                _ => drop(self.finished.remove(&rkey)),
             }
         }
     }
@@ -564,15 +539,13 @@ impl PushPolicy {
         moved(&mut self.finished, old, new);
         moved(&mut self.last_push, old, new);
         moved(&mut self.pending, old, new);
-        moved(&mut self.finishes, old, new);
-        for p in self.pending.values_mut().chain(self.finishes.values_mut()).filter(|p| p.intent.block.server == old) {
+        for p in self.pending.values_mut().filter(|p| p.intent.block.server == old) {
             p.intent.block.server = new.into();
             p.record_key = record_key(&p.intent.block, p.intent.record_id.as_deref().unwrap_or(""));
         }
     }
 
-    /// Trailing pushes whose window has ended and whose record is still blocked, and after them
-    /// the finishes held back as long: one whose agent went on is not among them (`goes_on`).
+    /// Trailing pushes whose window has ended and whose record is still blocked.
     pub fn due(&mut self, now: f64) -> Vec<PushIntent> {
         let ready: Vec<String> = self.pending.iter().filter(|(_, p)| p.due <= now).map(|(k, _)| k.clone()).collect();
         let mut out = vec![];
@@ -584,8 +557,6 @@ impl PushPolicy {
             self.last_push.insert(format!("{bkey}|blocked"), now);
             out.push(p.intent);
         }
-        let ready: Vec<String> = self.finishes.iter().filter(|(_, p)| p.due <= now).map(|(k, _)| k.clone()).collect();
-        out.extend(ready.iter().filter_map(|bkey| self.finishes.remove(bkey)).map(|p| p.intent));
         out
     }
 
@@ -598,7 +569,6 @@ impl PushPolicy {
     fn forget_record(&mut self, rkey: &str) {
         self.last_state.remove(rkey);
         self.asked.remove(rkey);
-        self.goes_on(rkey);
         self.pending.retain(|_, p| p.record_key != rkey);
     }
 }
@@ -615,14 +585,9 @@ impl RateLimiter {
         RateLimiter { capacity, per_minute, buckets: HashMap::new() }
     }
 
-    /// How many pushes may go at `now`.
-    pub fn left(&self, key: &str, now: f64) -> f64 {
-        let (tokens, at) = self.buckets.get(key).copied().unwrap_or((self.capacity, now));
-        self.capacity.min(tokens + (now - at) * self.per_minute / 60.0)
-    }
-
     pub fn allow(&mut self, key: &str, now: f64) -> bool {
-        let mut tokens = self.left(key, now);
+        let (mut tokens, at) = self.buckets.get(key).copied().unwrap_or((self.capacity, now));
+        tokens = self.capacity.min(tokens + (now - at) * self.per_minute / 60.0);
         let ok = tokens >= 1.0;
         if ok {
             tokens -= 1.0;
@@ -1034,63 +999,66 @@ mod tests {
     }
 
     #[test]
-    fn a_finish_within_the_window_waits_for_its_end_and_goes_as_it_was_told_last() {
+    fn a_finish_stands_until_its_agent_goes_on_and_a_second_one_in_the_window_is_dropped() {
         let mut p = PushPolicy::new(30.0);
         let b = || block("block:b1");
         let tell = |p: &mut PushPolicy, state: &str, msg: &str, s: u32| p.decide(RelayEvent::Status(b(), report(state, msg, s)), at(f64::from(s)));
         let first = intent(tell(&mut p, "done", "One", 1)).unwrap();
-        assert!(first.fp == Some(fingerprint("done", None, Some("One"))) && !first.late && p.waits(&first) && !p.waits_in(&b()));
-        tell(&mut p, "working", "", 2);
-        assert!(!p.waits(&first), "it went on");
-        assert_eq!(tell(&mut p, "done", "Two", 3), Decision::Deferred(at(31.0)));
-        assert!(!p.waits(&first), "another finish");
-        // Told again with other words: still one push, with those.
-        assert_eq!(tell(&mut p, "done", "Two!", 4), Decision::Drop("repeat report"));
-        assert_eq!(p.next_due(), Some(at(31.0)));
-        let late = p.due(at(31.0));
-        assert_eq!(late.iter().map(|i| (i.text.as_deref(), i.at.as_deref(), i.late)).collect::<Vec<_>>(), [(Some("Two!"), Some("2026-12-26T10:00:04Z"), true)]);
-        assert!(p.waits(&late[0]) && p.due(at(99.0)).is_empty() && p.next_due().is_none());
+        assert!(first.fp == Some(fingerprint("done", None, Some("One"))) && p.waits(&first) && !p.waits_in(&b()));
         // Told again on its way: the new time with the same words, none with others.
-        p.note(&b(), &report("done", "Two!", 5));
-        assert_eq!(told(&p, &late[0]), "05Z");
-        p.note(&b(), &report("done", "Two?", 6));
-        assert_eq!(told(&p, &late[0]), "");
-        // The window is the one of the push before it.
-        tell(&mut p, "working", "", 32);
-        assert!(intent(tell(&mut p, "done", "Three", 33)).is_some_and(|i| !i.late));
+        p.note(&b(), &report("done", "One", 2));
+        assert_eq!(told(&p, &first), "02Z");
+        assert_eq!(tell(&mut p, "done", "One!", 3), Decision::Drop("repeat report"));
+        assert_eq!(told(&p, &first), "");
+        assert!(p.waits(&first));
+        tell(&mut p, "working", "", 4);
+        assert!(!p.waits(&first), "it went on");
+        assert_eq!(tell(&mut p, "done", "Two", 5), Decision::Drop("debounced"));
+        assert!(!p.waits(&first) && p.next_due().is_none());
+        // The window is the one of the push that went.
+        tell(&mut p, "working", "", 6);
+        assert!(intent(tell(&mut p, "done", "Three", 31)).is_some());
+    }
 
-        // Whatever ends the finish ends the push.
-        for n in 0..5 {
-            tell(&mut p, "working", "", 34);
-            assert!(matches!(tell(&mut p, "done", "Four", 35), Decision::Deferred(_)), "{n}");
-            match n {
-                0 => drop(tell(&mut p, "working", "", 36)),
-                1 => drop(tell(&mut p, "blocked", "Allow?", 36)),
-                2 => p.note(&b(), &report("idle", "", 36)),
-                3 => p.keep_records(&b(), &[]),
-                _ => drop(p.decide(RelayEvent::BlockClosed(b()), at(36.0))),
+    #[test]
+    fn a_finish_the_agent_left_stays_over_when_its_record_or_pane_goes() {
+        for went_on in [false, true] {
+            for how in ["removed", "read", "closed"] {
+                let mut p = PushPolicy::new(30.0);
+                let b = || block("block:b1");
+                let done = intent(p.decide(RelayEvent::Status(b(), report("done", "One", 1)), at(1.0))).unwrap();
+                if went_on {
+                    p.decide(RelayEvent::Status(b(), report("working", "", 2)), at(2.0));
+                }
+                match how {
+                    "removed" => drop(p.decide(RelayEvent::StatusRemoved(b(), vec!["claude".into()]), at(3.0))),
+                    "read" => p.keep_records(&b(), &[]),
+                    _ => drop(p.decide(RelayEvent::BlockClosed(b()), at(3.0))),
+                }
+                assert_eq!(p.waits(&done), !went_on, "{how}");
             }
-            assert!(p.finishes.is_empty() && p.finished.is_empty(), "{n}");
         }
     }
 
     #[test]
-    fn a_finish_held_back_leaves_the_panes_questions_alone_and_comes_after_them() {
+    fn a_finish_gives_way_to_what_its_pane_asks_after_it() {
         let mut p = PushPolicy::new(30.0);
-        let tell = |p: &mut PushPolicy, id: &str, state: &str, msg: &str, s: u32| {
-            p.decide(RelayEvent::Status(block("block:b1"), StatusReport { record_id: id.into(), ..report(state, msg, s) }), at(f64::from(s)))
-        };
-        // Two agents in one pane, both within their windows, both due at once.
-        tell(&mut p, "codex", "blocked", "Q1", 1);
-        tell(&mut p, "claude", "done", "One", 1);
-        tell(&mut p, "codex", "working", "", 2);
-        tell(&mut p, "claude", "working", "", 2);
-        assert_eq!(tell(&mut p, "codex", "blocked", "Q2", 3), Decision::Deferred(at(31.0)));
-        assert_eq!(tell(&mut p, "claude", "done", "Two", 4), Decision::Deferred(at(31.0)));
-        p.rename_server("https://rex.example.ts.net", "https://new.example.ts.net");
-        let due = p.due(at(31.0));
-        assert_eq!(due.iter().map(|i| i.text.as_deref().unwrap()).collect::<Vec<_>>(), ["Q2", "Two"]);
-        assert!(due.iter().all(|i| i.block.server == "https://new.example.ts.net"));
-        assert!(p.waits(&due[0]) && !p.waits(&due[1]), "the pane has a question");
+        let mut tell = |id: &str, b: &str, state: &str, s: f64| (intent(p.decide(status_on(state, Some("x"), id, b), at(s))), p.waits_in(&block(b)));
+        tell("codex", "block:b1", "blocked", 1.0);
+        let done = tell("claude", "block:b1", "done", 2.0).0.unwrap();
+        tell("codex", "block:b2", "blocked", 3.0);
+        assert!(p.waits(&done), "asked before it, or in another pane");
+        p.decide(status_on("blocked", Some("y"), "codex", "block:b1"), at(4.0));
+        assert!(!p.waits(&done));
+    }
+
+    #[test]
+    fn finishes_of_panes_whose_end_went_unheard_are_not_kept_for_good() {
+        let mut p = PushPolicy::new(30.0);
+        for n in 0..3 * FINISHES_KNOWN {
+            let done = intent(p.decide(status_on("done", Some("ok"), "claude", &format!("block:{n}")), at(1.0))).unwrap();
+            assert!(p.waits(&done));
+        }
+        assert_eq!(p.finished.len() as u64, FINISHES_KNOWN);
     }
 }

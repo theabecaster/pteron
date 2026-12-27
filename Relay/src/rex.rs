@@ -10,6 +10,7 @@ use crate::util::Json;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -174,7 +175,6 @@ type Reply = oneshot::Sender<Result<Value, RexError>>;
 struct Live {
     out: mpsc::UnboundedSender<Message>,
     pending: HashMap<String, Reply>,
-    next_id: u64,
     max_message: usize,
 }
 
@@ -182,6 +182,23 @@ struct Live {
 #[derive(Default)]
 pub struct Conn {
     live: Mutex<Option<Live>>,
+    /// How many calls there were, on any connection: no two have the same id.
+    calls: AtomicU64,
+}
+
+/// A call that waits for its answer. However that ends, a caller that gives up included, nothing
+/// of it stays in `Live::pending`.
+struct Waiting<'a> {
+    conn: &'a Conn,
+    id: String,
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        if let Some(l) = self.conn.live.lock().unwrap().as_mut() {
+            l.pending.remove(&self.id);
+        }
+    }
 }
 
 /// How long the server may take to answer a call.
@@ -198,11 +215,10 @@ impl Conn {
     }
 
     pub async fn call(&self, method: &str, payload: Value) -> Result<Value, RexError> {
-        let (id, rx) = {
+        let (_waiting, rx) = {
             let mut g = self.live.lock().unwrap();
             let live = g.as_mut().ok_or_else(|| RexError::local("not connected"))?;
-            live.next_id += 1;
-            let id = format!("r{}", live.next_id);
+            let id = format!("r{}", self.calls.fetch_add(1, Ordering::Relaxed) + 1);
             let req = json!({"type": "request", "id": id, "method": method, "payload": payload});
             let (tx, rx) = oneshot::channel();
             live.pending.insert(id.clone(), tx);
@@ -210,17 +226,12 @@ impl Conn {
                 live.pending.remove(&id);
                 return Err(RexError::local("connection lost"));
             }
-            (id, rx)
+            (Waiting { conn: self, id }, rx)
         };
         match tokio::time::timeout(ANSWER_WAIT, rx).await {
             Ok(Ok(r)) => r,
             Ok(Err(_)) => Err(RexError::local("connection lost")),
-            Err(_) => {
-                if let Some(l) = self.live.lock().unwrap().as_mut() {
-                    l.pending.remove(&id);
-                }
-                Err(RexError::local(format!("{method} timed out")))
-            }
+            Err(_) => Err(RexError::local(format!("{method} timed out"))),
         }
     }
 
@@ -236,7 +247,7 @@ impl Conn {
     pub fn attach(&self, ws: Ws, max_message: usize) -> Attached {
         let (mut sink, stream) = ws.split();
         let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
-        *self.live.lock().unwrap() = Some(Live { out: tx, pending: HashMap::new(), next_id: 0, max_message });
+        *self.live.lock().unwrap() = Some(Live { out: tx, pending: HashMap::new(), max_message });
         let writer = tokio::spawn(async move {
             while let Some(m) = rx.recv().await {
                 let closing = matches!(m, Message::Close(_));
@@ -319,5 +330,33 @@ mod tests {
             Os::Windows => "windows",
         };
         assert_eq!(me.platform, platform);
+    }
+
+    #[tokio::test]
+    async fn a_call_nobody_waits_for_any_more_leaves_nothing_behind() {
+        use futures_util::FutureExt;
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        let open = || async {
+            let (near, far) = tokio::io::duplex(1 << 16);
+            let near: Box<dyn Io> = Box::new(near);
+            (WebSocketStream::from_raw_socket(near, Role::Client, None).await, far)
+        };
+        let conn = Conn::default();
+        let waiting = || conn.live.lock().unwrap().as_ref().unwrap().pending.len();
+        let (ws, _far) = open().await;
+        let _first = conn.attach(ws, LEAST_MESSAGE);
+        let mut old = Box::pin(conn.call("a", Value::Null));
+        let mut given_up = Box::pin(conn.call("b", Value::Null));
+        assert!((&mut old).now_or_never().is_none() && (&mut given_up).now_or_never().is_none());
+        assert_eq!(waiting(), 2);
+        drop(given_up);
+        assert_eq!(waiting(), 1);
+        // One of an earlier connection takes no call of this one with it.
+        let (ws, _far) = open().await;
+        let _second = conn.attach(ws, LEAST_MESSAGE);
+        let mut new = Box::pin(conn.call("a", Value::Null));
+        assert!((&mut new).now_or_never().is_none());
+        drop(old);
+        assert_eq!(waiting(), 1);
     }
 }

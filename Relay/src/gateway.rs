@@ -5,6 +5,7 @@
 use crate::devices::Device;
 use crate::info;
 use crate::net::{Exchange, Url};
+use crate::policy::PushCategory;
 use crate::presence::{lease_outcome, LeaseAnswer};
 use crate::push::PushMessage;
 use crate::util::{now, Json};
@@ -38,6 +39,9 @@ pub enum SendResult {
     /// The push did not get through for a reason that may pass: no network, no answer in time,
     /// a fault at the gateway or at Apple.
     Lost(Loss),
+    /// 400 to a finish that names its report: an older gateway doesn't know that. The relay sends
+    /// it once more without, if the agent is still finished (`Relay::send_one`).
+    Unnamed,
     /// The push was refused for what it is. Sending it again would bring the same answer.
     Failed(String),
 }
@@ -224,11 +228,12 @@ static PLAIN_AGAIN_LOGGED: AtomicBool = AtomicBool::new(false);
 /// names its wait and gets a 400, since a gateway refuses a push with a field it doesn't know:
 ///
 /// 1. with `at`, it goes once more without it, and keeps its actions unless its record has no
-///    name (`PushMessage::without_at`). A finish that names its report goes as `AGENT_DONE` then,
-///    which every gateway takes;
+///    name (`PushMessage::without_at`);
 /// 2. refused again, or without `at` from the start, it goes once more as the question every
 ///    gateway takes, without `record`, `fp` and the category with actions. The phone then
 ///    shows it with no actions, which is better than not at all.
+///
+/// A finish that names its report and gets a 400 is the relay's to send again (`Unnamed`).
 ///
 /// So one send is three requests at most, and whatever the last one brings stands.
 async fn post(m: &PushMessage, d: &Device) -> SendResult {
@@ -236,6 +241,9 @@ async fn post(m: &PushMessage, d: &Device) -> SendResult {
     if status == Some(400) && m.wait.as_ref().is_some_and(|w| w.at.is_some()) {
         if !UNTIMED_AGAIN_LOGGED.swap(true, Ordering::Relaxed) {
             info!("the gateway refused a push that names its report (400): sending such pushes again without that");
+        }
+        if m.category == PushCategory::Done {
+            return SendResult::Unnamed;
         }
         let untimed = m.without_at();
         (status, result) = post_once(&untimed, d).await;
@@ -282,7 +290,7 @@ async fn post_once(m: &PushMessage, d: &Device) -> (Option<u16>, SendResult) {
 mod tests {
     use super::*;
     use crate::net::testing::{canned, serve, Canned};
-    use crate::policy::{BlockRef, PushCategory, PushIntent};
+    use crate::policy::{BlockRef, PushIntent};
     use crate::push::BlockContext;
 
     const SECRET: &str = "S3cr3tS3cr3tS3cr3tS3cr3tS3cr3tS3cr3tS3cr3t0";
@@ -452,7 +460,7 @@ mod tests {
     const TIME: &str = "2026-12-26T10:00:00.123456Z";
 
     #[tokio::test]
-    async fn a_gateway_that_does_not_know_a_finishs_category_gets_the_push_every_gateway_takes() {
+    async fn a_finish_refused_for_naming_its_report_is_the_relays_to_send_again() {
         let mut i = PushIntent::new(PushCategory::Done, BlockRef { server: "https://rex.example.ts.net".into(), session_id: "session:s1".into(), block_id: "block:01a1-b1".into() });
         i.state = Some("done".into());
         i.record_id = Some("claude".into());
@@ -461,7 +469,8 @@ mod tests {
         let m = PushMessage::compose(&i, &BlockContext::default());
         let (base, seen) = serve(vec![canned(400, r#"{"error":"invalid_request"}"#), canned(200, "{}")]).await;
         let d = Device { push_version: crate::push::FINISH_REPLIES, ..phone(&base) };
-        assert_eq!(Sender::Gateway.send(&m, &d).await, SendResult::Sent(None));
+        assert_eq!(Sender::Gateway.send(&m, &d).await, SendResult::Unnamed);
+        assert_eq!(Sender::Gateway.send(&m.without_wait(), &d).await, SendResult::Sent(None));
         let payloads: Vec<Value> = seen.lock().unwrap().iter().map(|q| serde_json::from_slice::<Value>(&q.body).unwrap()["payload"].clone()).collect();
         assert_eq!(payloads, [m.payload(), m.without_wait().payload()]);
         assert_eq!((&payloads[0]["aps"]["category"], &payloads[1]["aps"]["category"]), (&json!("AGENT_DONE_ACT"), &json!("AGENT_DONE")));
