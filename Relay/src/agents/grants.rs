@@ -205,6 +205,7 @@ mod tests {
             move || sweep(&dir, 50.0, 100.0 + CODE_LIFETIME)
         });
         std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!is_empty(&dir), "it waits for whoever has the lock");
         let new = json!({"for": CODE_FOR, "code": CODE, "made": 99.0 + CODE_LIFETIME});
         crate::platform::write_private(&dir.join(CODE_FILE), new.to_string().as_bytes()).unwrap();
         drop(lock);
