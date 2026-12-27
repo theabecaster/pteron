@@ -87,9 +87,10 @@ The user decides: nothing is sorted, colored or chosen for them.
 - The counts are the app's own. While a computer's states aren't known there is no line, never "No
   agents working".
 - "Busy" is its Beacon's word (`ComputerReadings`). It joins a line that is there and never makes
-  one, so no row moves when it comes. It is asked for when the sidebar or New Task comes into view,
-  when a computer connects, and when the menu opens, if it was last asked over 60 s ago,
-  answered or not; an answer over 5 minutes old isn't shown.
+  one, so no row gets a line when it comes (at the largest text sizes a long one may wrap). It is
+  asked for when the sidebar or New Task comes into view, when a computer connects, and when the
+  menu opens, if it was last asked over 60 s ago, answered or not; an answer over 5 minutes old
+  isn't shown.
 
 ## Agents mode
 
