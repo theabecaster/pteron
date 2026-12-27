@@ -5,9 +5,10 @@
 //!
 //! A turn begins with a `working` that came after the agent was seen at rest. One whose start or
 //! end came late, that has nothing taken down at its start before it ended, or during which the
-//! clock was set, is no turn here: its times prove nothing.
+//! clock was set, is no turn here: its times prove nothing. Neither is one beside which another
+//! pane had the same session open, or an agent of the same kind at work whose session isn't known.
 
-use super::{Clock, Seen};
+use super::{Agent, Clock, Seen};
 use crate::policy::StatusReport;
 use std::collections::HashMap;
 
@@ -41,16 +42,29 @@ enum State {
 
 struct Record {
     state: State,
+    agent: Option<Agent>,
     /// The number of the last look at it, so that what was found is not noted for a later turn.
     look: u64,
-    /// What there was of it at the last look that found it.
+    /// That look has not ended.
+    looking: bool,
+    /// What there was of it at the last look that ended. None: its session isn't known.
     open: Option<Seen>,
-    /// The others there were during its turn, once its start is known only those with its session.
-    others: Vec<Seen>,
+    /// Another pane had its session open during its turn or since, or may have had.
+    shared: bool,
+}
+
+impl Record {
+    fn is_unknown_at_work(&self) -> bool {
+        matches!(self.state, State::Working { .. } | State::Busy) && !self.looking && self.open.is_none()
+    }
 }
 
 /// An agent's record: its server, pane and id.
 type Key = (String, String, String);
+
+fn is_same_pane(a: &Key, b: &Key) -> bool {
+    (&a.0, &a.1) == (&b.0, &b.1)
+}
 
 fn key(server: &str, block: &str, record: &str) -> Key {
     (server.into(), block.into(), record.into())
@@ -81,7 +95,8 @@ impl Turns {
         let ahead = self.is_ahead(now);
         let told = rep.told.filter(|t| ahead && (now.wall - t).abs() <= LATE).map(|t| now.at(t));
         let at = rep.at.clone().filter(|at| !at.is_empty());
-        let (before, mut look, open, mut others) = self.records.remove(&key).map_or((None, 0, None, vec![]), |r| (Some(r.state), r.look, r.open, r.others));
+        let agent = rep.app.as_deref().and_then(Agent::named);
+        let (before, mut look, mut looking, open, mut shared) = self.records.remove(&key).map_or((None, 0, false, None, false), |r| (Some(r.state), r.look, r.looking, r.open, r.shared));
         let (state, looks) = match (rep.state.as_str(), before, told) {
             // A question and its answer are part of the turn.
             ("working" | "blocked", Some(same @ (State::Working { .. } | State::Busy)), _) => (same, false),
@@ -98,46 +113,72 @@ impl Turns {
         };
         if looks {
             self.looks += 1;
-            look = self.looks;
+            (look, looking) = (self.looks, true);
             if matches!(state, State::Working { .. }) {
-                others = self.records.values().filter_map(|r| r.open.clone()).collect();
+                shared = self.records.iter().any(|(k, r)| r.agent == agent && !is_same_pane(k, &key) && r.is_unknown_at_work());
             }
         }
-        self.records.insert(key, Record { state, look, open, others });
+        self.records.insert(key, Record { state, agent, look, looking, open, shared });
         looks.then_some(look)
     }
 
-    /// Notes what was taken down at `look`, if that is still the last one at the agent.
-    pub fn seen(&mut self, server: &str, block: &str, record: &str, look: u64, seen: Seen) {
+    /// Notes what was taken down at `look`, if that is still the last one at the agent. None: it
+    /// could not be told, or was not looked up.
+    pub fn seen(&mut self, server: &str, block: &str, record: &str, look: u64, seen: Option<Seen>) {
         let key = key(server, block, record);
-        let Some(record) = self.records.get_mut(&key).filter(|r| r.look == look) else { return };
-        if let State::Working { start: slot @ None, .. } | State::Done { end: slot @ None, .. } = &mut record.state {
-            *slot = Some(seen.clone());
+        if self.records.get(&key).is_none_or(|r| r.look != look) {
+            return;
         }
-        record.open = Some(seen.clone());
-        for (_, other) in self.records.iter_mut().filter(|(k, _)| **k != key) {
-            let counts = match &other.state {
-                State::Working { start: None, .. } => true,
-                State::Working { start: Some(start), .. } | State::Done { start, .. } => start.shares_session(&seen) && !other.others.iter().any(|o| start.shares_session(o)),
-                State::Resting | State::Busy => false,
+        let Some(mut this) = self.records.remove(&key) else { return };
+        this.looking = false;
+        if let State::Working { start: slot @ None, .. } | State::Done { end: slot @ None, .. } = &mut this.state {
+            slot.clone_from(&seen);
+        }
+        let before = std::mem::replace(&mut this.open, seen);
+        if let State::Working { start: Some(start), .. } | State::Done { start, .. } = &this.state {
+            this.shared |= self.records.values().filter_map(|r| r.open.as_ref()).any(|o| o.shares_session(start));
+        }
+        self.void(&key, this.agent, |elsewhere, start| match (&this.open, start) {
+            (None, _) => elsewhere,
+            (Some(open), Some(start)) => open.shares_session(start),
+            // It had another session open until now, which may turn out to be that turn's.
+            (Some(open), None) => elsewhere && before.as_ref().is_some_and(|b| b.session != open.session),
+        });
+        self.records.insert(key, this);
+    }
+
+    /// Marks the turns of the other agents of this kind that `is_shared` picks, by whether they are
+    /// in another pane than `key` and what is known of their start.
+    fn void(&mut self, key: &Key, agent: Option<Agent>, is_shared: impl Fn(bool, Option<&Seen>) -> bool) {
+        for (k, r) in self.records.iter_mut().filter(|(k, r)| *k != key && r.agent == agent) {
+            let start = match &r.state {
+                State::Working { start, .. } => start.as_ref(),
+                State::Done { start, .. } => Some(start),
+                State::Resting | State::Busy => continue,
             };
-            if counts {
-                other.others.push(seen.clone());
-            }
+            r.shared |= is_shared(!is_same_pane(k, key), start);
+        }
+    }
+
+    /// Those agents are gone. A turn that can't be held against their session any more is void.
+    fn leave(&mut self, is_gone: impl Fn(&Key) -> bool) {
+        let gone: Vec<(Key, Record)> = self.records.extract_if(|k, _| is_gone(k)).collect();
+        for (key, r) in gone {
+            self.void(&key, r.agent, |elsewhere, start| elsewhere && (r.looking || (r.open.is_some() && start.is_none())));
         }
     }
 
     pub fn removed(&mut self, server: &str, block: &str, ids: &[String]) {
-        self.records.retain(|(s, b, id), _| s != server || b != block || !ids.contains(id));
+        self.leave(|(s, b, id)| s == server && b == block && ids.contains(id));
     }
 
     pub fn closed(&mut self, server: &str, block: &str) {
-        self.records.retain(|(s, b, _), _| s != server || b != block);
+        self.leave(|(s, b, _)| s == server && b == block);
     }
 
     /// The connection to `server` ended: what happens now goes unheard.
     pub fn lost(&mut self, server: &str) {
-        self.records.retain(|(s, ..), _| s != server);
+        self.leave(|(s, ..)| s == server);
     }
 
     /// When the turn was heard to end that the report of the time `at` ended, while it is the
@@ -150,21 +191,23 @@ impl Turns {
     }
 
     /// That turn, when what was taken down of it at its start was still so at its end, by a
-    /// process older than it, the clock was not set since, and no other pane had the same session
-    /// open since it began: its answers go into the same file.
-    pub fn whole(&mut self, server: &str, block: &str, record: &str, at: &str, now: Clock) -> Option<Whole> {
+    /// process older than it, the clock was not set since, it began after `since` (`Grant::since`),
+    /// and no other pane had the same session open since it began, or may have: its answers go into
+    /// the same file.
+    pub fn whole(&mut self, server: &str, block: &str, record: &str, at: &str, since: f64, now: Clock) -> Option<Whole> {
         let ahead = self.is_ahead(now);
-        let Record { state, others, .. } = self.records.get(&key(server, block, record))?;
+        let key = key(server, block, record);
+        let Record { state, agent, shared, .. } = self.records.get(&key)?;
         let State::Done { turn, at: told, began, start, end: Some(end), .. } = state else { return None };
-        let shared = others.iter().any(|o| o.shares_session(start));
-        let fine = ahead && told == at && start.became(end) && start.is_older_than(began) && now.ran_since(began) && !shared;
+        let shared = *shared || self.records.iter().any(|(k, r)| r.looking && r.agent == *agent && !is_same_pane(k, &key));
+        let fine = ahead && told == at && began.boot > since && start.became(end) && start.is_older_than(began) && now.ran_since(began) && !shared;
         fine.then(|| Whole { turn: *turn, start: start.clone(), end: end.clone() })
     }
 
     /// Whether everything that is to be taken down of the turns has been.
     #[cfg(test)]
     pub fn settled(&self) -> bool {
-        self.records.values().all(|r| !matches!(r.state, State::Working { start: None, .. } | State::Done { end: None, .. }))
+        self.records.values().all(|r| !r.looking)
     }
 }
 
@@ -190,7 +233,7 @@ mod tests {
     /// The report comes at once, and what there is of the agent is taken down.
     fn say_of(turns: &mut Turns, block: &str, state: &str, s: f64, what: Seen) {
         if let Some(look) = turns.heard("server", block, &report(state, s), clock(s, 0.0)) {
-            turns.seen("server", block, "", look, what);
+            turns.seen("server", block, "", look, Some(what));
         }
     }
 
@@ -206,9 +249,14 @@ mod tests {
     }
 
     fn whole(turns: &mut Turns, s: f64) -> Option<(f64, f64)> {
+        whole_since(turns, s, 0.0)
+    }
+
+    /// For a phone that was allowed at `since` of the clock that nobody can set.
+    fn whole_since(turns: &mut Turns, s: f64, since: f64) -> Option<(f64, f64)> {
         let start = clock(0.0, 0.0).wall;
         let of = |t: f64| ((t - start) * 1000.0).round() / 1000.0;
-        turns.whole("server", "block:1", "", &time(s), clock(s + 1.0, 0.0)).map(|w| (of(w.turn.began), of(w.turn.ended)))
+        turns.whole("server", "block:1", "", &time(s), since, clock(s + 1.0, 0.0)).map(|w| (of(w.turn.began), of(w.turn.ended)))
     }
 
     #[test]
@@ -272,11 +320,11 @@ mod tests {
         for (state, s, set) in reports {
             // Rex reads the same clock.
             if let Some(look) = t.heard("server", "block:1", &report(state, s + set), clock(*s, *set)) {
-                t.seen("server", "block:1", "", look, seen("a", 500));
+                t.seen("server", "block:1", "", look, Some(seen("a", 500)));
             }
         }
         let (_, s, set) = reports[reports.len() - 1];
-        t.whole("server", "block:1", "", &time(s + set), clock(s + 1.0, asked)).is_some()
+        t.whole("server", "block:1", "", &time(s + set), 0.0, clock(s + 1.0, asked)).is_some()
     }
 
     #[test]
@@ -304,10 +352,10 @@ mod tests {
             let mut t = resting();
             for (state, s, late) in [("working", 1.0, began), ("working", 4.0, 0.0), ("done", 5.0, ended)] {
                 if let Some(look) = t.heard("server", "block:1", &report(state, s), clock(s + late, 0.0)) {
-                    t.seen("server", "block:1", "", look, seen("a", 500));
+                    t.seen("server", "block:1", "", look, Some(seen("a", 500)));
                 }
             }
-            assert_eq!(t.whole("server", "block:1", "", &time(5.0), clock(8.0, 0.0)).is_some(), fine, "{began} {ended}");
+            assert_eq!(t.whole("server", "block:1", "", &time(5.0), 0.0, clock(8.0, 0.0)).is_some(), fine, "{began} {ended}");
         }
     }
 
@@ -317,9 +365,7 @@ mod tests {
             let mut t = resting();
             for (state, s, what) in [("working", 1.0, start), ("done", 5.0, end)] {
                 let look = t.heard("server", "block:1", &report(state, s), clock(s, 0.0));
-                if let (Some(look), Some(what)) = (look, what) {
-                    t.seen("server", "block:1", "", look, what);
-                }
+                t.seen("server", "block:1", "", look.unwrap(), what);
             }
             whole(&mut t, 5.0).is_some()
         };
@@ -333,7 +379,7 @@ mod tests {
         let first = t.heard("server", "block:1", &report("working", 1.0), clock(1.0, 0.0)).unwrap();
         t.heard("server", "block:1", &report("idle", 2.0), clock(2.0, 0.0));
         t.heard("server", "block:1", &report("working", 3.0), clock(3.0, 0.0)).unwrap();
-        t.seen("server", "block:1", "", first, seen("a", 500));
+        t.seen("server", "block:1", "", first, Some(seen("a", 500)));
         assert!(!t.settled());
     }
 
@@ -388,12 +434,70 @@ mod tests {
             if !before {
                 gone(&mut t);
             }
-            t.seen("server", "block:1", "", look, seen("a", 500));
+            t.seen("server", "block:1", "", look, Some(seen("a", 500)));
             say(&mut t, "done", 6.0);
             assert_eq!(whole(&mut t, 6.0).is_some(), before);
             // The next turn has it for itself.
             [("working", 8.0), ("done", 9.0)].into_iter().for_each(|(state, s)| say(&mut t, state, s));
             assert!(whole(&mut t, 9.0).is_some());
         }
+    }
+
+    /// Block 2 is at work, and no look tells its session.
+    #[test]
+    fn a_turn_beside_an_agent_whose_session_is_not_known_has_no_answer() {
+        let of = |app: &str, state: &str, s: f64| StatusReport { app: Some(app.into()), ..report(state, s) };
+        // What comes of the look at block 2 when it works from `s` on.
+        let other = |t: &mut Turns, app: &str, s: f64, found: Option<Option<Seen>>| {
+            let look = t.heard("server", "block:2", &of(app, "working", s), clock(s, 0.0)).unwrap();
+            if let Some(found) = found {
+                t.seen("server", "block:2", "", look, found);
+            }
+        };
+        let turn = |app: &str, other_at: f64, found: Option<Option<Seen>>, then: &dyn Fn(&mut Turns)| {
+            let mut t = resting();
+            if other_at < 3.0 {
+                other(&mut t, app, other_at, found.clone());
+            }
+            say(&mut t, "working", 3.0);
+            if other_at > 3.0 {
+                other(&mut t, app, other_at, found);
+            }
+            then(&mut t);
+            say(&mut t, "done", 6.0);
+            whole(&mut t, 6.0).is_some()
+        };
+        let nothing = |_: &mut Turns| {};
+        for at in [1.0, 4.0] {
+            assert!(turn("claude", at, Some(Some(seen("b", 600))), &nothing));
+            assert!(!turn("claude", at, Some(None), &nothing), "{at}: it was not found, or not looked up");
+            assert!(turn("codex", at, Some(None), &nothing), "{at}: another kind of agent");
+            assert!(!turn("claude", at, None, &nothing), "{at}: it is still looked at");
+            // It stays so when the other is gone.
+            assert!(!turn("claude", at, Some(None), &|t| t.closed("server", "block:2")));
+            assert!(!turn("claude", at, None, &|t| t.closed("server", "block:2")));
+        }
+        // The next turn, once the other is at rest.
+        let mut t = resting();
+        other(&mut t, "claude", 1.0, Some(None));
+        t.heard("server", "block:2", &report("idle", 2.0), clock(2.0, 0.0));
+        [("working", 3.0), ("done", 4.0)].into_iter().for_each(|(state, s)| say(&mut t, state, s));
+        assert!(whole(&mut t, 4.0).is_some());
+        // One in the same pane is no other pane's.
+        let mut t = resting();
+        let mut helper = report("working", 2.0);
+        helper.record_id = "helper".into();
+        let look = t.heard("server", "block:1", &helper, clock(2.0, 0.0)).unwrap();
+        t.seen("server", "block:1", "helper", look, None);
+        [("working", 3.0), ("done", 4.0)].into_iter().for_each(|(state, s)| say(&mut t, state, s));
+        assert!(whole(&mut t, 4.0).is_some());
+    }
+
+    #[test]
+    fn a_phone_gets_only_turns_that_began_after_it_was_allowed() {
+        let mut t = resting();
+        [("working", 3.0), ("done", 6.0)].into_iter().for_each(|(state, s)| say(&mut t, state, s));
+        let allowed = |t: &mut Turns, s: f64| whole_since(t, 6.0, clock(s, 0.0).boot).is_some();
+        assert!(allowed(&mut t, 2.9) && !allowed(&mut t, 3.1) && !allowed(&mut t, 6.5));
     }
 }

@@ -10,12 +10,13 @@
 //! 2. The agent's process is known, runs in that pane on this computer, and has the session open
 //!    (session.rs). All of that is taken down when the turn begins (`Seen`), and is the same
 //!    when it ends, and before and after the file is read. The process is older than the turn, and
-//!    no other pane had the session open since the turn began.
+//!    no other pane had the session open since the turn began, or may have had it.
 //! 3. The newest turn in the file ended well, with an answer that was not in the file when the
 //!    turn began, and that was written between those two times and right before the second
 //!    (`fits`, read.rs). A turn whose rows have not reached the file has none.
 //!
-//! While no phone is allowed, nothing is looked at. Then the file is only found and measured
+//! While no phone is allowed, nothing is looked at, and a phone gets no turn that began before it
+//! was. Then the file is only found and measured
 //! when a turn begins and ends, and read when a phone asks. The answer goes into the reply and
 //! nowhere else: it is not kept, and the log has only how a request ended. All of it is done on
 //! threads of its own, for a limited time.
@@ -75,6 +76,11 @@ pub enum Agent {
 
 impl Agent {
     const ALL: [Agent; 4] = [Agent::Claude, Agent::Codex, Agent::Pi, Agent::Qwen];
+
+    /// The one with that name, if its answers can be read here.
+    fn named(app: &str) -> Option<Agent> {
+        Agent::ALL.into_iter().find(|a| a.is_here() && a.app() == app)
+    }
 
     /// What it calls itself in its status record.
     fn app(self) -> &'static str {
@@ -230,7 +236,7 @@ impl Agents {
     }
 
     /// Takes down what there is of the agent in a pane at `number` (`Turns::heard`): at work, or,
-    /// with `at`, done since the report of that time.
+    /// with `at`, done since the report of that time. That nothing was found is noted too.
     pub async fn look(&self, conn: &Conn, sense: Arc<dyn Sense>, server: &str, ask: &Ask, number: u64) {
         let until = Instant::now() + LOOK;
         let seen = async {
@@ -243,24 +249,24 @@ impl Agents {
             .await
             .ok()?
         };
-        if let Ok(Some(seen)) = tokio::time::timeout(LOOK, seen).await {
-            self.turns.lock().unwrap().seen(server, &ask.block, &ask.record, number, seen);
-        }
+        let seen = tokio::time::timeout(LOOK, seen).await.ok().flatten();
+        self.turns.lock().unwrap().seen(server, &ask.block, &ask.record, number, seen);
     }
 
     /// The answer of the turn that a phone asks about, with whether it was cut. `conn` is the
-    /// pane's server `server`, which has to be this computer's.
-    pub async fn answer(&self, conn: &Conn, sense: Arc<dyn Sense>, server: &str, ask: &Ask) -> Answer<Value> {
+    /// pane's server `server`, which has to be this computer's. `since` is that of the phone's
+    /// grant.
+    pub async fn answer(&self, conn: &Conn, sense: Arc<dyn Sense>, server: &str, ask: &Ask, since: f64) -> Answer<Value> {
         let reading = self.reading.clone().try_lock_owned().map_err(|_| Refusal::Busy)?;
-        tokio::time::timeout(WAIT, self.read(conn, sense, server, ask, reading)).await.unwrap_or(Err(Refusal::NotAvailable))
+        tokio::time::timeout(WAIT, self.read(conn, sense, server, ask, since, reading)).await.unwrap_or(Err(Refusal::NotAvailable))
     }
 
-    async fn read(&self, conn: &Conn, sense: Arc<dyn Sense>, server: &str, ask: &Ask, reading: OwnedMutexGuard<()>) -> Answer<Value> {
+    async fn read(&self, conn: &Conn, sense: Arc<dyn Sense>, server: &str, ask: &Ask, since: f64, reading: OwnedMutexGuard<()>) -> Answer<Value> {
         let before = Pane::look(conn, ask).await?;
         let ended = self.turns.lock().unwrap().ended(server, &ask.block, &ask.record, &ask.at).ok_or(Refusal::NotAvailable)?;
         let age = Clock::now().boot - ended.boot;
         tokio::time::sleep(Duration::from_secs_f64((SETTLE - age).clamp(0.0, SETTLE))).await;
-        let whole = || self.turns.lock().unwrap().whole(server, &ask.block, &ask.record, &ask.at, Clock::now());
+        let whole = || self.turns.lock().unwrap().whole(server, &ask.block, &ask.record, &ask.at, since, Clock::now());
         let turn = whole().ok_or(Refusal::NotAvailable)?;
         let (home, pane, seen) = (self.home.clone(), before.clone(), turn.clone());
         let now = Instant::now();
@@ -355,7 +361,7 @@ impl Pane {
         let records = status.arr("records");
         let record = records.iter().find(|r| r.str("id").unwrap_or("") == ask.record).ok_or(Refusal::NotAvailable)?;
         let app = record.str("effective_app").or_else(|| record.str("app")).unwrap_or("");
-        let agent = Agent::ALL.into_iter().find(|a| a.is_here() && a.app() == app).ok_or(Refusal::NotSupported)?;
+        let agent = Agent::named(app).ok_or(Refusal::NotSupported)?;
         let state = record.str("state").unwrap_or("");
         let as_asked = if ask.at.is_empty() { ["working", "blocked"].contains(&state) } else { state == "done" && record.str("updated_at") == Some(&ask.at) };
         if !as_asked {

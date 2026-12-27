@@ -41,9 +41,18 @@ pub struct Grant {
     /// The public half of the phone's key, base64.
     pub key: String,
     pub allows: Vec<String>,
+    /// When it began to count (`platform::since_boot`): only a turn that began after it is this
+    /// phone's to read. In memory only; one out of the file counts from when it was read.
+    #[serde(skip, default = "crate::platform::since_boot")]
+    pub since: f64,
 }
 
 impl Grant {
+    /// One that counts from now.
+    pub fn new(key: &str, allows: Vec<String>) -> Grant {
+        Grant { key: key.into(), allows, since: crate::platform::since_boot() }
+    }
+
     /// Whether the phone's key made `signature` over `message`.
     pub fn signed(&self, message: &str, signature: &str) -> bool {
         let Some((key, signature)) = base64_decode(&self.key).zip(base64_decode(signature)) else { return false };
@@ -248,7 +257,7 @@ mod tests {
     #[test]
     fn a_grant_answers_to_its_own_key() {
         let (mine, thief) = (Phone::new(1), Phone::new(2));
-        let grant = Grant { key: mine.key(), allows: vec![ANSWERS.into()] };
+        let grant = Grant::new(&mine.key(), vec![ANSWERS.into()]);
         assert!(grant.signed("m", &mine.sign("m")));
         assert!(!grant.signed("m", &thief.sign("m")) && !grant.signed("n", &mine.sign("m")) && !grant.signed("m", ""));
     }

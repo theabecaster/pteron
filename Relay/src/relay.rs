@@ -1212,9 +1212,10 @@ impl Relay {
     }
 
     /// Has what there is of an agent taken down (`Turns::heard`), while a phone may ask for its
-    /// answer.
+    /// answer. Otherwise it is noted that nobody looked.
     fn look_at_agent(self: &Arc<Self>, s: &Arc<Server>, b: &BlockRef, rep: &StatusReport, number: u64) {
         if !self.store().devices.iter().any(|d| d.allows(grants::ANSWERS)) {
+            self.agents.turns.lock().unwrap().seen(&s.key(), &b.block_id, &rep.record_id, number, None);
             return;
         }
         let at = rep.at.clone().filter(|_| rep.state == "done").unwrap_or_default();
@@ -2055,11 +2056,11 @@ impl Relay {
         let opened = tokio::task::spawn_blocking(move || sealed.is_some_and(|m| grants::unseal(&state_dir, &m, &seal, started, crate::platform::since_boot()))).await;
         let mut store = self.store();
         // Not for a phone that was registered, unregistered or taken its grant meanwhile.
-        if !opened.unwrap_or(false) || store.get(&device.device_id).is_none_or(|d| d.change != device.change) {
+        let same = opened.unwrap_or(false) && store.get(&device.device_id).is_some_and(|d| d.change == device.change);
+        if !same || !store.allow(&device.device_id, Some(grants::Grant::new(key, allows.clone()))).map_err(|_| not_saved())? {
             info!("allow_agents from {who}: not_allowed");
             return Err(error("not_allowed", "The code from this computer didn't match, or it is too old. Try again."));
         }
-        store.allow(&device.device_id, Some(grants::Grant { key: key.into(), allows: allows.clone() })).map_err(|_| not_saved())?;
         info!("{who} may now ask for: {}", allows.join(", "));
         Ok(json!({"allowed": allows}))
     }
@@ -2086,15 +2087,18 @@ impl Relay {
             error("not_allowed", "This iPhone isn't allowed to read answers on this computer.")
         };
         let message = grants::answer_message(&ask, grants::Ends { helper: &helper, requester: &requester.client_id });
-        let signed = |m: String| device.grant.as_ref().is_some_and(|g| g.signed(&m, args.str("signature").unwrap_or("")));
-        if !device.allows(grants::ANSWERS) || !message.is_some_and(signed) {
+        let signed = |g: &&grants::Grant| message.is_some_and(|m| g.signed(&m, args.str("signature").unwrap_or("")));
+        let Some(grant) = device.grant.as_ref().filter(|_| device.allows(grants::ANSWERS)).filter(signed) else {
             return Err(not_allowed());
-        }
+        };
         let connection = s.st.lock().unwrap().connection;
-        let mut answer = self.agents.answer(&s.conn, self.sense.clone(), &s.key(), &ask).await;
+        let mut answer = self.agents.answer(&s.conn, self.sense.clone(), &s.key(), &ask, grant.since).await;
         // What was allowed, and what Beacon saw, may have ended while the file was read.
-        if self.own_device(requester, identity).is_none_or(|d| d.grant != device.grant) {
-            return Err(not_allowed());
+        match self.own_device(requester, identity) {
+            Some(d) if d.grant == device.grant => {}
+            // Allowed anew, or read from the file again: from now on.
+            Some(d) if d.allows(grants::ANSWERS) => answer = Err(agents::Refusal::NotAvailable),
+            _ => return Err(not_allowed()),
         }
         if answer.is_ok() && s.st.lock().unwrap().connection != connection {
             answer = Err(agents::Refusal::NotAvailable);
@@ -8631,6 +8635,8 @@ mod tests {
             let alex = app("a1b2c3d4", Some(ALEX));
             let reply = self.r.act(&self.r.servers[0], "allow_agents", &self.allow(&alex, &self.key, grants::testing::CODE), &alex).await.0;
             assert_eq!(reply, Ok(json!({"allowed": ["answers"]})));
+            // Rex tells times in milliseconds: the next turn begins after this one.
+            a_moment().await;
             self
         }
 
@@ -8836,6 +8842,51 @@ mod tests {
         assert_eq!(d.answer(now()).await, "not_allowed");
         d.allowed().await;
         assert_eq!(during(&|| assert!(d.r.store().allow("a1b2c3d4", None).unwrap())).await, "not_allowed");
+        d.end().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_phone_reads_no_turn_from_before_it_was_allowed() {
+        let d = Desk::new("since").await;
+        d.allowed().await;
+        let one = d.turn("One").await;
+        // Another phone is allowed now, with a key of its own.
+        let (r, s) = (&d.r, &d.r.servers[0]);
+        let (alex, second, key) = (app("a1b2c3d4", Some(ALEX)), app("b1b2c3d4", Some(ALEX)), grants::testing::Phone::new(2));
+        grants::store_code(&d.dir, grants::testing::CODE, crate::platform::since_boot()).unwrap();
+        assert!(r.act(s, "allow_agents", &d.allow(&second, &key, grants::testing::CODE), &second).await.0.is_ok());
+        assert_eq!(code(r, s, "last_answer", &second, &d.asks(one, &second, &key)).await, "not_available");
+        // The first one registers again as it does with each connection, and keeps what it had.
+        r.store().register(phone("a1b2c3d4", GATEWAY)).unwrap();
+        assert_eq!(d.answer(one).await, "One");
+        // Then it is taken back and allowed again, while the other one's stays.
+        assert!(r.revoke_agents(&alex, ALEX).is_ok());
+        d.allowed().await;
+        assert_eq!(d.answer(one).await, "not_available");
+        let two = d.turn("Two").await;
+        assert_eq!(d.answer(two).await, "Two");
+        assert_eq!(r.act(s, "last_answer", &d.asks(two, &second, &key), &second).await.0.unwrap()["text"], "Two");
+        d.end().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_agent_at_work_since_before_a_phone_was_allowed_leaves_the_turns_beside_it_without_an_answer() {
+        let d = Desk::new("beside").await;
+        let other = async |state: &str| {
+            d.rex.tell("block:2", json!({"id": "claude", "state": state, "app": "claude", "updated_at": precisely(now()), "owner": {"pid": 4300, "name": "2.1.0"}}));
+            a_moment().await;
+        };
+        other("working").await;
+        d.allowed().await;
+        other("working").await;
+        let beside = d.turn("Perhaps the other's").await;
+        assert_eq!(d.answer(beside).await, "not_available");
+        other("idle").await;
+        assert_eq!(d.answer(beside).await, "not_available", "it stays so");
+        let alone = d.turn("Its own").await;
+        assert_eq!(d.answer(alone).await, "Its own");
         d.end().await;
     }
 
