@@ -1,4 +1,5 @@
 import Network
+import PencilKit
 import WebKit
 import XCTest
 @testable import Pteron
@@ -258,6 +259,9 @@ final class PageServer: @unchecked Sendable {
         }
     }
 
+    /// The colour of a row of `/marks`.
+    static func marks(_ row: Int) -> [Int] { [row * 8, 255 - row * 8, row % 3 * 100] }
+
     private static func answer(_ path: String, authorized: Bool) -> Data {
         func reply(_ status: String, _ headers: [String], _ body: String) -> Data {
             let lines = ["HTTP/1.1 \(status)", "Content-Length: \(body.utf8.count)", "Connection: close"] + headers
@@ -268,6 +272,11 @@ final class PageServer: @unchecked Sendable {
         case "/file": return reply("200 OK", ["Content-Type: text/plain", "Content-Disposition: attachment; filename=\"notes.txt\""], "notes")
         case "/secret" where !authorized: return reply("401 Unauthorized", ["WWW-Authenticate: Basic realm=\"Staging\""], "")
         case "/secret": return reply("200 OK", html, "<title>Secret</title>in")
+        case "/marks":
+            // Rows of 100 points, each of its own colour on the left half and black on the right.
+            let rows = (0..<30).map { i in "<div style=\"background:linear-gradient(to right,rgb(\(marks(i).map(String.init).joined(separator: ","))) 50%,#000 50%)\"></div>" }
+            return reply("200 OK", html, "<meta name=viewport content=\"width=device-width,initial-scale=1\"><title>Marks</title>"
+                + "<style>body{margin:0}div{height:100px}</style>" + rows.joined())
         case "/second": return reply("200 OK", html, "<title>Second</title>two")
         default: return reply("200 OK", html, "<title>Fixture page</title><a id=n target=_blank href=/second>new</a>")
         }
@@ -493,11 +502,97 @@ final class PreviewBrowserTests: XCTestCase {
         b.markUp()
         let up = await drawing(on: b)
         let screen = try XCTUnwrap(up)
-        XCTAssertEqual(screen.canvas.bounds.size, try XCTUnwrap(b.webView?.bounds.size), "what is on screen, no more")
+        XCTAssertEqual(screen.canvas?.bounds.size, try XCTUnwrap(b.webView?.bounds.size), "what is on screen, no more")
         screen.makePicture()
         for _ in 0..<200 where seen.sent.isEmpty { try? await Task.sleep(for: .milliseconds(50)) }
         XCTAssertEqual(seen.sent.map(\.address), ["http://localhost:3000/"])
         XCTAssertNotNil(seen.sent.first.flatMap { UIImage(data: $0.png) })
+        b.close()
+    }
+
+    /// The picture is the page as it is scrolled and zoomed, and a mark is on what it was drawn on.
+    func testThePictureIsWhatIsOnScreenAndAMarkStaysOnIt() async throws {
+        @MainActor final class Seen { var sent: [MarkedPage] = [] }
+        let seen = Seen()
+        let b = try await open("/marks", markup: .init(offered: { true }, send: { page, _, _ in seen.sent.append(page) }))
+        let titled = await until(b) { b.shownTitle == "Marks" }
+        XCTAssertTrue(titled)
+        let web = try XCTUnwrap(b.webView), scroll = web.scrollView
+        try await Task.sleep(for: .seconds(1))
+        scroll.setZoomScale(2, animated: false)
+        scroll.setContentOffset(CGPoint(x: 40, y: 400), animated: false)
+        try await Task.sleep(for: .seconds(2))
+        let zoom = scroll.zoomScale, at = scroll.contentOffset, size = web.bounds.size
+        XCTAssertEqual(zoom, 2, accuracy: 0.01)
+        XCTAssertEqual(at.y, 400, accuracy: 1)
+        b.markUp()
+        let up = await drawing(on: b)
+        let screen = try XCTUnwrap(up)
+        // The middle of three rows, on the view; the last one gets the mark.
+        let rows = [2, 3, 4].map { (row: $0, y: (CGFloat($0) * 100 + 50) * zoom - at.y) }
+        let edge = size.width / 2 * zoom - at.x
+        XCTAssertTrue(rows.allSatisfy { $0.y > 0 && $0.y < size.height } && edge > 60 && edge < size.width - 10)
+        screen.canvas?.drawing = PKDrawing(strokes: [PageMarkupTests.line(CGPoint(x: 20, y: rows[2].y), CGPoint(x: edge - 40, y: rows[2].y))])
+        screen.makePicture()
+        for _ in 0..<200 where seen.sent.isEmpty { try? await Task.sleep(for: .milliseconds(50)) }
+        let sent = try XCTUnwrap(seen.sent.first)
+        let scale = CGFloat(try XCTUnwrap(UIImage(data: sent.png)?.cgImage?.width)) / size.width
+        func colour(_ x: CGFloat, _ y: CGFloat) throws -> [Int] {
+            try PageMarkupTests.pixel(sent.png, Int(x * scale), Int(y * scale)).map(Int.init)
+        }
+        func same(_ a: [Int], _ b: [Int]) -> Bool { zip(a, b).allSatisfy { abs($0 - $1) <= 12 } }
+        for r in rows.prefix(2) {
+            let left = try colour(edge - 20, r.y), right = try colour(edge + 6, r.y)
+            XCTAssertTrue(same(left, PageServer.marks(r.row)), "row \(r.row): \(left)")
+            XCTAssertTrue(same(right, [0, 0, 0]), "right of the middle: \(right)")
+        }
+        let mark = try colour(edge / 2, rows[2].y), beside = try colour(edge / 2, rows[2].y + 20)
+        XCTAssertTrue(mark[0] > 180 && mark[1] < 120, "\(mark)")
+        XCTAssertTrue(same(beside, PageServer.marks(4)), "\(beside)")
+        b.close()
+    }
+
+    /// A picture that comes after the page or its address changed is of neither for certain.
+    func testAPictureTakenAcrossAChangeOfPageIsNotUsed() async throws {
+        let b = try await open("/", markup: .init(offered: { true }, send: { _, _, _ in }))
+        XCTAssertFalse(b.offersMarkup, "no page yet")
+        _ = await until(b) { b.shownTitle == "Fixture page" }
+        let web = try XCTUnwrap(b.webView)
+        var hand: (@MainActor (UIImage?) -> Void)?
+        b.takePicture = { _, _, done in hand = done }
+        let picture = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 40)).image { _ in }
+        func settled(from change: Int) async -> Bool {
+            for _ in 0..<400 {
+                if b.pageChanges > change, b.offersMarkup, !web.isLoading { return true }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            return false
+        }
+        let changes: [(String, () -> Void)] = [
+            ("reload", { web.reload() }),
+            ("push", { web.evaluateJavaScript("history.pushState(1, '', '/pushed'); 0") }),
+            ("replace", { web.evaluateJavaScript("history.replaceState(1, '', '/replaced'); 0") }),
+            ("fragment", { web.evaluateJavaScript("location.hash = 'x'; 0") }),
+            ("link", { web.evaluateJavaScript("location.href = '/second'; 0") }),
+            ("back", { web.goBack() }),
+        ]
+        for (index, (name, change)) in changes.enumerated() {
+            hand = nil
+            b.markUp()
+            XCTAssertNotNil(hand, "offered before \(name): \(web.url?.path ?? "-")")
+            let before = b.pageChanges
+            change()
+            let there = await settled(from: before)
+            XCTAssertTrue(there, name)
+            hand?(picture)
+            XCTAssertEqual(b.said, Array(repeating: Messages.pageChanged, count: index + 1), name)
+            XCTAssertNil(b.presentedViewController, name)
+        }
+        // Another page was asked for, and the one before it is still on screen.
+        hand = nil
+        b.move(to: PortAddress(scheme: "http", shown: "localhost:3000", port: 3000, rest: "/second"))
+        b.markUp()
+        XCTAssertNil(hand)
         b.close()
     }
 

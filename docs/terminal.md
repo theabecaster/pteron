@@ -966,6 +966,12 @@ and paths stay as typed. Only a tap on ✎ opens it.
   - a piece arrived and a later one was refused or dropped: nothing further of it goes, above all
     not the Return, which would answer whatever is on screen. It doesn't come back, and the notice
     says that only a part was sent (the fence's "Nothing was sent" is left out).
+- **One program.** A message goes to the program the person saw in front at the tap (its process
+  and name, `FrontProgram`) and to no other. It is looked at again, by the newest word of it, in the
+  turn each write of the message would leave (`TerminalStream.send(_:thenAlone:still:…)`), however
+  long it waited behind other input or the fence. When another is there, nothing leaves, the message
+  is the draft again and a notice says so. Paths go only while the app is connected and has read
+  what is in front since (`programsKnown`); text alone goes over the fence's exact screen before that.
 - **After a send** the field is empty and compose closes exactly as ✎ closes it: the terminal
   takes the keyboard back in the same key bar, no flicker, and the panes get one resize back to
   the keyboard-up grid. A send waiting for a paste confirmation closes compose only once it goes;
@@ -1013,13 +1019,13 @@ and paths stay as typed. Only a tap on ✎ opens it.
     an image whose location couldn't be removed, which isn't uploaded before the answer;
     `Upload 31 MB on Cellular` above 25 MB; and `Insert shot.png` where the computer has no fs
     block for it (Windows, another host's pane, an older Rex): that sends the file as + does, which
-    types its path into the pane. The file leaves the draft as it goes, and comes back only when
-    it is certain that nothing was typed.
+    types its path into the pane. Not with ssh, tmux or a container in front: a notice says so. The
+    program is looked at again after every wait and until the last byte leaves. The file leaves the
+    draft as it goes, and comes back only when it is certain that nothing was typed.
   - **Send** writes the text, an empty line, then one path a line, escaped for a shell and as it is
     elsewhere (`PathInsert`), with no space at the end. With ssh, tmux or a container in front, or
     on Windows, nothing is sent: a notice offers Copy Path and the draft stays. A program that
-    didn't ask for text is asked about first. The program is looked at again right before the
-    write: when it changed meanwhile, nothing is sent and the draft stays.
+    didn't ask for text is asked about first.
   - An upload older than 12 hours is made again, because the computer cleans `/tmp`. The copy here
     goes once the message has left. Limits: 10 files a draft, 200 MB for all drafts.
 - **Adding to a draft.** Whatever isn't the person's own typing goes through `ComposeIntake.add`,
@@ -1949,16 +1955,20 @@ machine, so nobody scrolls a pane's history for a link (`State/ServerConnection+
 - **Mark Up Page**, in the browser's menu, shows a page's fault to an agent. It is there while an
   agent runs on the page's computer and a page is on screen (`PreviewBrowser.Markup`).
   - `PageMarkup` shows a still picture of the page as it was on screen (`takeSnapshot`), to draw on
-    in red: Cancel, Undo, Next. The page can scroll, reload or go on under it: the picture stays.
+    in red: Cancel, Undo, Next. A picture that comes after the page or its address changed isn't
+    used ("The page changed. Try again."). After that the page can scroll, reload or go on under it: the picture stays.
     Picture and canvas are one board as large as the picture's points, and a rotation, a fold or a
     resize only scales it, so a mark never moves on the picture. No zoom, no scrolling.
   - Next makes one PNG, at most 3000 pixels on a side, off the main thread, and shows Send To
     (`DraftTargetList`): the computer's agents, the likeliest first and checked (`AgentGuess`): the
     port's own pane, then the agent whose folder is the port's or nearest over or under it, then
-    its tab, its session, and the tab shown last. The rows don't move while it is open.
-  - A tap closes the browser, opens that agent's pane and its Compose, with the page's address as
+    its tab, its session, and the tab shown last. The rows don't move while it is open. Meanwhile
+    the page is kept compressed and the marks as strokes, for a Cancel that goes back to them.
+  - A tap closes the browser, then opens that agent's pane and its Compose, with the page's address as
     the computer knows it (never the phone's or a shared one), an empty line, and the picture.
-    Nothing is sent. An agent that ended meanwhile gets nothing: the list says so and is read again.
+    Nothing is sent. Only the run of the agent that was listed gets it. When that ended or its pane
+    closed, at the tap or as the browser closes, nothing is added: a notice says so and the list is
+    there to pick another.
   - The picture is in memory alone until an agent is picked. Then it is the draft's, with the
     draft's life (Compose, Files in a draft). Cancel, or closing the browser, leaves nothing.
 - **Why one listener.** A `WKWebView` with a loopback HTTP CONNECT proxy

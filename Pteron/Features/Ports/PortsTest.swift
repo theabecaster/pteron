@@ -42,8 +42,6 @@ enum PortsTest {
     private static var ran = false
     /// The page the browser opened, for `fetch`.
     static var opened: URL?
-    /// Takes the first agent of the Send To list on screen, for `pick`.
-    static var pick: (() -> Void)?
 
     static func run(on host: TerminalHost) {
         guard !ran, let script = UserDefaults.standard.string(forKey: "portsTest"), let ports = host.ports else { return }
@@ -109,12 +107,11 @@ enum PortsTest {
             (top as? PreviewBrowser)?.markUp()
         case "draw":
             guard let screen = top as? PageMarkup else { return NSLog("PORTS_TEST no picture") }
-            screen.canvas.drawing = ring(around: CGPoint(x: screen.canvas.bounds.midX, y: screen.canvas.bounds.height * 0.3))
+            screen.canvas?.drawing = ring(around: CGPoint(x: screen.board.bounds.midX, y: screen.board.bounds.height * 0.3))
         case "next":
             (top as? PageMarkup)?.makePicture()
         case "pick":
-            pick?()
-            pick = nil
+            (top as? DraftTargetScreen)?.pickFirst?()
         case "done":
             NSLog("PORTS_TEST top %@", String(describing: top.map { type(of: $0) }))
             if let browser = top as? PreviewBrowser { browser.close() }

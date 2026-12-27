@@ -19,7 +19,7 @@ extension PortActions {
     }
 
     /// The computer's agents, the likeliest one for a page of `port`'s pane first (`AgentGuess`).
-    func draftTargets(_ server: ServerConnection, port: String) -> [AgentKey] {
+    func draftTargets(_ server: ServerConnection, port: String) -> [DraftTarget] {
         let keys = server.currentAgentKeys().filter { !$0.exited }
         func place(_ block: String, _ session: String, _ tab: String) -> AgentGuess.Place {
             // Another computer's folder of the same name is another folder.
@@ -31,61 +31,82 @@ extension PortActions {
         let recent = (model?.recentTabs ?? []).filter { $0.serverID == server.id }.map(\.windowID)
         let order = AgentGuess.order(keys.map { place($0.blockID, $0.sessionID, $0.windowID) },
                                      port: place(port, session, tab), recent: recent)
+        // The run its row shows, like the row itself.
         return order.compactMap { p in keys.first { $0.blockID == p.block } }
+            .map { DraftTarget(key: $0, front: FrontProgram(server.meta[$0.blockID])) }
     }
 
+    /// Send To. `browser` is nil once the page is closed: the list is back because the agent
+    /// picked there couldn't take the page after all.
     private func pickAgent(for page: MarkedPage, _ server: ServerConnection, port: String, over screen: UIViewController,
-                           from browser: PreviewBrowser) {
+                           from browser: PreviewBrowser?) {
         guard let model else { return }
-        weak var sheet: UIViewController?
+        weak var sheet: DraftTargetScreen?
         let list = DraftTargetList(
             server: server, theme: model.prefs.theme,
             agents: { [weak self] in self?.draftTargets(server, port: port) ?? [] },
-            choose: { [weak self, weak browser] agent in
-                guard let self, let browser, let item = self.addToDraft(page, of: agent, on: server) else { return false }
-                browser.close(returningKeyboard: false) { [weak self] in self?.showDraft(item, of: agent, on: server) }
+            choose: { [weak self, weak browser, weak screen] agent in
+                guard let self, let sheet else { return false }
+                guard self.isThere(agent, on: server) else { return false }
+                sheet.onGone = nil
+                // Only then, when the draft is the next thing on screen: the agent is looked at again.
+                let below = browser?.presentingViewController ?? screen
+                let then: () -> Void = { [weak self, weak below] in
+                    guard let self, !self.addToDraft(page, of: agent, on: server) else { return }
+                    // The picture is still here, for another agent.
+                    if let below { self.pickAgent(for: page, server, port: port, over: below, from: nil) }
+                }
+                if let browser { browser.close(returningKeyboard: false, then: then) } else { sheet.dismiss(animated: true, completion: then) }
                 return true
             },
             cancel: { sheet?.dismiss(animated: true) })
-        let host = UIHostingController(rootView: list.environment(model).environment(model.prefs))
+        let host = DraftTargetScreen(rootView: AnyView(list.environment(model).environment(model.prefs)))
         host.sheetPresentationController?.detents = [.medium(), .large()]
+        host.onGone = { [weak screen] in (screen as? PageMarkup)?.resume() }
         sheet = host
         #if DEBUG
-        // `-portsTest` picks the first (testing, PortsTest.swift): no one can tap a list there.
-        PortsTest.pick = { if let first = list.agents().first { NSLog("PORTS_TEST picked %@", "\(list.choose(first))") } }
+        host.pickFirst = { if let first = list.agents().first { NSLog("PORTS_TEST picked %@", "\(list.choose(first))") } }
         #endif
         screen.present(host, animated: true)
     }
 
-    /// Adds the page to the draft of the agent as it was listed, before the browser closes. Nil
-    /// when that very agent isn't in its pane any more, or the draft can't take the picture:
-    /// nothing was added, and a notice says why.
-    func addToDraft(_ page: MarkedPage, of agent: AgentKey, on server: ServerConnection) -> DraftItem? {
-        guard let model, let session = server.session(holding: agent.blockID),
-              server.currentAgentKeys().contains(where: { $0.blockID == agent.blockID && $0.kind == agent.kind && !$0.exited }) else {
-            Notice.shared.show("That agent isn't running any more. Choose another.", style: .neutral)
-            return nil
+    /// That very run of the agent is in its pane, by the newest word of it. If not, or if that
+    /// isn't known now, a notice says so.
+    private func isThere(_ agent: DraftTarget, on server: ServerConnection) -> Bool {
+        let now = server.currentMeta(agent.key.blockID), why: String
+        if model?.server(server.id) !== server || !server.programsKnown {
+            why = Messages.notReached(server.config.name)
+        } else if server.session(holding: agent.key.blockID) == nil {
+            why = Messages.agentPaneClosed
+        } else if now?.hasAgent != true || now?.exited == true || now?.agentKind != agent.key.kind || FrontProgram(now) != agent.front {
+            why = Messages.agentNotRunning
+        } else {
+            return true
+        }
+        Notice.shared.show(why, style: .neutral)
+        return false
+    }
+
+    /// Opens the agent's pane and adds the page to its draft, with Compose open on it. False when
+    /// it can't take the page: nothing was added, and a notice says why.
+    func addToDraft(_ page: MarkedPage, of agent: DraftTarget, on server: ServerConnection) -> Bool {
+        guard isThere(agent, on: server) else { return false }
+        let block = agent.key.blockID
+        guard let model, let session = server.session(holding: block),
+              model.openPane(server, session: session, window: nil, block: block) else {
+            Notice.shared.show(Messages.agentPaneClosed, style: .neutral)
+            return false
         }
         guard let file = try? FileStaging.stage(data: page.png, as: "page.png") else {
             Notice.shared.show("Couldn't save the picture on this \(DeviceWord.current).")
-            return nil
+            return false
         }
         // The blank line is where the person says what is wrong.
         let item = DraftItem(pieces: [.text(page.address + "\n\n"), .file(file)])
-        guard model.compose.add(item, to: .init(server: server.id, session: session, block: agent.blockID), show: .quietly) else {
+        guard model.compose.add(item, to: .init(server: server.id, session: session, block: block), show: .open) else {
             FileStaging.discard([file])
-            return nil
+            return false
         }
-        return item
-    }
-
-    /// The agent's pane, with its Compose open on the draft.
-    private func showDraft(_ item: DraftItem, of agent: AgentKey, on server: ServerConnection) {
-        guard let model, let session = server.session(holding: agent.blockID),
-              model.openPane(server, session: session, window: nil, block: agent.blockID) else {
-            return Notice.shared.show(Messages.paneClosed, style: .neutral)
-        }
-        // The same item: it is there already, and only opens.
-        model.compose.add(item, to: .init(server: server.id, session: session, block: agent.blockID), show: .open)
+        return true
     }
 }
