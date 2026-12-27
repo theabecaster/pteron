@@ -112,6 +112,17 @@ final class PaneFrontWiringTests: XCTestCase {
         host.evict()
     }
 
+    /// A pane under a cover SwiftUI presents, as the root's are.
+    private struct CoveredPane: View {
+        @Environment(AppModel.self) private var model
+        let server: ServerConnection
+
+        var body: some View {
+            PaneView(server: server, sessionID: "work", blockID: "b0", active: false, onFocus: {})
+                .fullScreenCover(isPresented: Binding(get: { model.showPairing }, set: { model.showPairing = $0 })) { Color.blue }
+        }
+    }
+
     /// Whatever is presented over a pane, by SwiftUI or by UIKit, over all of it or part, the
     /// screen's owner hears that the pane is out of view, and that it is back (`ScreenAwake`).
     func testAnythingPresentedTakesThePaneOutOfView() async throws {
@@ -120,8 +131,7 @@ final class PaneFrontWiringTests: XCTestCase {
                                       prefs: prefs, notifier: model.notifier, deviceID: "a1b2c3d4")
         model.servers.append(server)
         let pool = TerminalHostPool()
-        let pane = PaneView(server: server, sessionID: "work", blockID: "b0", active: false, onFocus: {})
-            .fullScreenCover(isPresented: Binding(get: { model.showPairing }, set: { model.showPairing = $0 })) { Color.blue }
+        let pane = CoveredPane(server: server)
         let root = UIHostingController(rootView: pane.environment(model).environment(prefs).environment(pool))
         window.rootViewController = root
         window.makeKeyAndVisible()
@@ -130,6 +140,7 @@ final class PaneFrontWiringTests: XCTestCase {
         await wait("the pane to come into view, active or not") { seen() }
 
         model.showPairing = true
+        await wait("SwiftUI to present the cover") { root.presentedViewController != nil }
         await wait("a SwiftUI cover to hide it") { hidden() }
         model.showPairing = false
         await wait("the pane to be back after the cover") { seen() }
