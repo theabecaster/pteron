@@ -112,11 +112,12 @@ final class SampleClient {
 }
 
 /// A control socket to the sample. `RexControl` makes one for each connection attempt
-/// (`ControlSocketFactory`) and calls it as it calls a `URLSessionWebSocketTask`.
+/// (`SampleTransport`) and calls it as it calls a `URLSessionWebSocketTask`.
 ///
 /// `@unchecked Sendable`: `RexControl` calls every method on the main actor, and each passes
-/// straight to the main-actor `SampleClient` (`assumeIsolated` traps otherwise). `state` alone is
-/// also read off the main actor (`RexControl.invalidate`), so it is kept under a lock.
+/// straight to the main-actor `SampleClient` (`assumeIsolated` traps otherwise). `state` alone
+/// may also be read off the main actor (as `URLSessionTransport.finish` does), so it is kept
+/// under a lock.
 final class SampleControlSocket: ControlSocket, @unchecked Sendable {
     private let client: SampleClient
     private let lock = NSLock()

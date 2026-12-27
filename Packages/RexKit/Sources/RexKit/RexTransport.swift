@@ -1,0 +1,77 @@
+import Foundation
+
+/// How the sockets of one computer's connection are made. `RexControl` decides when a socket may
+/// open and what becomes of it (the gate, the generations, the deadlines, the retries); a
+/// transport only makes it. `URLSessionTransport` is every real computer's, `SampleTransport` the
+/// sample computer's.
+@MainActor
+protocol RexTransport: AnyObject {
+    /// The control socket of one connection attempt, not yet resumed.
+    func controlSocket() -> any ControlSocket
+    /// A data socket (`GET /api/data`) with a subprotocol, open and before its handshake.
+    func dataSocket(_ subprotocol: String) -> any StreamSocket
+    /// What carries one browser's tunnel connections, with the host's deadline and gate
+    /// (`TunnelSession`). Nil for a computer that has no tunnels.
+    func tunnelSession(handshakeDeadline: @escaping @MainActor @Sendable () -> Double,
+                       gate: @escaping @MainActor @Sendable () -> Bool) -> TunnelSession?
+    /// No socket is asked for after this. `closing`, the last control socket, was just asked to
+    /// close: what it runs on is freed once it has.
+    func finish(closing: (any ControlSocket)?)
+}
+
+/// WebSockets to the server's address, on one URLSession that the control socket and the data
+/// sockets share.
+@MainActor
+final class URLSessionTransport: RexTransport {
+    private let base: URL
+    private let session: URLSession
+
+    /// Nil when `address` is no server address (`RexControl.webSocketBase`).
+    init?(address: String) {
+        guard let base = RexControl.webSocketBase(for: address) else { return nil }
+        self.base = base
+        let cfg = URLSessionConfiguration.default
+        cfg.waitsForConnectivity = false
+        cfg.timeoutIntervalForRequest = 20
+        session = URLSession(configuration: cfg)
+    }
+
+    func controlSocket() -> any ControlSocket {
+        session.webSocketTask(with: base.appendingPathComponent("api/control"), protocols: ["rex.control.v1"])
+    }
+
+    func dataSocket(_ subprotocol: String) -> any StreamSocket {
+        let task = session.webSocketTask(with: base.appendingPathComponent("api/data"), protocols: [subprotocol])
+        task.maximumMessageSize = 1 << 20
+        task.resume()
+        return URLSessionStreamSocket(task)
+    }
+
+    func tunnelSession(handshakeDeadline: @escaping @MainActor @Sendable () -> Double,
+                       gate: @escaping @MainActor @Sendable () -> Bool) -> TunnelSession? {
+        TunnelSession(base: base, handshakeDeadline: handshakeDeadline, gate: gate)
+    }
+
+    /// The longest `finish` waits for the socket to finish closing before it drops it.
+    private static let closeLimit: TimeInterval = 1.5
+
+    /// Releases the URLSession, which otherwise keeps its delegate queue and connection pool for
+    /// the life of the process.
+    func finish(closing: (any ControlSocket)?) {
+        // `disconnect` asked the socket to close with a close frame. The session must outlive
+        // that: cancelling it at once drops the TCP connection under the frame, and the server
+        // then sees a client that vanished instead of one that left. So wait for the socket task
+        // itself to finish (the frame is out and the connection is down), and only then end the
+        // session. The limit covers a server that stopped reading, and a socket cancelled before
+        // it finished opening, whose connection would otherwise stay in the session's pool.
+        let session = session
+        session.finishTasksAndInvalidate()
+        let deadline = Date().addingTimeInterval(Self.closeLimit)
+        Task.detached { [weak closing] in
+            while let state = closing?.state, state != .completed, Date() < deadline {
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+            session.invalidateAndCancel()
+        }
+    }
+}

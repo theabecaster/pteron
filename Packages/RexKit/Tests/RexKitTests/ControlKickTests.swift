@@ -22,7 +22,7 @@ final class ControlKickTests: XCTestCase {
         sockets = FakeControlSockets()
         control = RexControl(address: "https://desk.example.ts.net",
                              client: ClientInfo(name: "test", version: "0", label: "test"),
-                             clock: clock, sockets: sockets.factory,
+                             clock: clock, transport: sockets,
                              governor: ReconnectGovernor(policy: policy), random: { 0.5 })
         retries = []
         states = []

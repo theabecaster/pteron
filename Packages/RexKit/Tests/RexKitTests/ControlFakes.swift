@@ -188,16 +188,31 @@ final class FakeControlSocket: ControlSocket, @unchecked Sendable {
 
 /// The sockets a `RexControl` under test asked for, in order.
 @MainActor
-final class FakeControlSockets {
+final class FakeControlSockets: RexTransport {
     private(set) var all: [FakeControlSocket] = []
     var last: FakeControlSocket { all[all.count - 1] }
     var count: Int { all.count }
 
-    var factory: ControlSocketFactory {
-        { [self] _, _ in
-            let s = FakeControlSocket()
-            all.append(s)
-            return s
-        }
+    /// The data sockets asked for, with their subprotocols.
+    private(set) var data: [(subprotocol: String, socket: FakeSocket)] = []
+    /// What each `finish` was given.
+    private(set) var finished: [FakeControlSocket?] = []
+
+    func controlSocket() -> any ControlSocket {
+        let s = FakeControlSocket()
+        all.append(s)
+        return s
     }
+
+    /// One is always made, so only the connection's own gate can refuse it.
+    func dataSocket(_ subprotocol: String) -> any StreamSocket {
+        let s = FakeSocket(.welcome(keepMs: 0))
+        data.append((subprotocol, s))
+        return s
+    }
+
+    func tunnelSession(handshakeDeadline: @escaping @MainActor @Sendable () -> Double,
+                       gate: @escaping @MainActor @Sendable () -> Bool) -> TunnelSession? { nil }
+
+    func finish(closing: (any ControlSocket)?) { finished.append(closing as? FakeControlSocket) }
 }
