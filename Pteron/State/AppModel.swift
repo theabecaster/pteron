@@ -594,11 +594,11 @@ final class AppModel {
     /// servers are built here and none is started: `sceneVisible()` starts them. `glance`: the
     /// snapshot's writer; without one, a writer that is on only in the app's own launches.
     /// `log`: the connection log (`ConnectionDiagnostics`); nil records nothing. `files`: what a
-    /// launch of the person's own keeps on disk. `lock`: a test's own.
+    /// launch of the person's own keeps on disk. `lock`, `fonts`: a test's own.
     init(prefs: Prefs, connect: Bool = true, glance: GlanceWriter? = nil, log: ConnectionLog? = nil, files: LaunchFiles = LaunchFiles(),
-         lock: AppLock? = nil) {
+         lock: AppLock? = nil, fonts: TerminalFonts? = nil) {
         self.prefs = prefs
-        fonts = TerminalFonts(prefs: prefs)
+        self.fonts = fonts ?? TerminalFonts(prefs: prefs)
         // First of all that shows something: a launch with the setting on starts locked.
         #if DEBUG
         self.lock = lock ?? AppLock(on: connect && prefs.requireFaceID, parts: AppLock.simulated)

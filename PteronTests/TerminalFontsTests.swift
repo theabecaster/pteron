@@ -1,5 +1,6 @@
 import CoreText
 import RexKit
+import SwiftUI
 import XCTest
 @testable import Pteron
 
@@ -29,8 +30,9 @@ final class TerminalFontsTests: XCTestCase {
         var held = false
         func look(_ choice: FontChoice) async -> TerminalFace.Found {
             asked.append(choice.regular)
+            let found = has[choice.regular] ?? .missing
             while held { try? await Task.sleep(for: .milliseconds(5)) }
-            return has[choice.regular] ?? .missing
+            return found
         }
     }
 
@@ -41,7 +43,7 @@ final class TerminalFontsTests: XCTestCase {
         return p
     }
 
-    private func ready(_ choice: FontChoice) -> TerminalFace.Found { .ready(TerminalFace(choice: choice, source: "1")) }
+    private func ready(_ choice: FontChoice) -> TerminalFace.Found { TerminalFace.find(choice) }
 
     private func eventually(_ seconds: TimeInterval = 5, _ condition: () -> Bool) async -> Bool {
         let end = Date().addingTimeInterval(seconds)
@@ -130,6 +132,25 @@ final class TerminalFontsTests: XCTestCase {
         XCTAssertEqual(t.face?.choice, courier, "the look for the font before it is not shown")
     }
 
+    /// Removed after the look found it and before the pick took it.
+    func testAPickOfAFontRemovedMeanwhileIsRefused() async throws {
+        let p = try prefs(), fonts = Fonts()
+        fonts.has = ["Menlo-Regular": ready(menlo)]
+        let t = TerminalFonts(prefs: p, look: fonts.look)
+        fonts.held = true
+        async let picked = t.choose(menlo)
+        let asked = await eventually { fonts.asked == ["Menlo-Regular"] }
+        XCTAssertTrue(asked)
+        fonts.has = [:]
+        changed()
+        try await Task.sleep(for: .milliseconds(30))
+        fonts.held = false
+        let found = await picked
+        XCTAssertEqual(found, .missing)
+        XCTAssertNil(p.terminalFont)
+        XCTAssertNil(t.face)
+    }
+
     func testLaunchWaitEnds() async throws {
         let fonts = Fonts()
         fonts.held = true
@@ -147,11 +168,11 @@ final class TerminalFontsTests: XCTestCase {
 
     // MARK: A pane
 
-    private func pane(face: TerminalFace? = nil, waits: Bool) -> (host: TerminalHost, transport: FakeFitTransport) {
+    private func pane() -> (host: TerminalHost, transport: FakeFitTransport) {
         let transport = FakeFitTransport()
         let control = RexControl(address: "", client: ClientInfo(name: "test", version: "0", label: "test"))
         let stream = TerminalStream(control: control, sessionID: "s", blockID: "b1")
-        let host = TerminalHost(stream: stream, sizing: .fit, face: face, waitsForFont: waits, fontSize: 12,
+        let host = TerminalHost(stream: stream, sizing: .fit, fontSize: 12,
                                 theme: ThemeStore.fallback, claim: FitClaim(transport: transport, settle: {}))
         host.hardwareKeyboard = { false }
         host.frame = window.bounds
@@ -168,42 +189,69 @@ final class TerminalFontsTests: XCTestCase {
     }
 
     private func menloFace() throws -> TerminalFace {
-        guard case .ready(let face) = TerminalFace.find(menlo) else { throw XCTSkip("no Menlo") }
+        guard case .ready(let face) = TerminalFace.find(menlo) else { return try XCTUnwrap(nil, "no Menlo") }
         return face
     }
 
-    /// The wait ends with Meslo, so nothing about the font changes: the pane must ask all the same.
-    func testAPaneClaimsWhenTheWaitEndsWithoutTheFont() async throws {
-        let (host, transport) = pane(waits: true)
-        try await Task.sleep(for: .milliseconds(150))
-        XCTAssertEqual(transport.calls, [], "no size before the font is known")
-        XCTAssertTrue(host.stream.isClaimPending, "the screen is held as for a claim on its way")
-        host.setFont(face: nil, size: 12)
-        host.waitsForFont = false
-        host.layoutIfNeeded()
-        let claimed = await eventually { !self.resizes(transport).isEmpty }
-        XCTAssertTrue(claimed)
-        XCTAssertEqual(resizes(transport), [grid(host)])
-        host.stream.stop()
-        host.removeFromSuperview()
+    /// A pane in the app's own view, which hears of the font only from the app's model.
+    /// The launch's look is held until `end` ends the wait its way.
+    private func launch(finds: Bool, wait: Duration = .seconds(60), end: (Fonts) -> Void,
+                        file: StaticString = #filePath, line: UInt = #line) async throws -> TerminalHost {
+        UserDefaults.standard.set("none", forKey: "focus")
+        defer { UserDefaults.standard.removeObject(forKey: "focus") }
+        let p = try prefs(menlo), fonts = Fonts()
+        fonts.held = true
+        if finds { fonts.has = ["Menlo-Regular": ready(menlo)] }
+        let model = AppModel(prefs: p, connect: false, fonts: TerminalFonts(prefs: p, wait: wait, look: fonts.look))
+        let server = ServerConnection(config: ServerConfig(name: "desk", url: "https://desk-rex.tail1234.ts.net"),
+                                      prefs: p, notifier: model.notifier, deviceID: "a1b2c3d4")
+        model.servers.append(server)
+        let transport = FakeFitTransport(), pool = TerminalHostPool()
+        let host = TerminalHost(stream: TerminalStream(control: server.control, sessionID: "s", blockID: "b1"), sizing: .fit,
+                                waitsForFont: true, fontSize: CGFloat(p.fontSize), theme: ThemeStore.fallback,
+                                claim: FitClaim(transport: transport, settle: {}))
+        host.hardwareKeyboard = { false }
+        pool.add(host, for: TerminalHostPool.Key(server: server.id, session: "s", block: "b1"))
+        let pane = PaneView(server: server, sessionID: "s", blockID: "b1", active: false, onFocus: {})
+        window.rootViewController = UIHostingController(rootView: pane.environment(model).environment(p).environment(pool))
+        window.makeKeyAndVisible()
+        let fenced = await eventually { host.window != nil && host.stream.isClaimPending }
+        XCTAssertTrue(fenced, "the screen is held as for a claim on its way", file: file, line: line)
+        if wait > .seconds(1) {
+            try await Task.sleep(for: .milliseconds(150))
+            XCTAssertEqual(transport.calls, [], "no size before the font is known", file: file, line: line)
+        }
+        end(fonts)
+        let claimed = await eventually { !self.resizes(transport).isEmpty && !host.stream.isClaimPending }
+        XCTAssertTrue(claimed, "the pane claims and its fence can fall", file: file, line: line)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(resizes(transport), [grid(host)], file: file, line: line)
+        fonts.held = false
+        window.rootViewController = nil
+        host.evict()
+        return host
     }
 
     func testAPaneThatWaitedClaimsOnceInTheFont() async throws {
-        let face = try menloFace(), (host, transport) = pane(waits: true)
-        host.setFont(face: face, size: 12)
-        host.waitsForFont = false
-        host.layoutIfNeeded()
-        let claimed = await eventually { !self.resizes(transport).isEmpty }
-        XCTAssertTrue(claimed)
-        try await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(resizes(transport), [grid(host)])
-        XCTAssertEqual(host.term.cellSize, GhosttyGlyphAtlas(face: face, pointSize: 12, scale: UIScreen.main.scale).metrics.cellSizePoints)
-        host.stream.stop()
-        host.removeFromSuperview()
+        let host = try await launch(finds: true) { $0.held = false }
+        XCTAssertEqual(host.face?.choice, menlo)
+        XCTAssertEqual(host.term.cellSize, GhosttyGlyphAtlas(face: try menloFace(), pointSize: host.fontSize,
+                                                             scale: UIScreen.main.scale).metrics.cellSizePoints)
+    }
+
+    /// The wait ends with Meslo, so nothing about the font changes: the pane must ask all the same.
+    func testAPaneClaimsWhenTheFontIsMissing() async throws {
+        let host = try await launch(finds: false) { $0.held = false }
+        XCTAssertNil(host.face)
+    }
+
+    func testAPaneClaimsWhenTheWaitRunsOut() async throws {
+        let host = try await launch(finds: true, wait: .seconds(1)) { _ in }
+        XCTAssertNil(host.face, "Meslo until the font is found")
     }
 
     func testAChangeOfFontAndSizeClaimsOnce() async throws {
-        let face = try menloFace(), (host, transport) = pane(waits: false)
+        let face = try menloFace(), (host, transport) = pane()
         let first = await eventually { self.resizes(transport).count == 1 }
         XCTAssertTrue(first)
         host.setFont(face: face, size: 15)

@@ -25,6 +25,8 @@ final class TerminalFonts {
     /// is used. Apart, because fonts may come or go while a pick is being looked at.
     @ObservationIgnored private var picks = 0
     @ObservationIgnored private var looks = 0
+    /// Counts how often fonts came or went: what a pick found before that may be gone.
+    @ObservationIgnored private var changes = 0
 
     init(prefs: Prefs, wait: Duration = launchWait,
          look: @escaping Look = { choice in await Task.detached(priority: .userInitiated) { TerminalFace.find(choice) }.value }) {
@@ -33,7 +35,10 @@ final class TerminalFonts {
         // It lives as long as the app: the observer is never taken away.
         let changed = Notification.Name(kCTFontManagerRegisteredFontsChangedNotification as String)
         NotificationCenter.default.addObserver(forName: changed, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.lookAgain() }
+            MainActor.assumeIsolated {
+                self?.changes += 1
+                self?.lookAgain()
+            }
         }
         guard prefs.terminalFont != nil else { return }
         waiting = true
@@ -53,8 +58,12 @@ final class TerminalFonts {
         }
         picks += 1
         let turn = picks
-        let found = await look(choice)
-        guard turn == picks else { return nil }
+        var found: TerminalFace.Found, seen: Int
+        repeat {
+            seen = changes
+            found = await look(choice)
+            guard turn == picks else { return nil }
+        } while seen != changes
         if case .ready = found {
             prefs.terminalFont = choice
             show(found)
