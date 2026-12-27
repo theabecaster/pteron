@@ -232,7 +232,10 @@ final class PageServer: @unchecked Sendable {
             c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
                 let head = String(decoding: data ?? Data(), as: UTF8.self)
                 let path = head.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
-                c.send(content: Self.answer(path, authorized: head.contains("Authorization: Basic")), completion: .contentProcessed { _ in c.cancel() })
+                // The answer's end is the end of what is sent. The connection itself goes once the
+                // browser has read all of it and closed: ended sooner, a slow one loses the answer.
+                c.send(content: Self.answer(path, authorized: head.contains("Authorization: Basic")), contentContext: .finalMessage,
+                       isComplete: true, completion: .contentProcessed { _ in Self.closeAfterReader(c) })
             }
         }
         return try await withCheckedThrowingContinuation { done in
@@ -244,6 +247,12 @@ final class PageServer: @unchecked Sendable {
                 }
             }
             l.start(queue: queue)
+        }
+    }
+
+    private static func closeAfterReader(_ c: NWConnection) {
+        c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { _, _, ended, error in
+            if ended || error != nil { c.cancel() } else { closeAfterReader(c) }
         }
     }
 
@@ -719,9 +728,10 @@ final class PreviewBrowserTests: XCTestCase {
 
     func testAnAttachmentGoesToTheShareSheet() async throws {
         let b = try await open("/file")
-        let shared = await until(b) { b.presentedViewController is UIActivityViewController }
-        XCTAssertTrue(shared)
-        XCTAssertNil(b.shownError, "a download is not a failed load")
+        let ended = await until(b) { b.presentedViewController is UIActivityViewController || b.shownError != nil }
+        XCTAssertTrue(ended)
+        XCTAssertNil(b.shownError, "a download is not a failed load: \(b.shownReason ?? "")")
+        XCTAssertTrue(b.presentedViewController is UIActivityViewController)
         b.presentedViewController?.dismiss(animated: false)
         b.close()
     }
