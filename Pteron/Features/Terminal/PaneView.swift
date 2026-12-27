@@ -122,7 +122,14 @@ struct PaneHostView: UIViewRepresentable {
             let meta = server?.meta[blockID]
             return (agent: meta?.agentKind, program: meta?.foreground, pwd: meta?.pwd)
         }
-        if let pool { host.composeSlot = pool.composeSlots.slot(for: key) }
+        if let pool {
+            host.composeSlot = pool.composeSlots.slot(for: key)
+            // The key the pane has at the tap: its tab may have moved.
+            host.onQuote = { [weak model, weak pool, weak host] text in
+                guard let host, let key = pool?.key(of: host) else { return }
+                model?.compose.add(DraftItem(pieces: [.quote(text)]), to: key, show: .open)
+            }
+        }
         // A file viewer or a plugin's pane has no program to send a file to: no attach key, no drops.
         if block?.isShell != false { host.files = PaneFiles(server: server, sessionID: sessionID, blockID: blockID) }
         host.share = PaneShare(server: server, sessionID: sessionID, blockID: blockID)
@@ -312,6 +319,9 @@ final class TerminalHostPool {
         observe(ProcessInfo.thermalStateDidChangeNotification) { $0.settleWarm() }
         observe(UIApplication.willEnterForegroundNotification) { $0.cameBack() }
     }
+
+    /// Where a pane's host is now.
+    func key(of host: TerminalHost) -> Key? { hosts.first { $0.value === host }?.key }
 
     /// Back in the foreground: after long enough away, the parked panes are let go.
     func cameBack() {

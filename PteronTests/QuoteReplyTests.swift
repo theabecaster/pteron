@@ -1,0 +1,69 @@
+import Testing
+import UIKit
+import RexKit
+@testable import Pteron
+
+/// Reply in the edit menu: from the selection to the pane's draft (docs/selection.md).
+@MainActor
+struct QuoteReplyTests {
+    private func makeHost(_ text: String, agent: AgentKind? = .claude) -> TerminalHost {
+        let control = RexControl(address: "", client: ClientInfo(name: "test", version: "0", label: "test"))
+        let host = TerminalHost(stream: TerminalStream(control: control, sessionID: "s", blockID: "b"), sizing: .mirror,
+                                fontSize: 12, theme: ThemeStore.fallback)
+        host.composeContext = { (agent: agent, program: nil, pwd: nil) }
+        host.term.feed(text: text)
+        host.term.core.sync()
+        host.term.selectAllText()
+        return host
+    }
+
+    private func titles(_ host: TerminalHost) -> [String] {
+        host.editMenuInteraction(UIEditMenuInteraction(delegate: nil),
+                                 menuFor: UIEditMenuConfiguration(identifier: nil, sourcePoint: .zero), suggestedActions: [])?
+            .children.compactMap { ($0 as? UIAction)?.title } ?? []
+    }
+
+    @Test func onlyAnAgentsPaneOffersReplyRightAfterCopy() {
+        let host = makeHost("hello")
+        host.onQuote = { _ in }
+        #expect(titles(host).prefix(2) == ["Copy", "Reply"])
+        host.term.clearSelectedRange()
+        #expect(!titles(host).contains("Reply"))
+        let shell = makeHost("hello", agent: nil)
+        shell.onQuote = { _ in }
+        #expect(!titles(shell).contains("Reply"))
+    }
+
+    /// The text as it is at the tap, under what the draft has; the pane takes the focus, and
+    /// compose is open whether or not the keyboard was up.
+    @Test func replyAddsAQuoteAndOpensCompose() {
+        let host = makeHost("⏺ Drop the column?\r\n  It is old.")
+        let intake = ComposeIntake(), pool = TerminalHostPool(composeSlots: intake.slots)
+        intake.pool = pool
+        let key = TerminalHostPool.Key(server: UUID(), session: "s", block: "b")
+        host.composeSlot = intake.slots.slot(for: key)
+        pool.add(host, for: key)
+        host.onQuote = { [weak host] text in
+            guard let host, let key = pool.key(of: host) else { return }
+            intake.add(DraftItem(pieces: [.quote(text)]), to: key, show: .open)
+        }
+        var focused = 0
+        host.onFocus = { focused += 1 }
+        host.composeSlot.text = "First:"
+        host.quoteSelection()
+        #expect(host.composeSlot.text == "First:\n\n> Drop the column?\n> It is old.\n\n")
+        #expect(host.keyBar.compose.field.text == host.composeSlot.text)
+        #expect(host.composeSlot.open && host.keyBar.composeOpen)
+        #expect(focused == 1)
+        #expect(!host.term.hasActiveSelection)
+        #expect(pool.takeOwed(key) == false, "not on screen here: the keyboard comes with the pane")
+    }
+
+    @Test func nothingToQuoteKeepsTheSelection() {
+        let host = makeHost("──────────")
+        var quotes: [String] = []
+        host.onQuote = { quotes.append($0) }
+        host.quoteSelection()
+        #expect(quotes.isEmpty && host.term.hasActiveSelection)
+    }
+}

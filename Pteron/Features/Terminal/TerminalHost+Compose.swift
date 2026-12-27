@@ -85,6 +85,26 @@ extension TerminalHost {
         return true
     }
 
+    /// The longest selection Reply quotes, in bytes.
+    static let quoteLimit = 64 * 1024
+
+    /// Reply: the selection as it is at the tap, as a quote at the end of the draft, with the
+    /// cursor under it. The selection stays where nothing was quoted.
+    func quoteSelection() {
+        let extent = term.core.selectionExtent
+        guard let raw = term.selectedText else { return }
+        guard raw.utf8.count <= Self.quoteLimit else {
+            return Notice.shared.show("That's too much to quote. Select less.", style: .neutral)
+        }
+        // Not known where the selection starts above what is in view.
+        let start = extent.flatMap { $0.startClipped ? nil : $0.rectangle ? 0 : $0.startCol }
+        guard let quote = QuoteCleaner.clean(raw, startColumn: start) else {
+            return Notice.shared.show("Nothing to quote in this selection.", style: .neutral)
+        }
+        clearSelection()
+        onQuote?(quote)
+    }
+
     /// ✎.
     func toggleCompose() {
         composeSlot.open ? closeCompose() : openCompose()

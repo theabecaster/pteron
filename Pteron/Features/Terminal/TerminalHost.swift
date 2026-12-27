@@ -213,6 +213,9 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// The terminal is taking the keyboard back from compose's field for a moment: it must not
     /// hand it straight back.
     var composeYielding = false
+    /// Reply in the edit menu: hands a cleaned quote to the pane's draft and opens compose. Nil
+    /// where nothing can take it.
+    var onQuote: ((String) -> Void)?
     /// Writes a message: its bytes, then Return as a write of its own, and says once what became
     /// of it. Tests put their own here.
     lazy var composeWrite: ([UInt8], [UInt8], @escaping @MainActor (TerminalStream.Delivery) -> Void) -> Void = {
@@ -630,7 +633,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     }
 
     /// Clears the selection and its handles.
-    private func clearSelection() {
+    func clearSelection() {
         term.clearSelectedRange()
         selectionUI.selectionCleared()
         updateJumpButton()
@@ -890,6 +893,12 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                 guard let self else { return }
                 if let s = self.term.selectedText, !s.isEmpty { UIPasteboard.general.string = s }
                 self.clearSelection()
+            })
+        }
+        // An agent's pane: answer what is selected. A shell has nobody to answer.
+        if term.hasActiveSelection, onQuote != nil, composeContext?().agent != nil {
+            items.append(UIAction(title: "Reply", image: UIImage(systemName: "arrowshape.turn.up.left")) { [weak self] _ in
+                self?.quoteSelection()
             })
         }
         // A selection that names a file: Open brings it from the pane's computer into Quick Look.

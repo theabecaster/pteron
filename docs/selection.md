@@ -15,7 +15,7 @@ Manual device script: [terminal-checklist.md](terminal-checklist.md), "Selection
   the word's far end. The loupe follows the moving edge. A light tick plays for each new row. Near
   the top or bottom edge the view scrolls a line every 60 ms while the finger stays there.
 - **Lift**: the selection is copied (copy-on-select), a two-beat "success" haptic plays with the
-  shimmer, two handles appear, and the edit menu (Copy, Paste, Select All, then Open File, Find
+  shimmer, two handles appear, and the edit menu (Copy, Paste, Select All, then Reply, Open File, Find
   Selection, Paste Image or Paste File and Share… where they apply) opens above the selection.
 - **Handles**: drag either one to adjust. The loupe shows the edge being moved, rows tick, edges
   autoscroll. On release the adjusted selection is copied again and the menu returns. Dragging one
@@ -24,6 +24,14 @@ Manual device script: [terminal-checklist.md](terminal-checklist.md), "Selection
 - **Tap elsewhere** clears. A tap within 3 columns and 1 row of the cursor (terminal focused, no
   selection, no mouse-tracking program) shows Paste.
 - Pointer (mouse, trackpad) drags select directly, with no loupe, handles or haptics.
+- **Reply**, right after Copy, only in a pane with an agent: puts the selection at the end of the
+  pane's draft as a quote (`> ` on each line, then an empty line with the cursor) and opens
+  Compose with the keyboard ([terminal.md](terminal.md), Compose). A second Reply adds a second
+  quote. The text is taken once, at the tap; over 64 KB it asks for less. `QuoteCleaner` takes the
+  agent's drawing off first: frames, rules, its mark before a message and the indent all lines
+  share. `❯`, `›` and `•` go only from the first line and only at the pane's left edge, because
+  Codex also draws list items as `•`. Tables, trees, diffs and code stay as they are. Line breaks an
+  agent made itself stay too: nothing marks them.
 - **Share…**, the edit menu's last item whenever there is a selection, sends the selection as
   plain text through the share sheet, formatted off the main thread, then cleared once the sheet
   is up ([terminal.md](terminal.md), Share).
