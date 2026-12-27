@@ -372,7 +372,9 @@ final class PaneCoverTests: XCTestCase {
         host.isActive = true
         host.focusKeyboard()
         host.openCompose()
-        await settle()
+        // The key bar comes into the keyboard's window with the keyboard, which takes a new
+        // simulator a while the first time.
+        for _ in 0..<100 where !host.composeHoldsKeyboard { try await Task.sleep(for: .milliseconds(50)) }
         try XCTSkipUnless(host.composeHoldsKeyboard, "the test host gave compose no keyboard")
         host.keyBar.compose.field.text = "half a mess"
         host.setLocked(true)
@@ -381,7 +383,7 @@ final class PaneCoverTests: XCTestCase {
         await settle()
         XCTAssertFalse(host.composeHoldsKeyboard || host.term.isFirstResponder)
         host.setLocked(false)
-        await settle()
+        for _ in 0..<100 where !host.composeHoldsKeyboard { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertTrue(host.composeHoldsKeyboard)
         XCTAssertEqual(host.keyBar.compose.field.text, "half a mess")
     }
