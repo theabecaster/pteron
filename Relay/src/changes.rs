@@ -2222,10 +2222,10 @@ mod with_git {
             lab.git(&["update-index", "--index-version", version]);
             let index = || std::fs::read(lab.top.join(".git/index")).unwrap();
             assert_eq!((index()[7].to_string(), shared_index(&index(), 20)), (if version == "4" { "4" } else { "3" }.to_string(), Some(None)));
+            assert_eq!(shared_index(&index()[..80], 20), None);
             lab.git(&["update-index", "--split-index"]);
             let named = shared_index(&index(), 20).unwrap().unwrap();
             assert!(lab.top.join(format!(".git/sharedindex.{named}")).exists());
-            assert_eq!(shared_index(&index()[..80], 20), None);
         }
     }
 
