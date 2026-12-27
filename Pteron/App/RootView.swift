@@ -135,9 +135,9 @@ struct RootView: View {
             .onChange(of: appWindow.autoSelectInputs) { _, _ in
                 appWindow.autoSelect()
             }
-            .onChange(of: appWindow.openRequest) { _, r in
-                if let r { ActOrigin.$byPerson.withValue(r.byPerson) { show(r.selection) } }
-            }
+            // `initial`: one may have come while there was no root to show it (old and new are then
+            // the same).
+            .onChange(of: appWindow.openRequest, initial: true) { old, new in showRequested(appearing: old == new) }
             // The mode the sidebar had last time, and saved when it changes.
             .onChange(of: sidebar.mode) { _, m in if prefs.sidebarMode != m { prefs.sidebarMode = m } }
             // `open`, not what shows: book mode concerns only the inline sidebar, which shows `open`.
@@ -673,6 +673,19 @@ struct RootView: View {
     private func show(_ sel: Selection) {
         open(sel)
         writeSidebar { $0.tabShown(inline: inline) }
+    }
+
+    /// Shows the tab a tapped push, toast or link asked for, over any sheet that is up.
+    /// `appearing`: this root has just come up, and may not know yet whether its window is wide.
+    private func showRequested(appearing: Bool) {
+        guard let r = appWindow.takeOpenRequest() else { return }
+        appWindow.closeSheets()
+        ActOrigin.$byPerson.withValue(r.byPerson) {
+            guard appearing, !inline else { return show(r.selection) }
+            open(r.selection)
+            // As at a launch: a drawer starts closed, and a sidebar beside the tab stays.
+            sidebar.write(in: prefs.navigation) { $0.launchHold = true }
+        }
     }
 
     /// Opens a tab (tab overview, title menu, tab swipes, waiting pill) in place.

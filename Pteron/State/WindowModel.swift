@@ -53,8 +53,18 @@ final class WindowModel {
     }
     /// The panes that tab shows. Written by `WindowScreen`, read by `AwakeWatcher` and `ResultLooker`.
     var shownPanes: ScreenAwake.Panes?
-    /// Latest request to show a tab; RootView observes it.
+    /// Latest request to show a tab; RootView observes it and takes it (`takeOpenRequest`).
     var openRequest: OpenRequest?
+    /// The last request a root took, or that the person's own later pick took the place of.
+    @ObservationIgnored private var requestDone: UUID?
+
+    /// The request that is still to be shown, once. A root the system builds anew finds one here
+    /// that came while there was none, and never one that was shown before.
+    func takeOpenRequest() -> OpenRequest? {
+        guard let r = openRequest, r.id != requestDone else { return nil }
+        requestDone = r.id
+        return r
+    }
 
     var current: (server: ServerConnection, view: SessionView, window: WindowInfo)? {
         guard let sel = selection, let s = app.server(sel.serverID), let v = s.views[sel.sessionID],
@@ -67,7 +77,10 @@ final class WindowModel {
     func select(_ server: ServerConnection, session: String, window: String, block: String? = nil,
                 byUser: Bool = true) {
         let tap = AppModel.isTap(from: selection?.serverID, to: server.id, byUser: byUser)
-        if byUser { app.awake.chose() }
+        if byUser {
+            app.awake.chose()
+            requestDone = openRequest?.id
+        }
         selection = Selection(serverID: server.id, sessionID: session, windowID: window)
         if let block { app.focusedPane[window] = block }
         // The sample is no computer the reconnect budget knows.
@@ -322,6 +335,17 @@ final class WindowModel {
     /// One of the root's sheets or the scanner is up.
     var sheetUp: Bool {
         showSettings || showPairing || agentsShown || portsShown != nil || newTask != nil || runAction != nil
+    }
+
+    /// Puts away what covers the tab, so one that was asked for shows. New Task keeps its message.
+    func closeSheets() {
+        showSettings = false
+        agentsShown = false
+        portsShown = nil
+        showPairing = false
+        closeNewTask()
+        if let card = runAction, !card.aside { card.close() }
+        ScreenInspector.dismissModals(over: uiWindow)
     }
 
     /// The agent board covers the tab (`TentBoard`). Toasts stay away meanwhile.

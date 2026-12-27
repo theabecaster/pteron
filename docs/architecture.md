@@ -64,7 +64,8 @@ Phone-only view state (zoomed tabs, when agents started waiting) lives in `Phone
 goes to the server, so the Mac's layout doesn't change because of the phone.
 
 Four things from outside put a tab on screen, and all end in `WindowModel.openRequest`, which
-`RootView` shows:
+`RootView` takes and shows once (`takeOpenRequest`). One that comes while the system builds the
+scene anew waits there for the new root, unless the person picks a tab first:
 
 - a tapped push: `AppDelegate` → `AppModel.open(_ route:)` ([notifications.md](notifications.md));
 - a tapped toast: `WindowModel.openPane`;

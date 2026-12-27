@@ -42,13 +42,6 @@ private struct AgentToasts: ViewModifier {
                 // Every notice of the turn, in order.
                 for n in model.notifier.takeNotices() { considerNotice(n) }
             }
-            .onChange(of: appWindow.openRequest) { _, _ in
-                // A push tapped while a sheet was up: close it so the pane shows.
-                appWindow.showSettings = false
-                appWindow.agentsShown = false
-                appWindow.closeNewTask()
-                ScreenInspector.dismissModals(over: appWindow.uiWindow)
-            }
             // The board takes the screen: a waiting toast already up goes, a notice toast waits
             // for the board to go.
             .onChange(of: appWindow.boardShown) { _, shown in
