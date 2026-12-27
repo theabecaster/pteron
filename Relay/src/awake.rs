@@ -123,6 +123,8 @@ impl Awake {
         }
         if self.by.is_none() {
             self.release();
+            // It may be tried again: the app offers no switch while this is said.
+            self.failed = false;
         }
         Ok(())
     }
@@ -529,6 +531,8 @@ mod tests {
         a.settle(Supply::Mains, at(180.0), || c.hold());
         c.ends_them.store(false, Ordering::SeqCst);
         assert!(a.failed());
+        a.set(None).unwrap();
+        assert!(!a.failed(), "switched off, it may be tried again");
     }
 
     #[test]

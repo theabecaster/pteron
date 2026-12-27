@@ -325,6 +325,10 @@ wire contract, and how to verify by hand.
   while the agent still waits, for an hour at most. One asked while Beacon wasn't running or
   connected goes after it connects. A question the phone may already have replaces that one
   without a sound. Relay/README.md, "Questions that go later".
+- **Without words.** A phone that asked for it (`set_push_private`) gets only "An agent needs you.",
+  "An agent finished.", "A program sent a notification." or "Test notification." under the app's
+  name, as `AGENT_BLOCKED`, `AGENT_DONE` or `NOTICE`, with no action. The rest never leaves the
+  computer. A tap still opens the pane. Relay/README.md, steps 5 and 7. The app doesn't ask yet.
 - Pteron counts as in front only while it renews a claim (`push_presence {active: true}`, good
   for 3 minutes; the app renews every 60 s: "In front" below).
 
@@ -662,7 +666,9 @@ The app's side:
 7. It pauses and resumes with `set_push_paused {paused}`. The helper keeps the registration and
    sends a paused phone nothing; `helper_status` reports `paused`, and `send_test` answers the
    error `paused`. `unregister_push {device_id}` is sent before the helper is removed, and to a
-   helper without `set_push_paused` in place of a pause.
+   helper without `set_push_paused` in place of a pause. From Beacon 0.11.0, `set_push_private
+   {private}` (or `private` in `register_push`) keeps names and words out of every push to this
+   phone; `helper_status` reports `private`, and a helper without that field can't do it.
 8. `helper_status` reports `version`, `can_update` and `updating`; `update_helper` starts an
    update and replies before the helper restarts, with `started` false when its own check finds
    nothing newer. The helper's own view of the releases in the status is not read ("Which version
