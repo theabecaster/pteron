@@ -226,7 +226,19 @@ What it is and when it runs: [terminal.md](terminal.md), Predicted echo. In the 
   instanced passes: background rects (adjacent cells of one color merged), glyph quads (an r8
   mask atlas and a bgra atlas for color emoji), decoration rects (underline, strike, cursor).
   Inverse and bold are applied here; the library's resolved colors don't include them.
-- **Glyphs.** CoreText rasterizes MesloLGS NF in four faces at pixel size with whole-pixel cell
+- **Font.** MesloLGS NF, or a fixed-width family the person picked (`TerminalFonts`, `TerminalFace`).
+  `FaceSet` makes the faces of an atlas and its cell. With Meslo there are its four faces and
+  nothing else, and the cell, the pixels and the lookups are what they were before there was a
+  choice (`TerminalFaceTests.testDefaultFaceIsIdentical`). For another family:
+  - Bold, italic and bold italic are the family's own where it has them at the same width; only a
+    missing one is made up, with a 12° slant or an outline of 1/28 em.
+  - What the font says about its lines is held in bounds (`FaceNumbers.held`): rows between 1.0
+    and 1.8 times the text size, the baseline, underline and strike inside them.
+  - Meslo's four faces stand behind it, scaled to the cell, for icons and other characters it
+    lacks; such a glyph is scaled and moved to stay inside its cells. What Meslo lacks too is
+    CoreText's choice. Box drawing, blocks, braille and Powerline are drawn by rule in any font.
+  - Nothing is added per frame or per cell: the font matters only when a glyph is first drawn.
+- **Glyphs.** CoreText rasterizes the font's four faces at pixel size with whole-pixel cell
   metrics. Glyphs of our own faces and sprites are drawn inside the frame (tens of microseconds
   each). Missing glyphs and clusters go to the glyph worker: the frame is drawn without them and
   again when they arrive. A new atlas is warmed on the worker (printable ASCII in four faces, and
@@ -418,6 +430,8 @@ scripts/bench/run.sh <simulator id> --fresh --runs 3 [--live zz-bench]
 - Resumable: a run whose file exists is skipped, so the same command without `--fresh` goes on
   after an interruption. `--only seq,claude` and `--runs N` narrow it (with `--only`, only the
   scenarios that ran are checked).
+- `--args "-terminalFont Menlo-Regular"` adds launch arguments to every replay run: the same
+  scenarios and budgets in another font.
 - The app is terminated after each run and when the script ends or is interrupted.
 - Every measured `unicode` run follows an unmeasured one, thrown away: on a freshly booted
   simulator CoreText's first load of its fallback fonts (CJK, emoji) in a new process is slow

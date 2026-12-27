@@ -861,6 +861,23 @@ Tailscale can try the whole app: App Review uses it, and the store screenshots c
   read waiting for the send before it. Only the slot count and the block's state are on the main
   actor.
 
+## The panes' font
+
+`Prefs.terminalFont` is the family the person picked in Settings → Appearance (`FontRows`, the
+system's font picker), nil for Pteron's own. `TerminalFonts`, owned by `AppModel`, finds it and
+says what the panes draw with (`face`).
+
+- iOS is asked off the main thread, and the faces are loaded there too. `TerminalFace.find` decides
+  by the widths of five letters whether a font is fixed-width, not by the font's own flag.
+- **A font that is gone** is replaced by Meslo without a word, and Settings says Not Installed. The
+  choice stays, so the font is back in use when iOS has it again
+  (`kCTFontManagerRegisteredFontsChangedNotification`).
+- **At launch** a pane that opens before the font is found starts its stream but claims no size
+  (`TerminalHost.waitsForFont`), so the program is resized once. The wait ends after 0.5 s at most
+  and the pane then claims, whatever was found. With Meslo nothing waits.
+- Font and size reach a pane in one change (`TerminalHost.setFont`): one atlas, one resize.
+- Pteron's own labels, the key bar and the diffs stay in Meslo.
+
 ## Where new code goes
 
 - New server call: a method on `ServerConnection` using `control.call` or `blockCall`, then
