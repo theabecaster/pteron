@@ -356,11 +356,16 @@ final class TerminalFaceTests: XCTestCase {
         let r = GhosttyGlyphRasterizer(FaceSet(try face(box), px: px, scale: 3))
         for cluster in [[0x78, 0x301], [0x67, 0x333]] as [[UInt32]] {
             XCTAssertNotEqual(r.ownGlyph(cluster[1], style: 0)?.face, 0, "the test font has no marks")
-            let drawn = (0..<4).map { r.draw(cluster: cluster, style: $0, cells: 1) }
-            XCTAssertTrue(drawn.allSatisfy(isWhole))
-            XCTAssertGreaterThan(ink(drawn[1]), ink(drawn[0]), "bold")
-            XCTAssertGreaterThan(ink(drawn[3]), ink(drawn[2]), "bold italic")
-            XCTAssertNotEqual(bytes(drawn[2]), bytes(drawn[0]), "italic")
+            // Read at once: a bitmap is good until the next draw.
+            let drawn = (0..<4).map { style -> [UInt8] in
+                let b = r.draw(cluster: cluster, style: style, cells: 1)
+                XCTAssertTrue(isWhole(b), "style \(style) is cut")
+                return bytes(b)
+            }
+            func ink(_ style: Int) -> Int { drawn[style].reduce(0) { $0 + Int($1) } }
+            XCTAssertGreaterThan(ink(1), ink(0), "bold")
+            XCTAssertGreaterThan(ink(3), ink(2), "bold italic")
+            XCTAssertNotEqual(drawn[2], drawn[0], "italic")
         }
     }
 
