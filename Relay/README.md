@@ -1914,7 +1914,7 @@ shows the server.
 **Asked while Beacon was away.** After each connect Beacon reads every pane's status once
 (`Relay::catch_up`) and sends the questions it has never seen. A pane that changes its session
 meanwhile is read where it arrives. `questions.json` notes every
-question that came to it, by pane, record and fingerprint, whatever became of it, so a restart or
+question that came to it, by pane, record, fingerprint and a digest of its words, whatever became of it, so a restart or
 an update repeats none. The first time it reads a server (that file is new, lost or damaged, or
 the computer is), it can't tell and stays silent. Nothing is sent for an agent that finished
 meanwhile.
@@ -1963,8 +1963,8 @@ dry run:
   monotonic one, and the longer count wins; a wall clock set back makes a wait over. So no clock
   change or missed sleep lengthens a hold.
 - `questions.json`: per server (by the address Beacon connects to), its last known Tailscale
-  address and the questions that came to Beacon and still wait: pane, record id, fingerprint. No
-  words.
+  address and the questions that came to Beacon and still wait: pane, record id, fingerprint,
+  and a digest of the words it shows, since a fingerprint knows no title. No words.
 - `delivered.json`: per phone and pane, what was last sent (category, record id, collapse id),
   at most 512 entries, the oldest out. An entry changes when something new is sent for the pane
   (a `done` replaces its question), and goes when its record is removed or the pane closes. An

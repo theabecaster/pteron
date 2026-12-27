@@ -209,7 +209,8 @@ struct ServerState {
     checked: bool,
     /// Pane -> the session it is in, as this connection's events and views say.
     homes: HashMap<String, String>,
-    /// Panes that closed less than `MOVE_WAIT` ago, each with the number of that close.
+    /// Panes that closed and may only be moving, each with the number of that close: for
+    /// `MOVE_WAIT`, and while a question of it waits until Rex said where it is.
     closing: HashMap<String, u64>,
     /// The panes being read (`read_pane`), by the read's number, each with the records an event
     /// came for meanwhile: those are newer than what is read.
@@ -961,7 +962,8 @@ impl Relay {
 
     /// A pane closed in session `sid`. The new session may have told of it first: then it has
     /// moved already. If none does within `MOVE_WAIT`, it closed for good; but when a question of
-    /// it waits, Rex is asked first whether a session has it.
+    /// it waits, Rex is asked first whether a session has it, again and again until that is told.
+    /// The pane counts as closing all that time.
     fn pane_closing(self: &Arc<Self>, s: &Arc<Server>, sid: &str, b: &str) {
         let close = {
             let mut st = s.st.lock().unwrap();
@@ -976,39 +978,58 @@ impl Relay {
         let (relay, s, r) = (self.clone(), s.clone(), self.block_ref(s, sid, b));
         tokio::spawn(async move {
             tokio::time::sleep(MOVE_WAIT).await;
-            {
-                let mut st = s.st.lock().unwrap();
-                if st.closing.get(&r.block_id) != Some(&close) {
-                    return;
+            for n in 1.. {
+                let asks = relay.policy.lock().unwrap().waits_in(&r);
+                {
+                    let mut st = s.st.lock().unwrap();
+                    if st.closing.get(&r.block_id) != Some(&close) {
+                        return;
+                    }
+                    // Its agent went on since, so it may be there: that is no close.
+                    if !asks && n > 1 {
+                        st.closing.remove(&r.block_id);
+                        return;
+                    }
                 }
-                st.closing.remove(&r.block_id);
-            }
-            let asks = relay.policy.lock().unwrap().waits_in(&r);
-            if !asks {
-                relay.pane_closed(&s, &r.session_id, &r.block_id);
-            } else if relay.find(&s, &r).await == Some(true) {
-                let home = relay.block_ref(&s, &r.session_id, &r.block_id).session_id;
-                relay.pane_arrived(&s, &home, &r.block_id);
+                if !asks {
+                    return relay.pane_closed(&s, &r.session_id, &r.block_id);
+                }
+                match relay.find(&s, &r, Some(close)).await {
+                    Some(true) => {
+                        let home = relay.block_ref(&s, &r.session_id, &r.block_id).session_id;
+                        return relay.pane_arrived(&s, &home, &r.block_id);
+                    }
+                    Some(false) => return,
+                    None => tokio::time::sleep(ask_again_after(n)).await,
+                }
             }
         });
     }
 
     /// Looks through the sessions for a pane no event of this connection told of. True: `homes`
     /// has it now. False: every session was read and none has it, so it closed. None: that can't
-    /// be told now.
-    async fn find(self: &Arc<Self>, s: &Server, r: &BlockRef) -> Option<bool> {
+    /// be told now, or the pane is closing and `close` is not the number of that close.
+    async fn find(self: &Arc<Self>, s: &Server, r: &BlockRef, close: Option<u64>) -> Option<bool> {
         let connection = {
             let st = s.st.lock().unwrap();
             // Before `ready` the sessions are not known.
-            (st.ready && !st.closing.contains_key(&r.block_id)).then_some(st.connection)?
+            (st.ready && st.closing.get(&r.block_id) == close.as_ref()).then_some(st.connection)?
         };
-        let (_, failed) = self.survey(s, connection).await?;
+        let (panes, failed) = self.survey(s, connection).await?;
         {
-            let st = s.st.lock().unwrap();
+            let mut st = s.st.lock().unwrap();
             if st.homes.contains_key(&r.block_id) {
                 return Some(true);
             }
-            if !failed.is_empty() || st.connection != connection || st.closing.contains_key(&r.block_id) {
+            if st.connection != connection || st.closing.get(&r.block_id) != close.as_ref() {
+                return None;
+            }
+            // `survey` gives a closing pane no home. These views are newer than the close.
+            if let Some((sid, _)) = panes.into_iter().find(|(_, b)| *b == r.block_id) {
+                st.homes.insert(r.block_id.clone(), sid);
+                return Some(true);
+            }
+            if !failed.is_empty() {
                 return None;
             }
         }
@@ -1082,8 +1103,8 @@ impl Relay {
             match &e {
                 RelayEvent::Status(b, rep) => match &rep.fp {
                     Some(fp) => {
-                        let known = seen.has(&at, &b.block_id, &rep.record_id, fp);
-                        seen.saw(&at, &b.block_id, &rep.record_id, fp);
+                        let known = seen.has(&at, &b.block_id, &rep.record_id, fp, rep.words());
+                        seen.saw(&at, &b.block_id, &rep.record_id, fp, rep.words());
                         let mut policy = self.policy.lock().unwrap();
                         if known && !policy.knows(b, &rep.record_id) && !policy.is_retitled(b, rep) {
                             policy.note(b, rep);
@@ -1194,7 +1215,7 @@ impl Relay {
             let known = seen.was_read(&at);
             let mut policy = self.policy.lock().unwrap();
             policy.keep_records(&r, &reports.iter().map(|rep| rep.record_id.as_str()).chain(newer()).collect::<Vec<_>>());
-            let before: Vec<bool> = reports.iter().map(|rep| rep.fp.as_ref().is_some_and(|fp| seen.has(&at, block, &rep.record_id, fp))).collect();
+            let before: Vec<bool> = reports.iter().map(|rep| rep.fp.as_ref().is_some_and(|fp| seen.has(&at, block, &rep.record_id, fp, rep.words()))).collect();
             let waiting: Vec<&str> = reports.iter().filter(|rep| rep.fp.is_some()).map(|rep| rep.record_id.as_str()).chain(newer()).collect();
             seen.keep(&at, block, &waiting);
             let gone = self.holds.lock().unwrap().recheck(&r.server, |p| (p.intent.block.block_id == block).then(|| waiting.contains(&p.record())));
@@ -1206,7 +1227,7 @@ impl Relay {
                     policy.note(&r, &rep);
                     continue;
                 };
-                seen.saw(&at, block, &rep.record_id, fp);
+                seen.saw(&at, block, &rep.record_id, fp, rep.words());
                 if (dealt_with && !policy.is_retitled(&r, &rep)) || !known {
                     policy.note(&r, &rep);
                 } else {
@@ -2011,7 +2032,7 @@ impl Relay {
             }
             let b = &before.block;
             let Some(sid) = home(b) else {
-                if surveyed || self.find(&s, b).await.is_none() {
+                if surveyed || self.find(&s, b, None).await.is_none() {
                     return None;
                 }
                 surveyed = true;
@@ -2039,6 +2060,11 @@ impl Relay {
             };
             let same = |rep: &StatusReport| rep.fp.is_some() && Some(&rep.record_id) == asked.record_id.as_ref() && rep.words() == asked.words();
             let Some(rep) = reports.into_iter().find(same) else { return Some(false) };
+            // Read back after a restart, and its record was not read since: with another
+            // fingerprint it may be a new question, which goes by itself once it was (`read_pane`).
+            if asked.fp.is_some() && asked.fp != rep.fp && !self.policy.lock().unwrap().knows(&asked.block, &rep.record_id) {
+                return None;
+            }
             // An event that came meanwhile says more than an answer that may be older.
             if asked.at == before.at && asked.fp == before.fp {
                 (asked.fp, asked.at) = (rep.fp, rep.at);
@@ -5550,6 +5576,92 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn another_title_after_a_restart_is_news_also_where_the_phone_has_the_first() {
+        let ask = |title: &str| json!({"id": "claude", "state": "blocked", "app": "claude", "title": title});
+        // Found when the panes are read, or told by an event before that.
+        for told in [false, true] {
+            let dir = temp("retitled-sent");
+            let (base, seen) = serve(vec![canned(200, "{}")]).await;
+            let (rex, at) = FakeRex::start().await;
+            let r = beacon(&dir, &at, &base).await;
+            let put = |title: &str| drop(rex.panes.lock().unwrap().insert("block:1".into(), vec![ask(title)]));
+            put("Delete staging?");
+            rex.tell("block:1", ask("Delete staging?"));
+            assert_eq!(requests(&seen, 1).await, 1);
+            a_moment().await;
+            stopped(r).await;
+            put("Delete production?");
+            if told {
+                *rex.on_read.lock().unwrap() = vec![rex.news("block:1", ask("Delete production?"))];
+            }
+            for _ in 0..2 {
+                let r = beacon(&dir, &at, &base).await;
+                assert_eq!(requests(&seen, 2).await, 2);
+                a_moment().await;
+                assert_eq!((held(&r), words(&seen)), (0, vec!["Delete staging?".into(), "Delete production?".into()]));
+                stopped(r).await;
+            }
+            assert!(!std::fs::read_to_string(dir.join(crate::seen::SEEN_FILE)).unwrap().contains("Delete"), "no words are kept");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_restored_question_asked_again_with_another_kind_goes_once() {
+        let dir = temp("restored-kind");
+        let (base, seen) = serve(vec![canned(200, "{}")]).await;
+        let (rex, at) = FakeRex::start().await;
+        rex.set("block:1", "blocked", "Which database?");
+        stopped(beacon(&dir, &at, &base).await).await;
+        hold_at_the_desk(&dir, &at, &base, &["block:1"]).await;
+        let mut again = rex.set("block:1", "blocked", "Which database?");
+        again["kind"] = json!("permission");
+        rex.panes.lock().unwrap().insert("block:1".into(), vec![again]);
+        // The catch-up can't end before the question's cap does.
+        *rex.silent.lock().unwrap() = Some(("session.view", "session:2"));
+        let r = started(&dir, &at, &base);
+        tokio::spawn(r.clone().run_server(r.servers[0].clone()));
+        assert!(until(|| home_of(&r, "block:1").is_some() && !rex.unanswered.lock().unwrap().is_empty()).await);
+        r.release(Some(SendKind::Cap)).await;
+        assert_eq!((held(&r), sent(&seen)), (1, 0), "not known yet which question this is");
+        rex.resume();
+        assert_eq!(requests(&seen, 1).await, 1);
+        assert!(until(|| r.servers[0].st.lock().unwrap().checked).await);
+        r.release(Some(SendKind::Cap)).await;
+        a_moment().await;
+        assert_eq!((held(&r), sent(&seen)), (0, 1));
+        assert_eq!(bodies(&seen)[0]["payload"]["fp"], crate::policy::fingerprint("blocked", Some("permission"), Some("Which database?")));
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_record_removed_during_a_slow_move_leaves_its_question_to_where_the_pane_arrives() {
+        let dir = temp("move-slow-removed");
+        let (base, seen) = serve(vec![canned(503, ""), canned(200, "{}")]).await;
+        let (rex, at) = FakeRex::start().await;
+        let r = beacon(&dir, &at, &base).await;
+        rex.report("block:1", "blocked", "Which database?");
+        assert!(until(|| held(&r) == 1).await);
+        *rex.broken.lock().unwrap() = Some(("session.view", "session:2"));
+        rex.put("block:1", "session:2");
+        rex.says("session:1", "block_closed", "block:1");
+        tokio::time::sleep(MOVE_WAIT + Duration::from_millis(300)).await;
+        // The old session's word comes when Rex was asked already, without an answer.
+        rex.event(rex.removed("block:1"));
+        a_moment().await;
+        assert_eq!((held(&r), closing(&r, "block:1")), (1, true));
+        rex.says("session:2", "block_created", "block:1");
+        assert!(until(|| home_of(&r, "block:1").as_deref() == Some("session:2")).await);
+        r.holds.lock().unwrap().no_wait("a1b2c3d4");
+        assert_eq!(requests(&seen, 2).await, 2);
+        a_moment().await;
+        assert_eq!((held(&r), sessions(&seen)), (0, vec!["session:1".to_string(), "session:2".to_string()]));
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn a_record_removed_while_rex_is_asked_ends_its_question() {
         let dir = temp("removed-late");
         let (base, seen) = serve(vec![canned(200, "{}")]).await;
@@ -6286,7 +6398,7 @@ mod tests {
             desk_push_on(&r, &q, here, &[], &desk_clients(), Moment::now()).await;
             assert!(held_at(&r, 1));
             let again = StatusReport { record_id: "claude".into(), state: "blocked".into(), msg: q.text.clone(), fp: q.fp.clone(), at: Some(time(2)), ..Default::default() };
-            r.seen.lock().unwrap().saw("", "block:b1", "claude", q.fp.as_deref().unwrap());
+            r.seen.lock().unwrap().saw("", "block:b1", "claude", q.fp.as_deref().unwrap(), q.words());
             r.heard(&r.servers[0], RelayEvent::Status(q.block.clone(), again));
             r.release(Some(SendKind::Cap)).await;
             assert_eq!(held(&r), 0);
@@ -6325,7 +6437,7 @@ mod tests {
         for pane in panes {
             let mut q = desk_question("claude", "Which database?");
             q.block.block_id = pane.to_string();
-            r.seen.lock().unwrap().saw(&at.to_string(), pane, "claude", q.fp.as_deref().unwrap());
+            r.seen.lock().unwrap().saw(&at.to_string(), pane, "claude", q.fp.as_deref().unwrap(), q.words());
             desk_push(&r, &q, true, &[], Moment::now()).await;
         }
         assert!(held(&r) == panes.len() && r.holds.lock().unwrap().parked().iter().all(|p| !p.later && !p.remote));
