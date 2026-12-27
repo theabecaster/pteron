@@ -83,6 +83,27 @@ final class ComposeIntake {
         pool?.owe(key, quiet: false)
     }
 
+    enum Handed {
+        case added
+        /// The drafts aren't read yet, or the draft didn't take it: nothing was added.
+        case notReady
+        /// The draft is for another agent.
+        case otherAgent
+    }
+
+    /// Adds text meant for `agent` alone. The draft then goes to no other program
+    /// (`TerminalHost.sendCompose`).
+    func add(_ item: DraftItem, for agent: AgentInstance, to key: TerminalHostPool.Key) -> Handed {
+        guard loaded else { return .notReady }
+        let slot = slots.slot(for: key)
+        guard slot.draft.recipient == nil || slot.draft.recipient == agent else { return .otherAgent }
+        let wanted = slot.text + DraftInsert.suffix(for: item.pieces, after: slot.text)
+        add(item, to: key, show: .quietly)
+        guard slot.text == wanted else { return .notReady }
+        slot.draft.recipient = agent
+        return .added
+    }
+
     // MARK: On disk
 
     /// Reads the drafts, once. Called whenever the app shows: a launch before the phone's first

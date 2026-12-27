@@ -122,6 +122,7 @@ struct PaneHostView: UIViewRepresentable {
             let meta = server?.meta[blockID]
             return (agent: meta?.agentKind, program: meta?.foreground, pwd: meta?.pwd)
         }
+        host.composeAgent = { [weak server, blockID] in server?.agent(in: blockID) }
         if let pool {
             host.composeSlot = pool.composeSlots.slot(for: key)
             // The key the pane has at the tap: its tab may have moved.
@@ -133,7 +134,7 @@ struct PaneHostView: UIViewRepresentable {
         // A file viewer or a plugin's pane has no program to send a file to: no attach key, no drops.
         if block?.isShell != false { host.files = PaneFiles(server: server, sessionID: sessionID, blockID: blockID) }
         host.share = PaneShare(server: server, sessionID: sessionID, blockID: blockID)
-        host.changes = PaneChanges(server: server, sessionID: sessionID, blockID: blockID)
+        host.changes = PaneChanges(server: server, sessionID: sessionID, blockID: blockID, compose: model?.compose)
         host.ports = PanePorts(server: server, sessionID: sessionID, blockID: blockID)
         host.ports?.typed = { [weak model] text, browser in model?.ports.go(text, from: browser) }
         #if DEBUG

@@ -8,6 +8,7 @@ enum ChangesCopy {
         switch p {
         case .lost: "Couldn't reach \(Brand.beaconName) on \(computer)."
         case .outdated: "\(Brand.beaconName) on \(computer) is too old for this. Update it in Settings → Notifications."
+        case .moved: "This pane is in another repository now."
         case .unreadable, .computer(.failed), .computer(.badRequest): "Couldn't read these changes."
         case .outside: "This repository uses files outside its own folder, so its changes can't be read."
         case .partialClone: "This repository is a partial clone. Reading its changes needs a newer Git on \(computer)."
@@ -24,6 +25,21 @@ enum ChangesCopy {
         case .computer(.busy): "\(computer) is busy. Try again in a moment."
         case .computer(.timedOut): "\(computer) took too long to read these changes."
         }
+    }
+
+    /// What the message to the agent calls the changes.
+    static func folder(_ list: ChangeList) -> String {
+        list.scope == .branch ? "\(list.root) since \(list.base ?? "the base")" : list.root
+    }
+
+    static let agentGone = "The agent these comments are for isn't running here now."
+
+    /// "Lines 4–6", by the numbers the message has.
+    static func lines(_ c: ReviewComment) -> String {
+        let new = c.lines.compactMap(\.new), numbers = new.isEmpty ? c.lines.compactMap(\.old) : new
+        guard let first = numbers.first, let last = numbers.last else { return "" }
+        let what = new.isEmpty ? "Removed line" : "Line"
+        return first == last ? "\(what) \(first)" : "\(what)s \(first)–\(last)"
     }
 
     /// Nothing changed in the whole list.
@@ -80,11 +96,11 @@ enum ChangesCopy {
         case .modified, .link, .repository, .other: break
         }
         if let old = d.oldMode, let new = d.newMode, old != new {
-            out.append(switch (old, new) {
-            case ("100644", "100755"): "It can now be run as a program."
-            case ("100755", "100644"): "It can no longer be run as a program."
-            default: "Its mode changed from \(old) to \(new)."
-            })
+            switch (old, new) {
+            case ("100644", "100755"): out.append("It can now be run as a program.")
+            case ("100755", "100644"): out.append("It can no longer be run as a program.")
+            default: out.append("Its mode changed from \(old) to \(new).")
+            }
         }
         if let filter = d.filter {
             out.append(filter == "lfs" ? "Stored with Git LFS, so its lines aren't shown." : "It goes through the Git filter \(name(filter)), so its lines aren't shown.")

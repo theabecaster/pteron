@@ -7,19 +7,26 @@ import Testing
 /// decides when each one comes.
 @MainActor
 struct ChangesModelTests {
+    /// An answer, on its way through a continuation.
+    // `@unchecked`: it is an immutable JSON value.
+    struct Reply: @unchecked Sendable {
+        var value: Result<JSONObject, HelperFailure>?
+    }
+
+    @MainActor
     final class Beacon {
         struct Asked {
             var action: String
             var args: JSONObject
-            var reply: CheckedContinuation<Result<JSONObject, HelperFailure>?, Never>
+            var reply: CheckedContinuation<Reply, Never>
         }
         var asked: [Asked] = []
         var count = 0
-        var online = true
+        var agent: AgentInstance? = AgentInstance(pid: 7, name: "claude")
 
         func send(_ action: String, _ args: JSONObject) async -> Result<JSONObject, HelperFailure>? {
             count += 1
-            return await withCheckedContinuation { asked.append(Asked(action: action, args: args, reply: $0)) }
+            return await withCheckedContinuation { asked.append(Asked(action: action, args: args, reply: $0)) }.value
         }
 
         /// Waits for the next question and answers it.
@@ -28,7 +35,7 @@ struct ChangesModelTests {
             try #require(await Hosted.settle { !self.asked.isEmpty })
             let a = asked.removeFirst()
             #expect(a.action == action)
-            a.reply.resume(returning: result)
+            a.reply.resume(returning: Reply(value: result))
             return a.args
         }
         @discardableResult
@@ -53,15 +60,17 @@ struct ChangesModelTests {
                 "truncated": false, "inexact": false, "binary": false, "large": false]
     }
 
-    private func make() -> (ChangesModel, Beacon) {
+    private func make(review: ChangesReview = ChangesReview()) -> (ChangesModel, Beacon) {
         let beacon = Beacon()
         let channel = ChangesChannel { await beacon.send($0, $1) }
         channel.pause = .milliseconds(5)
-        return (ChangesModel(computer: "studio", channel: channel, pane: { ("s", "b") }, facts: { .init(online: beacon.online, paneOpen: true) }), beacon)
+        let m = ChangesModel(computer: "studio", channel: channel, review: review, pane: { ("s", "b") },
+                             facts: { .init(online: true, paneOpen: true, agentKnown: true, agent: beacon.agent) })
+        return (m, beacon)
     }
 
-    private func loaded(_ paths: [String]) async throws -> (ChangesModel, Beacon) {
-        let (m, beacon) = make()
+    private func loaded(_ paths: [String], review: ChangesReview = ChangesReview()) async throws -> (ChangesModel, Beacon) {
+        let (m, beacon) = make(review: review)
         m.load()
         try await beacon.list(Self.list(paths))
         try #require(await Hosted.settle { m.listPhase == .ready })
@@ -154,7 +163,7 @@ struct ChangesModelTests {
         m.channel.limit = .milliseconds(50)
         m.load()
         #expect(await Hosted.settle { m.listPhase == .failed(.lost) })
-        beacon.asked.removeFirst().reply.resume(returning: .success(Self.list(["late"])))
+        beacon.asked.removeFirst().reply.resume(returning: Reply(value: .success(Self.list(["late"]))))
         try await Task.sleep(for: .milliseconds(30))
         #expect(m.list == nil)
     }
@@ -188,7 +197,124 @@ struct ChangesModelTests {
         try #require(await Hosted.settle { m.listPhase == .ready })
         m.open(try #require(m.list?.files.first))
         #expect(m.neighbor(1)?.path == "c" && m.neighbor(-1) == nil)
-        beacon.asked.first?.reply.resume(returning: nil)
+        beacon.asked.first?.reply.resume(returning: Reply(value: nil))
+    }
+
+    // MARK: Comments
+
+    private func open(_ m: ChangesModel, _ beacon: Beacon, _ path: String, _ lines: [String] = [" a", "+b", " c"], stamp: String = "1") async throws {
+        m.open(try #require(m.list?.files.first { $0.path == path }))
+        try await beacon.diff(Self.diff(path, lines, stamp: stamp))
+        try #require(await Hosted.settle { m.filePhase == .ready })
+    }
+
+    private func comment(_ m: ChangesModel, _ rows: ClosedRange<Int>, _ text: String) {
+        m.select(rows)
+        m.write(text)
+        m.finishComment()
+    }
+
+    @Test func aStrayTapNeverMovesACommentWithText() async throws {
+        let (m, beacon) = try await loaded(["a"])
+        try await open(m, beacon, "a")
+        m.select(1...1)
+        m.select(2...2)
+        #expect(m.selection == 2...2, "nothing is written yet")
+        m.write("Why?")
+        m.select(3...3)
+        m.select(nil)
+        #expect(m.selection == 2...2 && m.unfinished?.entry.comment.text == "Why?")
+        m.finishComment()
+        #expect(m.comments.map(\.comment.text) == ["Why?"] && m.selection == nil)
+    }
+
+    @Test func commentsAndAHalfWrittenOneOutliveTheSheet() async throws {
+        let review = ChangesReview()
+        let (m, beacon) = try await loaded(["a"], review: review)
+        try await open(m, beacon, "a")
+        comment(m, 1...1, "First.")
+        m.select(2...2)
+        m.write("Half")
+        m.stop()
+        let (again, beacon2) = try await loaded(["a"], review: review)
+        #expect(again.comments.count == 1)
+        try await open(again, beacon2, "a", ["+new", " a", "+b", " c"], stamp: "2")
+        #expect(again.unfinished?.entry.comment.text == "Half")
+        #expect(again.selection == 3...3, "it moved with its line")
+    }
+
+    @Test func aCommentWhoseLinesChangedStaysOutUntilItIsKept() async throws {
+        let (m, beacon) = try await loaded(["a"])
+        var added: [String] = []
+        m.add = { text, _ in
+            added.append(text)
+            return .added
+        }
+        try await open(m, beacon, "a")
+        comment(m, 2...2, "Rename it.")
+        m.handOver()
+        try await beacon.diff(Self.diff("a", [" a", "+other", " c"], stamp: "2"))
+        #expect(await Hosted.settle { m.showsChanged })
+        #expect(added.isEmpty && m.comments.first?.comment.state == .changed(now: "2"))
+        m.review.keep(try #require(m.comments.first).id)
+        m.handOver()
+        try await beacon.diff(Self.diff("a", [" a", "+other", " c"], stamp: "2"))
+        #expect(await Hosted.settle { added.count == 1 })
+        #expect(added.first == "Comments on the changes in /w/app:\n\n1. a:2 (+), changed since\n> b\nRename it.")
+        #expect(m.comments.isEmpty)
+    }
+
+    @Test func nothingGoesWhenAFileCannotBeRead() async throws {
+        let (m, beacon) = try await loaded(["a"])
+        var said: [String] = []
+        m.say = { said.append($0) }
+        m.add = { _, _ in
+            Issue.record("nothing may be added")
+            return .added
+        }
+        try await open(m, beacon, "a")
+        comment(m, 2...2, "Why?")
+        m.handOver()
+        try await beacon.answer(FileDiff.action, nil)
+        #expect(await Hosted.settle { !said.isEmpty })
+        #expect(m.comments.count == 1 && !m.isHanding)
+    }
+
+    @Test func commentsGoToTheAgentTheyWereMadeForOrToNobody() async throws {
+        let (m, beacon) = try await loaded(["a"])
+        var copied: [String] = [], added = 0
+        m.copy = { copied.append($0) }
+        m.add = { _, _ in
+            added += 1
+            return .added
+        }
+        try await open(m, beacon, "a")
+        comment(m, 2...2, "Why?")
+        // It is replaced while the files are read again.
+        m.handOver()
+        #expect(await Hosted.settle { !beacon.asked.isEmpty })
+        beacon.agent = AgentInstance(pid: 8, name: "claude")
+        try await beacon.diff(Self.diff("a"))
+        #expect(await Hosted.settle { !m.isHanding })
+        #expect(added == 0 && m.comments.count == 1 && !m.reachesAgent)
+        m.handOver()
+        try await beacon.diff(Self.diff("a"))
+        #expect(await Hosted.settle { copied.count == 1 })
+        #expect(added == 0 && m.comments.count == 1, "a copy takes nothing away")
+    }
+
+    @Test func anotherRepositorysFileIsNotTakenForThisOne() async throws {
+        let (m, beacon) = try await loaded(["a"])
+        try await open(m, beacon, "a")
+        comment(m, 2...2, "Why?")
+        m.handOver()
+        try await beacon.fail(FileDiff.action, "stale")
+        var other = Self.list(["a"])
+        other["root"] = "/w/other"
+        try await beacon.list(other)
+        try await beacon.list(other)
+        #expect(await Hosted.settle { m.list?.root == "/w/other" })
+        #expect(m.comments.isEmpty, "they stay with their repository")
     }
 
     @Test func eachRefusalHasItsWords() {

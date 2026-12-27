@@ -45,6 +45,9 @@ enum Messages {
     /// The screen changed under input that was held, so nothing was sent.
     static let paneChanged = "The pane changed. Nothing was sent."
 
+    /// Compose holds text for an agent that isn't in front in the pane now, or that can't be told.
+    static let agentGone = "Not sent: the agent this message is for isn't running here now."
+
     /// The pane on screen closed.
     static let thisPaneClosed = "This pane closed."
     /// A pane that isn't on screen, or that the user acted on a moment ago, closed.

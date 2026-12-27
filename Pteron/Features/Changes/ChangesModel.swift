@@ -11,6 +11,9 @@ final class ChangesModel {
     struct Facts: Equatable {
         var online: Bool
         var paneOpen: Bool
+        /// Which agent is in the pane is known now.
+        var agentKnown: Bool
+        var agent: AgentInstance?
     }
 
     enum Phase: Equatable {
@@ -20,6 +23,7 @@ final class ChangesModel {
 
     let computer: String
     let channel: ChangesChannel
+    let review: ChangesReview
     /// The pane, which can move to another session while the sheet is up.
     private let pane: () -> (session: String, block: String)
     /// What is so now. Read by the views, which follow it.
@@ -37,15 +41,26 @@ final class ChangesModel {
     private(set) var diff: FileDiff?
     private(set) var filePhase = Phase.loading
 
+    /// The comments are being checked before they go.
+    private(set) var isHanding = false
+    /// The comments whose lines changed are up.
+    var showsChanged = false
+    /// Puts the comments into the pane's Compose for that agent.
+    @ObservationIgnored var add: (String, AgentInstance) -> ComposeIntake.Handed = { _, _ in .notReady }
+    @ObservationIgnored var copy: (String) -> Void = { _ in }
+    /// Says what happened, over the sheet.
+    @ObservationIgnored var say: (String) -> Void = { _ in }
+
     /// Counts what was asked for: an answer to anything older is dropped.
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private(set) var work: Task<Void, Never>?
     /// The list has to be read, or read to its end, once the file is there.
     @ObservationIgnored private var listIsDue = false
 
-    init(computer: String, channel: ChangesChannel, pane: @escaping () -> (session: String, block: String), facts: @escaping () -> Facts) {
+    init(computer: String, channel: ChangesChannel, review: ChangesReview, pane: @escaping () -> (session: String, block: String), facts: @escaping () -> Facts) {
         self.computer = computer
         self.channel = channel
+        self.review = review
         self.pane = pane
         self.facts = facts
     }
@@ -103,14 +118,116 @@ final class ChangesModel {
 
     func stop() {
         generation += 1
+        isHanding = false
         work?.cancel()
+    }
+
+    // MARK: Comments
+
+    private var place: ChangesReview.Place? { list.map(ChangesReview.Place.init) }
+
+    /// All comments on what the list shows.
+    var comments: [ChangesReview.Entry] { place.map { review.comments($0) } ?? [] }
+    func comments(on file: ChangedFile) -> [ChangesReview.Entry] { place.map { review.comments($0, file: file.path) } ?? [] }
+
+    /// The comment being written in the file on screen.
+    var unfinished: ChangesReview.Unfinished? {
+        guard let place, let file else { return nil }
+        return review.unfinished(place, file: file.path)
+    }
+
+    /// The lines it is about, in the diff on screen.
+    var selection: ClosedRange<Int>? { diff.flatMap { unfinished?.entry.comment.rows(in: $0.diff) } }
+
+    /// The user selected lines, which starts a comment, or cleared them. While there is text the
+    /// selection stays as it is: a stray tap must not move a comment to another line.
+    func select(_ rows: ClosedRange<Int>?) {
+        guard let place, let file, let diff else { return }
+        if let now = unfinished, !now.isNew || !now.isBlank { return }
+        let comment = rows.flatMap { ReviewComment(path: file.path, stamp: diff.stamp, diff: diff.diff, rows: $0, text: "") }
+        review.write(comment.map { .init(entry: .init(comment: $0, file: file), isNew: true) }, place, file: file.path)
+    }
+
+    func edit(_ id: UUID) {
+        guard let place, let file, unfinished?.isBlank != false, let entry = comments(on: file).first(where: { $0.id == id }) else { return }
+        review.write(.init(entry: entry, isNew: false), place, file: file.path)
+    }
+
+    func write(_ text: String) {
+        guard let place, let file, var now = unfinished else { return }
+        now.entry.comment.text = text
+        review.write(now, place, file: file.path)
+    }
+
+    func cancelComment() {
+        if let place, let file { review.write(nil, place, file: file.path) }
+    }
+
+    func finishComment() {
+        if let place, let file { review.finish(place, file: file.path, agent: facts().agent) }
+    }
+
+    /// Deletes the comment that is being changed.
+    func deleteComment() {
+        guard let now = unfinished else { return }
+        review.remove([now.entry.id])
+        cancelComment()
+    }
+
+    /// Whether the comments can go to the agent they were made for. If not they can be copied.
+    var reachesAgent: Bool {
+        guard let now = facts().agent else { return false }
+        return review.agent == nil || review.agent == now
+    }
+
+    /// Reads every commented file once more, then hands the comments to Compose or the clipboard.
+    /// Nothing goes when a file can't be read, or when lines turn out to have changed: the user
+    /// looks at those first.
+    func handOver() {
+        let toAgent = reachesAgent
+        run {
+            await $0.handOver(toAgent: toAgent, $1)
+            guard $1 == $0.generation else { return }
+            $0.isHanding = false
+            await $0.finishList($1)
+        }
+        isHanding = true
+    }
+
+    private func handOver(toAgent: Bool, _ now: Int) async {
+        let sent = Set(comments.filter(\.comment.isSent).map(\.id))
+        var read = Set<Data>()
+        for entry in comments where read.insert(ChangedFile.key(entry.file.path)).inserted {
+            let answer = await fetch(entry.file)
+            guard now == generation, let answer else { return }
+            switch answer {
+            case .success(let new): took(new, of: entry.file)
+            case .failure(.computer(.gone)): took(nil, of: entry.file)
+            case .failure(let problem): return say(ChangesCopy.problem(problem, computer: computer))
+            }
+        }
+        let going = comments.filter(\.comment.isSent)
+        guard Set(going.map(\.id)) == sent else {
+            showsChanged = true
+            return
+        }
+        guard let list, let text = ReviewMessage.text(folder: ChangesCopy.folder(list), comments: going.map(\.comment)) else { return }
+        guard toAgent else {
+            copy(text)
+            return say("Copied \(ChangesCopy.count(going.count, "comment")).")
+        }
+        guard reachesAgent, let agent = facts().agent else { return say(ChangesCopy.agentGone) }
+        switch add(text, agent) {
+        case .added: review.remove(sent)
+        case .notReady: say("Couldn't add the comments. Try again in a moment.")
+        case .otherAgent: say("Compose holds a message for another agent. Send it or clear it first.")
+        }
     }
 
     // MARK: Reading
 
     private func run(_ body: @escaping @MainActor (ChangesModel, Int) async -> Void) {
-        generation += 1
-        work?.cancel()
+        stop()
         let now = generation
         work = Task { [weak self] in
             if let self { await body(self, now) }
@@ -176,12 +293,18 @@ final class ChangesModel {
         guard now == generation, let answer else { return }
         switch answer {
         case .success(let new):
-            diff = new
+            took(new, of: wanted)
             filePhase = .ready
         case .failure(let problem):
-            if problem == .computer(.gone) { diff = nil }
+            if problem == .computer(.gone) { took(nil, of: wanted) }
             filePhase = .failed(problem)
         }
+    }
+
+    /// A file as it is now, for its comments and, when it is the one on screen, for the screen.
+    private func took(_ new: FileDiff?, of wanted: ChangedFile) {
+        if let place { review.refresh(place, file: wanted.path, diff: new) }
+        if file?.id == wanted.id { diff = new }
     }
 
     /// The file's diff as it is now. When the commit or the branch moved on since the list, the
@@ -200,6 +323,12 @@ final class ChangesModel {
                 switch await page(nil, offset: 0) {
                 case .success(let first)?:
                     guard !Task.isCancelled, first.scope == scope else { return nil }
+                    // Another repository may have a file of that name too.
+                    guard ChangedFile.key(first.root) == ChangedFile.key(list.root) else {
+                        listIsDue = true
+                        listPhase = .loading
+                        return .failure(.moved)
+                    }
                     self.list = first
                     listPhase = .ready
                     listIsDue = first.next != nil

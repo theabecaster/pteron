@@ -191,10 +191,10 @@ extension TerminalHost {
         if field.markedTextRange != nil { field.unmarkText() }
         composeSlot.text = field.text
         let draft = composeSlot.draft, text = draft.text
-        guard !draft.isEmpty, !covered else { return }
+        guard !draft.isEmpty, !covered, reachesRecipient(draft) else { return }
         let deliver: @MainActor () -> Void = { [weak self] in
             // What was added while the question was up was not part of the answer.
-            guard let self, self.composeSlot.draft == draft else { return }
+            guard let self, self.composeSlot.draft == draft, self.reachesRecipient(draft) else { return }
             let bytes = self.term.messageBytes(text)
             guard !bytes.isEmpty else { return }
             self.keyBar.consumedModifiers()
@@ -223,6 +223,14 @@ extension TerminalHost {
             TerminalPrompt.ask(over: self, title: PasteConfirmation.title(text), message: PasteConfirmation.message(text),
                                confirm: "Paste", answer: answer)
         }
+    }
+
+    /// Whether the agent a draft is for is in front now. If not, or if that isn't known, the draft
+    /// stays, and its text can be copied from the notice.
+    private func reachesRecipient(_ draft: ComposeDraft) -> Bool {
+        guard let agent = draft.recipient, composeAgent?() != agent else { return true }
+        Notice.shared.show(Messages.agentGone, action: .init(title: "Copy") { UIPasteboard.general.string = draft.text })
+        return false
     }
 
     /// A message that never left is the slot's draft again: compose opens with it (the send

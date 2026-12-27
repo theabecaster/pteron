@@ -13,6 +13,8 @@ enum ChangesProblem: Error, Equatable {
     case outdated
     /// No answer: the connection dropped, or Beacon doesn't run.
     case lost
+    /// The pane's program works in another repository now.
+    case moved
     /// An answer this app can't read.
     case unreadable
 
@@ -38,7 +40,7 @@ enum ChangesProblem: Error, Equatable {
 @MainActor
 final class ChangesChannel {
     /// Asks the computer's Beacon (`PushRegistrar.ask`). Tests put their own here.
-    var send: (_ action: String, _ args: JSONObject) async -> Result<JSONObject, HelperFailure>?
+    var send: @MainActor (_ action: String, _ args: JSONObject) async -> Result<JSONObject, HelperFailure>?
     /// Beacon answers within 6 s and Rex gives up after 10.
     var limit: Duration = .seconds(12)
     /// Beacon is still busy with a question whose answer nobody waits for: how long until the next
@@ -49,7 +51,7 @@ final class ChangesChannel {
     private var asking = false
     private var waiting: CheckedContinuation<Bool, Never>?
 
-    init(send: @escaping (_ action: String, _ args: JSONObject) async -> Result<JSONObject, HelperFailure>?) {
+    init(send: @escaping @MainActor (_ action: String, _ args: JSONObject) async -> Result<JSONObject, HelperFailure>?) {
         self.send = send
     }
 
@@ -86,21 +88,27 @@ final class ChangesChannel {
 
     /// The answer, or nil at the limit: an answer after that goes nowhere.
     private func answer(_ action: String, _ args: JSONObject) async -> Result<JSONObject, HelperFailure>? {
-        let once = Once()
+        let once = Once(), question = Boxed(value: args)
         return await withCheckedContinuation { c in
             once.waiting = c
-            Task { once.end(await send(action, args)) }
+            Task { once.end(Boxed(value: await send(action, question.value))) }
             Task {
                 try? await Task.sleep(for: limit)
-                once.end(nil)
+                once.end(Boxed(value: nil))
             }
-        }
+        }.value
+    }
+
+    /// JSON on its way between two tasks of the main actor.
+    // `@unchecked`: it is an immutable JSON value (see `DecodedJSON`).
+    private struct Boxed<Value>: @unchecked Sendable {
+        let value: Value
     }
 
     @MainActor
     private final class Once {
-        var waiting: CheckedContinuation<Result<JSONObject, HelperFailure>?, Never>?
-        func end(_ result: Result<JSONObject, HelperFailure>?) {
+        var waiting: CheckedContinuation<Boxed<Result<JSONObject, HelperFailure>?>, Never>?
+        func end(_ result: Boxed<Result<JSONObject, HelperFailure>?>) {
             waiting?.resume(returning: result)
             waiting = nil
         }

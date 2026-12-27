@@ -62,6 +62,63 @@ struct ComposeTests {
         #expect(host.composeSlot.text.isEmpty)
     }
 
+    /// Text for one agent never reaches the shell or the agent that came after it.
+    @Test func aMessageForAnAgentGoesToNoOtherProgram() {
+        let (host, writes, _) = makeHost()
+        let agent = AgentInstance(pid: 7, name: "claude")
+        let intake = ComposeIntake(), key = TerminalHostPool.Key(server: UUID(), session: "s", block: "b")
+        host.composeSlot = intake.slots.slot(for: key)
+        type(host, "Hello.")
+        host.composeSlot.text = "Hello."
+        #expect(intake.add(DraftItem(pieces: [.text("Line one.\nLine two.")]), for: agent, to: key) == .added)
+        #expect(host.composeSlot.text == "Hello.\n\nLine one.\nLine two.")
+        #expect(intake.add(DraftItem(pieces: [.text("x")]), for: AgentInstance(pid: 8, name: "claude"), to: key) == .otherAgent)
+
+        var now: AgentInstance? = nil
+        host.composeAgent = { now }
+        host.confirmPaste = { _, _ in Issue.record("nothing to ask: it goes nowhere") }
+        host.sendCompose()
+        now = AgentInstance(pid: 8, name: "claude")
+        host.sendCompose()
+        // The agent leaves while the question is up.
+        now = agent
+        host.confirmPaste = { _, answer in
+            now = nil
+            answer(true)
+        }
+        host.sendCompose()
+        #expect(writes.all.isEmpty && host.composeSlot.text.hasPrefix("Hello."), "the draft stays")
+
+        now = agent
+        host.confirmPaste = { _, answer in answer(true) }
+        host.sendCompose()
+        #expect(writes.all.count == 1 && host.composeSlot.draft.recipient == nil)
+    }
+
+    @Test func anEmptiedDraftIsForNobody() {
+        let slot = ComposeSlot()
+        slot.text = "a"
+        slot.draft.recipient = AgentInstance(pid: 7, name: "claude")
+        slot.text = "ab"
+        #expect(slot.draft.recipient != nil)
+        slot.text = ""
+        #expect(slot.draft.recipient == nil)
+    }
+
+    @Test func onlyAKnownAgentInFrontIsOne() {
+        func meta(_ name: String?, _ pid: Int?, owner: Int? = nil) -> BlockMeta {
+            var m = BlockMeta()
+            (m.foreground, m.foregroundPID) = (name, pid)
+            if let owner { m.statuses["r"] = ProgramStatus(["state": "idle", "app": "x", "owner": ["pid": owner, "name": "x"] as JSONObject]) }
+            return m
+        }
+        #expect(AgentInstance(meta("claude", 7)) == AgentInstance(pid: 7, name: "claude"))
+        #expect(AgentInstance(meta("robot", 7, owner: 7))?.pid == 7)
+        #expect(AgentInstance(meta("robot", 7, owner: 6)) == nil)
+        #expect(AgentInstance(meta("zsh", 7, owner: 7)) == nil)
+        #expect(AgentInstance(meta("claude", nil)) == nil)
+    }
+
     @Test func sendClosesComposeAsItsKeyDoesAndClearsTheDraft() {
         let (host, writes, _) = makeHost()
         host.openCompose()

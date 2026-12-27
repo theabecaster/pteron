@@ -4,7 +4,7 @@ import SwiftUI
 /// The changes in a pane's folder, shown as a sheet: the files, and a file's diff. Styled like the
 /// file browser, from the theme's chrome.
 struct ChangesScreen: View {
-    let model: ChangesModel
+    @Bindable var model: ChangesModel
     let prefs: Prefs
     let onClose: () -> Void
 
@@ -19,6 +19,7 @@ struct ChangesScreen: View {
         }
         .tint(theme.accent)
         .preferredColorScheme(theme.isDark ? .dark : .light)
+        .sheet(isPresented: $model.showsChanged) { ChangedComments(model: model, theme: theme) }
         .task { model.load() }
         .onChange(of: facts.online) { _, online in if online { model.reconnected() } }
     }
@@ -46,11 +47,12 @@ struct ChangesList: View {
                     if case .failed(let p) = model.listPhase { ProblemLine(problem: p, model: model, theme: theme) { model.load() } }
                     note(ChangesCopy.summary(list))
                     ForEach(list.files) { f in
-                        Button { model.open(f) } label: { ChangedFileRow(file: f, theme: theme) }
+                        let comments = model.comments(on: f).count
+                        Button { model.open(f) } label: { ChangedFileRow(file: f, comments: comments, theme: theme) }
                             .buttonStyle(.plain)
                             .disabled(!f.canOpen)
                             .accessibilityElement(children: .ignore)
-                            .accessibilityLabel(ChangesCopy.rowLabel(f))
+                            .accessibilityLabel(ChangesCopy.rowLabel(f) + (comments > 0 ? ", \(ChangesCopy.count(comments, "comment"))" : ""))
                             .accessibilityAddTraits(f.canOpen ? .isButton : [])
                     }
                     ForEach(ChangesCopy.left(list), id: \.self) { note($0) }
@@ -58,6 +60,7 @@ struct ChangesList: View {
             }
         }
         .overlay { status }
+        .safeAreaInset(edge: .bottom, spacing: 0) { ReviewBar(model: model, theme: theme) }
         .refreshable {
             model.load()
             await model.work?.value
@@ -119,30 +122,23 @@ private struct FileScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             if let diff = model.diff {
-                if case .failed(let p) = model.filePhase { ProblemLine(problem: p, model: model, theme: theme, retry: retry) }
-                let facts = ChangesCopy.facts(diff)
-                if diff.diff.lines.isEmpty {
-                    StatusLine(glyph: "doc", text: facts.joined(separator: "\n"), theme: theme)
-                } else {
-                    ForEach(facts + (diff.diff.isComplete ? [] : [ChangesCopy.cut]), id: \.self) { fact in
-                        Text(fact)
-                            .font(.footnote)
-                            .foregroundStyle(theme.chrome.secondary)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 6)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    DiffView(model: model, diff: diff, theme: theme, fontSize: fontSize)
-                }
+                if case .failed(let p) = model.filePhase { ProblemLine(problem: p, model: model, theme: theme) { retry() } }
+                content(diff)
             } else if case .failed(let p) = model.filePhase {
-                StatusLine(glyph: p == .computer(.gone) ? "checkmark" : "exclamationmark.triangle",
-                           text: ChangesCopy.problem(p, computer: model.computer), theme: theme,
-                           button: p == .computer(.gone) ? nil : ("Try Again", retry))
+                problem(p)
             } else {
                 SlowSpinner()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Under the diff, not over it: the lines a comment is about stay in view.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let comment = model.unfinished {
+                CommentField(model: model, comment: comment, theme: theme).id(comment.entry.id)
+            } else {
+                ReviewBar(model: model, theme: theme)
+            }
+        }
         .noticeHost(theme: theme)
         .background(theme.chrome.sidebar)
         .navigationBarTitleDisplayMode(.inline)
@@ -163,6 +159,41 @@ private struct FileScreen: View {
         }
     }
 
+    @ViewBuilder
+    private func content(_ diff: FileDiff) -> some View {
+        let facts = ChangesCopy.facts(diff)
+        if diff.diff.lines.isEmpty {
+            StatusLine(glyph: "doc", text: facts.joined(separator: "\n"), theme: theme)
+        } else {
+            ForEach(facts + (diff.diff.isComplete ? [] : [ChangesCopy.cut]), id: \.self) { fact in
+                Text(fact)
+                    .font(.footnote)
+                    .foregroundStyle(theme.chrome.secondary)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            DiffView(model: model, diff: diff, notes: notes(diff), selection: model.selection, theme: theme, fontSize: fontSize)
+        }
+    }
+
+    @ViewBuilder
+    private func problem(_ p: ChangesProblem) -> some View {
+        let text = ChangesCopy.problem(p, computer: model.computer)
+        switch p {
+        case .computer(.gone): StatusLine(glyph: "checkmark", text: text, theme: theme)
+        case .moved: StatusLine(glyph: "folder", text: text, theme: theme)
+        default: StatusLine(glyph: "exclamationmark.triangle", text: text, theme: theme, button: ("Try Again", { retry() }))
+        }
+    }
+
+    private func notes(_ diff: FileDiff) -> [DiffNote] {
+        guard let file = model.file else { return [] }
+        return model.comments(on: file).compactMap { e in
+            e.comment.rows(in: diff.diff).map { DiffNote(id: e.id, row: $0.upperBound, text: e.comment.text) }
+        }
+    }
+
     private func retry() {
         if let file = model.file { model.open(file) }
     }
@@ -178,6 +209,8 @@ private struct FileScreen: View {
 private struct DiffView: UIViewRepresentable {
     let model: ChangesModel
     let diff: FileDiff
+    let notes: [DiffNote]
+    let selection: ClosedRange<Int>?
     let theme: TermTheme
     let fontSize: CGFloat
 
@@ -200,6 +233,11 @@ private struct DiffView: UIViewRepresentable {
         let pull = UIRefreshControl()
         pull.addTarget(context.coordinator, action: #selector(Coordinator.pulled), for: .valueChanged)
         view.table.refreshControl = pull
+        view.onSelect = { [weak model, weak view] rows in
+            model?.select(rows)
+            view?.select(model?.selection)
+        }
+        view.onNote = { [weak model] in model?.edit($0) }
         return view
     }
 
@@ -213,8 +251,11 @@ private struct DiffView: UIViewRepresentable {
         if c.shown != diff {
             if let old = c.shown { c.places[ChangedFile.key(old.path)] = view.place }
             c.shown = diff
-            view.show(diff.diff, at: c.places[ChangedFile.key(diff.path)])
+            view.show(diff.diff, notes: notes, at: c.places[ChangedFile.key(diff.path)])
+        } else {
+            view.show(notes: notes)
         }
+        view.select(selection)
         if model.filePhase != .loading, let pull = view.table.refreshControl, pull.isRefreshing { pull.endRefreshing() }
     }
 }
@@ -273,6 +314,7 @@ private struct SlowSpinner: View {
 /// A file in the list: its name, its folder, and what happened to it.
 struct ChangedFileRow: View {
     let file: ChangedFile
+    let comments: Int
     let theme: TermTheme
 
     static func folder(_ path: String) -> String { path.split(separator: "/").dropLast().joined(separator: "/") }
@@ -287,6 +329,9 @@ struct ChangedFileRow: View {
                 }
             }
             Spacer(minLength: 8)
+            if comments > 0 {
+                Label("\(comments)", systemImage: "text.bubble").font(.footnote).foregroundStyle(theme.accent).labelStyle(.titleAndIcon)
+            }
             VStack(alignment: .trailing, spacing: 2) {
                 if file.added != nil || file.removed != nil {
                     HStack(spacing: 6) {

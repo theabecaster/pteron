@@ -6,11 +6,16 @@ import RexKit
 /// the replies below in the place of the computer's Beacon, so it runs over the sample computer
 /// (`-sample web-app/filters`). The steps run on the pane in front, separated by `;`:
 /// - `open`: the sheet with its list; `branch`: the other comparison;
-/// - `file:<n>`: the list's n-th file (from 0); `close`: back to the list.
+/// - `file:<n>`: the list's n-th file (from 0); `close`: back to the list;
+/// - `select:<from>-<to>`: those lines of the diff; `write:<text>`: the comment's text; `done`: add it;
+/// - `edited`: from now on the files' lines are other ones; `add`: the button at the bottom.
 @MainActor
 enum ChangesDemo {
     nonisolated static var isOn: Bool { UserDefaults.standard.string(forKey: "changesDemo") != nil }
     private static var ran = false
+    private static var isEdited = false
+    /// The agent in every pane.
+    nonisolated static let agent = AgentInstance(pid: 4242, name: "agent")
 
     static func run(on host: TerminalHost) {
         guard !ran, let script = UserDefaults.standard.string(forKey: "changesDemo"), let changes = host.changes else { return }
@@ -32,6 +37,13 @@ enum ChangesDemo {
         case "branch": changes.model?.choose(.branch)
         case "file": if let n = Int(arg), let files = changes.model?.list?.files, files.indices.contains(n) { changes.model?.open(files[n]) }
         case "close": changes.model?.closeFile()
+        case "select":
+            let ends = arg.split(separator: "-").compactMap { Int($0) }
+            if let first = ends.first, let last = ends.last { changes.model?.select(first...max(first, last)) }
+        case "write": changes.model?.write(arg)
+        case "done": changes.model?.finishComment()
+        case "edited": isEdited = true
+        case "add": changes.model?.handOver()
         default: NSLog("CHANGES_DEMO unknown step %@", step)
         }
     }
@@ -48,8 +60,9 @@ enum ChangesDemo {
             let path = args.str("path") ?? ""
             let row = (JSONCodec.decode(list)?["files"] as? [Any] ?? []).lazy.compactMap { $0 as? JSONObject }.first { $0.str("path") == path }
             guard var o = row else { return .failure(HelperFailure(code: "gone", message: "")) }
-            o["patch"] = patches[path] ?? ""
-            o["stamp"] = "demo-\(path)"
+            let patch = patches[path] ?? ""
+            o["patch"] = isEdited ? patch.replacingOccurrences(of: "active", with: "chosen") : patch
+            o["stamp"] = "demo-\(isEdited)-\(path)"
             (o["truncated"], o["inexact"]) = (false, false)
             return .success(o)
         default:

@@ -7,6 +7,8 @@ struct ComposeDraft: Codable, Equatable, Sendable {
     var text = ""
     /// When the person or something they asked for last changed it.
     var edited = Date.distantPast
+    /// The agent it is for, when it holds something meant for one: it is sent to no other program.
+    var recipient: AgentInstance?
 
     var isEmpty: Bool { text.isEmpty }
 }

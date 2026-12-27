@@ -18,6 +18,8 @@ final class ComposeSlot {
     private var waiting: [ComposeDraft] = [] {
         didSet { if waiting != oldValue { owner?.changed?() } }
     }
+    /// The comments on the changes in the pane's folder: with the slot, so they go where it goes.
+    let review = ChangesReview()
     /// Shows the draft where the pane is on screen. Set by its host.
     var shown: (() -> Void)?
     /// Who keeps it on disk; nil for the sample computer's, which are not kept.
@@ -31,6 +33,7 @@ final class ComposeSlot {
             var next = draft
             next.text = newValue
             next.edited = Date()
+            if newValue.isEmpty { next.recipient = nil }
             draft = next
         }
     }

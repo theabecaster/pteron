@@ -212,6 +212,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// The agent or program in the pane and its folder, for compose's placeholder. Read when
     /// compose opens.
     var composeContext: (@MainActor () -> (agent: AgentKind?, program: String?, pwd: String?))?
+    /// The agent in front in the pane now (`ComposeDraft.recipient`).
+    var composeAgent: (@MainActor () -> AgentInstance?)?
     /// The terminal is taking the keyboard back from compose's field for a moment: it must not
     /// hand it straight back.
     var composeYielding = false
