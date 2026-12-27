@@ -330,7 +330,7 @@ final class ComposeSlots {
                 new.session = session
                 rekey(key, to: new)
             } else if now.whole {
-                let unseen = slots[key]?.unseen(replies) ?? ([], false)
+                let unseen = slots[key]?.unseen(replies) ?? (ended: [], onItsWay: false)
                 lost += unseen.ended
                 if unseen.ended.isEmpty, !unseen.onItsWay, !now.sessions.contains(key.session) { drop(key) }
             }
