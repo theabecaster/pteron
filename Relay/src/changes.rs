@@ -718,7 +718,11 @@ impl Changes {
     /// The repository around `folder`.
     async fn repo(&self, folder: &Path) -> Answer<Repo> {
         let root = root_of(folder)?;
-        let (entries, ours) = self.own_entries(&root).await?;
+        let entries = self.entries(&root, None).await?;
+        // Where the repository may name files: the working tree and the folder its own config is
+        // in, which all its worktrees share.
+        let own = entries.iter().filter(|e| e.local).filter_map(|e| e.file.parent().map(Path::to_path_buf));
+        let ours: Vec<PathBuf> = std::iter::once(root.clone()).chain(own).collect();
         let entries = self.included(&root, entries, &ours).await?;
         let partial = |e: &Entry| e.key == "extensions.partialclone" || e.key.starts_with("remote.");
         if entries.iter().any(partial) {
@@ -800,16 +804,6 @@ impl Changes {
                 Ok(Entry { conditional: false, local: matches!(*scope, "local" | "worktree"), file, key: key.to_string(), value })
             })
             .collect()
-    }
-
-    /// The entries of the configs git reads in `top`, and the folders in which the repository
-    /// there may name files: the working tree and the one its own config is in, which all its
-    /// worktrees share.
-    async fn own_entries(&self, top: &Path) -> Answer<(Vec<Entry>, Vec<PathBuf>)> {
-        let entries = self.entries(top, None).await?;
-        let own = entries.iter().filter(|e| e.local).filter_map(|e| e.file.parent().map(Path::to_path_buf));
-        let ours = std::iter::once(top.to_path_buf()).chain(own).collect();
-        Ok((entries, ours))
     }
 
     /// `entries` with those of the files they include in their place, read by the same command.
@@ -1367,7 +1361,7 @@ impl Changes {
             return Ok(true);
         }
         // One of them is gone again, or is outside of what a sparse checkout has.
-        let there = |p: &&&[u8]| std::str::from_utf8(p).is_err() || on_disk(&copy.top, p).is_some();
+        let there = |p: &&&[u8]| on_disk(&copy.top, p).is_some();
         let left: Vec<&[u8]> = paths.iter().filter(there).copied().collect();
         Ok(self.git(&Place::Copy(copy), &[&args[..], &["--sparse"]].concat(), Some(&left.join(&0))).await?.0.ok)
     }
