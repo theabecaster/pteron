@@ -109,6 +109,36 @@ import Testing
         #expect(!ActionGuard.allows(action(), current: current(message: nil)))
     }
 
+    @Test func theSameWordsAskedAgainAreAnotherWait() {
+        var asked = Self.target
+        asked.at = "2026-12-26T10:00:00.123456Z"
+        func now(_ at: String?, _ words: String = "Run it?") -> ActionGuard.Current {
+            ActionGuard.Current(record: "claude", state: "blocked", kind: "permission", message: words, at: at)
+        }
+        #expect(ActionGuard.allows(action(target: asked), current: now("2026-12-26T10:00:00.123456Z")))
+        // Another report, later or earlier by the server's clock: of this wait or a new one,
+        // and nobody can say which.
+        #expect(!ActionGuard.allows(action(target: asked), current: now("2026-12-26T10:05:00Z")))
+        #expect(!ActionGuard.allows(action(target: asked), current: now("2026-12-26T09:00:00Z")))
+        // The server names no report any more.
+        #expect(!ActionGuard.allows(action(target: asked), current: now(nil)))
+        // The same report never passes other words.
+        #expect(!ActionGuard.allows(action(target: asked), current: now("2026-12-26T10:00:00.123456Z", "Run that?")))
+        // From an older watch app or Beacon, which names none: by the words alone, as before.
+        #expect(ActionGuard.allows(action(), current: now("2026-12-26T10:05:00Z")))
+    }
+
+    @Test func theReportTravelsAndAnOlderVersionIsReadWithoutIt() throws {
+        var asked = action()
+        asked.target.at = "2026-12-26T10:00:00.123456Z"
+        let data = try JSONEncoder().encode(asked)
+        #expect(WatchActionWire.action(from: data) == asked)
+        // An older watch app's action has no such field, and an older phone app ignores it.
+        let old = try JSONEncoder().encode(action())
+        #expect(!String(decoding: old, as: UTF8.self).contains("\"at\""))
+        #expect(WatchActionWire.action(from: old)?.target.at == nil && WatchActionWire.action(from: old) != nil)
+    }
+
     @Test func theGuardNeverPassesAWaitItCannotName() {
         // An empty record id tells no two waits apart.
         var loose = Self.target
@@ -197,10 +227,11 @@ import Testing
 
     @Test func theSummaryCarriesTheFingerprintIntoTheSnapshot() {
         let wait = GlanceInput.Wait(session: "s", window: "w", block: "b", kind: "claude", name: "Claude", symbol: "asterisk",
-                                    why: "permission", place: "", record: "r", msg: "Run it?", fp: "abc", firstSeen: nil)
+                                    why: "permission", place: "", record: "r", msg: "Run it?", fp: "abc", at: "10:00", firstSeen: nil)
         let machine = GlanceInput.Machine(id: "m", name: "M", link: .live, known: true, states: ["blocked"], waiting: [wait])
         let snapshot = GlanceSummary.snapshot(machines: [machine], palette: .standard, previous: nil, seq: 1, now: Self.now)
         #expect(snapshot.machines[0].waiting[0].fp == "abc")
+        #expect(WatchAction.Target(server: "m", agent: snapshot.machines[0].waiting[0])?.at == "10:00")
     }
 
     // MARK: What the watch may start

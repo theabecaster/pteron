@@ -75,6 +75,9 @@ const BLOCKED_ACT = {
   },
 };
 
+/** The same from a helper that also names the report (`at`), its time as Rex wrote it. */
+const reportedAt = (at: string) => ({ ...BLOCKED_ACT, payload: { ...BLOCKED_ACT.payload, at } });
+
 /** A finished agent: passive, no sound, priority 5. */
 const DONE = {
   payload: {
@@ -122,6 +125,9 @@ describe("the payload the helper sends", () => {
     ["a blocked agent", BLOCKED],
     ["a blocked agent without a subtitle or a tab", BLOCKED_BARE],
     ["a blocked agent with the wait it is about", BLOCKED_ACT],
+    ["a blocked agent with the report's time", reportedAt("2026-12-26T10:00:00.123456Z")],
+    ["a report's time without a fraction", reportedAt("2026-12-26T10:00:00Z")],
+    ["the longest report's time, with an offset", reportedAt("2026-12-06T03:41:07.516589412-05:00")],
     ["a record id of 128 characters", { ...BLOCKED_ACT, payload: { ...BLOCKED_ACT.payload, record: "é".repeat(128) } }],
     ["a finished agent", DONE],
     ["a notice", NOTICE],
@@ -156,6 +162,7 @@ describe("the payload the helper sends", () => {
       block_id: "b".repeat(256),
       record: "r".repeat(128),
       fp: "f".repeat(16),
+      at: "2026-12-06T03:41:07.516589412-05:00",
     };
     expect((await gw.push(device.push_secret, { payload, push_type: "alert" })).status).toBe(200);
   });
@@ -281,6 +288,18 @@ describe("anything else in a payload", () => {
     ["a fingerprint that is not hex", { ...payload, fp: "g3a1f0e29b7d4658" }],
     ["a fingerprint with a line break after it", { ...payload, fp: "c3a1f0e29b7d4658\n" }],
     ["an empty fingerprint", { ...payload, fp: "" }],
+    ["a report's time that is a number", { ...payload, at: 1798279200 }],
+    ["a report's time that is null", { ...payload, at: null }],
+    ["an empty report's time", { ...payload, at: "" }],
+    ["a report's time that is words", { ...payload, at: "yesterday" }],
+    ["a report's time without a zone", { ...payload, at: "2026-12-26T10:00:00" }],
+    ["a report's time with a space for the T", { ...payload, at: "2026-12-26 10:00:00Z" }],
+    ["a report's time in small letters", { ...payload, at: "2026-12-26t10:00:00z" }],
+    ["a report's time with an empty fraction", { ...payload, at: "2026-12-26T10:00:00.Z" }],
+    ["a report's time with ten fraction digits", { ...payload, at: "2026-12-26T10:00:00.1234567890Z" }],
+    ["a report's time with a long tail", { ...payload, at: `2026-12-26T10:00:00.${"1".repeat(500)}Z` }],
+    ["a report's time with words after it", { ...payload, at: "2026-12-26T10:00:00Z Which DB?" }],
+    ["a report's time with a line break after it", { ...payload, at: "2026-12-26T10:00:00Z\n" }],
     ["a key beside the record and the fingerprint", { ...payload, record: "claude", fp: "c3a1f0e29b7d4658", action: "enter" }],
 
     ["no aps", without(payload, "aps")],

@@ -282,9 +282,15 @@ public struct ProgramStatus: Equatable, Sendable {
     public var label: String?
     public var waitingFor: String?
     public var progress: Int?
+    /// When the report of a blocked record arrived (`updated_at`): the server's own text, which
+    /// names the report. It is only ever compared for being the same text, never with a clock.
+    /// Nil for a record that isn't blocked, so a working agent that repeats itself is still the
+    /// same status and redraws nothing, and when the server gives no time.
+    public var reportedAt: String?
 
     public init(_ o: JSONObject) {
         state = o.str("state") ?? "idle"
+        reportedAt = state == "blocked" ? o.str("updated_at").flatMap { $0.isEmpty ? nil : $0 } : nil
         app = o.str("effective_app") ?? o.str("app")
         text = o.str("msg")
         label = o.str("title")

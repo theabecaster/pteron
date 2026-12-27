@@ -687,6 +687,44 @@ final class ServerEventsTests: XCTestCase {
         ])
     }
 
+    /// Every report of a wait is told, so the snapshot can name the newest: also the same words
+    /// again before a flush, which change nothing on screen.
+    func testEveryReportOfAWaitIsToldForTheSnapshot() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        await rig.connect()
+        var told = 0
+        rig.server.waitReported = { told += 1 }
+        for (at, state) in [("1", "blocked"), ("2", "working"), ("3", "blocked"), ("4", "blocked")] {
+            rig.server.handleBlockEvent(sessionID: "session:2", [
+                "block_id": "block:2a", "name": "program_status_changed",
+                "payload": ["id": "claude", "record": ["id": "claude", "app": "claude", "state": state, "msg": "Run it?",
+                                                       "updated_at": at] as JSONObject] as JSONObject])
+        }
+        XCTAssertEqual(told, 3)
+        XCTAssertEqual(GlanceSource.current(rig.server.currentMeta("block:2a"))?.at, "4")
+        // One that no event brought, found by a read; a read that finds the same says nothing.
+        rig.setStatus("block:2a", [["id": "claude", "app": "claude", "state": "blocked", "msg": "Run it?", "updated_at": "5"]])
+        for loads in 2...3 {
+            rig.server.scheduleResync(after: 0)
+            await rig.settle(keymapLoads: loads)
+            XCTAssertEqual(told, 4)
+        }
+        XCTAssertEqual(GlanceSource.current(rig.server.currentMeta("block:2a"))?.at, "5")
+        // Another program in the pane waits as well. When the first is gone the pane still waits,
+        // with nothing else changed on screen, for the other's report.
+        rig.server.handleBlockEvent(sessionID: "session:2", [
+            "block_id": "block:2a", "name": "program_status_changed",
+            "payload": ["id": "zz", "record": ["id": "zz", "app": "claude", "state": "blocked", "msg": "Run it?",
+                                               "updated_at": "6"] as JSONObject] as JSONObject])
+        let two = GlanceSource.current(rig.server.currentMeta("block:2a"))?.record
+        told = 0
+        rig.server.handleBlockEvent(sessionID: "session:2", ["block_id": "block:2a", "name": "program_status_removed",
+                                                             "payload": ["ids": [two ?? ""]] as JSONObject])
+        XCTAssertNotEqual(GlanceSource.current(rig.server.currentMeta("block:2a"))?.record, two)
+        XCTAssertEqual(told, 1)
+    }
+
     /// A pane with two reporters whose read failed after a reconnect: an event changes one of
     /// them, so the other's old wait would come back with it. The pane stays out of the pickers
     /// until a read of its records answers, which the event asks for; then both show as they are.

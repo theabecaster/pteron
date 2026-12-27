@@ -106,6 +106,8 @@ import Testing
                                     "seen", "session", "window", "block", "kind", "symbol", "why", "place", "since", "record", "msg",
                                     // A hash that names the wait; the message itself can't be read back from it.
                                     "fp",
+                                    // When the server took the wait's newest report.
+                                    "at",
                                     // The agents that don't wait: kind, symbol and state, nothing private.
                                     "busy", "state"]
         func keys(_ any: Any) -> Set<String> {

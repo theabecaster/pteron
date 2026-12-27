@@ -38,11 +38,13 @@ public enum GlanceInput {
         public var msg: String?
         /// `ActionGuard.fingerprint` of the wait, from the status record as the server gave it.
         public var fp: String?
+        /// The newest report of the wait (`GlanceSnapshot.Agent.at`).
+        public var at: String?
         /// When the phone first saw this agent waiting, in this run of the app.
         public var firstSeen: Date?
 
         public init(session: String, window: String, block: String, kind: String?, name: String, symbol: String,
-                    why: String?, place: String, record: String, msg: String?, fp: String? = nil, firstSeen: Date?) {
+                    why: String?, place: String, record: String, msg: String?, fp: String? = nil, at: String? = nil, firstSeen: Date?) {
             self.session = session
             self.window = window
             self.block = block
@@ -54,6 +56,7 @@ public enum GlanceInput {
             self.record = record
             self.msg = msg
             self.fp = fp
+            self.at = at
             self.firstSeen = firstSeen
         }
     }
@@ -82,7 +85,7 @@ public enum GlanceSummary {
                 GlanceSnapshot.Agent(session: w.session, window: w.window, block: w.block, kind: w.kind, name: w.name,
                                      symbol: w.symbol, why: w.why, place: w.place,
                                      since: GlanceSince.since(server: m.id, wait: w, previous: previous, now: now),
-                                     record: w.record, msg: w.msg, fp: w.fp)
+                                     record: w.record, msg: w.msg, fp: w.fp, at: w.at)
             }
             // The longest wait first; equal starts keep the server's order.
             let sorted = agents.enumerated().sorted { ($0.element.since, $0.offset) < ($1.element.since, $1.offset) }.map(\.element)

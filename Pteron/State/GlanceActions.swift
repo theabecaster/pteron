@@ -24,7 +24,8 @@ protocol ActionChannel: AnyObject {
 /// For each action, in order:
 /// 1. it reads the pane's status from the server, now;
 /// 2. `ActionGuard` passes it only while the agent still waits, on the same status record, for
-///    the same thing the watch showed;
+///    the same thing the watch showed, in the very report the watch showed, since the same
+///    words can be asked again;
 /// 3. it types once. A write that left is never sent again, whatever came of it, and an action
 ///    that reaches the phone twice is answered from memory.
 ///
@@ -77,8 +78,9 @@ final class GlanceActions {
     static let memory = 64
     /// The waits a write left for, and when (`waitKey`). Kept for `answeredFor`.
     private var answered: [String: Date] = [:]
-    /// The waits an action is under way for, with the later actions that wait for its answer.
-    private var running: [String: [CheckedContinuation<WatchActionResult, Never>]] = [:]
+    /// The waits an action is under way for: the report it names, and the later actions that
+    /// wait for its answer.
+    private var running: [String: (at: String?, waiting: [CheckedContinuation<WatchActionResult, Never>])] = [:]
 
     init(parts: Parts = Parts()) {
         self.parts = parts
@@ -108,6 +110,16 @@ final class GlanceActions {
         if let known = answers[action.id] { return .repeated(known ?? .unconfirmed) }
         remember(action.id)
         let key = Self.waitKey(action.target)
+        // Another action for this wait is under way: its answer decides, and this one never
+        // types. If that one typed, this wait is answered; if not, this one failed as it did.
+        // Only a refusal of another report (`Target.at`) says nothing about this one.
+        while let under = running[key] {
+            let first = await withCheckedContinuation { running[key]?.waiting.append($0) }
+            if first == .changed, under.at != action.target.at { continue }
+            let typed = Self.left(first)
+            answers[action.id] = .some(typed ? .changed : first)
+            return typed ? .answered : .fresh(first)
+        }
         let now = parts.now()
         answered = answered.filter { now.timeIntervalSince($0.value) < parts.answeredFor && now >= $0.value }
         // Another action answered this wait a moment ago.
@@ -115,19 +127,11 @@ final class GlanceActions {
             answers[action.id] = .some(.changed)
             return .answered
         }
-        // Another action for this wait is under way: its answer decides, and this one never
-        // types. If that one typed, this wait is answered; if not, this one failed as it did.
-        if running[key] != nil {
-            let first = await withCheckedContinuation { running[key, default: []].append($0) }
-            let typed = Self.left(first)
-            answers[action.id] = .some(typed ? .changed : first)
-            return typed ? .answered : .fresh(first)
-        }
-        running[key] = []
+        running[key] = (action.target.at, [])
         let result = await run(action, mayWrite: mayWrite)
         answers[action.id] = .some(result)
         if Self.left(result) { answered[key] = parts.now() }
-        for waiting in running.removeValue(forKey: key) ?? [] { waiting.resume(returning: result) }
+        for waiting in running.removeValue(forKey: key)?.waiting ?? [] { waiting.resume(returning: result) }
         #if DEBUG
         // To check on a simulator what the phone did: `eventMessage CONTAINS "GLANCE_ACTION"`.
         NSLog("GLANCE_ACTION %@ %@", action.kind.rawValue, result.rawValue)
@@ -142,6 +146,8 @@ final class GlanceActions {
     }
 
     /// Names a wait whoever asks about it: the server, the pane, the record and the fingerprint.
+    /// Not the report: after a key the agent may tell the answered wait once more, so for
+    /// `answeredFor` the same words are held back in any report.
     static func waitKey(_ target: WatchAction.Target) -> String {
         [target.server, target.block, target.record, target.fp].joined(separator: "\u{0}")
     }
@@ -221,6 +227,10 @@ final class GlanceActions {
 @MainActor
 final class LiveActionChannel: ActionChannel {
     private let server: ServerConnection
+    /// The pane's top record as `statuses` read it, which is what the action was allowed for,
+    /// and the count of the pane's news when that read was sent.
+    private var read: ActionGuard.Current?
+    private var news: Int?
 
     init(_ server: ServerConnection) {
         self.server = server
@@ -231,7 +241,10 @@ final class LiveActionChannel: ActionChannel {
     }
 
     func statuses(session: String, block: String) async -> [String: ProgramStatus]? {
-        await ActionCalls.statuses(server.control, session: current(session, block), block: block)
+        news = server.statusNews[block]
+        let statuses = await ActionCalls.statuses(server.control, session: current(session, block), block: block)
+        read = statuses.flatMap(GlanceActions.current)
+        return statuses
     }
 
     /// The session that holds the pane now: a snapshot or a notification names the session of
@@ -242,12 +255,23 @@ final class LiveActionChannel: ActionChannel {
 
     func write(_ text: String, session: String, block: String, within limit: TimeInterval,
                mayWrite: @escaping @MainActor () -> Bool) async -> TerminalStream.Delivery {
-        guard let stream = server.control.stream(block: block) else {
-            return await ActionCalls.write(server.control, text, session: current(session, block), block: block, mayWrite: mayWrite)
+        // An event may bring another report after the read, the longer the more the text waits
+        // behind what was typed on the phone, which may be the answer. Then nothing is typed. An
+        // event that only catches up with the read is no news.
+        var movedOn = false
+        let still: @MainActor () -> Bool = { [self] in
+            movedOn = server.statusNews[block] != news && GlanceSource.current(server.currentMeta(block)) != read
+            return !movedOn && mayWrite()
         }
-        guard mayWrite() else { return .unsent }
+        guard let stream = server.control.stream(block: block) else {
+            let delivery = await ActionCalls.write(server.control, text, session: current(session, block), block: block, mayWrite: still)
+            return movedOn ? .refused : delivery
+        }
+        guard still() else { return movedOn ? .refused : .unsent }
         return await withCheckedContinuation { done in
-            stream.sendOnce(text: text, within: .milliseconds(Int(limit * 1000))) { done.resume(returning: $0) }
+            stream.sendOnce(text: text, within: .milliseconds(Int(limit * 1000)), still: still) {
+                done.resume(returning: movedOn ? .refused : $0)
+            }
         }
     }
 

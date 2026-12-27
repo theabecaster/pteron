@@ -146,6 +146,25 @@ describe("POST /v1/push", () => {
     expect(gw.calls).toHaveLength(1);
   });
 
+  it("counts the report's time in the 4096 bytes", async () => {
+    const device = await gw.register();
+    const at = "2026-12-06T03:41:07.516589412-05:00";
+    const field = bytesOf({ at }) - 1; // `,"at":"…"` in a payload that holds more.
+    const largest = { ...payloadOfSize(4096 - field), at };
+    expect(bytesOf(largest)).toBe(4096);
+    expect((await gw.push(device.push_secret, { payload: largest, push_type: "alert" })).status).toBe(200);
+    expect(gw.calls[0]?.body).toBe(JSON.stringify(largest));
+
+    // Without the field the next payload fits; with it, it is one byte over.
+    expect(bytesOf(payloadOfSize(4097 - field))).toBeLessThan(4096);
+    const over = { ...payloadOfSize(4097 - field), at };
+    expect(bytesOf(over)).toBe(4097);
+    const response = await gw.push(device.push_secret, { payload: over, push_type: "alert" });
+    expect(response.status).toBe(413);
+    expect((await errorOf(response)).error).toBe("payload_too_large");
+    expect(gw.calls).toHaveLength(1);
+  });
+
   it("measures the payload in bytes, not characters", async () => {
     const device = await gw.register();
     // Every field is within its limit in characters: 1000 of three bytes each, 512 of two.

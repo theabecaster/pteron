@@ -564,6 +564,12 @@ Agents report records with `state` idle | working | done | blocked | error, plus
 (or `effective_app`), `msg`, `title`, `progress`, and for blocked a `kind` (permission, question,
 auth). A block shows its most urgent record: blocked > error > working > done > idle.
 
+`updated_at` is when the report arrived, by the server's clock (RFC 3339, with the computer's
+offset on Windows). It is the only thing in a record that changes from one wait to the next, and it
+changes for every report, also one that says the same again. There is no revision, count or start
+time. The app keeps it for blocked records alone, as text (`ProgramStatus.reportedAt`), to tell the
+same words asked twice apart ([glance.md](glance.md), Actions from the wrist).
+
 ## Keymap
 
 `client.keymap` returns Rex's defaults under the user's `init.lua`. The app sends the actions it

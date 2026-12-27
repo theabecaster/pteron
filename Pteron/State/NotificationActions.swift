@@ -36,6 +36,7 @@ enum PushAction {
     /// The wait a push names, on the server it came from. Nil when the payload names no wait
     /// (no session, pane, record or fingerprint), when its server is not one of the app's,
     /// and when its address fits more than one of them: an action never guesses where to type.
+    /// `at`, the report the push is about, is optional: Beacon sends none so far.
     static func target(_ info: [String: String], servers: [Server]) -> WatchAction.Target? {
         func text(_ key: String) -> String? { info[key].flatMap { $0.isEmpty ? nil : $0 } }
         guard let address = text("server"), let session = text("session_id"), let block = text("block_id"),
@@ -43,7 +44,7 @@ enum PushAction {
         let route = PushRoute(server: address, sessionID: session)
         let from = servers.filter { route.matches(serverURL: $0.url, hostName: $0.hostName) }
         guard from.count == 1 else { return nil }
-        return WatchAction.Target(server: from[0].id, session: session, block: block, record: record, fp: fp)
+        return WatchAction.Target(server: from[0].id, session: session, block: block, record: record, fp: fp, at: text("at"))
     }
 
     /// Names one tap on one delivered notification, so a tap that reaches the app twice types
