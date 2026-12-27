@@ -88,8 +88,47 @@ build is always the latest commit of `dev` that passed.
 - It signs with the App Store Connect API key, held in the secrets of the repository's
   `testflight` environment. GitHub gives them to runs on dev only, so pull requests, forks and
   other branches never reach the key. Nothing prints it, and the runner deletes it.
-- Archiving makes a development certificate on each fresh machine. The run revokes its own at the
-  end (`scripts/drop-ci-certificate.sh`), because Apple stops the archives once too many exist.
+- It archives with one lasting certificate (below). No upload makes or revokes one.
+
+### The signing certificate
+
+`xcodebuild` signs the archive with an Apple Development certificate, and the export signs it again
+for the App Store through Apple's cloud signing. On a machine without a valid development certificate
+`-allowProvisioningUpdates` makes a new one, so the workflow brings the same one to every run.
+
+- **Where it is:** the certificate with its private key (`SIGNING_CERT_P12`, a .p12 in base64) and
+  its password (`SIGNING_CERT_PASSWORD`) are secrets of the `testflight` environment, for dev only,
+  and nowhere else.
+- **Which one it is:** serial number ending in `4C500D`, valid until **27 December 2027**. The
+  developer portal calls it "Created via API", like any certificate made with an API key. Don't
+  revoke it while tidying up there.
+- **In a run:** `scripts/ci-certificate.sh` imports it into a keychain made for the job, which only
+  codesign may use, and removes that keychain at the end, also after a failure. The secrets
+  reach only the import step.
+- **What stops a run before the archive:** the certificate is missing, expired, or Apple no longer
+  lists it. From 30 days before the end each run warns.
+- **What stops it before the upload:** the archive is signed with another certificate, or xcodebuild
+  made one of its own (`== CERTIFICATE_FAILED`). The log also has the account's number of
+  certificates before and after, as a number.
+
+**Renew it** (once a year, when the warning comes). Work in a new folder under `umask 077`:
+
+1. Make a key and a request: `openssl req -new -newkey rsa:2048 -nodes -keyout key.pem -out req.csr
+   -subj "/CN=Pteron CI"`.
+2. Create the certificate: `POST /v1/certificates` with `certificateType` `DEVELOPMENT` and the
+   request as `csrContent` (`scripts/asc.mjs`), or in the developer portal under Certificates → "+" →
+   Apple Development. Save it as `cert.pem`.
+3. Pack both, with Apple's intermediate certificate that issued it (apple.com/certificateauthority),
+   under a long random password: `/usr/bin/openssl pkcs12 -export -inkey key.pem -in cert.pem
+   -certfile intermediate.pem -passout file:password -out cert.p12`.
+4. Replace both secrets from standard input: `base64 < cert.p12 | gh secret set SIGNING_CERT_P12
+   --env testflight` and `tr -d '\n' < password | gh secret set SIGNING_CERT_PASSWORD --env testflight`.
+5. Delete the folder, and write the new serial's end and date above. The old certificate runs out
+   by itself.
+
+**If it leaks:** revoke it in the developer portal (Certificates), then renew it as above. Uploads stop
+until the new one is in place. Builds on TestFlight and the App Store are not signed with it and
+keep working. Replace the App Store Connect key too if the whole environment may have leaked.
 
 To ship through a build Mac instead:
 
@@ -138,13 +177,17 @@ logs to `~/rexduo-build/build/ship.log` on the build Mac. Builds appear in TestF
 
 The build number is required; without one the script prints its usage and exits 2. It exits 0
 only when the export or upload succeeded, and the log then ends with `== done … rc=0`. A failed
-step exits 1 and ends the log with `== ARCHIVE_FAILED`, `== SYMBOLS_FAILED` or `== EXPORT_FAILED`
-and xcodebuild's status.
+step exits 1 and ends the log with `== ARCHIVE_FAILED`, `== SYMBOLS_FAILED`,
+`== ENTITLEMENTS_FAILED`, `== CERTIFICATE_FAILED` (GitHub only) or `== EXPORT_FAILED`.
 
 It runs `scripts/check-symbols.sh` twice: on the framework before archiving (a failure prints to
 the caller) and on the archived app before export (`== SYMBOLS_FAILED` in the log, with the
 symbols above it). Nothing is exported or uploaded when the app imports a private system symbol,
 which App Store review rejects as ITMS-90338.
+
+Before the export `scripts/check-entitlements.sh` compares the archived app, its extensions and the
+watch app with their `.entitlements` files. The export takes the entitlements from the archive, so
+a missing one would ship an app without its App Group or push, with no error.
 
 What the archive holds:
 

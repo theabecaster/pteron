@@ -4,7 +4,8 @@
 # see docs/release.md. Usage: scripts/ship-macdesk.sh <build-number>
 # DEST=export writes build/export/Pteron.ipa and uploads nothing.
 # ASC_AUTH_KEY (a .p8 file), ASC_AUTH_KEY_ID and ASC_AUTH_ISSUER sign through an App Store Connect
-# API key instead of the Mac's Xcode account: the TestFlight workflow on GitHub's machines sets them.
+# API key instead of the Mac's Xcode account: the TestFlight workflow on GitHub's machines sets them,
+# after scripts/ci-certificate.sh put the signing certificate in place.
 # Exits non-zero when any step fails. The log (build/ship.log) ends with "== done ... rc=0" only
 # after a successful export or upload, and with "== <STEP>_FAILED" otherwise.
 cd "${0:A:h}/.." || exit 1
@@ -43,6 +44,12 @@ rc=$pipestatus[1]
 if (( rc != 0 )) || [[ ! -d build/Pteron.xcarchive ]]; then echo "== ARCHIVE_FAILED $(date) rc=$rc"; exit 1; fi
 # The binary Apple will scan. Nothing is exported or uploaded if it imports a private symbol.
 scripts/check-symbols.sh build/Pteron.xcarchive || { echo "== SYMBOLS_FAILED"; exit 1; }
+# The export takes the entitlements from the archive, and would leave out a missing one silently.
+scripts/check-entitlements.sh build/Pteron.xcarchive || { echo "== ENTITLEMENTS_FAILED"; exit 1; }
+# With the API key, xcodebuild may make a certificate when it doesn't accept the one it was given.
+if (( $#AUTH )); then
+  scripts/ci-certificate.sh check build/Pteron.xcarchive || { echo "== CERTIFICATE_FAILED"; exit 1; }
+fi
 cat > build/ExportOptions.plist <<P
 <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict>
 <key>method</key><string>app-store-connect</string><key>destination</key><string>${DEST:-upload}</string>
