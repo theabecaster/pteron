@@ -558,10 +558,14 @@ final class PushRegistrar {
     }
 
     /// The computers whose notifications still carry words with Require Face ID on, by name:
-    /// those with a Beacon that can't leave them out, and those not reached since.
+    /// those with a Beacon that can't leave them out, and those not reached since. One whose
+    /// notifications are off counts until its Beacon has heard that too.
     var stillShowingText: (old: [String], away: [String]) {
-        guard prefs.requireFaceID, prefs.pushEnabled else { return ([], []) }
-        let left = servers().filter { prefs.helpersToHide.contains($0.id) && !prefs.notificationsOff.contains($0.id) }
+        guard prefs.requireFaceID else { return ([], []) }
+        let left = servers().filter {
+            prefs.helpersToHide.contains($0.id)
+                && (prefs.helpersToTell.contains($0.id) || (prefs.pushEnabled && !prefs.notificationsOff.contains($0.id)))
+        }
         let old = left.filter { reconciler.cannotHide.contains($0.id) }
         // One that is connected and not told yet is being told now.
         let away = left.filter { !reconciler.cannotHide.contains($0.id) && ($0.showsOffline || reconciler.stopped.contains($0.id)) }
