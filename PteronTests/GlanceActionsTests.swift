@@ -523,7 +523,8 @@ import Testing
         var target = Self.target
         target.fp = "working 0.1"
         for (state, app, result, written) in [("working", "claude", WatchActionResult.sent, ["\u{1b}"]), ("blocked", "claude", .changed, []),
-                                              ("done", "claude", .changed, []), ("working", "opencode", .changed, [])] {
+                                              ("done", "claude", .changed, []), ("working", "opencode", .changed, []),
+                                              ("working", "qwen-code", .changed, [])] {
             let channel = FakeChannel()
             channel.records = ["claude": ProgramStatus(["id": "claude", "app": app, "state": state, "msg": "Editing"])]
             let answer = await actions(nil).takeFromApp(Self.action(.interrupt, target: target), working: true, through: channel)

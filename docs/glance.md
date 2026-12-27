@@ -372,16 +372,21 @@ a notification and the sidebar:
 
 - Esc (`0x1b`) for Claude Code, Codex, Gemini CLI, OpenCode, Amp, Cursor, Pi and Qwen Code. It turns the question
   down or stops the turn. Ctrl-C is also the quit key in most of them, so one that lands late could
-  close the agent. Pi doesn't stop on Ctrl-C at all. Qwen Code does, but a second one within a
-  second quits it; its Esc leaves a turn running while text stands in its field.
+  close the agent. Pi doesn't stop on Ctrl-C at all.
 - Ctrl-C (`0x03`) for aider and for any program the app doesn't know: an installer that waits at a
   password would take Esc for a typed character.
 - Never two keys. OpenCode and Amp want Esc twice while they work, and the second could land on
   whatever came next, so Interrupt isn't offered for them then ([sidebar.md](sidebar.md), Agents
   mode).
+- Nothing for Qwen Code while it works, since no key always stops it and never quits it (read in
+  the source of 0.32.0). Its Esc leaves the turn running while text stands in its field. Its Ctrl-C
+  stops it then too, but with a dialog open (`/settings` and `/help` open during a turn) or a `/btw`
+  question under way it ends only that. A second Ctrl-C within a second of any other quits it, and
+  the other may come from the computer's own keyboard, which the app can't see.
 
 The phone picks the key from the app the status record names as it reads it, else from the agent it
-knows in the pane. The watch's message says only `interrupt`, so an older watch app sends the right
+knows in the pane (`BlockMeta.provenKind`). For Pi and Qwen Code a title is not enough there: a shell
+in a folder `pi` has that title too, and an installer in it gets Ctrl-C. The watch's message says only `interrupt`, so an older watch app sends the right
 key too. Typing on the phone stays 50 ms behind an Esc, or a fast letter would read as Alt and
 that letter.
 

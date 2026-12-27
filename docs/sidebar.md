@@ -154,7 +154,7 @@ The user decides: nothing is sorted, colored or chosen for them.
     pane is by then.
 - **Interrupt** stops what the agent does and keeps it open: Esc, or Ctrl-C for aider and
   programs the app doesn't know (glance.md has why). OpenCode and Amp want Esc twice while they
-  work, so their row offers only Show then. So does an agent whose
+  work, and Qwen Code has no key that always stops it, so their row offers only Show then. So does an agent whose
   record has no id, while it works. While it waits it offers both keys, if the server says when
   the report came (`updated_at`): only that names its question.
 - `cmd+.` (`client.sidebar.activity.toggle`) toggles the mode, as on the Mac: it shows the sidebar in Agents mode, or returns to Sessions when Agents is already

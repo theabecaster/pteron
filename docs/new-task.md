@@ -29,7 +29,8 @@ Rex and the sample computer don't.
   changes by itself. A folder is written whole until the computer has said where its home folder
   is, then as `~/web-app`.
 - **Agent**: the one in the pane on screen, else the one a task used last. The list is the agents
-  seen on the computer itself, not through ssh (`Prefs.taskAgents`), and those one look finds: four
+  seen on the computer itself, not through ssh (`Prefs.taskAgents`, room for every kind; Pi and Qwen
+  Code by their status or program, never by a title alone), and those one look finds: four
   `list_dir` calls through a local shell pane, matched by exact file name (`AgentLook`). Nothing is
   run. The look belongs to the connection, so a sheet opened again goes on with it, and a listing
   is asked once. What is found shows as it comes; after 5 s the row stops waiting. On cellular it

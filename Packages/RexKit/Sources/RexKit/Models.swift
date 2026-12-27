@@ -377,11 +377,23 @@ public struct BlockMeta: Equatable, Sendable {
     /// ("~/claude-notes") is never an agent.
     public var agentKind: AgentKind? {
         guard isShell else { return nil }
-        if let app = topStatus?.app, let k = AgentKind.fromApp(app) { return k }
-        if let fg = foreground, let k = AgentKind.fromProgram(fg) { return k }
-        if let t = title, let k = AgentKind.fromTitle(t) { return k }
-        return nil
+        return namedKind ?? titledKind
     }
+
+    /// `agentKind` as far as a key may rest on it, or the list of a computer's agents: an agent
+    /// whose name other things have too (`AgentKind.hasCommonName`) counts only by its status or its
+    /// program. A shell in a folder `pi` has that title too, whatever runs in it.
+    public var provenKind: AgentKind? {
+        guard isShell else { return nil }
+        return namedKind ?? titledKind.flatMap { $0.hasCommonName ? nil : $0 }
+    }
+
+    /// By the status record's app, then by the program in front.
+    private var namedKind: AgentKind? {
+        topStatus?.app.flatMap(AgentKind.fromApp) ?? foreground.flatMap(AgentKind.fromProgram)
+    }
+
+    private var titledKind: AgentKind? { title.flatMap(AgentKind.fromTitle) }
 
     /// An agent runs in this pane, of a kind the app knows or any other that reports its status:
     /// what a close asks about.
@@ -396,16 +408,16 @@ public enum AgentInterrupt {
     /// Esc for the agents with a full-screen prompt: it stops a turn or turns a question down, and
     /// never quits one, where Ctrl-C is also their quit key. Ctrl-C for aider and for a program
     /// the app doesn't know, which may take Esc for a typed character. Pi works on after a Ctrl-C.
-    /// Qwen Code stops on both, but quits on a second Ctrl-C within a second; its Esc only stops it
-    /// while nothing is typed in its field.
     ///
     /// Nil where no single key does it: OpenCode and Amp want Esc twice while they work, and the
-    /// second could land on whatever came after the first.
+    /// second could land on whatever came after the first. Qwen Code's Esc doesn't stop it while text
+    /// stands in its field, and its Ctrl-C only closes a dialog that is open (`/settings`), and quits it
+    /// within a second of another, which may come from the computer's own keyboard.
     public static func key(for kind: AgentKind?, working: Bool) -> String? {
         switch kind {
         case nil, .aider: controlC
-        case .opencode, .amp: working ? nil : escape
-        case .claude, .codex, .gemini, .cursor, .pi, .qwen: escape
+        case .opencode, .amp, .qwen: working ? nil : escape
+        case .claude, .codex, .gemini, .cursor, .pi: escape
         }
     }
 }
@@ -421,6 +433,9 @@ public enum AgentKind: String, Sendable, CaseIterable {
         "pi": .pi, "pi-coding-agent": .pi, "qwen": .qwen, "qwen-code": .qwen,
     ]
 
+    /// Its program has a name that folders, scripts and users often have too.
+    var hasCommonName: Bool { self == .pi || self == .qwen }
+
     /// The agent a program is, by its whole name, without a script extension: "claude" and
     /// "cli.js" of `claude-code` are Claude, "claude-notes" is not. Neither is "pi.py" Pi: a script
     /// of that name, or of Qwen's, is somebody's own.
@@ -428,7 +443,7 @@ public enum AgentKind: String, Sendable, CaseIterable {
         var l = name.trimmingCharacters(in: .whitespaces).lowercased()
         for ext in [".js", ".mjs", ".cjs", ".py", ".exe"] where l.hasSuffix(ext) {
             l.removeLast(ext.count)
-            if ext != ".exe", l == "pi" || l == "qwen" { return nil }
+            if ext != ".exe", let k = programs[l], k.hasCommonName, l == k.rawValue { return nil }
         }
         return programs[l]
     }
