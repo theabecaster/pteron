@@ -1596,6 +1596,8 @@ struct NotificationChoiceTests {
             let computer = ServerConnection(config: ServerConfig(id: server, name: "Studio", url: "http://127.0.0.1:1"),
                                             prefs: s.prefs, notifier: AgentNotifier(), deviceID: "a1b2c3d4")
             s.push.servers = { [computer] }
+            s.helpers[server].hidesText = false
+            s.push.reconciler.helperSays(server, hidesText: false)
             s.helpers[server].serial = nil
             computer.recovering = true
             if master { s.push.setMaster(on: false) } else { s.push.setComputer(server, on: false) }
