@@ -200,7 +200,7 @@ final class PanesServerTests: XCTestCase {
         _ = await eventually { rig.fake.count("\(Self.terminal).process") == 1 }
         rig.server.views["session:1"]?.activeWindowID = "window:2"
         XCTAssertEqual(rig.server.currentPane(in: "session:1"), "x")
-        await done.value
+        _ = await done.value
 
         XCTAssertEqual(block(rig.fake.calls("session.new_window").first)?.obj("options")?.str("cwd"), "/work/a")
     }
