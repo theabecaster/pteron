@@ -73,7 +73,7 @@ struct RunActionCard: View {
     /// What VoiceOver hears without being moved there.
     var spoken: String? {
         switch card.step {
-        case .over(let outcome): [outcome.text, outcome.detail].compactMap { $0 }.joined(separator: " ")
+        case .over(let outcome): outcome.words
         case .unreachable, .running: heading
         // It asks about something else than what was tapped or read.
         case .ready: card.note.map { [heading, $0, card.live?.action?.description].compactMap { $0 }.joined(separator: " ") }

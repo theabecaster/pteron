@@ -25,6 +25,8 @@ final class RunActionModel: Identifiable {
         var text: String
         var detail: String?
         var ran = false
+        /// All of it, for a notice and for VoiceOver.
+        var words: String { [text, detail].compactMap { $0 }.joined(separator: " ") }
     }
 
     struct Computer: Equatable {

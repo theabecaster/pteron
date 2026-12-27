@@ -105,7 +105,7 @@ extension AppModel {
 
     private func tellActionNews() {
         guard !actionNews.isEmpty else { return }
-        Notice.shared.show(actionNews.flatMap { [$0.text, $0.detail] }.compactMap { $0 }.joined(separator: " "),
+        Notice.shared.show(actionNews.map(\.words).joined(separator: " "),
                            style: actionNews.allSatisfy(\.ran) ? .neutral : .error)
         actionNews = []
     }

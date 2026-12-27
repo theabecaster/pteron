@@ -48,6 +48,11 @@ public struct ActionList: Codable, Equatable, Sendable {
         public var link: ActionLink
         public var computer: String?
 
+        public init(link: ActionLink, computer: String?) {
+            self.link = link
+            self.computer = computer
+        }
+
         public var id: String { link.id }
         /// "Deploy · Studio".
         public var label: String { "\(link.title) · \(computer ?? Self.gone)" }
