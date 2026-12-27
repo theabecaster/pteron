@@ -45,6 +45,8 @@ final class PushRegistrar {
         /// Opens the app's page in iOS Settings.
         var openSettings: @MainActor () -> Void
         var deviceName: @MainActor () -> String
+        /// The app is not in the background, as iOS has it now.
+        var inFront: @MainActor () -> Bool = { true }
 
         static let live = System(
             permission: {
@@ -66,7 +68,8 @@ final class PushRegistrar {
             openSettings: {
                 if let url = URL(string: UIApplication.openNotificationSettingsURLString) { UIApplication.shared.open(url) }
             },
-            deviceName: { UIDevice.current.name })
+            deviceName: { UIDevice.current.name },
+            inFront: { UIApplication.shared.applicationState != .background })
     }
 
     /// What sign-up is made of, so tests can stand in for each part.
@@ -114,6 +117,8 @@ final class PushRegistrar {
     /// What sign-up found on each computer.
     var helpers: [UUID: Helper] { reconciler.helpers }
 
+    /// What each Beacon says of its computer: Keep Awake, and whether it is busy.
+    let readings: ComputerReadings
     /// The servers of the app. AppModel sets it.
     @ObservationIgnored var servers: () -> [ServerConnection] = { [] } {
         didSet { (channel as? ServerHelpers)?.servers = servers }
@@ -183,6 +188,7 @@ final class PushRegistrar {
         reconciler = PushReconciler(gateway: parts.gateway, store: parts.store, channel: channel, prefs: prefs,
                                     phone: PushReconciler.Phone(deviceID: deviceID, environment: environment, deviceName: system.deviceName),
                                     now: parts.now, sleep: parts.sleep, random: parts.random)
+        readings = ComputerReadings(channel: channel, now: parts.now, sleep: parts.sleep)
         token = defaults.string(forKey: Self.tokenKey)
         #if DEBUG
         tokenOverride = defaults.string(forKey: "pushToken").map { $0.lowercased() }
@@ -196,6 +202,15 @@ final class PushRegistrar {
         reconciler.intent = { [weak self] in self?.intent(for: $0) ?? .waiting }
         reconciler.registered = { [weak self] in self?.helperRegistered($0, version: $1) }
         reconciler.ownership = { [weak self] in self?.ownership(of: $0) }
+        readings.beacon = { [weak self] id in
+            guard let self, !self.simulated, self.removals[id] == nil else { return nil }
+            return await self.reconciler.provenRelay(id).map {
+                ComputerReadings.Beacon(client: $0, registered: self.reconciler.relay(id) == $0)
+            }
+        }
+        readings.inFront = system.inFront
+        readings.answered = { [weak self] in self?.statusRead($0, $1, $2) }
+        readings.unanswered = { [weak self] in _ = await self?.stillThere($0, $1.client) }
         #if DEBUG
         if let script = defaults.string(forKey: "notificationsScript") {
             Task { [weak self] in await self?.run(script: script) }
@@ -726,6 +741,7 @@ final class PushRegistrar {
     /// A server finished a (re)sync. Signs up on a new connection; otherwise usually does nothing.
     func serverReady(_ s: ServerConnection) {
         guard !simulated else { return }
+        readings.synced(s.id)
         reconciler.trigger(s.id)
     }
 
@@ -740,6 +756,7 @@ final class PushRegistrar {
     /// version that runs now with no tap.
     func helperClientChanged(_ id: UUID) {
         guard !simulated else { return }
+        readings.beaconChanged(id)
         reconciler.helperChanged(id)
     }
 
@@ -790,11 +807,24 @@ final class PushRegistrar {
         tests[id] = nil
         prefs.notificationsOff.remove(id)
         prefs.helperSeen.remove(id)
+        readings.forget(id)
         reconciler.forget(id)
     }
 
     func isRelay(_ clientID: String, on s: ServerConnection) -> Bool {
         reconciler.isRelay(clientID, on: s.id)
+    }
+
+    // MARK: The computer itself
+
+    /// Settings → Computers shows these: how each one's Keep Awake stands is read, unless it just was.
+    func readComputers(_ ids: [UUID]) {
+        for id in ids { Task { await readings.read(id, unlessWithin: ComputerReadings.recent) } }
+    }
+
+    /// A chooser between these connected computers can be seen.
+    func refreshLoads(_ ids: [UUID]) {
+        Task { await readings.refreshLoads(ids) }
     }
 
     // MARK: Helper updates
@@ -860,7 +890,7 @@ final class PushRegistrar {
             // the row waits at "Connecting…" for it.
             for attempt in 0..<Self.versionTries {
                 if attempt > 0 { await sleep(Self.versionRetryAfter) }
-                if await readVersion(id) || version?.isEmpty == false { break }
+                if await readVersion(id, afterChange: attempt == 0) || version?.isEmpty == false { break }
             }
         }
     }
@@ -869,12 +899,16 @@ final class PushRegistrar {
     /// client list is read: with another helper client there than the one the app knows, the
     /// Beacon restarted and is taken as changed; the one known is asked for its status.
     private func lookAgain(_ id: UUID) async {
-        guard let known = reconciler.relay(id) else { return }
-        if let clients = await channel.clients(id), RelayLookup.relayID(in: clients) != known {
-            if reconciler.relay(id) == known { helperClientChanged(id) }
-        } else {
-            await readVersion(id)
-        }
+        guard let known = reconciler.relay(id), await stillThere(id, known) else { return }
+        await readVersion(id, unlessWithin: ComputerReadings.recent)
+    }
+
+    /// Reads the computer's client list. False when `known` is not its Beacon there any more, which
+    /// is then taken as changed.
+    private func stillThere(_ id: UUID, _ known: String) async -> Bool {
+        guard let clients = await channel.clients(id), RelayLookup.relayID(in: clients) != known else { return true }
+        if reconciler.isRelay(known, on: id) { helperClientChanged(id) }
+        return false
     }
 
     /// How often a helper that just registered is asked for its status until it has said its
@@ -882,13 +916,18 @@ final class PushRegistrar {
     static let versionTries = 3
     static let versionRetryAfter: TimeInterval = 2
 
-    /// The helper's word on itself; true when it gave one. One that says it holds nothing for
-    /// this phone, or holds it paused while the computer is on, is put right by the reconciler.
+    /// Asks a helper that holds this phone for its word on itself (`ComputerReadings.read`); true
+    /// when it gave one.
     @discardableResult
-    private func readVersion(_ id: UUID) async -> Bool {
-        guard let relay = reconciler.relay(id),
-              case .success(let result) = await channel.perform(id, relay: relay, action: "helper_status", args: [:], timeout: 5000),
-              let v = HelperVersion(result), reconciler.relay(id) == relay else { return false }
+    private func readVersion(_ id: UUID, unlessWithin: TimeInterval? = nil, afterChange: Bool = false) async -> Bool {
+        guard reconciler.relay(id) != nil else { return false }
+        return await readings.read(id, unlessWithin: unlessWithin, afterChange: afterChange)
+    }
+
+    /// A helper gave its status. One that says it holds nothing for this phone, or holds it paused
+    /// while the computer is on, is put right by the reconciler.
+    private func statusRead(_ id: UUID, _ beacon: ComputerReadings.Beacon, _ status: JSONObject) {
+        guard beacon.registered, reconciler.relay(id) == beacon.client, let v = HelperVersion(status) else { return }
         if versions[id] != v { versions[id] = v }
         statusReadCounts[id, default: 0] += 1
         if v.registered == false {
@@ -896,7 +935,6 @@ final class PushRegistrar {
         } else if v.paused == true {
             reconciler.helperPaused(id)
         }
-        return true
     }
 
     // MARK: Internals

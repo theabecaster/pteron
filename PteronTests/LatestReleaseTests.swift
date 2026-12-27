@@ -429,7 +429,8 @@ struct LatestReleaseTests {
         s.push.start()
         await s.world.quiet()
         let statusesA = s.helpers[a].count("helper_status"), statusesB = s.helpers[b].count("helper_status")
-        // No event told the app.
+        // No event told the app, and it was away for a while.
+        s.clock.advance(by: 60)
         s.helpers[a].relay = "relay-2"
         s.helpers[a].version = "0.3.2"
         s.push.becameActive()

@@ -1,13 +1,14 @@
 //! The relay: watches the Rex server (found automatically, or the ones in the config), turns
 //! agent and notification events into pushes, and serves the client actions the iOS app calls:
 //! `helper_identity`, `register_push`, `unregister_push`, `push_presence`, `set_push_paused`,
-//! `helper_status`, `update_helper`, `send_test`, `port_share`, `port_owner`, `git_changes`,
-//! `git_diff`.
+//! `set_push_private`, `set_keep_awake`, `helper_status`, `update_helper`, `send_test`,
+//! `port_share`, `port_owner`, `git_changes`, `git_diff`.
 //!
 //! Any client of the Rex server can call these actions, so each one first asks who the server
 //! says the caller is (`auth::Requester`) and what that identity may do.
 
 use crate::auth::{is_device_id, Gateways, Requester};
+use crate::awake::{self, Awake};
 use crate::brand::{APP, BEACON};
 use crate::changes::{self, Changes};
 use crate::desk::{is_local_desktop_app, Desk, Edge, Moment, NOTICE_MEMORY, NOTICE_WAIT, POLL, SLEEP_GRACE};
@@ -16,7 +17,8 @@ use crate::discovery::{self, Endpoint};
 use crate::gateway::{describe, Loss, SendResult, Sender};
 use crate::hold::{Holds, Parked, SendKind, Verdict, KEEP};
 use crate::identity::HelperKey;
-use crate::idle::{Power, Sense};
+use crate::idle::{Power, Sense, Supply};
+use crate::load::{self, Meter};
 use crate::notice;
 use crate::policy::{BlockRef, Decision, PushCategory, PushIntent, PushPolicy, RateLimiter, RelayEvent, StatusReport};
 use crate::presence::{hold_tags, shows_desk, LeaseAnswer, Leases, PresenceKey};
@@ -60,8 +62,8 @@ fn cooldown_left(last: Option<Instant>, now: Instant) -> Option<u64> {
 }
 
 /// The actions the helper answers. Only one of these names is repeated in a log line.
-const KNOWN_ACTIONS: [&str; 12] = [
-    "register_push", "unregister_push", "push_presence", "set_push_paused", "helper_identity", "helper_status", "update_helper", "send_test", "port_share", "port_owner", "git_changes",
+const KNOWN_ACTIONS: [&str; 14] = [
+    "register_push", "unregister_push", "push_presence", "set_push_paused", "set_push_private", "set_keep_awake", "helper_identity", "helper_status", "update_helper", "send_test", "port_share", "port_owner", "git_changes",
     "git_diff",
 ];
 
@@ -94,6 +96,7 @@ pub fn actions() -> Value {
                     "device_name": {"type": "string"},
                     "device_id": {"type": "string", "description": "Short id the app also puts in its client label as \"#<id>\"."},
                     "paused": {"type": "boolean", "description": "Pause (true) or resume (false) notifications to this phone with this registration. Left out, a registration with the secret the helper already holds keeps its value and any other starts resumed."},
+                    "private": {"type": "boolean", "description": "Keep names and words out of the notifications to this phone (true) or not (false), as set_push_private does. Left out, it stays as it is."},
                     "setup_seal": {"type": "string", "description": concat!("From the ", crate::app_name!(), " setup that installed this helper: base64 of 32 bytes, made from its setup code for this registration.")},
                     "push_version": {"type": "integer", "description": "What the phone's app can take in a push. Left out: an app from before this."},
                     "token": {"type": "string", "description": "No longer used."}
@@ -130,6 +133,18 @@ pub fn actions() -> Value {
             "title": "Pause or Resume Notifications",
             "description": "Pause or resume notifications from this computer to the calling iPhone. Its registration stays as it is.",
             "args": {"type": "object", "properties": {"paused": {"type": "boolean"}}, "required": ["paused"]}
+        },
+        {
+            "name": "set_push_private", "kind": "client", "category": BEACON,
+            "title": "Keep Words Out of Notifications",
+            "description": "Send the calling iPhone notifications that only say that an agent waits or finished, without names or what it said.",
+            "args": {"type": "object", "properties": {"private": {"type": "boolean"}}, "required": ["private"]}
+        },
+        {
+            "name": "set_keep_awake", "kind": "client", "category": BEACON,
+            "title": "Keep Awake While Agents Work",
+            "description": "Keep this computer from going to sleep by itself while an agent works on it and it is plugged in, or stop that.",
+            "args": {"type": "object", "properties": {"on": {"type": "boolean"}}, "required": ["on"]}
         },
         {
             "name": "helper_status", "kind": "client", "category": BEACON,
@@ -368,6 +383,14 @@ pub struct Relay {
     share_allowed: bool,
     /// The git changes of a pane's folder (changes.rs).
     changes: Changes,
+    /// Keep Awake While Agents Work (awake.rs). Nothing else is locked while this is.
+    awake: Mutex<Awake>,
+    /// Asks for a look at it now (`awake_watch`).
+    awake_look: tokio::sync::Notify,
+    /// Whether this system has a way to stay awake, once that was looked up (`can_keep_awake`).
+    awake_can: tokio::sync::OnceCell<bool>,
+    /// How busy the computer is (load.rs).
+    meter: Mutex<Meter>,
     /// Desk presence (desk.rs, hold.rs, presence.rs).
     desk: Mutex<Desk>,
     holds: Mutex<Holds>,
@@ -478,6 +501,10 @@ impl Relay {
             #[cfg(test)]
             shares: Shares::new(share::Net::testing()),
             changes: Changes::new(&o.state_dir),
+            awake: Mutex::new(Awake::load((!o.dry_run).then_some(o.state_dir.as_path()))),
+            awake_look: tokio::sync::Notify::new(),
+            awake_can: tokio::sync::OnceCell::new(),
+            meter: Mutex::new(Meter::default()),
             desk: Mutex::new(Desk::default()),
             holds: Mutex::new(holds),
             seen: Mutex::new(Seen::load((!o.dry_run).then_some(o.state_dir.as_path()))),
@@ -505,6 +532,8 @@ impl Relay {
         // A phone that left the file since has no share any more.
         if store.sync() {
             self.shares.keep_devices(|id| store.get(id).is_some());
+            // It may have been the last one of who keeps the computer awake.
+            self.awake_look.notify_one();
         }
         store
     }
@@ -556,6 +585,7 @@ impl Relay {
         self.watch_power();
         self.watch_restored();
         self.lease_watch();
+        tokio::spawn(self.clone().awake_watch());
         tokio::spawn(self.updater.clone().run_timer());
         // A setup code is gone 30 minutes after `install` stored it, asked for or not.
         let state_dir = self.state_dir.clone();
@@ -574,8 +604,10 @@ impl Relay {
     /// instead of listing it as `lost` for a minute.
     pub fn stop(&self) {
         self.stopping.store(true, Ordering::SeqCst);
-        // A Beacon that stops shares nothing.
+        // A Beacon that stops shares nothing, and keeps no computer awake.
         self.shares.close_all();
+        self.awake.lock().unwrap().release();
+        self.awake_look.notify_one();
         for s in &self.servers {
             s.conn.close(CloseCode::Normal);
         }
@@ -696,6 +728,7 @@ impl Relay {
                     st.closing.clear();
                     st.reads.clear();
                 }
+                self.agents_work(|a| a.lost(&s.key(), Moment::now()));
                 if !self.stopping.load(Ordering::SeqCst) {
                     self.write_status();
                 }
@@ -811,6 +844,11 @@ impl Relay {
                         let label = sess.str("label").unwrap_or("").to_string();
                         debug!("[{}] session created: {}", s.host(), if label.is_empty() { id } else { &label });
                         s.st.lock().unwrap().sessions.insert(id.into(), label);
+                        // One that was closed and is back brings agents that say nothing new.
+                        if s.is_here() && self.keeps_awake() {
+                            let (relay, s, id) = (self.clone(), s.clone(), id.to_string());
+                            tokio::spawn(async move { relay.read_session(&s, &id).await });
+                        }
                     }
                 }
             }
@@ -1066,6 +1104,12 @@ impl Relay {
             let left = st.closing.remove(b).is_some();
             let moved = st.homes.insert(b.into(), sid.into()).is_some_and(|home| home != sid);
             if !left && !moved && !asks && st.checked {
+                drop(st);
+                // A pane that was closed and is back has an agent that says nothing new.
+                if s.is_here() && self.keeps_awake() {
+                    let (relay, s, sid, b) = (self.clone(), s.clone(), sid.to_string(), b.to_string());
+                    tokio::spawn(async move { relay.read_work(&s, &sid, &b).await });
+                }
                 return;
             }
             st.connection
@@ -1087,6 +1131,15 @@ impl Relay {
     /// An event about a pane's agents, as Rex sent it: noted in `seen`, then decided. A question
     /// that was noted before this Beacon started is the same one reported again.
     fn heard(self: &Arc<Self>, s: &Server, e: RelayEvent) {
+        if s.is_here() {
+            let (key, at) = (s.key(), Moment::now());
+            self.agents_work(|a| match &e {
+                RelayEvent::Status(b, rep) => a.report(&key, &b.block_id, rep, at),
+                RelayEvent::StatusRemoved(b, ids) => a.removed(&key, &b.block_id, ids, at),
+                RelayEvent::BlockClosed(b) => a.closed(&key, &b.block_id, at),
+                RelayEvent::Notification(..) => false,
+            });
+        }
         let at = {
             let mut st = s.st.lock().unwrap();
             let mut touch = |b: &BlockRef, ids: &[String]| {
@@ -1181,6 +1234,9 @@ impl Relay {
             if whole {
                 let there: HashSet<String> = st.homes.keys().chain(st.closing.keys()).cloned().collect();
                 seen.read_all(&at, st.checked.then_some(&there));
+                if st.checked {
+                    self.awake.lock().unwrap().keep_panes(&s.key(), &there);
+                }
             }
         }
         if news > 0 {
@@ -1213,7 +1269,9 @@ impl Relay {
             }
             newer.map(|(_, records)| records).unwrap_or_default()
         };
-        let reports: Vec<StatusReport> = answer?.into_iter().filter(|rep| !newer.contains(&rep.record_id)).collect();
+        let reports = answer?;
+        self.work_read(s, block, &reports, &newer);
+        let reports: Vec<StatusReport> = reports.into_iter().filter(|rep| !newer.contains(&rep.record_id)).collect();
         let newer = || newer.iter().map(String::as_str);
         {
             let known = seen.was_read(&at);
@@ -1310,7 +1368,7 @@ impl Relay {
         let ctx = context(&s, &intent.block).await;
         let msg = PushMessage::compose(&intent, &ctx);
         // The words of a push stay out of the log; a dry run shows them, that is what it is for.
-        if self.dry_run {
+        if self.dry_run && !self.any_private() {
             info!("push {} [{}] \"{}\": {}", msg.category.as_str(), msg.interruption_level, msg.title, msg.body);
         } else {
             info!("push {} [{}]", msg.category.as_str(), msg.interruption_level);
@@ -1328,6 +1386,12 @@ impl Relay {
         let on_server = app_clients(&s).await.unwrap_or_default();
         let here = self.desk_here(&on_server);
         self.deliver(&intent, &msg, devices, &clients, &on_server, here, Moment::now()).await;
+    }
+
+    /// True when a registered phone wants no names and words.
+    fn any_private(&self) -> bool {
+        let store = self.store();
+        store.devices.iter().any(|d| store.is_private(&d.device_id, &d.owner))
     }
 
     /// True when phones are registered and each of them is paused.
@@ -1361,17 +1425,20 @@ impl Relay {
                 self.strikes.lock().unwrap().clear(&hash);
                 self.store().drop_secret(&d.device_id, &d.push_secret);
                 self.shares.device_gone(&d.device_id);
+                self.awake_check();
             }
             SendResult::Unauthorized => {
                 if self.strikes.lock().unwrap().refused(&hash, t) {
                     info!("the gateway refused {who}'s secret again; unregistering it until the phone registers again");
                     self.store().drop_secret(&d.device_id, &d.push_secret);
                     self.shares.device_gone(&d.device_id);
+                    self.awake_check();
                 } else {
                     info!("the gateway refused {who}'s secret; this push is dropped, the registration stays unless it happens again in a minute or more");
                 }
             }
             SendResult::Held(_) | SendResult::Unnamed => {}
+            SendResult::Unregistered => info!("nothing sent to {who}: it is not registered with that secret any more"),
             SendResult::Limited(why, _) | SendResult::Failed(why) | SendResult::Lost(Loss { why, .. }) => info!("push to {who} failed: {why}"),
         }
     }
@@ -1459,6 +1526,8 @@ impl Relay {
                 Ok(json!({"registered": self.registered(requester, identity)}))
             }
             "set_push_paused" => self.set_paused(args, requester, identity),
+            "set_push_private" => self.set_private(args, requester, identity),
+            "set_keep_awake" => self.set_keep_awake(s, args, &who, identity).await,
             "helper_identity" => self.identify(s, args, requester, identity),
             "helper_status" => {
                 // A check the command line ran since the last look is part of the answer.
@@ -1466,8 +1535,19 @@ impl Relay {
                 let mut status = self.updater.status();
                 let own = self.own_device(requester, identity);
                 status["registered"] = json!(own.is_some());
-                status["paused"] = json!(own.is_some_and(|d| d.paused));
-                let facts = self.host_facts().await;
+                status["paused"] = json!(own.as_ref().is_some_and(|d| d.paused));
+                status["private"] = json!(own.is_some_and(|d| self.store().is_private(&d.device_id, &d.owner)));
+                // What the computer does is for those it already sends its agents' news. A server
+                // on another computer is not what these two are about.
+                let theirs = s.is_here() && self.store().owns_any(identity);
+                let computer = async { if theirs { Some(tokio::join!(self.keep_awake(), self.busy())) } else { None } };
+                let (facts, computer) = tokio::join!(self.host_facts(), computer);
+                if let Some((awake, busy)) = computer {
+                    status["keep_awake"] = awake;
+                    if let Some(busy) = busy {
+                        status["load"] = json!({"busy": busy});
+                    }
+                }
                 status["notices"] = json!(facts.notices);
                 status["linger"] = json!(facts.linger);
                 status["os"] = json!(self.os);
@@ -1531,6 +1611,29 @@ impl Relay {
         Ok(json!({"paused": paused, "registered": true}))
     }
 
+    /// `set_push_private`: whether the requester's own phone gets notifications without names and
+    /// words (`PushMessage::private`), for the identity that registered it, as `set_paused`. It
+    /// counts from now on for every push, one that is held or under way too (`hand_over`). When it
+    /// can't be saved the phone gets no words, whatever it asked for.
+    fn set_private(&self, args: &Value, requester: &Requester, identity: &str) -> Result<Value, Value> {
+        let who = requester.who();
+        let Some(private) = args.bool("private") else { return Err(error("bad_request", "private must be true or false")) };
+        let known = requester.device_id().map_or(Ok(false), |id| {
+            let mut store = self.store();
+            if store.get(id).is_some_and(|d| d.owner == identity) { store.set_private(id, identity, private).map(|()| true) } else { Ok(false) }
+        });
+        let Ok(known) = known else {
+            info!("notifications for {who} go without names and words: what it asked for could not be saved");
+            return Err(not_saved());
+        };
+        if !known {
+            info!("no change of the notifications for {who}: no phone of theirs is registered here under that id");
+            return Err(error("not_registered", "This phone is not set up for notifications from this computer."));
+        }
+        info!("notifications {} names and words, by {who}", if private { "without" } else { "with" });
+        Ok(json!({"private": private, "registered": true}))
+    }
+
     /// When the gateway last accepted a notification from this helper for the requester's
     /// phone, in unix seconds. None before the first one since the helper started, and for
     /// a phone that was someone else's then.
@@ -1570,7 +1673,7 @@ impl Relay {
         let server = s.st.lock().unwrap().name.clone();
         let msg = PushMessage::test(&server);
         info!("test notification asked for by {who}");
-        let result = self.sender.send(&msg, &d).await;
+        let result = self.hand_over(&msg, &d).await;
         self.settle(&d, &result, now());
         match result {
             SendResult::Sent(_) => Ok(json!({"sent": true})),
@@ -1579,6 +1682,7 @@ impl Relay {
             SendResult::Gone(_) | SendResult::Unauthorized => {
                 Err(error("phone_gone", "This phone's notification address is no longer valid. Set up notifications on it again."))
             }
+            SendResult::Unregistered => Err(error("not_registered", "This phone is not set up for notifications from this computer.")),
             SendResult::Limited(..) => Err(error("limit_reached", "The notification service has sent as many notifications as it allows for now. Try again later.")),
             // A test carries no `hold_if_desk`, so no gateway holds it; one that did reached no phone.
             SendResult::Failed(_) | SendResult::Lost(_) | SendResult::Held(_) | SendResult::Unnamed => Err(error("no_connection", "The notification service could not be reached.")),
@@ -1663,6 +1767,11 @@ impl Relay {
             Some(Value::Bool(p)) => Some(*p),
             Some(_) => return bad("paused must be true or false"),
         };
+        let private = match args.get("private") {
+            None | Some(Value::Null) => None,
+            Some(Value::Bool(p)) => Some(*p),
+            Some(_) => return bad("private must be true or false"),
+        };
         let mut d = Device::new(dev_id, &gateway, secret, env, identity);
         d.device_name = args.text("device_name");
         // Not a number from 0: as an app that sends none.
@@ -1693,6 +1802,11 @@ impl Relay {
                 ));
             }
             d.paused = paused.unwrap_or_else(|| store.get(dev_id).is_some_and(|old| old.paused && old.push_secret == secret));
+            // Left out, what the phone said last stands, also after its registration was gone.
+            if private.is_some_and(|private| store.set_private(dev_id, identity, private).is_err()) {
+                info!("no registration for {who}: what it asked for could not be saved");
+                return Err(not_saved());
+            }
             let new = store.first_sight(dev_id);
             let Ok(d) = store.register(d) else {
                 info!("no registration for {who}: it could not be saved");
@@ -1738,6 +1852,7 @@ impl Relay {
             info!("unregister from {}: it could not be saved, so the phone is still registered", requester.who());
             return Err(not_saved());
         };
+        self.awake_check();
         info!("unregister from {}: {}", requester.who(), if removed { "removed" } else { "nothing of theirs to remove" });
         Ok(json!({"removed": removed}))
     }
@@ -1883,6 +1998,235 @@ impl Relay {
             Plan::UpToDate => Ok((json!({"started": false, "version": VERSION}), None)),
             Plan::Update { version, asset } => Ok((json!({"started": true, "version": version.clone()}), Some((version, asset)))),
         }
+    }
+}
+
+// MARK: Keep Awake While Agents Work (awake.rs), and how busy the computer is (load.rs)
+
+/// How long Rex may take to say whether the agents that were quiet for long still work.
+const QUIET_CHECK: Duration = Duration::from_secs(20);
+
+impl Relay {
+    /// Notes what `change` says of the agents, and looks at the hold when that asks for it.
+    fn agents_work(&self, change: impl FnOnce(&mut Awake) -> bool) {
+        if change(&mut self.awake.lock().unwrap()) {
+            self.awake_look.notify_one();
+        }
+    }
+
+    /// What Rex gave for the agents of a pane when it was asked.
+    fn work_read(&self, s: &Server, block: &str, reports: &[StatusReport], newer: &HashSet<String>) {
+        if s.is_here() {
+            self.agents_work(|a| a.read(&s.key(), block, reports, newer, Moment::now()));
+        }
+    }
+
+    /// Whether it is switched on. While it is off Rex is asked nothing for it.
+    fn keeps_awake(&self) -> bool {
+        self.awake.lock().unwrap().by().is_some()
+    }
+
+    /// Reads which agents work in every session there is, as `read_session`.
+    async fn read_sessions(&self) {
+        for s in self.servers.iter().filter(|s| s.is_here()) {
+            let sessions: Vec<String> = s.st.lock().unwrap().sessions.keys().cloned().collect();
+            for sid in sessions {
+                self.read_session(s, &sid).await;
+            }
+        }
+    }
+
+    /// Reads which agents of a session work that Rex told of anew. Its questions are left alone:
+    /// they come by their events, as ever.
+    async fn read_session(&self, s: &Server, sid: &str) {
+        let connection = s.st.lock().unwrap().connection;
+        let Ok(view) = s.conn.call("session.view", json!({"session_id": sid})).await else { return };
+        let panes: Vec<String> = parse_view(&view).blocks.into_keys().collect();
+        {
+            let mut st = s.st.lock().unwrap();
+            if st.connection != connection || !st.sessions.contains_key(sid) {
+                return;
+            }
+            for b in &panes {
+                if !st.closing.contains_key(b) {
+                    st.homes.entry(b.clone()).or_insert_with(|| sid.into());
+                }
+            }
+        }
+        for b in panes {
+            self.read_work(s, sid, &b).await;
+        }
+    }
+
+    /// Reads which agents of a pane work, and nothing else (`read_pane` reads all there is).
+    async fn read_work(&self, s: &Server, sid: &str, block: &str) {
+        let (connection, read) = {
+            let mut st = s.st.lock().unwrap();
+            let read = st.number();
+            st.reads.insert(read, (block.into(), HashSet::new()));
+            (st.connection, read)
+        };
+        let answer = agents(s, sid, block).await;
+        let newer = {
+            let mut st = s.st.lock().unwrap();
+            let newer = st.reads.remove(&read);
+            if st.connection != connection || st.homes.get(block).is_none_or(|home| home != sid) {
+                return;
+            }
+            newer.map(|(_, records)| records).unwrap_or_default()
+        };
+        if let Ok(reports) = answer {
+            self.work_read(s, block, &reports, &newer);
+        }
+    }
+
+    /// Looks at the hold whenever something asks for it, and once a minute while an agent works.
+    /// Otherwise, and while it is switched off, it waits without a timer.
+    async fn awake_watch(self: Arc<Self>) {
+        while !self.stopping.load(Ordering::SeqCst) {
+            match self.awake_tick().await {
+                Some(wait) => drop(tokio::time::timeout(wait, self.awake_look.notified()).await),
+                None => self.awake_look.notified().await,
+            }
+        }
+    }
+
+    /// One look: asks Rex about the agents that were quiet for long, reads the power, and takes,
+    /// renews or lets go of the hold. Returns when to look again (`Awake::settle`).
+    async fn awake_tick(&self) -> Option<Duration> {
+        self.awake_check();
+        let unread = self.awake.lock().unwrap().take_unread();
+        if unread {
+            let _ = tokio::time::timeout(QUIET_CHECK, self.read_sessions()).await;
+        }
+        let quiet = self.awake.lock().unwrap().quiet(Moment::now());
+        if !quiet.is_empty() {
+            let asks = futures_util::future::join_all(quiet.into_iter().map(|q| async move {
+                // Without an answer it does not count: the computer may sleep.
+                let works = tokio::time::timeout(QUIET_CHECK, self.still_works(&q)).await.unwrap_or(false);
+                self.awake.lock().unwrap().answered(q, works, Moment::now());
+            }));
+            asks.await;
+        }
+        let (at, sleeps) = {
+            let (mut a, now) = (self.awake.lock().unwrap(), Moment::now());
+            if !a.may_hold(now) {
+                return None;
+            }
+            (now, a.sleeps())
+        };
+        // Both may take a while: a battery that answers late, a program that has to start.
+        let sense = self.sense.clone();
+        let read = tokio::task::spawn_blocking(move || {
+            let supply = sense.supply();
+            (supply, if supply == Supply::Mains { sense.hold_awake() } else { None })
+        });
+        let (supply, new) = read.await.unwrap_or((Supply::Unknown, None));
+        // Whoever it is on for may be gone since.
+        self.awake_check();
+        if self.stopping.load(Ordering::SeqCst) {
+            return None;
+        }
+        let (mut a, now) = (self.awake.lock().unwrap(), Moment::now());
+        if a.sleeps() != sleeps {
+            // The power may be another since: once more.
+            return Some(Duration::ZERO);
+        }
+        let before = a.holding(now);
+        let wait = a.settle(supply, new.map(|hold| (hold, at)), now);
+        let holds = a.holding(now);
+        if holds != before {
+            info!("{}", if holds { "keeping this computer awake: an agent works" } else { "no longer keeping this computer awake" });
+        }
+        wait
+    }
+
+    /// Lets go of the hold when nobody wants it any more: whoever switched it on has no phone left
+    /// here, or no agent works.
+    fn awake_check(&self) {
+        let by = self.awake.lock().unwrap().by().map(String::from);
+        let left = by.is_some_and(|by| !self.store().owns_any(&by));
+        let (mut a, now) = (self.awake.lock().unwrap(), Moment::now());
+        let before = a.holding(now);
+        if left {
+            info!("keeping this computer awake is off: whoever switched it on has no phone here any more");
+            a.nobody();
+        }
+        if !a.may_hold(now) && before {
+            info!("no longer keeping this computer awake");
+        }
+    }
+
+    /// Whether an agent that said nothing for long still works: its record says so, and the pane
+    /// runs something else than its shell.
+    async fn still_works(&self, q: &awake::Quiet) -> bool {
+        let Some(s) = self.servers.iter().find(|s| s.key() == q.server) else { return false };
+        let Some(sid) = s.st.lock().unwrap().homes.get(&q.pane).cloned() else { return false };
+        let says = agents(s, &sid, &q.pane).await.is_ok_and(|all| all.iter().any(|rep| rep.record_id == q.record && rep.state == "working"));
+        let args = json!({"session_id": sid, "block_id": q.pane, "args": {}});
+        says && s.conn.call("com.superlogical.terminal.process", args).await.is_ok_and(|p| awake::runs_something(&p))
+    }
+
+    /// `set_keep_awake`: for anyone with a phone registered here. It is one switch for the
+    /// computer, whoever turns it, and goes off with the last phone of whoever switched it on.
+    async fn set_keep_awake(&self, s: &Server, args: &Value, who: &str, identity: &str) -> Result<Value, Value> {
+        let Some(on) = args.bool("on") else { return Err(error("bad_request", "on must be true or false")) };
+        let can = !on || self.can_keep_awake().await;
+        if !self.store().owns_any(identity) {
+            info!("set_keep_awake from {who}: refused, no phone of theirs is registered here");
+            return Err(error("not_registered", concat!("Only someone with a phone registered on this ", crate::beacon_name!(), " can change that.")));
+        }
+        // A server behind an address may be on another computer than this one.
+        if !s.is_here() || !can {
+            info!("set_keep_awake from {who}: not on this computer");
+            return Err(error("not_available", "This computer can't be kept awake."));
+        }
+        // Who may have switched it on and has no phone here any more doesn't count.
+        self.awake_check();
+        let saved = {
+            let mut a = self.awake.lock().unwrap();
+            // On already: it stays with whoever switched it on.
+            if on && a.by().is_some() { Ok(()) } else { a.set(on.then_some(identity)) }
+        };
+        if saved.is_err() {
+            info!("set_keep_awake from {who}: it could not be saved");
+            return Err(not_saved());
+        }
+        info!("keeping this computer awake while agents work is {} by {who}", if on { "switched on" } else { "switched off" });
+        self.awake_look.notify_one();
+        Ok(json!({"on": on}))
+    }
+
+    /// Whether this system has a way to stay awake: looked up once.
+    async fn can_keep_awake(&self) -> bool {
+        let look = || {
+            let sense = self.sense.clone();
+            async { tokio::task::spawn_blocking(move || sense.can_hold_awake()).await.unwrap_or(false) }
+        };
+        *self.awake_can.get_or_init(look).await
+    }
+
+    /// `helper_status.keep_awake`.
+    async fn keep_awake(&self) -> Value {
+        let can = self.can_keep_awake().await;
+        let (mut a, now) = (self.awake.lock().unwrap(), Moment::now());
+        json!({"can": can && !a.failed(now), "on": a.by().is_some(), "holding": a.holding(now), "why": a.why(now).as_str()})
+    }
+
+    /// Whether this computer is short of processor or memory now. None: that can't be told, also
+    /// not with a second reading.
+    async fn busy(&self) -> Option<bool> {
+        for wait in [None, Some(load::SPAN)] {
+            if let Some(wait) = wait {
+                tokio::time::sleep(wait).await;
+            }
+            let sense = self.sense.clone();
+            let (sample, at) = tokio::task::spawn_blocking(move || (sense.load(), Instant::now())).await.ok()?;
+            if let load::Reading::Is(busy) = self.meter.lock().unwrap().read(sample, at) {
+                return busy;
+            }
+        }
+        None
     }
 }
 
@@ -2130,6 +2474,17 @@ impl Relay {
         stands
     }
 
+    /// The last step of every push, a test's too. Whether the phone wants names and words in it is
+    /// read here for each single request, from its registration as it is then. Without one that
+    /// has this secret nothing is sent.
+    async fn hand_over(&self, m: &PushMessage, d: &Device) -> SendResult {
+        let private = || {
+            let store = self.store();
+            store.get(&d.device_id).filter(|now| now.push_secret == d.push_secret).map(|now| store.is_private(&now.device_id, &now.owner))
+        };
+        self.sender.send(m, d, &private).await
+    }
+
     /// One push to one phone at `at`, through the rate limiter. This is the one place a push for
     /// a pane goes out from, so a question is checked with Rex here (`still_waits`): one that
     /// can't be is held, and one that waits no more is dropped. None then. A finish that would
@@ -2191,19 +2546,23 @@ impl Relay {
             info!("push {} to {who}: {}", m.category.as_str(), kind.as_str());
         }
         m.hold_if_desk = Self::hold_for(d, kind, on_server);
-        let mut result = self.sender.send(&m, d).await;
+        let mut result = self.hand_over(&m, d).await;
         if result == SendResult::Unnamed {
             if !self.still_finished(d, intent, &mut m).await {
                 self.limiter.lock().unwrap().refund(&d.device_id);
                 return None;
             }
             m.wait = None;
-            result = self.sender.send(&m, d).await;
+            result = self.hand_over(&m, d).await;
         }
         // Meanwhile the server may have got its name, and the question another report.
         let intent = &self.retold(intent);
         self.settle(d, &result, t);
         match &result {
+            SendResult::Unregistered => {
+                self.limiter.lock().unwrap().refund(&d.device_id);
+                return None;
+            }
             SendResult::Sent(_) | SendResult::Held(_) => self.holds.lock().unwrap().reached(&d.device_id, Moment::now()),
             SendResult::Lost(_) | SendResult::Limited(..) => {
                 let (maybe, after, limited) = match &result {
@@ -2244,7 +2603,7 @@ impl Relay {
                 return Some(result);
             }
             m.hold_if_desk = None;
-            result = self.sender.send(&m, d).await;
+            result = self.hand_over(&m, d).await;
             self.settle(d, &result, t);
         }
         if matches!(result, SendResult::Sent(_)) {
@@ -2509,7 +2868,8 @@ impl Relay {
 
     /// Watches the computer's sleep and wake, once. On "will sleep" the desk is away: what is
     /// held goes out, and this computer's leases are removed, before sleep is allowed,
-    /// `SLEEP_GRACE` at most. On wake the desk is looked at again.
+    /// `SLEEP_GRACE` at most. On wake the desk is looked at again. The computer is no longer kept
+    /// awake from either on, until the power was read again.
     fn watch_power(self: &Arc<Self>) {
         if self.power_watched.swap(true, Ordering::SeqCst) {
             return;
@@ -2521,6 +2881,7 @@ impl Relay {
                 let Some(r) = relay.upgrade() else { break };
                 match event {
                     Power::WillSleep(done) => {
+                        r.awake.lock().unwrap().slept();
                         if let Some(Edge::Left(why)) = r.desk.lock().unwrap().will_sleep() {
                             info!("desk away ({why})");
                         }
@@ -2534,6 +2895,9 @@ impl Relay {
                         let _ = done.try_send(());
                     }
                     Power::PoweredOn => {
+                        // A hold that was taken since is of no use either: the plug may be out.
+                        r.awake.lock().unwrap().slept();
+                        r.awake_look.notify_one();
                         r.desk.lock().unwrap().powered_on();
                         if !r.holds.lock().unwrap().parked().is_empty() {
                             r.hold_watch();
@@ -2767,15 +3131,16 @@ mod tests {
     fn actions_declare_the_contract() {
         let a = actions();
         let names: Vec<&str> = a.as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["register_push", "helper_identity", "unregister_push", "push_presence", "set_push_paused", "helper_status", "update_helper", "send_test", "port_share", "port_owner", "git_changes", "git_diff"]);
+        assert_eq!(names, ["register_push", "helper_identity", "unregister_push", "push_presence", "set_push_paused", "set_push_private", "set_keep_awake", "helper_status", "update_helper", "send_test", "port_share", "port_owner", "git_changes", "git_diff"]);
         let args = |i: usize| a[i]["args"]["properties"].as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>();
-        assert_eq!((args(8), args(9)), (vec!["block", "phone_ip", "port"], vec!["pid", "port"]));
-        assert!(a[8]["args"].get("required").is_none() && a[9]["args"].get("required").is_none());
-        assert_eq!((args(10), args(11)), (vec!["block", "list", "offset", "scope", "session"], vec!["comparison", "old_path", "path", "root", "scope"]));
+        assert_eq!((args(10), args(11)), (vec!["block", "phone_ip", "port"], vec!["pid", "port"]));
+        assert!(a[10]["args"].get("required").is_none() && a[11]["args"].get("required").is_none());
+        assert_eq!((args(12), args(13)), (vec!["block", "list", "offset", "scope", "session"], vec!["comparison", "old_path", "path", "root", "scope"]));
         assert_eq!(a[4], json!({"name": "set_push_paused", "kind": "client", "category": BEACON, "title": "Pause or Resume Notifications",
             "description": "Pause or resume notifications from this computer to the calling iPhone. Its registration stays as it is.",
             "args": {"type": "object", "properties": {"paused": {"type": "boolean"}}, "required": ["paused"]}}));
-        assert_eq!(a[7], json!({"name": "send_test", "kind": "client", "category": BEACON, "title": "Send a Test Notification",
+        assert_eq!((&a[5]["args"], &a[6]["args"]), (&json!({"type": "object", "properties": {"private": {"type": "boolean"}}, "required": ["private"]}), &json!({"type": "object", "properties": {"on": {"type": "boolean"}}, "required": ["on"]})));
+        assert_eq!(a[9], json!({"name": "send_test", "kind": "client", "category": BEACON, "title": "Send a Test Notification",
             "description": "Send one notification to the calling iPhone, to show that notifications from this computer arrive.",
             "args": {"type": "object", "properties": {}}}));
         // Every declared action is one the helper answers, and the other way round.
@@ -2785,7 +3150,7 @@ mod tests {
         declared.sort_unstable();
         assert_eq!(known, declared);
         let args: Vec<&str> = a[0]["args"]["properties"].as_object().unwrap().keys().map(String::as_str).collect();
-        assert_eq!(args, ["device_id", "device_name", "environment", "gateway", "paused", "push_secret", "push_version", "setup_seal", "token"]);
+        assert_eq!(args, ["device_id", "device_name", "environment", "gateway", "paused", "private", "push_secret", "push_version", "setup_seal", "token"]);
         assert_eq!(a[0]["args"]["properties"]["paused"]["type"], "boolean");
         let args: Vec<&str> = a[1]["args"]["properties"].as_object().unwrap().keys().map(String::as_str).collect();
         assert_eq!(args, ["challenge", "device_id", "setup_challenge"]);
@@ -2831,6 +3196,36 @@ mod tests {
         invocations: Mutex<HashMap<u32, crate::platform::Invocation>>,
         /// The sleep and wake events the test sends, taken by the first watcher.
         power: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<Power>>>,
+        /// None: mains.
+        supply: Mutex<Option<Supply>>,
+        /// This system has no way to stay awake.
+        sleeps: AtomicBool,
+        /// How many holds there are now.
+        holds: Arc<std::sync::atomic::AtomicUsize>,
+        load: Mutex<load::Sample>,
+        /// How often the supply and the load were read.
+        supplies: std::sync::atomic::AtomicUsize,
+        loads: std::sync::atomic::AtomicUsize,
+        /// The next reading of the supply waits for this.
+        slow: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+        /// Beacon's thread, where nothing that may block is to run.
+        beacon: Mutex<Option<std::thread::ThreadId>>,
+    }
+
+    impl TestSense {
+        fn may_block(&self) {
+            assert_ne!(*self.beacon.lock().unwrap(), Some(std::thread::current().id()), "on Beacon's thread");
+        }
+    }
+
+    struct TestHold(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl crate::idle::Held for TestHold {}
+
+    impl Drop for TestHold {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 
     impl Sense for TestSense {
@@ -2854,6 +3249,34 @@ mod tests {
 
         fn watch_power(&self) -> Option<tokio::sync::mpsc::UnboundedReceiver<Power>> {
             self.power.lock().unwrap().take()
+        }
+
+        fn supply(&self) -> Supply {
+            self.may_block();
+            let supply = self.supply.lock().unwrap().unwrap_or(Supply::Mains);
+            let slow = self.slow.lock().unwrap().take();
+            self.supplies.fetch_add(1, Ordering::SeqCst);
+            if let Some(slow) = slow {
+                slow.recv().unwrap();
+            }
+            supply
+        }
+
+        fn can_hold_awake(&self) -> bool {
+            self.may_block();
+            !self.sleeps.load(Ordering::SeqCst)
+        }
+
+        fn hold_awake(&self) -> Option<Box<dyn crate::idle::Held>> {
+            self.may_block();
+            self.holds.fetch_add(1, Ordering::SeqCst);
+            Some(Box::new(TestHold(self.holds.clone())))
+        }
+
+        fn load(&self) -> load::Sample {
+            self.may_block();
+            self.loads.fetch_add(1, Ordering::SeqCst);
+            *self.load.lock().unwrap()
         }
     }
 
@@ -3053,6 +3476,8 @@ mod tests {
             ("unregister_push", json!({"device_id": "a1b2c3d4"})),
             ("push_presence", json!({"active": false})),
             ("set_push_paused", json!({"paused": true})),
+            ("set_push_private", json!({"private": true})),
+            ("set_keep_awake", json!({"on": true})),
             ("helper_identity", json!({"challenge": challenge, "device_id": "a1b2c3d4"})),
             ("helper_status", json!({})),
             ("update_helper", json!({})),
@@ -3141,7 +3566,7 @@ mod tests {
         assert_eq!(
             keys,
             ["can_update", "changes_possible", "checked_at", "devices", "failing_since", "last_error", "last_push_at", "latest_version", "linger", "manifest_expires_at", "min_version", "notices", "os",
-                "other_phones", "paused", "registered", "share_possible", "update_available", "update_required", "updating", "version"]
+                "other_phones", "paused", "private", "registered", "share_possible", "update_available", "update_required", "updating", "version"]
         );
         assert_eq!((status["registered"].as_bool(), status["version"].as_str()), (Some(true), Some(VERSION)));
 
@@ -3584,12 +4009,20 @@ mod tests {
     #[tokio::test]
     async fn a_phone_that_registered_again_meanwhile_is_kept() {
         let dir = temp("rereg");
-        let (base, _) = serve(vec![canned(410, r#"{"error":"unregistered"}"#)]).await;
+        let answered = Arc::new(tokio::sync::Notify::new());
+        let gone = crate::net::testing::Canned { after: Some(answered.clone()), ..canned(410, r#"{"error":"unregistered"}"#) };
+        let (base, seen) = serve(vec![gone]).await;
         let r = relay_with(&dir, false, Sender::Gateway, &[&base]);
         let old = phone("a1b2c3d4", &base);
+        r.store.lock().unwrap().register(old.clone()).unwrap();
         // The store already holds the phone's new secret when the old one is refused.
-        r.store.lock().unwrap().register(Device::new("a1b2c3d4", &base, NEW_SECRET, "sandbox", ALEX)).unwrap();
-        push_at(&r, &message("Hello"), vec![old.clone()], &[], 1000.0).await;
+        let again = async {
+            assert!(until(|| sent(&seen) == 1).await);
+            r.store.lock().unwrap().register(Device::new("a1b2c3d4", &base, NEW_SECRET, "sandbox", ALEX)).unwrap();
+            answered.notify_one();
+        };
+        let hello = message("Hello");
+        tokio::join!(push_at(&r, &hello, vec![old.clone()], &[], 1000.0), again);
         assert_eq!(devices(&r).len(), 1);
         assert_eq!(devices(&r)[0].push_secret, NEW_SECRET);
         assert!(r.store.lock().unwrap().is_dropped(&old.push_secret));
@@ -5307,6 +5740,428 @@ mod tests {
         }
     }
 
+    // MARK: Notifications without names and words
+
+    #[tokio::test]
+    async fn a_private_phone_gets_no_words_in_any_push_and_the_others_get_theirs() {
+        let (r, _, seen, dir) = desk_relay("private", vec![canned(200, "{}")]).await;
+        let base = devices(&r)[0].gateway.clone();
+        r.store.lock().unwrap().register(phone("b1b2c3d4", &base)).unwrap();
+        let (s, alex) = (r.servers[0].clone(), app("a1b2c3d4", Some(ALEX)));
+        capture_log();
+        for bad in [json!({}), json!({"private": "yes"})] {
+            assert_eq!(r.act(&s, "set_push_private", &bad, &alex).await.0.unwrap_err()["code"], "bad_request");
+        }
+        for stranger in [app("a1b2c3d4", Some(SAM)), app("ffff0000", Some(ALEX))] {
+            assert_eq!(r.act(&s, "set_push_private", &json!({"private": true}), &stranger).await.0.unwrap_err()["code"], "not_registered");
+        }
+        assert_eq!(r.act(&s, "helper_status", &json!({}), &alex).await.0.unwrap()["private"], false);
+        assert_eq!(r.act(&s, "set_push_private", &json!({"private": true}), &alex).await.0.unwrap(), json!({"private": true, "registered": true}));
+        assert_eq!(r.act(&s, "helper_status", &json!({}), &alex).await.0.unwrap()["private"], true);
+        assert_eq!(r.act(&s, "helper_status", &json!({}), &app("b1b2c3d4", Some(ALEX))).await.0.unwrap()["private"], false);
+
+        let mut sent = 0;
+        for (n, (category, body)) in [(PushCategory::Blocked, "An agent needs you."), (PushCategory::Done, "An agent finished."), (PushCategory::Notice, "A program sent a notification.")].into_iter().enumerate() {
+            let mut i = desk_event(category, if category == PushCategory::Notice { "" } else { "claude" });
+            i.block.block_id = format!("block:{n}");
+            i.headline = Some("Secret plan".into());
+            i.fp = Some("d110a7daf17e741b".into());
+            i.at = Some(time(1));
+            let ctx = BlockContext { tab_label: Some("Secret tab".into()), session_label: Some("Secret session".into()), ..Default::default() };
+            r.deliver(&i, &PushMessage::compose(&i, &ctx), devices(&r), &[], &[], false, moment(0.0)).await;
+            sent += 2;
+            let all = bodies(&seen);
+            assert_eq!(all.len(), sent, "{category:?}");
+            let (private, other) = (&all[sent - 2]["payload"], &all[sent - 1]["payload"]);
+            assert_eq!(*private, json!({
+                "aps": {"alert": {"title": crate::app_name!(), "body": body}, "category": category.as_str(), "thread-id": DESK_SERVER,
+                    "interruption-level": other["aps"]["interruption-level"], "sound": other["aps"].get("sound")},
+                "server": DESK_SERVER, "session_id": "session:1", "block_id": format!("block:{n}"),
+            }).as_object().map(|o| {
+                let mut o = o.clone();
+                let aps = o["aps"].as_object_mut().unwrap();
+                aps.retain(|_, v| !v.is_null());
+                Value::Object(o)
+            }).unwrap());
+            assert!(other.to_string().contains("Which database?") && other.to_string().contains("Secret"));
+        }
+        // A test names no computer.
+        r.act(&s, "send_test", &json!({}), &alex).await.0.unwrap();
+        assert_eq!(bodies(&seen)[sent]["payload"]["aps"]["alert"], json!({"title": crate::app_name!(), "body": "Test notification."}));
+        let log = captured_log();
+        assert!(!log.contains("database") && !log.contains("Secret"), "{log}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_question_that_was_held_or_under_way_follows_the_phones_wish_of_now() {
+        let (r, _, seen, dir) = desk_relay("private-held", vec![canned(200, "{}")]).await;
+        let (s, alex) = (r.servers[0].clone(), app("a1b2c3d4", Some(ALEX)));
+        let i = desk_event(PushCategory::Blocked, "claude");
+        desk_push(&r, &i, true, &[], moment(0.0)).await;
+        assert_eq!(held(&r), 1);
+        // The phones as they were when another push was begun.
+        let before = devices(&r);
+        r.act(&s, "set_push_private", &json!({"private": true}), &alex).await.0.unwrap();
+        r.release(Some(SendKind::Away)).await;
+        let mut other = i.clone();
+        other.block.block_id = "block:b2".into();
+        r.deliver(&other, &PushMessage::compose(&other, &BlockContext::default()), before, &[], &[], false, Moment::now()).await;
+        assert_eq!(words(&seen), ["An agent needs you.", "An agent needs you."]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_second_request_of_one_push_follows_the_phones_wish_too() {
+        let answered = Arc::new(tokio::sync::Notify::new());
+        let refusal = crate::net::testing::Canned { after: Some(answered.clone()), ..canned(400, r#"{"error":"invalid_request"}"#) };
+        let (r, _, seen, dir) = desk_relay("private-again", vec![refusal, canned(200, "{}")]).await;
+        let (s, alex) = (r.servers[0].clone(), app("a1b2c3d4", Some(ALEX)));
+        let mut i = desk_event(PushCategory::Blocked, "claude");
+        i.fp = Some("d110a7daf17e741b".into());
+        let (relay, d, m) = (r.clone(), devices(&r)[0].clone(), PushMessage::compose(&i, &BlockContext::default()));
+        let push = tokio::spawn(async move { relay.hand_over(&m, &d).await });
+        assert!(until(|| sent(&seen) == 1).await);
+        r.act(&s, "set_push_private", &json!({"private": true}), &alex).await.0.unwrap();
+        answered.notify_one();
+        assert_eq!(push.await.unwrap(), SendResult::Sent(None));
+        assert_eq!(words(&seen), ["Which database?", "An agent needs you."]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_push_for_a_registration_that_is_gone_or_replaced_is_not_sent() {
+        let (r, _, seen, dir) = desk_relay("private-gone", vec![canned(200, "{}")]).await;
+        let (s, alex) = (r.servers[0].clone(), app("a1b2c3d4", Some(ALEX)));
+        let (before, i) = (devices(&r), desk_event(PushCategory::Blocked, "claude"));
+        r.act(&s, "set_push_private", &json!({"private": true}), &alex).await.0.unwrap();
+        r.act(&s, "unregister_push", &json!({"device_id": "a1b2c3d4"}), &alex).await.0.unwrap();
+        let push = async || r.deliver(&i, &PushMessage::compose(&i, &BlockContext::default()), before.clone(), &[], &[], false, Moment::now()).await;
+        push().await;
+        r.store.lock().unwrap().register(Device { push_secret: NEW_SECRET.into(), ..before[0].clone() }).unwrap();
+        push().await;
+        assert_eq!((sent(&seen), held(&r)), (0, 0));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_wish_that_cannot_be_saved_is_said_to_be_and_no_words_go_out() {
+        let (r, _, seen, dir) = desk_relay("private-unsaved", vec![canned(200, "{}")]).await;
+        let (s, alex) = (r.servers[0].clone(), app("a1b2c3d4", Some(ALEX)));
+        std::fs::create_dir_all(dir.join("private_phones.json").join("in the way")).unwrap();
+        assert_eq!(r.act(&s, "set_push_private", &json!({"private": true}), &alex).await.0.unwrap_err()["code"], "not_saved");
+        assert_eq!(r.act(&s, "helper_status", &json!({}), &alex).await.0.unwrap()["private"], true);
+        let mut args = register_args();
+        args["gateway"] = json!(devices(&r)[0].gateway);
+        args["private"] = json!(false);
+        assert_eq!(register(&r, &args, ALEX).unwrap_err()["code"], "not_saved");
+        desk_push(&r, &desk_event(PushCategory::Blocked, "claude"), false, &[], moment(0.0)).await;
+        assert_eq!(words(&seen), ["An agent needs you."]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_registration_keeps_the_words_out_until_it_says_otherwise() {
+        let dir = temp("private-register");
+        let r = relay(&dir, true);
+        let with = |secret: &str, private: Value| {
+            let mut a = register_args();
+            a["push_secret"] = json!(secret);
+            a["private"] = private;
+            register(&r, &a, ALEX).map(|_| r.any_private())
+        };
+        assert!(!register(&r, &register_args(), ALEX).map(|_| r.any_private()).unwrap(), "an app that knows nothing of it");
+        assert_eq!(with(SECRET, json!("yes")).unwrap_err()["code"], "bad_request");
+        assert!(with(SECRET, json!(true)).unwrap());
+        assert!(with(SECRET, Value::Null).unwrap());
+        assert!(with(NEW_SECRET, Value::Null).unwrap(), "a new secret");
+        // The gateway gave the phone up: it registers anew.
+        r.settle(&devices(&r)[0], &SendResult::Gone("gone".into()), 0.0);
+        assert!(devices(&r).is_empty());
+        assert!(with(SECRET, Value::Null).unwrap());
+        assert!(!with(SECRET, json!(false)).unwrap());
+        assert!(!with(&SECRET.replace('S', "T"), Value::Null).unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // MARK: Keep Awake While Agents Work, and how busy the computer is
+
+    #[tokio::test]
+    async fn only_someone_with_a_phone_here_sees_and_changes_what_the_computer_does() {
+        let dir = temp("awake-who");
+        let sense = Arc::new(TestSense::default());
+        *sense.beacon.lock().unwrap() = Some(std::thread::current().id());
+        *sense.load.lock().unwrap() = load::Sample { cpu: Some(load::Cpu::Load(2.0)), memory_short: Some(false) };
+        let r = relay_sensing(vec![], &dir, true, Sender::DryRun, &[GATEWAY], sense.clone());
+        let (s, away) = (server(), server());
+        s.st.lock().unwrap().endpoint = Some(Endpoint::Unix("/tmp/rex".into()));
+        away.st.lock().unwrap().endpoint = Endpoint::parse("https://studio.example.ts.net");
+        let (alex, sam) = (app("a1b2c3d4", Some(ALEX)), app("b1b2c3d4", Some(SAM)));
+        register(&r, &register_args(), ALEX).unwrap();
+        let status = async |s: &Server, who: &Requester| r.act(s, "helper_status", &json!({}), who).await.0.unwrap();
+        let set = async |s: &Server, on: Value, who: &Requester| r.act(s, "set_keep_awake", &json!({"on": on}), who).await.0.map_err(|e| e["code"].clone());
+
+        let seen = status(&s, &alex).await;
+        assert_eq!((&seen["keep_awake"], &seen["load"]), (&json!({"can": true, "on": false, "holding": false, "why": "idle"}), &json!({"busy": true})));
+        for (s, who) in [(&s, &sam), (&away, &alex)] {
+            let seen = status(s, who).await;
+            assert!(seen.get("keep_awake").is_none() && seen.get("load").is_none(), "{seen}");
+        }
+        assert_eq!(set(&s, json!(true), &sam).await, Err(json!("not_registered")));
+        assert_eq!(set(&away, json!(true), &alex).await, Err(json!("not_available")));
+        assert_eq!(set(&s, json!("on"), &alex).await, Err(json!("bad_request")));
+        assert_eq!(set(&s, json!(true), &alex).await, Ok(json!({"on": true})));
+        assert_eq!(status(&s, &alex).await["keep_awake"]["on"], true);
+
+        // Someone else with a phone here may turn the same switch; it stays Alex's while it is on.
+        let mut theirs = register_args();
+        theirs["device_id"] = json!("b1b2c3d4");
+        register(&r, &theirs, SAM).unwrap();
+        assert_eq!(set(&s, json!(true), &sam).await, Ok(json!({"on": true})));
+        assert_eq!(r.awake.lock().unwrap().by(), Some(ALEX));
+        r.act(&s, "unregister_push", &json!({"device_id": "a1b2c3d4"}), &alex).await.0.unwrap();
+        assert_eq!(status(&s, &sam).await["keep_awake"]["on"], false, "with Alex's last phone");
+        assert_eq!(set(&s, json!(true), &sam).await, Ok(json!({"on": true})));
+        assert_eq!(set(&s, json!(false), &sam).await, Ok(json!({"on": false})));
+
+        // A system that can't, and a reading that fails.
+        sense.sleeps.store(true, Ordering::SeqCst);
+        *sense.load.lock().unwrap() = load::Sample::default();
+        let r = relay_sensing(vec![], &dir, true, Sender::DryRun, &[GATEWAY], sense.clone());
+        let status = async |s: &Server, who: &Requester| r.act(s, "helper_status", &json!({}), who).await.0.unwrap();
+        let set = async |s: &Server, on: Value, who: &Requester| r.act(s, "set_keep_awake", &json!({"on": on}), who).await.0.map_err(|e| e["code"].clone());
+        assert_eq!(set(&s, json!(true), &sam).await, Err(json!("not_available")));
+        assert_eq!(set(&s, json!(false), &sam).await, Ok(json!({"on": false})));
+        let seen = status(&s, &sam).await;
+        assert_eq!((&seen["keep_awake"]["can"], seen.get("load")), (&json!(false), None));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_load_that_a_second_reading_cannot_tell_is_left_out() {
+        let dir = temp("load-twice");
+        let sense = Arc::new(TestSense::default());
+        *sense.load.lock().unwrap() = load::Sample { cpu: Some(load::Cpu::Times { busy: 5, all: 10 }), memory_short: Some(false) };
+        let r = relay_sensing(vec![], &dir, true, Sender::DryRun, &[GATEWAY], sense.clone());
+        let began = tokio::time::Instant::now();
+        assert_eq!(r.busy().await, None);
+        assert_eq!((sense.loads.load(Ordering::SeqCst), began.elapsed().as_millis() / 10), (2, load::SPAN.as_millis() / 10));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A Beacon on this computer's own socket, connected, with every agent read and the switch on.
+    /// Nothing looks at the hold but the test, or the watch it starts.
+    #[cfg(unix)]
+    async fn awake_relay(tag: &str, rex: &Arc<FakeRex>) -> (Arc<Relay>, Arc<TestSense>, PathBuf) {
+        // Short: a socket's path has a limit.
+        let dir = temp(tag);
+        let sense = Arc::new(TestSense::default());
+        *sense.beacon.lock().unwrap() = Some(std::thread::current().id());
+        let r = relay_sensing(vec![Some(rex.also_at(&dir.join("s")))], &dir, false, Sender::Gateway, &[GATEWAY], sense.clone());
+        r.store.lock().unwrap().register(phone("a1b2c3d4", GATEWAY)).unwrap();
+        r.awake.lock().unwrap().set(Some(ALEX)).unwrap();
+        connected(&r).await;
+        (r, sense, dir)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_computer_is_kept_awake_while_an_agent_works_and_let_go_on_every_way_out() {
+        let (rex, _) = FakeRex::start().await;
+        rex.set("block:1", "working", "");
+        let (r, sense, dir) = awake_relay("aw", &rex).await;
+        let watch = tokio::spawn(r.clone().awake_watch());
+        let holds = |n: usize| {
+            let sense = sense.clone();
+            async move { until(|| sense.holds.load(Ordering::SeqCst) == n).await }
+        };
+        let (s, alex) = (r.servers[0].clone(), app("a1b2c3d4", Some(ALEX)));
+        let set = async |on: bool| r.act(&s, "set_keep_awake", &json!({"on": on}), &alex).await.0.unwrap();
+        assert!(holds(1).await, "one that worked before Beacon came");
+        let status = r.act(&s, "helper_status", &json!({}), &alex).await.0.unwrap();
+        assert_eq!(status["keep_awake"], json!({"can": true, "on": true, "holding": true, "why": "working"}));
+
+        // Off: at once, in the same turn.
+        set(false).await;
+        assert_eq!(sense.holds.load(Ordering::SeqCst), 0);
+        set(true).await;
+        assert!(holds(1).await);
+
+        // The session is closed, and the close undone.
+        rex.event(json!({"type": "session_destroyed", "payload": {"session_id": "session:1"}}));
+        assert!(holds(0).await);
+        rex.event(json!({"type": "session_created", "payload": {"session": {"session_id": "session:1", "label": "work"}}}));
+        assert!(holds(1).await, "back, without a word of its agent");
+
+        // The plug is pulled, and is back.
+        *sense.supply.lock().unwrap() = Some(Supply::Battery);
+        r.awake_look.notify_one();
+        assert!(holds(0).await);
+        assert_eq!(r.act(&s, "helper_status", &json!({}), &alex).await.0.unwrap()["keep_awake"]["why"], "battery");
+        *sense.supply.lock().unwrap() = None;
+        r.awake_look.notify_one();
+        assert!(holds(1).await);
+
+        // The last phone goes: here, at the gateway, and with `forget` on the computer.
+        let again = || {
+            r.store.lock().unwrap().register(phone("a1b2c3d4", GATEWAY)).unwrap();
+            r.awake.lock().unwrap().set(Some(ALEX)).unwrap();
+            r.awake_look.notify_one();
+        };
+        r.act(&s, "unregister_push", &json!({"device_id": "a1b2c3d4"}), &alex).await.0.unwrap();
+        assert_eq!((sense.holds.load(Ordering::SeqCst), r.awake.lock().unwrap().by()), (0, None));
+        again();
+        assert!(holds(1).await);
+        r.settle(&devices(&r)[0], &SendResult::Gone("gone".into()), 0.0);
+        assert_eq!(sense.holds.load(Ordering::SeqCst), 0);
+        again();
+        assert!(holds(1).await);
+        assert!(crate::devices::forget(&dir.join("devices.json"), "a1b2c3d4").unwrap());
+        drop(r.store());
+        assert!(holds(0).await);
+        assert_eq!(Awake::load(Some(&dir)).by(), None);
+        again();
+        assert!(holds(1).await);
+
+        // It asks something: the phone has a while to answer. Then Beacon stops.
+        rex.report("block:1", "blocked", "Which database?");
+        assert!(until(|| !r.awake.lock().unwrap().any_works(Moment::now())).await);
+        assert!(r.awake_tick().await.is_some());
+        assert_eq!(sense.holds.load(Ordering::SeqCst), 1);
+        r.stop();
+        assert_eq!(sense.holds.load(Ordering::SeqCst), 0);
+        watch.await.unwrap();
+        assert_eq!(sense.holds.load(Ordering::SeqCst), 0, "and nothing takes it again");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_agent_quiet_for_hours_is_kept_awake_for_only_when_its_pane_still_runs_it() {
+        for (front, holds) in [(json!({"pid": 20, "name": "node"}), 1), (json!({"pid": 10, "name": "zsh"}), 0), (Value::Null, 0)] {
+            let (rex, _) = FakeRex::start().await;
+            let mut record = rex.set("block:1", "working", "");
+            record["updated_at"] = json!(crate::util::iso8601(now() as i64 - 3 * 3600));
+            rex.panes.lock().unwrap().insert("block:1".into(), vec![record]);
+            *rex.process.lock().unwrap() = json!({"child": {"pid": 10}, "foreground": front});
+            let (r, sense, dir) = awake_relay("aq", &rex).await;
+            assert!(r.awake.lock().unwrap().any_works(Moment::now()));
+            r.awake_tick().await;
+            assert_eq!(rex.asked("com.superlogical.terminal.process"), 1);
+            assert_eq!(sense.holds.load(Ordering::SeqCst), holds, "{front}");
+            stopped(r).await;
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sleep_ends_the_hold_and_the_power_is_read_anew_after_it() {
+        let (rex, _) = FakeRex::start().await;
+        rex.set("block:1", "working", "");
+        let (r, sense, dir) = awake_relay("as", &rex).await;
+        let holds = || sense.holds.load(Ordering::SeqCst);
+        let (power, events) = tokio::sync::mpsc::unbounded_channel();
+        *sense.power.lock().unwrap() = Some(events);
+        r.watch_power();
+        r.awake_tick().await;
+        assert_eq!(holds(), 1);
+        let (done, allowed) = std::sync::mpsc::sync_channel(1);
+        power.send(Power::WillSleep(done)).unwrap();
+        assert!(tokio::task::spawn_blocking(move || allowed.recv_timeout(Duration::from_secs(5))).await.unwrap().is_ok());
+        assert_eq!(holds(), 0);
+
+        // A look on the way to sleep takes it once more. The plug is pulled while it sleeps.
+        r.awake_tick().await;
+        assert_eq!(holds(), 1);
+        *sense.supply.lock().unwrap() = Some(Supply::Battery);
+        // What asked for a look before.
+        let _ = tokio::time::timeout(Duration::ZERO, r.awake_look.notified()).await;
+        power.send(Power::PoweredOn).unwrap();
+        assert!(tokio::time::timeout(Duration::from_secs(5), r.awake_look.notified()).await.is_ok(), "at once, not at the next minute");
+        assert_eq!(holds(), 0);
+        assert_eq!((r.awake_tick().await, holds()), (Some(awake::RENEW), 0));
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_happens_while_the_power_is_read_counts() {
+        let (rex, _) = FakeRex::start().await;
+        rex.set("block:1", "working", "");
+        let (r, sense, dir) = awake_relay("ar", &rex).await;
+        let (s, alex) = (r.servers[0].clone(), app("a1b2c3d4", Some(ALEX)));
+        for slept in [true, false] {
+            let (go, slow) = std::sync::mpsc::channel();
+            *sense.slow.lock().unwrap() = Some(slow);
+            let reads = sense.supplies.load(Ordering::SeqCst);
+            let look = tokio::spawn({
+                let r = r.clone();
+                async move { r.awake_tick().await }
+            });
+            assert!(until(|| sense.supplies.load(Ordering::SeqCst) > reads).await);
+            if slept {
+                r.awake.lock().unwrap().slept();
+            } else {
+                r.act(&s, "set_keep_awake", &json!({"on": false}), &alex).await.0.unwrap();
+            }
+            go.send(()).unwrap();
+            assert_eq!(look.await.unwrap(), slept.then_some(Duration::ZERO), "looked at again after sleep");
+            assert_eq!(sense.holds.load(Ordering::SeqCst), 0);
+        }
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rex_is_asked_nothing_more_while_it_is_off_and_once_when_it_is_switched_on() {
+        let (rex, _) = FakeRex::start().await;
+        rex.set("block:1", "working", "");
+        let (r, sense, dir) = awake_relay("ao", &rex).await;
+        let (s, alex) = (r.servers[0].clone(), app("a1b2c3d4", Some(ALEX)));
+        let set = async |on: bool| r.act(&s, "set_keep_awake", &json!({"on": on}), &alex).await.0.unwrap();
+        let asked = || (rex.asked("session.view"), rex.asked("com.superlogical.terminal.program_status"));
+        set(false).await;
+        let before = asked();
+        rex.event(json!({"type": "session_destroyed", "payload": {"session_id": "session:1"}}));
+        rex.event(json!({"type": "session_created", "payload": {"session": {"session_id": "session:1", "label": "work"}}}));
+        rex.says("session:1", "block_created", "block:1");
+        assert!(until(|| r.servers[0].st.lock().unwrap().homes.contains_key("block:1") && !r.awake.lock().unwrap().any_works(Moment::now())).await);
+        // Calls are answered in their order, so one of the events' would have been noted before.
+        s.conn.call("server.status", json!({})).await.unwrap();
+        assert_eq!(asked(), before);
+        set(true).await;
+        r.awake_tick().await;
+        assert_eq!(asked(), (before.0 + 2, before.1 + 1), "each session and each pane once");
+        assert_eq!(sense.holds.load(Ordering::SeqCst), 1, "its agent said nothing since");
+        set(true).await;
+        r.awake_tick().await;
+        assert_eq!(asked(), (before.0 + 2, before.1 + 1));
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_agent_of_a_server_behind_an_address_keeps_nothing_awake() {
+        let dir = temp("awake-away");
+        let (rex, at) = FakeRex::start().await;
+        let sense = Arc::new(TestSense::default());
+        let r = relay_sensing(vec![Some(at)], &dir, false, Sender::Gateway, &[GATEWAY], sense.clone());
+        r.store.lock().unwrap().register(phone("a1b2c3d4", GATEWAY)).unwrap();
+        r.awake.lock().unwrap().set(Some(ALEX)).unwrap();
+        rex.set("block:1", "working", "");
+        connected(&r).await;
+        rex.report("block:2", "working", "");
+        assert!(until(|| r.servers[0].st.lock().unwrap().homes.contains_key("block:2")).await, "heard");
+        assert!(!r.awake.lock().unwrap().any_works(Moment::now()));
+        assert_eq!(r.awake_tick().await, None);
+        assert_eq!(sense.holds.load(Ordering::SeqCst), 0);
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[tokio::test]
     async fn a_dry_run_holds_in_memory_only() {
         let dir = temp("desk-dry");
@@ -5350,9 +6205,17 @@ mod tests {
         process: Mutex<Value>,
         out: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Value>>>,
         connections: std::sync::atomic::AtomicUsize,
+        /// Every method that was called.
+        calls: Mutex<Vec<String>>,
     }
 
     impl FakeRex {
+        /// How often this method was called.
+        #[cfg(unix)]
+        fn asked(&self, method: &str) -> usize {
+            self.calls.lock().unwrap().iter().filter(|m| *m == method).count()
+        }
+
         async fn start() -> (Arc<FakeRex>, Endpoint) {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let at = Endpoint::parse(&format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port())).unwrap();
@@ -5401,6 +6264,7 @@ mod tests {
                             json!({"type": "welcome", "client": {"id": "client:beacon"}, "limits": {"max_message_bytes": 100_000}})
                         } else {
                             let method = q.str("method").unwrap();
+                            self.calls.lock().unwrap().push(method.into());
                             let is = |of: &Mutex<Option<(&str, &str)>>| of.lock().unwrap().is_some_and(|(m, id)| method == m && q["payload"].to_string().contains(id));
                             if is(&self.silent) {
                                 self.unanswered.lock().unwrap().push(q.clone());

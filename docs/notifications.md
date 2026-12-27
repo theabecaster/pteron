@@ -325,6 +325,10 @@ wire contract, and how to verify by hand.
   while the agent still waits, for an hour at most. One asked while Beacon wasn't running or
   connected goes after it connects. A question the phone may already have replaces that one
   without a sound. Relay/README.md, "Questions that go later".
+- **Without words.** A phone that asked for it (`set_push_private`) gets only "An agent needs you.",
+  "An agent finished.", "A program sent a notification." or "Test notification." under the app's
+  name, as `AGENT_BLOCKED`, `AGENT_DONE` or `NOTICE`, with no action. The rest never leaves the
+  computer. A tap still opens the pane. Relay/README.md, steps 5 and 7. The app doesn't ask yet.
 - Pteron counts as in front only while it renews a claim (`push_presence {active: true}`, good
   for 3 minutes; the app renews every 60 s: "In front" below).
 
@@ -663,7 +667,9 @@ The app's side:
 7. It pauses and resumes with `set_push_paused {paused}`. The helper keeps the registration and
    sends a paused phone nothing; `helper_status` reports `paused`, and `send_test` answers the
    error `paused`. `unregister_push {device_id}` is sent before the helper is removed, and to a
-   helper without `set_push_paused` in place of a pause.
+   helper without `set_push_paused` in place of a pause. From Beacon 0.12.0, `set_push_private
+   {private}` (or `private` in `register_push`) keeps names and words out of every push to this
+   phone; `helper_status` reports `private`, and a helper without that field can't do it.
 8. `helper_status` reports `version`, `can_update` and `updating`; `update_helper` starts an
    update and replies before the helper restarts, with `started` false when its own check finds
    nothing newer. The helper's own view of the releases in the status is not read ("Which version
@@ -675,6 +681,8 @@ The app's side:
     `helper_status` also reports `os`, `devices`, `other_phones` and `last_push_at`. A helper
     without them answers `not_supported` or leaves the fields out, and the app says so or shows
     less.
+11. `helper_status` carries `keep_awake` and `load`, and `set_keep_awake {on}` turns the first
+    (from Beacon 0.12.0; "The computer itself"). The app goes by the fields, never by the version.
 
 **What the checks separate.** The helper's per-phone checks (who may pause, resume, test,
 re-register or unregister a phone, and whose phones `other_phones` counts) tell users apart by
@@ -736,6 +744,36 @@ Their pure parts are in `PushSupport.swift` (tested in `PteronTests/Notification
   update"; Update replaces it through the installer.
 - `project.yml` gives the app `aps-environment` (development; export for App Store Connect
   switches it to production) and `com.apple.developer.usernotifications.time-sensitive`.
+
+### The computer itself
+
+`ComputerReadings` (`State/`, owned by `PushRegistrar`; `PteronTests/ComputerReadingsTests.swift`)
+keeps what a Beacon says of its computer: Keep Awake While Agents Work, and whether it is busy.
+
+- **Which Beacon.** `PushReconciler.provenRelay` finds it, also while notifications are off or
+  paused there. The Beacon must prove the key pinned for the computer, once on a connection. Where
+  this phone was never signed up, where the key is another one and on the sample computer, nothing
+  is asked. Nothing is pinned or signed up this way.
+- **Keep Awake** is in the menu of a computer's row in Settings → Computers, with a check mark, and
+  one line under the address: "Kept awake: an agent is working" or "Not kept awake on battery".
+  Without the field, or while the computer isn't connected, there is no switch and no line. It is
+  one switch for the computer, so another phone may turn it: the page asks how it stands when it
+  opens, when the app is back in front, and when a connection or a Beacon is new.
+- **One place asks.** Every `helper_status` that the app reads for itself, for these and for the
+  version in the Notifications rows, goes through `ComputerReadings.read`: one request per computer at
+  a time, shared by all who want it meanwhile, none in the background, none for a page that opens
+  within 5 seconds of the last one. After a registration or a change of the switch it asks anew, once
+  a request from before has ended. ("Show Details" asks on its own, also a Beacon this phone isn't
+  signed up with.)
+- **A Beacon that gives no answer** may have restarted while the app was away: the computer's client
+  list is read, and another Beacon there is taken as changed, so the next read finds it. This is also
+  how a paused computer, which no sign-up looks at, gets its new one.
+- **The check mark follows Beacon's answer, not the tap.** After a refusal or a lost answer the
+  status is asked again; when that fails too, the row goes and a notice says that the change
+  couldn't be confirmed. A status asked for before a change doesn't undo it. Two seconds after
+  switching on the status is read once more, since Beacon takes hold a moment after its answer.
+- **Busy** is shown only where a computer is chosen ([sidebar.md](sidebar.md), Which computer).
+- There is no timer.
 
 ### Whose computer
 

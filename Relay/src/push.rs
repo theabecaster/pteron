@@ -125,6 +125,20 @@ impl PushMessage {
         self.clone()
     }
 
+    /// The push for a phone whose user keeps names and words out of its notifications
+    /// (`Device::private`): that an agent waits or finished, and nothing of what it said, which
+    /// one it is or where. What is left names the pane, so a tap opens it. Without the wait there
+    /// is no action on a question nobody could read.
+    pub fn private(&self) -> PushMessage {
+        let body = match self.category {
+            _ if self.thread_id == TEST_THREAD => "Test notification.",
+            PushCategory::Blocked => "An agent needs you.",
+            PushCategory::Done => "An agent finished.",
+            PushCategory::Notice => "A program sent a notification.",
+        };
+        PushMessage { title: crate::app_name!().into(), subtitle: None, body: body.into(), ..self.without_wait() }
+    }
+
     /// The same push without the wait: the category without actions and no `record`, `fp` or
     /// `at`, which is the payload every gateway takes.
     pub fn without_wait(&self) -> PushMessage {

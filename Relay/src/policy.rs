@@ -31,6 +31,8 @@ pub struct StatusReport {
     /// fingerprint. None when an older Rex gives none, and empty when what it gives is not of
     /// the form the gateway passes on (`is_report_time`): such a report can't be named.
     pub at: Option<String>,
+    /// The same time for any record, as seconds since 1970 (`awake.rs`).
+    pub told: Option<f64>,
 }
 
 /// The `app` of the status record `setup.sh` writes.
@@ -64,6 +66,7 @@ impl StatusReport {
                 .get("updated_at")
                 .filter(|t| named && !t.is_null())
                 .map(|t| t.as_str().filter(|t| is_report_time(t)).unwrap_or("").into()),
+            told: rec.str("updated_at").and_then(seconds_of),
             state: rec.text("state")?,
             kind: rec.text("kind"),
             app: rec.text("effective_app").or_else(|| rec.text("app")),
@@ -114,6 +117,16 @@ pub fn is_report_time(text: &str) -> bool {
         rest = &fraction[digits..];
     }
     rest == b"Z" || [&b"+00:00"[..], b"-00:00"].iter().any(|form| like(rest, form).is_some_and(<[u8]>::is_empty))
+}
+
+/// A time of the form of `is_report_time` as seconds since 1970, without its fraction.
+fn seconds_of(text: &str) -> Option<f64> {
+    let whole = crate::util::parse_iso8601(&format!("{}Z", text.get(..19).filter(|_| is_report_time(text))?))?;
+    let offset = text.get(text.len() - 6..).filter(|_| !text.ends_with('Z')).map_or(Some(0), |o| {
+        let minutes = o[1..3].parse::<i64>().ok()? * 60 + o[4..].parse::<i64>().ok()?;
+        Some(if o.starts_with('-') { -minutes } else { minutes })
+    })?;
+    Some((whole - offset * 60) as f64)
 }
 
 /// What the relay reacts to, already reduced from Rex events.
@@ -630,6 +643,7 @@ mod tests {
                 msg: msg.map(Into::into),
                 fp: (state == "blocked").then(|| fingerprint(state, Some("question"), msg)),
                 at: None,
+                told: None,
             },
         )
     }
@@ -867,6 +881,18 @@ mod tests {
         let w = StatusReport::from_event(&windows).unwrap();
         assert_eq!(w.at.as_deref(), Some("2026-12-06T03:41:07.5165894-05:00"));
         assert_eq!((w.state, w.kind, w.msg, w.fp), (r.state, r.kind, r.msg, r.fp));
+    }
+
+    #[test]
+    fn a_reports_time_is_also_a_moment_whatever_its_state() {
+        let told = |at: &str| StatusReport::from_event(&json!({"id": "a", "record": {"state": "working", "updated_at": at}})).unwrap().told;
+        let ten = crate::util::parse_iso8601("2026-12-26T10:00:00Z").unwrap() as f64;
+        for at in ["2026-12-26T10:00:00Z", "2026-12-26T10:00:00.999999Z", "2026-12-26T05:00:00.5-05:00", "2026-12-26T15:30:00+05:30"] {
+            assert_eq!(told(at), Some(ten), "{at}");
+        }
+        for at in ["", "yesterday", "2026-12-26", "2026-13-26T10:00:00Z", "2026-12-26T10:00:00\u{e9}"] {
+            assert_eq!(told(at), None, "{at}");
+        }
     }
 
     #[test]
