@@ -527,7 +527,8 @@ final class KeymapStore {
     static func bindings(in response: JSONObject) -> [KeyBinding] {
         response.arr("bindings").compactMap { b in
             // Key sequences and modes aren't supported yet; their keys go to the terminal.
-            guard b.str("mode") == nil, let keys = b["keys"] as? [String], keys.count == 1,
+            // So does a key bound for one type of block: here it would be taken in every pane.
+            guard b.str("mode") == nil, (b.str("block_type") ?? "").isEmpty, let keys = b["keys"] as? [String], keys.count == 1,
                   let action = b.str("action"), let chord = KeyChord(spelling: keys[0]) else { return nil }
             return KeyBinding(chord: chord, action: action, args: b.obj("args"))
         }

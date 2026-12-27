@@ -29,6 +29,49 @@ struct KeyChordTests {
         #expect(c.isPhysical)
         #expect(c.key == "[KeyA]")
     }
+
+    /// Rex ignores case in a binding: Shift is always written out.
+    @Test func aCapitalLetterIsTheSameKeyAsTheSmallOne() throws {
+        let small = try #require(KeyChord(spelling: "g"))
+        #expect(KeyChord(spelling: "G") == small)
+        #expect(KeyChord(spelling: "shift+g") != small)
+    }
+}
+
+/// A key bound for one type of block (`block_type`) belongs to that block's panes, not to every pane.
+@MainActor
+struct BlockTypeBindingTests {
+    private let rename = "com.superlogical.fs.rename"
+    private let n = KeyInput.Press(usage: 17, flags: [], characters: "n", charactersIgnoringModifiers: "n")
+
+    private func store(_ bindings: [JSONObject]) -> KeymapStore {
+        let s = KeymapStore(control: RexControl(address: "", client: ClientInfo(name: "test", version: "0", label: "test")))
+        s.apply(KeymapStore.bindings(in: ["bindings": bindings]))
+        return s
+    }
+
+    @Test func aKeyForOneBlockTypeStaysWithTheTerminal() {
+        let s = store([["keys": ["n"], "action": rename, "block_type": "com.superlogical.fs"]])
+        #expect(s.bindings.isEmpty)
+        #expect(s.resolve(press: n) == nil)
+    }
+
+    @Test func itDoesNotHideAnotherBindingOnTheSameKey() {
+        let s = store([["keys": ["n"], "action": rename, "block_type": "com.superlogical.fs"],
+                       ["keys": ["n"], "action": "client.tab.new"]])
+        #expect(s.resolve(press: n)?.0.action == "client.tab.new")
+    }
+
+    @Test func withoutABlockTypeTheKeyRunsItsAction() {
+        let bindings: [JSONObject] = [["keys": ["n"], "action": rename], ["keys": ["n"], "action": rename, "block_type": ""]]
+        for binding in bindings {
+            guard case .server(let name, _)? = store([binding]).resolve(press: n)?.1 else {
+                Issue.record("expected a server action")
+                continue
+            }
+            #expect(name == rename)
+        }
+    }
 }
 
 @MainActor
