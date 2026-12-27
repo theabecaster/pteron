@@ -286,7 +286,7 @@ import Testing
         #expect(await wish?.value == true)
         let disk = try death()
         #expect(compose.slots.slot(for: key).draft.isEmpty && compose.received.isEmpty)
-        #expect(box.items().map(\.target.block) == (deleted ? [] : ["c"]))
+        #expect(box.items().map(\.target?.block) == (deleted ? [] : ["c"]))
         let (next, after) = launch(on: disk) { [key] in .here($0.block == "c" ? other : key) }
         next.look()
         await done(next)

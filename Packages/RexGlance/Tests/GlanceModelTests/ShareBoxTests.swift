@@ -201,7 +201,7 @@ import Testing
         var other = target
         other.block = "c"
         #expect(box.retarget(item.id, to: other))
-        #expect(box.items().map(\.target.block) == ["c"] && box.items().first?.files == item.files)
+        #expect(box.items().map(\.target?.block) == ["c"] && box.items().first?.files == item.files)
         #expect(!box.retarget(UUID(), to: other))
         #expect(box.ids() == [item.id])
     }
