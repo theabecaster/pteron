@@ -1007,6 +1007,10 @@ and paths stay as typed. Only a tap on ✎ opens it.
   on screen is edited in place, so undo and what an input method is composing stay
   (`composeAppend`). It can open compose with the keyboard (`showCompose`); for a pane that isn't
   on screen, compose is open and the keyboard is owed when the pane is.
+- **A draft for one agent.** Comments from Changes ([changes.md](changes.md)) are for the agent they
+  were made for (`ComposeDraft.recipient`) until the field is empty. Send checks that it is in front,
+  before a paste is asked about and again right before the write. If it isn't, or that isn't known,
+  nothing is sent, the draft stays, and the notice offers Copy.
 - **Closing.** A send, ✎ again, or the handle dragged down. The handle is a 30 pt strip across the
   card's top (the compact card too), under the field's top edge but not under + or ↑
   (`ComposeDrag`). A drag starting there that goes down more than sideways is the handle's,

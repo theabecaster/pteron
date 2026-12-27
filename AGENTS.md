@@ -89,7 +89,8 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   notice for a link a program asks to open, decided by `State/LinkCenter`, and the in-app page of a
   sign-in that comes back to the computer; docs/terminal.md, Links a program opens), GoTo (Go to
   Anything, Change Session and the command palette, and the questions of actions the phone ran;
-  docs/goto.md).
+  docs/goto.md), Changes (a pane's Git changes, read by its computer's Beacon, and comments on their
+  lines that go into its Compose; `State/ChangesChannel`, `State/ChangesReview`; docs/changes.md).
 - `Pteron/App`: entry point, `RootView` (sidebar and tab for the window and the fold), launch
   transition.
 - `Pteron/DesignSystem`: terminal themes, chrome colors derived from them, fonts, glass, the
@@ -261,6 +262,8 @@ is for users. Read the one for the area you touch:
   ranking, the keyboard hold, and questions from the phone's own runs.
 - [docs/terminal-checklist.md](docs/terminal-checklist.md): what the terminal must do, the test for
   each row, and the manual device scripts.
+- [docs/changes.md](docs/changes.md): a pane's Git changes, the comments on them, and which agent
+  they go to.
 - [docs/duo-layout.md](docs/duo-layout.md): sidebar, postures and the Duo's vertical bar.
 - [docs/tab-mode.md](docs/tab-mode.md): tab mode: the strip, the chips, the session popover,
   where the sidebar's things are, the crease, the dismissal wait.

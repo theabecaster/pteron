@@ -295,6 +295,9 @@ Most of these type into, resize or act on the pane on screen: run those only wit
   `-findScriptEvery <s>` spaces the steps. `-findHandover spacer` tries the fallback hand-over,
   `-findHandover nil` the variant with no accessory on the find field (it lost the keyboard in the
   simulator), `-findCarriesCommands YES` the field carrying app commands itself (`FindHandover`).
+- `-changesDemo '<step>;<step>…'`: every terminal pane has Changes, with made-up replies in the
+  Beacon's place, and the steps run in the active pane (`Features/Changes/ChangesDemo.swift` lists
+  them): `-sample web-app/filters -changesDemo 'open;file:2;select:5-6;write:Why both?;done'`.
 - `-filesTest '<step>;<step>…'`: drive sending files and Open in the active pane once it is live
   (`Features/Files/FilesTest.swift` lists the steps): `keyboard`, `menu`, `reveal`,
   `send:<Mac path>|<Mac path>`, `sendAsIs:…`, `sendTree:<Mac path>|…` (files and folders where

@@ -72,6 +72,7 @@ from the field too (its ⌘ and ⌃ keys arrive as menu items, `AppShortcutComma
   where the attach menu or its key would work for that pane (`ServerConnection.offers`;
   docs/terminal.md, Files), with the key the keymap binds, if any. They are also found by image,
   photo, picture, screenshot, attach, upload, file and send (`FilesCommand.keywords`).
+- Changes…, where the pane menu has it ([changes.md](changes.md)). "git", "diff" and "review" find it too.
 - The ports of every connected machine's ports list: "Open localhost:3000 · Next.js", with
   the folder under it. It opens the page in the app, as the sidebar's row does; a port that
   closed meanwhile says "Nothing listens on that port now." (docs/terminal.md, Ports).
