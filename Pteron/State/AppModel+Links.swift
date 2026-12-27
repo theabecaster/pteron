@@ -9,7 +9,7 @@ extension AppModel {
         links.screen = { [weak self] in
             LinkCenter.Screen(active: UIApplication.shared.applicationState != .background,
                               panes: VisiblePanes.onScreen(),
-                              covered: self?.lock.hides == true || ScreenInspector.modalPresented() || self?.boardShown == true || self?.goTo != nil || self?.guide != nil)
+                              covered: self?.lock.hides == true || ScreenInspector.modalPresented() || self?.front.boardShown == true || self?.front.goTo != nil || self?.front.guide != nil)
         }
         links.reaches = { [weak self] place in
             self?.server(place.serverID).flatMap { LinkCenter.place(place.blockID, on: $0) }?.reachesPorts == true

@@ -16,15 +16,6 @@ final class PhoneState {
 
     /// When each blocked pane started waiting, as first seen by the app. "Jump" goes to the oldest.
     @ObservationIgnored var waitingSince: [String: Date] = [:]
-    @ObservationIgnored private var handled: UUID?
-
-    /// True for the first handler that sees this request, so a command never runs twice
-    /// (RootView and a WindowScreen both listen, and screens can overlap during a transition).
-    func claim(_ r: CommandRequest) -> Bool {
-        guard handled != r.id else { return false }
-        handled = r.id
-        return true
-    }
 }
 
 /// Runs `handle` for every new `AppModel.lastCommand`. It reads the command in its own body,

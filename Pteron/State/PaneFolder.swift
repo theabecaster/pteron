@@ -53,7 +53,7 @@ extension ServerConnection {
     }
 }
 
-extension AppModel {
+extension WindowModel {
     /// Makes a tab in `pane`'s folder (default: the session's current pane) and returns it once the
     /// session's view holds it, for the caller to show. Nil when it wasn't made, and when the
     /// person went to another tab meanwhile: the new one then waits in the session, not focused if
@@ -65,7 +65,7 @@ extension AppModel {
         return Selection(serverID: server.id, sessionID: sid, windowID: wid)
     }
 
-    /// New Tab in the sidebar: makes a tab as `newTab` does, but leaves what the phone shows as it
+    /// New Tab in the sidebar: makes a tab as `newTab` does, but leaves what the window shows as it
     /// is. The pane and the tab on screen are those of the tap.
     func addTab(_ server: ServerConnection, session sid: String, from pane: String? = nil) {
         let pane = pane ?? server.currentPane(in: sid), shown = selection

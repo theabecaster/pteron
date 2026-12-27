@@ -387,12 +387,23 @@ extension AppModel {
     /// New Task is offered: a connected computer can start one.
     var startsTasks: Bool { servers.contains(where: \.startsTasks) }
 
+    /// A task's tab was made: its message goes into the pane's Compose, before the pane shows.
+    func taskStarted(_ made: ServerConnection.StartedTask, on server: ServerConnection, message: String, passed: Bool) {
+        let key = TerminalHostPool.Key(server: server.id, session: made.session, block: made.block)
+        compose.add(DraftItem(pieces: [.text(message)]), to: key, show: .quietly)
+        tasks.started(message, passed: passed, server: server.id, block: made.block, slot: compose.slots.slot(for: key))
+        // What the pane said before its request was answered.
+        if let meta = server.currentMeta(made.block) { tasks.heard(server: server.id, block: made.block, meta) }
+    }
+}
+
+extension WindowModel {
     /// Opens New Task on the computer of the tab on screen. Where that one can't start a task the
     /// person picks another: it never goes to a computer they didn't have in view. Does nothing
     /// while another sheet, the scanner or an install is up.
     func showNewTask() {
-        let able = servers.filter(\.startsTasks)
-        guard newTask == nil, !showSettings, !showPairing, !agentsShown, portsShown == nil, helperSetup.active == nil,
+        let able = app.servers.filter(\.startsTasks)
+        guard newTask == nil, !showSettings, !showPairing, !agentsShown, portsShown == nil, app.helperSetup.active == nil,
               !able.isEmpty else {
             Haptic.bump()
             return
@@ -402,7 +413,7 @@ extension AppModel {
             origin = .init(server: target.serverID, session: target.sessionID, block: target.blockID)
         }
         let server = origin.map { o in able.first { $0.id == o.server } } ?? (able.count == 1 ? able[0] : nil)
-        newTask = NewTaskModel(model: self, server: server, origin: origin)
+        newTask = NewTaskModel(model: app, server: server, origin: origin)
     }
 
     /// Puts the sheet away. `discarding`: Cancel.
@@ -410,14 +421,5 @@ extension AppModel {
         guard let task = newTask else { return }
         newTask = nil
         task.close(discarding: discarding)
-    }
-
-    /// A task's tab was made: its message goes into the pane's Compose, before the pane shows.
-    func taskStarted(_ made: ServerConnection.StartedTask, on server: ServerConnection, message: String, passed: Bool) {
-        let key = TerminalHostPool.Key(server: server.id, session: made.session, block: made.block)
-        compose.add(DraftItem(pieces: [.text(message)]), to: key, show: .quietly)
-        tasks.started(message, passed: passed, server: server.id, block: made.block, slot: compose.slots.slot(for: key))
-        // What the pane said before its request was answered.
-        if let meta = server.currentMeta(made.block) { tasks.heard(server: server.id, block: made.block, meta) }
     }
 }

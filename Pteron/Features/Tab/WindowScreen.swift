@@ -978,7 +978,7 @@ struct WindowScreen: View {
 
     /// Runs the tab-scoped `RexCommand`s; RootView runs the app-wide ones.
     private func handle(_ r: CommandRequest) {
-        guard r.command.isWindowCommand, PhoneState.shared.claim(r) else { return }
+        guard r.command.isWindowCommand, model.claim(r) else { return }
         guard let w = window else { return }
         switch r.command {
         case .newTab: newTab()

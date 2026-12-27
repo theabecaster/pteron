@@ -513,7 +513,7 @@ struct RootView: View {
     /// screen, tab commands open the selected tab first.
     private func handle(_ r: CommandRequest) {
         if r.command.isWindowCommand {
-            guard model.current == nil, PhoneState.shared.claim(r) else { return }
+            guard model.current == nil, model.claim(r) else { return }
             switch r.command {
             case .newTab:
                 newTabOffscreen()
@@ -530,7 +530,7 @@ struct RootView: View {
             }
             return
         }
-        guard PhoneState.shared.claim(r) else { return }
+        guard model.claim(r) else { return }
         switch r.command {
         case .newSession: newSession()
         case .toggleSidebar, .toggleAgents:
