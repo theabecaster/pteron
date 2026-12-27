@@ -842,6 +842,8 @@ final class ServerEventsTests: XCTestCase {
     func testAResultSaidAgainIsTheSameOneOnlyWhileNothingWasMissed() async throws {
         let rig = try await Rig(revision: 18)
         defer { rig.stop() }
+        // Only the record under test: a working one would be the pane's top.
+        rig.setStatus("block:2a", [])
         await rig.connect()
         let s = rig.server
         var told: [[String]] = []

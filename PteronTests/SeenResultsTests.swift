@@ -556,7 +556,7 @@ import Testing
         #expect(await stops() == ["b1"])
         // Seen, and left.
         m.results.look(pane, due: m.results.due(in: pane, on: [s]))
-        _ = try #require(await Poll.until(timeout: 10) { m.results.due(in: pane, on: [s]).isEmpty ? true : nil })
+        try #require(await Poll.until(timeout: 10) { m.results.due(in: pane, on: [s]).isEmpty ? true : nil } != nil)
         m.results.look([], due: [])
         #expect(await stops() == [])
         rig.set("b1", "done", "2")

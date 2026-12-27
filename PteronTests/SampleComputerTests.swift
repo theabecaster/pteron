@@ -429,14 +429,14 @@ import UIKit
         m.sceneVisible()
         let s = try await synced(m)
         func new() -> [AgentKey] { s.agentKeys.filter { m.results.isNew($0, on: s) } }
-        _ = try #require(await Poll.until { s.agentStatesKnown && m.results.computers[s.id] != nil ? true : nil })
+        try #require(await Poll.until { s.agentStatesKnown && m.results.computers[s.id] != nil ? true : nil } != nil)
         #expect(s.agentKeys.contains { $0.state == "done" && $0.result != nil })
         #expect(new().isEmpty)
 
         let asks = try #require(s.agentKeys.first { $0.why == "permission" })
         _ = try await s.control.blockCall("com.superlogical.terminal.write", session: asks.sessionID, block: asks.blockID,
                                           args: ["data": "1"])
-        _ = try #require(await Poll.until { new().map(\.blockID) == [asks.blockID] ? true : nil })
+        try #require(await Poll.until { new().map(\.blockID) == [asks.blockID] ? true : nil } != nil)
         #expect(s.agentKeys.filter { $0.state == "done" }.count == 2, "the other one was done before")
 
         #expect(BoardSource.machines([s], since: [:], results: m.results)[0].agents.filter(\.isNew).map(\.blockID) == [asks.blockID])
