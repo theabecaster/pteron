@@ -239,6 +239,7 @@ struct StripRow: Layout {
 /// are read here and not by the strip.
 private struct SessionChipSlot: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
     let target: StripTarget?
     let form: StripLayout.SessionForm
     let theme: TermTheme
@@ -256,6 +257,7 @@ private struct SessionChipSlot: View {
         .popover(isPresented: $open, arrowEdge: .top) {
             SessionPopoverHost(theme: theme, close: { open = false }, onAction: onAction)
                 .environment(model)
+                .environment(appWindow)
         }
         // Close Session, from the popover's menu: by the chip, once the popover has gone. On a
         // view of its own beside the popover's.
@@ -271,14 +273,14 @@ private struct SessionChipSlot: View {
 /// meanwhile. A row's action closes the popover; one that puts something on screen runs once
 /// the popover has gone (`DismissalWait`).
 struct SessionPopoverHost: View {
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
     let theme: TermTheme
     let close: () -> Void
     let onAction: (SessionPopover.Action) -> Void
     @State private var wait = DismissalWait()
 
     var body: some View {
-        SessionPopoverView(popover: SessionPopover(model), theme: theme, onAction: tap)
+        SessionPopoverView(popover: SessionPopover(appWindow), theme: theme, onAction: tap)
             .presentationCompactAdaptation(.popover)
             // The popover's content leaves when its dismissal has ended.
             .onDisappear { wait.dismissed() }
@@ -287,7 +289,7 @@ struct SessionPopoverHost: View {
                 // `-stripRow`: the row's tap, as a finger's.
                 guard let row = StripPopoverTest.takeRow() else { return }
                 try? await Task.sleep(for: StripPopoverTest.rowDelay)
-                if let action = StripPopoverTest.action(row, in: SessionPopover(model)) { tap(action) }
+                if let action = StripPopoverTest.action(row, in: SessionPopover(appWindow)) { tap(action) }
             }
             #endif
     }

@@ -59,7 +59,7 @@ struct SidebarState: Equatable {
     var open = true { didSet { launchHold = false } }
     /// What the sidebar lists: machines, sessions and tabs, or every agent (the Mac's activity mode).
     var mode = SidebarMode.sessions
-    /// A cold launch with a tab to show (`AppModel.launchHold`): a drawer starts closed, so the
+    /// A cold launch with a tab to show (`WindowModel.launchHold`): a drawer starts closed, so the
     /// folded Duo opens on its tab. Only the drawer: beside the tab the sidebar shows as `open`
     /// says, as at any launch. Never saved. It ends at the first change to the sidebar, and when
     /// the window turns wide (`resolve`), so an unfold shows what a launch there would.

@@ -160,7 +160,7 @@ The user decides: nothing is sorted, colored or chosen for them.
   showing. Jump to Waiting has its own action, `client.agents.jump_to_waiting` (`alt+cmd+.` by
   default), besides the waiting pill and the VoiceOver magic tap.
 - Where there is no sidebar, the same list shows in a sheet (`AgentsSheet`, opened with
-  `AppModel.showAgents()`): the same rows, order, swipe actions and empty state, a title and
+  `WindowModel.showAgents()`): the same rows, order, swipe actions and empty state, a title and
   Done. Tapping an agent opens its pane and closes the sheet. Sidebar mode never opens it.
 
 - The empty list has New Task… under its text, and a long press on the bottom `+` lists it with New
@@ -206,7 +206,7 @@ to the list.
   as the Mac and VS Code do. The same ports stay in the pane menu (the pane's own), in Go to
   Anything ("Open localhost:3000 · Next.js") and in tapped `localhost` links.
 - Tab mode has no sidebar: the session popover's machine heading has the same button, and it
-  opens the machine's ports in a sheet (`PortsSheet`, `AppModel.showPorts(_:)`) once the popover
+  opens the machine's ports in a sheet (`PortsSheet`, `WindowModel.showPorts(_:)`) once the popover
   has closed.
 - Cost: the button reads `ServerConnection.hasPortRows` while the machine has no port, which
   changes with the first and the last, and `portRowIDs`, set only when a row comes or goes,
@@ -221,7 +221,7 @@ to the list.
 
 Machines in a server's `hosts.list` that aren't saved (`KnownHost.unsaved`) show under a quiet
 **Not Added** header: glyph, name and an **Add** button. Add opens the pairing identity card for
-that host's address (`AppModel.startPairing(prefilled:name:guessed:)`), named after its label.
+that host's address (`WindowModel.startPairing(prefilled:name:guessed:)`), named after its label.
 `hosts.list` mostly gives `ssh://` endpoints, so the address is often worked out from the listing
 server's (`guessed: true`); a failed check then says to pair with a code. Without any address,
 Add opens the scanner.

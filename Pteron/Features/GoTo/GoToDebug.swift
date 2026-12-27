@@ -7,7 +7,7 @@ import Foundation
 enum GoToDebug {
     private static var done = false
 
-    static func launch(_ model: AppModel) {
+    static func launch(_ appWindow: WindowModel) {
         let d = UserDefaults.standard
         guard !done, let raw = d.string(forKey: "goTo") else { return }
         let scope: GoToScope
@@ -19,17 +19,17 @@ enum GoToDebug {
         done = true
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(2))
-            model.perform(.goTo(scope))
+            appWindow.perform(.goTo(scope))
             if let q = d.string(forKey: "goToQuery"), !q.isEmpty {
                 try? await Task.sleep(for: .milliseconds(500))
-                model.goTo?.typeForTesting(q)
+                appWindow.goTo?.typeForTesting(q)
             }
             // `-goToRun <seconds>`: runs the selected row, as Return does, that long after it opened.
             let run = d.double(forKey: "goToRun")
             if run > 0 {
                 try? await Task.sleep(for: .seconds(run))
                 NSLog("GOTO_RUN")
-                model.goTo?.runSelected()
+                appWindow.goTo?.runSelected()
                 return
             }
             // `-goToClose <seconds>`: closes it again, as Esc does, that long after it opened.
@@ -37,7 +37,7 @@ enum GoToDebug {
             guard close > 0 else { return }
             try? await Task.sleep(for: .seconds(close))
             NSLog("GOTO_CLOSE")
-            model.goTo?.dismiss()
+            appWindow.goTo?.dismiss()
         }
     }
 }

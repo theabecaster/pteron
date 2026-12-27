@@ -123,10 +123,11 @@ struct AppWindow: View {
             // Show nothing, so no real pane is ever opened.
             Color.clear
         } else {
-            RootView(launchHold: model.launchHold, composeSlots: model.compose.slots)
+            RootView(launchHold: model.front.launchHold, composeSlots: model.compose.slots)
                 .launchTransition()
                 .agentToasts()
                 .environment(model)
+                .environment(model.front)
                 .environment(prefs)
                 // A view that appears is a scene on screen: the servers start here too, in
                 // case no change of phase ever arrives (`sceneVisible` acts once). Not in a

@@ -166,19 +166,19 @@ final class RemoveComputerTests: XCTestCase {
     func testTheTabOnScreenGoesWithItsComputerAndAnotherIsPicked() async {
         let both = await add("Desk", "Laptop")
         let shown = Selection(serverID: both[0].id, sessionID: "session:2", windowID: "window:2")
-        model.selection = shown
+        model.front.selection = shown
         remove(both[0])
-        XCTAssertEqual(model.selection, Selection(serverID: both[1].id, sessionID: "session:1", windowID: "window:1"),
+        XCTAssertEqual(model.front.selection, Selection(serverID: both[1].id, sessionID: "session:1", windowID: "window:1"),
                        "in the same turn, as a launch would pick")
         remove(both[1])
-        XCTAssertNil(model.selection, "no computer is left")
+        XCTAssertNil(model.front.selection, "no computer is left")
     }
 
     func testRemovingAnotherComputerLeavesTheTabOnScreen() async {
         let both = await add("Desk", "Laptop")
         let shown = Selection(serverID: both[0].id, sessionID: "session:2", windowID: "window:2")
-        model.selection = shown
+        model.front.selection = shown
         remove(both[1])
-        XCTAssertEqual(model.selection, shown)
+        XCTAssertEqual(model.front.selection, shown)
     }
 }

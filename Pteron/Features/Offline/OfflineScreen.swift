@@ -140,7 +140,7 @@ enum OfflineAction: Equatable {
 /// Elsewhere it is one card, centered, tighter in short windows. It fills the tab, so with the sidebar
 /// inline it sits beside it.
 struct OfflineScreen: View {
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
     @Environment(\.colorScheme) private var scheme
     @Environment(Prefs.self) private var prefs
     @Environment(\.division) private var division
@@ -314,7 +314,7 @@ struct OfflineScreen: View {
         let layout = compact ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 4))
         layout {
             if problem.kind == .badAddress {
-                PrimaryButton(title: OfflineAction.serverSettings.title, busy: false, theme: theme) { model.openSettings(at: .servers) }
+                PrimaryButton(title: OfflineAction.serverSettings.title, busy: false, theme: theme) { appWindow.openSettings(at: .servers) }
             } else {
                 PrimaryButton(title: "Try Again", busyTitle: "Trying…", busy: server.retrying, theme: theme) {
                     Haptic.tap()
@@ -338,7 +338,7 @@ struct OfflineScreen: View {
     private func showSidebar(_ theme: TermTheme, height: CGFloat) -> some View {
         if prefs.navigation == .tabs {
             // No sidebar to show: the Change Session palette lists every computer's sessions.
-            Button("Change Session") { model.perform(.goTo(.sessions)) }
+            Button("Change Session") { appWindow.perform(.goTo(.sessions)) }
                 .font(.footnote)
                 .foregroundStyle(theme.chrome.secondary)
                 .frame(minHeight: height)
@@ -392,8 +392,8 @@ struct OfflineScreen: View {
         switch a {
         case .openSettings:
             if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }
-        case .serverSettings: model.openSettings(at: .servers)
-        case .getTailscale: TailscaleApp.showInAppStore()
+        case .serverSettings: appWindow.openSettings(at: .servers)
+        case .getTailscale: TailscaleApp.showInAppStore(over: appWindow.uiWindow)
         }
     }
 }

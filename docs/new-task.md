@@ -1,7 +1,7 @@
 # New Task
 
 Starts an agent in a new tab with its first message: a folder, an agent, the message, Start. One
-sheet (`NewTaskSheet`, `NewTaskModel`), opened with `AppModel.showNewTask()`.
+sheet (`NewTaskSheet`, `NewTaskModel`), opened with `WindowModel.showNewTask()`.
 
 ## Where it is
 

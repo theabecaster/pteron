@@ -754,15 +754,15 @@ struct PairingTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let model = AppModel(prefs: Prefs(defaults: defaults), connect: false)
         let typed = try #require(ServerConfig.url(from: "http://127.0.0.1:8765"))
-        model.preparePairing(typed: typed, name: "  ")
-        #expect(model.pairingStart == AppModel.PairingStart(candidate: .init(url: typed, guessed: false, typed: true), name: ServerConfig.name(for: typed)))
-        #expect(!model.showPairing, "Settings' own sheet presents it")
-        model.preparePairing(typed: typed, name: " Desk ")
-        #expect(model.pairingStart?.name == "Desk")
+        model.front.preparePairing(typed: typed, name: "  ")
+        #expect(model.front.pairingStart == WindowModel.PairingStart(candidate: .init(url: typed, guessed: false, typed: true), name: ServerConfig.name(for: typed)))
+        #expect(!model.front.showPairing, "Settings' own sheet presents it")
+        model.front.preparePairing(typed: typed, name: " Desk ")
+        #expect(model.front.pairingStart?.name == "Desk")
         #expect(model.prefs.servers.isEmpty, "nothing is saved before the check")
 
         let rig = Rig(servers: [])
-        let start = try #require(model.pairingStart)
+        let start = try #require(model.front.pairingStart)
         rig.model.start(start.candidate, name: start.name)
         #expect(rig.model.step == .checking(typed))
         await rig.settle()
@@ -777,15 +777,15 @@ struct PairingTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let model = AppModel(prefs: Prefs(defaults: defaults), connect: false)
-        model.startPairing(prefilled: try #require(URL(string: "ssh://buildbox")))
-        #expect(!model.showPairing && model.pairingStart == nil)
-        model.startPairing(prefilled: try #require(URL(string: "https://BuildBox-Rex.tail1234.ts.net/x")), name: "Mini", guessed: true)
-        #expect(model.showPairing)
-        #expect(model.pairingStart?.candidate.url.absoluteString == "https://buildbox-rex.tail1234.ts.net")
-        #expect(model.pairingStart?.candidate.guessed == true)
-        #expect(model.pairingStart?.name == "Mini")
-        model.startPairing(prefilled: try #require(URL(string: "https://devbox-rex.tail1234.ts.net")))
-        #expect(model.pairingStart?.name == "devbox")
+        model.front.startPairing(prefilled: try #require(URL(string: "ssh://buildbox")))
+        #expect(!model.front.showPairing && model.front.pairingStart == nil)
+        model.front.startPairing(prefilled: try #require(URL(string: "https://BuildBox-Rex.tail1234.ts.net/x")), name: "Mini", guessed: true)
+        #expect(model.front.showPairing)
+        #expect(model.front.pairingStart?.candidate.url.absoluteString == "https://buildbox-rex.tail1234.ts.net")
+        #expect(model.front.pairingStart?.candidate.guessed == true)
+        #expect(model.front.pairingStart?.name == "Mini")
+        model.front.startPairing(prefilled: try #require(URL(string: "https://devbox-rex.tail1234.ts.net")))
+        #expect(model.front.pairingStart?.name == "devbox")
     }
 
     // MARK: The app's side
@@ -857,19 +857,19 @@ struct PairingTests {
         // A long limit: on a loaded machine a single turn of this wait can take seconds.
         let waiting = Task { await model.openWhenReady(config, timeout: 120, poll: 0.02) }
         try await Task.sleep(nanoseconds: 100_000_000)
-        #expect(model.openRequest == nil)
+        #expect(model.front.openRequest == nil)
         server.sessions = [SessionEntry(id: "s1", label: "api"), SessionEntry(id: "s2", label: "web")]
         server.views = ["s1": view("s1", active: "w2"), "s2": view("s2", active: "w1")]
         server.phase = .online
         #expect(await waiting.value)
-        #expect(model.openRequest?.selection == Selection(serverID: config.id, sessionID: "s1", windowID: "w2"))
+        #expect(model.front.openRequest?.selection == Selection(serverID: config.id, sessionID: "s1", windowID: "w2"))
     }
 
     @Test func landingGivesUpAfterItsTimeout() async throws {
         let (model, config, _) = try landingModel()
         // That it returns at all is the limit at work: the server never comes up.
         #expect(await model.openWhenReady(config, timeout: 0.3, poll: 0.02) == false)
-        #expect(model.openRequest == nil)
+        #expect(model.front.openRequest == nil)
     }
 
     @Test func landingStopsWhenCancelledOrWhenThePersonOpensSomething() async throws {
@@ -881,14 +881,14 @@ struct PairingTests {
 
         let overtaken = Task { await model.openWhenReady(config, timeout: 30, poll: 0.02) }
         try await Task.sleep(nanoseconds: 60_000_000)
-        model.selection = Selection(serverID: UUID(), sessionID: "other", windowID: "w")
+        model.front.selection = Selection(serverID: UUID(), sessionID: "other", windowID: "w")
         #expect(await overtaken.value == false)
         // The server coming up afterwards doesn't pull the person away.
         server.sessions = [SessionEntry(id: "s1", label: "api")]
         server.views = ["s1": view("s1", active: "w1")]
         server.phase = .online
         try await Task.sleep(nanoseconds: 100_000_000)
-        #expect(model.openRequest == nil)
+        #expect(model.front.openRequest == nil)
     }
 
     @Test func aNewLandingReplacesTheOneBefore() async throws {
@@ -900,8 +900,8 @@ struct PairingTests {
         server.views = ["s1": view("s1", active: "w1")]
         server.phase = .online
         let giveUp = ContinuousClock.now + .seconds(10)
-        for _ in 0..<100 where model.openRequest == nil && ContinuousClock.now < giveUp { try await Task.sleep(nanoseconds: 20_000_000) }
-        #expect(model.openRequest?.selection.serverID == config.id)
+        for _ in 0..<100 where model.front.openRequest == nil && ContinuousClock.now < giveUp { try await Task.sleep(nanoseconds: 20_000_000) }
+        #expect(model.front.openRequest?.selection.serverID == config.id)
     }
 
     // MARK: The real check

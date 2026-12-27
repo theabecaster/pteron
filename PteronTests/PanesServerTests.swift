@@ -211,21 +211,21 @@ final class PanesServerTests: XCTestCase {
         let rig = try await rigWithFolders()
         defer { rig.stop() }
         await rig.connect()
-        rig.model.selection = Selection(serverID: rig.server.id, sessionID: "session:1", windowID: "window:1")
+        rig.model.front.selection = Selection(serverID: rig.server.id, sessionID: "session:1", windowID: "window:1")
         var view = rig.store.view("session:1")
         view["revision"] = 4
         view["windows"] = view.arr("windows") + [Store.window("window:8", focused: "m", single: "m"), Store.window("window:9", focused: "p", single: "p")]
         rig.store.setView("session:1", view)
 
-        let made = await rig.model.newTab(rig.server, session: "session:1", from: "a")
+        let made = await rig.model.front.newTab(rig.server, session: "session:1", from: "a")
         XCTAssertEqual(made?.windowID, "window:9")
 
         rig.fake.forget()
         rig.fake.delay("\(Self.terminal).process", seconds: 0.3)
-        let late = Task { await rig.model.newTab(rig.server, session: "session:1", from: "b") }
+        let late = Task { await rig.model.front.newTab(rig.server, session: "session:1", from: "b") }
         let asked = await eventually { rig.fake.calls("\(Self.terminal).process").contains { $0.str("block_id") == "b" } }
         XCTAssertTrue(asked)
-        rig.model.selection = Selection(serverID: rig.server.id, sessionID: "session:1", windowID: "window:2")
+        rig.model.front.selection = Selection(serverID: rig.server.id, sessionID: "session:1", windowID: "window:2")
         let dropped = await late.value
         XCTAssertNil(dropped)
         XCTAssertEqual(rig.fake.calls("session.new_window").first?.bool("focus"), false)
@@ -237,20 +237,20 @@ final class PanesServerTests: XCTestCase {
         defer { rig.stop() }
         await rig.connect()
         let shown = Selection(serverID: rig.server.id, sessionID: "session:1", windowID: "window:1")
-        rig.model.selection = shown
+        rig.model.front.selection = shown
 
-        rig.model.addTab(rig.server, session: "session:1")
+        rig.model.front.addTab(rig.server, session: "session:1")
         let first = await eventually { rig.fake.count("session.new_window") == 1 }
         XCTAssertTrue(first)
         XCTAssertEqual(rig.fake.calls("session.new_window").first?.bool("focus"), true)
-        XCTAssertEqual(rig.model.selection, shown, "the phone stays on its tab")
+        XCTAssertEqual(rig.model.front.selection, shown, "the phone stays on its tab")
 
         rig.fake.forget()
         rig.fake.delay("\(Self.terminal).process", seconds: 0.3)
-        rig.model.addTab(rig.server, session: "session:1", from: "b")
+        rig.model.front.addTab(rig.server, session: "session:1", from: "b")
         let asked = await eventually { rig.fake.calls("\(Self.terminal).process").contains { $0.str("block_id") == "b" } }
         XCTAssertTrue(asked)
-        rig.model.selection = Selection(serverID: rig.server.id, sessionID: "session:1", windowID: "window:2")
+        rig.model.front.selection = Selection(serverID: rig.server.id, sessionID: "session:1", windowID: "window:2")
         let second = await eventually { rig.fake.count("session.new_window") == 1 }
         XCTAssertTrue(second)
         XCTAssertEqual(rig.fake.calls("session.new_window").first?.bool("focus"), false)

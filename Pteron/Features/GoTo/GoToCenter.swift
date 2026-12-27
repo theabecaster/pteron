@@ -86,7 +86,8 @@ final class PadHold {
 /// Closed it costs nothing: no observation, no index, no view.
 @MainActor
 final class GoToCenter {
-    unowned let model: AppModel
+    unowned let appWindow: WindowModel
+    var model: AppModel { appWindow.app }
     /// The panes' hosts, for the keyboard and for actions on the target pane. Set by `RootView`.
     weak var pool: TerminalHostPool? {
         didSet {
@@ -114,7 +115,7 @@ final class GoToCenter {
     static let runningDelay: Duration = .milliseconds(1500)
     static let runningCap: TimeInterval = 6
 
-    init(model: AppModel) { self.model = model }
+    init(appWindow: WindowModel) { self.appWindow = appWindow }
 
     // MARK: Servers
 
@@ -135,14 +136,14 @@ final class GoToCenter {
     /// Opens the palette in `scope` on `target` (nil with no tab on screen). Open already, it
     /// switches scope and keeps the text. Never while the tent board shows.
     func open(_ scope: GoToScope, target: GoToTarget?, prompt: PalettePrompt? = nil) {
-        guard !model.boardShown else { return }
+        guard !appWindow.boardShown else { return }
         // The palette lists every computer: none waits its turn once it is asked for.
         model.startAllWaiting()
-        if let s = model.goTo {
+        if let s = appWindow.goTo {
             if let prompt { s.showPrompt(prompt) } else if s.prompt == nil { s.switchScope(scope) }
             return
         }
-        let window = Self.keyWindow()
+        let window = appWindow.uiWindow
         // Before the field takes the keyboard: find's field, if it has it, keeps its fit hold.
         FitHoldDeferral.set(true, in: window)
         padHold.begin()
@@ -152,7 +153,7 @@ final class GoToCenter {
             if let host = pool?.host(for: key) { record = (KeyboardRecord.capture(host), key) }
         }
         let s = GoToModel(scope: scope, target: target, center: self, anchor: target == nil ? nil : titleBarBottom)
-        model.goTo = s
+        appWindow.goTo = s
         s.start()
         if let prompt { s.showPrompt(prompt) }
     }
@@ -160,7 +161,7 @@ final class GoToCenter {
     /// A palette key with the palette open: the same scope closes it, another switches to it.
     /// A question on screen is closed only by its own buttons and Esc.
     func keyPressed(_ scope: GoToScope) {
-        guard let s = model.goTo, s.prompt == nil else { return }
+        guard let s = appWindow.goTo, s.prompt == nil else { return }
         if s.scope == scope { close() } else { s.switchScope(scope) }
     }
 
@@ -174,7 +175,7 @@ final class GoToCenter {
 
     /// Closes the palette. Every way it closes comes here: one place ends the hold.
     func close(_ hand: HandBack = .stay) {
-        guard let s = model.goTo else { return }
+        guard let s = appWindow.goTo else { return }
         s.finish()
         var owed: (key: TerminalHostPool.Key, quiet: Bool)?
         switch hand {
@@ -188,12 +189,12 @@ final class GoToCenter {
                 host.retakeKeyboard(r.record)
             }
         }
-        let window = s.field?.window ?? Self.keyWindow()
+        let window = s.field?.window ?? appWindow.uiWindow
         if let f = s.field, f.isFirstResponder { _ = f.resignFirstResponder() }
         // Its time runs from here: letting the keyboard go can take long on a slow phone.
         if let owed { pool?.owe(owed.key, quiet: owed.quiet) }
         record = nil
-        model.goTo = nil
+        appWindow.goTo = nil
         returnCard()
         // After the hand-back: a find field that has the keyboard again keeps its hold.
         FitHoldDeferral.set(false, in: window)
@@ -219,18 +220,16 @@ final class GoToCenter {
 
     /// The tab on screen as a target, for a question that opens the palette by itself.
     func currentTarget() -> GoToTarget? {
-        guard let cur = model.current else { return nil }
+        guard let cur = appWindow.current else { return nil }
         return GoToTarget(serverID: cur.server.id, sessionID: cur.view.sessionID, windowID: cur.window.id,
                           blockID: Self.activeBlock(cur.window, focused: model.focusedPane))
     }
-
-    static func keyWindow() -> UIWindow? { ScreenInspector.keyWindow }
 
     // MARK: Running a row
 
     /// Runs the row `id`: goes there, or runs the command. A dimmed row does nothing.
     func run(_ id: GoToItemID) {
-        guard let s = model.goTo else { return }
+        guard let s = appWindow.goTo else { return }
         // Move Tab to Session…: the session picked takes the target tab.
         if case .moveTab(let srv, let from) = s.scope {
             guard case .session(srv, let dest) = id, let t = s.target, let server = model.server(srv) else { return }
@@ -261,9 +260,9 @@ final class GoToCenter {
                                             block: block ?? Self.activeBlock(w, focused: model.focusedPane) ?? "")
             close(dest == record?.key ? .stay : .other(dest))
             if let block {
-                model.openPane(server, session: sel.sessionID, window: sel.windowID, block: block)
+                appWindow.openPane(server, session: sel.sessionID, window: sel.windowID, block: block)
             } else {
-                model.openRequest = OpenRequest(selection: sel)
+                appWindow.openRequest = OpenRequest(selection: sel)
             }
         case .command(.moveTabToSession) where s.target != nil:
             // The palette turns into the session chooser in place, with an empty field.
@@ -275,7 +274,7 @@ final class GoToCenter {
         case .command(let c):
             remember(id)
             close()
-            model.perform(c)
+            appWindow.perform(c)
         case .files, .changes:
             remember(id)
             let target = s.target
@@ -400,7 +399,7 @@ final class GoToCenter {
                 continue
             }
             // Not now: the person acted when they ran the action.
-            ActOrigin.$byPerson.withValue(false) { model.perform(c) }
+            ActOrigin.$byPerson.withValue(false) { appWindow.perform(c) }
         }
         if skipped > 0 { Notice.shared.show("Ran \(title). Some steps run only in the Rex app.", style: .neutral) }
     }
@@ -465,7 +464,7 @@ final class GoToCenter {
     /// (`PaletteOrigins.owner`); every other one goes back to the default decline.
     private func take(_ r: PromptRequest, from s: ServerConnection) -> Bool {
         guard s.capabilities.supports(17),
-              let run = origins.owner(of: r, server: s.id, now: Date(), boardShown: model.boardShown),
+              let run = origins.owner(of: r, server: s.id, now: Date(), boardShown: appWindow.boardShown),
               let p = PalettePrompt(r, serverID: s.id, runID: run.id, actionTitle: run.title) else { return false }
         if queue.add(p) { show(p) }
         armPromptTimer()
@@ -474,7 +473,7 @@ final class GoToCenter {
 
     private func show(_ p: PalettePrompt) {
         // The palette's field needs the keyboard, which a card over it would keep.
-        if let card = model.runAction, !card.aside {
+        if let card = appWindow.runAction, !card.aside {
             card.stepAside { [weak self] in
                 guard let self, self.queue.shown?.callID == p.callID else { return }
                 self.show(p)
@@ -483,12 +482,12 @@ final class GoToCenter {
         }
         // The question replaces the running notice.
         pauseRunning()
-        open(.anything, target: model.goTo?.target ?? currentTarget(), prompt: p)
+        open(.anything, target: appWindow.goTo?.target ?? currentTarget(), prompt: p)
     }
 
     /// The card that made room for a question comes back.
     private func returnCard() {
-        if model.runAction?.aside == true { model.runAction?.aside = false }
+        if appWindow.runAction?.aside == true { appWindow.runAction?.aside = false }
     }
 
     /// The prompt on screen was answered or ended: the next one waiting shows, else the
@@ -500,10 +499,10 @@ final class GoToCenter {
         guard wasShown else { return }
         if let next {
             show(next)
-        } else if model.goTo?.prompt?.callID == callID {
+        } else if appWindow.goTo?.prompt?.callID == callID {
             close()
             resumeRunning()
-        } else if model.goTo?.prompt == nil {
+        } else if appWindow.goTo?.prompt == nil {
             // It ended before the palette was up.
             returnCard()
         }
@@ -534,7 +533,7 @@ final class GoToCenter {
     private func reconnected(_ s: ServerConnection) {
         let gone = queue.dropAll(server: s.id)
         guard !gone.isEmpty else { return }
-        if let shown = model.goTo?.prompt, gone.contains(where: { $0.callID == shown.callID }) {
+        if let shown = appWindow.goTo?.prompt, gone.contains(where: { $0.callID == shown.callID }) {
             if let next = queue.advance(now: Date()) { show(next) } else { close() }
         } else if queue.shown == nil {
             returnCard()
@@ -546,7 +545,7 @@ final class GoToCenter {
     /// `client.action` holds that queue's one slot, and a reply never waits behind it. Rex
     /// refusing the answer (`bad_request`) leaves the question open; any other failure closes it.
     func answer(_ payload: JSONObject) {
-        guard !replying, let p = model.goTo?.prompt, let server = model.server(p.serverID) else { return }
+        guard !replying, let p = appWindow.goTo?.prompt, let server = model.server(p.serverID) else { return }
         replying = true
         Task { [weak self] in
             var keep = false
@@ -565,14 +564,14 @@ final class GoToCenter {
 
     /// Cancel, Esc or a tap outside: ends the question everywhere.
     func cancelPrompt() {
-        guard let p = model.goTo?.prompt else { return }
+        guard let p = appWindow.goTo?.prompt else { return }
         answer(PalettePrompt.cancel(p.callID))
     }
 
     /// The tent board came up: the palette goes. A question on screen is left to the other
     /// apps (declined here, not cancelled).
     func boardShown() {
-        guard let s = model.goTo else { return }
+        guard let s = appWindow.goTo else { return }
         if let p = s.prompt, let server = model.server(p.serverID) {
             server.control.post("client.reply", PromptRequest.decline(callID: p.callID))
             _ = queue.remove(p.callID, now: Date())

@@ -115,7 +115,7 @@ final class NewTaskModelTests: XCTestCase {
         await rig.connect()
         _ = await eventually { self.rig.server.platform != nil }
         rig.model.servers = [rig.server]
-        rig.model.selection = Selection(serverID: rig.server.id, sessionID: "session:1", windowID: "window:1")
+        rig.model.front.selection = Selection(serverID: rig.server.id, sessionID: "session:1", windowID: "window:1")
         rig.fake.forget()
     }
 
@@ -128,8 +128,8 @@ final class NewTaskModelTests: XCTestCase {
     }
 
     private func sheet(_ message: String = "Fix the tests") async throws -> NewTaskModel {
-        rig.model.showNewTask()
-        let task = try XCTUnwrap(rig.model.newTask)
+        rig.model.front.showNewTask()
+        let task = try XCTUnwrap(rig.model.front.newTask)
         task.message = message
         let ready = await eventually { task.canStart && !task.findingAgents }
         XCTAssertTrue(ready)
@@ -172,7 +172,7 @@ final class NewTaskModelTests: XCTestCase {
         task.start()
         await task.run?.value
 
-        XCTAssertNil(rig.model.newTask, "the sheet closed")
+        XCTAssertNil(rig.model.front.newTask, "the sheet closed")
         XCTAssertEqual(starts, 1, "two taps, one tab")
         let call = rig.fake.calls("session.new_window").first
         XCTAssertEqual(command(), ["claude", "Fix the tests"])
@@ -181,7 +181,7 @@ final class NewTaskModelTests: XCTestCase {
         XCTAssertEqual(call?.bool("focus"), false, "only showing it makes it the active tab")
         XCTAssertEqual(rig.fake.count("\(Self.terminal).write"), 0)
         XCTAssertEqual(draft(), "Fix the tests", "until the agent has it")
-        XCTAssertEqual(rig.model.openRequest?.selection.windowID, "window:9")
+        XCTAssertEqual(rig.model.front.openRequest?.selection.windowID, "window:9")
 
         status("working")
         let cleared = await eventually { self.draft().isEmpty }
@@ -198,11 +198,11 @@ final class NewTaskModelTests: XCTestCase {
         let left = await eventually { self.starts == 1 }
         XCTAssertTrue(left)
         closeTab("window:1")
-        let moved = await eventually { self.rig.model.selection?.windowID != "window:1" }
+        let moved = await eventually { self.rig.model.front.selection?.windowID != "window:1" }
         XCTAssertTrue(moved)
         await task.run?.value
-        XCTAssertNil(rig.model.newTask)
-        XCTAssertEqual(rig.model.openRequest?.selection.windowID, "window:9")
+        XCTAssertNil(rig.model.front.newTask)
+        XCTAssertEqual(rig.model.front.openRequest?.selection.windowID, "window:9")
     }
 
     /// Something else came on screen meanwhile: the sheet ends, and nothing pulls the person away.
@@ -212,10 +212,10 @@ final class NewTaskModelTests: XCTestCase {
         // Before the request, while the folder is checked: the tab on screen is that of the tap.
         rig.fake.delay("\(Self.terminal).list_dir", seconds: 0.3)
         task.start()
-        rig.model.selection = Selection(serverID: rig.server.id, sessionID: "session:1", windowID: "window:2")
+        rig.model.front.selection = Selection(serverID: rig.server.id, sessionID: "session:1", windowID: "window:2")
         await task.run?.value
-        XCTAssertNil(rig.model.newTask)
-        XCTAssertNil(rig.model.openRequest)
+        XCTAssertNil(rig.model.front.newTask)
+        XCTAssertNil(rig.model.front.openRequest)
         XCTAssertEqual(rig.fake.calls("session.new_window").first?.bool("focus"), false)
     }
 
@@ -228,7 +228,7 @@ final class NewTaskModelTests: XCTestCase {
         task.start()
         let made = await eventually { task.step == .made(late: false) && self.rig.fake.count("session.view") > 0 }
         XCTAssertTrue(made)
-        XCTAssertTrue(rig.model.newTask === task)
+        XCTAssertTrue(rig.model.front.newTask === task)
         world.set(silent: [])
         rig.fake.dropAll()
         await task.run?.value
@@ -237,9 +237,9 @@ final class NewTaskModelTests: XCTestCase {
         XCTAssertFalse(task.canStart)
         XCTAssertEqual(draft(), "Fix the tests")
 
-        let shown = await eventually(seconds: 15) { self.rig.model.openRequest?.selection.windowID == "window:9" }
+        let shown = await eventually(seconds: 15) { self.rig.model.front.openRequest?.selection.windowID == "window:9" }
         XCTAssertTrue(shown)
-        XCTAssertNil(rig.model.newTask)
+        XCTAssertNil(rig.model.front.newTask)
         XCTAssertEqual(starts, 1)
     }
 
@@ -273,12 +273,12 @@ final class NewTaskModelTests: XCTestCase {
         let task = try await sheet()
         task.start()
         await task.run?.value
-        XCTAssertTrue(rig.model.newTask === task)
+        XCTAssertTrue(rig.model.front.newTask === task)
         XCTAssertEqual(task.message, "Fix the tests")
         XCTAssertTrue(task.problem?.contains("ended right after it started") == true, task.problem ?? "nothing said")
         XCTAssertTrue(task.canStart)
         XCTAssertTrue(draft().isEmpty, "one copy")
-        XCTAssertNil(rig.model.openRequest)
+        XCTAssertNil(rig.model.front.openRequest)
     }
 
     /// The same with the sheet closed meanwhile: the next one has the message.
@@ -290,10 +290,10 @@ final class NewTaskModelTests: XCTestCase {
         task.start()
         let left = await eventually { self.starts == 1 }
         XCTAssertTrue(left)
-        rig.model.closeNewTask(discarding: true)
+        rig.model.front.closeNewTask(discarding: true)
         await task.run?.value
-        rig.model.showNewTask()
-        XCTAssertEqual(rig.model.newTask?.message, "Fix the tests")
+        rig.model.front.showNewTask()
+        XCTAssertEqual(rig.model.front.newTask?.message, "Fix the tests")
     }
 
     /// The program failed and its tab stays open, as Rex leaves it, to show why.
@@ -307,10 +307,10 @@ final class NewTaskModelTests: XCTestCase {
         rig.fake.send(session: "session:1", event: "block_event",
                       ["block_id": "p", "name": "child_exited", "payload": ["exit_code": 127] as JSONObject])
         await task.run?.value
-        XCTAssertEqual(rig.model.openRequest?.selection.windowID, "window:9")
+        XCTAssertEqual(rig.model.front.openRequest?.selection.windowID, "window:9")
         XCTAssertTrue(draft().isEmpty)
-        rig.model.showNewTask()
-        XCTAssertEqual(rig.model.newTask?.message, "Fix the tests")
+        rig.model.front.showNewTask()
+        XCTAssertEqual(rig.model.front.newTask?.message, "Fix the tests")
     }
 
     func testAnUnknownFateIsNeverSentAgainByItself() async throws {
@@ -324,7 +324,7 @@ final class NewTaskModelTests: XCTestCase {
         await task.run?.value
         XCTAssertEqual(task.problem, "The connection dropped. Check the tabs before trying again.")
         XCTAssertEqual(task.message, "Fix the tests")
-        XCTAssertTrue(rig.model.newTask === task, "the sheet stays")
+        XCTAssertTrue(rig.model.front.newTask === task, "the sheet stays")
         let back = await eventually(seconds: 15) { self.rig.server.connectionSerial == 2 && self.rig.server.synced }
         XCTAssertTrue(back)
         XCTAssertEqual(starts, 1)
@@ -339,12 +339,12 @@ final class NewTaskModelTests: XCTestCase {
         let said = await eventually { task.problem?.contains("hasn't answered yet") == true }
         XCTAssertTrue(said)
         XCTAssertFalse(task.canStart)
-        rig.model.closeNewTask(discarding: true)
+        rig.model.front.closeNewTask(discarding: true)
         await task.run?.value
         XCTAssertEqual(draft(), "Fix the tests")
         XCTAssertEqual(rig.fake.calls("session.new_window").first?.bool("focus"), false)
         XCTAssertEqual(rig.fake.count("session.focus_window"), 0, "nothing moves anyone after Cancel")
-        XCTAssertNil(rig.model.openRequest)
+        XCTAssertNil(rig.model.front.openRequest)
     }
 
     /// Closed while the folder is checked: nothing starts behind the person's back.
@@ -353,11 +353,11 @@ final class NewTaskModelTests: XCTestCase {
         let task = try await sheet()
         rig.fake.delay("\(Self.terminal).list_dir", seconds: 0.3)
         task.start()
-        rig.model.closeNewTask()
+        rig.model.front.closeNewTask()
         await task.run?.value
         XCTAssertEqual(starts, 0)
-        rig.model.showNewTask()
-        XCTAssertEqual(rig.model.newTask?.message, "Fix the tests")
+        rig.model.front.showNewTask()
+        XCTAssertEqual(rig.model.front.newTask?.message, "Fix the tests")
     }
 
     /// The sheet went while the request was out, and the request failed: the next sheet has it.
@@ -369,22 +369,22 @@ final class NewTaskModelTests: XCTestCase {
         task.start()
         let left = await eventually { self.starts == 1 }
         XCTAssertTrue(left)
-        rig.model.closeNewTask()
+        rig.model.front.closeNewTask()
         await task.run?.value
-        rig.model.showNewTask()
-        XCTAssertEqual(rig.model.newTask?.message, "Fix the tests")
+        rig.model.front.showNewTask()
+        XCTAssertEqual(rig.model.front.newTask?.message, "Fix the tests")
     }
 
     /// A push tapped with the sheet up closes it: what was written is there next time. Cancel drops it.
     func testOnlyCancelDropsTheMessage() async throws {
         try await connect()
         _ = try await sheet("Half a thought")
-        rig.model.closeNewTask()
-        rig.model.showNewTask()
-        XCTAssertEqual(rig.model.newTask?.message, "Half a thought")
-        rig.model.closeNewTask(discarding: true)
-        rig.model.showNewTask()
-        XCTAssertEqual(rig.model.newTask?.message, "")
+        rig.model.front.closeNewTask()
+        rig.model.front.showNewTask()
+        XCTAssertEqual(rig.model.front.newTask?.message, "Half a thought")
+        rig.model.front.closeNewTask(discarding: true)
+        rig.model.front.showNewTask()
+        XCTAssertEqual(rig.model.front.newTask?.message, "")
     }
 
     // MARK: The computer
@@ -397,9 +397,9 @@ final class NewTaskModelTests: XCTestCase {
         other = old
         await old.connect()
         rig.model.servers = [old.server, rig.server]
-        rig.model.selection = Selection(serverID: old.server.id, sessionID: "session:1", windowID: "window:1")
-        rig.model.showNewTask()
-        let task = try XCTUnwrap(rig.model.newTask)
+        rig.model.front.selection = Selection(serverID: old.server.id, sessionID: "session:1", windowID: "window:1")
+        rig.model.front.showNewTask()
+        let task = try XCTUnwrap(rig.model.front.newTask)
         task.message = "Fix the tests"
         XCTAssertNil(task.server)
         XCTAssertEqual(task.note, "Desk can't start a task now. Choose the computer to start it on.")
@@ -418,8 +418,8 @@ final class NewTaskModelTests: XCTestCase {
         for options in [[], ["cwd"], ["command"]] {
             try await connect(creators: Self.creators(options))
             XCTAssertFalse(rig.model.startsTasks, "\(options)")
-            rig.model.showNewTask()
-            XCTAssertNil(rig.model.newTask)
+            rig.model.front.showNewTask()
+            XCTAssertNil(rig.model.front.newTask)
             rig.stop()
         }
         try await connect(creators: Self.creators(["cwd", "command"]))
@@ -544,8 +544,8 @@ final class NewTaskModelTests: XCTestCase {
     func testTheChosenFolderDoesNotMove() async throws {
         try await connect()
         rig.fake.delay("\(Self.terminal).process", seconds: 0.4)
-        rig.model.showNewTask()
-        let task = try XCTUnwrap(rig.model.newTask)
+        rig.model.front.showNewTask()
+        let task = try XCTUnwrap(rig.model.front.newTask)
         XCTAssertNil(task.folder)
         XCTAssertFalse(task.canStart, "not before the folder is known")
         task.choose(.home)
@@ -561,8 +561,8 @@ final class NewTaskModelTests: XCTestCase {
             world.set(folders: ["y": folder])
             rig.server.prefs.taskAgents[PathRecents.key(server: rig.server.id, host: nil)] = ["claude"]
             rig.fake.delay("\(Self.terminal).process", seconds: 0.4)
-            rig.model.showNewTask()
-            let task = try XCTUnwrap(rig.model.newTask)
+            rig.model.front.showNewTask()
+            let task = try XCTUnwrap(rig.model.front.newTask)
             task.message = "Fix the tests"
             task.choose(choice)
             XCTAssertTrue(task.canStart)
@@ -581,8 +581,8 @@ final class NewTaskModelTests: XCTestCase {
         try await connect()
         XCTAssertTrue(rig.server.knownAgents.isEmpty)
         world.set(programs: ["~/.local/bin": ["cursor-agent"], "/usr/local/bin": ["codex"]])
-        rig.model.showNewTask()
-        let task = try XCTUnwrap(rig.model.newTask)
+        rig.model.front.showNewTask()
+        let task = try XCTUnwrap(rig.model.front.newTask)
         XCTAssertTrue(task.agents.isEmpty)
         XCTAssertTrue(task.findingAgents)
         let found = await eventually { task.agents.count == 2 }
@@ -590,7 +590,7 @@ final class NewTaskModelTests: XCTestCase {
         XCTAssertEqual(Set(task.agents), [.codex, .cursor], "a folder and a longer name are no programs")
         let all = await eventually { self.rig.fake.count("\(Self.terminal).list_dir") == 4 }
         XCTAssertTrue(all)
-        rig.model.closeNewTask(discarding: true)
+        rig.model.front.closeNewTask(discarding: true)
         _ = try await sheet()
         XCTAssertEqual(rig.fake.count("\(Self.terminal).list_dir"), 4, "once per connection")
     }
@@ -600,8 +600,8 @@ final class NewTaskModelTests: XCTestCase {
         try await connect()
         world.set(silent: ["list_dir /usr/local/bin"])
         _ = try await sheet()
-        XCTAssertEqual(rig.model.newTask?.agents, [.claude])
-        rig.model.closeNewTask(discarding: true)
+        XCTAssertEqual(rig.model.front.newTask?.agents, [.claude])
+        rig.model.front.closeNewTask(discarding: true)
         _ = try await sheet()
         XCTAssertEqual(rig.fake.count("\(Self.terminal).list_dir"), 4)
     }
@@ -610,7 +610,7 @@ final class NewTaskModelTests: XCTestCase {
     func testTheWaitForAgentsEnds() async throws {
         try await connect()
         world.set(silent: Set(AgentLook.folders.map { "list_dir \($0)" }))
-        let task = NewTaskModel(model: rig.model, server: rig.server, origin: nil, readWait: .milliseconds(200))
+        let task = NewTaskModel(appWindow: rig.model.front, server: rig.server, origin: nil, readWait: .milliseconds(200))
         XCTAssertTrue(task.findingAgents)
         XCTAssertNil(task.note)
         let ended = await eventually { !task.findingAgents }
@@ -645,10 +645,10 @@ final class NewTaskModelTests: XCTestCase {
 
         world.set(silent: ["\(Self.terminal).process", "\(Self.terminal).list_dir"])
         for _ in 0..<3 {
-            rig.model.showNewTask()
+            rig.model.front.showNewTask()
             try await Task.sleep(for: .milliseconds(200))
             XCTAssertEqual(reads(), 4)
-            rig.model.closeNewTask(discarding: true)
+            rig.model.front.closeNewTask(discarding: true)
         }
 
         // Answers that come make room, and nobody is left to ask for.
@@ -658,10 +658,10 @@ final class NewTaskModelTests: XCTestCase {
         let back = await eventually(seconds: 15) { self.rig.server.connectionSerial == 2 && self.rig.server.agentStatesKnown }
         XCTAssertTrue(back)
         rig.fake.forget()
-        rig.model.showNewTask()
+        rig.model.front.showNewTask()
         let four = await eventually { reads() == 4 }
         XCTAssertTrue(four)
-        rig.model.closeNewTask(discarding: true)
+        rig.model.front.closeNewTask(discarding: true)
         try await Task.sleep(for: .milliseconds(800))
         XCTAssertEqual(reads(), 4)
     }

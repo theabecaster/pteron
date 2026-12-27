@@ -244,9 +244,9 @@ struct TabChipTests {
         load(cloud, [])
         load(attic, [("old", [("job", 1)])])
         attic.phase = .offline(ConnectionProblem(kind: .notAnswering, detail: "test"))
-        m.selection = Selection(serverID: desk.id, sessionID: "work", windowID: "api")
+        m.front.selection = Selection(serverID: desk.id, sessionID: "work", windowID: "api")
 
-        let p = SessionPopover(m)
+        let p = SessionPopover(m.front)
         #expect(p.rows.map(\.id) == [
             "m:\(desk.id.uuidString)", "s:\(desk.id.uuidString):work", "s:\(desk.id.uuidString):play",
             "m:\(cloud.id.uuidString)", "e:\(cloud.id.uuidString)",
@@ -282,7 +282,7 @@ struct TabChipTests {
 
     private func states(_ m: AppModel) -> [String: SessionState] {
         var out: [String: SessionState] = [:]
-        for row in SessionPopover(m).rows {
+        for row in SessionPopover(m.front).rows {
             if case .session(let s) = row { out["\(m.servers.first { $0.id == s.machine }!.config.name):\(s.session)"] = s.state }
         }
         return out
@@ -322,7 +322,7 @@ struct TabChipTests {
         s.waking = true
         #expect(states(m)["desk:work"] == SessionState())
         // The footer's count is the agents', not the rows': it stays.
-        #expect(SessionPopover(m).rows.contains { if case .footer(let f) = $0 { f.action == .agents && f.count == 1 } else { false } })
+        #expect(SessionPopover(m.front).rows.contains { if case .footer(let f) = $0 { f.action == .agents && f.count == 1 } else { false } })
         s.waking = false
         s.synced = false
         #expect(states(m)["desk:work"] == SessionState())
@@ -357,7 +357,7 @@ struct TabChipTests {
         #expect(st["desk:work"]?.top == "blocked")
         #expect(st["cloud:work"]?.top == "working")
         // The footer counts every waiting agent, from `waitingAgentIDs`.
-        #expect(SessionPopover(m).rows.contains { if case .footer(let f) = $0 { f.action == .agents && f.count == 1 } else { false } })
+        #expect(SessionPopover(m.front).rows.contains { if case .footer(let f) = $0 { f.action == .agents && f.count == 1 } else { false } })
     }
 
     /// A permission that becomes a question changes the row's words, though the state stays

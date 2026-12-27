@@ -58,7 +58,7 @@ import Testing
 
     @Test func theTestHostNeverShowsIt() throws {
         let model = AppModel(prefs: Prefs(defaults: try defaults()), connect: false)
-        #expect(model.guide == nil)
+        #expect(model.front.guide == nil)
     }
 
     // MARK: What ends it (hazards 2 and 8)
@@ -66,49 +66,49 @@ import Testing
     @Test func notNowEndsTheFirstRunForGood() throws {
         let d = try defaults()
         let model = AppModel(prefs: Prefs(defaults: d), connect: false)
-        model.guide = .welcome
-        model.closeGuide()
-        #expect(model.guide == nil)
+        model.front.guide = .welcome
+        model.front.closeGuide()
+        #expect(model.front.guide == nil)
         #expect(model.prefs.onboardingDone)
         #expect(FirstRun.start(done: Prefs(defaults: d).onboardingDone, servers: 0, defaults: try defaults()) == nil)
     }
 
     @Test func setupGuideReopensTheChecklistOverSettings() throws {
         let model = AppModel(prefs: Prefs(defaults: try defaults()), connect: false)
-        model.showSettings = true
-        model.openGuide()
-        #expect(!model.showSettings)
-        #expect(model.guide == .checklist)
+        model.front.showSettings = true
+        model.front.openGuide()
+        #expect(!model.front.showSettings)
+        #expect(model.front.guide == .checklist)
     }
 
     @Test func addingAComputerEndsTheGuide() throws {
         let model = AppModel(prefs: Prefs(defaults: try defaults()), connect: false)
-        model.guide = .welcome
+        model.front.guide = .welcome
         #expect(model.addServer(ServerConfig(name: "desk", url: "https://desk-rex.tail1234.ts.net")))
-        #expect(model.guide == nil)
+        #expect(model.front.guide == nil)
         #expect(model.prefs.onboardingDone)
     }
 
     @Test func theSampleLinkShowsItsCardOverTheGuide() throws {
         let model = AppModel(prefs: Prefs(defaults: try defaults()), connect: false)
-        model.guide = .welcome
+        model.front.guide = .welcome
         // A cold launch: the link comes before the first screen.
         model.openLink(DeepLink.sample.url)
-        #expect(!model.showPairing && model.guide == .welcome)
+        #expect(!model.front.showPairing && model.front.guide == .welcome)
         model.releaseLinks()
-        #expect(model.showPairing && model.pairingStart?.sample == true)
-        #expect(model.guide == nil)
+        #expect(model.front.showPairing && model.front.pairingStart?.sample == true)
+        #expect(model.front.guide == nil)
         #expect(!model.prefs.onboardingDone && !model.hasSample, "adding it is the person's tap")
     }
 
     @Test func thePairLinkGoesStraightToPairingAndTheServerEndsTheFirstRun() throws {
         let model = AppModel(prefs: Prefs(defaults: try defaults()), connect: false)
-        model.guide = .welcome
+        model.front.guide = .welcome
         model.releaseLinks()
         model.openLink(DeepLink.pair.url)
-        #expect(model.showPairing)
+        #expect(model.front.showPairing)
         // The guide steps aside for this run; the first run isn't over until a computer is added.
-        #expect(model.guide == nil)
+        #expect(model.front.guide == nil)
         #expect(!model.prefs.onboardingDone)
         model.addServer(ServerConfig(name: "desk", url: "https://desk-rex.tail1234.ts.net"))
         #expect(model.prefs.onboardingDone)
@@ -341,11 +341,11 @@ import Testing
 
     @Test func theGuideNeverTurnsNotificationsOn() throws {
         let model = AppModel(prefs: Prefs(defaults: try defaults()), connect: false)
-        model.guide = .welcome
-        model.openGuide()
-        model.closeGuide()
+        model.front.guide = .welcome
+        model.front.openGuide()
+        model.front.closeGuide()
         #expect(!model.prefs.pushEnabled)
-        #expect(!model.showPairing)
+        #expect(!model.front.showPairing)
     }
 
     // MARK: The Tailscale tick (hazard 4)

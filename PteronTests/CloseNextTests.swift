@@ -160,81 +160,81 @@ struct CloseNextTests {
     @Test func theLastPaneOfTheTabOnScreenClosingShowsTheTabBeforeAtOnce() throws {
         let m = try model()
         let s = server(m, "desk", sessions: [("work", ["w1", "w2", "w3"])])
-        m.select(s, session: "work", window: "w1")
-        m.select(s, session: "work", window: "w3")
+        m.front.select(s, session: "work", window: "w1")
+        m.front.select(s, session: "work", window: "w3")
         // The server closes the tab with its last pane; the next read of the view lacks it.
         s.views["work"] = Self.view("work", ["w1", "w2"], revision: 2)
-        #expect(m.selection == sel(s.id, "work", "w1"))
-        #expect(m.current != nil)
+        #expect(m.front.selection == sel(s.id, "work", "w1"))
+        #expect(m.front.current != nil)
     }
 
     @Test func theSessionOnScreenEmptyingShowsTheSessionViewedBefore() throws {
         let m = try model()
         let s = server(m, "desk", sessions: [("docs", ["d1"]), ("play", ["p1", "p2"]), ("work", ["w1"])])
-        m.select(s, session: "play", window: "p2")
-        m.select(s, session: "work", window: "w1")
+        m.front.select(s, session: "play", window: "p2")
+        m.front.select(s, session: "work", window: "w1")
         // Rex keeps the session with no tabs.
         s.views["work"] = Self.view("work", [], revision: 2)
-        #expect(m.selection == sel(s.id, "play", "p2"))
+        #expect(m.front.selection == sel(s.id, "play", "p2"))
     }
 
     @Test func theSessionOnScreenEndingShowsAnotherMachinesWhenItsOwnHasNone() throws {
         let m = try model()
         let s = server(m, "desk", sessions: [("work", ["w1"])])
         let l = server(m, "lab", sessions: [("gpu", ["g1"])])
-        m.select(l, session: "gpu", window: "g1")
-        m.select(s, session: "work", window: "w1")
+        m.front.select(l, session: "gpu", window: "g1")
+        m.front.select(s, session: "work", window: "w1")
         // session_destroyed: the list first, then the view, in one turn.
         s.sessions.removeAll { $0.id == "work" }
         s.views["work"] = nil
-        #expect(m.selection == sel(l.id, "gpu", "g1"))
+        #expect(m.front.selection == sel(l.id, "gpu", "g1"))
     }
 
     @Test func aTabOrSessionClosingOffScreenMovesNothing() throws {
         let m = try model()
         let s = server(m, "desk", sessions: [("docs", ["d1", "d2"]), ("work", ["w1"])])
         let l = server(m, "lab", sessions: [("gpu", ["g1"])])
-        m.select(s, session: "work", window: "w1")
-        m.select(s, session: "docs", window: "d1")
-        let shown = m.selection
+        m.front.select(s, session: "work", window: "w1")
+        m.front.select(s, session: "docs", window: "d1")
+        let shown = m.front.selection
         s.views["docs"] = Self.view("docs", ["d1"], revision: 2)
         s.sessions.removeAll { $0.id == "work" }
         s.views["work"] = nil
         l.views["gpu"] = Self.view("gpu", [], revision: 2)
-        #expect(m.selection == shown)
+        #expect(m.front.selection == shown)
     }
 
     @Test func aSessionWhoseViewIsOutForAMomentIsNotLeft() throws {
         let m = try model()
         let s = server(m, "desk", sessions: [("docs", ["d1"]), ("work", ["w1"])])
-        m.select(s, session: "docs", window: "d1")
-        m.select(s, session: "work", window: "w1")
+        m.front.select(s, session: "docs", window: "d1")
+        m.front.select(s, session: "work", window: "w1")
         // A sync that couldn't read the view of a session it still lists.
         s.views = ["docs": Self.view("docs", ["d1"], revision: 2)]
-        #expect(m.selection == sel(s.id, "work", "w1"))
+        #expect(m.front.selection == sel(s.id, "work", "w1"))
     }
 
     @Test func aPaneMovedOutOfTheTabOnScreenIsFollowed() throws {
         let m = try model()
         let s = server(m, "desk", sessions: [("work", ["w1", "w2", "w3"])])
-        m.select(s, session: "work", window: "w1")
-        m.select(s, session: "work", window: "w2")
+        m.front.select(s, session: "work", window: "w1")
+        m.front.select(s, session: "work", window: "w2")
         s.views["work"] = Self.view("work", ["w1", "w3"], revision: 2, blocks: ["w3": ["bw3", "bw2"]])
-        #expect(m.selection == sel(s.id, "work", "w3"))
+        #expect(m.front.selection == sel(s.id, "work", "w3"))
     }
 
     @Test func closeTabShowsTheNextTabBeforeTheViewIsReadAgain() throws {
         let m = try model()
         let s = server(m, "desk", sessions: [("work", ["w1", "w2", "w3"])])
-        m.select(s, session: "work", window: "w2")
-        m.closedTab(sel(s.id, "work", "w2"))
-        #expect(m.selection == sel(s.id, "work", "w3"))
+        m.front.select(s, session: "work", window: "w2")
+        m.front.closedTab(sel(s.id, "work", "w2"))
+        #expect(m.front.selection == sel(s.id, "work", "w3"))
         // Then the view without it changes nothing more.
         s.views["work"] = Self.view("work", ["w1", "w3"], revision: 2)
-        #expect(m.selection == sel(s.id, "work", "w3"))
+        #expect(m.front.selection == sel(s.id, "work", "w3"))
         // A Close Tab whose tab is no longer on screen leaves the screen alone.
-        m.closedTab(sel(s.id, "work", "w1"))
-        #expect(m.selection == sel(s.id, "work", "w3"))
+        m.front.closedTab(sel(s.id, "work", "w1"))
+        #expect(m.front.selection == sel(s.id, "work", "w3"))
     }
 
     /// Reconnecting counts a tap only when the user moved to another computer. The app moving

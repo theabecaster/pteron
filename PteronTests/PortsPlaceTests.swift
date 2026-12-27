@@ -267,21 +267,21 @@ final class PortsPlaceServerTests: XCTestCase {
         let model = AppModel(prefs: r.server.prefs, connect: false)
         model.servers = [r.server]
         func heading() -> SessionPopover.Machine? {
-            for row in SessionPopover(model).rows { if case .machine(let m) = row { return m } }
+            for row in SessionPopover(model.front).rows { if case .machine(let m) = row { return m } }
             return nil
         }
         XCTAssertEqual(heading()?.portCount, 4)
         XCTAssertEqual(heading()?.ports, .ports(r.server.id))
         XCTAssertTrue(SessionPopover.Action.ports(r.server.id).presents, "it waits for the popover to close")
-        StripRoutes(model: model, dialogs: SidebarActions(), open: { _ in }).run(.ports(r.server.id))
-        XCTAssertEqual(model.portsShown, r.server.id)
+        StripRoutes(appWindow: model.front, dialogs: SidebarActions(), open: { _ in }).run(.ports(r.server.id))
+        XCTAssertEqual(model.front.portsShown, r.server.id)
         XCTAssertTrue(model.helperSetup.sheetIsUp())
-        model.portsShown = nil
+        model.front.portsShown = nil
         // Under Settings it stays shut.
-        model.showSettings = true
-        model.showPorts(r.server.id)
-        XCTAssertNil(model.portsShown)
-        model.showSettings = false
+        model.front.showSettings = true
+        model.front.showPorts(r.server.id)
+        XCTAssertNil(model.front.portsShown)
+        model.front.showSettings = false
         // Down, the last known ports stay, dimmed.
         r.server.phase = .offline(ConnectionProblem(kind: .notAnswering, detail: "test"))
         XCTAssertEqual(heading()?.portCount, 4)
