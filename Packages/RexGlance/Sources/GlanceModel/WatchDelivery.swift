@@ -5,7 +5,7 @@ import Foundation
 ///
 /// Every delivery can wake the watch, so few are made:
 ///
-/// - **A change in who waits** goes at once, and the next one no sooner than `urgentGap` after
+/// - **A change in who waits, or in how many do,** goes at once, and the next one no sooner than `urgentGap` after
 ///   the last delivery.
 /// - **Any other change** (counts, a link, a color) goes no sooner than `quietGap` after the
 ///   last delivery.
@@ -68,6 +68,8 @@ public struct WatchDelivery: Equatable, Sendable {
 
     private var sentKey: GlanceSnapshot.VisibleKey?
     private var sentWaits: Set<Wait> = []
+    /// How many waited in it: a snapshot without names lists nobody.
+    private var sentCount = 0
     private var sentAsOf: Date?
     private var lastSend: Date?
     /// The waiting count of the last complication transfer.
@@ -93,7 +95,7 @@ public struct WatchDelivery: Equatable, Sendable {
     private func due(_ s: GlanceSnapshot) -> Date? {
         guard isNews(s) else { return nil }
         guard let lastSend else { return .distantPast }
-        let urgent = sentKey == nil || Self.waits(s) != sentWaits
+        let urgent = sentKey == nil || Self.waits(s) != sentWaits || Self.waitingCount(s) != sentCount
         return lastSend.addingTimeInterval(urgent ? Self.urgentGap : Self.quietGap)
     }
 
@@ -120,6 +122,7 @@ public struct WatchDelivery: Equatable, Sendable {
         sentAsOf = s.asOf
         lastSend = now
         let count = Self.waitingCount(s)
+        sentCount = count
         let complication = link.complicationEnabled && link.transfersLeft > 0 && count != transferred
         if complication { transferred = count }
         return Step(context: true, complication: complication)
