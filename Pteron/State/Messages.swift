@@ -68,6 +68,21 @@ enum Messages {
     /// It left and no answer came.
     static let unconfirmed = "Couldn't confirm. Check the pane."
 
+    // MARK: Keep Awake
+
+    static func keepAwakeOn(_ name: String) -> String {
+        "\(capitalized(name)) stays awake while an agent works and it is plugged in. Closing a laptop's lid still puts it to sleep."
+    }
+    /// How the switch was turned: what to say, if anything.
+    static func keepAwake(_ change: ComputerReadings.Change, on: Bool, computer name: String) -> String? {
+        switch change {
+        case .done: on ? keepAwakeOn(name) : nil
+        case .failed: "Couldn't change Keep Awake on \(name). Try again."
+        case .unavailable: "Keep Awake isn't available on \(name) now."
+        case .unknown: "Couldn't confirm the change on \(name). Check Keep Awake there again."
+        }
+    }
+
     // MARK: Files
 
     /// The camera's photo couldn't be read or put aside for sending.

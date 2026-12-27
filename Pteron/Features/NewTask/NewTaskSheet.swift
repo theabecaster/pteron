@@ -82,9 +82,11 @@ struct NewTaskSheet: View {
         if servers.contains(where: { $0 !== task.server }) {
             NewTaskChoice(title: "Computer", value: task.server?.config.name ?? "Choose", theme: theme) {
                 ForEach(servers) { s in
-                    pick(s.config.name, chosen: s === task.server) { task.choose(s) }
+                    ComputerMenuItem(server: s, title: s.config.name, chosen: s === task.server) { task.choose(s) }
                 }
+                .onAppear { model.push.refreshLoads(servers.map(\.id)) }
             }
+            .readsLoads(of: servers)
         } else {
             LabeledContent("Computer") {
                 Text(verbatim: task.server?.config.name ?? "None").foregroundStyle(theme.chrome.secondary)

@@ -681,6 +681,8 @@ The app's side:
     `helper_status` also reports `os`, `devices`, `other_phones` and `last_push_at`. A helper
     without them answers `not_supported` or leaves the fields out, and the app says so or shows
     less.
+11. `helper_status` carries `keep_awake` and `load`, and `set_keep_awake {on}` turns the first
+    (from Beacon 0.12.0; "The computer itself"). The app goes by the fields, never by the version.
 
 **What the checks separate.** The helper's per-phone checks (who may pause, resume, test,
 re-register or unregister a phone, and whose phones `other_phones` counts) tell users apart by
@@ -742,6 +744,27 @@ Their pure parts are in `PushSupport.swift` (tested in `PteronTests/Notification
   update"; Update replaces it through the installer.
 - `project.yml` gives the app `aps-environment` (development; export for App Store Connect
   switches it to production) and `com.apple.developer.usernotifications.time-sensitive`.
+
+### The computer itself
+
+`ComputerReadings` (`State/`, owned by `PushRegistrar`; `PteronTests/ComputerReadingsTests.swift`)
+keeps what a Beacon says of its computer: Keep Awake While Agents Work, and whether it is busy.
+
+- **Which Beacon.** `PushReconciler.provenRelay` finds it, also while notifications are off or
+  paused there. The Beacon must prove the key pinned for the computer, once on a connection. Where
+  this phone was never signed up, where the key is another one and on the sample computer, nothing
+  is asked. Nothing is pinned or signed up this way.
+- **Keep Awake** is in the menu of a computer's row in Settings → Computers, with a check mark, and
+  one line under the address: "Kept awake: an agent is working" or "Not kept awake on battery".
+  Without the field, or while the computer isn't connected, there is no switch and no line. It is
+  one switch for the computer, so another phone may turn it: the page asks how it stands when it
+  opens, when the app is back in front, and when a connection or a Beacon is new.
+- **The check mark follows Beacon's answer, not the tap.** After a refusal or a lost answer the
+  status is asked again; when that fails too, the row goes and a notice says that the change
+  couldn't be confirmed. A status asked for before a change doesn't undo it. Two seconds after
+  switching on the status is read once more, since Beacon takes hold a moment after its answer.
+- **Busy** is shown only where a computer is chosen ([sidebar.md](sidebar.md), Which computer).
+- Every `helper_status` the app reads for its version also feeds both. There is no timer.
 
 ### Whose computer
 

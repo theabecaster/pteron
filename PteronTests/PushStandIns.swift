@@ -224,6 +224,8 @@ final class HelperStandIn: HelperChannel {
         /// More of what the helper's status says: `can_update`, `updating`, and its own view of
         /// which version is the latest.
         var statusSays: JSONObject = [:]
+        /// How the helper answers `set_keep_awake`. Nil: it doesn't know the action.
+        var keepAwake: (@MainActor (Bool) -> Result<JSONObject, HelperFailure>)?
         /// What the helper does when asked to update itself.
         var update = Update.unknown
 
@@ -354,6 +356,10 @@ final class HelperStandIn: HelperChannel {
             guard c.secret != nil else { return refuse("not_registered") }
             c.paused = value
             return .success(["paused": value, "registered": true])
+        case "set_keep_awake":
+            let on = args.bool("on") ?? false
+            c.calls.append("set_keep_awake \(on)")
+            return c.keepAwake?(on) ?? refuse("not_supported")
         case "unregister_push":
             c.calls.append(action)
             c.secret = nil

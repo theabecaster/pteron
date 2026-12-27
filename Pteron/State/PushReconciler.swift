@@ -212,6 +212,8 @@ final class PushReconciler {
         let connection: Int
         /// The helper found on this connection.
         var relay: String?
+        /// The client that proved the computer's pinned key on this connection (`provenRelay`).
+        var proven: String?
         /// The secret this helper said it took, on this connection.
         var held: String?
         /// Whether the helper is paused for this phone, once it said.
@@ -389,6 +391,7 @@ final class PushReconciler {
     func helperChanged(_ id: UUID) {
         if let link = links[id] {
             link.relay = nil
+            link.proven = nil
             link.held = nil
             link.paused = nil
             link.offeredKey = nil
@@ -451,6 +454,29 @@ final class PushReconciler {
     func relay(_ id: UUID) -> String? {
         guard let link = links[id], link.connection == channel.connection(id), link.held != nil else { return nil }
         return link.relay
+    }
+
+    /// The computer's Beacon for a question that is not about notifications: also while they are
+    /// off or paused there, when `relay` has none. It must prove the key pinned for the computer
+    /// first, once on each connection. Nil where this phone was never signed up, where another
+    /// Beacon is there now, and while an install decides which one it is. Nothing is pinned or
+    /// signed up here.
+    func provenRelay(_ id: UUID) async -> String? {
+        if let relay = relay(id) { return relay }
+        guard setups[id] == nil, !heldBack.contains(id), let serial = channel.connection(id),
+              let pinned = record?.servers[id.uuidString]?.helperKey else { return nil }
+        let link = link(id, serial)
+        guard case .found(let relay) = await find(id, link), let me = channel.clientID(id) else { return nil }
+        if link.proven == relay { return relay }
+        let challenge = HelperIdentity.challenge()
+        guard case .success(let reply) = await channel.perform(id, relay: relay, action: "helper_identity",
+                                                               args: ["challenge": challenge, "device_id": phone.deviceID], timeout: 5000),
+              link === links[id], link.relay == relay, channel.connection(id) == serial, setups[id] == nil,
+              case .success(let key) = HelperIdentity.verify(reply: reply, challenge: challenge, called: relay, requester: me,
+                                                             device: phone.deviceID),
+              key == pinned else { return nil }
+        link.proven = relay
+        return relay
     }
 
     func isRelay(_ client: String, on id: UUID) -> Bool { links[id]?.relay == client }
@@ -593,6 +619,7 @@ final class PushReconciler {
         setupRegistered.remove(id)
         if let link = links[id] {
             link.relay = nil
+            link.proven = nil
             link.held = nil
             link.paused = nil
             link.offeredKey = nil

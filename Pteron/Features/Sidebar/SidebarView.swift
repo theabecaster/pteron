@@ -8,6 +8,7 @@ struct SidebarView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(Prefs.self) private var prefs
     @Environment(\.windowControls) private var windowControls
+    @Environment(\.sidebarShown) private var sidebarShown
     @Binding var mode: SidebarMode
     var onSelect: (Selection) -> Void
     /// Where Sessions mode was scrolled to, so a trip to Agents mode and back keeps it.
@@ -52,12 +53,14 @@ struct SidebarView: View {
             } else {
                 Menu {
                     ForEach(targets) { s in
-                        Button("New Session on \(s.config.name)") { newSession(on: s) }
+                        ComputerMenuItem(server: s, title: "New Session on \(s.config.name)") { newSession(on: s) }
                     }
+                    .onAppear { model.push.refreshLoads(targets.map(\.id)) }
                     NewTaskMenuItem()
                 } label: { plus }
                 .disabled(targets.isEmpty)
                 .accessibilityLabel("New Session")
+                .readsLoads(of: targets, shown: sidebarShown)
             }
         }
         .font(.system(size: 17))

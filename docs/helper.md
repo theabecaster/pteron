@@ -359,7 +359,8 @@ agent needs you or finished, and which pane to open.
 From 0.12.0 Beacon can keep its computer from going to sleep by itself while an agent works. It is
 off until someone with a phone registered there switches it on. It holds only on mains power, for 10
 minutes more after the last agent stopped, and ends at once when it is switched off, when that
-person's last phone goes or when Beacon stops. Closing a laptop's lid still puts it to sleep. The
+person's last phone goes or when Beacon stops. The switch is in the app: Settings → Computers, hold
+the computer, Keep Awake While Agents Work. Closing a laptop's lid still puts it to sleep. The
 same phones can ask whether the computer is busy: yes or no, no figures. Rules, systems and what is
 not tried yet: Relay/README.md, steps 6 and 11.
 
