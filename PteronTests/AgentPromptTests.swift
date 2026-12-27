@@ -4,13 +4,14 @@ import Testing
 @testable import Pteron
 
 extension ScreenRows {
-    /// A screen as drawn, with `▮` where the cursor stands.
-    init(drawn text: String) {
+    /// A screen as drawn, with `▮` where the cursor stands, or `▯` before a hint, which is drawn faint.
+    init(drawn screen: String) {
+        let text = screen.replacingOccurrences(of: "▯", with: "▮")
         var rows = text.components(separatedBy: "\n")
         let row = rows.firstIndex { $0.contains("▮") }!
         let parts = rows[row].components(separatedBy: "▮")
         rows[row] = parts.joined()
-        self.init(rows: rows, row: row, before: parts[0], after: parts[1])
+        self.init(rows: rows, row: row, before: parts[0], after: parts[1], hint: screen.contains("▯"))
     }
 }
 
@@ -56,35 +57,60 @@ struct AgentPromptTests {
 
     private func prompt(_ screen: String, _ agent: AgentKind) -> AgentPrompt? { AgentPrompt(ScreenRows(drawn: screen), of: agent) }
 
-    @Test func aFinishedAgentsOwnFieldIsFoundAndShowsWhatWasPasted() throws {
-        // Empty, with the hint or the suggestion each draws there, and with text left half typed.
-        let cases: [(AgentKind, String, String, String)] = [
-            (.claude, "❯\u{A0}▮", "", "❯\u{A0}yes, do it▮"),
-            (.claude, "❯\u{A0}▮/agents", "/agents", "❯\u{A0}yes, do it▮"),
-            (.claude, "❯\u{A0}oh ▮", "", "❯\u{A0}oh yes,\n  do it▮"),
-            (.claude, "❯ one\n\n  two ▮", "", "❯ one\n\n  two yes, do it▮"),
-            (.codex, "› ▮Ask Codex to do anything", "Ask Codex to do anything", "› yes, do it▮"),
-            (.codex, "› ▮Ask Codex", "Ask Codex", "› yes, do\n  it▮"),
-            (.codex, "› oh ▮", "", "› oh yes, do it\n  ▮"),
+    /// What a reply needs before it is pasted.
+    private func takesReply(_ screen: String, _ agent: AgentKind) -> Bool { prompt(screen, agent)?.isEmpty == true }
+
+    @Test func aFinishedAgentsOwnEmptyFieldTakesAReplyAndShowsIt() {
+        // Empty, with the hint or the suggestion each draws there, and the reply, wrapped or not.
+        let cases: [(AgentKind, String, [String])] = [
+            (.claude, "❯\u{A0}▮", ["❯\u{A0}1. yes, do it▮", "❯\u{A0}1. yes,\n  do it▮"]),
+            (.claude, "❯\u{A0}▯/agents", ["❯\u{A0}1. yes, do it▮"]),
+            (.codex, "› ▯Ask Codex to do anything", ["› 1. yes, do it▮", "› 1. yes, do\n  it▮", "› 1. yes, do it\n  ▮"]),
+            // A narrow pane, with enough of the hint left.
+            (.codex, "› ▯Ask Codex", ["› 1.\n  yes,\n  do it▮"]),
         ]
-        for (agent, empty, hint, pasted) in cases {
+        for (agent, empty, pasted) in cases {
             let draw = agent == .claude ? { Self.claude($0) } : { Self.codex($0) }
-            let before = try #require(prompt(draw(empty), agent), "\(empty)")
-            #expect(before.rest == hint)
-            #expect(!before.shows("yes, do it", after: before))
-            #expect(prompt(draw(pasted), agent)?.shows("yes, do it", after: before) == true, "\(pasted)")
+            #expect(takesReply(draw(empty), agent), "\(empty)")
+            #expect(prompt(draw(empty), agent)?.holds("1. yes, do it") == false, "\(empty)")
+            for field in pasted {
+                #expect(prompt(draw(field), agent)?.holds("1. yes, do it") == true, "\(field)")
+                #expect(!takesReply(draw(field), agent), "\(field)")
+            }
         }
         // The rule may carry the session's name, and the screen may end with the field.
-        #expect(prompt("⏺ zz\n\(Self.rule) api ──\n❯\u{A0}▮\n\(Self.rule)", .claude) != nil)
-        #expect(prompt("› ▮\n", .codex) != nil)
+        #expect(takesReply("⏺ zz\n\(Self.rule) api ──\n❯\u{A0}▮\n\(Self.rule)", .claude))
+        #expect(takesReply("› ▯Ask Codex to do anything\n", .codex))
     }
 
-    @Test func whatStandsBehindTheTextOrIsNotAllOfItIsNoEcho() throws {
+    @Test func aHalfWrittenMessageTakesNoReply() {
+        for field in ["oh ▮", "oh▮", "▮delete everything", "▮d", "one\n\n  two ▮", "one ▮\n  two", "▮\n  two", "\n  ▮"] {
+            #expect(!takesReply(Self.claude("❯\u{A0}" + field), .claude), "\(field)")
+            #expect(!takesReply(Self.codex("› " + field), .codex), "\(field)")
+        }
+        // The hint's own words, typed.
+        #expect(!takesReply(Self.codex("› ▮Ask Codex to do anything"), .codex))
+    }
+
+    /// Only the hint tells the main field from one whose text goes to somebody else.
+    @Test func anotherDestinationTakesNoReplyAlsoWhereItsHintIsCut() {
+        for hint in ["describe a task for a new session", "describe a t", "de", "Message @reviewer…", "Message @", "Mess"] {
+            #expect(!takesReply(Self.claude("❯\u{A0}▯\(hint)"), .claude), "\(hint)")
+        }
+        for hint in ["Ask a follow-up question", "Ask a", "Ask ", "Ask"] {
+            #expect(!takesReply(Self.codex("› ▯\(hint)"), .codex), "\(hint)")
+        }
+        #expect(!takesReply(Self.codex("› ▮"), .codex), "no hint at all")
+        // Somebody writes there already.
+        #expect(!takesReply(Self.codex("› Please ▮"), .codex) && !takesReply(Self.claude("❯\u{A0}Please ▮"), .claude))
+    }
+
+    @Test func whatIsNotExactlyTheReplyIsNoEcho() {
         for (agent, mark) in [(AgentKind.claude, "❯\u{A0}"), (.codex, "› ")] {
             let draw = agent == .claude ? { Self.claude($0) } : { Self.codex($0) }
-            let before = try #require(prompt(draw(mark + "▮"), agent))
+            #expect(prompt(draw(mark + "yes▮"), agent)?.holds("yes") == true)
             for field in ["yes▮delete everything", "yes▮\n  delete everything", "oh yes▮", "yes!▮", "ye▮", "[Pasted text #1]▮", "▮"] {
-                #expect(prompt(draw(mark + field), agent)?.shows("yes", after: before) == false, "\(field)")
+                #expect(prompt(draw(mark + field), agent)?.holds("yes") != true, "\(field)")
             }
         }
     }
@@ -106,11 +132,11 @@ struct AgentPromptTests {
         "  Would you like to run it?\n\n› 1. Yes, proceed (y)▮\n  2. No, and tell Codex what to do (esc)\n\n  Press enter to confirm or esc to cancel",
         // Shell mode, and a side conversation.
         "\n! ls▮\n\n  gpt-test default · /tmp/project",
-        "\n› ▮Ask a follow-up question\n\n  gpt-test default · /tmp/project",
+        "\n› ▯Ask a follow-up question\n\n  gpt-test default · /tmp/project",
     ]
 
     @Test func nothingElseThatTakesTypingIsTheField() {
-        for screen in Self.codexDialogs { #expect(prompt(screen, .codex) == nil, "\(screen)") }
+        for screen in Self.codexDialogs { #expect(!takesReply(screen, .codex), "\(screen)") }
         let rule = Self.rule
         let claude = [
             // Boxed searches, choices, a question's own field.
@@ -120,32 +146,34 @@ struct AgentPromptTests {
             // The search in earlier messages shows its match in the field.
             Self.claude("❯\u{A0}fix the tests", footer: "  search prompts: fix▮"),
             Self.claude("❯\u{A0}fix▮ the tests", footer: "  search prompts: fix"),
-            // Shell mode, a new session, a teammate, and a cursor before the mark.
+            // Shell mode, and a cursor before the mark.
             Self.claude("!\u{A0}ls▮"),
-            Self.claude("❯\u{A0}▮describe a task for a new session"),
-            Self.claude("❯\u{A0}▮Message @reviewer…"),
             Self.claude("▮❯\u{A0}"),
             // The transcript, with the same mark.
             "❯ fix the tests▮\n\n⏺ Done.\n\(rule)\n❯\u{A0}\n\(rule)",
         ]
-        for screen in claude { #expect(prompt(screen, .claude) == nil, "\(screen)") }
+        for screen in claude { #expect(!takesReply(screen, .claude), "\(screen)") }
         // Each only as the agent it is, and no other agent's at all.
-        #expect(prompt(Self.claude("❯\u{A0}▮"), .codex) == nil && prompt(Self.codex("› ▮"), .claude) == nil)
+        #expect(prompt(Self.claude("❯\u{A0}▮"), .codex) == nil && prompt(Self.codex("› ▯Ask Codex"), .claude) == nil)
         for agent in [AgentKind.gemini, .opencode, .amp, .aider, .cursor] {
-            #expect(prompt(Self.claude("❯\u{A0}▮"), agent) == nil && prompt(Self.codex("› ▮"), agent) == nil)
+            #expect(prompt(Self.claude("❯\u{A0}▮"), agent) == nil && prompt(Self.codex("› ▯Ask Codex"), agent) == nil)
         }
     }
 
+    /// A dialog that opened after the paste went holds the text, and Return is held back.
+    @Test func aDialogThatHoldsTheReplyIsNoEcho() {
+        #expect(prompt("  Rename thread\n\n› yes▮\n\n  enter submit · esc back", .codex) == nil)
+        #expect(prompt("\n› yes\n\n  reverse-i-search: yes▮  enter accept · esc cancel", .codex)?.holds("yes") != true)
+        #expect(prompt(Self.claude("❯\u{A0}yes▮", footer: "  search prompts: yes"), .claude) == nil)
+    }
+
     /// Return would pick from the list the agent opens, or run it.
-    @Test func aCommandOrAMentionIsNoMessage() throws {
-        let empty = try #require(prompt(Self.codex("› ▮Ask Codex to do anything"), .codex))
+    @Test func aCommandOrAMentionIsNoMessage() {
         for text in ["/compact", "/model x", "!ls", "look at @README.md", "use $deploy", "look at /tmp/x", "ask #general"] {
-            #expect(empty.isCommand(with: text), "\(text)")
+            #expect(ReplyText.isCommand(text), "\(text)")
         }
         for text in ["yes", "yes!", "@bob said yes", "either/or", "it costs $5", "fix #12", "a / b"] {
-            #expect(!empty.isCommand(with: text), "\(text)")
+            #expect(!ReplyText.isCommand(text), "\(text)")
         }
-        let half = try #require(prompt(Self.claude("❯\u{A0}/mo▮"), .claude))
-        #expect(half.isCommand(with: "yes"))
     }
 }

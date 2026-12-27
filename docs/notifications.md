@@ -932,19 +932,24 @@ phone only. What is typed goes to that agent as a message with Return, without o
      unless all of this holds: the top record is that very result (`ReplyGuard`: record, words and `at`);
      the program in front is the very process that reported it (the record's `owner`, id and name) and the
      agent the record names, so no shell, `ssh`, editor, or other agent that this one started; bracketed
-     paste is on; and the cursor stands in the agent's own message field (`AgentPrompt`). No launcher in
+     paste is on; and the cursor stands in the agent's main message field with nothing written in it
+     (`AgentPrompt`). What was typed on this phone and is still on its way to the pane is waited for first,
+     2 s at most (`InputActivity.settle`). No launcher in
      front of or behind an agent is made an exception. On Linux, where Claude Code's own installer names the
      program by its version, the agent is told by the program's path.
      - The field is known by its rows, for Claude Code (`❯` between two rules across the pane) and Codex
-       (`›` with an empty row above and below, and no dialog's keys under it). In a list, a filter, a question,
+       (`›` down to an empty row, and no dialog's keys under it). It is empty with nothing behind the cursor
+       or only the agent's hint, which is drawn faint. The same field takes text for a side conversation, a
+       teammate or a new session, and only the hint tells: Codex's must start with "Ask Codex", and Claude
+       Code's must not be one of those, also when a narrow pane cuts it. In a list, a filter, a question,
        shell mode, the search in earlier messages, another agent or a layout the app doesn't know, nothing is
        typed. `AgentPromptTests` holds the screens. After a release of either that draws its field
        differently, replies are kept as drafts until the rows here are brought up to date.
      - A reply that the agent would take as a command, or that ends in the name of a file or a skill
        (`/`, `!`, `@`, `$`, `#`), isn't typed either: Return would pick from the list it opens.
   4. The text goes once, as a bracketed paste.
-  5. The pane is looked at again, up to 8 times 0.3 s apart, until the field shows the text (`AgentPrompt.shows`):
-     what stood in it before, then all of the text, wrapped or not, up to the cursor, and nothing behind it.
+  5. The pane is looked at again, up to 8 times 0.3 s apart, until the field shows the text (`AgentPrompt.holds`):
+     all of the text and nothing else, wrapped or not, up to the cursor.
      The same words elsewhere, or an agent's mark for a long paste, don't count. Each look checks all of
      step 3 again.
   6. Return goes once, as a write of its own. Anything typed on the phone in that pane since before
@@ -972,8 +977,7 @@ phone only. What is typed goes to that agent as a message with Return, without o
   relaunch (`ComposeDraft.maybeTyped`), until it is sent or emptied.
 
   Nothing ever sends such a draft by itself.
-- **What can't be known.** Whether text in the field was left half typed at the desk: the reply joins it.
-  Between the last look and a write the agent can move on; Rex has no write that depends on a report.
+- **What can't be known.** Between the last look and a write the agent can move on; Rex has no write that depends on a report.
 - **An agent over `ssh`**, one the app doesn't know, and a Rex that tells no `owner` or `modes` get no
   reply: it is kept as a draft. So is one to an agent that leaves the
   terminal's cursor elsewhere than in its field.

@@ -31,7 +31,32 @@ enum GhosttyInputRows {
             lines.append(line)
         }
         guard let before = text(t, row: y, from: 0, to: width), let after = text(t, row: y, from: width, to: c) else { return nil }
-        return ScreenRows(rows: lines, row: Int(y), before: before, after: after)
+        return ScreenRows(rows: lines, row: Int(y), before: before, after: after, hint: isFaint(t, row: y, from: width + 1, to: c))
+    }
+
+    /// Every cell of a row with a character in it, from `start` up to `end`, is drawn faint, and there is one.
+    private static func isFaint(_ t: GhosttyTerminal, row: UInt16, from start: UInt16, to end: UInt16) -> Bool {
+        var any = false
+        for x in start..<max(start, end) {
+            var raw: GhosttyCell = 0, scalar: UInt32 = 0, style = GhosttyStyle()
+            guard var cell = ref(t, x, row), ghostty_grid_ref_cell(&cell, &raw) == GHOSTTY_SUCCESS else { return false }
+            ghostty_cell_get(raw, GHOSTTY_CELL_DATA_CODEPOINT, &scalar)
+            if scalar == 0 || scalar == 0x20 { continue }
+            guard ghostty_grid_ref_style(&cell, &style) == GHOSTTY_SUCCESS, style.flags & faint != 0 else { return false }
+            any = true
+        }
+        return any
+    }
+
+    /// `GHOSTTY_STYLE_FLAG_FAINT`, a cast macro Swift doesn't import.
+    private static let faint: UInt16 = 1 << 2
+
+    private static func ref(_ t: GhosttyTerminal, _ x: UInt16, _ y: UInt16) -> GhosttyGridRef? {
+        var p = GhosttyPoint()
+        p.tag = GHOSTTY_POINT_TAG_ACTIVE
+        p.value.coordinate = GhosttyPointCoordinate(x: x, y: UInt32(y))
+        var ref = GhosttyGridRef()
+        return ghostty_terminal_grid_ref(t, p, &ref) == GHOSTTY_SUCCESS ? ref : nil
     }
 
     /// The plain text of a row's cells from `start` up to `end`, without the spaces at its end.
@@ -42,14 +67,7 @@ enum GhosttyInputRows {
 
     /// The plain text from one of the screen's cells to another.
     private static func text(_ t: GhosttyTerminal, from first: (x: UInt16, y: UInt16), to last: (x: UInt16, y: UInt16)) -> String? {
-        func ref(_ x: UInt16, _ y: UInt16) -> GhosttyGridRef? {
-            var p = GhosttyPoint()
-            p.tag = GHOSTTY_POINT_TAG_ACTIVE
-            p.value.coordinate = GhosttyPointCoordinate(x: x, y: UInt32(y))
-            var ref = GhosttyGridRef()
-            return ghostty_terminal_grid_ref(t, p, &ref) == GHOSTTY_SUCCESS ? ref : nil
-        }
-        guard let start = ref(first.x, first.y), let end = ref(last.x, last.y) else { return nil }
+        guard let start = ref(t, first.x, first.y), let end = ref(t, last.x, last.y) else { return nil }
         var selection = GhosttySelection(start: start, end: end, rectangle: false)
         var made: GhosttyFormatter?
         guard ghostty_formatter_terminal_new(nil, &made, t) == GHOSTTY_SUCCESS, let formatter = made else { return nil }

@@ -77,7 +77,7 @@ import UserNotifications
         let node: JSONObject = ["pid": 71, "name": "node", "script": "/x/codex.js"]
         let record = Self.with(["app": "codex", "owner": ["pid": 71, "name": "node"] as JSONObject])
         func look(_ field: String) -> PaneLook { Self.look(screen: AgentPromptTests.codex(field), record: record, front: node) }
-        let empty = look("› ▮Ask Codex to do anything")
+        let empty = look("› ▯Ask Codex to do anything")
         let rig = Rig(channel: Self.channel([empty, empty, look("› now fix the docs▮")]))
         await rig.handle(Self.reply())
         #expect(rig.channel?.written == [Self.typed, "\r"])
@@ -101,6 +101,7 @@ import UserNotifications
         let moved = "Not sent: the agent has moved on. Your reply is a draft in its pane: “now fix the docs”"
         let unsure = "Not sent: couldn't check that the agent is still there. Your reply is a draft in its pane: “now fix the docs”"
         let nowhere = "Not sent: couldn't find where this agent takes a message. Your reply is a draft in its pane: “now fix the docs”"
+        let written = "Not sent: something else is already typed in the pane. Your reply is a draft in its pane: “now fix the docs”"
         let gemini = Self.with(["app": "gemini", "owner": ["pid": 71, "name": "gemini"] as JSONObject])
         var textless = Self.look()
         textless.screen = nil
@@ -126,6 +127,11 @@ import UserNotifications
             ("no processes told", programless, unsure),
             ("no text told", textless, unsure),
             ("a filter", Self.look(screen: "╭───╮\n│ ⌕ ▮ │\n╰───╯\n❯ Fix the tests"), nowhere),
+            ("a half-written message", Self.look("❯\u{A0}please ▮"), written),
+            ("typed on this phone, still on its way", PaneLook(statuses: [:], inputWaits: true), written),
+            ("a side conversation", Self.look(screen: AgentPromptTests.codex("› ▯Ask a follow-up question"),
+                                              record: Self.with(["app": "codex", "owner": ["pid": 71, "name": "codex"] as JSONObject]),
+                                              front: ["pid": 71, "name": "codex"]), nowhere),
             ("an agent whose field isn't known", Self.look(record: gemini, front: ["pid": 71, "name": "gemini"]), nowhere),
             ("no answer", nil, "Not sent: the computer couldn't be reached. Your reply is a draft in its pane: “now fix the docs”"),
             ("no record", PaneLook(statuses: [:]), "Not sent: the agent is gone. Your reply: “now fix the docs”"),
@@ -453,6 +459,12 @@ import UserNotifications
         #expect(GhosttyInputRows.read(vt: "abcde", cols: 5, rows: 2) == ScreenRows(rows: ["abcde", ""], row: 0, before: "abcde", after: ""))
         #expect(GhosttyInputRows.read(vt: "abcdefg", cols: 5, rows: 2) == ScreenRows(rows: ["abcde", "fg"], row: 1, before: "fg", after: ""))
         #expect(GhosttyInputRows.read(vt: "a", cols: 0, rows: 2) == nil)
+        // A hint is what stands faint from the cursor on, as Codex draws it, or with the agent's own cursor on its first cell.
+        for (hint, drawn) in [(true, "\u{1b}[2mAsk Codex\u{1b}[22m"), (true, "\u{1b}[7mA\u{1b}[27;2msk Codex\u{1b}[22m"), (false, "Ask Codex"),
+                              (false, "\u{1b}[2mAsk\u{1b}[22m Codex"), (false, "A"), (false, "")] {
+            let read = GhosttyInputRows.read(vt: "\u{1b}[1m›\u{1b}[22m \(drawn)\u{1b}[1;3H", cols: 20, rows: 2)
+            #expect(read?.hint == hint && read?.row == 0, "\(drawn)")
+        }
     }
 
     // MARK: Over a real connection
@@ -545,7 +557,7 @@ import UserNotifications
             if live { try await w.server.control.connect() }
             defer { w.server.control.disconnect() }
             let channel: ActionChannel = live ? LiveActionChannel(w.server)
-                : OneShotActionChannel(address: w.address, client: ClientInfo(name: "t", version: "0", label: "t")) { activity.typed(in: $0) }
+                : OneShotActionChannel(address: w.address, client: ClientInfo(name: "t", version: "0", label: "t")) { activity }
             async let look = channel.look(session: target.session, block: target.block)
             // The look has begun, and its answers are still to come.
             await Task.yield()
@@ -555,6 +567,21 @@ import UserNotifications
             #expect(typed(w).isEmpty)
             channel.close()
         }
+    }
+
+    /// A key of this phone that is still on its way may open a picker: nothing is typed behind it.
+    @Test func inputStillOnItsWayHoldsTheReplyBack() async throws {
+        let (w, target) = try await world(Pane())
+        defer { w.fake.stop() }
+        // No connection yet: the key waits in the stream.
+        let stream = TerminalStream(control: w.server.control, sessionID: "session:1", blockID: "block:1a")
+        stream.start()
+        stream.fence.reset()
+        stream.send(text: "x")
+        #expect(w.server.control.inputActivity.busy(in: target.block))
+        let end = await w.actions().reply("hello", id: "1", to: target, mayWrite: { true }, leaving: {})
+        #expect(end == .written && !typed(w).contains { $0.contains("hello") })
+        stream.stop()
     }
 
     /// The person types in the pane between the reply and its Return: that Return would send

@@ -1471,10 +1471,10 @@ final class AppModel {
         // A computer that has stopped answering, or a tunnel that looks down: no socket is
         // opened for the action, and it is answered as one that couldn't reach the computer.
         if server.control.dormant || reconnect.breakerOpen { return UnreachableActionChannel() }
-        return OneShotActionChannel(address: server.config.url, client: previewClient) { [weak self, weak server] block in
+        return OneShotActionChannel(address: server.config.url, client: previewClient) { [weak self, weak server] in
             // A server that was replaced meanwhile counts anew.
             guard let server, self?.server(server.id) === server else { return nil }
-            return server.control.inputActivity.typed(in: block)
+            return server.control.inputActivity
         }
     }
 

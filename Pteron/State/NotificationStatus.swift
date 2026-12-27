@@ -715,6 +715,7 @@ enum NotificationCopy {
         case .unreachable: "Not sent: the computer couldn't be reached. \(draft)"
         case .unsure: "Not sent: couldn't check that the agent is still there. \(draft)"
         case .noPrompt: "Not sent: couldn't find where this agent takes a message. \(draft)"
+        case .written: "Not sent: something else is already typed in the pane. \(draft)"
         case .command: "Not sent: the agent would take it as a command or a mention. \(draft)"
         case .answered: "Not sent: the agent just got another message. \(draft)"
         case .tooLong: "Not sent: it's too long for a notification. \(draft)"

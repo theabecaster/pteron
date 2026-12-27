@@ -11,6 +11,9 @@ struct PaneLook: Equatable, Sendable {
     var takesPaste: Bool?
     /// The screen and its cursor, where the agent's own field is looked for (`AgentPrompt`).
     var screen: ScreenRows?
+    /// What was typed on this phone is still on its way to the pane, so what it shows is not yet
+    /// what the text would meet. Then nothing else is told.
+    var inputWaits = false
 
     /// The program in front, read for this look. `FrontProgram` is what the app last heard of it,
     /// which a launch in the background never has.
@@ -56,6 +59,15 @@ enum ReplyText {
         let oneLine = text.components(separatedBy: .newlines.union(CharacterSet(charactersIn: "\t"))).filter { !$0.isEmpty }.joined(separator: " ")
         return String(String.UnicodeScalarView(oneLine.unicodeScalars.filter { $0.properties.generalCategory != .control }))
             .trimmingCharacters(in: .whitespaces)
+    }
+
+    /// It is no plain message: a command of the agent's or the shell's, or its last word names a
+    /// file or a skill. The agent then offers a list, and Return picks from it instead of sending.
+    static func isCommand(_ text: String) -> Bool {
+        guard !text.hasPrefix("/"), !text.hasPrefix("!") else { return true }
+        guard let word = text.split(whereSeparator: \.isWhitespace).last, let mark = word.first else { return false }
+        // "$5" and "#12" are no names.
+        return "/@".contains(mark) || ("$#".contains(mark) && word.dropFirst().first?.isNumber != true)
     }
 
     static func fits(_ text: String) -> Bool { text.count <= limit && text.utf8.count <= bytes }

@@ -261,6 +261,8 @@ final class GlanceActions {
         case unsure
         /// Nothing was typed: the cursor doesn't stand in the agent's own field, as far as the app knows it.
         case noPrompt
+        /// Nothing was typed: something else is written in the field, or on its way there from this phone.
+        case written
         /// Nothing was typed: the agent would take it as a command, or offer a list that Return picks from.
         case command
         /// Nothing was typed: something else was typed for this result a moment ago.
@@ -273,7 +275,7 @@ final class GlanceActions {
         fileprivate var result: WatchActionResult {
             switch self {
             case .sent: .sent
-            case .movedOn, .gone, .unsure, .noPrompt, .command, .answered: .changed
+            case .movedOn, .gone, .unsure, .noPrompt, .written, .command, .answered: .changed
             case .unreachable: .unreachable
             case .typed, .unknown: .unconfirmed
             }
@@ -292,11 +294,11 @@ final class GlanceActions {
     /// Types `text` (`ReplyText.clean`) as a message to the agent whose result `target` names.
     ///
     /// The pane is looked at first: the result still stands (`ReplyGuard`), the agent that
-    /// reported it is in front with the cursor in its own field (`AgentPrompt`), and it takes a
-    /// paste as one block. The text goes as such a paste. Then the pane is looked at until that field
-    /// shows the text, and only while all of that still holds Return goes, as a write of its own.
-    /// Each of the two is written once at most, and neither once anything else was typed there on
-    /// this phone since before the first look.
+    /// reported it is in front with the cursor in its own field and nothing written there
+    /// (`AgentPrompt`), and it takes a paste as one block. The text goes as such a paste. Then the
+    /// pane is looked at until that field shows the text, and only while all of that still holds
+    /// Return goes, as a write of its own. Each of the two is written once at most, and neither
+    /// once anything else was typed there on this phone since before the first look.
     ///
     /// `mayWrite` is asked before each write; `leaving` is called as the text leaves.
     func reply(_ text: String, id: String, to target: WatchAction.Target, mayWrite: @escaping @MainActor () -> Bool,
@@ -328,13 +330,15 @@ final class GlanceActions {
             guard found == label else { return .movedOn }
         }
         guard let first = await look() else { return .unreachable }
+        guard !first.inputWaits else { return .written }
         guard !first.statuses.isEmpty else { return .gone }
         guard ReplyGuard.allows(target, current: Self.current(first.statuses)) else { return .movedOn }
         guard let status = Self.top(first.statuses)?.status, status.owner != nil, let front = first.front,
               let takesPaste = first.takesPaste, let screen = first.screen else { return .unsure }
         guard takesPaste, front.reported(status), let agent = front.agent else { return .movedOn }
-        guard let before = AgentPrompt(screen, of: agent) else { return .noPrompt }
-        guard !before.isCommand(with: text) else { return .command }
+        guard let field = AgentPrompt(screen, of: agent) else { return .noPrompt }
+        guard field.isEmpty else { return .written }
+        guard !ReplyText.isCommand(text) else { return .command }
 
         let paste = String(decoding: GhosttyInputMirror.paste(text, bracketed: true), as: UTF8.self)
         guard !paste.isEmpty else { return .unsure }
@@ -363,7 +367,7 @@ final class GlanceActions {
             guard may(), let now = await look(), ReplyGuard.allows(target, current: Self.current(now.statuses)),
                   now.front == front, now.takesPaste == true
             else { return .typed }
-            shown = now.screen.flatMap { AgentPrompt($0, of: agent) }?.shows(text, after: before) ?? false
+            shown = now.screen.flatMap { AgentPrompt($0, of: agent) }?.holds(text) ?? false
         }
         guard shown else { return .typed }
         let entered = await within(rest(parts.answerLimit)) {
@@ -472,7 +476,11 @@ final class LiveActionChannel: ActionChannel {
     func look(session: String, block: String) async -> PaneLook? {
         let session = current(session, block)
         let control = server.control
-        if typed == nil { typed = control.inputActivity.typed(in: block) }
+        if typed == nil {
+            await control.inputActivity.settle(block, within: ActionCalls.settleLimit)
+            typed = control.inputActivity.typed(in: block)
+            if control.inputActivity.busy(in: block) { return PaneLook(statuses: [:], inputWaits: true) }
+        }
         let heard = FrontProgram(server.currentMeta(block))
         async let rest = ActionCalls.look(control, session: session, block: block)
         guard let statuses = await statuses(session: session, block: block) else { return nil }
@@ -548,22 +556,22 @@ final class OneShotActionChannel: ActionChannel {
     private var connecting: Task<Bool, Never>?
     /// The attach of each session asked for, made once. False: the server refused it.
     private var attaching: [String: Task<Bool?, Never>] = [:]
-    /// How much was typed in a pane on this phone (`InputActivity`), which this connection can't
-    /// see: the person may open the app and type there while this job runs. Nil: not known.
-    private let typed: @MainActor (_ block: String) -> Int?
+    /// What is typed on this phone over the app's own connection, which this one can't see: the
+    /// person may open the app and type in the pane while this job runs. Nil: not known.
+    private let activity: @MainActor () -> InputActivity?
     /// The same, before the job's first look. Nil: it never looked.
     private var typedBefore: Int?
 
-    init(address: String, client: ClientInfo, typed: @escaping @MainActor (_ block: String) -> Int?) {
+    init(address: String, client: ClientInfo, activity: @escaping @MainActor () -> InputActivity?) {
         control = RexControl(address: address, client: client)
-        self.typed = typed
+        self.activity = activity
     }
 
     /// The same job over a connection made elsewhere: the sample computer's
     /// (`RexControl(sample:)`), which never touches the network.
     init(control: RexControl) {
         self.control = control
-        typed = { _ in 0 }
+        activity = { control.inputActivity }
     }
 
     /// Connects at the first call. False when it couldn't.
@@ -613,8 +621,13 @@ final class OneShotActionChannel: ActionChannel {
     }
 
     func look(session: String, block: String) async -> PaneLook? {
-        // Not known: no count is ever equal to this one.
-        if typedBefore == nil { typedBefore = typed(block) ?? -1 }
+        if typedBefore == nil {
+            let activity = activity()
+            await activity?.settle(block, within: ActionCalls.settleLimit)
+            // Not known: no count is ever equal to this one.
+            typedBefore = activity?.typed(in: block) ?? -1
+            if activity?.busy(in: block) == true { return PaneLook(statuses: [:], inputWaits: true) }
+        }
         guard let attached = await attached(session) else { return nil }
         guard attached else { return PaneLook(statuses: [:]) }
         let control = control
@@ -632,7 +645,7 @@ final class OneShotActionChannel: ActionChannel {
         guard await attached(session) == true else { return .unsent }
         var other = false
         let delivery = await ActionCalls.write(control, text, session: session, block: block, mayWrite: { [self] in
-            if let typedBefore, typed(block) != typedBefore { other = true }
+            if let typedBefore, activity()?.typed(in: block) != typedBefore { other = true }
             return !other && mayWrite()
         }, leaving: leaving)
         return other ? .refused : delivery
@@ -666,6 +679,9 @@ final class UnreachableActionChannel: ActionChannel {
 /// The block calls an action makes.
 @MainActor
 enum ActionCalls {
+    /// How long a reply waits for what was typed on this phone to reach the pane, before it looks.
+    static let settleLimit = Duration.seconds(2)
+
     static func statuses(_ control: RexControl, session: String, block: String) async -> [String: ProgramStatus]? {
         let r: JSONObject
         do {

@@ -31,6 +31,21 @@ public final class InputActivity {
     /// True while some stream has input on its way.
     public var busy: Bool { pending.values.contains { $0.stream != nil } }
 
+    /// The same for one pane.
+    public func busy(in block: String) -> Bool { pending.values.contains { ($0.stream as? TerminalStream)?.blockID == block } }
+
+    /// Waits until what was typed in a pane has gone out, `limit` at most; `busy(in:)` tells whether it has.
+    public func settle(_ block: String, within limit: Duration) async {
+        guard busy(in: block) else { return }
+        let gone = Task { await idle() }
+        let late = Task {
+            try? await Task.sleep(for: limit)
+            gone.cancel()
+        }
+        await gone.value
+        late.cancel()
+    }
+
     /// A stream's input went out, or some came in.
     func set(_ stream: AnyObject, pending isPending: Bool) {
         if isPending {

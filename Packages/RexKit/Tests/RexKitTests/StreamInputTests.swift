@@ -525,6 +525,24 @@ final class StreamInputTests: XCTestCase {
         link.release()
     }
 
+    /// A reply waits for what was typed in its pane, a limited time, and not for another pane's.
+    func testSettleWaitsForThePanesInputUpToItsLimit() async {
+        let link = FakeLink()
+        let (s, _) = stream(link)
+        let activity = s.control.inputActivity
+        link.held = [Self.write]
+        s.send(text: "a")
+        XCTAssertTrue(activity.busy(in: s.blockID) && !activity.busy(in: "another"))
+        await activity.settle("another", within: .seconds(60))
+        await activity.settle(s.blockID, within: .milliseconds(20))
+        XCTAssertTrue(activity.busy(in: s.blockID), "the limit ends the wait")
+        let waiter = Task { @MainActor in await activity.settle(s.blockID, within: .seconds(60)) }
+        _ = await eventually { link.waitingCount == 1 }
+        link.release()
+        await waiter.value
+        XCTAssertFalse(activity.busy(in: s.blockID))
+    }
+
     func testStopDropsQueuedInputFromPending() async {
         let link = FakeLink(connected: false)
         let (s, _) = stream(link)
