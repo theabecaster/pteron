@@ -1346,18 +1346,18 @@ final class AppModel {
         Task { [bridge] in bridge.listen() }
     }
 
-    /// Enter or Interrupt from an agent's row, for the report its swipe showed (`RowAction`). Only
+    /// Enter or Interrupt from an agent's row, for the report its swipe showed (`AgentRowGuard`). Only
     /// over the computer's live connection. Says why when nothing was typed.
     func act(_ kind: WatchAction.Kind, on key: AgentKey, showing report: AgentReport, server: ServerConnection) async {
         let block = key.blockID, serial = server.connectionSerial
         let channel = LiveActionChannel(server) { [weak self, unowned server] in
-            RowAction.refusal(report, block: block, on: server, serial: serial, only: LaunchTab.autoOpen,
+            AgentRowGuard.refusal(report, block: block, on: server, serial: serial, only: LaunchTab.autoOpen,
                               onScreen: self?.isOnScreen(block, server) ?? false)
         }
         let target = report.target(server: server.id, session: key.sessionID, block: block)
         let answer = await actions.takeFromApp(WatchAction(id: UUID().uuidString, kind: kind, target: target),
                                                working: !report.waits, through: channel)
-        if let text = RowAction.notice(answer, connected: server.control.state == .connected, computer: server.config.name) {
+        if let text = AgentRowGuard.notice(answer, connected: server.control.state == .connected, computer: server.config.name) {
             Notice.shared.show(text, style: .neutral)
         }
     }

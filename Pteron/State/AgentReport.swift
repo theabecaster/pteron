@@ -47,7 +47,7 @@ struct AgentReport: Hashable {
 
 /// Enter and Interrupt from an agent's row, checked against the report the row showed.
 @MainActor
-enum RowAction {
+enum AgentRowGuard {
     /// Why an action for `report` may not be typed now: the agent moved on (`.refused`), or its
     /// pane can't be reached as it was shown (`.unsent`). Nil: it may.
     ///

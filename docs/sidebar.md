@@ -113,7 +113,7 @@ Sessions are what people look for, so their names are full contrast and semibold
     background. So an agent that asked, was answered and works again is another run, though its
     record reads the same. A working agent's words may change; its record and run may not.
   - The report is compared at the tap, after the status read and right before the write
-    (`RowAction.refusal`).
+    (`AgentRowGuard.refusal`).
   - Only the computer's live connection is used, never a short one, and only once every agent's
     state has been read on it. A pane on screen, the active one or another
     split, types through its stream, and gets nothing without it or while it catches up.

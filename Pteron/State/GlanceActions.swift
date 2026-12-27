@@ -279,7 +279,7 @@ final class GlanceActions {
 final class LiveActionChannel: ActionChannel {
     private let server: ServerConnection
     /// For an action from an agent's row: why it may not be typed now, nil when it may
-    /// (`RowAction.refusal`). Asked before and after the read, and right before the write, in
+    /// (`AgentRowGuard.refusal`). Asked before and after the read, and right before the write, in
     /// place of comparing the records: a working agent's words change all the time.
     private let refusal: (@MainActor () -> TerminalStream.Delivery?)?
     /// The pane's top record as `statuses` read it, which is what the action was allowed for,

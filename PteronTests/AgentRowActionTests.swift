@@ -50,7 +50,7 @@ import Testing
         func channel(_ report: AgentReport, serial: Int? = nil) -> LiveActionChannel {
             let serial = serial ?? server.connectionSerial
             return LiveActionChannel(server) { [server, only, onScreen] in
-                RowAction.refusal(report, block: AgentRowActionTests.block, on: server, serial: serial, only: only, onScreen: onScreen)
+                AgentRowGuard.refusal(report, block: AgentRowActionTests.block, on: server, serial: serial, only: only, onScreen: onScreen)
             }
         }
 
@@ -245,7 +245,7 @@ import Testing
     }
 
     @Test func whatIsSaidWhenNothingWasTyped() {
-        func said(_ a: GlanceActions.Answer, connected: Bool = true) -> String? { RowAction.notice(a, connected: connected, computer: "Desk") }
+        func said(_ a: GlanceActions.Answer, connected: Bool = true) -> String? { AgentRowGuard.notice(a, connected: connected, computer: "Desk") }
         #expect(said(.fresh(.sent)) == nil)
         #expect(said(.fresh(.changed)) == "Not sent. The agent has moved on.")
         #expect(said(.answered) == "Not sent again. This agent got a key a moment ago.")
