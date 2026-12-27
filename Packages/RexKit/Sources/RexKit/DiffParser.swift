@@ -1,0 +1,167 @@
+import Foundation
+
+/// One line of a file's diff, as the app shows it.
+public struct DiffLine: Equatable, Sendable {
+    public enum Kind: Sendable {
+        /// The `@@` line a group of changes starts with. `text` is the whole line.
+        case hunk
+        case context
+        case added
+        case removed
+        /// Git's note that the line above ends its file without a newline.
+        case noNewline
+    }
+
+    /// Lines longer than this (UTF-16 units) are shown cut.
+    public static let longest = 2000
+
+    public var kind: Kind
+    /// The line's number in the old file: context and removed lines.
+    public var old: Int?
+    /// The line's number in the new file: context and added lines.
+    public var new: Int?
+    /// The line without its mark and its line ending.
+    public var text: String
+    /// The line ends in CR LF. Kept apart, so a change of line endings alone can be told.
+    public var hasReturn: Bool
+    /// Only printable ASCII and tabs, so every character is one column wide.
+    public var isPlain: Bool
+    /// The text may not be what the file holds: it has a replacement character, which stands for
+    /// bytes that are no text, or the reply was cut inside this line.
+    public var isInexact: Bool
+
+    public init(kind: Kind, old: Int? = nil, new: Int? = nil, text: String, hasReturn: Bool = false, isInexact: Bool = false) {
+        self.kind = kind
+        self.old = old
+        self.new = new
+        self.text = text
+        self.hasReturn = hasReturn
+        isPlain = text.utf8.allSatisfy { $0 == 0x09 || (0x20...0x7e).contains($0) }
+        self.isInexact = isInexact || text.unicodeScalars.contains("\u{FFFD}")
+    }
+
+    /// Longer than the app shows.
+    public var isCut: Bool { text.utf16.count > Self.longest }
+
+    /// Whether a comment may be made on the line: only on code the user saw whole and as it is.
+    public var canComment: Bool {
+        switch kind {
+        case .hunk, .noNewline: false
+        case .context, .added, .removed: !isInexact && !isCut
+        }
+    }
+
+    /// The number the gutter and a comment give the line: the new file's, or a removed line's old one.
+    public var number: Int? { new ?? old }
+
+    /// The same line of code, wherever it stands now. An inexact line is never known to be the same.
+    func isSame(as other: DiffLine) -> Bool {
+        kind == other.kind && hasReturn == other.hasReturn && !isInexact && !other.isInexact && text == other.text
+            && text.utf8.elementsEqual(other.text.utf8)  // `==` also takes two spellings of é for one
+    }
+}
+
+/// A file's diff, read into lines.
+public struct ParsedDiff: Equatable, Sendable {
+    public var lines: [DiffLine]
+    /// False when the computer cut the patch: there is more than `lines` shows.
+    public var isComplete: Bool
+
+    public init(lines: [DiffLine], isComplete: Bool = true) {
+        self.lines = lines
+        self.isComplete = isComplete
+    }
+
+    /// The rows a selection takes that starts at row `anchor` and is dragged to `target`: up to the
+    /// first row that can't take a comment, so it stays inside one hunk. Nil when it can't start there.
+    public func rows(from anchor: Int, to target: Int) -> ClosedRange<Int>? {
+        guard lines.indices.contains(anchor), lines[anchor].canComment else { return nil }
+        let end = min(max(target, 0), lines.count - 1)
+        var last = anchor
+        for row in stride(from: anchor, through: end, by: end < anchor ? -1 : 1) {
+            if lines[row].canComment {
+                last = row
+            } else if lines[row].kind != .noNewline {
+                break
+            }
+        }
+        return min(anchor, last)...max(anchor, last)
+    }
+}
+
+/// Reads the patch text of one file, from its first `@@` on. It goes by the counts in the `@@`
+/// lines, so a source line that starts with `---` or `@@` is never taken for a header.
+public enum DiffParser {
+    /// Nil when the text is no patch or its counts don't add up: a diff is never guessed.
+    /// - Parameter truncated: the computer cut the patch, so its last hunk may be short.
+    public static func parse(_ patch: String, truncated: Bool = false) -> ParsedDiff? {
+        let bytes = Array(patch.utf8)
+        var lines: [DiffLine] = []
+        var old = 0, new = 0, oldLeft = 0, newLeft = 0
+        var at = 0
+        while at < bytes.count {
+            let end = bytes[at...].firstIndex(of: 0x0a) ?? bytes.count
+            let raw = bytes[at..<end]
+            let torn = truncated && end == bytes.count
+            at = end + 1
+
+            if raw.first == 0x5c {  // "\ No newline at end of file"
+                guard let above = lines.last?.kind, above != .hunk, above != .noNewline else { return nil }
+                lines.append(DiffLine(kind: .noNewline, text: "No newline at end of file"))
+                continue
+            }
+            if oldLeft == 0, newLeft == 0 {
+                guard let h = header(raw) else {
+                    if torn { break }
+                    return nil
+                }
+                (old, oldLeft, new, newLeft) = h
+                lines.append(DiffLine(kind: .hunk, text: String(decoding: raw, as: UTF8.self)))
+                continue
+            }
+            let kind: DiffLine.Kind
+            switch raw.first {
+            case 0x20, nil: kind = .context
+            case 0x2b: kind = .added
+            case 0x2d: kind = .removed
+            default: return nil
+            }
+            if torn, raw.isEmpty { break }
+            let takesOld = kind != .added, takesNew = kind != .removed
+            guard !takesOld || oldLeft > 0, !takesNew || newLeft > 0 else { return nil }
+            var body = raw.dropFirst()
+            let hasReturn = body.last == 0x0d
+            if hasReturn { body.removeLast() }
+            lines.append(DiffLine(kind: kind, old: takesOld ? old : nil, new: takesNew ? new : nil,
+                                  text: String(decoding: body, as: UTF8.self), hasReturn: hasReturn, isInexact: torn))
+            if takesOld { old += 1; oldLeft -= 1 }
+            if takesNew { new += 1; newLeft -= 1 }
+        }
+        guard truncated || (oldLeft == 0 && newLeft == 0) else { return nil }
+        return ParsedDiff(lines: lines, isComplete: !truncated)
+    }
+
+    /// `@@ -12,3 +14,4 @@ func load()`: where each side starts and how many lines it has.
+    private static func header(_ raw: ArraySlice<UInt8>) -> (Int, Int, Int, Int)? {
+        var rest = raw
+        func take(_ text: StaticString) -> Bool {
+            let want = UnsafeBufferPointer(start: text.utf8Start, count: text.utf8CodeUnitCount)
+            guard rest.starts(with: want) else { return false }
+            rest = rest.dropFirst(want.count)
+            return true
+        }
+        func number() -> Int? {
+            let digits = rest.prefix { (0x30...0x39).contains($0) }
+            guard (1...9).contains(digits.count) else { return nil }
+            rest = rest.dropFirst(digits.count)
+            return digits.reduce(0) { $0 * 10 + Int($1 - 0x30) }
+        }
+        func side() -> (Int, Int)? {
+            guard let start = number() else { return nil }
+            guard take(",") else { return (start, 1) }
+            return number().map { (start, $0) }
+        }
+        guard take("@@ -"), let a = side(), take(" +"), let b = side(), take(" @@"), a.1 + b.1 > 0 else { return nil }
+        return (a.0, a.1, b.0, b.1)
+    }
+}
