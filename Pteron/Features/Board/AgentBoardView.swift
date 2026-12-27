@@ -255,7 +255,6 @@ private struct BoardTile: View {
         .buttonStyle(BoardTileStyle())
         // Last known, not current: dimmed like a down machine's rows in the sidebar.
         .opacity(tile.stale ? 0.45 : 1)
-        .accessibilityElement(children: .ignore)
         .accessibilityLabel(([agent.name, agent.stateText.lowercased(), agent.place, tile.machineName ?? ""]
             + (tile.stale ? ["last known"] : [])).filter { !$0.isEmpty }.joined(separator: ", "))
         .accessibilityValue(agent.message ?? "")
@@ -466,7 +465,6 @@ private struct MoreTile: View {
             .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
         .buttonStyle(BoardTileStyle())
-        .accessibilityElement(children: .ignore)
         .accessibilityLabel(count == 1 ? "1 more agent" : "\(count) more agents")
         .accessibilityHint("Lists every agent.")
     }
