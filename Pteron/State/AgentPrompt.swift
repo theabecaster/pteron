@@ -93,6 +93,74 @@ struct AgentPrompt: Equatable, Sendable {
         return !pasted.isEmpty && rest.isEmpty && Self.plain(typed) == pasted
     }
 
+    /// Text left half typed in the agent's main field, which a reply may clear.
+    struct HalfTyped: Equatable, Sendable {
+        /// Its rows as drawn, without the field's mark.
+        var text: String
+        /// Enough of Ctrl-U to empty the field: one press for what a row holds and one for its line
+        /// end. In an empty field a press does nothing.
+        var keys: String
+
+        /// `other` is what is left of this text, or all of it: nobody typed anything new.
+        func begins(with other: HalfTyped) -> Bool { AgentPrompt.plain(text).hasPrefix(AgentPrompt.plain(other.text)) }
+    }
+
+    /// The most rows that are cleared. Claude Code ignores 64 presses in one write, as if they were
+    /// a paste, and takes 48.
+    static let clearableRows = 16
+
+    /// The text in the agent's field, where that is surely its main one, with all of the text on
+    /// the screen and the cursor at its end. Nil for all else. The hint that tells the main field
+    /// from a side conversation, another agent or a new session is gone once something is typed, so
+    /// here the rows around the field must tell, and what isn't known there counts as another one.
+    static func halfTyped(_ screen: ScreenRows, of agent: AgentKind) -> HalfTyped? {
+        guard screen.rows.indices.contains(screen.row), isBlank(screen.after) else { return nil }
+        let first: Int? = switch agent {
+        case .claude: claudeMain(screen)
+        case .codex: codexMain(screen)
+        default: nil
+        }
+        guard let first, screen.row - first < clearableRows else { return nil }
+        // The cursor may stand in a row that is trimmed shorter than where it is.
+        let text = (screen.rows[first..<screen.row] + [screen.before]).joined(separator: "\n").dropFirst()
+        // In a further row there is at least a line end.
+        guard screen.row > first || !text.allSatisfy(\.isWhitespace) else { return nil }
+        return HalfTyped(text: String(text), keys: String(repeating: "\u{15}", count: 2 * (screen.row - first + 1)))
+    }
+
+    /// The first row of Claude Code's main field. The rule above it carries a name for a subagent's
+    /// field, and also for a session the person named: then the list below must show "main" as the
+    /// one on screen. The field for a new session has no mode that is "on" below it.
+    private static func claudeMain(_ screen: ScreenRows) -> Int? {
+        guard let field = claude(screen), field.last == screen.row else { return nil }
+        let below = screen.rows[(field.last + 2)...].map { $0.trimmingCharacters(in: .whitespaces) }
+        guard screen.rows[field.first - 1].trimmingCharacters(in: .whitespaces).allSatisfy({ $0 == "─" })
+                || below.contains(where: { $0.hasPrefix("⏺ main") }),
+              below.contains(where: { $0.prefixMatch(of: /(-- INSERT -- )?(⏵⏵|⏸) [a-z ]+ on( |$)/) != nil }),
+              !below.contains(where: { $0.hasPrefix("◯ main") || $0.contains("esc to stop") || $0.contains("· enter to ") })
+        else { return nil }
+        return field.first
+    }
+
+    /// The first row of Codex's main field. Below it stand an empty row, the status line and, as the
+    /// screen's last row, the hints, where a side conversation says so if it has the room. Where it
+    /// has not, the status line still ends with the name of the agent on screen.
+    private static func codexMain(_ screen: ScreenRows) -> Int? {
+        let rows = screen.rows, row = screen.row
+        guard let first = rows[...row].lastIndex(where: { begins($0, with: "›") }),
+              rows[first...row].dropFirst().allSatisfy({ isBlank($0) || isIndented($0) }),
+              // An arrow at the edge says that there is more text above. Where a side conversation has
+              // a column of its own, the line between the two stands in every row, so none is blank.
+              !rows[first].hasSuffix("↑"), row + 3 < rows.count, isBlank(rows[row + 1]) else { return nil }
+        let status = rows[(row + 2)..<(rows.count - 1)].map { $0.trimmingCharacters(in: .whitespaces) }
+        let hints = rows[rows.count - 1].trimmingCharacters(in: .whitespaces)
+        guard status.allSatisfy({ !$0.isEmpty && !$0.contains("enter ") && !$0.contains("esc ") }),
+              hints.wholeMatch(of: /(\S+ for side)?\s*(⚠ \d+( warnings?)?( · \S+( to view)?)?)?/) != nil else { return nil }
+        let line = status.joined(separator: " "), name = line.components(separatedBy: " · ").last ?? ""
+        guard !line.hasSuffix("…"), !name.hasPrefix("Agent"), !name.hasPrefix("`"), !name.hasSuffix("]") || name == "Main [default]" else { return nil }
+        return first
+    }
+
     /// Without the spaces and line ends a field adds or drops when it wraps.
     private static func plain(_ text: String) -> String {
         String(String.UnicodeScalarView(text.unicodeScalars.filter { !$0.properties.isWhitespace }))
