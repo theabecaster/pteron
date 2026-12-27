@@ -41,6 +41,8 @@ struct RunActionCard: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 VStack(alignment: .leading, spacing: 8) { words(theme) }
+                    // Not on the buttons: a filled one has words of its own color.
+                    .foregroundStyle(theme.fg)
                 VStack(spacing: 4) { buttons(theme) }
             }
             .padding(.horizontal, 24)
@@ -50,7 +52,6 @@ struct RunActionCard: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .background(theme.chrome.sidebar.ignoresSafeArea())
-        .foregroundStyle(theme.fg)
         .tint(theme.accent)
         .preferredColorScheme(theme.isDark ? .dark : .light)
         .presentationDetents([.height(height)])
