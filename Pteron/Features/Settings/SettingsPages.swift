@@ -108,10 +108,10 @@ struct AppearancePage: View {
         SettingsList(theme: theme) {
             Section {
                 NavigationLink(value: SettingsPage.darkTheme) {
-                    LabeledContent("Dark Theme", value: ThemeStore.theme(p.darkThemeID).name)
+                    LabeledContent("Dark Theme", value: p.theme(id: p.darkThemeID).name)
                 }
                 NavigationLink(value: SettingsPage.lightTheme) {
-                    LabeledContent("Light Theme", value: ThemeStore.theme(p.lightThemeID).name)
+                    LabeledContent("Light Theme", value: p.theme(id: p.lightThemeID).name)
                 }
                 Stepper(value: $p.fontSize, in: Prefs.fontSizes, step: 1) {
                     LabeledContent("Text Size", value: "\(p.fontSize.formatted()) pt")
@@ -119,7 +119,7 @@ struct AppearancePage: View {
                 .accessibilityValue("\(p.fontSize.formatted()) points")
                 Text("~/agents $ git log --oneline")
                     .font(Font(RexFont.ui(p.fontSize)))
-                    .foregroundStyle(theme.fg)
+                    .foregroundStyle(Color(hex: theme.foreground))
                     .lineLimit(1)
                     .padding(.horizontal, 10)
                     .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)

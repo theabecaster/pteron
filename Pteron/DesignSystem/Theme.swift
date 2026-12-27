@@ -3,7 +3,7 @@ import os
 import SwiftUI
 import UIKit
 
-struct TermTheme: Identifiable, Decodable, Equatable {
+struct TermTheme: Identifiable, Codable, Equatable {
     var id: String
     var name: String
     var appearance: String
@@ -12,14 +12,34 @@ struct TermTheme: Identifiable, Decodable, Equatable {
     var cursor: String
     var selectionBackground: String
     var ansi: [String]
+    /// The interface's colors in a theme the user added (`ThemeImport`). Nil for Rex's own themes,
+    /// whose terminal colors serve the interface too.
+    var interface: Interface?
+
+    /// What the interface draws with where a file's own colors may not be readable. The terminal
+    /// always keeps the file's.
+    struct Interface: Codable, Equatable {
+        var text: String
+        var accent: String
+        /// What a selected row and a status chip lean toward from the background.
+        var wash: String
+    }
+
+    /// How the id of a theme the user added starts.
+    static let ownPrefix = "own-"
+    var isOwn: Bool { id.hasPrefix(Self.ownPrefix) }
+
+    var interfaceText: String { interface?.text ?? foreground }
+    var interfaceAccent: String { interface?.accent ?? cursor }
 
     var isDark: Bool { appearance != "light" }
     var bg: Color { Color(hex: background) }
-    var fg: Color { Color(hex: foreground) }
-    var accent: Color { Color(hex: cursor) }
+    var fg: Color { Color(hex: interfaceText) }
+    var accent: Color { Color(hex: interfaceAccent) }
     var uiBG: UIColor { UIColor(hex: background) }
-    var uiFG: UIColor { UIColor(hex: foreground) }
-    var uiCursor: UIColor { UIColor(hex: cursor) }
+    var uiFG: UIColor { UIColor(hex: interfaceText) }
+    var uiCursor: UIColor { UIColor(hex: interfaceAccent) }
+    var uiWash: UIColor { UIColor(hex: interface?.wash ?? foreground) }
     var uiSelection: UIColor { UIColor(hex: selectionBackground).withAlphaComponent(0.55) }
 
     func ansiColor(_ i: Int) -> Color { Color(hex: ansi[safe: i] ?? foreground) }
@@ -31,7 +51,7 @@ struct TermTheme: Identifiable, Decodable, Equatable {
         let theme: TermTheme
         var sidebar: Color { theme.bg.mix(with: theme.isDark ? .black : .white, by: theme.isDark ? 0.18 : 0.04) }
         var canvas: Color { theme.bg.mix(with: theme.isDark ? .black : .white, by: theme.isDark ? 0.28 : 0.08) }
-        var rowSelected: Color { theme.fg.opacity(GlancePalette.Mix.rowSelected(dark: theme.isDark)) }
+        var rowSelected: Color { Color(uiColor: theme.uiWash).opacity(GlancePalette.Mix.rowSelected(dark: theme.isDark)) }
         /// Quiet text, readable in every theme (`TextContrast`).
         var secondary: Color { Color(uiColor: uiSecondary) }
         /// The quietest text and the glyphs beside it.
@@ -62,7 +82,7 @@ private struct QuietColors: Sendable {
     private static let made = OSAllocatedUnfairLock(initialState: [Key: QuietColors]())
 
     static func of(_ theme: TermTheme) -> QuietColors {
-        let key = Key(bg: theme.background, fg: theme.foreground, appearance: theme.appearance)
+        let key = Key(bg: theme.background, fg: theme.interfaceText, appearance: theme.appearance)
         return made.withLock { all in
             if let known = all[key] { return known }
             let new = QuietColors(theme)
@@ -72,8 +92,8 @@ private struct QuietColors: Sendable {
     }
 
     private init(_ theme: TermTheme) {
-        let normal = TextContrast(bg: theme.background, fg: theme.foreground, dark: theme.isDark)
-        let more = TextContrast(bg: theme.background, fg: theme.foreground, dark: theme.isDark, increased: true)
+        let normal = TextContrast(bg: theme.background, fg: theme.interfaceText, dark: theme.isDark)
+        let more = TextContrast(bg: theme.background, fg: theme.interfaceText, dark: theme.isDark, increased: true)
         let fg = theme.uiFG
         func color(_ opacity: Double, _ increased: Double) -> UIColor {
             let plain = fg.withAlphaComponent(opacity), strong = fg.withAlphaComponent(increased)

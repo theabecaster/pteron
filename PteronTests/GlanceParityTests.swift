@@ -34,7 +34,9 @@ import Testing
         #expect(ThemeStore.all.count > 1)
         #expect(ThemeStore.all.contains { $0.isDark } && ThemeStore.all.contains { !$0.isDark })
         let p = try prefs()
-        for theme in ThemeStore.all {
+        let own = try ThemeImportTests.fixtures()
+        for theme in own { try p.addTheme(theme) }
+        for theme in ThemeStore.all + own {
             for slot in [ColorScheme.dark, .light] {
                 if slot == .dark { p.darkThemeID = theme.id } else { p.lightThemeID = theme.id }
                 let colors = GlanceColors.pick(GlanceSource.palette(p), system: slot)
@@ -53,14 +55,14 @@ import Testing
 
     /// Quiet text is readable in every theme on everything the app draws it on, stays quieter
     /// than the text it stands beside, and goes up with Increase Contrast.
-    @Test func quietTextIsReadableInEveryTheme() {
+    @Test func quietTextIsReadableInEveryTheme() throws {
         func rgb(_ c: Color, high: Bool = false) -> (color: TextContrast.RGB, alpha: Double) {
             let traits = UITraitCollection(accessibilityContrast: high ? .high : .normal)
             var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
             UIColor(c).resolvedColor(with: traits).getRed(&r, green: &g, blue: &b, alpha: &a)
             return ((Double(r), Double(g), Double(b)), Double(a))
         }
-        for theme in ThemeStore.all {
+        for theme in try ThemeStore.all + ThemeImportTests.fixtures() {
             let chrome = theme.chrome
             let row = rgb(chrome.rowSelected)
             for (name, ground) in [("terminal", theme.bg), ("sidebar", chrome.sidebar), ("canvas", chrome.canvas)] {
