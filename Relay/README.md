@@ -363,12 +363,13 @@ name there stands for itself alone, and `*` for anything.
 **When the proxy doesn't work.** Beacons up to 0.9.0 ignored proxies, so a computer with a stale
 setting got its pushes. It still does: when a connection through the proxy fails before the
 request began (the proxy can't be reached, refuses, asks for another login, answers nonsense, or
-nobody vouches for the server behind it), the same request tries once directly. The first way gets
-5 s from its first packet to the end of the TLS handshake, half of a push's 10 s; one that a
-caller with less time gave up on after 2 s counts as failed too. For the next 15 minutes the
-direct way goes first, and the proxy second; the proxy is back in front as soon as the direct way
-fails, when the setting changes, or when the time is up. A proxy that works but needs more than
-those 5 s stays second, where it has all the time that is left. So a request goes at most two ways, with
+nobody vouches for the server behind it), the same request tries once directly. After 5 s without
+a finished TLS handshake, half of a push's 10 s, the direct way starts too, and the proxy goes on
+beside it: the first connection made counts, so a proxy that is only slow is not cut off. A proxy
+that lost to the direct way, or that a caller with less time gave up on after 2 s, is left alone
+for the next 15 minutes: the direct way goes first then, and the proxy starts when that has
+failed or taken 5 s. The proxy is back in front as soon as the direct way fails or takes that
+long, when the setting changes, or when the time is up. So a request goes at most two ways, with
 one connection more when the certificates are read (below), and what follows a failure (a held
 question's wait, the update check's schedule) is what it always was. Going directly gives nothing
 away that Beacon did not send that way before, and a network that forbids it refuses it. A proxy

@@ -574,55 +574,71 @@ impl Outbound {
         TcpStream::connect(&resolve(&proxy.host, proxy.port).await?[..]).await
     }
 
-    /// TLS to `host`, through the proxy when there is one for it.
+    /// TLS to `host`, through the proxy when there is one for it. The proxy goes first, or the
+    /// direct way while the proxy is noted as `failed`. The other way starts when the first
+    /// failed or took `first_way`; the first goes on beside it, since it may only be slow, and
+    /// the first connection made is the one that counts.
     pub async fn connect(&self, host: &str, port: u16, alpn: &[u8]) -> Result<Tls, String> {
         let Some(proxy) = self.proxy_for(host, port).await else {
             return self.direct(host, port, alpn).await;
         };
-        let first = |next| Trying { failed: &self.failed, next, since: Instant::now(), over: false };
-        let late = |_| Err(format!("no answer in {} s", self.first_way.as_secs()));
+        let note = |failed: bool| *locked(&self.failed) = failed.then(|| (proxy.clone(), Instant::now()));
         let held = locked(&self.failed).as_ref().is_some_and(|(p, at)| *p == proxy && at.elapsed() < HOLD);
-        if held {
-            let mut trying = first(None);
-            let tried = tokio::time::timeout(self.first_way, self.direct(host, port, alpn)).await.unwrap_or_else(late);
-            trying.over = true;
-            let first = match tried {
-                Ok(tls) => return Ok(tls),
-                Err(e) => e,
-            };
-            let began = Instant::now();
-            let through = self.through(&proxy, host, port, alpn).await;
-            // A proxy that works but needs more than the first way gets stays second.
-            let slow = through.is_ok() && began.elapsed() >= self.first_way;
-            *locked(&self.failed) = slow.then(|| (proxy.clone(), Instant::now()));
-            let tls = through.map_err(|e| format!("{first}; through the proxy: {e}"))?;
-            self.say(proxy.from, format!("connecting through the proxy from {}", proxy.from));
-            return Ok(tls);
+        let does_not_work = |why: &str| self.say(proxy.from, format!("the proxy from {} does not work ({why}): trying without it", proxy.from));
+        let next = (!held).then(|| (proxy.clone(), Instant::now()));
+        let mut trying = Trying { failed: &self.failed, next, since: Instant::now(), over: false };
+
+        let (direct, through) = (self.direct(host, port, alpn), self.through(&proxy, host, port, alpn));
+        let first_way = tokio::time::sleep(self.first_way);
+        tokio::pin!(direct, through, first_way);
+        // Why a way failed, once it did, and whether both were started.
+        let (mut no_direct, mut no_proxy) = (None, None);
+        let mut both = false;
+        loop {
+            // One is always enabled: `first_way` until both were started, and from then on each
+            // way that has not failed, of which there is one or the loop ended.
+            tokio::select! {
+                biased;
+                tls = &mut direct, if no_direct.is_none() && (held || both) => match tls {
+                    Ok(tls) => {
+                        trying.over = true;
+                        if both {
+                            note(true);
+                        }
+                        if !held {
+                            does_not_work(no_proxy.as_deref().unwrap_or(&format!("no answer in {} s", self.first_way.as_secs())));
+                        }
+                        return Ok(tls);
+                    }
+                    Err(e) => no_direct = Some(e),
+                },
+                tls = &mut through, if no_proxy.is_none() && (!held || both) => match tls {
+                    Ok(tls) => {
+                        trying.over = true;
+                        note(false);
+                        self.say(proxy.from, format!("connecting through the proxy from {}", proxy.from));
+                        return Ok(tls);
+                    }
+                    Err(e) => no_proxy = Some(e),
+                },
+                () = &mut first_way, if !both => {}
+            }
+            if let (Some(direct), Some(proxy)) = (&no_direct, &no_proxy) {
+                // The next request has both ways again, the proxy first.
+                note(false);
+                if !held {
+                    does_not_work(proxy);
+                }
+                return Err(format!("{direct}; through the proxy: {proxy}"));
+            }
+            if !both {
+                both = true;
+                trying.over = true;
+                // Noted before the second way: a caller that gives up in the middle of it
+                // starts with that one next time.
+                note(!held);
+            }
         }
-        let mut trying = first(Some((proxy.clone(), Instant::now())));
-        let tried = tokio::time::timeout(self.first_way, self.through(&proxy, host, port, alpn)).await;
-        trying.over = true;
-        let slow = tried.is_err();
-        let first = match tried.unwrap_or_else(late) {
-            Ok(tls) => {
-                *locked(&self.failed) = None;
-                self.say(proxy.from, format!("connecting through the proxy from {}", proxy.from));
-                return Ok(tls);
-            }
-            Err(e) => e,
-        };
-        self.say(proxy.from, format!("the proxy from {} does not work ({first}): trying without it", proxy.from));
-        // Noted before the second try: a caller that gives up in the middle of it starts with
-        // the direct way next time.
-        *locked(&self.failed) = Some((proxy, Instant::now()));
-        self.direct(host, port, alpn).await.map_err(|e| {
-            // Neither way worked. One that was only slow comes second the next time, with all
-            // the time that is left.
-            if !slow {
-                *locked(&self.failed) = None;
-            }
-            format!("{e}; through the proxy: {first}")
-        })
     }
 
     /// Logs `text` unless it was the last thing said about the setting `from`.
@@ -941,11 +957,49 @@ mod tests {
     async fn a_slow_proxy_that_is_the_only_way_gets_the_time_it_needs() {
         let ca = Authority::new();
         let (port, _) = proxy(Does::Late(Duration::from_millis(600), ca.serve(HOST).await)).await;
-        let mut out = beacon(format!("http://127.0.0.1:{port}"), Some(&ca), &[(HOST, closed().await)]);
+        // The direct way is refused at once, or nobody answers there.
+        let (silent, _) = proxy(Does::Nothing).await;
+        for direct in [closed().await, SocketAddr::from(([127, 0, 0, 1], silent))] {
+            let mut out = beacon(format!("http://127.0.0.1:{port}"), Some(&ca), &[(HOST, direct)]);
+            out.first_way = Duration::from_millis(300);
+            // Once before, so that the certificates are read.
+            assert_eq!(ask(&out).await.unwrap(), "hello");
+            for _ in 0..3 {
+                let began = Instant::now();
+                assert_eq!(ask(&out).await.unwrap(), "hello");
+                assert!(began.elapsed() < Duration::from_millis(850), "it goes on while the other way is tried");
+                assert!(locked(&out.failed).is_none());
+            }
+            // Left alone since an earlier failure, it is second, and in front again after that.
+            let settings = out.settings().await;
+            *locked(&out.failed) = Some((settings.proxy.clone().unwrap(), Instant::now()));
+            assert_eq!(ask(&out).await.unwrap(), "hello");
+            assert!(locked(&out.failed).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_slow_direct_way_is_not_given_up_for_a_proxy_that_does_not_work() {
+        let ca = Authority::new();
+        let (port, _) = proxy(Does::Nothing).await;
+        // It listens, but its answers come late: a stand-in for a slow line.
+        let server = ca.serve(HOST).await;
+        let slow = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = slow.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut io, _)) = slow.accept().await {
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(600)).await;
+                    let mut to = TcpStream::connect(server).await.unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut io, &mut to).await;
+                });
+            }
+        });
+        let mut out = beacon(format!("http://127.0.0.1:{port}"), Some(&ca), &[(HOST, at)]);
         out.first_way = Duration::from_millis(300);
-        assert!(ask(&out).await.is_err());
         for _ in 0..3 {
             assert_eq!(ask(&out).await.unwrap(), "hello");
+            assert!(locked(&out.failed).is_some(), "the direct way stays in front");
         }
     }
 
