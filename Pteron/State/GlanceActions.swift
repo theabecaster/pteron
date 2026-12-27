@@ -310,7 +310,8 @@ final class GlanceActions {
     /// `mayWrite` is asked before each write; `leaving` is called as the text leaves, and `found` with
     /// the agent, once it is known to be the one that reported the result.
     func reply(_ text: String, id: String, to target: WatchAction.Target, mayWrite: @escaping @MainActor () -> Bool,
-               leaving: @escaping @MainActor () -> Void, found: @escaping @MainActor (FrontProgram) -> Void) async -> ReplyEnd {
+               leaving: @escaping @MainActor () -> Void,
+               found: @escaping @MainActor (FrontProgram) -> Void = { _ in }) async -> ReplyEnd {
         var end: ReplyEnd?
         let answer = await once(id, for: target) {
             let e = await self.runReply(text, to: target, mayWrite: mayWrite, leaving: leaving, found: found)
