@@ -105,7 +105,8 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   documents), the launch art and its outline, the glyph, and `make-launch-art.swift`, which
   writes the launch image and `Pteron/App/LaunchArt.swift` from them.
 - `scripts/`: `check-brand.sh` (no earlier product name outside the places that must keep
-  one), the Ghostty build and checks, the benchmark (`bench/`), release through a build Mac.
+  one), the Ghostty build and checks, the benchmark (`bench/`), the App Store art (`store/`;
+  docs/release.md, Store art), release through a build Mac.
 - Glossary: Rex's *window* is a tab in the UI, *block* is a pane. Code keeps Rex's names
   (`WindowInfo`, `blockID`) to match the server's `/llms.txt`; user-facing text says tab and pane.
 
