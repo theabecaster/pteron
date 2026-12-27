@@ -2,16 +2,52 @@ import Foundation
 
 /// What waits in a pane's Compose until the person sends it.
 struct ComposeDraft: Codable, Equatable, Sendable {
+    /// The most files one draft holds, and the most all drafts' files weigh (`Prefs`, Fixed choices).
+    static let fileLimit = 10
+    static let bytesLimit: Int64 = 200_000_000
+
     var text = ""
+    var files: [DraftFile] = []
     /// When the person or something they asked for last changed it.
     var edited = Date.distantPast
 
-    var isEmpty: Bool { text.isEmpty }
+    var isEmpty: Bool { text.isEmpty && files.isEmpty }
 
     /// Puts `other` behind this one, as one draft. Nothing of either is changed or left out.
     mutating func append(_ other: ComposeDraft) {
         if !other.text.isEmpty { text += DraftInsert.suffix(for: [.text(other.text)], after: text) }
+        files += other.files
         edited = max(edited, other.edited)
+    }
+}
+
+/// A file in a draft: a copy in the drafts' folder, kept until the message has left.
+struct DraftFile: Codable, Equatable, Identifiable, Sendable {
+    /// Names the folder of its own that the copy is in. Another copy (`ImagePrep`) is another id.
+    var id: UUID
+    var name: String
+    var size: Int64
+    /// It is what goes: an image without its location, in a form agents read.
+    var prepared = false
+    /// Its location couldn't be removed, and the person hasn't said that it may go anyway.
+    var locationKept = false
+    /// Where it is on the pane's computer, and since when.
+    var remotePath: String?
+    var uploadedAt: Date?
+
+    /// The computer cleans the folder uploads go into, so an old one is uploaded again.
+    static let uploadLife: TimeInterval = 12 * 3600
+
+    func isUploaded(at now: Date) -> Bool {
+        guard remotePath != nil, let uploadedAt else { return false }
+        return now.timeIntervalSince(uploadedAt) < Self.uploadLife
+    }
+}
+
+extension DraftFile {
+    init?(_ copy: StagedFile) {
+        guard let id = UUID(uuidString: copy.url.deletingLastPathComponent().lastPathComponent) else { return nil }
+        self.init(id: id, name: copy.name, size: copy.size)
     }
 }
 
@@ -21,6 +57,8 @@ enum DraftPiece: Equatable, Sendable {
     case text(String)
     /// Text to answer, cleaned already: each line gets "> ".
     case quote(String)
+    /// A copy the app owns; the draft takes it over.
+    case file(StagedFile)
 }
 
 /// One thing to add. The same item is added once, however often it is handed over.
@@ -43,6 +81,9 @@ enum DraftInsert {
                 // The blank line after it is where the answer goes.
                 body = text.split(separator: "\n", omittingEmptySubsequences: false)
                     .map { $0.isEmpty ? ">" : "> " + $0 }.joined(separator: "\n") + "\n\n"
+            case .file:
+                // Files are never part of the text: their paths join it as it is sent.
+                continue
             }
             guard !body.isEmpty else { continue }
             out += gap(after: out.isEmpty ? existing : out) + body

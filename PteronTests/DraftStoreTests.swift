@@ -127,6 +127,67 @@ struct DraftStoreTests {
         #expect(second.slots.slot(for: key).text == "saved")
     }
 
+    // MARK: Files
+
+    private func file(_ name: String, _ text: String = "x") throws -> StagedFile {
+        try FileStaging.stage(data: Data(text.utf8), as: name)
+    }
+
+    private func onDisk() -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("files").path)) ?? []).sorted()
+    }
+
+    /// The copy lives as long as a draft, or a message on its way, needs it.
+    @Test func aFileOutlivesTheAppAndGoesWithItsMessage() async throws {
+        defer { clean() }
+        let first = await relaunched(), shot = try file("a b.txt")
+        #expect(first.add(DraftItem(pieces: [.text("look"), .file(shot)]), to: key, show: .quietly))
+        #expect(!FileManager.default.fileExists(atPath: shot.url.path), "taken over")
+        await first.flush()
+        let second = await relaunched(), slot = second.slots.slot(for: key)
+        #expect(slot.draft.files.map(\.name) == ["a b.txt"])
+        #expect(try String(contentsOf: slot.url(of: slot.draft.files[0]), encoding: .utf8) == "x")
+        let message = slot.startSend()
+        await second.flush()
+        #expect(onDisk().count == 1, "on its way: it may come back")
+        #expect(slot.sendEnded(message, .unsent) && slot.draft.files.count == 1)
+        _ = slot.sendEnded(slot.startSend(), .delivered)
+        await second.flush()
+        #expect(onDisk().isEmpty)
+    }
+
+    /// What a killed run left goes at the next launch; what a list set aside may name stays.
+    @Test func filesNoDraftNamesGoAtLaunch() async throws {
+        defer { clean() }
+        let first = await relaunched()
+        first.add(DraftItem(pieces: [.file(try file("kept"))]), to: key, show: .quietly)
+        await first.flush()
+        let kept = onDisk()
+        _ = try FileStaging.stage(data: Data(), as: "left", in: folder.appendingPathComponent("files"))
+        try await Task.sleep(for: .milliseconds(20))
+        _ = await relaunched()
+        #expect(onDisk() == kept)
+        try Data("{ damaged".utf8).write(to: folder.appendingPathComponent("drafts.json"))
+        _ = await relaunched()
+        #expect(onDisk() == kept)
+    }
+
+    /// Over a limit nothing is added, and the files are still the caller's.
+    @Test func tooManyFilesAddNothing() async throws {
+        defer { clean() }
+        let app = await relaunched(), slot = app.slots.slot(for: key)
+        let ten = try (0..<10).map { DraftPiece.file(try file("\($0)")) }
+        #expect(app.add(DraftItem(pieces: ten), to: key, show: .quietly))
+        let more = try file("more")
+        #expect(!app.add(DraftItem(pieces: [.text("t"), .file(more)]), to: key, show: .quietly))
+        #expect(slot.draft.files.count == 10 && slot.text.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: more.url.path))
+        let big = StagedFile(url: more.url, name: "big", size: ComposeDraft.bytesLimit)
+        let other = TerminalHostPool.Key(server: key.server, session: "s", block: "c")
+        #expect(!app.add(DraftItem(pieces: [.file(big)]), to: other, show: .quietly))
+        FileStaging.discard([more])
+    }
+
     @Test func theSampleComputersDraftsAreNotSaved() async {
         defer { clean() }
         let app = await relaunched()

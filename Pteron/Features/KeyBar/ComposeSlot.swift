@@ -34,6 +34,24 @@ final class ComposeSlot {
         }
     }
 
+    /// The folder the files are in, each in one of its own named by its id.
+    var folder = FileStaging.outgoing
+
+    func url(of file: DraftFile) -> URL {
+        folder.appendingPathComponent(file.id.uuidString, isDirectory: true).appendingPathComponent(file.name)
+    }
+
+    /// Changes one of the draft's files, if it is still in it.
+    func change(file id: UUID, _ body: (inout DraftFile) -> Void) {
+        guard let i = draft.files.firstIndex(where: { $0.id == id }) else { return }
+        body(&draft.files[i])
+    }
+
+    func remove(file id: UUID) { draft.files.removeAll { $0.id == id } }
+
+    /// Every file it still needs, those of messages on their way too.
+    var files: [DraftFile] { draft.files + unsent.files + sending.flatMap(\.files) }
+
     /// Something waits to be sent.
     var hasDraft: Bool { !draft.isEmpty || !unsent.isEmpty }
 
@@ -92,6 +110,14 @@ final class ComposeSlot {
 @MainActor
 final class ComposeSlots {
     private var slots: [TerminalHostPool.Key: ComposeSlot] = [:]
+    /// Where the drafts' files are.
+    let folder: URL
+
+    init(folder: URL = FileStaging.outgoing) { self.folder = folder }
+
+    /// Every file a draft still needs.
+    var files: [DraftFile] { slots.values.flatMap(\.files) }
+
     /// A draft, or where it belongs, changed.
     var changed: (() -> Void)?
 
@@ -104,6 +130,7 @@ final class ComposeSlots {
             if let s = slots[key] { return s }
         }
         let s = ComposeSlot()
+        s.folder = folder
         s.toSave = { [weak self] in self?.changed?() }
         slots[key] = s
         return s

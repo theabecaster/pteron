@@ -993,6 +993,24 @@ and paths stay as typed. Only a tap on ✎ opens it.
   nothing to it.
 - **A draft waiting in a closed compose** shows as ✎ in the accent color (VoiceOver: "Draft").
   Nothing is drawn on the pane.
+- **Files in a draft** show as one capsule between + and ↑: `shot.png` or `3 files`, how far their
+  upload is, then ✕ (Remove; a menu of names when there are several). The one-row card shows a
+  paperclip with their number instead, with the same as a menu. While compose is open and the
+  computer is online, `DraftUploader` prepares each file as any file sent from here (`ImagePrep`,
+  the copies stay in the drafts' folder), then uploads it through an fs block of its own into a new
+  folder under `/tmp`, one file at a time, with no notice and without keeping + busy. ↑ is off
+  until every file is there. Nothing is ever sent because an upload ended.
+  - **What waits for a tap**, on the capsule: `Try Again` after a failure; `Send with Location…` for
+    an image whose location couldn't be removed, which isn't uploaded before the answer;
+    `Upload 31 MB on Cellular` above 25 MB; and `Insert shot.png` where the computer has no fs
+    block for it (Windows, another host's pane, an older Rex): that sends the file as + does, which
+    types its path into the pane, and it leaves the draft once it is there.
+  - **Send** writes the text, an empty line, then one path a line, escaped for a shell and as it is
+    elsewhere (`PathInsert`), with no space at the end. With ssh, tmux or a container in front, or
+    on Windows, nothing is sent: a notice offers Copy Path and the draft stays. A program that
+    didn't ask for text is asked about first.
+  - An upload older than 12 hours is made again, because the computer cleans `/tmp`. The copy here
+    goes once the message has left. Limits: 10 files a draft, 200 MB for all drafts.
 - **Adding to a draft.** Whatever isn't the person's own typing goes through `ComposeIntake.add`,
   which only ever adds at the end, after a blank line (`DraftInsert`), and never sends. The field
   on screen is edited in place, so undo and what an input method is composing stay

@@ -193,6 +193,9 @@ the slots (`ComposeSlots`, one per pane) and is the one way for anything but typ
   read yet is tried again at the next return and never written over; one from a newer app, or a
   damaged one, is moved aside. Nothing of a draft is logged. Test launches and the sample
   computer save nothing.
+- **Files** are copies in `Drafts/files/<id>/`, one folder each. One is deleted only after a list
+  that no longer names it was written. What no list names at a launch (the app was killed between
+  the two) goes then, unless a list was set aside.
 - **Nothing is replaced.** Where two drafts meet (one read from disk and one typed before that, a
   tab moved onto another draft's place, a message that never left), the second waits behind the
   first and comes back once that is sent. A message on its way counts as waiting until its

@@ -87,7 +87,7 @@ final class PaneFiles {
     var currentWait: Duration = .seconds(10)
     var sleep: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     /// The files waiting for the pane to be current.
-    private var waiting: (id: Int, files: [StagedFile])?
+    private var waiting: (id: Int, files: [StagedFile], onSent: @MainActor () -> Void)?
     private var waitSerial = 0
     /// Whether the pane's program asked for bracketed paste.
     var bracketedPaste: () -> Bool = { false }
@@ -417,6 +417,7 @@ final class PaneFiles {
     /// The pane let go of its stream (closed, or long off screen): stop a download and drop its copy.
     func close() {
         opener.close()
+        drafts.cancel()
         notSent()
     }
 
@@ -554,14 +555,15 @@ final class PaneFiles {
     }
 
     /// Today's send: one `upload_begin` batch of the pane's terminal, which types the paths.
-    func sendAsFiles(_ files: [StagedFile]) {
+    /// `onSent` is told once they are there.
+    func sendAsFiles(_ files: [StagedFile], onSent: @escaping @MainActor () -> Void = {}) {
         guard support.upload == true else {
             FileStaging.discard(files)
             Notice.shared.show(Messages.updateRex(machineName, to: "send files"))
             return
         }
         // The user picked files, not a place on the screen: they go once the pane is current.
-        guard let whenCurrent else { return sender.send(files, over: view) }
+        guard let whenCurrent else { return sender.send(files, over: view, onSent: onSent) }
         guard waiting == nil else {
             FileStaging.discard(files)
             Notice.shared.show("Wait for the files on their way to finish.")
@@ -569,11 +571,11 @@ final class PaneFiles {
         }
         waitSerial += 1
         let id = waitSerial
-        waiting = (id, files)
+        waiting = (id, files, onSent)
         whenCurrent { [weak self] in
             guard let self, self.waiting?.id == id else { return }
             self.waiting = nil
-            self.sender.send(files, over: self.view)
+            self.sender.send(files, over: self.view, onSent: onSent)
         }
         guard waiting?.id == id else { return }
         // Not for ever: a pane that stays behind says so, and the user sends again when it is back.
@@ -588,10 +590,10 @@ final class PaneFiles {
     /// The files that waited for the pane to be current don't go: the pane left the screen,
     /// closed, or stayed behind for `currentWait`. Said as any send that didn't happen, with Try Again.
     private func notSent() {
-        guard let (_, files) = waiting else { return }
+        guard let (_, files, onSent) = waiting else { return }
         waiting = nil
         let retry = Notice.Action(title: "Try Again") { [weak self] in
-            if let self { self.send(files) } else { FileStaging.discard(files) }
+            if let self { self.sendAsFiles(files, onSent: onSent) } else { FileStaging.discard(files) }
         }
         Notice.shared.show(Self.notSentText(files.map(\.name)), style: .neutral, action: retry)
     }
@@ -601,6 +603,86 @@ final class PaneFiles {
     }
 
     func cancel() { sender.cancel() }
+
+    // MARK: A draft's files
+
+    /// The files of the pane's draft, on their way while its Compose is open. The host hands it
+    /// the slot.
+    private(set) lazy var drafts: DraftUploader = {
+        let d = DraftUploader()
+        d.route = { [weak self] in self?.draftRoute }
+        d.upload = { [weak self] file, name, job, progress in
+            guard let self else { throw RexError.local("the pane is gone") }
+            return try await self.uploadForDraft(file, name: name, job: job, progress: progress)
+        }
+        return d
+    }()
+
+    private var draftRoute: DraftUploader.Route? {
+        guard server.phase == .online, block != nil else { return nil }
+        if takesFolders { return .upload }
+        // Not known yet, or an older Rex that never says: then `checkSupport` stops waiting.
+        if case .unknown = server.capabilities.creators, !creatorWaitOver { return nil }
+        return support.upload == nil ? nil : .insert
+    }
+
+    /// Uploads one file into a new folder under `/tmp`, through an fs block in the session the
+    /// pane is in now, and returns its path. Apart from the other sends: no notice, and it doesn't
+    /// keep the attach key busy.
+    private func uploadForDraft(_ file: URL, name: String, job: DraftUploader.Job,
+                                progress: @escaping @MainActor (Double) -> Void) async throws -> String {
+        guard let keeper = server.treeBlocks else { throw RexError.local("no fs block") }
+        let landing = FileSender.landingName(), server = self.server, sessionID = self.sessionID
+        let plan = try await Task.detached(priority: .userInitiated) {
+            try TarPlan.build([TarPlan.Root(url: file, name: name)], inside: landing)
+        }.value
+        let dest = try await keeper.with(server, session: sessionID) { blockID in
+            let tunnels = server.makeTunnelSession()
+            defer { tunnels?.invalidate() }
+            if job.cancelled { throw FsUploader.Failure.cancelled }
+            let up = FsUploader(control: server.control, sessionID: sessionID, blockID: blockID) { ticket in
+                try await server.openTunnel(ticket: ticket, in: tunnels)
+            }
+            job.stop = { up.cancel() }
+            defer { job.stop = nil }
+            return try await up.send(plan, to: ServerConnection.treeLanding) { sent, total in
+                progress(total > 0 ? Double(sent) / Double(total) : 1)
+            }
+        }
+        return dest + "/" + landing + "/" + name
+    }
+
+    /// The capsule's Insert, where the computer only takes files that it types the path of: a copy
+    /// goes as any file sent to the pane, and the draft's own leaves the draft once it is there.
+    func insert(_ file: DraftFile, of slot: ComposeSlot) {
+        guard let copy = try? FileStaging.stage(copying: slot.url(of: file), as: file.name) else {
+            return Notice.shared.show("Couldn't read \(file.name) on this \(DeviceWord.current).")
+        }
+        sendAsFiles([copy]) { slot.remove(file: file.id) }
+    }
+
+    /// The message with its files' paths under it, one a line, as the pane's program takes them.
+    /// Nil where it takes none (an ssh in front, a Windows computer): a notice says where they are.
+    func message(_ draft: ComposeDraft) -> String? {
+        guard !draft.files.isEmpty else { return draft.text }
+        let paths = draft.files.compactMap(\.remotePath), decision = insertDecision
+        guard decision.offered else {
+            let copy = Notice.Action(title: "Copy Path") { UIPasteboard.general.string = paths.joined(separator: " ") }
+            Notice.shared.show(SendTarget.done(draft.files.map(\.name), to: machineName) + ".", style: .neutral, action: copy)
+            return nil
+        }
+        var lines: [String] = []
+        for p in paths {
+            switch PathInsert.text(for: p, cwd: nil, home: "", quoting: decision.quoting) {
+            // Without the space it ends with, which is for typing on.
+            case .success(let t): lines.append(String(t.dropLast()))
+            case .failure(let refusal):
+                Notice.shared.show(refusal.message)
+                return nil
+            }
+        }
+        return draft.text + DraftInsert.suffix(for: [.text(lines.joined(separator: "\n"))], after: draft.text)
+    }
 
     // MARK: Browse and insert
 

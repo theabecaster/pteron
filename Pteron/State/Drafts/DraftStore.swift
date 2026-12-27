@@ -27,9 +27,14 @@ actor DraftStore {
     /// A draft nobody touched for this long goes (`Prefs`, Fixed choices).
     static let life: TimeInterval = 30 * 24 * 3600
 
+    /// The files of drafts, each in a folder named by its id.
+    nonisolated var files: URL { folder.appendingPathComponent("files", isDirectory: true) }
+    /// Folders older than this are an earlier run's.
+    private let started = Date()
+
     static var standardFolder: URL { URL.applicationSupportDirectory.appendingPathComponent("Drafts", isDirectory: true) }
 
-    private let folder: URL
+    private nonisolated let folder: URL
     private var file: URL { folder.appendingPathComponent("drafts.json") }
     private var loaded = false
     /// The number of the newest state written: an older one that arrives later is dropped.
@@ -61,16 +66,44 @@ actor DraftStore {
         }
         saved.entries.removeAll { now.timeIntervalSince($0.edited) > Self.life }
         loaded = true
+        sweep(keeping: saved, now: now)
         return saved
     }
 
-    /// Writes the drafts as they are now. False when that failed: the last ones stay on disk.
+    /// Removes the files no draft names: a run that was killed left them, or their draft's life
+    /// is over. Not while a list that was set aside may name them.
+    private func sweep(keeping saved: SavedDrafts, now: Date) {
+        let files = FileManager.default
+        let aside = ((try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])
+            .filter { $0.lastPathComponent.hasPrefix("aside-") }
+        let old = aside.filter {
+            guard let at = try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else { return false }
+            return now.timeIntervalSince(at) > Self.life
+        }
+        for url in old { try? files.removeItem(at: url) }
+        guard aside.count == old.count else { return }
+        let named = Set(saved.entries.flatMap { $0.draft.files + $0.unsent.files }.map(\.id.uuidString))
+        for dir in (try? files.contentsOfDirectory(at: self.files, includingPropertiesForKeys: [.creationDateKey])) ?? []
+        where !named.contains(dir.lastPathComponent) {
+            guard let made = try? dir.resourceValues(forKeys: [.creationDateKey]).creationDate, made < started else { continue }
+            try? files.removeItem(at: dir)
+        }
+    }
+
+    /// Writes the drafts as they are now, then removes `gone`, the files no draft needs any more.
+    /// False when the write failed: the last drafts stay on disk, and so do the files.
     @discardableResult
-    func save(_ drafts: SavedDrafts, number: Int) -> Bool {
+    func save(_ drafts: SavedDrafts, number: Int, gone: Set<UUID> = []) -> Bool {
+        guard write(drafts, number: number) else { return false }
+        for id in gone { try? FileManager.default.removeItem(at: files.appendingPathComponent(id.uuidString)) }
+        return true
+    }
+
+    private func write(_ drafts: SavedDrafts, number: Int) -> Bool {
         guard loaded else { return false }
         guard number > newest else { return true }
         do {
-            try makeFolder()
+            try Self.make(folder)
             try JSONEncoder().encode(drafts).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         } catch {
             return false
@@ -82,8 +115,8 @@ actor DraftStore {
     /// Returns once the calls before it are done.
     func settle() {}
 
-    private func makeFolder() throws {
-        guard !FileManager.default.fileExists(atPath: folder.path) else { return }
+    /// The drafts' folder, protected and left out of backups with all that is in it.
+    static func make(_ folder: URL) throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                                 attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
         var url = folder

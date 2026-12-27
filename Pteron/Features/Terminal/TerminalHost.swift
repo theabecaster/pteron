@@ -107,6 +107,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             files?.bracketedPaste = { [weak self] in self?.term.core.input.modes.bracketedPaste ?? false }
             files?.keyboard = (capture: { [weak self] in self.map(KeyboardRecord.capture) ?? .none },
                                retake: { [weak self] record in self?.retakeKeyboard(record) })
+            files?.drafts.slot = { [weak self] in self?.composeSlot }
+            files?.drafts.onChange = { [weak self] in self?.showDraft() }
             keyBar.attachMenu = { [weak self] in self?.files?.menu() ?? UIMenu() }
             refreshFiles()
         }
@@ -2866,5 +2868,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func refreshFiles() {
         files?.checkSupport()
         keyBar.attachAvailable = files?.showsAttachKey == true
+        // The computer may be back, or say for the first time how it takes files.
+        if !composeSlot.draft.files.isEmpty { showDraft() }
     }
 }
