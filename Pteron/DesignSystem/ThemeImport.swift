@@ -232,9 +232,10 @@ extension TermTheme.Interface {
                 let own = theme.ansi[safe: i] ?? theme.foreground
                 return i == 0 ? own : nearest(own, toward: far) { reads($0, TextContrast.minimum, on: grounds) }
             }
-            // A cursor that can't be seen gives way to the theme's blue, then to a blend with the text.
+            // A cursor that can't be seen gives way to the theme's blue, then to a blend with the text,
+            // strong enough for a thin glyph on a glass button.
             let seen = [theme.cursor, theme.ansi[safe: 4] ?? words].first { reads(GlancePalette.rgb($0), 3, on: grounds) }
-            accent = seen ?? nearest(theme.cursor, toward: GlancePalette.rgb(words)) { reads($0, 3, on: grounds) }
+            accent = seen ?? nearest(theme.cursor, toward: GlancePalette.rgb(words)) { reads($0, TextContrast.minimum, on: grounds) }
             let made = (states[1...4] + [accent]).map { TextContrast.over(GlancePalette.rgb($0), canvas, GlancePalette.Mix.glow(dark: dark)) }
             if zip(made, glows).allSatisfy({ $0 == $1 }), !glows.isEmpty { break }
             glows = made
