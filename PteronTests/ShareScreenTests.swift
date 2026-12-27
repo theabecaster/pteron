@@ -139,22 +139,26 @@ import UIKit
         }
     }
 
+    /// Four bytes a pixel, or eight.
+    private func bitmap(_ side: Int, wide: Bool = false) throws -> CGImage {
+        let space = try #require(CGColorSpace(name: wide ? CGColorSpace.extendedSRGB : CGColorSpace.sRGB))
+        let floats = wide ? CGBitmapInfo.floatComponents.rawValue | CGBitmapInfo.byteOrder16Little.rawValue : 0
+        return try #require(CGContext(data: nil, width: side, height: side, bitsPerComponent: wide ? 16 : 8, bytesPerRow: 0, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | floats)?.makeImage())
+    }
+
     /// A picture with no file behind it, as the screenshot editor gives it: a small one only.
     @Test func aPictureInMemoryIsTakenOnlyWhenItIsSmall() async throws {
-        func picture(_ side: CGFloat) -> UIImage {
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = 1
-            return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { $0.fill(CGRect(x: 0, y: 0, width: 9, height: 9)) }
-        }
+        func picture(_ side: Int) throws -> UIImage { UIImage(cgImage: try bitmap(side)) }
         try await loading { loader, box in
             func take(_ item: any NSSecureCoding) throws -> SharedItem.File {
                 try ShareLoader.picture(item, nil, index: 0, before: 0, box: box, into: loader.folder)
             }
-            #expect(throws: ShareProblem.tooBig) { _ = try take(picture(3000)) }
+            #expect(throws: ShareProblem.tooBig) { _ = try take(try picture(3000)) }
             #expect(throws: ShareProblem.unreadable) { _ = try take(Data(count: 9) as NSData) }
-            #expect(throws: ShareProblem.unreadable) { _ = try take(try #require(UIImage.animatedImage(with: [picture(9), picture(9)], duration: 1))) }
+            #expect(throws: ShareProblem.unreadable) { _ = try take(try #require(UIImage.animatedImage(with: [try picture(9), try picture(9)], duration: 1))) }
             #expect(throws: ShareProblem.unreadable) { _ = try take("text" as NSString) }
-            let small = try take(picture(40))
+            let small = try take(try picture(40))
             #expect(small.name == "Image.png" && small.size > 0)
             #expect(try FileManager.default.contentsOfDirectory(atPath: loader.folder.path) == ["0"], "nothing else is left there")
             let read = try #require(UIImage(contentsOfFile: loader.folder.appendingPathComponent("0/Image.png").path))
@@ -164,10 +168,8 @@ import UIKit
 
     /// Its real bytes count: a wide-color picture takes twice as many for a pixel.
     @Test func aPictureIsMeasuredByItsBitmap() async throws {
-        let space = try #require(CGColorSpace(name: CGColorSpace.extendedSRGB))
-        let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.floatComponents.rawValue | CGBitmapInfo.byteOrder16Little.rawValue
-        let wide = try #require(CGContext(data: nil, width: 2200, height: 2200, bitsPerComponent: 16, bytesPerRow: 0, space: space, bitmapInfo: info)?.makeImage())
-        try await loading { loader, box in
+        let wide = try bitmap(2200, wide: true)
+        _ = try await loading { loader, box in
             #expect(throws: ShareProblem.tooBig) {
                 _ = try ShareLoader.picture(UIImage(cgImage: wide), nil, index: 0, before: 0, box: box, into: loader.folder)
             }
