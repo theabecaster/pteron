@@ -78,32 +78,52 @@ fn not_saved() -> Value {
     error("not_saved", concat!(crate::beacon_name!(), " couldn't save that. Try again."))
 }
 
-/// The events that `handle` and `handle_session_event` read and that tell of something Rex can be
-/// asked for again. Another name there belongs in here too, or a dropped one is lost unseen.
-const READ_EVENTS: [&str; 8] = [
-    "session_created", "session_destroyed", "client_left", "tailscale_status_changed", "session_view_changed", "session_label_changed", "block_created", "block_closed",
-];
-/// The same of the events of a pane (`block_event`), by their own name.
-const READ_BLOCK_EVENTS: [&str; 3] = ["program_status_changed", "program_status_removed", "ports_changed"];
-
 /// What Rex's word that it left out an event (`event_dropped`) means for Beacon.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Missed {
-    /// One that is read here, or it isn't said which one it was.
+    /// One that is read here and tells of something Rex can be asked for again, or it isn't said
+    /// which one it was.
     Read,
     Notification,
     Other,
 }
 
+/// Every event that `handle` and `handle_session_event` read, with what it means when it is
+/// dropped. They pass over any that is not listed, so a new one can't be left out here.
+const EVENTS: [(&str, Missed); 12] = [
+    ("session_created", Missed::Read),
+    ("session_destroyed", Missed::Read),
+    ("client_left", Missed::Read),
+    ("tailscale_status_changed", Missed::Read),
+    ("session_view_changed", Missed::Read),
+    ("session_label_changed", Missed::Read),
+    ("block_created", Missed::Read),
+    ("block_closed", Missed::Read),
+    // Those of a pane have names of their own: `BLOCK_EVENTS`.
+    ("block_event", Missed::Read),
+    // Rex refuses the call to its caller instead.
+    ("client_perform_requested", Missed::Other),
+    // The words around another event.
+    ("session_event", Missed::Other),
+    ("event_dropped", Missed::Other),
+];
+const BLOCK_EVENTS: [(&str, Missed); 4] = [
+    ("program_status_changed", Missed::Read),
+    ("program_status_removed", Missed::Read),
+    ("ports_changed", Missed::Read),
+    ("desktop_notification", Missed::Notification),
+];
+
+/// What `events` has for `name`. None: it isn't read here.
+fn listed(events: &[(&str, Missed)], name: &str) -> Option<Missed> {
+    events.iter().find(|(n, _)| *n == name).map(|(_, missed)| *missed)
+}
+
 impl Missed {
     fn of(p: &Value) -> Missed {
-        match (p.str("event_type"), p.str("block_event_name")) {
-            (None, _) | (Some("block_event"), None) => Missed::Read,
-            (Some("block_event"), Some("desktop_notification")) => Missed::Notification,
-            (Some("block_event"), Some(name)) if READ_BLOCK_EVENTS.contains(&name) => Missed::Read,
-            (Some(kind), _) if READ_EVENTS.contains(&kind) => Missed::Read,
-            _ => Missed::Other,
-        }
+        let kind = p.text("event_type");
+        let (events, name) = if kind.as_deref() == Some("block_event") { (&BLOCK_EVENTS[..], p.text("block_event_name")) } else { (&EVENTS[..], kind) };
+        name.map_or(Missed::Read, |n| listed(events, &n).unwrap_or(Missed::Other))
     }
 }
 
@@ -886,7 +906,7 @@ impl Relay {
 
     fn handle(self: &Arc<Self>, s: &Arc<Server>, ev: Value) {
         let p = ev.obj("payload").cloned().unwrap_or(Value::Null);
-        match ev.str("type") {
+        match ev.str("type").filter(|t| listed(&EVENTS, t).is_some()) {
             Some("session_created") => {
                 if let Some(sess) = p.obj("session") {
                     if let Some(id) = sess.str("session_id") {
@@ -975,7 +995,7 @@ impl Relay {
 
     fn handle_session_event(self: &Arc<Self>, s: &Arc<Server>, sid: &str, ev: &Value) {
         let p = ev.obj("payload").cloned().unwrap_or(Value::Null);
-        match ev.str("type") {
+        match ev.str("type").filter(|t| listed(&EVENTS, t).is_some()) {
             Some("event_dropped") => self.missed(s, &p),
             Some("session_view_changed") => {
                 if let Some(r) = p.int("revision") {
@@ -1000,7 +1020,8 @@ impl Relay {
                 }
             }
             Some("block_event") => {
-                let (Some(b), Some(name)) = (p.str("block_id"), p.str("name")) else { return };
+                let name = p.str("name").filter(|n| listed(&BLOCK_EVENTS, n).is_some());
+                let (Some(b), Some(name)) = (p.str("block_id"), name) else { return };
                 let r = self.block_ref(s, sid, b);
                 let e = p.obj("payload").cloned().unwrap_or(Value::Null);
                 match name {
@@ -7371,33 +7392,25 @@ mod tests {
     }
 
     #[test]
-    fn every_event_that_is_read_is_missed_when_it_is_dropped() {
-        // The names that the two functions match, out of their own text, which a checkout on
-        // Windows gives other ends of lines.
-        let code = include_str!("relay.rs").replace("\r\n", "\n");
-        let body = |from: &str| {
-            let start = code.find(from).unwrap();
-            &code[start..start + code[start..].find("\n    }\n").unwrap()]
-        };
-        let names = |text: &str, before: &str| -> Vec<String> {
-            text.lines().filter_map(|l| l.trim_start().strip_prefix(before)?.split_once('"').filter(|(_, rest)| rest.contains("=>")).map(|(name, _)| name.to_string())).collect()
-        };
-        let (server, session) = (body("    fn handle(self"), body("    fn handle_session_event(self"));
-        let events = [names(server, "Some(\""), names(session, "Some(\"")].concat();
-        let of_panes = names(session, "\"");
-        assert!(events.len() > READ_EVENTS.len() && of_panes.len() > READ_BLOCK_EVENTS.len(), "{events:?} {of_panes:?}");
-        for name in events {
-            // The words around an event, and a call, which Rex refuses its caller instead.
-            if !["event_dropped", "session_event", "block_event", "client_perform_requested"].contains(&name.as_str()) {
-                assert_eq!(Missed::of(&json!({"event_type": name})), Missed::Read, "{name}");
-            }
+    fn a_dropped_event_is_missed_when_it_is_read_or_not_named() {
+        let of = |kind: &str| Missed::of(&json!({"event_type": kind}));
+        let of_pane = |name: &str| Missed::of(&json!({"event_type": "block_event", "block_event_name": name}));
+        for kind in ["session_created", "session_destroyed", "client_left", "tailscale_status_changed", "session_view_changed", "session_label_changed", "block_created", "block_closed"] {
+            assert_eq!(of(kind), Missed::Read, "{kind}");
         }
-        for name in of_panes {
-            let told = if name == "desktop_notification" { Missed::Notification } else { Missed::Read };
-            assert_eq!(Missed::of(&json!({"event_type": "block_event", "block_event_name": name})), told, "{name}");
+        for name in ["program_status_changed", "program_status_removed", "ports_changed"] {
+            assert_eq!(of_pane(name), Missed::Read, "{name}");
         }
-        assert_eq!(Missed::of(&json!({})), Missed::Read);
-        assert_eq!(Missed::of(&json!({"event_type": "client_performed"})), Missed::Other);
+        assert_eq!(of_pane("desktop_notification"), Missed::Notification);
+        for other in ["client_perform_requested", "client_performed", "desktop_notification"] {
+            assert_eq!(of(other), Missed::Other, "{other}");
+        }
+        assert_eq!((of_pane("clipboard_written"), of_pane("block_closed")), (Missed::Other, Missed::Other));
+        assert_eq!((Missed::of(&json!({})), of("block_event")), (Missed::Read, Missed::Read));
+        for blank in ["", " \t"] {
+            assert_eq!(of(blank), Missed::Read, "{blank:?}");
+            assert_eq!(of_pane(blank), Missed::Read, "{blank:?}");
+        }
     }
 
     #[tokio::test]
