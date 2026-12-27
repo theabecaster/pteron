@@ -518,7 +518,8 @@ import Testing
     /// waits under the cover, asks who gets it, and goes there and nowhere else.
     @Test func whatIsSharedWithoutNamesWaitsForTheLockAndThenForAChoice() async throws {
         let (intake, compose) = launch { [key] row in .here(.init(server: key.server, session: "s", block: row.block)) }
-        intake.machines = { [key, row] in [.init(id: key.server.uuidString, name: "desk", rows: [row()])] }
+        let here = row()
+        intake.machines = { [key] in [.init(id: key.server.uuidString, name: "desk", rows: [here])] }
         await intake.write().value
         #expect(box.targets()?.rows.count == 1)
         intake.redacts = { true }
@@ -531,13 +532,14 @@ import Testing
         var asked: [SharedItem] = [], held: (@MainActor () -> Void)?
         intake.ask = { asked.append($0) }
         intake.whenOpen = { held = $0 }
-        intake.machines = { [key, row] in [.init(id: key.server.uuidString, name: "desk", rows: [row()])] }
+        intake.machines = { [key] in [.init(id: key.server.uuidString, name: "desk", rows: [here])] }
         intake.look()
         intake.check()
         await done(intake)
         #expect(said.isEmpty && intake.waiting.isEmpty && compose.slots.count == 0, "nothing under the cover")
         intake.whenOpen = { $0() }
-        try #require(held)()
+        #expect(held != nil)
+        held?()
         await done(intake)
         #expect(said.map(\.text) == ["The text waits: choose where it goes."] && box.items().count == 1)
         said.first?.action?.run()

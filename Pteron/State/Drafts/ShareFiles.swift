@@ -31,9 +31,9 @@ actor ShareFiles {
         newest = number
         let previous: ShareTargets?
         if let list { previous = list } else { previous = box.targets() }
-        let list = ShareTargets(machines: machines, recent: recent, previous: previous, now: now)
+        let named = ShareTargets(machines: machines, recent: recent, previous: previous, now: now)
         // The finished one, with what it carries over from the file before.
-        let next = redacted ? list.redacted() : list
+        let next = redacted ? named.redacted() : named
         if !always, let previous, next.shows(previous), abs(now.timeIntervalSince(previous.asOf)) < Self.refresh { return }
         guard (try? box.write(next)) != nil else { return }
         list = .some(next)
