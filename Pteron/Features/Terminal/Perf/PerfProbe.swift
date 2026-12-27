@@ -15,6 +15,8 @@ struct PerfReplayInfo: Sendable {
     /// The mirror-mode zoom the grid got. 1 means the terminal is drawn 1:1, as in fit mode.
     var zoom: Double
     var fontSize: Double
+    /// The font the panes really had: Meslo where the one asked for wasn't found.
+    var font: String
     var delay: Double
 }
 
@@ -949,7 +951,7 @@ final class PerfProbe: Sendable {
         if let e = s.error { out["error"] = e }
         if let r = s.replay {
             out["replay"] = ["file": r.file, "format": r.format, "bytes": r.bytes, "chunks": r.chunks, "rate": r.rate,
-                             "cols": r.cols, "rows": r.rows, "zoom": r.zoom, "fontSize": r.fontSize, "delay": r.delay]
+                             "cols": r.cols, "rows": r.rows, "zoom": r.zoom, "fontSize": r.fontSize, "font": r.font, "delay": r.delay]
         }
 
         let restored = target(.restored)

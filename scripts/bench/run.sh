@@ -21,7 +21,8 @@
 # changing the code.
 #
 # --args adds launch arguments to every replay run, to compare: --args "-terminalFont Menlo-Regular"
-# draws them in another font. The budgets are the same.
+# draws them in another font. The budgets are the same. Its results go to a folder of their own,
+# <out>/results-<the arguments>, so neither kind of run is skipped for the other's.
 #
 # --live <session label> also measures time to first frame on a real pane: 5 cold launches
 # with `-autoOpen <label> -sizing mirror`, after `seq 1 3000` in that session's pane.
@@ -56,7 +57,7 @@
 set -euo pipefail
 
 self=$0   # inside a function, $0 is the function's name
-usage() { sed -n '2,52p' "$self" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,56p' "$self" | sed 's/^# \{0,1\}//'; exit 2; }
 [[ $# -ge 1 ]] || usage
 sim=$1; shift
 live=""; switch=""; warm=""; runs=3; only=""; out=""; build=1; fresh=0; args=()
@@ -82,9 +83,11 @@ dd=${BENCH_DD:-$root/build/dd-bench}
 # Absolute, against the caller's directory: the app reads the scenarios by this path, and a
 # relative one would be looked up in its own container.
 out=${${out:-$root/build/bench}:a}
-if (( fresh )); then rm -rf "$out/results"; fi
+results=$out/results
+if (( $#args )); then results+=-${${(j:_:)args}//[^A-Za-z0-9._-]/_}; fi
+if (( fresh )); then rm -rf "$results"; fi
 cols=60; rows=50   # fits an iPhone 17 at the default 11 pt font, so the terminal is drawn 1:1
-mkdir -p "$out/results" "$out/scenarios"
+mkdir -p "$results" "$out/scenarios"
 
 # Never leave the app running (it may hold a connection to a real pane).
 cleanup() { xcrun simctl terminate "$sim" $bundle >/dev/null 2>&1 || true; }
@@ -131,7 +134,7 @@ cp "$root/PteronTests/Fixtures/echo/echo-zsh-typing.json" "$out/scenarios/predic
 missing=0
 run_one() {
   local name=$1 limit=$2; shift 2
-  if [[ -f "$out/results/$name.json" ]]; then
+  if [[ -f "$results/$name.json" ]]; then
     echo "  $name: done before, skipped" >&2
     return 0
   fi
@@ -152,7 +155,7 @@ run_one() {
       return 0
     fi
   done
-  cp "$file" "$out/results/$name.json"
+  cp "$file" "$results/$name.json"
   xcrun simctl terminate "$sim" $bundle >/dev/null 2>&1 || true
 }
 
@@ -209,7 +212,7 @@ for run in $(seq 1 $runs); do
   for s in $scenarios; do
     name=${s%%|*}; rest=${s#*|}; file=${rest%%|*}; extra=${rest#*|}
     [[ -z $only || ",$only," == *",$name,"* ]] || continue
-    if [[ $name == unicode* && ! -f "$out/results/${name}__${run}.json" ]]; then warm_up; fi
+    if [[ $name == unicode* && ! -f "$results/${name}__${run}.json" ]]; then warm_up; fi
     run_one "${name}__${run}" 60 -replay "$out/scenarios/$file" -replayCols $cols -replayRows $rows ${=extra} $args
   done
 done
@@ -244,7 +247,7 @@ fi
 # and give its panes back, so every run starts from the same state.
 settle() {
   xcrun simctl terminate "$sim" $bundle >/dev/null 2>&1 || true
-  [[ -f "$out/results/$1.json" ]] || sleep 9
+  [[ -f "$results/$1.json" ]] || sleep 9
 }
 
 if [[ -n $switch ]]; then
@@ -273,10 +276,10 @@ if [[ -n $warm ]]; then
   done
 fi
 
-echo "Results in $out/results" >&2
+echo "Results in $results" >&2
 # With --only, the scenarios left out are not missing.
 failed=0
-node "$here/report.mjs" "$out/results" ${only:+--partial} || failed=1
+node "$here/report.mjs" "$results" ${only:+--partial} || failed=1
 if (( missing )); then
   echo "$missing run(s) wrote no result" >&2
   failed=1

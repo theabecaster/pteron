@@ -95,6 +95,8 @@ jobs:
         run: swift test --package-path Packages/RexKit
       - name: RexGlance tests
         run: swift test --package-path Packages/RexGlance
+      - name: Benchmark script
+        run: scripts/bench/test-run.sh
 
   watch:
     runs-on: xcode-27

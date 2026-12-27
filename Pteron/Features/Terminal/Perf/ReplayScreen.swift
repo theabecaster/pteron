@@ -171,7 +171,7 @@ final class ReplayView: UIView {
         PerfProbe.active?.replayStarted(PerfReplayInfo(
             file: (config.path as NSString).lastPathComponent, format: capture.format.rawValue, bytes: capture.data.count,
             chunks: capture.chunks.count, rate: config.rate.description, cols: shown.cols, rows: shown.rows,
-            zoom: Double(zoom), fontSize: config.fontSize, delay: config.delay))
+            zoom: Double(zoom), fontSize: config.fontSize, font: config.face?.choice.regular ?? "MesloLGS-NF-Regular", delay: config.delay))
         // After this layout pass, as a stream's start is.
         Task { @MainActor in source.start() }
     }
@@ -199,7 +199,7 @@ final class ReplayView: UIView {
         PerfProbe.active?.replayStarted(PerfReplayInfo(
             file: (config.path as NSString).lastPathComponent, format: capture.format.rawValue, bytes: capture.data.count,
             chunks: script.steps.count, rate: "script", cols: shown.cols, rows: shown.rows,
-            zoom: Double(zoom), fontSize: config.fontSize, delay: 0))
+            zoom: Double(zoom), fontSize: config.fontSize, font: config.face?.choice.regular ?? "MesloLGS-NF-Regular", delay: 0))
         // After this layout pass, as a stream's start is.
         Task { @MainActor in
             stream.start()
