@@ -259,6 +259,10 @@ final class ServerConnection: Identifiable {
     /// sets it, so the snapshot names the newest one (`GlanceSnapshot.Agent.at`): nothing on
     /// screen changes for it, and an action that names an older report is refused.
     @ObservationIgnored var waitReported: (@MainActor () -> Void)?
+    /// A pane's statuses were heard or read, or its program ended (`PendingTasks`). AppModel sets it.
+    @ObservationIgnored var paneNews: (@MainActor (ServerConnection, _ block: String, BlockMeta) -> Void)?
+    /// What New Task's look for agents found on the connection `serial` (`lookForAgents`).
+    @ObservationIgnored var agentLook: (serial: Int, found: AgentLook)?
     /// How often each pane's records were heard or read, so an action can tell that they changed
     /// and changed back (`LiveActionChannel`).
     @ObservationIgnored private(set) var statusNews: [String: Int] = [:]
@@ -484,6 +488,7 @@ final class ServerConnection: Identifiable {
             let keys = self.currentAgentKeys()
             if keys != self.agentKeys {
                 self.agentKeys = keys
+                self.rememberAgents()
                 if self.agentsCurrent { self.agentsKnown?() }
             }
             self.applyStatusesKnown()
@@ -1306,6 +1311,7 @@ final class ServerConnection: Identifiable {
     /// A pane's records were heard or read.
     func statusesChanged(_ bid: String, from before: BlockMeta, to m: BlockMeta) {
         statusNews[bid, default: 0] += 1
+        paneNews?(self, bid, m)
         let top = GlanceSource.current(m)
         if top?.state == ActionGuard.waiting, top != GlanceSource.current(before) { waitReported?() }
     }

@@ -346,6 +346,7 @@ final class AppModel {
         didSet {
             for s in servers where s.viewsChanged == nil {
                 s.viewsChanged = { [weak self] s, old in self?.viewsChanged(on: s, old: old) }
+                s.paneNews = { [weak self] s, block, meta in self?.tasks.heard(server: s.id, block: block, meta) }
                 s.tabMoved = { [weak self] s, move in self?.tabMoved(on: s, move) }
                 s.tabMoving = { [weak self] s, moving in self?.tabMoving(on: s, moving) }
                 s.shownTab = { [weak self, weak s] in
@@ -514,6 +515,8 @@ final class AppModel {
     @ObservationIgnored let bridge: GlanceBridge
     /// Answers an action from the watch: Enter or Interrupt for one waiting agent.
     @ObservationIgnored let actions = GlanceActions()
+    /// The tasks whose message may not have arrived yet, and the messages that came back.
+    @ObservationIgnored let tasks = PendingTasks()
     /// Opens computers' dev servers on the phone, one browser at a time.
     @ObservationIgnored let forward = PortForward()
     /// The fs blocks folder transfers make, one per transfer (`TreeBlocks`).
@@ -1177,6 +1180,7 @@ final class AppModel {
     /// was closed, its session ended), shows the next one `CloseNext` picks, in this same turn,
     /// so the empty state never draws in between. Changes elsewhere move nothing.
     private func viewsChanged(on server: ServerConnection, old: [String: SessionView]) {
+        if tasks.count > 0 { tasks.viewsChanged(on: server, old: old) }
         guard let sel = selection, sel.serverID == server.id else { return }
         // The tab a launch picked has loaded: where Navigate Back comes back to.
         if navHistory.current == nil { noteVisit() }

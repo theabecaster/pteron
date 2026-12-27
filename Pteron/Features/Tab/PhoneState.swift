@@ -157,6 +157,20 @@ enum Poll {
         }
         return nil
     }
+
+    /// What `ask` answers, or nil once `limit` has passed. A call can't be taken back, so a late
+    /// one isn't waited for (a task group would).
+    static func answer<T: Sendable>(within limit: Duration, _ ask: @escaping @MainActor () async -> T?) async -> T? {
+        let (first, out) = AsyncStream.makeStream(of: T?.self)
+        Task { out.yield(await ask()) }
+        let timer = Task {
+            try? await Task.sleep(for: limit)
+            out.yield(nil)
+        }
+        defer { timer.cancel() }
+        for await answer in first { return answer }
+        return nil
+    }
 }
 
 // MARK: - Waiting agents

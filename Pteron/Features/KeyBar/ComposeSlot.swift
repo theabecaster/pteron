@@ -5,8 +5,24 @@ import Foundation
 /// evicted host and goes with the pane's session or computer.
 @MainActor
 final class ComposeSlot {
-    var open = false
+    var open = false { didSet { dropDelivered() } }
     var text = ""
+    /// The message the pane's agent was started with and has taken (`PendingTasks`), until its
+    /// copy here is dropped.
+    private var delivered: String?
+
+    /// The agent has `message`: its copy goes, so it isn't sent a second time. Not while compose
+    /// is open, and never once it was edited.
+    func wasDelivered(_ message: String) {
+        delivered = message
+        dropDelivered()
+    }
+
+    private func dropDelivered() {
+        guard !open, let message = delivered else { return }
+        delivered = nil
+        if text == message { text = "" }
+    }
 }
 
 /// The panes' compose slots, by pane. Owned by `TerminalHostPool`.
