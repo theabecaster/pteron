@@ -371,7 +371,7 @@ final class GhosttyIntegrationTests: XCTestCase {
         window.traitOverrides.displayScale = after
         wait(0.2)
         XCTAssertEqual(view.displayScale, after)
-        XCTAssertTrue(view.atlas === GhosttyGlyphAtlas.shared(pointSize: 12, scale: after), "glyphs of the new scale")
+        XCTAssertTrue(view.atlas === GhosttyGlyphAtlas.shared(face: nil, pointSize: 12, scale: after), "glyphs of the new scale")
         XCTAssertEqual(view.metalView.metalLayer.contentsScale, after)
         XCTAssertEqual(view.metalLayerDrawableSize, CGSize(width: 300 * after, height: 200 * after))
         window.traitOverrides.displayScale = before
