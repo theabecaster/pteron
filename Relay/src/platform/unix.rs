@@ -1362,6 +1362,97 @@ mod listeners {
     }
 }
 
+// MARK: Sleep and load
+
+/// What the computer runs on, from `/sys/class/power_supply`. Batteries of a mouse or a phone
+/// (`scope` is `Device`) don't count. Without a battery it is mains, a computer that lists
+/// nothing too; with one, only a source that is online makes it so.
+#[cfg(target_os = "linux")]
+pub fn supply() -> crate::idle::Supply {
+    supply_in(Path::new("/sys/class/power_supply"))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn supply_in(dir: &Path) -> crate::idle::Supply {
+    use crate::idle::Supply;
+    let listed = match std::fs::read_dir(dir) {
+        Ok(listed) => listed,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Supply::Mains,
+        Err(_) => return Supply::Unknown,
+    };
+    let read = |p: &Path, name: &str| std::fs::read_to_string(p.join(name)).ok().map(|t| t.trim().to_string());
+    let mut battery = false;
+    for p in listed.flatten().map(|e| e.path()).filter(|p| read(p, "scope").as_deref() != Some("Device")) {
+        match read(&p, "type").as_deref() {
+            // An empty slot is none.
+            Some("Battery") => battery |= read(&p, "present").as_deref() != Some("0"),
+            Some("UPS") | None => battery = true,
+            Some(_) if read(&p, "online").is_some_and(|o| o != "0") => return Supply::Mains,
+            Some(_) => {}
+        }
+    }
+    if battery { Supply::Battery } else { Supply::Mains }
+}
+
+/// Programs that hold off sleep for as long as they run. Each runs a `cat` that reads from
+/// Beacon: it ends when Beacon does, however that ends, and `timeout` ends it when Beacon hangs.
+#[cfg(any(target_os = "linux", test))]
+struct Inhibitors(Vec<tokio::process::Child>);
+
+#[cfg(any(target_os = "linux", test))]
+impl crate::idle::Held for Inhibitors {
+    /// One is enough: which of them this computer listens to depends on its desktop.
+    fn holds(&mut self) -> bool {
+        self.0.iter_mut().any(|c| matches!(c.try_wait(), Ok(None)))
+    }
+}
+
+/// The ways to hold off sleep that this computer has: systemd's, and GNOME's own.
+#[cfg(target_os = "linux")]
+fn inhibitors() -> Vec<tokio::process::Command> {
+    const WHY: &str = "An agent is working";
+    let mut found = vec![];
+    if Path::new("/run/systemd/system").is_dir() {
+        found.extend(crate::tools::async_command("systemd-inhibit").map(|mut c| {
+            c.args(["--what=idle", "--mode=block", concat!("--who=", crate::beacon_name!())]).arg(format!("--why={WHY}"));
+            c
+        }));
+    }
+    found.extend(crate::tools::async_command("gnome-session-inhibit").map(|mut c| {
+        c.args(["--inhibit", "suspend", "--reason", WHY]);
+        c
+    }));
+    found
+}
+
+#[cfg(target_os = "linux")]
+pub fn can_hold_awake() -> bool {
+    !inhibitors().is_empty()
+}
+
+#[cfg(target_os = "linux")]
+pub fn hold_awake() -> Option<Box<dyn crate::idle::Held>> {
+    let (timeout, cat) = (crate::tools::program(Path::new("timeout"))?, crate::tools::program(Path::new("cat"))?);
+    let lease = crate::awake::LEASE.as_secs().to_string();
+    inhibit(inhibitors(), &[&timeout, Path::new(&lease), &cat])
+}
+
+/// Starts each of `programs` around the command `held`. Needs the runtime, which also takes
+/// care of the ones that ended.
+#[cfg(any(target_os = "linux", test))]
+fn inhibit(programs: Vec<tokio::process::Command>, held: &[&Path]) -> Option<Box<dyn crate::idle::Held>> {
+    use std::process::Stdio;
+    let start = |mut c: tokio::process::Command| c.args(held).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).spawn().ok();
+    let started: Vec<_> = programs.into_iter().filter_map(start).collect();
+    (!started.is_empty()).then(|| Box::new(Inhibitors(started)) as Box<dyn crate::idle::Held>)
+}
+
+#[cfg(target_os = "linux")]
+pub fn load() -> crate::load::Sample {
+    let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
+    crate::load::linux(&read("/proc/loadavg"), &read("/proc/meminfo"), crate::load::processors())
+}
+
 // MARK: Stopping
 
 /// The signals that ask this program to stop: SIGINT and SIGTERM.
@@ -1394,6 +1485,77 @@ impl StopSignal {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn a_computer_without_a_battery_runs_on_mains_and_one_in_doubt_on_its_battery() {
+        use crate::idle::Supply::{Battery, Mains};
+        let dir = std::env::temp_dir().join(format!("relay-supply-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(supply_in(&dir), Mains, "no such list");
+        let put = |name: &str, files: &[(&str, &str)]| {
+            std::fs::create_dir_all(dir.join(name)).unwrap();
+            files.iter().for_each(|(file, text)| std::fs::write(dir.join(name).join(file), format!("{text}\n")).unwrap());
+        };
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(supply_in(&dir), Mains);
+        put("hidpp_battery_0", &[("type", "Battery"), ("scope", "Device")]);
+        put("BAT1", &[("type", "Battery"), ("present", "0")]);
+        assert_eq!(supply_in(&dir), Mains, "a mouse and an empty slot");
+        put("BAT0", &[("type", "Battery"), ("present", "1")]);
+        assert_eq!(supply_in(&dir), Battery);
+        put("AC", &[("type", "Mains"), ("online", "0")]);
+        assert_eq!(supply_in(&dir), Battery);
+        put("ucsi-source-psy-1", &[("type", "USB"), ("online", "1")]);
+        assert_eq!(supply_in(&dir), Mains);
+        std::fs::remove_dir_all(&dir).unwrap();
+        for unsure in [&[("type", "UPS")][..], &[]] {
+            put("odd", unsure);
+            assert_eq!(supply_in(&dir), Battery);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    /// A stand-in for `systemd-inhibit` that notes when it and what it runs come and go.
+    #[tokio::test]
+    async fn an_inhibitor_ends_when_it_is_let_go_and_when_beacon_is_gone() {
+        use crate::idle::Held;
+        let dir = std::env::temp_dir().join(format!("relay-inhibit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (stand_in, held_open, log) = (dir.join("inhibit"), dir.join("cat"), dir.join("log"));
+        std::fs::write(&stand_in, "#!/bin/sh\n\"$@\"\nexit 0\n").unwrap();
+        // What it runs ends by its input alone, also when the inhibitor itself is killed.
+        std::fs::write(&held_open, format!("#!/bin/sh\necho start >> '{0}'\n/bin/cat\necho end >> '{0}'\n", log.display())).unwrap();
+        make_executable(&stand_in).unwrap();
+        make_executable(&held_open).unwrap();
+        let said = |what: &str| std::fs::read_to_string(&log).unwrap_or_default().matches(what).count();
+        let until = async |what: &str, n: usize| {
+            for _ in 0..500 {
+                if said(what) == n {
+                    return true;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            false
+        };
+        let command = || crate::tools::async_command(&stand_in).unwrap();
+        let mut held = inhibit(vec![command()], &[&held_open]).unwrap();
+        assert!(until("start", 1).await);
+        assert!(held.holds() && said("end") == 0);
+        drop(held);
+        assert!(until("end", 1).await, "let go");
+        // Beacon is gone without a word: only its end of the pipe closes.
+        let mut children = Inhibitors(vec![{
+            let mut c = command();
+            c.arg(&held_open).stdin(std::process::Stdio::piped()).spawn().unwrap()
+        }]);
+        assert!(until("start", 2).await && children.holds());
+        drop(children.0[0].stdin.take());
+        assert!(until("end", 2).await);
+        children.0[0].wait().await.unwrap();
+        assert!(!children.holds());
+        assert!(inhibit(vec![crate::tools::async_command(dir.join("missing")).unwrap()], &[]).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// What the macOS kernel gives for a process: the count, the path, NULs up to a multiple
     /// of 8 bytes, the arguments, then the environment.
