@@ -72,7 +72,6 @@ import Testing
     }
 
     @Test func everyTextColorReadsAtFourAndAHalfToOne() {
-        let black = RGB(r: 0, g: 0, b: 0, a: 1)
         // The watch draws every snapshot in a dark theme: the default one unless a dark one was chosen.
         let palettes = Set(GlanceDemo.scenarios.compactMap { GlanceDemo.snapshot($0, now: Date()) }.map { WatchScreen.palette($0.palette).bg })
         #expect(palettes == [GlancePalette.standardDark.bg])

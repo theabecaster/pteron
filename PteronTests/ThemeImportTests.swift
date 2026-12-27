@@ -245,11 +245,9 @@ import WidgetKit
             #expect(t.fg == fg && t.accent == cursor && t.uiFG == UIColor(hex: t.foreground) && t.uiCursor == UIColor(hex: t.cursor), "\(t.id)")
             #expect(c.error == Color(hex: t.ansi[1]) && c.done == Color(hex: t.ansi[2]) && c.blocked == Color(hex: t.ansi[3])
                 && c.working == Color(hex: t.ansi[4]) && t.agentColor(5) == Color(hex: t.ansi[5]), "\(t.id)")
-            let row = UIColor(c.rowSelected), old = UIColor(fg.opacity(t.isDark ? 0.12 : 0.10))
-            var a: [CGFloat] = [0, 0, 0, 0], b = a
-            row.getRed(&a[0], green: &a[1], blue: &a[2], alpha: &a[3])
-            old.getRed(&b[0], green: &b[1], blue: &b[2], alpha: &b[3])
-            #expect(zip(a, b).allSatisfy { abs($0 - $1) < 1e-4 }, "\(t.id)")
+            let row = c.rowSelected.resolve(in: EnvironmentValues()), old = fg.opacity(t.isDark ? 0.12 : 0.10).resolve(in: EnvironmentValues())
+            #expect(abs(row.red - old.red) < 1e-4 && abs(row.green - old.green) < 1e-4 && abs(row.blue - old.blue) < 1e-4
+                && abs(row.opacity - old.opacity) < 1e-4, "\(t.id)")
             #expect(c.pill(c.blocked, 0.18) == c.blocked.opacity(0.18) && t.text(0.8) == fg.opacity(0.8), "\(t.id)")
             #expect(t.onTint == .white && t.systemTint(c.error) == c.error, "\(t.id)")
             for high in [false, true] {
