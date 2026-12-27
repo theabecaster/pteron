@@ -281,6 +281,8 @@ final class GhosttyGlyphRasterizer {
         if fit, rect.maxX > limit + 0.5 {
             scale = min(1, limit / max(rect.maxX, rect.width))
         }
+        if fonts.count > 4 { scale = min(scale, bounding(rect, cells: cells)) }
+        guard scale > 0 else { return Bitmap() }
         var bounds = rect.applying(CGAffineTransform(scaleX: scale, y: scale))
         // An icon is a picture: it has no bold.
         let stroke = fit ? 0 : strokes[face]
@@ -291,6 +293,16 @@ final class GhosttyGlyphRasterizer {
             var position = CGPoint.zero
             CTFontDrawGlyphs(font, &g, &position, 1, ctx)
         }
+    }
+
+    /// How far down a chosen font's ink is scaled to reach at most half a cell out of its cells on
+    /// each side. A sound font's stays as it is; without a bound, letters many cells large fill
+    /// the pages before one screen is built, over and over. 0 for ink that is no size at all.
+    private func bounding(_ ink: CGRect, cells: Int) -> CGFloat {
+        guard ink.minX.isFinite, ink.minY.isFinite, ink.maxX.isFinite, ink.maxY.isFinite else { return 0 }
+        let w = CGFloat(metrics.cellWidth), h = CGFloat(metrics.cellHeight), up = CGFloat(metrics.baseline)
+        let reach = [(-ink.minX, w / 2), (ink.maxX, (CGFloat(cells) + 0.5) * w), (ink.maxY, up + h / 2), (-ink.minY, h - up + h / 2)]
+        return reach.reduce(1) { $1.0 > $1.1 ? min($0, $1.1 / $1.0) : $0 }
     }
 
     /// Meslo's glyph on another font's baseline: scaled down where it is larger than its cells,
@@ -333,20 +345,20 @@ final class GhosttyGlyphRasterizer {
     /// a fallback font in the process loads it (hundreds of milliseconds were measured).
     func draw(text: String, face: Int, cells: Int) -> Bitmap {
         let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: lineAttributes[face]))
-        var isColor = false
-        // Only the chosen font's own letters are made bold.
-        var stroke = strokes[face]
+        var isColor = false, isOwn = true
+        let isChosen = face < fonts.count - 4
         for run in (CTLineGetGlyphRuns(line) as? [CTRun]) ?? [] {
             let attrs = CTRunGetAttributes(run) as NSDictionary
             if let f = attrs[kCTFontAttributeName as String] {
                 // swiftlint:disable:next force_cast
                 if CTFontGetSymbolicTraits(f as! CTFont).contains(.traitColorGlyphs) { isColor = true }
                 // swiftlint:disable:next force_cast
-                if stroke > 0, !CFEqual(CTFontCopyPostScriptName(f as! CTFont), CTFontCopyPostScriptName(fonts[face])) { stroke = 0 }
+                if isChosen, !CFEqual(CTFontCopyPostScriptName(f as! CTFont), CTFontCopyPostScriptName(fonts[face])) { isOwn = false }
             }
         }
-        // An emoji made from a letter (a keycap) looks as it does in Meslo: never slanted.
-        if isColor, face < fonts.count - 4 { return draw(text: text, face: fallbackFace(face), cells: cells) }
+        // The chosen font lacks a part of it (an accent): all of it is drawn as with Meslo chosen,
+        // so its bold and italic are real ones. An emoji made from a letter (a keycap) too.
+        if isChosen, isColor || !isOwn { return draw(text: text, face: fallbackFace(face), cells: cells) }
         guard let scratch = scratch(color: isColor, width: 16, height: 16) else { return Bitmap() }
         scratch.context.textMatrix = .identity
         scratch.context.textPosition = .zero
@@ -358,6 +370,7 @@ final class GhosttyGlyphRasterizer {
         let widest = max(advance, image.maxX)
         if widest > limitW + 0.5 { scale = min(scale, limitW / widest) }
         if image.height > limitH { scale = min(scale, limitH / image.height) }
+        if isChosen { scale = min(scale, bounding(image, cells: cells)) }
         var dx: CGFloat = 0, dy: CGFloat = 0
         if isColor {
             // Centre the picture in its cells. `dy` is relative to the baseline, y up.
@@ -368,8 +381,9 @@ final class GhosttyGlyphRasterizer {
             dx = ((limitW - advance * scale) / 2).rounded()
         }
         var bounds = image.applying(CGAffineTransform(scaleX: scale, y: scale)).offsetBy(dx: dx, dy: dy)
+        let stroke = strokes[face]
         if stroke > 0 { bounds = bounds.insetBy(dx: -stroke / 2, dy: -stroke / 2) }
-        return draw(bounds: bounds, color: isColor) { [stroke] ctx in
+        return draw(bounds: bounds, color: isColor) { ctx in
             if stroke > 0 { Self.embolden(ctx, by: stroke) }
             ctx.translateBy(x: dx, y: dy)
             ctx.scaleBy(x: scale, y: scale)
@@ -550,7 +564,8 @@ final class GhosttyGlyphAtlas: @unchecked Sendable {
     var rendererResources: AnyObject?
 
     private let guardLock = GhosttyLock()
-    /// What each face has a glyph for. Made on first use (a fraction of a millisecond per face).
+    /// What each face has a glyph for. Meslo's are made on first use (a fraction of a millisecond per
+    /// face); a chosen font, which can be far larger, brings its own.
     private var coverage: [CFCharacterSet]?
     private let ascii: UnsafeMutablePointer<GhosttyGlyph>
     private var glyphs: [UInt64: GhosttyGlyph] = [:]
@@ -621,11 +636,12 @@ final class GhosttyGlyphAtlas: @unchecked Sendable {
         }
     }
 
-    /// `face`: nil for Meslo, which also stands in for a font that is gone.
+    /// `face`: nil for Meslo.
     init(face: TerminalFace? = nil, pointSize: CGFloat, scale: CGFloat) {
         self.pointSize = pointSize
         let px = max(1, pointSize * scale)
-        let faces = face.flatMap { FaceSet($0, px: px, scale: scale) } ?? FaceSet(px: px, scale: scale)
+        let faces = face.map { FaceSet($0, px: px, scale: scale) } ?? FaceSet(px: px, scale: scale)
+        coverage = faces.coverage
         metrics = faces.metrics
         rasterizer = GhosttyGlyphRasterizer(faces)
         helperRasterizer = GhosttyGlyphRasterizer(faces)

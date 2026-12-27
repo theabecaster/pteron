@@ -1,4 +1,5 @@
 import CoreText
+import Metal
 import UIKit
 import XCTest
 @testable import Pteron
@@ -7,11 +8,22 @@ import XCTest
 /// (Menlo, which every device has) inside a cell that is always usable.
 final class TerminalFaceTests: XCTestCase {
     private let menlo = FontChoice(family: "Menlo", regular: "Menlo-Regular")
+    /// Two of the fonts scripts/make-test-fonts.py wrote: every ASCII letter is a box, and there is
+    /// nothing else in them. The first has a bold too, installed apart.
+    private let box = FontChoice(family: "Pteron Box", regular: "PteronBox-Regular")
+    private let huge = FontChoice(family: "Pteron Huge", regular: "PteronHuge-Regular")
     private let px: CGFloat = 36
 
     private func face(_ choice: FontChoice) throws -> TerminalFace {
-        guard case .ready(let face) = TerminalFace.find(choice) else { throw XCTSkip("no \(choice.regular) here") }
+        guard case .ready(let face) = TerminalFace.find(choice) else { return try XCTUnwrap(nil, "no \(choice.regular) here") }
         return face
+    }
+
+    /// Installs a test font until the test is over.
+    private func install(_ name: String) throws {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: name, withExtension: "ttf")) as CFURL
+        XCTAssertTrue(CTFontManagerRegisterFontsForURL(url, .process, nil), name)
+        addTeardownBlock { CTFontManagerUnregisterFontsForURL(url, .process, nil) }
     }
 
     private func bytes(_ b: GhosttyGlyphRasterizer.Bitmap) -> [UInt8] {
@@ -162,11 +174,35 @@ final class TerminalFaceTests: XCTestCase {
         XCTAssertEqual(FontChoice(RexFont.ui(12).fontDescriptor).family, FontChoice.pteron)
     }
 
-    /// A font that is gone when its atlas is made: Meslo, whole.
-    func testAGoneFontIsDrawnInMeslo() {
-        let gone = TerminalFace(choice: FontChoice(family: "Gone", regular: "Gone-Regular"), source: "")
-        XCTAssertEqual(GhosttyGlyphAtlas(face: gone, pointSize: 12, scale: 3).metrics,
-                       GhosttyGlyphAtlas(pointSize: 12, scale: 3).metrics)
+    /// The regular file stays as it is, and still no atlas with a made-up bold may be used once the
+    /// family's own is there, nor the other way round.
+    func testAStyleThatComesOrGoesMakesAnotherFace() throws {
+        try install("PteronBox-Regular")
+        let alone = try face(box)
+        XCTAssertEqual(alone, try face(box), "nothing changed, so no pane changes")
+        let bold = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "PteronBox-Bold", withExtension: "ttf")) as CFURL
+        XCTAssertTrue(CTFontManagerRegisterFontsForURL(bold, .process, nil))
+        let both = try face(box)
+        XCTAssertTrue(CTFontManagerUnregisterFontsForURL(bold, .process, nil))
+        XCTAssertNotEqual(alone, both)
+        let first = GhosttyGlyphAtlas.shared(face: alone, pointSize: 12, scale: 3)
+        XCTAssertFalse(first === GhosttyGlyphAtlas.shared(face: both, pointSize: 12, scale: 3))
+        XCTAssertGreaterThan(FaceSet(alone, px: px, scale: 3).strokes[1], 0)
+        XCTAssertEqual(FaceSet(both, px: px, scale: 3).strokes[1], 0)
+        XCTAssertEqual(try face(box), alone, "and back")
+    }
+
+    /// An atlas is made on the main thread, under the lock every pane's atlas is looked up with:
+    /// it takes the faces that were found and never looks for them again.
+    func testAnAtlasTakesTheFacesThatWereFound() throws {
+        guard case .ready(let face) = TerminalFace.find(menlo, variant: { _, _ in nil }) else { return XCTFail("no Menlo here") }
+        for px: CGFloat in [22, 36, 60] {
+            let set = FaceSet(face, px: px, scale: 3)
+            XCTAssertEqual(set.fonts.prefix(4).map { CTFontCopyPostScriptName($0) as String }, [String](repeating: "Menlo-Regular", count: 4))
+            XCTAssertEqual(set.fonts.prefix(4).map { CTFontGetSize($0) }, [CGFloat](repeating: px, count: 4))
+            XCTAssertEqual(set.coverage?.count, 8, "what the faces have is known too")
+        }
+        XCTAssertNil(FaceSet(px: px, scale: 3).coverage, "Meslo's is made on first use, as before")
     }
 
     // MARK: Broken metrics
@@ -209,7 +245,7 @@ final class TerminalFaceTests: XCTestCase {
     // MARK: Bold and italic
 
     func testFamilyBoldIsNotDoubled() throws {
-        let set = try XCTUnwrap(FaceSet(try face(menlo), px: px, scale: 3))
+        let set = FaceSet(try face(menlo), px: px, scale: 3)
         XCTAssertEqual(set.fonts.prefix(4).map { CTFontCopyPostScriptName($0) as String },
                        ["Menlo-Regular", "Menlo-Bold", "Menlo-Italic", "Menlo-BoldItalic"])
         XCTAssertEqual(set.strokes, [CGFloat](repeating: 0, count: 8))
@@ -217,9 +253,11 @@ final class TerminalFaceTests: XCTestCase {
     }
 
     func testMissingFacesAreMadeUpFromTheClosestOne() throws {
-        let menlo = try face(menlo)
         func make(_ has: [CTFontSymbolicTraits]) throws -> FaceSet {
-            try XCTUnwrap(FaceSet(menlo, px: px, scale: 3) { has.contains($1) ? FaceSet.variant($0, $1) : nil })
+            guard case .ready(let face) = TerminalFace.find(menlo, variant: { has.contains($1) ? FaceFamily.variant($0, $1) : nil }) else {
+                return try XCTUnwrap(nil, "no Menlo here")
+            }
+            return FaceSet(face, px: px, scale: 3)
         }
         func names(_ s: FaceSet) -> [String] { s.fonts.prefix(4).map { CTFontCopyPostScriptName($0) as String } }
         func slants(_ s: FaceSet) -> [Bool] { s.fonts.prefix(4).map { CTFontGetMatrix($0).c > 0 } }
@@ -263,7 +301,68 @@ final class TerminalFaceTests: XCTestCase {
         XCTAssertGreaterThan(ink(made), plain, "a letter with an accent is bold too")
     }
 
+    // MARK: Ink larger than its cells
+
+    /// Advances say nothing about ink. Letters 25 times the text size would fill the pages before
+    /// one screen is built, and no frame would ever be drawn.
+    func testAFontWithHugeInkStillDrawsAWholeFrame() throws {
+        try install("PteronHuge-Regular")
+        let huge = try face(huge)
+        let atlas = GhosttyGlyphAtlas(face: huge, pointSize: 12, scale: 3)
+        let m = atlas.metrics
+        let core = GhosttyCore(cols: 47, rows: 8)
+        // Every letter in the four styles, two rows each.
+        let letters = String(String.UnicodeScalarView((UInt32(0x21)...0x7e).compactMap(Unicode.Scalar.init)))
+        core.feed(Array(["", "1", "3", "1;3"].map { "\u{1b}[0;\($0)m\(letters)" }.joined().utf8))
+        core.sync()
+        let renderer = GhosttyRenderer(core: core, atlas: atlas)
+        let device = try XCTUnwrap(GhosttyMetal.shared).device
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 47 * m.cellWidth, height: 8 * m.cellHeight, mipmapped: false)
+        d.usage = [.renderTarget, .shaderRead]
+        XCTAssertTrue(renderer.renderOffscreen(into: try XCTUnwrap(device.makeTexture(descriptor: d))), "a frame")
+        XCTAssertEqual(renderer.frame.rows.reduce(0) { $0 + $1.glyphs.count }, 4 * 94, "with every letter")
+        XCTAssertEqual(atlas.generation, 0, "and room left in the pages")
+        // Clusters go another way.
+        for cells in 1...2 {
+            let g = GhosttyGlyphRasterizer(FaceSet(huge, px: px, scale: 3)).draw(text: "AB", face: 1, cells: cells).glyph
+            XCTAssertLessThanOrEqual(Int(g.w), (cells + 1) * m.cellWidth + 6)
+            XCTAssertLessThanOrEqual(Int(g.h), 2 * m.cellHeight + 6)
+        }
+    }
+
+    func testASoundFontKeepsItsInk() throws {
+        for choice in [menlo, FontChoice(family: "Courier", regular: "Courier")] {
+            let set = FaceSet(try face(choice), px: px, scale: 3)
+            let r = GhosttyGlyphRasterizer(set)
+            for style in 0..<4 where set.strokes[style] == 0 {
+                for cp in UInt32(0x21)...0x7e {
+                    let own = try XCTUnwrap(r.ownGlyph(cp, style: style))
+                    var g = own.glyph, rect = CGRect.zero
+                    CTFontGetBoundingRectsForGlyphs(set.fonts[style], .horizontal, &g, &rect, 1)
+                    let b = r.draw(own.glyph, face: own.face, cells: 1, fit: false).glyph
+                    XCTAssertEqual(Int(b.w), Int(rect.maxX.rounded(.up) - rect.minX.rounded(.down)) + 2, "\(choice.regular) \(cp)")
+                    XCTAssertEqual(Int(b.h), Int(rect.maxY.rounded(.up) - rect.minY.rounded(.down)) + 2, "\(choice.regular) \(cp)")
+                }
+            }
+        }
+    }
+
     // MARK: Meslo behind another font
+
+    /// A letter the font has with a mark it lacks: CoreText would take any font, at a size that
+    /// isn't the cell's, and leave the bold out.
+    func testAClusterTheFontLacksAPartOfIsMeslos() throws {
+        try install("PteronBox-Regular")
+        let r = GhosttyGlyphRasterizer(FaceSet(try face(box), px: px, scale: 3))
+        for cluster in [[0x78, 0x301], [0x67, 0x333]] as [[UInt32]] {
+            XCTAssertNil(r.ownGlyph(cluster[1], style: 0).flatMap { $0.face == 0 ? $0 : nil }, "the test font has no marks")
+            for style in 0..<4 {
+                XCTAssertEqual(bytes(r.draw(cluster: cluster, style: style, cells: 1)),
+                               bytes(r.draw(text: GhosttyGlyphAtlas.text(cluster), face: r.fallbackFace(style), cells: 1)), "style \(style)")
+            }
+            XCTAssertGreaterThan(ink(r.draw(cluster: cluster, style: 1, cells: 1)), ink(r.draw(cluster: cluster, style: 0, cells: 1)))
+        }
+    }
 
     func testIconFallsBackToMesloAndFitsItsCell() throws {
         for size: CGFloat in [7, 11, 20] {
@@ -311,8 +410,49 @@ final class TerminalFaceTests: XCTestCase {
         XCTAssertTrue(meslo === GhosttyGlyphAtlas.shared(face: nil, pointSize: 12, scale: 3))
         XCTAssertTrue(other === GhosttyGlyphAtlas.shared(face: face, pointSize: 12, scale: 3))
         XCTAssertFalse(meslo === other)
-        var replaced = face
-        replaced.source += " 2"
+        let replaced = TerminalFace(choice: face.choice, source: face.source + " 2", family: face.family)
         XCTAssertFalse(other === GhosttyGlyphAtlas.shared(face: replaced, pointSize: 12, scale: 3), "another font under the same name")
+    }
+
+    // MARK: A change of font while the screen is held
+
+    /// A pane that comes back holds its last screen while its stream catches up. Rows kept that way
+    /// point into the atlas they were built from, whatever font is chosen meanwhile.
+    func testAHeldScreenIsDrawnInItsOwnFontUntilTheHoldEnds() throws {
+        let old = GhosttyGlyphAtlas(pointSize: 12, scale: 2), new = GhosttyGlyphAtlas(face: try face(menlo), pointSize: 15, scale: 2)
+        let core = GhosttyCore(cols: 20, rows: 4)
+        core.feed(Array("left here".utf8))
+        core.sync()
+        let renderer = GhosttyRenderer(core: core, atlas: old)
+        renderer.setFocused(false)
+        let width = 20 * new.metrics.cellWidth, height = 4 * new.metrics.cellHeight
+        let device = try XCTUnwrap(GhosttyMetal.shared).device
+        func draw() throws -> [UInt8] {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
+            d.usage = [.renderTarget, .shaderRead]
+            let texture = try XCTUnwrap(device.makeTexture(descriptor: d))
+            XCTAssertTrue(renderer.renderOffscreen(into: texture))
+            var out = [UInt8](repeating: 0, count: width * height * 4)
+            texture.getBytes(&out, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+            return out
+        }
+        let left = try draw()
+
+        core.setCatchUpHold(true, limited: false)
+        let source = GhosttyCore(cols: 20, rows: 4)
+        source.feed(Array("new".utf8))
+        source.sync()
+        core.restore(snapshot: try XCTUnwrap(source.encodeSnapshot())) { _ in }
+        core.sync()
+        // Glyphs of its own, at places the old rows know nothing of.
+        for cp in (UInt32(0x21)...0x7e).reversed() { _ = new.asciiGlyph(cp, style: 0) }
+        renderer.setAtlas(new)
+        XCTAssertTrue(try draw() == left, "the screen the person left, pixel for pixel")
+        XCTAssertTrue(renderer.frame.atlas === old)
+
+        core.setCatchUpHold(false)
+        XCTAssertFalse(try draw() == left)
+        XCTAssertTrue(renderer.frame.atlas === new, "the first new rows are in the new font")
+        XCTAssertEqual(renderer.frame.rows[0].glyphs.count, 3)
     }
 }

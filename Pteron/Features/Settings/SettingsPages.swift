@@ -179,8 +179,7 @@ struct AppearancePage: View {
                 .accessibilityValue("\(p.fontSize.formatted()) points")
                 FontRows(theme: theme)
                 Text("~/agents $ git log --oneline")
-                    .font(Font(model.fonts.face.flatMap { TerminalFace.font($0.choice.regular, size: p.fontSize) }
-                        ?? RexFont.ui(p.fontSize) as CTFont))
+                    .font(Font(model.fonts.face?.font(size: p.fontSize) ?? RexFont.ui(p.fontSize) as CTFont))
                     .foregroundStyle(Color(hex: theme.foreground))
                     .lineLimit(1)
                     .padding(.horizontal, 10)

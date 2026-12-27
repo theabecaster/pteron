@@ -23,10 +23,12 @@ extension FontChoice {
 
 /// A chosen font that iOS has. Where one is optional, nil is Pteron's own: Meslo.
 struct TerminalFace: Hashable, Sendable {
-    var choice: FontChoice
-    /// The file it is in and its version: a font replaced by another under the same name is
-    /// another face, so no atlas of the old one is used for it.
-    var source: String
+    let choice: FontChoice
+    /// The files its styles are in and their versions: a font replaced by another under the same
+    /// name, or a style that came or went, is another face, so no atlas of the old one is used for it.
+    let source: String
+    /// The faces, loaded: an atlas only takes them at its size.
+    let family: FaceFamily
 
     enum Found: Equatable, Sendable {
         case ready(TerminalFace)
@@ -34,15 +36,34 @@ struct TerminalFace: Hashable, Sendable {
         case missing
     }
 
-    /// Asks iOS for a font and makes its faces once, so that the first pane finds them loaded.
-    /// Loading can take a while: not on the main thread, but for a replay.
-    static func find(_ choice: FontChoice) -> Found {
+    /// Asks iOS for a font and loads its faces, once for every size and pane.
+    /// It can take a while: not on the main thread, but for a replay.
+    /// `variant` finds the family's own bold, italic and bold italic; a test's own.
+    static func find(_ choice: FontChoice, variant: (CTFont, CTFontSymbolicTraits) -> CTFont? = FaceFamily.variant) -> Found {
         guard let regular = font(choice.regular, size: 36) else { return .missing }
-        let file = (CTFontCopyAttribute(regular, kCTFontURLAttribute) as? URL)?.path ?? ""
-        let version = CTFontCopyName(regular, kCTFontVersionNameKey) as String? ?? ""
-        let face = TerminalFace(choice: choice, source: "\(file) \(version)")
-        return FaceSet(face, px: 36, scale: 3) == nil ? .notFixedWidth : .ready(face)
+        guard isFixedWidth(regular) else { return .notFixedWidth }
+        let bold = variant(regular, .traitBold), italic = variant(regular, .traitItalic)
+        let both = variant(regular, [.traitBold, .traitItalic])
+        let source = [regular, bold, italic, both].map { $0.map(Self.source) ?? "" }.joined(separator: "|")
+        return .ready(TerminalFace(choice: choice, source: source,
+                                   family: FaceFamily(regular: regular, bold: bold, italic: italic, boldItalic: both)))
     }
+
+    private static func source(_ font: CTFont) -> String {
+        let file = (CTFontCopyAttribute(font, kCTFontURLAttribute) as? URL)?.path ?? ""
+        let version = CTFontCopyName(font, kCTFontVersionNameKey) as String? ?? ""
+        return "\(file) \(CTFontCopyPostScriptName(font)) \(version)"
+    }
+
+    static func == (a: TerminalFace, b: TerminalFace) -> Bool { a.choice == b.choice && a.source == b.source }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(choice)
+        hasher.combine(source)
+    }
+
+    /// The regular face, for text outside a pane.
+    func font(size: CGFloat) -> CTFont { FaceFamily.sized(family.fonts[0], size) }
 
     /// The regular face at `size`. Nil when iOS doesn't have it: CoreText names another font then.
     static func font(_ name: String, size: CGFloat) -> CTFont? {
@@ -128,62 +149,36 @@ extension FaceNumbers {
     }
 }
 
-/// The fonts an atlas draws with, at pixel size, and the cell they share.
-struct FaceSet {
-    /// Regular, bold, italic, bold italic. Behind another font than Meslo, Meslo's four in the
-    /// same order, at the size that fits the cell: for the characters the font lacks.
-    var fonts: [CTFont]
-    /// The width of the outline that makes a font bold, 0 for one that is as its family has it.
-    var strokes: [CGFloat]
-    var metrics: GhosttyCellMetrics
+/// A chosen font's faces and Meslo's behind them, and what finding them out costs: made once, off
+/// the main thread (`TerminalFace.find`). Another size of a loaded face takes microseconds.
+///
+/// `@unchecked Sendable`: nothing in it changes, and CoreText's fonts and Core Foundation's
+/// immutable sets may be read from any thread.
+final class FaceFamily: @unchecked Sendable {
+    /// Regular, bold, italic, bold italic, then Meslo's four in the same order.
+    let fonts: [CTFont]
+    /// Which of the first four the family lacks a bold for: an outline makes it.
+    let outlined: [Bool]
+    /// What each face has a glyph for.
+    let coverage: [CFCharacterSet]
 
-    /// MesloLGS NF.
-    init(px: CGFloat, scale: CGFloat) {
-        fonts = Self.meslo(px)
-        strokes = [0, 0, 0, 0]
-        metrics = GhosttyCellMetrics(FaceNumbers(fonts[0]), scale: scale)
-    }
-
-    /// Nil when iOS doesn't have the face, or it isn't fixed-width.
-    /// `variant` finds the family's own bold (1), italic (2) and bold italic (3); a test's own.
-    init?(_ face: TerminalFace, px: CGFloat, scale: CGFloat,
-          variant: (CTFont, CTFontSymbolicTraits) -> CTFont? = FaceSet.variant) {
-        guard let regular = TerminalFace.font(face.choice.regular, size: px), TerminalFace.isFixedWidth(regular) else { return nil }
-        let outline = max(0.5, px / 28)
-        // A face is made up only where the family has none. An outline and a slant keep the advance.
-        let bold = variant(regular, .traitBold), italic = variant(regular, .traitItalic)
-        let own = [regular, bold ?? regular, italic ?? Self.slanted(regular)]
-        var last = (font: Self.slanted(regular), stroke: outline)
-        if let both = variant(regular, [.traitBold, .traitItalic]) {
-            last = (both, 0)
+    /// A face is made up only where the family has none. An outline and a slant keep the advance.
+    init(regular: CTFont, bold: CTFont?, italic: CTFont?, boldItalic: CTFont?) {
+        var last = (font: Self.slanted(regular), outlined: true)
+        if let boldItalic {
+            last = (boldItalic, false)
         } else if let bold {
-            last = (Self.slanted(bold), 0)
+            last = (Self.slanted(bold), false)
         } else if let italic {
-            last = (italic, outline)
+            last = (italic, true)
         }
-        metrics = GhosttyCellMetrics(FaceNumbers(regular).held(px: px), scale: scale)
-        let behind = FaceNumbers(Self.meslo(px)[0])
-        let fits = min(CGFloat(metrics.cellWidth) / behind.advance,
-                       CGFloat(metrics.cellHeight) / (behind.ascent + behind.descent + behind.leading))
-        fonts = own + [last.font] + Self.meslo(px * fits)
-        strokes = [0, bold == nil ? outline : 0, 0, last.stroke, 0, 0, 0, 0]
+        fonts = [regular, bold ?? regular, italic ?? Self.slanted(regular), last.font] + FaceSet.meslo(CTFontGetSize(regular))
+        outlined = [false, bold == nil, false, last.outlined]
+        coverage = fonts.map { CTFontCopyCharacterSet($0) }
     }
 
-    /// The bundled MesloLGS NF faces.
-    private static func meslo(_ px: CGFloat) -> [CTFont] {
-        func font(_ name: String, _ fallbackTraits: CTFontSymbolicTraits) -> CTFont {
-            if UIFont(name: name, size: 12) != nil { return CTFontCreateWithName(name as CFString, px, nil) }
-            let base = CTFontCreateUIFontForLanguage(.userFixedPitch, px, nil) ?? CTFontCreateWithName("Menlo" as CFString, px, nil)
-            if fallbackTraits.isEmpty { return base }
-            return CTFontCreateCopyWithSymbolicTraits(base, px, nil, fallbackTraits, fallbackTraits) ?? base
-        }
-        return [
-            font("MesloLGS-NF-Regular", []),
-            font("MesloLGS-NF-Bold", .traitBold),
-            font("MesloLGS-NF-Italic", .traitItalic),
-            font("MesloLGS-NF-Bold-Italic", [.traitBold, .traitItalic]),
-        ]
-    }
+    /// The same face at another size: its slant stays.
+    static func sized(_ font: CTFont, _ size: CGFloat) -> CTFont { CTFontCreateCopyWithAttributes(font, size, nil, nil) }
 
     /// The family's own face with exactly these traits, if its letters are as wide as `regular`'s.
     static func variant(_ regular: CTFont, _ traits: CTFontSymbolicTraits) -> CTFont? {
@@ -200,5 +195,54 @@ struct FaceSet {
     private static func slanted(_ font: CTFont) -> CTFont {
         var lean = CGAffineTransform(a: 1, b: 0, c: tan(12 * .pi / 180), d: 1, tx: 0, ty: 0)
         return CTFontCreateCopyWithAttributes(font, CTFontGetSize(font), &lean, nil)
+    }
+}
+
+/// The fonts an atlas draws with, at pixel size, and the cell they share.
+struct FaceSet {
+    /// Regular, bold, italic, bold italic. Behind another font than Meslo, Meslo's four in the
+    /// same order, at the size that fits the cell: for the characters the font lacks.
+    var fonts: [CTFont]
+    /// The width of the outline that makes a font bold, 0 for one that is as its family has it.
+    var strokes: [CGFloat]
+    var metrics: GhosttyCellMetrics
+    /// What each font has a glyph for, where it is known already: another font than Meslo.
+    var coverage: [CFCharacterSet]?
+
+    /// MesloLGS NF.
+    init(px: CGFloat, scale: CGFloat) {
+        fonts = Self.meslo(px)
+        strokes = [0, 0, 0, 0]
+        metrics = GhosttyCellMetrics(FaceNumbers(fonts[0]), scale: scale)
+    }
+
+    /// A chosen font, with Meslo behind it.
+    init(_ face: TerminalFace, px: CGFloat, scale: CGFloat) {
+        let family = face.family
+        let own = family.fonts.prefix(4).map { FaceFamily.sized($0, px) }
+        metrics = GhosttyCellMetrics(FaceNumbers(own[0]).held(px: px), scale: scale)
+        let behind = FaceNumbers(FaceFamily.sized(family.fonts[4], px))
+        let fits = min(CGFloat(metrics.cellWidth) / behind.advance,
+                       CGFloat(metrics.cellHeight) / (behind.ascent + behind.descent + behind.leading))
+        fonts = own + family.fonts.suffix(4).map { FaceFamily.sized($0, px * fits) }
+        let outline = max(0.5, px / 28)
+        strokes = family.outlined.map { $0 ? outline : 0 } + [0, 0, 0, 0]
+        coverage = family.coverage
+    }
+
+    /// The bundled MesloLGS NF faces.
+    fileprivate static func meslo(_ px: CGFloat) -> [CTFont] {
+        func font(_ name: String, _ fallbackTraits: CTFontSymbolicTraits) -> CTFont {
+            if UIFont(name: name, size: 12) != nil { return CTFontCreateWithName(name as CFString, px, nil) }
+            let base = CTFontCreateUIFontForLanguage(.userFixedPitch, px, nil) ?? CTFontCreateWithName("Menlo" as CFString, px, nil)
+            if fallbackTraits.isEmpty { return base }
+            return CTFontCreateCopyWithSymbolicTraits(base, px, nil, fallbackTraits, fallbackTraits) ?? base
+        }
+        return [
+            font("MesloLGS-NF-Regular", []),
+            font("MesloLGS-NF-Bold", .traitBold),
+            font("MesloLGS-NF-Italic", .traitItalic),
+            font("MesloLGS-NF-Bold-Italic", [.traitBold, .traitItalic]),
+        ]
     }
 }

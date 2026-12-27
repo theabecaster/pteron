@@ -456,8 +456,7 @@ final class GhosttyRenderer: @unchecked Sendable {
         if let findColors { frame.findColors = findColors }
         if let contrast { frame.echoUnderlineAlpha = contrast ? 255 : 128 }
         if let atlas {
-            frame.atlas = atlas
-            frame.invalidate()
+            frame.setAtlas(atlas)
         }
         if let selection {
             frame.builder.selectionColor = selection
