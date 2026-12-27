@@ -332,7 +332,18 @@ impl File {
 /// A path inside the working tree as git names it, without a character that could be taken for
 /// something else.
 fn is_plain(path: &str) -> bool {
-    path.len() <= 4096 && !path.chars().any(char::is_control) && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+    path.len() <= 4096 && !path.chars().any(char::is_control) && is_inside(path.as_bytes())
+}
+
+/// Whether a path of an index or a phone stays in the working tree, out of its `.git`.
+fn is_inside(path: &[u8]) -> bool {
+    path.split(|b| *b == b'/').all(|part| !matches!(part, b"" | b"." | b"..") && !part.eq_ignore_ascii_case(b".git"))
+}
+
+/// What is on disk under a path of the working tree. None too for a name that is not UTF-8.
+fn on_disk(top: &Path, path: &[u8]) -> Option<std::fs::Metadata> {
+    let path = std::str::from_utf8(path).ok().filter(|p| is_inside(p.as_bytes()))?;
+    std::fs::symlink_metadata(top.join(path)).ok()
 }
 
 // MARK: Running git
@@ -689,9 +700,7 @@ impl Changes {
     /// The repository around `folder`.
     async fn repo(&self, folder: &Path) -> Answer<Repo> {
         let root = root_of(folder)?;
-        let entries = self.entries(&root, None).await?;
-        // The folder of the repository's own config is the one all its worktrees share.
-        let ours: Vec<PathBuf> = std::iter::once(root.clone()).chain(entries.iter().filter(|e| e.local).filter_map(|e| e.file.parent().map(Path::to_path_buf))).collect();
+        let (entries, ours) = self.own_entries(&root).await?;
         let entries = self.included(&root, entries, &ours).await?;
         let partial = |e: &Entry| e.key == "extensions.partialclone" || e.key.starts_with("remote.");
         if entries.iter().any(partial) {
@@ -773,6 +782,16 @@ impl Changes {
                 Ok(Entry { conditional: false, local: matches!(*scope, "local" | "worktree"), file, key: key.to_string(), value })
             })
             .collect()
+    }
+
+    /// The entries of the configs git reads in `top`, and the folders in which the repository
+    /// there may name files: the working tree and the one its own config is in, which all its
+    /// worktrees share.
+    async fn own_entries(&self, top: &Path) -> Answer<(Vec<Entry>, Vec<PathBuf>)> {
+        let entries = self.entries(top, None).await?;
+        let own = entries.iter().filter(|e| e.local).filter_map(|e| e.file.parent().map(Path::to_path_buf));
+        let ours = std::iter::once(top.to_path_buf()).chain(own).collect();
+        Ok((entries, ours))
     }
 
     /// `entries` with those of the files they include in their place, read by the same command.
@@ -1255,7 +1274,7 @@ impl Compared {
             rows.entry(change.path).or_insert_with(|| Row { kind: "staged_only", change, large: self.staged_large.contains(change.path) });
         }
         for path in self.new.paths.iter().chain(&self.asked) {
-            let link = std::str::from_utf8(path).is_ok_and(|p| std::fs::symlink_metadata(top.join(p)).is_ok_and(|m| m.is_symlink()));
+            let link = on_disk(top, path).is_some_and(|m| m.is_symlink());
             let change = Change { modes: ["", if link { LINK } else { "" }], status: b'A', path, ..Change::default() };
             rows.insert(path, Row { kind: change.kind(), change, large: self.large.contains(path) });
         }
@@ -1324,7 +1343,7 @@ impl Changes {
             return Ok(true);
         }
         // One of them is gone again, or is outside of what a sparse checkout has.
-        let there = |p: &&&[u8]| std::str::from_utf8(p).map_or(true, |p| std::fs::symlink_metadata(copy.top.join(p)).is_ok());
+        let there = |p: &&&[u8]| std::str::from_utf8(p).is_err() || on_disk(&copy.top, p).is_some();
         let left: Vec<&[u8]> = paths.iter().filter(there).copied().collect();
         Ok(self.git(&Place::Copy(copy), &[&args[..], &["--sparse"]].concat(), Some(&left.join(&0))).await?.0.ok)
     }
@@ -1358,8 +1377,7 @@ impl Changes {
         let mut large = HashSet::new();
         for path in on_disk {
             self.go_on()?;
-            let size = std::str::from_utf8(path).ok().and_then(|p| std::fs::symlink_metadata(copy.top.join(p)).ok());
-            if size.is_some_and(|m| m.is_file() && m.len() > LARGE) {
+            if self::on_disk(&copy.top, path).is_some_and(|m| m.is_file() && m.len() > LARGE) {
                 large.insert(path.to_vec());
             }
         }
@@ -1379,6 +1397,21 @@ impl Changes {
         Ok(large)
     }
 
+    /// Checks the config of the submodule at `path`. A diff asks each for its last commit, and
+    /// follows the includes of its config for that, whatever it is told to ignore.
+    async fn submodule(&self, top: &Path, path: &[u8]) -> Answer<()> {
+        let path = Path::new(std::str::from_utf8(path).map_err(|_| Refusal::Failed)?);
+        let folder = top.join(path);
+        // git takes one behind a link as deleted.
+        let linked = path.ancestors().any(|p| p != Path::new("") && top.join(p).is_symlink());
+        if linked || folder.join(".git").symlink_metadata().is_err() {
+            return Ok(());
+        }
+        let (mut entries, ours) = self.own_entries(&folder).await?;
+        entries.retain(|e| e.local);
+        self.included(&folder, entries, &ours).await.map(drop)
+    }
+
     /// Compares the commit `against` with the files on disk: all of them with their counts, or
     /// for the one that `paths` names (its path, then its old one). Which files changed, and
     /// into what, is found the same way for both. New files are marked last, since a mark
@@ -1389,11 +1422,15 @@ impl Changes {
             .each(copy, &["ls-files", "--stage", "-z"], None, &mut |line| {
                 let tab = line.iter().position(|b| *b == b'\t').ok_or(Refusal::Failed)?;
                 let (head, path) = (&line[..tab], &line[tab + 1..]);
+                // git reads whatever file an index names, and checks no name in one it is given.
+                if !is_inside(path) {
+                    return Err(Refusal::Outside);
+                }
                 if !head.ends_with(b" 0") {
                     conflicts.insert(path.to_vec());
                 }
-                if head.starts_with(SUBMODULE.as_bytes()) && submodules.len() < SUBMODULES {
-                    submodules.push(String::from_utf8_lossy(path).into_owned());
+                if head.starts_with(SUBMODULE.as_bytes()) {
+                    submodules.push(path.to_vec());
                 }
                 Ok(())
             })
@@ -1401,6 +1438,11 @@ impl Changes {
         if !ran.ok {
             return Err(Refusal::Failed);
         }
+        for path in &submodules {
+            self.submodule(&copy.top, path).await?;
+        }
+        submodules.truncate(SUBMODULES);
+        let submodules = submodules.iter().map(|p| String::from_utf8_lossy(p).into_owned()).collect();
         let cached = self.sure(copy, &[&["diff", "--cached", "--no-renames"], &DIFF[..], &[against, "--"]].concat(), None).await?;
         let cached = changes(&cached)?.0;
 
@@ -1651,7 +1693,7 @@ mod tests {
     #[test]
     fn a_path_from_a_phone_stays_inside_the_tree() {
         assert!(["a", "src/b.ts", "sp ü.txt", "-x", ":(top)a", "a\\b"].into_iter().all(is_plain));
-        assert!(!["", "/etc/passwd", "../a", "a/../../b", "a//b", "a/", "./a", "a\nb", "a\0b"].into_iter().any(is_plain));
+        assert!(!["", "/etc/passwd", "../a", "a/../../b", "a//b", "a/", "./a", ".git/config", "a/.GIT/x", "a\nb", "a\0b"].into_iter().any(is_plain));
     }
 }
 
@@ -2293,6 +2335,59 @@ mod with_git {
         assert_eq!(lab.changes.list(&lab.top.join("in"), Scope::Uncommitted, &Page::default(), ROOM).await, Err(Refusal::NotRepository));
     }
 
+    /// The diff of the private folder opens the config of each submodule.
+    #[tokio::test]
+    async fn a_submodule_names_no_file_outside_of_it() {
+        let mut lab = Lab::new("subconfig");
+        let inner = lab.dir.join("home/inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        lab.git_in(&inner, &["init", "-q"]);
+        lab.git_in(&inner, &["commit", "-q", "--allow-empty", "-m", "x"]);
+        lab.git(&["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", inner.to_str().unwrap(), "sub"]);
+        lab.commit();
+        lab.write("f", "1\n");
+        let list = lab.list(Scope::Uncommitted).await.unwrap();
+        let config = std::fs::read_to_string(lab.top.join(".git/modules/sub/config")).unwrap();
+        assert!(tools::command("mkfifo").unwrap().arg(lab.dir.join("pipe")).status().unwrap().success());
+        let trace = lab.dir.join("trace");
+        lab.changes.trace = Some(trace.clone());
+        for (section, path, answer) in [("include", lab.dir.join("pipe"), Some(Refusal::Outside)), ("includeIf \"gitdir:/x/\"", lab.dir.join("pipe"), Some(Refusal::Outside)), ("include", "own".into(), None)] {
+            lab.write(".git/modules/sub/own", "[core]\n\tpager = x\n");
+            lab.write(".git/modules/sub/config", format!("{config}[{section}]\n\tpath = {}\n", path.display()));
+            let _ = std::fs::remove_file(&trace);
+            let row = find(&list, "f");
+            let answers = tokio::time::timeout(Duration::from_secs(60), async { (lab.list(Scope::Uncommitted).await.err(), lab.open(&list, &row).await.err()) });
+            assert_eq!(answers.await.expect("no wait for a pipe"), (answer, answer));
+            assert_eq!(std::fs::read_to_string(&trace).unwrap().contains("\"name\":\"diff\""), answer.is_none());
+        }
+    }
+
+    /// An index made by hand, whose names git does not check.
+    #[tokio::test]
+    async fn an_index_names_no_file_outside_the_tree() {
+        for name in ["../secrets/tt", "/x/secrets/tt", "x//secrets/tt", "x/./ecrets/tt", ".GiT/crets/tt"] {
+            let mut lab = Lab::new("index");
+            let plain = "xx/secrets/tt";
+            assert_eq!(plain.len(), name.len());
+            lab.write(plain, "1\n");
+            lab.commit();
+            std::fs::create_dir(lab.dir.join("home/secrets")).unwrap();
+            std::fs::write(lab.dir.join("home/secrets/tt"), "secret\n").unwrap();
+            lab.write("f", "1\n");
+            let list = lab.list(Scope::Uncommitted).await.unwrap();
+            let mut index = std::fs::read(lab.top.join(".git/index")).unwrap();
+            let at = index.windows(plain.len()).position(|w| w == plain.as_bytes()).unwrap();
+            index[at..at + name.len()].copy_from_slice(name.as_bytes());
+            lab.write(".git/index", index);
+            let trace = lab.dir.join("trace");
+            lab.changes.trace = Some(trace.clone());
+            assert_eq!(lab.list(Scope::Uncommitted).await, Err(Refusal::Outside), "{name}");
+            assert_eq!(lab.open(&list, &find(&list, "f")).await, Err(Refusal::Outside), "{name}");
+            let ran = std::fs::read_to_string(&trace).unwrap();
+            assert!(ran.contains("\"name\":\"ls-files\"") && !ran.contains("\"name\":\"diff\"") && !ran.contains("--others"), "{name}");
+        }
+    }
+
     #[tokio::test]
     async fn a_partial_clone_needs_a_git_that_can_be_told_not_to_fetch() {
         for (version, can) in [("2.31.0", false), ("2.34.1", false), ("2.39.3 (Apple Git-146)", false), ("2.39.4", true), ("2.43.0", false), ("2.43.4", true), ("2.44.0", false), ("2.44.1", true), ("2.45.0", true), ("2.54.0 (Apple Git-157)", true), ("3.0.rc1", true), ("what", false)] {
@@ -2600,6 +2695,15 @@ mod with_git {
             assert!(lab.is_clean());
             std::fs::remove_file(&pid).unwrap();
         }
+        // git waits for the rules in a pipe, as the user's own does.
+        lab.changes.programs = Changes::new(&lab.dir).programs;
+        lab.changes.wait = Duration::from_secs(2);
+        assert!(tools::command("mkfifo").unwrap().arg(lab.top.join(".gitignore")).status().unwrap().success());
+        let top = lab.top.clone();
+        let ask = lab.changes.alone(async |turn| lab.changes.apart(turn, async move |c| c.list(&top, Scope::Uncommitted, &Page::default(), ROOM).await).await);
+        assert_eq!(ask.await, Err(Refusal::TimedOut));
+        ended(&lab.changes).await;
+        assert!(lab.is_clean());
         // What a Beacon that was killed left.
         std::fs::create_dir_all(lab.dir.join("changes/left/objects")).unwrap();
         lab.changes.sweep();
