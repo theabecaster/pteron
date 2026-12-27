@@ -2088,6 +2088,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// The pool lets the pane go for good.
     func evict() {
         cancelStopWork()
+        // Out of its window, it doesn't come back: nobody else says that it left.
+        leftForAnother()
         stop()
         onStopped?()
     }

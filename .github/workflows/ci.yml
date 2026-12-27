@@ -20,7 +20,7 @@ jobs:
   build:
     # GitHub's macOS 27 image with Xcode 27 (arm64, which the Ghostty build needs).
     runs-on: xcode-27
-    timeout-minutes: 90
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       # The image's default Xcode is 27.1; the app is built with 27.2.
@@ -125,8 +125,23 @@ jobs:
           SIM=$(xcrun simctl create "ci-pteron-watch-$GITHUB_RUN_ID" "$DEVICE" "$RUNTIME")
           echo "simulator $SIM: $DEVICE on $RUNTIME"
           trap 'xcrun simctl delete "$SIM" >/dev/null 2>&1' EXIT
-          xcodebuild test -project Pteron.xcodeproj -scheme PteronWatch -destination "id=$SIM" \
-            -derivedDataPath build/dd-watch -quiet -resultBundlePath build/tests.xcresult
+          set -o pipefail
+          # Started and settled while the app builds: a watch that is still starting refuses to
+          # launch it ("Busy").
+          xcrun simctl boot "$SIM"
+          xcodebuild build-for-testing -project Pteron.xcodeproj -scheme PteronWatch -destination "id=$SIM" \
+            -derivedDataPath build/dd-watch -quiet
+          xcrun simctl bootstatus "$SIM"
+          for try in 1 2 3; do
+            rm -rf build/tests.xcresult
+            xcodebuild test-without-building -project Pteron.xcodeproj -scheme PteronWatch -destination "id=$SIM" \
+              -derivedDataPath build/dd-watch -quiet -resultBundlePath build/tests.xcresult 2>&1 | tee build/watch-tests.log && exit 0
+            # Only the refusal is tried again, where no test has run. A failed test stays failed.
+            grep -q 'Failed to install or launch the test runner' build/watch-tests.log || exit 1
+            echo "the watch was busy (try $try)"
+            sleep 20
+          done
+          exit 1
       # As in `build`.
       - name: What failed
         if: failure()
