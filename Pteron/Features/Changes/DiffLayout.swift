@@ -63,7 +63,7 @@ struct DiffLayout: Sendable {
         for (i, line) in lines.enumerated() {
             if i % 128 == 0, Task.isCancelled { return nil }
             let rows: Int
-            if isGrid(line) {
+            if Self.isGrid(line, showsReturns: showsReturns) {
                 rows = max(1, (Self.expandTabs(line.text).utf8.count + columns - 1) / columns)
             } else {
                 let text = Self.shown(line, showsReturns: showsReturns, advance: advance, attributes: attributes)
@@ -145,7 +145,9 @@ struct DiffLayout: Sendable {
     }
 
     /// Whether every character of the shown text is one column of the font.
-    func isGrid(_ line: DiffLine) -> Bool {
+    func isGrid(_ line: DiffLine) -> Bool { Self.isGrid(line, showsReturns: showsReturns) }
+
+    private static func isGrid(_ line: DiffLine, showsReturns: Bool) -> Bool {
         line.isPlain && !line.isCut && !(showsReturns && line.hasReturn)
     }
 
