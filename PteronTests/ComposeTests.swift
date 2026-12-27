@@ -393,6 +393,89 @@ struct ComposeTests {
         }
     }
 
+    // MARK: Recent Messages
+
+    private func messages(agent: @escaping @MainActor () -> Bool = { true }, sent: @escaping @MainActor (String) -> Void = { _ in },
+                          add: @escaping @MainActor (String) -> Void = { _ in }) -> PaneMessages {
+        PaneMessages(list: RecentMessages(), lists: agent, sent: sent, add: add)
+    }
+
+    /// Only what arrived whole at an agent is listed, as it was typed.
+    @Test func onlyAMessageThatArrivedAtAnAgentIsListed() {
+        defer { Notice.shared.dismiss() }
+        for (setup, agent, end, listed) in [
+            (Self.bracketed, true, TerminalStream.Delivery.delivered, true),
+            (Self.bracketed, true, .unsent, false), (Self.bracketed, true, .refused, false),
+            (Self.bracketed, true, .partial, false), (Self.bracketed, true, .unknown, false),
+            (Self.bracketed, false, .delivered, false),
+            // A password prompt never asks for bracketed paste, whatever the pane is said to hold.
+            ("", true, .delivered, false),
+        ] {
+            let (host, writes, _) = makeHost(setup)
+            var sent: [String] = []
+            host.messages = messages(agent: { agent }, sent: { sent.append($0) })
+            type(host, "fix it")
+            host.sendCompose()
+            writes.leave?()
+            #expect(sent.isEmpty, "not before it arrived")
+            writes.end?(end)
+            #expect(sent == (listed ? ["fix it"] : []), "\(agent) \(end)")
+        }
+    }
+
+    /// The agent ended while the message waited: what counts is who is there as it leaves.
+    @Test func whoGetsItIsLookedAtAsItLeaves() {
+        let (host, writes, _) = makeHost(Self.bracketed)
+        var agent = true, sent: [String] = []
+        host.messages = messages(agent: { agent }, sent: { sent.append($0) })
+        type(host, "secret")
+        host.sendCompose()
+        agent = false
+        writes.leave?()
+        agent = true
+        writes.end?(.delivered)
+        #expect(sent.isEmpty)
+    }
+
+    /// + has two reasons to show, and neither takes the other's away.
+    @Test func attachShowsForFilesOrForMessages() throws {
+        let (host, _, _) = makeHost()
+        let card = host.keyBar.compose
+        let button = try #require(card.subviews.compactMap { $0 as? UIButton }.first { $0.accessibilityLabel == "Attach" })
+        let shown = messages()
+        host.messages = shown
+        #expect(button.isHidden && host.composeMenu().children.isEmpty, "nothing to show")
+        shown.list.change { $0.add("again", server: UUID(), now: Date()) }
+        host.openCompose()
+        #expect(!button.isHidden && host.composeMenu().children.count == 1)
+        host.refreshFiles()
+        #expect(!button.isHidden, "the pane takes no files")
+        #expect(!host.keyBar.attachAvailable, "and the key bar has no attach key")
+        shown.list.change { $0.clearRecent() }
+        host.showDraft()
+        #expect(button.isHidden)
+        host.keyBar.attachAvailable = true
+        #expect(!button.isHidden)
+        host.showDraft()
+        #expect(!button.isHidden)
+    }
+
+    /// A picked message goes behind what is being written, and nothing is sent.
+    @Test func aPickedMessageNeverReplacesTheDraft() {
+        let (host, writes, _) = makeHost(Self.bracketed)
+        let intake = ComposeIntake(), pool = TerminalHostPool(composeSlots: intake.slots)
+        intake.pool = pool
+        let key = TerminalHostPool.Key(server: UUID(), session: "s", block: "b")
+        host.composeSlot = intake.slots.slot(for: key)
+        pool.add(host, for: key)
+        type(host, "half a thought")
+        let long = String(repeating: "x", count: MessageLog.sizeLimit)
+        for text in ["one\ntwo", long] { intake.add(DraftItem(pieces: [.text(text)]), to: key, show: .open) }
+        #expect(host.keyBar.compose.field.text == "half a thought\n\none\ntwo\n\n" + long)
+        #expect(host.composeSlot.text == host.keyBar.compose.field.text)
+        #expect(writes.all.isEmpty)
+    }
+
     // MARK: Adding to a draft
 
     @Test func anItemIsAddedAtTheEndInPlaceAndOnce() {

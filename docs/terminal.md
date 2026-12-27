@@ -999,7 +999,21 @@ and paths stay as typed. Only a tap on ✎ opens it.
   keyboard key typed with the bar's ctrl, option or cmd on goes to the pane too (ctrl then c
   interrupts).
 - **+** opens the attach menu (Files). The server types the files' paths into the pane, so they
-  arrive before the message that follows them.
+  arrive before the message that follows them. Its last row is **Recent Messages…** while there are
+  any; + then shows also where the pane takes no files. The key bar's attach key never has the row.
+- **Recent Messages** is a sheet: **Kept**, then **Recent**, two lines a row. A tap closes it and adds
+  the message at the end of the draft of the pane whose + was tapped (Adding to a draft): nothing
+  written is replaced, and nothing is sent. A swipe has Keep or Don't Keep, and Delete; Clear Recent
+  asks first and leaves the kept ones.
+  - **What is listed** (`MessageLog`): the text of a message from Compose, without its files, once all
+    of it arrived (`Delivery.delivered`): never one that came back, may not have run, or went in
+    part. The last 20 for 7 days, and 30 kept ones without an end; the same text again moves its row
+    up. Over 16 KB is left out.
+  - **What never is** (`MessageRule`, looked at as the first byte leaves): what goes to a shell, to
+    ssh, tmux or a container, or to a program that asks for passwords, even when an earlier agent
+    left its title or status behind; what goes to an agent that waits for a sign-in; and anything
+    sent where the program didn't ask for bracketed paste, which no password prompt does, or while it
+    isn't known what is in front. In doubt a message isn't listed.
 - **Open until closed.** Compose stays open for its pane across tab and pane switches until a
   send, ✎ or the handle closes it. Each pane has its own (`ComposeSlot`), open or not, with its
   draft, kept outside the pane's view and on disk, so a parked or evicted pane keeps it and so

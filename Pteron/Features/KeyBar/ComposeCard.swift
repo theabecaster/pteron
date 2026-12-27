@@ -39,7 +39,9 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     var capsule: DraftCapsule? { didSet { if capsule != oldValue { showCapsule() } } }
     var onFilesTap: ((DraftCapsule.Tap) -> Void)?
     var onFileRemove: ((UUID) -> Void)?
-    var attachAvailable = false { didSet { attachButton.isHidden = !attachAvailable } }
+    /// The attach key's reason to show +, which the key bar sets, and Compose's own: Recent Messages.
+    var attachAvailable = false { didSet { if attachAvailable != oldValue { showAttach() } } }
+    var hasMessages = false { didSet { if hasMessages != oldValue { showAttach() } } }
     /// "Message Claude Code ~/pteron" (`ComposePlaceholder`).
     var placeholder = ComposePlaceholder.plain {
         didSet {
@@ -120,8 +122,6 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             done(self?.attachMenu?().children ?? [])
         }])
         attachButton.accessibilityLabel = "Attach"
-        attachButton.accessibilityHint = "Send photos or files, or browse the computer's files"
-        attachButton.isHidden = true
         addSubview(attachButton)
         sendButton.setImage(UIImage(systemName: "arrow.up", withConfiguration: symbol), for: .normal)
         sendButton.addAction(UIAction { [weak self] _ in self?.send() }, for: .touchUpInside)
@@ -145,6 +145,7 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         pan.delegate = self
         addGestureRecognizer(pan)
         showCapsule()
+        showAttach()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -163,6 +164,17 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         removeButton.tintColor = theme.uiFG
         showCapsule()
     }
+
+    private func showAttach() {
+        attachButton.isHidden = !attachAvailable && !hasMessages
+        attachButton.accessibilityHint = attachAvailable ? "Send photos or files, or browse the computer's files" : "Use a recent message again"
+        setNeedsLayout()
+    }
+
+    #if DEBUG
+    /// `-filesTest composeMenu`: opens +'s menu as a tap does.
+    func openAttachMenu() { if attachButton.window != nil, !attachButton.isHidden { attachButton.performPrimaryAction() } }
+    #endif
 
     /// The capsule as the draft's files are now.
     private func showCapsule() {

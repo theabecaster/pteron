@@ -19,7 +19,7 @@ extension TerminalHost {
         card.takesModifiedKey = { [weak self] text in self?.keyBar.typedInCompose(text) ?? false }
         card.onFilesTap = { [weak self] tap in self?.tapFiles(tap) }
         card.onFileRemove = { [weak self] id in self?.composeSlot.remove(file: id) }
-        card.attachMenu = { [weak self] in self?.files?.menu() ?? UIMenu() }
+        card.attachMenu = { [weak self] in self?.composeMenu() ?? UIMenu() }
         keyBar.onCompose = { [weak self] in self?.toggleCompose() }
         // The keyboard takes the bar's new height (compose's card) from a reload of its responder.
         keyBar.onHeightChange = { [weak self] in
@@ -56,6 +56,7 @@ extension TerminalHost {
     func showDraft() {
         keyBar.compose.capsule = files?.drafts.capsule(for: composeSlot.draft.files)
         keyBar.compose.show(text: composeSlot.text)
+        keyBar.compose.hasMessages = messages?.list.log.isEmpty == false
         keyBar.hasDraft = composeSlot.hasDraft
         files?.drafts.poke()
     }
@@ -245,11 +246,15 @@ extension TerminalHost {
             let message = slot.startSend()
             self.closeCompose()
             // It may wait behind other input, a connection or the fence: asked again as it leaves.
-            let turned = TurnedDown()
+            let turned = TurnedDown(), note = SentNote(message.text, self.messages)
             self.composeWrite(bytes, [0x0d], {
                 turned.why = refusal()
                 return turned.why == nil
-            }, { slot.sendLeaves(message) }, { [weak self] delivery in
+            }, { [weak self] in
+                note.leaves(bracketedPaste: self?.term.core.input.modes.bracketedPaste == true)
+                slot.sendLeaves(message)
+            }, { [weak self] delivery in
+                note.ended(delivery)
                 // The slot outlives the pane's view, and so does what has to be said.
                 if slot.sendEnded(message, delivery) { self?.composeCameBack(in: slot) }
                 switch delivery {

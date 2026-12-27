@@ -131,6 +131,19 @@ struct PaneHostView: UIViewRepresentable {
                 model?.compose.add(DraftItem(pieces: [.quote(text)]), to: key, show: .open)
             }
         }
+        if let model {
+            host.messages = PaneMessages(list: model.messages, lists: { [weak server, blockID] in
+                guard let server, server.programsKnown else { return false }
+                return MessageRule.lists(server.currentMeta(blockID))
+            }, sent: { [weak model, id = server.id] in model?.messages.sent($0, to: id) }, add: { [weak model, weak server, sessionID, blockID] text in
+                // The pane whose + was tapped, wherever its tab is now, and no other.
+                guard let model, let server, model.server(server.id) === server,
+                      let session = server.session(holding: blockID) ?? (server.synced ? nil : sessionID) else {
+                    return Notice.shared.show(Messages.paneClosed, style: .neutral)
+                }
+                model.compose.add(DraftItem(pieces: [.text(text)]), to: .init(server: server.id, session: session, block: blockID), show: .open)
+            })
+        }
         // A file viewer or a plugin's pane has no program to send a file to: no attach key, no drops.
         if block?.isShell != false { host.files = PaneFiles(server: server, sessionID: sessionID, blockID: blockID) }
         host.share = PaneShare(server: server, sessionID: sessionID, blockID: blockID)
@@ -635,6 +648,7 @@ struct ParkWatcher: View {
             .onChange(of: facts) { _, now in
                 pool.keep(selected: now.selected, servers: now.servers, sessions: now.sessions)
                 model.compose.prune()
+                model.messages.tidy()
             }
             // On a cellular network or a hotspot one pane less stays warm.
             .onChange(of: model.network?.snapshot.expensive ?? false, initial: true) { _, expensive in

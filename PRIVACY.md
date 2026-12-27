@@ -26,6 +26,13 @@ when you send or clear it, when its session is gone or its computer is removed, 
 Its text never reaches us, and its files go only to the pane's computer, while you have the
 message open.
 
+From version 1.0.2, the text of a message you send to an agent is saved on your device too, so that
+you can use it again: the last 20 messages, for 7 days, and the ones you choose to keep, until you
+delete them. Their files are not saved with them. What you send to a shell is not saved, nor what
+you send while the agent reports that it waits for a password or a sign-in. The messages are left
+out of backups and never reach us. You can delete each one or clear the recent ones at any time,
+and removing a computer deletes the recent ones you sent to it.
+
 ## Notifications and the push service
 
 Notifications are optional. When you turn them on, Beacon on your computer sends each

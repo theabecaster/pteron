@@ -557,6 +557,8 @@ final class AppModel {
     @ObservationIgnored let treeBlocks = TreeBlocks()
     /// The panes' drafts, and the one way for anything but typing to add to them.
     @ObservationIgnored let compose: ComposeIntake
+    /// The messages sent to agents, to use again.
+    @ObservationIgnored let messages: RecentMessages
     /// The finished and failed agents the person has looked at.
     @ObservationIgnored let results: SeenResults
     /// What a row of each machine's ports list does: open, copy its link, show its pane, stop.
@@ -589,6 +591,7 @@ final class AppModel {
         // The drafts of the app's own launches only, as the snapshot: a test launch must not
         // touch what waits to be sent.
         compose = ComposeIntake(store: mode == .live(only: nil) ? DraftStore(folder: DraftStore.standardFolder) : nil)
+        messages = RecentMessages(store: mode == .live(only: nil) ? MessageStore(folder: DraftStore.standardFolder) : nil)
         results = SeenResults(store: mode == .live(only: nil) ? SeenResultsStore(file: SeenResultsStore.standardFile) : nil)
         // One fetcher for the release list: the installs use it, and so does the one check that
         // tells every computer's row which Beacon version is the latest.
@@ -644,6 +647,7 @@ final class AppModel {
             guard let self else { return nil }
             return (Set(self.servers.map(\.id)), { id in self.server(id).flatMap(Self.draftPlace) })
         }
+        messages.servers = { [weak self] in self.map { Set($0.servers.map(\.id)) } }
         connectResults()
         self.glance.source = { [weak self] in
             guard let self else { return [] }
@@ -926,6 +930,7 @@ final class AppModel {
         #endif
         startInTurns()
         compose.load()
+        messages.load()
         results.load()
         #if DEBUG
         // `-glanceDemo <scenario>`: a made-up snapshot for the widgets, written once.
@@ -1369,6 +1374,7 @@ final class AppModel {
         glance.becameActive()
         tidy.becameActive()
         compose.load()
+        messages.load()
         checkTunnel()
     }
 
@@ -1502,6 +1508,7 @@ final class AppModel {
         let drafts = BackgroundTask(name: "drafts") {}
         Task {
             await compose.flush()
+            await messages.flush()
             drafts.end()
         }
         let seen = BackgroundTask(name: "seen_results") {}

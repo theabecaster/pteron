@@ -60,7 +60,7 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   command, when the setup code may be typed there), `ConnectionDiagnostics` (the connection log's file and the file Send Diagnostics shares;
   docs/architecture.md, The connection log), `DiagnosticReports` (the system's crash and hang
   reports, the newest 20), `PaneFolder` (the folder a new shell starts in), `Drafts/` (what waits
-  in the panes' Compose, on disk, and `ComposeIntake`, the one way to add to it;
+  in the panes' Compose, on disk, and `ComposeIntake`, the one way to add to it, and the messages sent before, `RecentMessages`;
   docs/architecture.md, Drafts), `StartStagger` (which computer a launch starts first), `SessionState` (a session's top agent
   state, for the session pickers' rows),
   `TunnelProbe` (asks Tailscale's own service on the phone, for that log only),

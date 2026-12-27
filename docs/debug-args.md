@@ -305,7 +305,8 @@ Most of these type into, resize or act on the pane on screen: run those only wit
   `send:<Mac path>|<Mac path>`, `sendAsIs:…`, `sendTree:<Mac path>|…` (files and folders where
   they are, as the Files picker gives them where the computer takes folders), `paste:<image path>`,
   `open:<text>`, `cancel`, `tapNotice` (the notice's button, Cancel or Try Again, wherever it
-  draws), `wait:<s>`. The files land on the pane's computer and their paths are typed.
+  draws), `composeMenu`, `messages`, `pickMessage` (Compose's + and Recent Messages; Compose is
+  opened by `-keyboardTest compose`), `wait:<s>`. The files land on the pane's computer and their paths are typed.
   - The file browser: `browse`, `insert`, `browseAt:<path>` open it; then `go:<path>`,
     `enter:<name>`, `up`, `filter:<text>`, `hidden`, `tap:<name>`, `insertPath:<name>`,
     `insertHere`, `share:<name>`, `save:<name>`, `shareFolder:<name>`, `saveFolder:<name>`,
@@ -315,6 +316,8 @@ Most of these type into, resize or act on the pane on screen: run those only wit
     lacks `list_dir`, `upload_begin` or `download_begin`.
   - The browser lists the folder the session's shell is in, and inserts type into that shell:
     start the `zz-` session in a folder made for the test (`rex new zz-test -c <folder>`).
+- `-recentMessages YES`: made-up messages in Recent Messages, in a test launch (`-sample`,
+  `-autoOpen`), which otherwise lists none.
 - `-filesListDelay <seconds>`: every listing of the file browser waits that long first, to see it
   while it loads.
 - `-shareTest '<step>;<step>…'`: drive sharing in the active pane once it is live

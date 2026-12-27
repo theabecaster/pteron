@@ -74,6 +74,8 @@ enum Messages {
     static let diagnosticsNotWritten = "Couldn't write the diagnostics file. Free up some space on this \(DeviceWord.current), then try again."
     /// The drafts in Compose couldn't be written: this device is out of room.
     static let draftsNotSaved = "Couldn't save your drafts. Free up some space on this \(DeviceWord.current)."
+    /// The same for the list of messages sent before.
+    static let messagesNotSaved = "Couldn't save your recent messages. Free up some space on this \(DeviceWord.current)."
     static let downloadFailed = "Couldn't download that file. Try again."
 
     /// Mark Up Page: the page loaded, or went on to another address, as its picture was taken.

@@ -244,6 +244,8 @@ final class Prefs {
     // computer or session, or 30 days after the last change (`DraftStore.life`). A draft holds at
     // most 10 files and all drafts 200 MB (`ComposeDraft`); an upload older than 12 hours is made
     // again (`DraftFile.uploadLife`).
+    // Recent Messages has no settings: the last 20 messages sent to an agent, for 7 days, and up to
+    // 30 kept ones without an end; a text over 16 KB isn't listed (`MessageLog`).
     // The tab strip has no settings beyond `navigation`: what it shows follows its width
     // (`StripLayout`). Parts a finger taps are 44 pt wide or more and chips sit 6 pt apart; the
     // strip is compact where its full form would leave the chips under 144 pt; a chip that
