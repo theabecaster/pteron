@@ -348,10 +348,11 @@ counts, orders, dates and dims as they do.
 ### Actions from the wrist
 
 Enter and Interrupt for a waiting agent: Return (`\r`), or the key that stops the agent and keeps
-it open, typed into its pane. A question's notification on the phone has the same two actions, and they go through
-the same `GlanceActions` and the same guard: [notifications.md](notifications.md), Answering
-from a notification. So do Enter and Interrupt on an agent's row in the app, which also check
-what the row showed and can interrupt an agent at work ([sidebar.md](sidebar.md), Agents mode).
+it open, typed into its pane. A question's notification on the phone has the same two actions,
+and they go through the same `GlanceActions` and the same guard:
+[notifications.md](notifications.md), Answering from a notification. So do Enter and Interrupt on
+an agent's row in the app, which also check what the row showed and can interrupt an agent at work
+([sidebar.md](sidebar.md), Agents mode).
 
 **What Interrupt sends** is one key, picked in one place (RexKit's `AgentInterrupt`) for the watch,
 a notification and the sidebar:

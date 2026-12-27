@@ -20,8 +20,8 @@ protocol ActionChannel: AnyObject {
     func close()
 }
 
-/// Answers an action from the watch, a notification or an agent's row: Enter or Interrupt for one waiting agent (docs/glance.md,
-/// Actions from the wrist). Owned by `AppModel`; `GlanceBridge` hands it each message.
+/// Answers an action from the watch, a notification or an agent's row: Enter or Interrupt
+/// for one agent (docs/glance.md, Actions from the wrist). Owned by `AppModel`; `GlanceBridge` hands it each message.
 ///
 /// For each action, in order:
 /// 1. it reads the pane's status from the server, now;
@@ -220,9 +220,9 @@ final class GlanceActions {
         }
     }
 
-    /// What an action types into an agent's pane. Interrupt's key is the agent's: the one
-    /// the record just read names, else the one the app knows in the pane.
-    /// Nil when no one key does it.
+    /// What an action types into an agent's pane. Interrupt's key is the agent's: the
+    /// one the record just read names, else the one the app knows in the pane. Nil when no one
+    /// key does it.
     static func text(_ kind: WatchAction.Kind, _ app: String?, _ known: AgentKind?, working: Bool) -> String? {
         switch kind {
         case .enter: "\r"

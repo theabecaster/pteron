@@ -64,7 +64,8 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   `TunnelProbe` (asks Tailscale's own service on the phone, for that log only),
   `GlanceWriter` (the snapshot's one writer), `GlanceBridge` (sends each written snapshot to the
   watch), `GlanceActions` (answers the watch's Enter and Interrupt: status read, guard, one
-  write), `NotificationActions` (the same two on a question's notification, through
+  write), `AgentReport` (what an agent's row showed, which its swipe's Enter and Interrupt are
+  held to), `CloseUndo` (which close the Undo notice may bring back; docs/goto.md), `NotificationActions` (the same two on a question's notification, through
   `GlanceActions`), `ReturnRead` (whether a return to the front reads a
   computer again; docs/architecture.md, Return to the front), `ScenePhases` (what each scene phase asks; servers
   start at the first one that shows the app), `CloseNext` (what shows when the tab on screen
