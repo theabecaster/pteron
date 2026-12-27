@@ -45,6 +45,7 @@ extension PortActions {
         let list = DraftTargetList(
             server: server, theme: model.prefs.theme,
             agents: { [weak self] in self?.draftTargets(server, port: port) ?? [] },
+            isNew: { [weak model] in model?.results.isNew($0, on: server) ?? false },
             choose: { [weak self, weak browser, weak screen] agent in
                 guard let self, let sheet else { return false }
                 guard self.isThere(agent, on: server) else { return false }

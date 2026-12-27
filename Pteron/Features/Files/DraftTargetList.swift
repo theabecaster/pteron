@@ -35,16 +35,19 @@ struct DraftTargetList: View {
     let theme: TermTheme
     /// The agents now, best guess first.
     let agents: () -> [DraftTarget]
+    /// Whether an agent's result hasn't been seen, for its dot, as in the sidebar.
+    let isNew: (AgentKey) -> Bool
     /// False when the agent can't take it any more. A notice says why, on this sheet.
     let choose: (DraftTarget) -> Bool
     let cancel: () -> Void
     @State private var shown: [DraftTarget]
 
     init(server: ServerConnection, theme: TermTheme, agents: @escaping () -> [DraftTarget],
-         choose: @escaping (DraftTarget) -> Bool, cancel: @escaping () -> Void) {
+         isNew: @escaping (AgentKey) -> Bool, choose: @escaping (DraftTarget) -> Bool, cancel: @escaping () -> Void) {
         self.server = server
         self.theme = theme
         self.agents = agents
+        self.isNew = isNew
         self.choose = choose
         self.cancel = cancel
         _shown = State(initialValue: agents())
@@ -58,7 +61,7 @@ struct DraftTargetList: View {
                         if !choose(target) { shown = agents() }
                     } label: {
                         HStack(spacing: 12) {
-                            AgentRowLabel(server: server, key: target.key, theme: theme)
+                            AgentRowLabel(server: server, key: target.key, isNew: isNew(target.key), theme: theme)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             if target.id == shown.first?.id {
                                 Image(systemName: "checkmark").foregroundStyle(theme.accent).accessibilityHidden(true)
