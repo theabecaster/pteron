@@ -129,7 +129,7 @@ struct SessionsList: View {
                     SwipeAction(title: "New Session", symbol: "plus", tint: theme.accent) { actions.newSession(server) },
                 ], trailing: server.offersReconnect ? [
                     SwipeAction(title: "Reconnect", symbol: "arrow.clockwise", tint: theme.chrome.working) { server.reconnect() },
-                ] : [], fullLeading: true, state: swipe))
+                ] : [], fullLeading: true, state: swipe, ink: theme.onTint))
         case .session(let id, let sid):
             if let entry = server.sessions.first(where: { $0.id == sid }) {
                 let target = SidebarActions.Target(server: server, sessionID: sid, label: entry.label)
@@ -154,7 +154,7 @@ struct SessionsList: View {
                         SwipeAction(title: "Rename", symbol: "pencil", tint: theme.chrome.secondary) {
                             actions.rename(target, current: entry.label)
                         },
-                    ], fullLeading: true, state: swipe))
+                    ], fullLeading: true, state: swipe, ink: theme.onTint))
             }
         case .tab(_, let sid, let wid):
             if let w = server.views[sid]?.window(wid) {
@@ -177,7 +177,7 @@ struct SessionsList: View {
                         SwipeAction(title: "Rename", symbol: "pencil", tint: theme.chrome.secondary) {
                             actions.rename(target, current: w.label)
                         },
-                    ], state: swipe))
+                    ], state: swipe, ink: theme.onTint))
             }
         case .empty:
             NoSessionsRow(server: server, theme: theme, actions: actions)
@@ -611,7 +611,7 @@ struct TabRow: View, Equatable {
             actions.onSelect(Selection(serverID: server.id, sessionID: sid, windowID: w.id))
         }
         Button(action: open) {
-            TabRowLabel(server: server, window: w, textColor: selected ? theme.fg : theme.fg.opacity(0.8),
+            TabRowLabel(server: server, window: w, textColor: selected ? theme.fg : theme.text(0.8),
                         minHeight: 36, theme: theme)
                 .padding(.vertical, 2)
                 .padding(.leading, SidebarMetrics.tabLeading)
@@ -670,7 +670,7 @@ struct NoSessionsRow: View {
                     .lineLimit(1)
                     .fixedSize()
                     .padding(.horizontal, 10).padding(.vertical, 4)
-                    .background(Capsule().fill(theme.accent.opacity(0.16)))
+                    .background(Capsule().fill(theme.chrome.pill(theme.accent, 0.16)))
                     .foregroundStyle(theme.accent)
                     .frame(minHeight: 36)
                     .contentShape(Rectangle())

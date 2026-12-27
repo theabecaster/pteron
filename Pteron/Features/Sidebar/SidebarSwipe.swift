@@ -61,6 +61,8 @@ struct SidebarSwipe: ViewModifier {
     var trailing: [SwipeAction] = []
     var fullLeading = false
     let state: SwipeState
+    /// The actions' glyphs and words, on their tints.
+    let ink: Color
 
     @State private var offset: CGFloat = 0
     @State private var width: CGFloat = 0
@@ -124,7 +126,7 @@ struct SidebarSwipe: ViewModifier {
                 Image(systemName: a.symbol).font(.system(size: 15, weight: .semibold))
                 Text(a.title).font(.caption2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(ink)
             .frame(width: width)
             .frame(maxHeight: .infinity)
             .background(a.tint)

@@ -43,16 +43,16 @@ struct AgentsList: View {
                                 Button { AgentRow.send(g.server, key, "\u{1b}", interrupt: true) } label: {
                                     Label("Interrupt", systemImage: "escape")
                                 }
-                                .tint(theme.chrome.error)
+                                .tint(theme.systemTint(theme.chrome.error))
                             }
                             if key.state == "blocked" {
                                 Button { AgentRow.send(g.server, key, "\r") } label: { Label("Enter", systemImage: "return") }
-                                    .tint(theme.chrome.blocked)
+                                    .tint(theme.systemTint(theme.chrome.blocked))
                             }
                             Button { AgentRow.open(g.server, key, model, actions) } label: {
                                 Label("Show", systemImage: "arrow.up.forward.square")
                             }
-                            .tint(theme.accent)
+                            .tint(theme.systemTint(theme.accent))
                         }
                         .accessibilityAddTraits(selected ? .isSelected : [])
                         .modifier(SidebarRowStyle(theme: theme, selected: selected,
@@ -157,7 +157,7 @@ struct AgentRowLabel: View {
                     .lineLimit(1)
                     .foregroundStyle(theme.chrome.secondary)
                 if let t = status?.text, !t.isEmpty {
-                    Text(t).font(.caption).lineLimit(2).foregroundStyle(theme.fg.opacity(0.8))
+                    Text(t).font(.caption).lineLimit(2).foregroundStyle(theme.text(0.8))
                 }
                 if !place.isEmpty {
                     Text(place).font(.caption2).lineLimit(1).foregroundStyle(theme.chrome.tertiary)
@@ -221,7 +221,7 @@ struct AgentRowLabel: View {
             .font(.caption2.weight(.semibold))
             .lineLimit(1)
             .padding(.horizontal, 7).padding(.vertical, 2)
-            .background(Capsule().fill(color.opacity(0.18)))
+            .background(Capsule().fill(theme.chrome.pill(color, 0.18)))
             .foregroundStyle(color)
             .fixedSize()
     }

@@ -1,6 +1,8 @@
 import CoreGraphics
 import Foundation
 import GlanceModel
+import GlanceUI
+import SwiftUI
 
 /// Reads a theme the user adds: a Ghostty theme file or an iTerm `.itermcolors` file. Only colors
 /// are read; every other line and key is skipped, and no file it names is followed.
@@ -23,7 +25,7 @@ enum ThemeImport {
 
     static func parse(_ data: Data, fileName: String?) throws -> TermTheme {
         guard data.count <= byteLimit else { throw Failure.notATheme }
-        let colors = try isPropertyList(data) ? iTerm(data) : ghostty(data)
+        let colors = try propertyList(data).map(iTerm) ?? ghostty(data)
         guard let background = colors.background, let foreground = colors.foreground else { throw Failure.notATheme }
         let first = (0..<8).compactMap { colors.ansi[$0] }
         guard first.count == 8 else { throw Failure.notATheme }
@@ -41,6 +43,11 @@ enum ThemeImport {
             ansi: first + (0..<8).map { colors.ansi[$0 + 8] ?? first[$0] })
         theme.interface = .readable(for: theme)
         return theme
+    }
+
+    /// Text that was pasted. Only as much of it is copied as `parse` takes.
+    static func parse(pasted text: String) throws -> TermTheme {
+        try parse(Data(text.utf8.prefix(byteLimit + 1)), fileName: nil)
     }
 
     /// A theme's name as it is kept: one line of at most 40 characters. Nil when nothing is left.
@@ -79,11 +86,12 @@ enum ThemeImport {
         var ansi: [Int: String] = [:]
     }
 
-    private static func isPropertyList(_ data: Data) -> Bool {
-        if data.starts(with: Data("bplist".utf8)) { return true }
-        let start = String(decoding: data.prefix(256), as: UTF8.self)
-            .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}")))
-        return start.hasPrefix("<")
+    /// The property list in the data, in any encoding the system reads. Nil for other text: that is
+    /// a Ghostty file, which the old text format of property lists must not take for its own.
+    private static func propertyList(_ data: Data) -> Any? {
+        var format = PropertyListSerialization.PropertyListFormat.openStep
+        let list = try? PropertyListSerialization.propertyList(from: data, options: [], format: &format)
+        return format == .openStep ? nil : list
     }
 
     /// `key = value` lines, with `palette = N=color`.
@@ -127,10 +135,8 @@ enum ThemeImport {
         return hex(GlancePalette.rgb(digits))
     }
 
-    private static func iTerm(_ data: Data) throws -> Colors {
-        guard let list = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
-            throw Failure.notATheme
-        }
+    private static func iTerm(_ list: Any) throws -> Colors {
+        guard let list = list as? [String: Any] else { throw Failure.notATheme }
         func color(_ key: String) throws -> String? { try list[key].map(iTermColor) }
         var colors = Colors(background: try color("Background Color"), foreground: try color("Foreground Color"),
                             cursor: try color("Cursor Color"), selection: try color("Selection Color"))
@@ -167,38 +173,78 @@ enum ThemeImport {
 }
 
 extension TermTheme.Interface {
-    /// The file's text and cursor color where they are readable, else the nearest that are. Text
-    /// reaches `TextContrast.minimum` on the hardest ground it has, a status chip; the accent, 3 on
-    /// the background. Both stay on the text's side of the background: lighter in a dark theme,
-    /// darker in a light one, so the sidebar and the canvas only add contrast.
+    /// The file's own colors where they are readable on everything the interface draws them on, else
+    /// the nearest that are: text and the states' colors at `TextContrast.minimum`, the accent at 3.
+    /// The grounds are the app's, the widgets' and the watch's together, so one set of colors serves
+    /// all three. Where nothing else reads they end at white in a dark theme and black in a light one.
     static func readable(for theme: TermTheme) -> Self {
         typealias RGB = TextContrast.RGB
-        let bg = GlancePalette.rgb(theme.background)
-        let near: RGB = theme.isDark ? (0, 0, 0) : (1, 1, 1), far: RGB = theme.isDark ? (1, 1, 1) : (0, 0, 0)
-        func reads(_ hex: String, on ground: RGB, _ least: Double) -> Bool {
-            let c = GlancePalette.rgb(hex)
-            return TextContrast.ratio(c, near) > TextContrast.ratio(bg, near) && TextContrast.ratio(c, ground) >= least
+        let dark = theme.isDark, bg = GlancePalette.rgb(theme.background)
+        let near: RGB = dark ? (0, 0, 0) : (1, 1, 1), far: RGB = dark ? (1, 1, 1) : (0, 0, 0)
+        let base = GlanceColors(GlancePalette(appearance: theme.appearance, bg: theme.background, fg: theme.foreground,
+                                              accent: theme.cursor, ansi: []))
+        let sidebar = rgb(base.sidebar), canvas = rgb(base.canvas), plain = [bg, sidebar, canvas]
+        // The watch draws dark themes only: on black, a row's platter and the top of its ground.
+        let watch: [RGB] = dark ? [near, TextContrast.over(sidebar, near, 0.9), GlancePalette.rgb(GlanceGlide.deepHex)] : []
+
+        func reads(_ c: RGB, _ least: Double, on grounds: [RGB]) -> Bool {
+            grounds.allSatisfy { TextContrast.ratio(c, $0) >= least }
         }
-        func onChip(_ hex: String, wash: String, _ least: Double) -> Bool {
-            reads(hex, on: TextContrast.over(GlancePalette.rgb(wash), bg, StatusChipStyle.tint), least)
-        }
-        func steps(from: String, to: String) -> [String] {
-            let a = GlancePalette.rgb(from), b = GlancePalette.rgb(to)
-            return (1...20).map { ThemeImport.hex(TextContrast.over(b, a, Double($0) / 20)) }
+        /// `hex`, or the first step from it toward `end` that `works`, or `end`.
+        func nearest(_ hex: String, toward end: RGB, _ works: (RGB) -> Bool) -> String {
+            let from = GlancePalette.rgb(hex)
+            return (0...20).lazy.map { ThemeImport.hex(TextContrast.over(end, from, Double($0) / 20)) }
+                .first { works(GlancePalette.rgb($0)) } ?? ThemeImport.hex(end)
         }
 
-        var text = theme.foreground
-        if !onChip(text, wash: text, TextContrast.minimum) {
-            // A step past the minimum, so quiet text can still be quieter.
-            text = steps(from: text, to: ThemeImport.hex(far)).first { onChip($0, wash: $0, TextContrast.minimum + 1) }
-                ?? ThemeImport.hex(far)
+        // A selected row and a chip lean toward the text. On a background near halfway between black
+        // and white the text needs all the contrast there is, and they lean away from it instead.
+        let leans = reads(far, TextContrast.minimum, on: [TextContrast.over(far, bg, StatusChipStyle.tint)])
+        func rows(_ text: RGB) -> [RGB] {
+            plain.map { TextContrast.over(leans ? text : near, $0, GlancePalette.Mix.rowSelected(dark: dark)) }
         }
-        // On a background halfway between black and white even those need all the contrast there
-        // is: a selected row and a chip then lean away from the text instead of toward it.
-        let wash = onChip(text, wash: text, TextContrast.minimum) ? text : ThemeImport.hex(near)
-        // A cursor that can't be seen gives way to the theme's blue, then to a blend with the text.
-        let accent = ([theme.cursor, theme.ansi[safe: 4] ?? text] + steps(from: theme.cursor, to: text))
-            .first { reads($0, on: bg, 3) } ?? text
-        return Self(text: text, accent: accent, wash: wash)
+        /// The quieter text made of it reads too: at the strength `TextContrast` gives it, and an
+        /// agent's message in a widget.
+        func quietReads(_ c: RGB, glows: [RGB]) -> Bool {
+            let quiet = TextContrast(bg: theme.background, fg: ThemeImport.hex(c), dark: dark)
+            func reads(_ opacity: Double, on grounds: [RGB]) -> Bool {
+                grounds.allSatisfy { TextContrast.ratio(TextContrast.over(c, $0, opacity), $0) >= TextContrast.minimum - 0.01 }
+            }
+            return reads(quiet.tertiary, on: plain + rows(c)) && reads(quiet.secondary, on: glows)
+                && reads(quiet.secondary == 1 ? 1 : GlancePalette.Mix.message, on: [sidebar, canvas])
+        }
+        func text(_ least: Double, glows: [RGB]) -> String {
+            nearest(theme.foreground, toward: far) {
+                let chip = TextContrast.over(leans ? $0 : near, bg, StatusChipStyle.tint)
+                return reads($0, least, on: plain + watch + rows($0) + [chip] + glows) && quietReads($0, glows: glows)
+            }
+        }
+
+        var glows: [RGB] = [], words = theme.foreground, accent = theme.cursor, states: [String] = []
+        // The widgets' and the board's glow is itself in a state's color or the accent, so the colors
+        // are worked out again over the glows they make, until they stay as they are.
+        for _ in 0..<4 {
+            words = text(TextContrast.minimum, glows: glows)
+            // A step past the minimum, so quiet text can still be quieter.
+            if words != theme.foreground { words = text(TextContrast.minimum + 1, glows: glows) }
+            let grounds = plain + watch + rows(GlancePalette.rgb(words)) + glows
+            states = (0..<GlancePalette.ansiCount).map { i in
+                let own = theme.ansi[safe: i] ?? theme.foreground
+                return i == 0 ? own : nearest(own, toward: far) { reads($0, TextContrast.minimum, on: grounds) }
+            }
+            // A cursor that can't be seen gives way to the theme's blue, then to a blend with the text.
+            let seen = [theme.cursor, theme.ansi[safe: 4] ?? words].first { reads(GlancePalette.rgb($0), 3, on: grounds) }
+            accent = seen ?? nearest(theme.cursor, toward: GlancePalette.rgb(words)) { reads($0, 3, on: grounds) }
+            let made = (states[1...4] + [accent]).map { TextContrast.over(GlancePalette.rgb($0), canvas, GlancePalette.Mix.glow(dark: dark)) }
+            if zip(made, glows).allSatisfy({ $0 == $1 }), !glows.isEmpty { break }
+            glows = made
+        }
+
+        return Self(text: words, accent: accent, wash: leans ? words : ThemeImport.hex(near), ansi: states)
+    }
+
+    private static func rgb(_ color: Color) -> TextContrast.RGB {
+        let c = color.resolve(in: EnvironmentValues())
+        return (Double(c.red), Double(c.green), Double(c.blue))
     }
 }

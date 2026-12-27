@@ -23,6 +23,8 @@ struct TermTheme: Identifiable, Codable, Equatable {
         var accent: String
         /// What a selected row and a status chip lean toward from the background.
         var wash: String
+        /// The states' and the agents' colors: ANSI 0 to 5, as `GlancePalette.ansi` holds them.
+        var ansi: [String]
     }
 
     /// How the id of a theme the user added starts.
@@ -31,6 +33,7 @@ struct TermTheme: Identifiable, Codable, Equatable {
 
     var interfaceText: String { interface?.text ?? foreground }
     var interfaceAccent: String { interface?.accent ?? cursor }
+    var interfaceANSI: [String] { interface?.ansi ?? ansi }
 
     var isDark: Bool { appearance != "light" }
     var bg: Color { Color(hex: background) }
@@ -42,7 +45,21 @@ struct TermTheme: Identifiable, Codable, Equatable {
     var uiWash: UIColor { UIColor(hex: interface?.wash ?? foreground) }
     var uiSelection: UIColor { UIColor(hex: selectionBackground).withAlphaComponent(0.55) }
 
+    /// A color of the terminal. The interface takes `chrome`'s and `agentColor`.
     func ansiColor(_ i: Int) -> Color { Color(hex: ansi[safe: i] ?? foreground) }
+    /// An agent's color in the interface, by its place among the ANSI colors.
+    func agentColor(_ i: Int) -> Color { Color(hex: interfaceANSI[safe: i] ?? interfaceText) }
+
+    /// Text a little under full strength: in a theme the user added, never so far that it can't be read.
+    func text(_ opacity: Double) -> Color {
+        fg.opacity(interface == nil ? opacity : max(opacity, QuietColors.of(self).strength))
+    }
+
+    /// What is written on a fill in the accent or a state's color.
+    var onTint: Color { interface == nil ? .white : bg }
+    /// The tint of a button whose words the system draws in white. The states' colors of a theme the
+    /// user added may be too light for that, so its buttons keep the system's.
+    func systemTint(_ color: Color) -> Color? { interface == nil ? color : nil }
 
     /// Chrome colors derived from the terminal theme, the way Rex's "blend theme" interface style does.
     var chrome: Chrome { Chrome(theme: self) }
@@ -61,12 +78,17 @@ struct TermTheme: Identifiable, Codable, Equatable {
         var mark: Color { Color(uiColor: QuietColors.of(theme).mark) }
         var uiSecondary: UIColor { QuietColors.of(theme).secondary }
         var uiTertiary: UIColor { QuietColors.of(theme).tertiary }
+        /// The fill of a pill whose words are in `color`. In a theme the user added it leans away from
+        /// the words instead, so they read there as they do beside it.
+        func pill(_ color: Color, _ opacity: Double) -> Color {
+            (theme.interface == nil ? color : theme.isDark ? .black : .white).opacity(opacity)
+        }
         var divider: Color { theme.fg.opacity(0.10) }
         var activeBorder: Color { theme.accent }
-        var working: Color { theme.ansiColor(4) }
-        var blocked: Color { theme.ansiColor(3) }
-        var done: Color { theme.ansiColor(2) }
-        var error: Color { theme.ansiColor(1) }
+        var working: Color { theme.agentColor(4) }
+        var blocked: Color { theme.agentColor(3) }
+        var done: Color { theme.agentColor(2) }
+        var error: Color { theme.agentColor(1) }
     }
 }
 
@@ -77,6 +99,8 @@ private struct QuietColors: Sendable {
     let secondary: UIColor
     let tertiary: UIColor
     let mark: UIColor
+    /// The opacity of `secondary`.
+    let strength: Double
 
     private struct Key: Hashable { let bg, fg, appearance: String }
     private static let made = OSAllocatedUnfairLock(initialState: [Key: QuietColors]())
@@ -102,6 +126,22 @@ private struct QuietColors: Sendable {
         secondary = color(normal.secondary, more.secondary)
         tertiary = color(normal.tertiary, more.tertiary)
         mark = color(0.35, 0.55)
+        strength = normal.secondary
+    }
+}
+
+extension TermTheme {
+    /// A saved theme of the user's without the interface's colors, or with less than there is now,
+    /// has them worked out again. In an extension, so the memberwise `init` stays.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(id: try c.decode(String.self, forKey: .id), name: try c.decode(String.self, forKey: .name),
+                  appearance: try c.decode(String.self, forKey: .appearance),
+                  background: try c.decode(String.self, forKey: .background),
+                  foreground: try c.decode(String.self, forKey: .foreground), cursor: try c.decode(String.self, forKey: .cursor),
+                  selectionBackground: try c.decode(String.self, forKey: .selectionBackground),
+                  ansi: try c.decode([String].self, forKey: .ansi))
+        if isOwn { interface = (try? c.decode(Interface.self, forKey: .interface)) ?? .readable(for: self) }
     }
 }
 
@@ -122,6 +162,14 @@ enum ThemeStore {
                                            "#636e7b", "#ff938a", "#6bc46d", "#daaa3f", "#6cb6ff", "#dcbdfb", "#56d4dd", "#cdd9e5"])
 
     static func theme(_ id: String) -> TermTheme { all.first { $0.id == id } ?? all.first ?? fallback }
+}
+
+extension View {
+    /// The words of a filled button in the accent: the system's white, or `onTint` in a theme the
+    /// user added.
+    @ViewBuilder func onAccent(_ theme: TermTheme) -> some View {
+        if theme.interface == nil { self } else { foregroundStyle(theme.onTint) }
+    }
 }
 
 enum RexFont {

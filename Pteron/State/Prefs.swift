@@ -81,7 +81,15 @@ final class Prefs {
     var lightThemeID: String { didSet { d.set(lightThemeID, forKey: "lightThemeID") } }
     /// The themes the user added, newest first. `addTheme`, `renameTheme` and `deleteTheme` change it.
     private(set) var ownThemes: [TermTheme] {
-        didSet { if let data = try? JSONEncoder().encode(ownThemes) { d.set(data, forKey: "ownThemes") } }
+        didSet {
+            ownThemesByID = Self.byID(ownThemes)
+            if let data = try? JSONEncoder().encode(ownThemes) { d.set(data, forKey: "ownThemes") }
+        }
+    }
+    /// The same by id: every pane asks for its theme on each update.
+    private var ownThemesByID: [String: TermTheme]
+    private static func byID(_ themes: [TermTheme]) -> [String: TermTheme] {
+        Dictionary(themes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
     static let ownThemesLimit = 50
     var fontSize: Double { didSet { d.set(fontSize, forKey: "fontSize") } }
@@ -264,7 +272,9 @@ final class Prefs {
         Self.migrate(d)
         darkThemeID = d.string(forKey: "themeID") ?? Self.defaultDarkTheme
         lightThemeID = d.string(forKey: "lightThemeID") ?? Self.defaultLightTheme
-        ownThemes = d.data(forKey: "ownThemes").flatMap { try? JSONDecoder().decode([TermTheme].self, from: $0) } ?? []
+        let own = d.data(forKey: "ownThemes").flatMap { try? JSONDecoder().decode([TermTheme].self, from: $0) } ?? []
+        ownThemes = own
+        ownThemesByID = Self.byID(own)
         fontSize = d.object(forKey: "fontSize") as? Double ?? Self.defaultFontSize
         keyBarSetup = d.data(forKey: "keyBarSetup").flatMap { try? JSONDecoder().decode(KeyBarSetup.self, from: $0) }?
             .normalized() ?? .standard
@@ -367,7 +377,7 @@ final class Prefs {
 
     /// A theme by its saved id, one the user added or one of Rex's.
     func theme(id: String) -> TermTheme {
-        if id.hasPrefix(TermTheme.ownPrefix), let own = ownThemes.first(where: { $0.id == id }) { return own }
+        if id.hasPrefix(TermTheme.ownPrefix), let own = ownThemesByID[id] { return own }
         return ThemeStore.theme(id)
     }
 

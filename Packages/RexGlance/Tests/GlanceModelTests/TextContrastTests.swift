@@ -34,6 +34,16 @@ import Testing
         }
     }
 
+    /// Strong colors can make a selected row darker than a dark background: quiet text reads on both.
+    @Test func strongColorsAreCheckedOnThePlainBackgroundToo() {
+        let t = Theme(bg: "#c00000", fg: "#00ff00", dark: true)
+        let bg = GlancePalette.rgb(t.bg), fg = GlancePalette.rgb(t.fg)
+        #expect(TextContrast.ratio(fg, bg) < contrast(t, 1), "the background is the harder ground")
+        let c = TextContrast(bg: t.bg, fg: t.fg, dark: t.dark)
+        #expect(contrast(t, c.tertiary) >= 4.499)
+        #expect(TextContrast.ratio(TextContrast.over(fg, bg, c.tertiary), bg) >= 4.499)
+    }
+
     /// A theme too faint for the minimum gets all it has.
     @Test func aFaintThemeUsesItsWholeForeground() {
         let c = TextContrast(bg: "#808080", fg: "#909090", dark: true)

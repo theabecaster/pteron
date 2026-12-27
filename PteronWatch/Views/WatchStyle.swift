@@ -12,16 +12,30 @@ struct WatchStyle {
     let colors: GlanceColors
 
     init(_ palette: GlancePalette) {
-        colors = GlanceColors(palette)
+        let colors = GlanceColors(palette)
+        self.colors = colors
+        secondaryOpacity = Self.opacity(colors)
     }
 
     var fg: Color { colors.fg }
-    /// The app's secondary text is the foreground at 55%; on the watch's small type that reads
-    /// under 4.5:1, so the watch's is stronger.
-    var secondary: Color { colors.fg.opacity(Self.secondaryOpacity) }
-    static let secondaryOpacity = 0.72
+    /// The app's secondary text is worked out on the theme's background, which the watch doesn't
+    /// draw, so the watch's is stronger: 72% of the foreground, and more where a theme needs it.
+    var secondary: Color { colors.fg.opacity(secondaryOpacity) }
+    private let secondaryOpacity: Double
     /// A row's platter.
-    var platter: Color { colors.sidebar.opacity(0.9) }
+    var platter: Color { colors.sidebar.opacity(Self.platterOpacity) }
+    private static let platterOpacity = 0.9
+
+    /// The least strength from 72% up at which the foreground reads on black, a platter and the top
+    /// of the brand's ground.
+    private static func opacity(_ colors: GlanceColors) -> Double {
+        let side = colors.sidebar.resolve(in: EnvironmentValues())
+        let platter = TextContrast.over((Double(side.red), Double(side.green), Double(side.blue)), (0, 0, 0), platterOpacity)
+        let grounds = [(0, 0, 0), platter, GlancePalette.rgb(GlanceGlide.deepHex)], fg = GlancePalette.rgb(colors.palette.fg)
+        return stride(from: 0.72, to: 1, by: 0.02).first { opacity in
+            grounds.allSatisfy { TextContrast.ratio(TextContrast.over(fg, $0, opacity), $0) >= TextContrast.minimum }
+        } ?? 1
+    }
     var waiting: Color { colors.blocked }
 
     func state(_ urgency: GlanceDigest.Urgency) -> Color { colors.state(urgency) }

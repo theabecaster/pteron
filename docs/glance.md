@@ -132,7 +132,9 @@ sources and fails on a line that breaks one of these:
   reload (`visibleKey`), so it adds no reload: agents that only trade states show at the next
   reload.
 - **`palette`**: the themes chosen for Dark Mode and for Light Mode, each with its own
-  `appearance`, since a dark theme can be the one chosen for Light Mode.
+  `appearance`, since a dark theme can be the one chosen for Light Mode. For a theme the user
+  added these are the interface's colors (`TermTheme.Interface`), which the app has made readable on
+  its own grounds, the widgets' and the watch's; only the terminal keeps the file's.
 - Every date is a whole second.
 
 ### When the app writes, and when the widgets redraw
@@ -493,8 +495,9 @@ phone:  WCSessionLink ─▶ GlanceBridge ─▶ GlanceActions: read the status 
   shows a warning color. A machine's counts are each in their state's color (idle secondary),
   except on a machine that is down or in an old snapshot, where they are all secondary.
 - **Contrast:** every text color reads at 4.5:1 or more on black, on a platter and on the top
-  of the ground, for the default theme (`WatchStyleTests`). Secondary text is the foreground at
-  72%, not the app's 55%, which reads under 4.5:1 at the watch's sizes.
+  of the ground, for the default theme and for themes the user added (`WatchStyleTests`). Secondary
+  text is the foreground at 72%, not the app's 55%, which reads under 4.5:1 at the watch's sizes,
+  and stronger where a theme the user added needs it.
 - **Type:** the system's text styles, which follow the person's text size; rows wrap.
 - **Rings:** `GlanceRing`. The longest-waiting agent's ring in the list, and a waiting agent's
   ring on its own screen, have a soft glow in the waiting color.

@@ -363,7 +363,7 @@ struct ThemePicker: View {
     let dark: Bool
     let theme: TermTheme
     @State private var choosing = false
-    /// The task that reads the chosen file, so leaving the page ends it.
+    /// The task that reads the file or the pasted text, so leaving the page ends it.
     @State private var reading: Task<Void, Never>?
     @State private var problem: String?
     @State private var renaming: TermTheme?
@@ -390,7 +390,8 @@ struct ThemePicker: View {
                     Button { choosing = true } label: { Label("Choose File…", systemImage: "folder") }
                     // The system's own Paste: nothing is read, and iOS asks nothing, before the tap.
                     PasteButton(payloadType: String.self) { texts in
-                        add(fromFile: false) { try ThemeImport.parse(Data((texts.first ?? "").utf8), fileName: nil) }
+                        let text = texts.first ?? ""
+                        read(fromFile: false) { try ThemeImport.parse(pasted: text) }
                     }
                 } label: {
                     Label("Add Theme", systemImage: "plus")
@@ -401,7 +402,7 @@ struct ThemePicker: View {
         // Ghostty's theme files have no extension, so any file can be chosen.
         .fileImporter(isPresented: $choosing, allowedContentTypes: [.data]) { result in
             switch result {
-            case .success(let url): read(url)
+            case .success(let url): read(fromFile: true) { try ThemeImport.parse(ThemeImport.read(url), fileName: url.lastPathComponent) }
             case .failure: problem = Self.message(.notRead, fromFile: true)
             }
         }
@@ -422,26 +423,21 @@ struct ThemePicker: View {
         }
     }
 
-    private func read(_ url: URL) {
+    /// Reads a theme off the main thread and adds it.
+    private func read(fromFile: Bool, _ parse: @escaping @Sendable () throws -> TermTheme) {
         reading?.cancel()
         reading = Task {
-            let result = await Task.detached(priority: .userInitiated) {
-                Result { try ThemeImport.parse(ThemeImport.read(url), fileName: url.lastPathComponent) }
-            }.value
+            let result = await Task.detached(priority: .userInitiated) { Result { try parse() } }.value
             // The page was left meanwhile: no theme changes later.
             guard !Task.isCancelled else { return }
             reading = nil
-            add(fromFile: true) { try result.get() }
-        }
-    }
-
-    private func add(fromFile: Bool, _ make: () throws -> TermTheme) {
-        do {
-            let new = try make()
-            try prefs.addTheme(new)
-            selection = new.id
-        } catch {
-            problem = Self.message(error as? ThemeImport.Failure ?? .notATheme, fromFile: fromFile)
+            do {
+                let new = try result.get()
+                try prefs.addTheme(new)
+                selection = new.id
+            } catch {
+                problem = Self.message(error as? ThemeImport.Failure ?? .notATheme, fromFile: fromFile)
+            }
         }
     }
 

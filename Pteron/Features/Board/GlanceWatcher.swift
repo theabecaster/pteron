@@ -127,7 +127,8 @@ enum GlanceSource {
     /// The themes chosen for Dark and Light Mode, as the widgets' colors.
     static func palette(_ prefs: Prefs) -> GlanceSnapshot.Palette {
         func entry(_ t: TermTheme) -> GlancePalette {
-            GlancePalette(appearance: t.isDark ? "dark" : "light", bg: t.background, fg: t.interfaceText, accent: t.interfaceAccent, ansi: t.ansi)
+            GlancePalette(appearance: t.isDark ? "dark" : "light", bg: t.background, fg: t.interfaceText, accent: t.interfaceAccent,
+                          ansi: t.interfaceANSI)
         }
         return GlanceSnapshot.Palette(dark: entry(prefs.theme(id: prefs.darkThemeID)), light: entry(prefs.theme(id: prefs.lightThemeID)))
     }

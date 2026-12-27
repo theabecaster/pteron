@@ -277,9 +277,9 @@ private struct AgentsArt: View {
     var body: some View {
         VStack(spacing: 2) {
             Spacer(minLength: 0)
-            row(name: "Tests", place: "api › agent", state: "Working", color: theme.chrome.working, tint: theme.ansiColor(4))
+            row(name: "Tests", place: "api › agent", state: "Working", color: theme.chrome.working, tint: theme.agentColor(4))
             row(name: "Refactor", place: "web › agent", state: "Waiting for you", color: theme.chrome.blocked,
-                tint: theme.ansiColor(5), selected: true)
+                tint: theme.agentColor(5), selected: true)
         }
         .padding(8)
         .frame(width: 280, height: 196)
@@ -313,7 +313,7 @@ private struct AgentsArt: View {
                     Text(state)
                         .font(.system(size: 10, weight: .semibold))
                         .padding(.horizontal, 7).padding(.vertical, 2)
-                        .background(Capsule().fill(color.opacity(0.18)))
+                        .background(Capsule().fill(theme.chrome.pill(color, 0.18)))
                         .foregroundStyle(color)
                 }
                 Text(place).font(.system(size: 10)).foregroundStyle(theme.chrome.tertiary)

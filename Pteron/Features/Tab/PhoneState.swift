@@ -250,7 +250,7 @@ struct WaitingPill: View {
                 .foregroundStyle(theme.chrome.blocked)
                 .padding(.horizontal, 9)
                 .frame(minHeight: 26)
-                .background(Capsule().fill(theme.chrome.blocked.opacity(0.18)))
+                .background(Capsule().fill(theme.chrome.pill(theme.chrome.blocked, 0.18)))
                 .fixedSize()
                 .frame(minWidth: 44, minHeight: height)
                 .contentShape(Rectangle())
