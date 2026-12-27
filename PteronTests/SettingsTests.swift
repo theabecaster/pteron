@@ -137,9 +137,9 @@ import UIKit
     }
 
     /// The top level fits one screen, with nothing to scroll, on phone-sized windows at the
-    /// default text size, and at AX3 on an iPhone 17 Pro's. The folded Duo at AX3 may scroll. Each
-    /// case is a fixed window with a fixed safe area, so the simulator the tests run on doesn't
-    /// change the numbers.
+    /// default text size. At AX3 it may scroll: Require Face ID's switch and its footer need the
+    /// room. Each case is a fixed window with a fixed safe area, so the simulator the tests run on
+    /// doesn't change the numbers.
     @Test func theTopLevelFitsOneScreen() async throws {
         struct Screen { let name: String; let size: CGSize; let safeArea: EdgeInsets }
         // The sheet starts under the status bar and the card above it.
@@ -160,7 +160,7 @@ import UIKit
             let list = try await Hosted.eventually { Hosted.views(UICollectionView.self, in: window).first { $0.contentSize.height > 0 } }
             _ = await Hosted.settle { false }
             let height = list.contentSize.height + list.adjustedContentInset.top + list.adjustedContentInset.bottom
-            #expect(height <= list.bounds.height, "\(screen.name), \(size.rawValue): \(height) pt in \(list.bounds.height) pt")
+            #expect(height <= list.bounds.height || size.isAccessibilityCategory, "\(screen.name), \(size.rawValue): \(height) pt in \(list.bounds.height) pt")
             needed.append(height)
         }
         #expect(needed[1] > needed[0] + 100, "AX3 took effect: \(needed)")
