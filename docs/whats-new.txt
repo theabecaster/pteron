@@ -8,3 +8,8 @@
 - The screen stays on while you watch an agent work.
 - Enter and Interrupt on an agent's row answer only what the row showed. Interrupt stops the agent without quitting it.
 - A new tab no longer pulls you back if you've moved on.
+- Changes: see what an agent changed in a pane's folder, file by file, and add your comments to its draft. Needs Pteron Beacon 0.11.0.
+- New Task: start an agent in a folder with your first message.
+- A dot marks agents that finished or failed since you last looked. Next Agent takes you to them.
+- Circle a problem on a page in Pteron's browser and send the picture to an agent.
+- VoiceOver can open the agent board's tiles and the file browser's rows.
