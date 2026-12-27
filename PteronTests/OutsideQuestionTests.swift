@@ -46,15 +46,18 @@ struct OutsideQuestionTests {
     @Test func oneAtATimeAndTheNoticeComesAfterTwoSeconds() {
         var q = OutsideQuestion()
         let s = OutsideQuestion.Situation()
-        #expect(q.offer(ask("1"), server: desk, title: "Deploy", t0, in: s))
+        let took1 = q.offer(ask("1"), server: desk, title: "Deploy", t0, in: s)
+        #expect(took1)
         #expect(q.noticeDue == t0.addingTimeInterval(2))
-        #expect(!q.offer(ask("2", action: "other"), server: studio, title: "Other", t0, in: s))
+        let took2 = q.offer(ask("2", action: "other"), server: studio, title: "Other", t0, in: s)
+        #expect(!took2)
         #expect(q.held?.callID == "1")
         q.noticeShown()
         #expect(q.noticeDue == nil && q.held != nil)
         q.drop()
         #expect(q.held == nil)
-        #expect(q.offer(ask("2", action: "other"), server: studio, title: "Other", t0, in: s))
+        let took3 = q.offer(ask("2", action: "other"), server: studio, title: "Other", t0, in: s)
+        #expect(took3)
     }
 
     @Test func aLoopingScriptGetsThreeAMinuteOnEachComputer() {
@@ -74,7 +77,8 @@ struct OutsideQuestionTests {
     @Test func notNowKeepsTheDraftAndQuietsThatActionForTenMinutes() {
         var q = OutsideQuestion()
         let s = OutsideQuestion.Situation()
-        #expect(q.offer(ask(), server: desk, title: "Deploy", t0, in: s))
+        let took4 = q.offer(ask(), server: desk, title: "Deploy", t0, in: s)
+        #expect(took4)
         q.notNow(.init(text: "fea", checked: []), now: t0)
         #expect(q.held?.callID == "1" && q.draft?.text == "fea" && q.noticeDue == nil, "it stays open")
         q.drop()
@@ -109,7 +113,8 @@ struct OutsideQuestionTests {
         var q = PromptQueue()
         let first = q.add(a), second = q.add(b)
         #expect(first && !second)
-        #expect(q.remove(b.id, now: t0) == nil)
+        let next = q.remove(b.id, now: t0)
+        #expect(next == nil)
         #expect(q.shown?.serverID == desk && q.waiting.isEmpty)
     }
 }

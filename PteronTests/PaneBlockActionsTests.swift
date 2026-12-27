@@ -26,7 +26,7 @@ final class PaneBlockActionsTests: XCTestCase {
         return ["creators": [fs, shell]]
     }
 
-    private func rig(server: Int = 69, down: Bool = false) async throws -> ServerEventsTests.Rig {
+    private func makeRig(server: Int = 69, down: Bool = false) async throws -> ServerEventsTests.Rig {
         let rig = try await ServerEventsTests.Rig(revision: 69, serverRevision: server, creators: .result(Self.creators(down: down)))
         rig.setOther(["block_id": "block:f", "creator_name": Self.browser, "flavor": "\(Self.browser).browser",
                       "host_id": "host-a", "label": "files", "ui": "terminal"])
@@ -44,21 +44,21 @@ final class PaneBlockActionsTests: XCTestCase {
     }
 
     func testOnlyAPaneThatIsNoShellHasThem() async throws {
-        let rig = try await rig()
+        let rig = try await makeRig()
         XCTAssertEqual(titles(rig, "block:f"), ["Open Parent", "Copy Path"])
         XCTAssertEqual(titles(rig, "block:1a"), [], "a shell keeps its own rows")
         XCTAssertEqual(titles(rig, "block:none"), [])
         rig.stop()
-        let asks = try await self.rig(server: 75)
+        let asks = try await makeRig(server: 75)
         XCTAssertEqual(titles(asks, "block:f"), ["Open Parent", "Copy Path", "Rename"])
         asks.stop()
-        let down = try await self.rig(down: true)
+        let down = try await makeRig(down: true)
         XCTAssertEqual(titles(down, "block:f"), [])
         down.stop()
     }
 
     func testTheMenuIsByCategoryAndRunsWhatWasPicked() async throws {
-        let rig = try await rig()
+        let rig = try await makeRig()
         var ran: [String] = []
         let a = PaneBlockActions(server: rig.server, sessionID: "session:1", blockID: "block:f") { ran.append($0.name) }
         let sections = a.menu().children.compactMap { $0 as? UIMenu }
@@ -80,7 +80,7 @@ final class PaneBlockActionsTests: XCTestCase {
 
     /// The pane's id goes with the run and no `args`: nothing acts on the Mac's selection.
     func testARunNamesItsPane() async throws {
-        let rig = try await rig()
+        let rig = try await makeRig()
         let stream = TerminalStream(control: rig.server.control, sessionID: "session:1", blockID: "block:f")
         stream.perform(action: "\(Self.browser).copy_path", args: nil, origin: .palette, title: "Copy Path") { _ in }
         let ran = await eventually { rig.fake.count("client.action") == 1 }
@@ -101,7 +101,7 @@ final class PaneBlockActionsTests: XCTestCase {
     }
 
     func testACopyGoesToItsOwnPaneAndAShellsIsNotTakenTwice() async throws {
-        let rig = try await rig()
+        let rig = try await makeRig()
         var got: [String] = []
         let pane = TerminalStream(control: rig.server.control, sessionID: "session:1", blockID: "block:f")
         let shell = TerminalStream(control: rig.server.control, sessionID: "session:1", blockID: "block:1a")
@@ -122,7 +122,7 @@ final class PaneBlockActionsTests: XCTestCase {
 
     /// The rule for a shell's copy: only the pane the person works in may write.
     func testACopyMeetsTheClipboardsGate() async throws {
-        let rig = try await rig()
+        let rig = try await makeRig()
         let stream = TerminalStream(control: rig.server.control, sessionID: "session:1", blockID: "block:f")
         let host = TerminalHost(stream: stream, sizing: .mirror, fontSize: 12, theme: ThemeStore.fallback)
         host.blockActions = PaneBlockActions(server: rig.server, sessionID: "session:1", blockID: "block:f") { _ in }
@@ -151,7 +151,7 @@ final class PaneBlockActionsTests: XCTestCase {
     }
 
     func testThePaletteListsThemForThatPaneOnly() async throws {
-        let rig = try await rig()
+        let rig = try await makeRig()
         func rows(_ block: String) -> [GoToItem] {
             var c = GoToSource.Copy()
             let t = GoToTarget(serverID: rig.server.id, sessionID: "session:1", windowID: "window:1", blockID: block)
