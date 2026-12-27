@@ -196,9 +196,9 @@ where an entry says otherwise; `-autoOpen` and `-sizing` also work in the benchm
   marks). Use it with `-simulateDuo folded` or `foldedLandscape`, in Light and Dark Mode.
 - `-sidebar closed|open`: start with the sidebar hidden, or shown (a drawer too). `-focus none`:
   don't give the active pane the keyboard. `-settings <page>`: open Settings at that page: `main`
-  (the top level), `servers`, `appearance`, `keyboard`, `notifications`, `lock` (Require Face
-  ID), `about`, or a page under one of them, `addServer`, `darkTheme`, `lightTheme` or
-  `acknowledgements`, whose Back then leads to its parent.
+  (the top level), `servers`, `appearance`, `keyboard`, `notifications`, `about`, or a page under
+  one of them, `addServer`, `darkTheme`, `lightTheme` or `acknowledgements`, whose Back then leads
+  to its parent.
 - `-navigation tabs|sidebar`: use that navigation style for this run ([tab-mode.md](tab-mode.md)).
   It is the setting's own key (`Prefs.navigation`), so it works in Release too: it stands in for
   the saved choice and leaves it as it was. A change in Settings during the run applies at once

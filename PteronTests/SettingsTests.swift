@@ -25,7 +25,7 @@ import UIKit
         let expected: [SettingsPage: [SettingsPage]] = [
             .main: [],
             .servers: [.servers], .appearance: [.appearance], .keyboard: [.keyboard],
-            .notifications: [.notifications], .lock: [.lock], .about: [.about],
+            .notifications: [.notifications], .about: [.about],
             .addServer: [.servers, .addServer],
             .darkTheme: [.appearance, .darkTheme], .lightTheme: [.appearance, .lightTheme],
             .acknowledgements: [.about, .acknowledgements],
@@ -38,7 +38,7 @@ import UIKit
         for page in SettingsPage.allCases {
             #expect(page.path == expected[page], "\(page)")
         }
-        #expect(SettingsPage.topLevel == [.servers, .appearance, .keyboard, .notifications, .lock, .about])
+        #expect(SettingsPage.topLevel == [.servers, .appearance, .keyboard, .notifications, .about])
         // Every page is reachable: on the top level, or under a row that is.
         for page in SettingsPage.allCases where page != .main {
             #expect(SettingsPage.topLevel.contains(page.path[0]), "\(page)")
@@ -118,7 +118,7 @@ import UIKit
     @Test func everyWayInLandsOnItsPage() async throws {
         let titles: [SettingsPage: String] = [
             .main: "Settings", .servers: "Computers", .appearance: "Appearance", .keyboard: "Keyboard",
-            .notifications: "Notifications", .lock: LockCopy.title(LockMethod.read()), .about: "About", .addServer: "Add Computer",
+            .notifications: "Notifications", .about: "About", .addServer: "Add Computer",
             .darkTheme: "Dark Theme", .lightTheme: "Light Theme", .acknowledgements: "Acknowledgements",
             .keyBarLayout: "Layout", .shortcutGroups: "Shortcut Groups", .charactersGroup: "Characters",
             .shortcutsGroup: "Shortcuts", .functionKeysGroup: "Function Keys",

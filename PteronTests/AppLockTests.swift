@@ -5,8 +5,7 @@ import UIKit
 @testable import Pteron
 
 @MainActor
-/// One at a time: the covers go over the test host's one scene.
-@Suite(.serialized) struct AppLockTests {
+@Suite struct AppLockTests {
     /// The time, the app's place and iOS's answer, moved by hand.
     @MainActor
     final class World {
@@ -213,8 +212,7 @@ import UIKit
         field.becomeFirstResponder()
         model.lockCover.update()
         let cover = try #require(window.windowScene?.windows.compactMap { $0 as? LockWindow }.first { !$0.isHidden })
-        #expect(cover.windowLevel.rawValue > 10_000_000)
-        #expect(cover.isKeyWindow && cover.accessibilityViewIsModal)
+        #expect(cover.windowLevel.rawValue > 10_000_000 && cover.isKeyWindow && cover.accessibilityViewIsModal)
         #expect(LockWindow.isUp && window.accessibilityElementsHidden)
         #expect(!(ScreenInspector.keyWindow is LockWindow))
         #expect(!field.isFirstResponder && model.palette.padHold.active, "the keyboard goes, and its room stays")
@@ -312,8 +310,8 @@ import UIKit
     @Test func settingsNameTheComputersThatStillShowText() {
         #expect(LockCopy.stillShown(old: [], away: []).isEmpty)
         #expect(LockCopy.stillShown(old: ["Studio"], away: ["Laptop"])
-            == ["Notifications from Studio still show their text. Update \(Brand.beaconName) there.",
-                "Notifications from Laptop still show their text until \(Brand.appName) connects there."])
+            == ["Notifications from Studio still show their text. Update Pteron Beacon there.",
+                "Notifications from Laptop still show their text until Pteron connects there."])
         #expect(LockCopy.title(.touchID) == "Require Touch ID" && LockCopy.title(.passcode()) == "Require Passcode")
     }
 }
