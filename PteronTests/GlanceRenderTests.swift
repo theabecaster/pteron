@@ -295,12 +295,6 @@ import WidgetKit
         #expect(GlanceMotion.full.animation != nil && GlanceMotion.fade.animation != nil)
         #expect(GlanceMotion.longest <= 0.4)
     }
-}
-
-private extension Data {
-    func chunked(_ n: Int) -> [[UInt8]] {
-        stride(from: 0, to: count - n + 1, by: n * 97).map { Array(self[$0..<$0 + n]) }
-    }
 
     @Test func theActionsWidgetDrawsEveryState() throws {
         let link = ActionLink(server: "A", name: "deploy", title: "Deploy")
@@ -327,5 +321,11 @@ private extension Data {
         .padding(16)
         .background(.gray)
         #expect(try save(sheet, "action").size.width > 600)
+    }
+}
+
+private extension Data {
+    func chunked(_ n: Int) -> [[UInt8]] {
+        stride(from: 0, to: count - n + 1, by: n * 97).map { Array(self[$0..<$0 + n]) }
     }
 }
