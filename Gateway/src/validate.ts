@@ -146,7 +146,9 @@ type Rule = number | readonly string[] | RegExp;
  * and body lengths are the ones the helper cuts its text to; the other fields are names and
  * ids. `record` and `fp` name the wait a blocked agent's push is about (the status record's
  * id and the wait's fingerprint), for the app's Enter and Interrupt; only a push of the
- * category `AGENT_BLOCKED_ACT` carries them.
+ * category `AGENT_BLOCKED_ACT` carries them. `at` is the time of that report as Rex wrote it
+ * (RFC 3339), which tells the same words asked again from the first time; the app compares the
+ * text and reads no time from it, so only its form is checked here. A helper may leave it out.
  */
 const PAYLOAD_FIELDS: Record<string, Rule> = {
   server: 512,
@@ -156,6 +158,8 @@ const PAYLOAD_FIELDS: Record<string, Rule> = {
   // The `u` flag makes the pattern count characters (code points), not UTF-16 units.
   record: /^[^\p{Cc}]{1,128}$/u,
   fp: /^[0-9a-f]{16}$/,
+  // At most 35 characters: nanoseconds and an offset (Rex on Windows writes an offset, not `Z`).
+  at: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/,
 };
 const APS_FIELDS: Record<string, Rule> = {
   sound: ["default"],
