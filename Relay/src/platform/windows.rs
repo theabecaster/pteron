@@ -1823,6 +1823,129 @@ fn write_console(text: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+// MARK: Sleep and load
+
+/// What the computer runs on. Windows counts a UPS it knows of as a battery.
+pub fn supply() -> crate::idle::Supply {
+    use crate::idle::Supply;
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    let mut s = SYSTEM_POWER_STATUS::default();
+    // Safe: the struct is ours to write.
+    if unsafe { GetSystemPowerStatus(&mut s) } == 0 {
+        return Supply::Unknown;
+    }
+    supply_of(s.ACLineStatus, s.BatteryFlag)
+}
+
+fn supply_of(line: u8, battery: u8) -> crate::idle::Supply {
+    use crate::idle::Supply;
+    const NO_BATTERY: u8 = 128;
+    const UNKNOWN: u8 = 255;
+    match (line, battery) {
+        (1, _) => Supply::Mains,
+        (0, _) => Supply::Battery,
+        (_, flag) if flag != UNKNOWN && flag & NO_BATTERY != 0 => Supply::Mains,
+        _ => Supply::Unknown,
+    }
+}
+
+/// A power request. Windows ends it with this process or with its handle.
+struct Request(OwnedHandle);
+
+impl Request {
+    fn new() -> Option<Request> {
+        use windows_sys::Win32::System::Power::{PowerCreateRequest, PowerRequestSystemRequired, PowerSetRequest};
+        use windows_sys::Win32::System::SystemServices::POWER_REQUEST_CONTEXT_VERSION;
+        use windows_sys::Win32::System::Threading::{POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0};
+        let mut why = wide(OsStr::new(concat!(crate::beacon_name!(), ": an agent is working")));
+        let context = REASON_CONTEXT {
+            Version: POWER_REQUEST_CONTEXT_VERSION,
+            Flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING,
+            Reason: REASON_CONTEXT_0 { SimpleReasonString: why.as_mut_ptr() },
+        };
+        // Safe: the context and its text, which ends in NUL, live through the call.
+        let handle = unsafe { PowerCreateRequest(&context) };
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        // Safe: PowerCreateRequest gave a handle that nothing else owns.
+        let request = Request(unsafe { OwnedHandle::from_raw_handle(handle) });
+        // Safe: the handle is an open power request.
+        (unsafe { PowerSetRequest(request.0.as_raw_handle(), PowerRequestSystemRequired) } != 0).then_some(request)
+    }
+}
+
+impl Drop for Request {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Power::{PowerClearRequest, PowerRequestSystemRequired};
+        // Safe: the handle is an open power request; closing it comes right after.
+        unsafe { PowerClearRequest(self.0.as_raw_handle(), PowerRequestSystemRequired) };
+    }
+}
+
+/// The request, on a thread that ends it after `awake::LEASE`, which Windows can't: a Beacon that
+/// hangs keeps no computer awake.
+struct Lease {
+    request: std::sync::Arc<std::sync::Mutex<Option<Request>>>,
+    /// Closed when this goes: the thread ends.
+    _alive: std::sync::mpsc::Sender<()>,
+}
+
+impl crate::idle::Held for Lease {
+    fn holds(&mut self) -> bool {
+        self.request.lock().is_ok_and(|r| r.is_some())
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        if let Ok(mut request) = self.request.lock() {
+            request.take();
+        }
+    }
+}
+
+pub fn can_hold_awake() -> bool {
+    true
+}
+
+pub fn hold_awake() -> Option<Box<dyn crate::idle::Held>> {
+    hold_for(crate::awake::LEASE).map(|lease| Box::new(lease) as Box<dyn crate::idle::Held>)
+}
+
+fn hold_for(time: Duration) -> Option<Lease> {
+    let request = std::sync::Arc::new(std::sync::Mutex::new(Some(Request::new()?)));
+    let (alive, gone) = std::sync::mpsc::channel::<()>();
+    let theirs = request.clone();
+    let watch = move || {
+        let _ = gone.recv_timeout(time);
+        if let Ok(mut request) = theirs.lock() {
+            request.take();
+        }
+    };
+    std::thread::Builder::new().name("awake".into()).stack_size(64 * 1024).spawn(watch).ok()?;
+    Some(Lease { request, _alive: alive })
+}
+
+/// The processors' time since the start and the memory in use. Short of memory: more than nine
+/// tenths are used.
+pub fn load() -> crate::load::Sample {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    use windows_sys::Win32::System::Threading::GetSystemTimes;
+    let (mut idle, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
+    let mut memory = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // Safe: the structs are ours to write, and the last one says how long it is.
+    let (times, status) = unsafe { (GetSystemTimes(&mut idle, &mut kernel, &mut user), GlobalMemoryStatusEx(&mut memory)) };
+    let n = |t: FILETIME| u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime);
+    // The kernel's time has the idle time in it.
+    let all = n(kernel).saturating_add(n(user));
+    crate::load::Sample {
+        cpu: (times != 0).then(|| crate::load::Cpu::Times { busy: all.saturating_sub(n(idle)), all }),
+        memory_short: (status != 0).then_some(memory.dwMemoryLoad > 90),
+    }
+}
+
 // MARK: The system's name
 
 /// The build number and the release name (`26100`, `24H2`) Windows keeps in its registry.
@@ -1849,6 +1972,33 @@ fn registry_text(value: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pc_without_a_battery_runs_on_mains_and_one_in_doubt_does_not() {
+        use crate::idle::Supply::{Battery, Mains, Unknown};
+        // The line (0 off, 1 on, 255 unknown) and the battery's flags (128 none, 255 unknown).
+        for (line, battery, supply) in [(1, 8, Mains), (1, 128, Mains), (0, 1, Battery), (0, 128, Battery), (255, 128, Mains), (255, 255, Unknown), (255, 1, Unknown)] {
+            assert_eq!(supply_of(line, battery), supply, "{line} {battery}");
+        }
+    }
+
+    #[test]
+    fn a_hold_ends_after_its_time_and_when_it_is_let_go() {
+        use crate::idle::Held;
+        let mut held = hold_for(Duration::from_secs(60)).unwrap();
+        assert!(held.holds());
+        let request = held.request.clone();
+        drop(held);
+        assert!(request.lock().unwrap().is_none(), "at once");
+        let mut short = hold_for(Duration::from_millis(50)).unwrap();
+        for _ in 0..200 {
+            if !short.holds() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!("it outlived its time");
+    }
 
     fn temp(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("platform-{tag}-{}-{}", std::process::id(), crate::util::now()));

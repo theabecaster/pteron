@@ -42,6 +42,8 @@ pub enum SendResult {
     /// 400 to a finish that names its report: an older gateway doesn't know that. The relay sends
     /// it once more without, if the agent is still finished (`Relay::send_one`).
     Unnamed,
+    /// Nothing was sent: the phone is not registered with that secret any more.
+    Unregistered,
     /// The push was refused for what it is. Sending it again would bring the same answer.
     Failed(String),
 }
@@ -137,6 +139,11 @@ pub fn outcome(status: u16, body: &[u8], retry_after: Option<&str>) -> SendResul
     }
 }
 
+/// Whether the phone wants names and words kept out of its notifications, as it is registered at
+/// the moment of the call. None: not any more with the secret the push would go with. Asked right
+/// before each single request.
+pub type Private<'a> = &'a (dyn Fn() -> Option<bool> + Sync);
+
 pub enum Sender {
     Gateway,
     /// `--dry-run`: logs what would be sent and makes no network call.
@@ -171,12 +178,16 @@ impl Sender {
         put_presence(d, tag, ttl).await
     }
 
-    /// Sends `m` to `d`'s phone, as its app can use it (`PushMessage::for_version`).
-    pub async fn send(&self, m: &PushMessage, d: &Device) -> SendResult {
-        let m = &m.for_version(d.push_version);
+    /// Sends `m` to `d`'s phone, as its app can use it (`PushMessage::for_version`), and without
+    /// names and words when its user wants none (`PushMessage::private`). Every push goes through
+    /// here, whatever it is about, and so does what a dry run logs.
+    pub async fn send(&self, m: &PushMessage, d: &Device, private: Private<'_>) -> SendResult {
+        let m = m.for_version(d.push_version);
         if self.reaches(d) {
-            return post(m, d).await;
+            return post(m, d, private).await;
         }
+        let Some(private) = private() else { return SendResult::Unregistered };
+        let m = &if private { m.private() } else { m };
         match self {
             Sender::Gateway => unreachable!("the gateway is always reached"),
             Sender::DryRun | Sender::DryRunLocal => {
@@ -236,44 +247,52 @@ static PLAIN_AGAIN_LOGGED: AtomicBool = AtomicBool::new(false);
 /// A finish that names its report and gets a 400 is the relay's to send again (`Unnamed`).
 ///
 /// So one send is three requests at most, and whatever the last one brings stands.
-async fn post(m: &PushMessage, d: &Device) -> SendResult {
-    let (mut status, mut result) = post_once(m, d).await;
-    if status == Some(400) && m.wait.as_ref().is_some_and(|w| w.at.is_some()) {
-        if !UNTIMED_AGAIN_LOGGED.swap(true, Ordering::Relaxed) {
-            info!("the gateway refused a push that names its report (400): sending such pushes again without that");
-        }
-        if m.category == PushCategory::Done {
-            return SendResult::Unnamed;
-        }
-        let untimed = m.without_at();
-        (status, result) = post_once(&untimed, d).await;
-        if untimed.wait.is_none() {
-            return result;
+async fn post(mut m: PushMessage, d: &Device, private: Private<'_>) -> SendResult {
+    loop {
+        let (status, result) = post_once(&mut m, d, private).await;
+        let Some(wait) = m.wait.as_ref().filter(|_| status == Some(400)) else { return result };
+        if wait.at.is_some() {
+            if !UNTIMED_AGAIN_LOGGED.swap(true, Ordering::Relaxed) {
+                info!("the gateway refused a push that names its report (400): sending such pushes again without that");
+            }
+            if m.category == PushCategory::Done {
+                return SendResult::Unnamed;
+            }
+            m = m.without_at();
+        } else {
+            if !PLAIN_AGAIN_LOGGED.swap(true, Ordering::Relaxed) {
+                info!("the gateway refused a question that names its wait (400): sending such questions again without it");
+            }
+            m = m.without_wait();
         }
     }
-    if status != Some(400) || m.wait.is_none() {
-        return result;
-    }
-    if !PLAIN_AGAIN_LOGGED.swap(true, Ordering::Relaxed) {
-        info!("the gateway refused a question that names its wait (400): sending such questions again without it");
-    }
-    post_once(&m.without_wait(), d).await.1
 }
 
-/// One request and what came of it, with the status when the gateway answered.
-async fn post_once(m: &PushMessage, d: &Device) -> (Option<u16>, SendResult) {
+/// One request and what came of it, with the status when the gateway answered. Whether the phone
+/// wants names and words is asked once the gateway is reached, and `m` is left as it went out.
+async fn post_once(m: &mut PushMessage, d: &Device, private: Private<'_>) -> (Option<u16>, SendResult) {
     let Some(url) = Url::parse(&format!("{}/v1/push", d.gateway)) else {
         return (None, SendResult::Failed("bad gateway address".into()));
     };
-    let body = push_body(m, now()).to_string();
     let headers = [
         ("Authorization", format!("Bearer {}", d.push_secret)),
         ("Content-Type", "application/json".to_string()),
         ("User-Agent", USER_AGENT.to_string()),
     ];
-    let began = AtomicBool::new(false);
+    let (mut began, mut unregistered) = (false, false);
+    let mut body = || {
+        let Some(private) = private() else {
+            unregistered = true;
+            return Err("not registered any more".into());
+        };
+        if private {
+            *m = m.private();
+        }
+        began = true;
+        Ok(Some(push_body(m, now()).to_string().into_bytes()))
+    };
     let exchange = async {
-        let x = Exchange::open_noting("POST", &url, &headers, Some(body.as_bytes()), &began).await?;
+        let x = Exchange::open_with("POST", &url, &headers, &mut body).await?;
         let (status, retry_after) = (x.status, x.header("retry-after").map(String::from));
         // An answer that isn't the gateway's small JSON still tells the status.
         let body = x.body(16 << 10).await.unwrap_or_default();
@@ -281,8 +300,9 @@ async fn post_once(m: &PushMessage, d: &Device) -> (Option<u16>, SendResult) {
     };
     match tokio::time::timeout(TIMEOUT, exchange).await {
         Ok(Ok(r)) => r,
-        Ok(Err(e)) => (None, SendResult::lost(format!("could not reach the gateway: {e}"), began.load(Ordering::Relaxed))),
-        Err(_) => (None, SendResult::lost("the gateway did not answer in 10 s", began.load(Ordering::Relaxed))),
+        Ok(Err(_)) if unregistered => (None, SendResult::Unregistered),
+        Ok(Err(e)) => (None, SendResult::lost(format!("could not reach the gateway: {e}"), began)),
+        Err(_) => (None, SendResult::lost("the gateway did not answer in 10 s", began)),
     }
 }
 
@@ -294,6 +314,11 @@ mod tests {
     use crate::push::BlockContext;
 
     const SECRET: &str = "S3cr3tS3cr3tS3cr3tS3cr3tS3cr3tS3cr3tS3cr3t0";
+
+    /// A registered phone that wants its words.
+    fn words() -> Option<bool> {
+        Some(false)
+    }
 
     fn message(category: PushCategory) -> PushMessage {
         let r = BlockRef { server: "https://rex.example.ts.net".into(), session_id: "session:1".into(), block_id: "block:01a1".into() };
@@ -322,10 +347,10 @@ mod tests {
         let base = std::env::var("PTERON_GATEWAY").expect("PTERON_GATEWAY");
         let secret = std::env::var("PTERON_PUSH_SECRET").expect("PTERON_PUSH_SECRET");
         let d = Device::new("a1b2c3d4", &base, &secret, "sandbox", "tailscale:12345");
-        let first = Sender::Gateway.send(&message(PushCategory::Blocked), &d).await;
+        let first = Sender::Gateway.send(&message(PushCategory::Blocked), &d, &words).await;
         assert!(matches!(first, SendResult::Gone(_)), "{first:?}");
         // The gateway deleted the registration: the secret is now unknown.
-        let second = Sender::Gateway.send(&message(PushCategory::Blocked), &d).await;
+        let second = Sender::Gateway.send(&message(PushCategory::Blocked), &d, &words).await;
         assert_eq!(second, SendResult::Unauthorized);
     }
 
@@ -395,7 +420,7 @@ mod tests {
     async fn posts_what_the_contract_says() {
         let (base, seen) = serve(vec![canned(200, r#"{"apns_id":"11111111-2222"}"#)]).await;
         let m = message(PushCategory::Blocked);
-        let r = Sender::Gateway.send(&m, &phone(&format!("{base}/gw"))).await;
+        let r = Sender::Gateway.send(&m, &phone(&format!("{base}/gw")), &words).await;
         assert_eq!(r, SendResult::Sent(Some("11111111-2222".into())));
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 1);
@@ -429,7 +454,7 @@ mod tests {
         let (base, seen) = serve(vec![canned(400, r#"{"error":"invalid_request"}"#), canned(200, r#"{"apns_id":"11111111-2222"}"#)]).await;
         let m = question();
         assert_eq!(m.payload()["aps"]["category"], "AGENT_BLOCKED_ACT");
-        let r = Sender::Gateway.send(&m, &phone(&base)).await;
+        let r = Sender::Gateway.send(&m, &phone(&base), &words).await;
         assert_eq!(r, SendResult::Sent(Some("11111111-2222".into())));
         let bodies: Vec<Value> = seen.lock().unwrap().iter().map(|q| serde_json::from_slice(&q.body).unwrap()).collect();
         assert_eq!(bodies.len(), 2);
@@ -445,11 +470,11 @@ mod tests {
 
         // Refused again: that stands, and there is no third request.
         let (base, seen) = serve(vec![canned(400, r#"{"error":"invalid_request"}"#), canned(400, r#"{"error":"invalid_request"}"#), canned(200, "{}")]).await;
-        assert_eq!(Sender::Gateway.send(&m, &phone(&base)).await, SendResult::Failed("gateway answered 400 invalid_request".into()));
+        assert_eq!(Sender::Gateway.send(&m, &phone(&base), &words).await, SendResult::Failed("gateway answered 400 invalid_request".into()));
         assert_eq!(seen.lock().unwrap().len(), 2);
         // Whatever the second brings is the answer.
         let (base, seen) = serve(vec![canned(400, r#"{"error":"invalid_request"}"#), canned(410, r#"{"error":"unregistered","reason":"Unregistered"}"#)]).await;
-        assert_eq!(Sender::Gateway.send(&m, &phone(&base)).await, SendResult::Gone("Unregistered".into()));
+        assert_eq!(Sender::Gateway.send(&m, &phone(&base), &words).await, SendResult::Gone("Unregistered".into()));
         assert_eq!(seen.lock().unwrap().len(), 2);
         // Said once, however often it happens, and without a word of the push.
         let log = crate::util::testing::captured_log();
@@ -469,8 +494,8 @@ mod tests {
         let m = PushMessage::compose(&i, &BlockContext::default());
         let (base, seen) = serve(vec![canned(400, r#"{"error":"invalid_request"}"#), canned(200, "{}")]).await;
         let d = Device { push_version: crate::push::FINISH_REPLIES, ..phone(&base) };
-        assert_eq!(Sender::Gateway.send(&m, &d).await, SendResult::Unnamed);
-        assert_eq!(Sender::Gateway.send(&m.without_wait(), &d).await, SendResult::Sent(None));
+        assert_eq!(Sender::Gateway.send(&m, &d, &words).await, SendResult::Unnamed);
+        assert_eq!(Sender::Gateway.send(&m.without_wait(), &d, &words).await, SendResult::Sent(None));
         let payloads: Vec<Value> = seen.lock().unwrap().iter().map(|q| serde_json::from_slice::<Value>(&q.body).unwrap()["payload"].clone()).collect();
         assert_eq!(payloads, [m.payload(), m.without_wait().payload()]);
         assert_eq!((&payloads[0]["aps"]["category"], &payloads[1]["aps"]["category"]), (&json!("AGENT_DONE_ACT"), &json!("AGENT_DONE")));
@@ -494,30 +519,30 @@ mod tests {
         assert_eq!(m.payload()["at"], TIME);
         // Taken with it: one request.
         let (base, seen) = serve(vec![canned(200, "{}")]).await;
-        assert_eq!(Sender::Gateway.send(&m, &phone(&base)).await, SendResult::Sent(None));
+        assert_eq!(Sender::Gateway.send(&m, &phone(&base), &words).await, SendResult::Sent(None));
         assert_eq!(payloads(&seen), [m.payload()]);
         // Refused: once more without it, and the actions stay.
         let (base, seen) = serve(vec![refusal(), canned(200, "{}")]).await;
-        assert_eq!(Sender::Gateway.send(&m, &phone(&base)).await, SendResult::Sent(None));
+        assert_eq!(Sender::Gateway.send(&m, &phone(&base), &words).await, SendResult::Sent(None));
         assert_eq!(payloads(&seen), [m.payload(), question().payload()]);
         // A gateway from before the wait as well: then without the actions.
         let (base, seen) = serve(vec![refusal(), refusal(), canned(200, "{}")]).await;
-        assert_eq!(Sender::Gateway.send(&m, &phone(&base)).await, SendResult::Sent(None));
+        assert_eq!(Sender::Gateway.send(&m, &phone(&base), &words).await, SendResult::Sent(None));
         assert_eq!(payloads(&seen), [m.payload(), question().payload(), question().without_wait().payload()]);
         // Three requests are the most, and any other answer ends it.
         let (base, seen) = serve(vec![refusal(), refusal(), refusal(), canned(200, "{}")]).await;
-        assert!(matches!(Sender::Gateway.send(&m, &phone(&base)).await, SendResult::Failed(_)));
+        assert!(matches!(Sender::Gateway.send(&m, &phone(&base), &words).await, SendResult::Failed(_)));
         assert_eq!(seen.lock().unwrap().len(), 3);
         for (status, body) in [(413, r#"{"error":"payload_too_large"}"#), (429, r#"{"error":"rate_limited"}"#), (500, "boom")] {
             let (base, seen) = serve(vec![canned(status, body), canned(200, "{}")]).await;
-            assert!(!matches!(Sender::Gateway.send(&m, &phone(&base)).await, SendResult::Sent(_)), "{status}");
+            assert!(!matches!(Sender::Gateway.send(&m, &phone(&base), &words).await, SendResult::Sent(_)), "{status}");
             assert_eq!(seen.lock().unwrap().len(), 1, "{status}");
             let (base, seen) = serve(vec![refusal(), canned(status, body), canned(200, "{}")]).await;
-            assert!(!matches!(Sender::Gateway.send(&m, &phone(&base)).await, SendResult::Sent(_)), "{status}");
+            assert!(!matches!(Sender::Gateway.send(&m, &phone(&base), &words).await, SendResult::Sent(_)), "{status}");
             assert_eq!(seen.lock().unwrap().len(), 2, "{status}");
         }
         // The time is in no log, a dry run's included.
-        assert_eq!(Sender::DryRun.send(&m, &phone("https://push.example.com")).await, SendResult::Sent(None));
+        assert_eq!(Sender::DryRun.send(&m, &phone("https://push.example.com"), &words).await, SendResult::Sent(None));
         let log = crate::util::testing::captured_log();
         assert!(log.contains("DRY-RUN push") && !log.contains("2026-12-26T10") && !log.contains("\"at\""), "{log}");
         assert!(log.matches("refused a question that names its report").count() <= 1, "{log}");
@@ -535,14 +560,14 @@ mod tests {
         for (version, expected) in [(0, &plain), (1, &plain), (2, &m.payload())] {
             let (base, seen) = serve(vec![canned(200, "{}")]).await;
             let d = Device { push_version: version, ..phone(&base) };
-            assert_eq!(Sender::Gateway.send(&m, &d).await, SendResult::Sent(None));
+            assert_eq!(Sender::Gateway.send(&m, &d, &words).await, SendResult::Sent(None));
             assert_eq!(sent(&seen), [expected.clone()], "{version}");
         }
         // A gateway from before the time: once more, without the actions, and no third request.
         let refusal = || canned(400, r#"{"error":"invalid_request"}"#);
         let (base, seen) = serve(vec![refusal(), refusal(), canned(200, "{}")]).await;
         let d = Device { push_version: 2, ..phone(&base) };
-        assert!(matches!(Sender::Gateway.send(&m, &d).await, SendResult::Failed(_)));
+        assert!(matches!(Sender::Gateway.send(&m, &d, &words).await, SendResult::Failed(_)));
         assert_eq!(sent(&seen), [m.payload(), plain]);
     }
 
@@ -551,13 +576,13 @@ mod tests {
         // Any other answer to a question that names its wait: one request.
         for (status, body) in [(401, r#"{"error":"unauthorized"}"#), (413, r#"{"error":"payload_too_large"}"#), (429, r#"{"error":"rate_limited"}"#), (500, "boom"), (502, r#"{"error":"apns_error"}"#)] {
             let (base, seen) = serve(vec![canned(status, body), canned(200, "{}")]).await;
-            assert!(!matches!(Sender::Gateway.send(&question(), &phone(&base)).await, SendResult::Sent(_)), "{status}");
+            assert!(!matches!(Sender::Gateway.send(&question(), &phone(&base), &words).await, SendResult::Sent(_)), "{status}");
             assert_eq!(seen.lock().unwrap().len(), 1, "{status}");
         }
         // A 400 for a push that names no wait: one request. There is nothing to leave out.
         for m in [question().without_wait(), message(PushCategory::Done), message(PushCategory::Notice), PushMessage::test("https://rex.example.ts.net")] {
             let (base, seen) = serve(vec![canned(400, r#"{"error":"invalid_request"}"#), canned(200, "{}")]).await;
-            assert_eq!(Sender::Gateway.send(&m, &phone(&base)).await, SendResult::Failed("gateway answered 400 invalid_request".into()));
+            assert_eq!(Sender::Gateway.send(&m, &phone(&base), &words).await, SendResult::Failed("gateway answered 400 invalid_request".into()));
             assert_eq!(seen.lock().unwrap().len(), 1);
         }
     }
@@ -575,11 +600,11 @@ mod tests {
         ])
         .await;
         let (m, d) = (message(PushCategory::Blocked), phone(&base));
-        assert_eq!(Sender::Gateway.send(&m, &d).await, SendResult::Unauthorized);
-        assert_eq!(Sender::Gateway.send(&m, &d).await, SendResult::Gone("Unregistered".into()));
-        assert_eq!(Sender::Gateway.send(&m, &d).await, SendResult::Limited("the gateway is rate limiting (429, retry after 7 s)".into(), Some(7)));
-        assert_eq!(Sender::Gateway.send(&m, &d).await, SendResult::lost("gateway answered 500 error", true));
-        assert_eq!(Sender::Gateway.send(&m, &d).await, SendResult::lost("gateway answered 502 apns_unreachable", true));
+        assert_eq!(Sender::Gateway.send(&m, &d, &words).await, SendResult::Unauthorized);
+        assert_eq!(Sender::Gateway.send(&m, &d, &words).await, SendResult::Gone("Unregistered".into()));
+        assert_eq!(Sender::Gateway.send(&m, &d, &words).await, SendResult::Limited("the gateway is rate limiting (429, retry after 7 s)".into(), Some(7)));
+        assert_eq!(Sender::Gateway.send(&m, &d, &words).await, SendResult::lost("gateway answered 500 error", true));
+        assert_eq!(Sender::Gateway.send(&m, &d, &words).await, SendResult::lost("gateway answered 502 apns_unreachable", true));
         assert_eq!(seen.lock().unwrap().len(), 5, "one request per push, no retry");
     }
 
@@ -589,13 +614,13 @@ mod tests {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
         drop(l);
-        let r = Sender::Gateway.send(&message(PushCategory::Notice), &phone(&base)).await;
+        let r = Sender::Gateway.send(&message(PushCategory::Notice), &phone(&base), &words).await;
         assert!(matches!(&r, SendResult::Lost(l) if l.why.starts_with("could not reach the gateway") && !l.maybe), "{r:?}");
     }
 
     /// What a push to `base` that got no answer says of the phone: whether it may have it.
     async fn may_have(base: &str) -> bool {
-        match Sender::Gateway.send(&message(PushCategory::Blocked), &phone(base)).await {
+        match Sender::Gateway.send(&message(PushCategory::Blocked), &phone(base), &words).await {
             SendResult::Lost(l) => l.maybe,
             r => panic!("{r:?}"),
         }
@@ -651,14 +676,14 @@ mod tests {
     #[tokio::test]
     async fn a_dry_run_makes_no_request() {
         let (base, seen) = serve(vec![canned(200, "{}")]).await;
-        assert_eq!(Sender::DryRun.send(&message(PushCategory::Blocked), &phone(&base)).await, SendResult::Sent(None));
+        assert_eq!(Sender::DryRun.send(&message(PushCategory::Blocked), &phone(&base), &words).await, SendResult::Sent(None));
         assert_eq!(Sender::DryRun.lease(&phone(&base), "tag", 600).await, LeaseAnswer::Stored);
         assert!(seen.lock().unwrap().is_empty());
         // With --send-local, a gateway on this machine is asked; any other is not.
         assert!(!Sender::DryRunLocal.reaches(&phone("https://push.example.com")));
         assert!(!Sender::DryRunLocal.reaches(&phone("http://127.0.0.1.evil.example")));
-        assert_eq!(Sender::DryRunLocal.send(&message(PushCategory::Blocked), &phone("https://push.example.com")).await, SendResult::Sent(None));
-        assert_eq!(Sender::DryRunLocal.send(&message(PushCategory::Blocked), &phone(&base)).await, SendResult::Sent(None));
+        assert_eq!(Sender::DryRunLocal.send(&message(PushCategory::Blocked), &phone("https://push.example.com"), &words).await, SendResult::Sent(None));
+        assert_eq!(Sender::DryRunLocal.send(&message(PushCategory::Blocked), &phone(&base), &words).await, SendResult::Sent(None));
         assert_eq!(seen.lock().unwrap().len(), 1);
     }
 

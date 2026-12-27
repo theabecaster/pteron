@@ -8,6 +8,9 @@
 //!
 //! It is read only while it matters: when an event comes, every 30 s while a question is held,
 //! and every 30 s while a Rex desktop app runs here and a phone holds a presence key.
+//!
+//! On every system: where the power comes from and the hold that keeps the computer from going
+//! to sleep by itself (`awake.rs`), and how busy it is (`load.rs`).
 
 use crate::desk::{Process, Reading};
 use crate::platform::Invocation;
@@ -27,6 +30,41 @@ pub trait Sense: Send + Sync {
     /// The computer's sleep and wake (`watch_power`). None: not watched.
     fn watch_power(&self) -> Option<tokio::sync::mpsc::UnboundedReceiver<Power>> {
         None
+    }
+    /// What the computer runs on. This and the next three may block: not on Beacon's thread.
+    fn supply(&self) -> Supply {
+        Supply::Unknown
+    }
+    /// Whether this system has a way to `hold_awake`.
+    fn can_hold_awake(&self) -> bool {
+        false
+    }
+    /// Keeps the computer from going to sleep by itself, for `awake::LEASE` at most and only as
+    /// long as what it gives lives. The display may sleep. None: the system refused.
+    fn hold_awake(&self) -> Option<Box<dyn Held>> {
+        None
+    }
+    /// How busy the computer is, from the kernel's counters.
+    fn load(&self) -> crate::load::Sample {
+        crate::load::Sample::default()
+    }
+}
+
+/// What the computer runs on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Supply {
+    /// Mains power, or a computer without a battery.
+    Mains,
+    /// A battery, a UPS's too.
+    Battery,
+    Unknown,
+}
+
+/// A hold on the computer's sleep. Dropping it ends it at once.
+pub trait Held: Send {
+    /// False when the system ended it early.
+    fn holds(&mut self) -> bool {
+        true
     }
 }
 
@@ -60,7 +98,28 @@ impl Sense for System {
     fn watch_power(&self) -> Option<tokio::sync::mpsc::UnboundedReceiver<Power>> {
         watch_power()
     }
+
+    fn supply(&self) -> Supply {
+        sys::supply()
+    }
+
+    fn can_hold_awake(&self) -> bool {
+        sys::can_hold_awake()
+    }
+
+    fn hold_awake(&self) -> Option<Box<dyn Held>> {
+        sys::hold_awake()
+    }
+
+    fn load(&self) -> crate::load::Sample {
+        sys::load()
+    }
 }
+
+#[cfg(target_os = "macos")]
+use mac as sys;
+#[cfg(not(target_os = "macos"))]
+use crate::platform as sys;
 
 /// `--desk-file` (a dry run only): this computer, but with the person at the desk or away as a
 /// file says, so a test can come and go without touching the keyboard. The file holds `present`
@@ -100,6 +159,22 @@ impl Sense for DeskFile {
     fn watch_power(&self) -> Option<tokio::sync::mpsc::UnboundedReceiver<Power>> {
         self.inner.watch_power()
     }
+
+    fn supply(&self) -> Supply {
+        self.inner.supply()
+    }
+
+    fn can_hold_awake(&self) -> bool {
+        self.inner.can_hold_awake()
+    }
+
+    fn hold_awake(&self) -> Option<Box<dyn Held>> {
+        self.inner.hold_awake()
+    }
+
+    fn load(&self) -> crate::load::Sample {
+        self.inner.load()
+    }
 }
 
 /// The computer's sleep and wake. Only macOS sends them.
@@ -128,7 +203,7 @@ pub fn watch_power() -> Option<tokio::sync::mpsc::UnboundedReceiver<Power>> {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::Power;
+    use super::{Held, Power, Supply};
     use crate::desk::{Reading, Session, SLEEP_GRACE};
     use std::ffi::{c_char, c_void};
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -157,6 +232,7 @@ mod mac {
         fn CFDataGetLength(d: CFTypeRef) -> isize;
         fn CFDataGetBytePtr(d: CFTypeRef) -> *const u8;
         fn CFRelease(cf: CFTypeRef);
+        fn CFEqual(a: CFTypeRef, b: CFTypeRef) -> u8;
     }
 
     #[link(name = "IOKit", kind = "framework")]
@@ -173,6 +249,20 @@ mod mac {
         ) -> u32;
         fn IONotificationPortSetDispatchQueue(port: IONotificationPortRef, queue: *mut c_void);
         fn IOAllowPowerChange(root: u32, id: isize) -> i32;
+        fn IOPSCopyPowerSourcesInfo() -> CFTypeRef;
+        fn IOPSGetProvidingPowerSourceType(snapshot: CFTypeRef) -> CFTypeRef;
+        #[allow(clippy::too_many_arguments)]
+        fn IOPMAssertionCreateWithDescription(
+            kind: CFTypeRef,
+            name: CFTypeRef,
+            details: CFTypeRef,
+            reason: CFTypeRef,
+            bundle: CFTypeRef,
+            timeout: f64,
+            action: CFTypeRef,
+            id: *mut u32,
+        ) -> i32;
+        fn IOPMAssertionRelease(id: u32) -> i32;
     }
 
     #[link(name = "CoreGraphics", kind = "framework")]
@@ -185,6 +275,8 @@ mod mac {
     // libSystem.
     extern "C" {
         fn dispatch_queue_create(label: *const c_char, attr: *const c_void) -> *mut c_void;
+        fn getloadavg(loads: *mut f64, n: i32) -> i32;
+        fn sysctlbyname(name: *const c_char, out: *mut c_void, len: *mut usize, new: *mut c_void, new_len: usize) -> i32;
     }
 
     /// A CF object this code made or copied, released when it goes.
@@ -275,6 +367,72 @@ mod mac {
         Reading { idle: idle(), session: session(), display_asleep: display_asleep() }
     }
 
+    /// Mains only when macOS says "AC Power": the others are a battery and a UPS.
+    pub fn supply() -> Supply {
+        // Safe: the copied snapshot is owned and released after the string it holds was compared.
+        unsafe {
+            let Some(all) = Owned::new(IOPSCopyPowerSourcesInfo()) else { return Supply::Unknown };
+            let from = IOPSGetProvidingPowerSourceType(all.0);
+            match cf_string(c"AC Power") {
+                Some(mains) if !from.is_null() => if CFEqual(from, mains.0) != 0 { Supply::Mains } else { Supply::Battery },
+                _ => Supply::Unknown,
+            }
+        }
+    }
+
+    /// A power assertion. macOS ends it with this process, or after `awake::LEASE`.
+    struct Assertion(u32);
+
+    impl Held for Assertion {}
+
+    impl Drop for Assertion {
+        fn drop(&mut self) {
+            let id = self.0;
+            // Safe: an assertion this process made, released once.
+            let release = move || {
+                unsafe { IOPMAssertionRelease(id) };
+            };
+            // It asks another process, so not on Beacon's thread.
+            match tokio::runtime::Handle::try_current() {
+                Ok(beacon) => drop(beacon.spawn_blocking(release)),
+                Err(_) => release(),
+            }
+        }
+    }
+
+    pub fn can_hold_awake() -> bool {
+        true
+    }
+
+    /// The assertion `caffeinate -i` takes: only the sleep for want of input is held off.
+    pub fn hold_awake() -> Option<Box<dyn Held>> {
+        let name = std::ffi::CString::new(concat!(crate::beacon_name!(), ": an agent is working")).ok()?;
+        let (kind, name, action) = (cf_string(c"PreventUserIdleSystemSleep")?, cf_string(&name)?, cf_string(c"TimeoutActionRelease")?);
+        let none = std::ptr::null();
+        let mut id = 0;
+        // Safe: the strings live through the call, what is null may be, and `id` is ours to write.
+        let refused = unsafe { IOPMAssertionCreateWithDescription(kind.0, name.0, none, none, none, crate::awake::LEASE.as_secs_f64(), action.0, &mut id) };
+        (refused == 0).then(|| Box::new(Assertion(id)) as Box<dyn Held>)
+    }
+
+    /// The load average, and the kernel's own word on memory: 1 is normal, 2 a warning, 4 critical.
+    pub fn load() -> crate::load::Sample {
+        let mut average = 0f64;
+        let mut pressure = 0i32;
+        let mut len = std::mem::size_of::<i32>();
+        // Safe: each call writes at most the one value it is given room for.
+        let (averages, failed) = unsafe {
+            (
+                getloadavg(&mut average, 1),
+                sysctlbyname(c"kern.memorystatus_vm_pressure_level".as_ptr(), (&mut pressure as *mut i32).cast(), &mut len, std::ptr::null_mut(), 0),
+            )
+        };
+        crate::load::Sample {
+            cpu: (averages == 1).then(|| crate::load::Cpu::Load(average / crate::load::processors() as f64)),
+            memory_short: (failed == 0 && pressure > 0).then_some(pressure > 1),
+        }
+    }
+
     struct Watch {
         events: tokio::sync::mpsc::UnboundedSender<Power>,
         root: AtomicU32,
@@ -327,5 +485,41 @@ mod mac {
             IONotificationPortSetDispatchQueue(port, queue);
         }
         Some(rx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// This computer's own, whatever it is: read, and never changed.
+    #[test]
+    fn the_supply_and_the_load_can_be_read() {
+        let began = std::time::Instant::now();
+        let (supply, load) = (System.supply(), System.load());
+        println!("{supply:?}, {load:?}, read in {:?}", began.elapsed());
+        assert!(load.cpu.is_some() && load.memory_short.is_some());
+        assert_ne!(supply, Supply::Unknown);
+    }
+
+    /// The assertions macOS lists for this process.
+    #[cfg(target_os = "macos")]
+    fn assertions() -> Vec<String> {
+        let all = crate::tools::command("/usr/bin/pmset").unwrap().args(["-g", "assertions"]).output().unwrap();
+        let own = format!("pid {}(", std::process::id());
+        String::from_utf8_lossy(&all.stdout).lines().filter(|l| l.contains(&own) && l.contains(crate::beacon_name!())).map(String::from).collect()
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_hold_is_an_assertion_that_goes_with_it() {
+        let first = System.hold_awake().unwrap();
+        let listed = assertions();
+        assert!(listed.len() == 1 && listed[0].contains("PreventUserIdleSystemSleep"), "{listed:?}");
+        let second = System.hold_awake().unwrap();
+        drop(first);
+        assert_eq!(assertions().len(), 1);
+        drop(second);
+        assert!(assertions().is_empty());
     }
 }

@@ -351,6 +351,18 @@ A question that can't be sent (no network, a fault at the gateway) waits in Beac
 for an hour at most and only while the agent still waits. Beacon's log says that a push was sent or
 failed, never what an agent or a notification said, and only your own account can read it.
 
+A phone can ask for notifications without names and words. Beacon then sends the gateway only that an
+agent needs you or finished, and which pane to open.
+
+## Keeping the computer awake
+
+From 0.12.0 Beacon can keep its computer from going to sleep by itself while an agent works. It is
+off until someone with a phone registered there switches it on. It holds only on mains power, for 10
+minutes more after the last agent stopped, and ends at once when it is switched off, when that
+person's last phone goes or when Beacon stops. Closing a laptop's lid still puts it to sleep. The
+same phones can ask whether the computer is busy: yes or no, no figures. Rules, systems and what is
+not tried yet: Relay/README.md, steps 6 and 11.
+
 ## Removing Beacon
 
 From the phone: Settings → Notifications, the computer's menu, **Remove Beacon**. Pteron opens a
