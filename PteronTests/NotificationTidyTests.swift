@@ -1,4 +1,5 @@
 import Foundation
+import GlanceModel
 import Testing
 @testable import Pteron
 
@@ -270,11 +271,11 @@ struct NotificationTidyTests {
     // MARK: Require Face ID
 
     @Test func onlyWhatNamesNothingStaysWhenWordsMustGo() async {
-        #expect(NotificationTidy.namesNothing(title: "Pteron", subtitle: "", body: "An agent needs you."))
-        #expect(NotificationTidy.namesNothing(title: "Pteron", subtitle: "", body: NotificationCopy.actionLocked))
-        #expect(!NotificationTidy.namesNothing(title: "Pteron", subtitle: "", body: "Run the tests?"))
+        #expect(NotificationTidy.namesNothing(title: Brand.appName, subtitle: "", body: "An agent needs you."))
+        #expect(NotificationTidy.namesNothing(title: Brand.appName, subtitle: "", body: NotificationCopy.actionLocked))
+        #expect(!NotificationTidy.namesNothing(title: Brand.appName, subtitle: "", body: "Run the tests?"))
         #expect(!NotificationTidy.namesNothing(title: "Claude", subtitle: "", body: "An agent needs you."))
-        #expect(!NotificationTidy.namesNothing(title: "Pteron", subtitle: "api", body: "An agent needs you."))
+        #expect(!NotificationTidy.namesNothing(title: Brand.appName, subtitle: "api", body: "An agent needs you."))
 
         var plain = note("plain")
         plain.namesNothing = true
