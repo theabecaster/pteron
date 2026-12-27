@@ -26,8 +26,15 @@ when you send or clear it, when its session is gone or its computer is removed, 
 Its text never reaches us, and its files go only to the pane's computer, while you have the
 message open.
 
-What you share to Pteron from another app waits on your device in the same way. It joins the message
-for the agent you picked, or is deleted after 7 days if it never could.
+What you share to Pteron from another app is saved on your device, left out of backups, until the app
+can put it in the message for the agent you picked. From then on it is part of that message, as above.
+One that can't be added waits. It is deleted when you delete it, when the app opens and the agent's
+computer has been removed from it, or, once it has waited 7 days, the next time you open Pteron or
+share to it. What a share that was cut short left behind goes the same way after an hour.
+
+To list your agents in the share sheet, the app saves the names of the agents, their sessions, tabs and
+computers, the titles of their tabs and panes, and the name and process number of each agent's program.
+This list stays on your device and is left out of backups.
 
 ## Notifications and the push service
 

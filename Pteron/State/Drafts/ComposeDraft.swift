@@ -12,6 +12,9 @@ struct ComposeDraft: Codable, Equatable, Sendable {
     var files: [DraftFile] = []
     /// When the person or something they asked for last changed it.
     var edited = Date.distantPast
+    /// What was shared from other apps and is part of it now, by the ids it was on disk under
+    /// before (`ComposeSlot.arrive`): the drafts on disk may still name those. Nil for none.
+    var joined: [UUID]?
 
     var isEmpty: Bool { text.isEmpty && files.isEmpty }
 }

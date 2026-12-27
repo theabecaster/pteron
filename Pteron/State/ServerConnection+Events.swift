@@ -188,12 +188,16 @@ extension ServerConnection {
         default:
             return
         }
+        if m.foregroundPID != before.foregroundPID || (m.title != before.title && WindowTitle.still(m.title) != WindowTitle.still(before.title)) {
+            paneRenamed?()
+        }
         if syncing { touchedBlocks.insert(bid) }
         // Newer than the answer of any metadata read that is out now.
         let fields = MetaFields.set(byBlockEvent: name)
         if !fields.isEmpty {
             for read in metaReads.keys { metaReads[read]?[bid, default: []].formUnion(fields) }
         }
+        if fields.contains(.foreground) { knownMeta[bid, default: []].insert(.foreground) }
         if fields.contains(.statuses) { statusesChanged(bid, from: before, to: m) }
         pendingMeta[bid] = m
         scheduleFlush(after: Self.coalesce)
@@ -273,6 +277,7 @@ extension ServerConnection {
         switch d.recovery {
         case .block(let session, let bid, let name):
             stateMayHaveChanged(bid)
+            knownMeta[bid] = nil
             // Statuses, title and foreground: a dropped event is most often a large status.
             let sid = session ?? views.first { $0.value.windowContaining(block: bid) != nil }?.key
             if let sid, !hiddenSessions().contains(sid) { readDroppedBlock(sid, bid) }

@@ -9,9 +9,6 @@ final class ComposeIntake {
     enum Show {
         /// The draft only.
         case quietly
-        /// Compose is open when the person gets to the pane. One that is on screen now stays as
-        /// it is: they may be typing in it.
-        case whenReached
         /// Compose opens with the keyboard, now or when the pane is on screen.
         case open
     }
@@ -54,7 +51,7 @@ final class ComposeIntake {
         slots.changed = { [weak self] in self?.changed() }
         slots.leaves = { [weak self] message in
             // Where the mark couldn't be made the drafts are gone from disk: written again soon.
-            if self?.store?.leaves(message.id, files: message.files.flatMap { [$0.id, $0.original].compactMap(\.self) }) == false { self?.changed() }
+            if self?.store?.leaves(message.id, files: message.files.flatMap { [$0.id, $0.original].compactMap(\.self) } + (message.joined ?? [])) == false { self?.changed() }
         }
         slots.ended = { [weak self] id in
             guard let self, self.store != nil else { return }
@@ -68,8 +65,12 @@ final class ComposeIntake {
     /// The same for the drafts that aren't kept: nothing on disk says that they were there.
     private var takenHere: [UUID] = []
     static let takenLimit = 64
-    /// Those of them the drafts on disk hold: from then on their source may let go of them.
-    private(set) var saved: Set<UUID> = []
+    /// What was shared from other apps and is in a draft, or was, by its id: written with that
+    /// draft in one file, before the draft shows it. None of these is added again. Each stays here
+    /// until it is gone from the App Group (`forget`), however many there are.
+    private(set) var received: Set<UUID> = []
+    /// Files of drafts went, so there may be room for more. Set by `ShareIntake`.
+    var freed: (() -> Void)?
 
     /// Adds `item` to the pane's draft. An item it has already added changes nothing. False when
     /// its files don't fit or can't be read: then nothing was added, and they are still the
@@ -81,53 +82,115 @@ final class ComposeIntake {
             return true
         }
         let slot = slots.slot(for: key)
-        let host = pool?.host(for: key)
         if !taken.contains(item.id), !takenHere.contains(item.id) {
-            guard let copies = take(item.files, into: slot) else { return false }
+            let copies: [DraftFile]
+            do { copies = try take(item.files, into: slot) } catch {
+                Notice.shared.show(error.text, style: error.full ? .neutral : .error)
+                return false
+            }
             if slot.kept || store == nil {
                 taken = (taken + [item.id]).suffix(Self.takenLimit)
             } else {
                 takenHere = (takenHere + [item.id]).suffix(Self.takenLimit)
             }
-            let suffix = DraftInsert.suffix(for: item.pieces, after: slot.text)
-            // In the field on screen in place: the cursor's text, undo and an input method stay.
-            if let host { host.composeAppend(suffix) } else { slot.text += suffix }
-            if !copies.isEmpty {
-                var draft = slot.draft
-                draft.files += copies
-                draft.edited = Date()
-                slot.draft = draft
-            }
+            append(DraftInsert.suffix(for: item.pieces, after: slot.text), copies, to: slot, key)
             // Not for the sample computer: nothing of it is written, not even that it was used.
             if slot.kept { changed() }
         }
         FileStaging.discard(item.files)
-        if show == .whenReached, host?.window == nil {
-            slot.open = true
-            host?.applyComposeSlot()
-        }
-        guard show == .open else { return true }
-        if host?.showCompose() == true { return true }
+        if show == .open { open(key) }
+        return true
+    }
+
+    /// Compose opens with the pane's draft and the keyboard, now or when the pane is on screen.
+    func open(_ key: TerminalHostPool.Key) {
+        let slot = slots.slot(for: key)
+        slot.takeUnsent()
+        if pool?.host(for: key)?.showCompose() == true { return }
         // The pane is not on screen, or not the active one yet: Compose is open when it is, and
         // the keyboard comes if that is soon.
         slot.open = true
         pool?.owe(key, quiet: false)
-        return true
     }
 
-    /// Copies files into the drafts' folder: all of them, or none (nil). On one volume a copy
-    /// takes no time and no room.
-    private func take(_ files: [StagedFile], into slot: ComposeSlot) -> [DraftFile]? {
+    /// Puts text and copies at the end of a draft.
+    private func append(_ suffix: String, _ copies: [DraftFile], shared id: UUID? = nil, to slot: ComposeSlot, _ key: TerminalHostPool.Key) {
+        // In the field on screen in place: the cursor's text, undo and an input method stay.
+        if let host = pool?.host(for: key) { host.composeAppend(suffix) } else { slot.text += suffix }
+        guard !copies.isEmpty || id != nil else { return }
+        var draft = slot.draft
+        draft.files += copies
+        if let id { draft.joined = (draft.joined ?? []) + [id] }
+        draft.edited = Date()
+        slot.draft = draft
+    }
+
+    enum Shared {
+        case added
+        /// Nothing was added.
+        case refused(Refusal)
+        /// The drafts couldn't be written.
+        case notSaved
+        /// `place` had no pane any more.
+        case gone
+    }
+
+    /// Adds something shared from another app, once by its `id`, and never opens Compose over
+    /// what the person does. On disk first, as a draft of its own, and only then in the pane's
+    /// draft: so nothing of it can be sent before it is known that it was added, whenever the app
+    /// ends. `place` says which pane it goes to, or none; asked again after the write. The files
+    /// in `pieces` stay the caller's.
+    func addShared(_ id: UUID, _ pieces: [DraftPiece], to place: () -> TerminalHostPool.Key?) async -> Shared {
+        guard await ready(), !received.contains(id), let key = place() else { return .gone }
+        let slot = slots.slot(for: key), copies: [DraftFile]
+        do { copies = try take(DraftItem(pieces: pieces).files, into: slot) } catch { return .refused(error) }
+        let shared = ComposeDraft(id: id, text: DraftInsert.suffix(for: pieces, after: ""), files: copies, edited: Date())
+        received.insert(id)
+        slot.arrive(shared)
+        changed()
+        let written = await flush()
+        guard written, let now = place(), slots.slot(for: now) === slot else {
+            received.remove(id)
+            slot.arrived(shared)
+            changed()
+            return written ? .gone : .notSaved
+        }
+        append(DraftInsert.suffix(for: [.text(shared.text)], after: slot.text), copies, shared: id, to: slot, now)
+        slot.arrived(shared)
+        // Compose is open when the person gets to the pane. One that is on screen now stays as it
+        // is: they may be typing in it.
+        let host = pool?.host(for: now)
+        if host?.window == nil {
+            slot.open = true
+            host?.applyComposeSlot()
+        }
+        return .added
+    }
+
+    /// These are gone from the App Group.
+    func forget(_ gone: Set<UUID>) {
+        guard !received.isDisjoint(with: gone) else { return }
+        received.subtract(gone)
+        changed()
+    }
+
+    /// Why files can't join a draft.
+    struct Refusal: Error {
+        var text: String
+        /// They fit once others are gone.
+        var full = true
+    }
+
+    /// Copies files into the drafts' folder: all of them, or none. On one volume a copy takes no
+    /// time and no room.
+    private func take(_ files: [StagedFile], into slot: ComposeSlot) throws(Refusal) -> [DraftFile] {
         guard !files.isEmpty else { return [] }
         let total = (slots.files.map(\.size) + files.map(\.size)).reduce(0, +)
         if slot.draft.files.count + files.count > ComposeDraft.fileLimit {
-            Notice.shared.show("A draft holds up to \(ComposeDraft.fileLimit) files. Remove some first.", style: .neutral)
-            return nil
+            throw Refusal(text: "A draft holds up to \(ComposeDraft.fileLimit) files. Remove some first.")
         }
         if total > ComposeDraft.bytesLimit {
-            Notice.shared.show("Drafts hold up to \(SendTarget.size(ComposeDraft.bytesLimit)). Send or remove some files first.",
-                               style: .neutral)
-            return nil
+            throw Refusal(text: "Drafts hold up to \(SendTarget.size(ComposeDraft.bytesLimit)). Send or remove some files first.")
         }
         var copies: [StagedFile] = []
         do {
@@ -135,8 +198,7 @@ final class ComposeIntake {
             for f in files { copies.append(try FileStaging.stage(copying: f.url, as: f.name, in: slot.folder)) }
         } catch {
             FileStaging.discard(copies)
-            Notice.shared.show("Couldn't read \(SendTarget.what(files.map(\.name))) on this \(DeviceWord.current).")
-            return nil
+            throw Refusal(text: "Couldn't read \(SendTarget.what(files.map(\.name))) on this \(DeviceWord.current).", full: false)
         }
         return copies.compactMap(DraftFile.init)
     }
@@ -158,7 +220,7 @@ final class ComposeIntake {
             defer { loading = nil }
             guard let read = await store.load() else { return }
             loaded = true
-            saved = Set(read.drafts.taken)
+            received = Set(read.drafts.shared ?? [])
             taken = Array((read.drafts.taken + taken).suffix(Self.takenLimit))
             slots.restore(read.drafts.entries)
             let handed = early
@@ -186,27 +248,36 @@ final class ComposeIntake {
         slots.keep(servers: now.servers, place: now.place)
     }
 
-    /// Writes what isn't on disk yet, now. The caller holds a background task meanwhile.
-    func flush() async {
+    /// Writes what isn't on disk yet, now. The caller holds a background task meanwhile. False
+    /// when that write failed.
+    @discardableResult
+    func flush() async -> Bool {
         await loading?.value
-        guard let store, loaded else { return }
+        guard let store else { return true }
+        guard loaded else { return false }
         // Nothing new, but the last write may still be under way.
-        guard unsaved else { return await store.settle() }
+        guard unsaved else {
+            await store.settle()
+            return failures == 0
+        }
         saving?.cancel()
         saving = nil
         unsaved = false
         number += 1
-        let ended = self.ended, gone = slots.unneeded, taken = self.taken
-        if await store.save(SavedDrafts(entries: slots.saved, taken: taken), number: number, ended: ended, gone: gone) {
+        let ended = self.ended, gone = slots.unneeded
+        let drafts = SavedDrafts(entries: slots.saved, taken: taken, shared: received.isEmpty ? nil : Array(received))
+        if await store.save(drafts, number: number, ended: ended, gone: gone) {
             self.ended.removeAll { ended.contains($0) }
             slots.removed(gone)
-            saved = Set(taken)
             failures = 0
+            if !gone.isEmpty { freed?() }
+            return true
         } else {
             unsaved = true
             failures += 1
             if failures == 1 { say(Messages.draftsNotSaved) }
             if saving == nil, failures <= retries.count { schedule(after: retries[failures - 1]) }
+            return false
         }
     }
 

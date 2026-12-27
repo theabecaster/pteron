@@ -13,6 +13,8 @@ struct DraftTarget: Identifiable {
 final class DraftTargetScreen: UIHostingController<AnyView> {
     /// It went away without a pick.
     var onGone: (() -> Void)?
+    /// What was picked is being written down: another tap changes nothing.
+    var saving = false
     #if DEBUG
     /// Takes the first agent, for `-portsTest`'s `pick` (testing, PortsTest.swift): no one can tap
     /// a list there. Held by the sheet alone, as what it would send is.

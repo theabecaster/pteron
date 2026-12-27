@@ -13,13 +13,13 @@ extension AppModel {
             (self?.servers ?? []).filter { !$0.isSample }.map(Self.shareMachine)
         }
         share.recent = { [weak self] in (self?.recentTabs ?? []).map(\.windowID) }
-        share.place = { [weak self] in self?.sharePlace($0) ?? .unknown }
+        share.place = { [weak self] in self?.sharePlace($0, picked: $1) ?? .unknown }
         share.show = { [weak self] key in
             guard let self, let server = self.server(key.server) else { return false }
             return self.openPane(server, session: key.session, window: nil, block: key.block)
         }
         share.ask = { [weak self] in self?.pickAgent(for: $0) }
-        guard GlanceWriter.Mode.current() == .live(only: nil) else { return }
+        guard share.isOn else { return }
         // Shared beside the app (iPad, the open Duo): it doesn't come to the front then.
         var token: Int32 = 0
         notify_register_dispatch(ShareBox.addedNote, &token, .main) { [weak self] _ in
@@ -30,28 +30,61 @@ extension AppModel {
         }
     }
 
+    /// A name, a place or an agent the share sheet lists may have changed. In a launch the system
+    /// made in the background nothing is known, and the list stays as it is.
+    func shareListMayHaveChanged() {
+        if mayConnect { share.agentsChanged() }
+    }
+
     static func shareMachine(_ s: ServerConnection) -> ShareTargets.Machine {
         let id = s.id.uuidString, name = s.config.name
         guard s.agentStatesKnown else { return .init(id: id, name: name, rows: nil) }
         let now = Date()
-        return .init(id: id, name: name, rows: s.currentAgentKeys().filter { !$0.exited }.map { key -> ShareTargets.Row in
-            let view = s.views[key.sessionID]
-            let place = [view?.label ?? "", view?.window(key.windowID).map { WindowTitle.of($0, server: s) } ?? ""]
+        var rows = s.currentAgentKeys().compactMap { key -> ShareTargets.Row? in
+            let meta = s.currentMeta(key.blockID), view = s.views[key.sessionID]
+            guard !key.exited, !shellInFront(meta) else { return nil }
+            let place = [view?.label ?? "", WindowTitle.still(view?.window(key.windowID).map { WindowTitle.of($0, server: s) })]
             return ShareTargets.Row(server: id, serverName: name, session: key.sessionID, window: key.windowID, block: key.blockID,
                                     kind: key.kind?.rawValue, symbol: key.kind?.symbol ?? "cpu",
-                                    name: key.kind?.displayName ?? s.currentMeta(key.blockID)?.topStatus?.app ?? "Program",
-                                    place: place.filter { !$0.isEmpty }.joined(separator: " › "), seen: now)
-        })
+                                    name: key.kind?.displayName ?? meta?.topStatus?.app ?? "Program",
+                                    place: place.filter { !$0.isEmpty }.joined(separator: " › "),
+                                    pid: meta?.foregroundPID, program: meta?.foreground, seen: now)
+        }
+        // Two of one name in a tab: the pane's title tells them apart, as in the sidebar, or else
+        // the pane's place, as in the menus.
+        for twins in Dictionary(grouping: rows.indices, by: { [rows[$0].window, rows[$0].name] }).values where twins.count > 1 {
+            let titles = twins.map { WindowTitle.condense(WindowTitle.still(s.currentMeta(rows[$0].block)?.title)) }
+            for (i, title) in zip(twins, titles) {
+                let panes = s.views[rows[i].session]?.window(rows[i].window)?.orderedBlockIDs ?? []
+                let own = !title.isEmpty && titles.count(where: { $0 == title }) == 1
+                rows[i].place += " › " + (own ? title : "Pane \((panes.firstIndex(of: rows[i].block) ?? 0) + 1)")
+            }
+        }
+        return .init(id: id, name: name, rows: rows)
     }
 
-    /// The same agent in the same pane, wherever its tab is now, by a full read on this
-    /// connection. Another program there gets nothing: a shell would run what an agent reads.
-    func sharePlace(_ row: ShareTargets.Row) -> ShareIntake.Place {
+    /// A shell would run what an agent reads, whatever title or status an agent left behind.
+    private static func shellInFront(_ meta: BlockMeta?) -> Bool { meta?.foreground.map(ProcessNames.isShell) ?? false }
+
+    /// That very run of the agent (`FrontProgram`) in the same pane, wherever its tab is now, by a
+    /// full read on this connection. In doubt the person picks. `picked`: they just did, from what
+    /// ran here, so a computer that doesn't tell processes is as good as it gets.
+    func sharePlace(_ row: ShareTargets.Row, picked: Bool = false) -> ShareIntake.Place {
         guard let id = UUID(uuidString: row.server), let server = server(id) else { return .removed }
         guard server.programsKnown, server.agentsCurrent, !server.unreadStates.contains(row.block),
-              let place = Self.draftPlace(server) else { return .unknown }
-        guard let session = place.session(row.block) else { return place.whole ? .gone(.paneClosed) : .unknown }
-        guard let meta = server.currentMeta(row.block), meta.hasAgent, !meta.exited, meta.agentKind?.rawValue == row.kind else { return .gone(.agentEnded) }
+              !server.transferring.contains(row.block), let place = Self.draftPlace(server) else { return .unknown }
+        guard let session = place.session(row.block) else {
+            // It may be on its way to another session.
+            return place.whole && place.sessions.allSatisfy(server.layoutKnown) ? .gone(.paneClosed) : .unknown
+        }
+        // A pane that closed stays in its session's view until that is read again.
+        guard server.layoutKnown(session) else { return .unknown }
+        guard let meta = server.currentMeta(row.block), meta.hasAgent, !meta.exited, !Self.shellInFront(meta),
+              meta.agentKind?.rawValue == row.kind else { return .gone(.agentEnded) }
+        if !picked, row.pid == nil || meta.foregroundPID == nil || server.knownMeta[row.block]?.contains(.foreground) != true {
+            return .gone(.unsure)
+        }
+        guard FrontProgram(meta) == FrontProgram(row) else { return .gone(.agentEnded) }
         return .here(.init(server: id, session: session, block: row.block))
     }
 
@@ -67,9 +100,18 @@ extension AppModel {
             agents: { [weak self] in self?.ports.draftTargets(server, port: item.target.block) ?? [] },
             isNew: { [weak self] in self?.results.isNew($0, on: server) ?? false },
             choose: { [weak self] agent in
-                guard let self, self.ports.isThere(agent, on: server),
-                      let row = Self.shareMachine(server).rows?.first(where: { $0.block == agent.key.blockID }) else { return false }
-                sheet?.dismiss(animated: true) { self.share.send(item.id, to: row) }
+                guard let self, let screen = sheet, !screen.saving else { return true }
+                guard self.ports.isThere(agent, on: server) else { return false }
+                guard let row = Self.shareMachine(server).rows?.first(where: { $0.block == agent.key.blockID }) else {
+                    Notice.shared.show(Messages.agentNotRunning, style: .neutral)
+                    return false
+                }
+                screen.saving = true
+                Task {
+                    // The list goes only once the choice is on disk.
+                    if await self.share.pick(row, for: item.id) { screen.dismiss(animated: true) }
+                    screen.saving = false
+                }
                 return true
             },
             cancel: { sheet?.dismiss(animated: true) },
@@ -81,5 +123,15 @@ extension AppModel {
         host.sheetPresentationController?.detents = [.medium(), .large()]
         sheet = host
         top.present(host, animated: true)
+    }
+}
+
+private extension FrontProgram {
+    /// The one in front when the row was made.
+    init(_ row: ShareTargets.Row) {
+        var meta = BlockMeta()
+        meta.foregroundPID = row.pid
+        meta.foreground = row.program
+        self.init(meta)
     }
 }

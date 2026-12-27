@@ -245,8 +245,8 @@ final class Prefs {
     // most 10 files and all drafts 200 MB (`ComposeDraft`); an upload older than 12 hours is made
     // again (`DraftFile.uploadLife`).
     // Sharing to the app has no settings: the share sheet lists at most 24 agents, those of the tabs
-    // shown last first (`ShareTargets`); a share holds at most 10 files of 100 MB, 200 MB wait at
-    // once, and one that no draft could take goes after 7 days (`ShareBox`).
+    // shown last first (`ShareTargets`); a share holds at most 10 files of 100 MB, 100 shares or
+    // 200 MB wait at once, and one that no draft could take goes after 7 days (`ShareBox`).
     // The tab strip has no settings beyond `navigation`: what it shows follows its width
     // (`StripLayout`). Parts a finger taps are 44 pt wide or more and chips sit 6 pt apart; the
     // strip is compact where its full form would leave the chips under 144 pt; a chip that

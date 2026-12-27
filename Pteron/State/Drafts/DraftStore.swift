@@ -16,6 +16,9 @@ struct SavedDrafts: Codable, Equatable, Sendable {
     var entries: [Entry] = []
     /// The items added last (`ComposeIntake.taken`).
     var taken: [UUID] = []
+    /// The items shared from other apps that are in a draft, or were, and still in the App Group
+    /// (`ComposeIntake.received`). Nil for none.
+    var shared: [UUID]?
 }
 
 /// Keeps the drafts in Application Support, so they outlive the app. An actor: the drafts are
@@ -25,7 +28,8 @@ struct SavedDrafts: Codable, Equatable, Sendable {
 /// (`leaves`), because the drafts on disk may be half a second old and still hold it as unsent.
 /// The mark wins over them: a draft with one may have been sent, and is never offered again. It
 /// names the message's files too: one that went by itself is still in its draft on disk, and is
-/// taken out of there with the text left as it is.
+/// taken out of there with the text left as it is. So it names what was shared into the message,
+/// which may still be a draft of its own there.
 actor DraftStore {
     /// A draft nobody touched for this long goes (`Prefs`, Fixed choices).
     static let life: TimeInterval = 30 * 24 * 3600
@@ -89,7 +93,7 @@ actor DraftStore {
             for j in saved.entries[i].drafts.indices {
                 saved.entries[i].drafts[j].files.removeAll { sent.contains($0.id) || $0.original.map(sent.contains) == true }
             }
-            saved.entries[i].drafts.removeAll { left.contains($0.id) || $0.isEmpty || now.timeIntervalSince($0.edited) > Self.life }
+            saved.entries[i].drafts.removeAll { left.contains($0.id) || sent.contains($0.id) || $0.isEmpty || now.timeIntervalSince($0.edited) > Self.life }
         }
         saved.entries.removeAll { $0.drafts.isEmpty }
         loaded = true

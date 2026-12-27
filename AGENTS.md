@@ -51,7 +51,7 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   runs it. `Views/` is compiled into the app's tests too, which draw every size and state.
 - `PteronShare`: the share extension: what another app shares goes into the App Group for the agent
   the person picks, and the app puts it in that agent's draft (docs/architecture.md, Share to
-  Pteron). It connects to nothing. `Views/` and `ShareKind.swift` are compiled into the app's tests.
+  Pteron). It connects to nothing. `Views/`, `ShareKind.swift` and `ShareLoader.swift` are compiled into the app's tests.
 - `PteronWatch`: the watch app: the agents as the iPhone app last saw them, from the snapshot
   the phone sends (docs/glance.md, The watch). It connects to nothing, and sends the phone one
   thing: Enter or Interrupt for a waiting agent, after a confirmation. `PteronWatchWidgets`: its complications and Smart Stack widget, which reuse the

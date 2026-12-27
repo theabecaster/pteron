@@ -10,6 +10,8 @@ actor ShareFiles {
     /// The list on disk, read once and then the last one written.
     private var list: ShareTargets??
     private var newest = 0
+    /// Nothing new shows: the list is written again after this long all the same, for its age.
+    static let refresh: TimeInterval = 60
 
     init(box: @escaping @Sendable () -> ShareBox?) {
         find = box
@@ -23,23 +25,30 @@ actor ShareFiles {
     }
 
     /// Writes the agents as they are now. `number`: a list that comes after a newer one is dropped.
-    func write(_ machines: [ShareTargets.Machine], recent: [String], number: Int, now: Date = Date()) {
+    /// `always` false: only if it shows something else than the last one, or that one is old.
+    func write(_ machines: [ShareTargets.Machine], recent: [String], number: Int, always: Bool = true, now: Date = Date()) {
         guard let box, number > newest else { return }
         newest = number
         let previous: ShareTargets?
         if let list { previous = list } else { previous = box.targets() }
         let next = ShareTargets(machines: machines, recent: recent, previous: previous, now: now)
+        if !always, let previous, next.shows(previous), abs(now.timeIntervalSince(previous.asOf)) < Self.refresh { return }
+        guard (try? box.write(next)) != nil else { return }
         list = .some(next)
-        try? box.write(next)
     }
 
-    /// What waits, oldest first, once what is over its time has gone, and whether anything went
-    /// unread since the last look.
-    func look(now: Date = Date()) -> (items: [SharedItem], expired: Bool) {
-        guard let box else { return ([], false) }
+    /// What waits, oldest first, once what is over its time has gone. `ids`: of all that is there,
+    /// also of what can't be read; nil when that isn't known. `expired`: something went unread, and `expiryTold` wasn't called.
+    func look(now: Date = Date()) -> (items: [SharedItem], ids: Set<UUID>?, expired: Bool) {
+        guard let box else { return ([], nil, false) }
         box.sweep(now: now)
-        return (box.items(), box.takeExpired())
+        return (box.items(), box.ids(), box.hasExpired)
     }
+
+    func expiryTold() { box?.expiryTold() }
+
+    /// False when that couldn't be written: the item keeps the agent it had.
+    func retarget(_ id: UUID, to row: ShareTargets.Row) -> Bool { box?.retarget(id, to: row) ?? false }
 
     /// Copies of an item's files for its draft to take: all of them, or nil. The item keeps its
     /// own until it is removed.
@@ -58,5 +67,6 @@ actor ShareFiles {
         return copies
     }
 
-    func remove(_ id: UUID) { box?.remove(id) }
+    /// False when it is still there.
+    func remove(_ id: UUID) -> Bool { box?.remove(id) ?? true }
 }

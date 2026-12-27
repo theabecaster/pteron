@@ -49,7 +49,7 @@ struct GlanceWatcher: View {
                 // On the first pass both are the same: whoever waits then is new to the writer.
                 let before = old == now ? [] : old.waiting
                 model.glance.changed(newWaiting: !now.waiting.isSubset(of: before))
-                model.share.agentsChanged()
+                model.shareListMayHaveChanged()
             }
     }
 }
