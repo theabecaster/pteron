@@ -371,6 +371,9 @@ final class PaneCoverTests: XCTestCase {
         let host = makeHost()
         host.isActive = true
         host.focusKeyboard()
+        // Compose takes the keyboard only once the key bar is in the keyboard's window, which
+        // takes a new simulator a while the first time.
+        for _ in 0..<100 where host.keyBar.window == nil { try await Task.sleep(for: .milliseconds(50)) }
         host.openCompose()
         await settle()
         try XCTSkipUnless(host.composeHoldsKeyboard, "the test host gave compose no keyboard")
@@ -381,7 +384,7 @@ final class PaneCoverTests: XCTestCase {
         await settle()
         XCTAssertFalse(host.composeHoldsKeyboard || host.term.isFirstResponder)
         host.setLocked(false)
-        await settle()
+        for _ in 0..<100 where !host.composeHoldsKeyboard { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertTrue(host.composeHoldsKeyboard)
         XCTAssertEqual(host.keyBar.compose.field.text, "half a mess")
     }
