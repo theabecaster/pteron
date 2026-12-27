@@ -50,9 +50,9 @@ import UIKit
             #expect(made.front.runAction != nil)
             made.front.runAction?.close()
             let screen = Hosted.window(root(made))
-            #expect(await Hosted.settle { made.front.palette.pool != nil && made.front.uiWindow === screen })
+            #expect(await Hosted.settle { made.front.panes != nil && made.front.uiWindow === screen })
             #expect(made.front.palette.padHold.apply[.pad] != nil, "the root gave the palette its closures")
-            (app, window, pool) = (made, made.front, made.front.palette.pool)
+            (app, window, pool) = (made, made.front, made.pool)
             remove(screen)
         }
         for _ in 0..<250 where app != nil || window != nil || pool != nil { try await Task.sleep(for: .milliseconds(20)) }
@@ -101,7 +101,7 @@ import UIKit
         try? await Task.sleep(for: .milliseconds(300))
         await whileUp()
         remove(window)
-        #expect(await Hosted.settle { app.front.palette.pool == nil }, "the root is gone")
+        #expect(await Hosted.settle { app.front.panes == nil }, "the root is gone")
     }
 
     /// The app's first root finds it, too.

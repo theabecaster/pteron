@@ -110,7 +110,7 @@ final class GoToModel {
         GoToSource.places(model.servers, target: target, waiting: Set(waitingItems.map(\.id)), into: &copy, scope: .anything)
         var pane = GoToPaneState()
         if let t = target, let b = t.blockID,
-           let host = center?.pool?.host(for: TerminalHostPool.Key(server: t.serverID, session: t.sessionID, block: b)) {
+           let host = center?.pool.host(for: TerminalHostPool.Key(server: t.serverID, session: t.sessionID, block: b)) {
             pane = GoToPaneState(hasSelection: host.hasSelection, findOpen: host.findOpen)
         }
         GoToCommands.add(model.servers, target: target, waitingCount: NextAgent.stops(appWindow, waitingOnScreen: true).count,

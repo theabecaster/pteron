@@ -825,14 +825,14 @@ final class GoToModelTests: XCTestCase {
 
     // MARK: Hand-back, with real hosts
 
-    private func hostRig() throws -> (window: UIWindow, pool: TerminalHostPool, a: TerminalHost, b: TerminalHost,
+    private func hostRig(_ m: AppModel) throws -> (window: UIWindow, panes: WindowPanes, a: TerminalHost, b: TerminalHost,
                                       keyA: TerminalHostPool.Key, keyB: TerminalHostPool.Key) {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
         if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first { window.windowScene = scene }
         window.rootViewController = UIViewController()
         window.makeKeyAndVisible()
         try XCTSkipUnless(UIApplication.shared.applicationState == .active, "the test host is not in the foreground")
-        let pool = TerminalHostPool()
+        let pool = m.pool, panes = WindowPanes()
         func host() -> TerminalHost {
             let control = RexControl(address: "", client: ClientInfo(name: "test", version: "0", label: "test"))
             let h = TerminalHost(stream: TerminalStream(control: control, sessionID: "s", blockID: "b"), sizing: .mirror,
@@ -848,7 +848,9 @@ final class GoToModelTests: XCTestCase {
         let keyB = TerminalHostPool.Key(server: server, session: "s", block: "b")
         pool.add(a, for: keyA)
         pool.add(b, for: keyB)
-        return (window, pool, a, b, keyA, keyB)
+        panes.take(a, key: keyA)
+        panes.take(b, key: keyB)
+        return (window, panes, a, b, keyA, keyB)
     }
 
     private func settle() async {
@@ -856,9 +858,9 @@ final class GoToModelTests: XCTestCase {
     }
 
     /// Opens the palette on pane A and puts its field in the window, as the overlay does.
-    private func openOnA(_ m: AppModel, _ r: (window: UIWindow, pool: TerminalHostPool, a: TerminalHost, b: TerminalHost,
+    private func openOnA(_ m: AppModel, _ r: (window: UIWindow, panes: WindowPanes, a: TerminalHost, b: TerminalHost,
                                               keyA: TerminalHostPool.Key, keyB: TerminalHostPool.Key)) -> PaletteField {
-        m.front.palette.pool = r.pool
+        m.front.panes = r.panes
         m.front.palette.open(.anything, target: GoToTarget(serverID: r.keyA.server, sessionID: "s", windowID: "w", blockID: "a"))
         let field = PaletteField(frame: CGRect(x: 0, y: 0, width: 100, height: 30))
         field.focusOnAppear = false
@@ -885,7 +887,7 @@ final class GoToModelTests: XCTestCase {
     func testTheKeyboardComesBackAsItWas() async throws {
         for quiet in [false, true] {
             let m = model()
-            let r = try hostRig()
+            let r = try hostRig(m)
             r.a.isActive = true
             r.a.retakeKeyboard(quiet ? .quiet : .shown)
             await settle()
@@ -909,7 +911,7 @@ final class GoToModelTests: XCTestCase {
 
     func testAKeyboardThatWasDownStaysDown() async throws {
         let m = model()
-        let r = try hostRig()
+        let r = try hostRig(m)
         r.a.isActive = true
         await settle()
         if r.a.term.isFirstResponder { _ = r.a.term.resignFirstResponder() }
@@ -923,7 +925,7 @@ final class GoToModelTests: XCTestCase {
 
     func testAPickOfAnotherPaneGivesItTheKeyboardOnce() async throws {
         let m = model()
-        let r = try hostRig()
+        let r = try hostRig(m)
         r.a.isActive = true
         r.a.retakeKeyboard(.shown)
         await settle()
@@ -951,7 +953,7 @@ final class GoToModelTests: XCTestCase {
     /// pane still gets it.
     func testAStallAfterAPickDoesNotCostThePaneItsKeyboard() async throws {
         let m = model()
-        let r = try hostRig()
+        let r = try hostRig(m)
         r.a.isActive = true
         r.a.retakeKeyboard(.shown)
         await settle()
@@ -961,7 +963,7 @@ final class GoToModelTests: XCTestCase {
         m.front.palette.close(.other(r.keyB))
         r.a.isActive = false
         r.b.isActive = true
-        stall(TerminalHostPool.owedLifetime + 0.1)
+        stall(WindowPanes.owedLifetime + 0.1)
         await settle()
         XCTAssertTrue(r.b.term.isFirstResponder || hiddenByIOS())
         r.window.isHidden = true
@@ -970,15 +972,15 @@ final class GoToModelTests: XCTestCase {
     private func stall(_ seconds: TimeInterval) { Thread.sleep(forTimeInterval: seconds) }
 
     func testAnOwedKeyboardRunsOut() async throws {
-        let pool = TerminalHostPool()
+        let panes = WindowPanes()
         let key = TerminalHostPool.Key(server: UUID(), session: "s", block: "b")
         var settled = 0
-        pool.onOwedSettled = { settled += 1 }
-        pool.owe(key, quiet: false)
-        XCTAssertNil(pool.takeOwed(TerminalHostPool.Key(server: UUID(), session: "s", block: "x")), "another pane's")
+        panes.onOwedSettled = { settled += 1 }
+        panes.owe(key, quiet: false)
+        XCTAssertNil(panes.takeOwed(TerminalHostPool.Key(server: UUID(), session: "s", block: "x")), "another pane's")
         let expired = await eventually(3) { settled == 1 }
         XCTAssertTrue(expired)
-        XCTAssertNil(pool.takeOwed(key))
+        XCTAssertNil(panes.takeOwed(key))
     }
 
     // MARK: Keys

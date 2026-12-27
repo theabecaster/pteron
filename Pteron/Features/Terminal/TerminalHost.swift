@@ -257,7 +257,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private var leftScreen = true
     /// This pane became the front pane. The pool tells the panes that are on their way out.
     var onCameToFront: (() -> Void)?
-    /// Whether another pane of the pool is the front pane now.
+    /// Whether another pane of its window is the front pane now.
     var anotherIsFront: (() -> Bool)?
     private var moveRetakes = KeyboardFocusPolicy.RetakeLimiter()
     private var stopWork: DispatchWorkItem?
@@ -331,6 +331,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     static let uncoverSettle: TimeInterval = 0.4
     /// The relayout due `uncoverSettle` after the board left, dropped if it comes back sooner.
     private var uncoverRelayout: DispatchWorkItem?
+    /// The window that shows the pane, or showed it last (`WindowPanes.take`). Nil outside the app's layout.
+    weak var windowPanes: WindowPanes?
     /// Called for every hardware key press that reaches the pane.
     var onKeyPress: (() -> Void)?
     /// Called when the person uses the pane: input they sent, a tap, a long press, an action.
@@ -341,7 +343,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// Told each time `inView` changes.
     var onInView: ((Bool) -> Void)?
     private var toldInView = false
-    /// The keyboard the palette owes this pane, taken once (`TerminalHostPool.owe`): whether
+    /// The keyboard the palette owes this pane, taken once (`WindowPanes.owe`): whether
     /// quietly, or nil when none is owed here.
     var takeOwedKeyboard: ((_ asked: CFTimeInterval) -> Bool?)?
     /// A key ran a Lua or block action here (name, title). Returns what to call when its
@@ -1511,7 +1513,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     }
 
     /// The sidebar slid over the pane as a drawer with the software keyboard up, or went
-    /// (`TerminalHostPool.setUnderDrawer`). The keyboard goes away for the drawer's rows and comes
+    /// (`WindowPanes.setUnderDrawer`). The keyboard goes away for the drawer's rows and comes
     /// back as it was, in the terminal, compose or find. `restore` false: another tab was picked,
     /// and the keyboard stays down as after any tab switch. Text the keyboard is still composing
     /// or dictating would be cut short, so then it stays up. The program isn't told: the pane
@@ -1563,7 +1565,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         }
     }
 
-    /// The agent board covers the pane, or uncovers it (`TerminalHostPool.setCovered`). Covered,
+    /// The agent board covers the pane, or uncovers it (`WindowPanes.setCovered`). Covered,
     /// the pane draws nothing, gives up the keyboard and can't take it, and takes no key. It
     /// keeps its stream and its size on the Mac: nothing is claimed, resized or given back, also
     /// when the layout under the board changes (`layoutTerminal`).

@@ -39,8 +39,8 @@ struct RootView: View {
     @State private var bookSidebar = BookSidebar()
     /// Whether the tab on screen would be in book mode with the sidebar collapsed. Nil with no tab.
     @State private var bookFits: Bool?
-    /// Keeps each pane's terminal alive while a fold or unfold rebuilds the layout.
-    @State private var hostPool: TerminalHostPool
+    /// This window's part in its panes. Their terminals are the app's (`AppModel.pool`).
+    @State private var panes = WindowPanes()
     /// Where the resize handles reach over the panes (`HandleStrips`).
     @State private var handleStrips = HandleStrips()
     /// Tab mode's rename alert and close confirmations, which the sidebar's list shows itself.
@@ -64,9 +64,7 @@ struct RootView: View {
 
     /// `launchHold`: a cold launch's first window, with a tab to show (`WindowModel.launchHold`). A
     /// narrow window's drawer starts closed, decided here so the first frame already has it.
-    /// `composeSlots`: the panes' drafts, which `AppModel` keeps.
-    init(launchHold: Bool = false, composeSlots: ComposeSlots = ComposeSlots()) {
-        _hostPool = State(initialValue: TerminalHostPool(composeSlots: composeSlots))
+    init(launchHold: Bool = false) {
         _sidebar = State(initialValue: SidebarState(launchHold: launchHold))
     }
 
@@ -79,7 +77,8 @@ struct RootView: View {
                                             onCard: { setComposeRoom($0) }) {
                 setKeyboardPad($0)
             }.ignoresSafeArea())
-            .environment(hostPool)
+            .environment(model.pool)
+            .environment(panes)
             .environment(\.handleStrips, handleStrips)
             .overlay(alignment: .top) { NoticeBanner(theme: theme) }
             .background(CommandListener { handle($0) })
@@ -91,7 +90,7 @@ struct RootView: View {
                 if barEdge != e { barEdge = e }
                 if barColumn != column { barColumn = column }
             })
-            .background(ParkWatcher(pool: hostPool))
+            .background(ParkWatcher())
             .background(WindowReader { appWindow.uiWindow = $0 })
             .modifier(SidebarDialogs(actions: stripDialogs, shows: [.rename]))
             .background { Color.clear.modifier(SidebarDialogs(actions: commandDialogs, shows: [.closeSession, .closeOthers])) }
@@ -147,9 +146,9 @@ struct RootView: View {
             .onChange(of: drawerShown) { _, shown in
                 if shown {
                     tabUnderDrawer = appWindow.selection
-                    if PaneBottom.softwareKeyboard(keyboardHeight - min(composeRoom, keyboardPad)) { hostPool.setUnderDrawer(true) }
+                    if PaneBottom.softwareKeyboard(keyboardHeight - min(composeRoom, keyboardPad)) { panes.setUnderDrawer(true) }
                 } else {
-                    hostPool.setUnderDrawer(false, restore: tabUnderDrawer == appWindow.selection)
+                    panes.setUnderDrawer(false, restore: tabUnderDrawer == appWindow.selection)
                 }
             }
             // The tab on screen always has a row: its folded session and machine open (a tap, Jump to
@@ -306,11 +305,11 @@ struct RootView: View {
                     // (`TabActions.leadingItems`) and comes back with the keyboard. Tab mode has no
                     // toggle: the strip's session chip opens the sessions.
                     let leading = barEdge == nil ? [] : TabActions.leadingItems(
-                        prefs.navigation, hidesKeyboard: hostPool.hideKeyboard.pane != nil,
+                        prefs.navigation, hidesKeyboard: panes.hideKeyboard.pane != nil,
                         room: TabActions.keyBarRoom(column: barColumn, compactHeight: vSize == .compact))
-                    if leading.contains(.hideKeyboard), let pane = hostPool.hideKeyboard.pane {
+                    if leading.contains(.hideKeyboard), let pane = panes.hideKeyboard.pane {
                         ToolbarItem(placement: .topBarLeading) {
-                            Button { hostPool.host(for: pane)?.hideKeyboard() } label: {
+                            Button { model.pool.host(for: pane)?.hideKeyboard() } label: {
                                 Label(TabAction.hideKeyboard.title, systemImage: TabAction.hideKeyboard.symbol)
                             }
                         }
@@ -340,7 +339,7 @@ struct RootView: View {
             .ignoresSafeArea(.keyboard)
             // Standing as a tent, the agent board covers all of it (`TentBoard`).
             .modifier(TentBoard(division: division, size: geo.size, inline: arr.inline, fills: fills, sidebar: boardSidebar,
-                                pool: hostPool, keyboardHeight: keyboardHeight,
+                                panes: panes, keyboardHeight: keyboardHeight,
                                 composeRoom: room == nil ? min(composeRoom, keyboardPad) : 0, theme: theme))
             // The palette, over the tab and the sidebar, while it is open; nothing while closed.
             .modifier(GoToOverlay(theme: theme, narrow: !arr.inline, division: division, keyboardPad: keyboardHeight))
@@ -436,11 +435,14 @@ struct RootView: View {
         if composeRoom != card { composeRoom = card }
     }
 
-    /// Lets the palette's hold write the keyboard's room back when it ends.
+    /// Gives the window its panes, and lets the palette's hold write the keyboard's room back when
+    /// it ends.
     private func connectPalette() {
         let center = appWindow.palette
-        center.pool = hostPool
-        model.compose.pool = hostPool
+        appWindow.panes = panes
+        // The lock may have changed while no scene was there to show or lift its cover.
+        model.pool.setLocked(model.lock.state == .locked)
+        model.pool.setKeyBarsHidden(model.lock.hides)
         center.padHold.apply[.pad] = Self.writes($keyboardPad)
         center.padHold.apply[.card] = Self.writes($composeRoom)
         #if DEBUG

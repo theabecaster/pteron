@@ -16,6 +16,10 @@ final class WindowModel {
 
     /// The window its root is in. Written by the root (`WindowReader`).
     @ObservationIgnored weak var uiWindow: UIWindow?
+    /// What is this window's about its panes. Its root's; nil while there is none.
+    @ObservationIgnored weak var panes: WindowPanes? {
+        didSet { panes?.onOwedSettled = { [weak self] in self?.palette.padHold.release() } }
+    }
 
     // MARK: Commands
 

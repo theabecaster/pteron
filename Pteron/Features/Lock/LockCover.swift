@@ -36,7 +36,7 @@ final class LockCover {
         for scene in scenes where !windows.contains(where: { $0.windowScene === scene }) {
             windows.append(LockWindow(scene: scene, lock: model.lock))
         }
-        model.front.palette.pool?.setKeyBarsHidden(true)
+        model.pool.setKeyBarsHidden(true)
         for w in windows {
             w.screenView.refresh(model.prefs.theme)
             w.isHidden = false
@@ -63,7 +63,7 @@ final class LockCover {
             FitHoldDeferral.set(true, in: app)
             model.front.palette.padHold.begin()
         }
-        model.front.palette.pool?.setLocked(true)
+        model.pool.setLocked(true)
         if let r = UIResponder.rexCurrentFirstResponder(), !(r is GhosttyTerminalView || r is TerminalHost) {
             field = r
             _ = r.resignFirstResponder()
@@ -92,7 +92,7 @@ final class LockCover {
         if let showObserver { NotificationCenter.default.removeObserver(showObserver) }
         showObserver = nil
         UIView.performWithoutAnimation {
-            model.front.palette.pool?.setKeyBarsHidden(false)
+            model.pool.setKeyBarsHidden(false)
             for w in windows {
                 w.isHidden = true
                 w.windowScene = nil
@@ -104,7 +104,7 @@ final class LockCover {
         if holding {
             holding = false
             app?.makeKey()
-            model.front.palette.pool?.setLocked(false)
+            model.pool.setLocked(false)
             _ = field?.becomeFirstResponder()
             field = nil
             if holdsPad {

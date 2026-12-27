@@ -85,7 +85,7 @@ final class PaneCoverTests: XCTestCase {
         XCTAssertFalse(host.covered)
         XCTAssertFalse(host.term.covered)
         XCTAssertTrue(host.term.renderer.isVisible.load(ordering: .relaxed))
-        XCTAssertFalse(TerminalHostPool().covered)
+        XCTAssertFalse(WindowPanes().covered)
     }
 
     /// Setting the flag to the value it has changes nothing: no visibility call, no keyboard move.
@@ -96,7 +96,7 @@ final class PaneCoverTests: XCTestCase {
         let held = host.term.isFirstResponder
         let hidden = host.userHidKeyboard
         host.setCovered(false)
-        TerminalHostPool().setCovered(false)
+        WindowPanes().setCovered(false)
         await settle()
         XCTAssertEqual(host.term.isFirstResponder, held)
         XCTAssertEqual(host.userHidKeyboard, hidden)
@@ -325,14 +325,14 @@ final class PaneCoverTests: XCTestCase {
     }
 
     func testThePoolCoversTheHostsItHasAndTheOnesAddedLater() {
-        let pool = TerminalHostPool()
+        let panes = WindowPanes()
         let a = makeHost(), b = makeHost()
-        pool.add(a, for: .init(server: UUID(), session: "s", block: "a"))
-        pool.setCovered(true)
+        panes.take(a, key: .init(server: UUID(), session: "s", block: "a"))
+        panes.setCovered(true)
         XCTAssertTrue(a.covered)
-        pool.add(b, for: .init(server: UUID(), session: "s", block: "b"))
+        panes.take(b, key: .init(server: UUID(), session: "s", block: "b"))
         XCTAssertTrue(b.covered, "a pane made under the board is covered from the start")
-        pool.setCovered(false)
+        panes.setCovered(false)
         XCTAssertFalse(a.covered)
         XCTAssertFalse(b.covered)
     }

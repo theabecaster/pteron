@@ -14,8 +14,10 @@ final class ComposeIntake {
     }
 
     let slots: ComposeSlots
-    /// The panes' terminals. Set by `RootView`; without it a draft is added all the same.
+    /// The panes' terminals. Set by `AppModel`; without it a draft is added all the same.
     weak var pool: TerminalHostPool?
+    /// Owes the pane the keyboard, in the window it is about to show in (`WindowPanes.owe`). Set by `AppModel`.
+    var owe: (TerminalHostPool.Key) -> Void = { _ in }
     /// The app's computers, and what is known of each now. Set by `AppModel`.
     var places: () -> (servers: Set<UUID>, place: (UUID) -> ComposeSlots.Place?)? = { nil }
 
@@ -116,7 +118,7 @@ final class ComposeIntake {
         // The pane is not on screen, or not the active one yet: Compose is open when it is, and
         // the keyboard comes if that is soon.
         slot.open = true
-        pool?.owe(key, quiet: false)
+        owe(key)
     }
 
     /// Puts text and copies at the end of a draft.

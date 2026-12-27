@@ -56,6 +56,7 @@ struct WindowScreen: View {
     /// past the safe area with the keyboard down (`PaneBottom`).
     @Environment(\.windowBottom) private var windowBottom
     @Environment(TerminalHostPool.self) private var pool: TerminalHostPool?
+    @Environment(WindowPanes.self) private var windowPanes: WindowPanes?
 
     let server: ServerConnection
     let sessionID: String
@@ -1045,7 +1046,7 @@ struct WindowScreen: View {
         if barEdge != nil, let w = window, let b = activeBlock(w) {
             let room = TabActions.keyBarRoom(column: barColumn, compactHeight: vSize == .compact)
             // The same test the root's Hide Keyboard uses, so the bar counts what it shows.
-            let items = TabActions.tabItems(prefs.navigation, zoomed: zoomedHere, hidesKeyboard: pool?.hideKeyboard.pane != nil,
+            let items = TabActions.tabItems(prefs.navigation, zoomed: zoomedHere, hidesKeyboard: windowPanes?.hideKeyboard.pane != nil,
                                             room: room, floats: prefs.navigation == .sidebar && floatsControl(w, p, style: .bar) != nil)
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if items.contains(.unzoom) {

@@ -145,10 +145,10 @@ final class PaneParkTests: XCTestCase {
     /// Every pane a window draws is on screen, not only the active one: an agent's row types into
     /// it through its stream alone.
     func testAnyPaneInAWindowIsOnScreen() throws {
-        let pool = parkingPool()
         let prefs = Prefs(defaults: try XCTUnwrap(UserDefaults(suiteName: "PaneParkTests-\(UUID().uuidString)")))
         let model = AppModel(prefs: prefs, connect: false)
-        model.front.palette.pool = pool
+        let pool = model.pool
+        pool.power = { (lowPower: true, hot: false) }
         let server = ServerConnection(config: ServerConfig(name: "Desk", url: ""), prefs: prefs, notifier: model.notifier, deviceID: "a1b2c3d4")
         let split = key(1, server: server.id)
         let c = PaneHostView.Container(pooledHost(pool, split), key: split, pool: pool)

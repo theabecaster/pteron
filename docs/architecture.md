@@ -85,7 +85,8 @@ What a window shows is `WindowModel`'s; what the app knows is `AppModel`'s.
   `UIWindow` its root is in. Views take it as `@Environment(WindowModel.self) private var appWindow`:
   Rex's word for a tab is window, and `window` is one there. A sheet that is given `AppModel` is
   given it too.
-- `AppModel`: the computers and their connections, settings, the lock, notifications, shares,
+- `AppModel`: the computers and their connections, the panes' terminals (`TerminalHostPool`;
+  [terminal.md](terminal.md), Fit and mirror), settings, the lock, notifications, shares,
   drafts, replies, tasks, results, ports and link notices, and the runs of actions that go on
   behind their card.
 - `AppModel` makes the one window (`front`) and owns it, before any scene exists: a link, a tapped
@@ -95,6 +96,8 @@ What a window shows is `WindowModel`'s; what the app knows is `AppModel`'s.
   `AppModel` and keeps the window that was in front when it began.
 - Code that needs the `UIWindow` (what covers it, what to present over, which panes are in view)
   asks `WindowModel.uiWindow`, which the root sets (`WindowReader`), not for the key window.
+- What lies over the window's panes, and the keyboard owed to one, is `WindowPanes`, the root's own:
+  `WindowModel.panes` is nil while there is no root.
 
 ## Which tab a launch opens
 

@@ -623,7 +623,13 @@ is not a cold start.
   engine reflows as the server does, so nothing is read again.
 - `TerminalHostPool` keeps each pane's `TerminalHost` alive while a fold swaps the view tree; the
   new `PaneView` takes the host over, so stream, screen and keyboard focus carry over. It also
-  keeps the panes that left the screen last (Parking).
+  keeps the panes that left the screen last (Parking). `AppModel` owns the one pool, so a pane has
+  one host, one stream and one fit claim whatever root shows it, and its terminal is still there
+  when the system builds the scene anew.
+- What a window has over its panes is `WindowPanes`, owned by its root: the agent board and the
+  drawer over them, the vertical bar's Hide Keyboard, the keyboard the palette owes one, and which
+  of them is in front. A host becomes a window's as that window's container takes it
+  (`WindowPanes.take`), and leaves behind what lay over it before.
 
 ## Input
 

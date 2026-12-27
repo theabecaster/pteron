@@ -130,9 +130,9 @@ final class PaneFrontWiringTests: XCTestCase {
         let server = ServerConnection(config: ServerConfig(name: "desk", url: "https://desk-rex.tail1234.ts.net"),
                                       prefs: prefs, notifier: model.notifier, deviceID: "a1b2c3d4")
         model.servers.append(server)
-        let pool = TerminalHostPool()
+        let pool = TerminalHostPool(), panes = WindowPanes()
         let pane = CoveredPane(server: server)
-        let root = UIHostingController(rootView: pane.environment(model).environment(model.front).environment(prefs).environment(pool))
+        let root = UIHostingController(rootView: pane.environment(model).environment(model.front).environment(prefs).environment(pool).environment(panes))
         window.rootViewController = root
         window.makeKeyAndVisible()
         func seen() -> Bool { model.awake.inView == [.init(server: server.id, block: "b0")] }
@@ -159,10 +159,10 @@ final class PaneFrontWiringTests: XCTestCase {
         await wait("the palette to hide it") { hidden() }
         model.front.goTo = nil
         await wait("the pane to be back after the palette") { seen() }
-        pool.setCovered(true)
+        panes.setCovered(true)
         XCTAssertTrue(model.awake.inViewNow.isEmpty, "the board")
         await wait("the board to hide it") { hidden() }
-        pool.setCovered(false)
+        panes.setCovered(false)
         await wait("the pane to be back after the board") { seen() }
 
         // The tab was left.
