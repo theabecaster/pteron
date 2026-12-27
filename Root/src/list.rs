@@ -335,17 +335,27 @@ fn unit(name: &str) -> Result<String, &'static str> {
     if base.is_empty() || full.len() > MAX_WORD {
         return Err(NAME);
     }
-    // Any ending: a socket or a timer starts the service of the same name.
-    const REFUSED: [&str; 17] = [
-        "poweroff", "reboot", "halt", "kexec", "soft-reboot", "exit", "shutdown", "suspend", "hibernate", "hybrid-sleep",
-        "suspend-then-hibernate", "hibernate-resume", "single", "rescue", "emergency", "debug-shell", "firstboot",
-    ];
-    const REFUSED_FRONTS: [&str; 5] = ["factory-reset", "initrd-", "breakpoint-", "dracut-", "plymouth-"];
     if base.starts_with("pteron-root") {
         return Err("it is what asks");
     }
-    let plain = base.strip_prefix("systemd-").unwrap_or(base);
-    if REFUSED.contains(&plain) || REFUSED_FRONTS.iter().any(|front| plain.starts_with(front)) {
+    // systemd's own units include some that turn the computer off, open it, install a system or
+    // reset it, and each version adds more. So these few are named, and no other is taken.
+    // Any ending counts: a socket or a timer starts the service of the same name.
+    const OF_SYSTEMD: [&str; 14] = [
+        "homed", "hostnamed", "journald", "localed", "logind", "machined", "modules-load", "networkd", "oomd", "resolved", "sysctl", "timedated",
+        "timesyncd", "tmpfiles-clean",
+    ];
+    if base.strip_prefix("systemd-").is_some_and(|name| !OF_SYSTEMD.contains(&name)) {
+        return Err("only a few of systemd's own units are on the list");
+    }
+    const REFUSED: [&str; 11] = [
+        "poweroff", "reboot", "halt", "kexec", "shutdown", "suspend", "hibernate", "single", "rescue", "emergency", "debug-shell",
+    ];
+    const REFUSED_FRONTS: [&str; 10] = [
+        "breakpoint-", "dnf-system-upgrade", "dnf5-offline-", "dracut-", "factory-reset", "fwupd-offline-", "initrd-", "packagekit-offline-",
+        "plymouth-", "system-update",
+    ];
+    if REFUSED.contains(&base) || REFUSED_FRONTS.iter().any(|front| base.starts_with(front)) {
         return Err("it turns the computer off, restarts it or opens it to anybody");
     }
     Ok(full)
