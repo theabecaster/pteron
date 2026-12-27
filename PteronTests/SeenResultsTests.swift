@@ -25,6 +25,10 @@ import Testing
         let clock = Clock()
         var inView: Set<ScreenAwake.Pane> = []
 
+        /// The waits before a write, and what holds them.
+        let waits: Waits
+        let disk = Clock()
+
         init(store: SeenResultsStore? = nil, results states: [String: (String, String)] = [:], unread: Set<String> = []) throws {
             let suite = "seen-results-\(UUID().uuidString)"
             let d = try #require(UserDefaults(suiteName: suite))
@@ -32,7 +36,10 @@ import Testing
             model = AppModel(prefs: Prefs(defaults: d), connect: false)
             server = ServerConnection(config: ServerConfig(id: Self.id, name: "desk", url: "https://desk-rex.tail1234.ts.net"),
                                       prefs: model.prefs, notifier: model.notifier, deviceID: "a1b2c3d4")
-            results = SeenResults(store: store, sleep: { [clock] _ in await clock.sleep() })
+            let waits = Waits()
+            results = SeenResults(store: store, sleep: { [clock] _ in await clock.sleep() },
+                                  settle: { [disk] d in waits.asked.append(d); await disk.sleep() })
+            self.waits = waits
             results.servers = { [server] in [server] }
             results.screen = .init(
                 whenCurrent: { [weak self] pane, body in
@@ -63,6 +70,22 @@ import Testing
 
         static let id = UUID(uuidString: "00000000-0000-0000-0000-0000000000d1")!
 
+        /// The panes in tab w1, all tiled.
+        func showOnly(_ blocks: [String]) {
+            let window: JSONObject = ["window_id": "w1", "layers": [["kind": "tiled", "blocks": blocks.map(FloatsTests.block)] as JSONObject]]
+            server.views = ["s1": SessionView(["revision": 1, "session_id": "s1", "active_window_id": "w1", "windows": [window]])]
+        }
+
+        /// Connected again, with the status reads of these panes failing.
+        func reconnect(unread: Set<String>) {
+            server.control.onStateChange?(.connecting)
+            for b in unread { server.statusesNotApplied("s1", b, failed: true) }
+            server.phase = .online
+            server.synced = true
+            server.waking = false
+            server.agentsWereRead()
+        }
+
         func show(_ blocks: [String]) {
             let windows = [("w1", ["b1", "b2"]), ("w2", ["b3"])].map { w, held -> JSONObject in
                 ["window_id": w, "layers": [["kind": "tiled", "blocks": held.filter(blocks.contains).map {
@@ -80,10 +103,10 @@ import Testing
         }
 
         /// The same as the server tells it.
-        func hear(_ block: String, _ state: String, _ at: String) {
+        func hear(_ block: String, _ state: String, _ at: String, record: String = "") {
             server.handleBlockEvent(sessionID: "s1", [
                 "block_id": block, "name": "program_status_changed",
-                "payload": ["id": "", "record": ["state": state, "app": "claude", "msg": "All tests pass",
+                "payload": ["id": record, "record": ["state": state, "app": "claude", "msg": "All tests pass",
                                                  "updated_at": at] as JSONObject] as JSONObject])
             server.applyPendingMeta()
         }
@@ -102,11 +125,16 @@ import Testing
             for _ in 0..<5 { await Task.yield() }
         }
 
-        /// The second is up for every look under way.
-        func second() async {
-            clock.wake()
-            for _ in 0..<10 { await Task.yield() }
+        /// One step of the second is up for every look under way.
+        func step(_ n: Int = 1) async {
+            for _ in 0..<n {
+                clock.wake()
+                for _ in 0..<10 { await Task.yield() }
+            }
         }
+
+        /// The whole second is.
+        func second() async { await step(ResultRules.steps) }
 
         func fence(_ block: String, up: Bool) async {
             if up {
@@ -121,6 +149,9 @@ import Testing
             for _ in 0..<5 { await Task.yield() }
         }
     }
+
+    @MainActor
+    final class Waits { var asked: [Duration] = [] }
 
     @MainActor
     final class Clock {
@@ -182,8 +213,16 @@ import Testing
         rig.set("b1", "done", "1")
         #expect(await rig.dots() == ["b1"])
         // Connected again, and its read failed: what the row says may be old.
-        rig.server.synced = false
+        rig.reconnect(unread: ["b1"])
+        #expect(rig.server.agentStatesKnown && rig.server.unreadStates == ["b1"])
         #expect(await rig.dots() == [])
+        await rig.look(at: ["b1"])
+        #expect(rig.clock.sleeping.isEmpty, "and looking at it clears nothing")
+        await rig.look(at: [])
+        // Read at last: it is as new as it was.
+        rig.server.statusesApplied("b1")
+        #expect(await rig.dots() == ["b1"])
+
         rig.server.agentsWentStale()
         rig.server.phase = .offline(ConnectionProblem(kind: .notAnswering, detail: "test"))
         #expect(await rig.dots() == [], "none without a connection")
@@ -233,6 +272,31 @@ import Testing
         #expect(await rig.dots() == [], "the read brings the newer time")
     }
 
+    /// Two programs report in one pane, and both repeat before the pane is looked at. The newer
+    /// time of the one its row shows is the one a read gives after a reconnect.
+    @Test func repeatsOfTwoProgramsAreKeptApart() async throws {
+        let rig = try Rig()
+        rig.hear("b1", "error", "1", record: "a")
+        rig.hear("b1", "error", "3", record: "a")
+        rig.hear("b1", "done", "2", record: "b")
+        rig.hear("b1", "done", "4", record: "b")
+        #expect(await rig.dots() == ["b1"])
+        await rig.look(at: ["b1"])
+        await rig.second()
+        await rig.look(at: [])
+        #expect(await rig.dots() == [])
+
+        rig.server.agentsWentStale()
+        var m = BlockMeta()
+        for (id, state, at) in [("a", "error", "3"), ("b", "done", "4")] {
+            m.statuses[id] = ProgramStatus(["state": state, "app": "claude", "msg": "All tests pass", "updated_at": at])
+        }
+        rig.server.meta["b1"] = m
+        rig.server.agentsWereRead()
+        #expect(rig.server.agentKeys.first?.result == ResultRef(record: "a", at: "3"))
+        #expect(await rig.dots() == [])
+    }
+
     @Test func aPaneOfTwoProgramsShowsNeitherResultTwice() {
         var known = ComputerResults()
         let a = ResultRef(record: "a", at: "1"), b = ResultRef(record: "b", at: "2")
@@ -240,6 +304,8 @@ import Testing
         ResultRules.see([b], block: "p", in: &known)
         #expect(!ResultRules.isNew(a, block: "p", in: known) && !ResultRules.isNew(b, block: "p", in: known))
         for i in 0..<50 { ResultRules.see([ResultRef(record: "a", at: "x\(i)")], block: "p", in: &known) }
+        #expect(known.seen["p"]?.map(\.at) == ["2", "x48", "x49"], "one that reports often pushes out no other")
+        for i in 0..<50 { ResultRules.see([ResultRef(record: "r\(i)", at: "1")], block: "p", in: &known) }
         #expect(known.seen["p"]?.count == ResultRules.kept)
         #expect(!ResultRules.isNew(a, block: "p", in: ComputerResults(seen: ["p": [a]])))
         #expect(!ResultRules.isNew(a, block: "p", in: nil), "a computer not read yet")
@@ -299,13 +365,47 @@ import Testing
     @Test func aPaneMostlyOffScreenIsNotSeen() async throws {
         let rig = try Rig()
         rig.set("b1", "done", "1")
+        func seen() -> [String]? { rig.results.computers[Rig.id]?.seen["b1"]?.map(\.at) }
         rig.aside = ["b1"]
         await rig.look(at: ["b1"])
-        await rig.second()
-        #expect(rig.results.computers[Rig.id]?.seen["b1"] == nil)
+        await rig.step(ResultRules.steps - 1)
+        // It comes on screen right before a second is up: its own second starts there.
         rig.aside = []
-        await rig.second()
-        #expect(rig.results.computers[Rig.id]?.seen["b1"]?.map(\.at) == ["1"])
+        await rig.step(ResultRules.steps)
+        #expect(seen() == nil)
+        // Off screen for a step: it starts over.
+        rig.aside = ["b1"]
+        await rig.step()
+        rig.aside = []
+        await rig.step(ResultRules.steps)
+        #expect(seen() == nil)
+        await rig.step()
+        #expect(seen() == ["1"])
+    }
+
+    /// Mostly under a floating window: it is no pane in view, so its dot stays, its second never
+    /// starts, and Next Agent goes to it, until the person is in it.
+    @Test func aPaneUnderAFloatingWindowIsNotInView() async throws {
+        let rig = try Rig()
+        let m = rig.model, s = rig.server
+        m.servers = [s]
+        m.results.read(s)
+        let tab = Selection(serverID: s.id, sessionID: "s1", windowID: "w1")
+        let b1 = ScreenAwake.Pane(server: s.id, block: "b1"), b2 = ScreenAwake.Pane(server: s.id, block: "b2")
+        m.selection = tab
+        for p in [b1, b2] { m.awake.pane(p, inView: true) }
+        m.awake.panes = .init(tab: tab, blocks: ["b1", "b2"])
+        #expect(ResultLooker.panes(m) == [b1, b2])
+        m.awake.panes = .init(tab: tab, blocks: ["b1", "b2"], covered: ["b1"])
+        #expect(ResultLooker.panes(m) == [b2])
+
+        rig.set("b1", "done", "1")
+        rig.set("b3", "done", "2")
+        for _ in 0..<5 { await Task.yield() }
+        m.focusedPane["w1"] = "b2"
+        #expect(NextAgent.pick(m)?.id == "b1")
+        m.focusedPane["w1"] = "b1"
+        #expect(NextAgent.pick(m)?.id == "b3", "it has the keyboard already: going there again changes nothing")
     }
 
     @Test func aResultReplacedDuringTheSecondIsNotSeen() async throws {
@@ -368,15 +468,99 @@ import Testing
         #expect(await next() == nil)
     }
 
+    /// The layout changed on the server and wasn't read since: a pane there may be gone. The next
+    /// one elsewhere is taken.
+    @Test func aSessionWhoseLayoutChangedIsPassedOver() async throws {
+        let rig = try Rig()
+        let m = rig.model, s = rig.server
+        m.servers = [s]
+        s.sessions.append(SessionEntry(id: "s2", label: "s2"))
+        s.views["s2"] = SessionView(["revision": 1, "session_id": "s2", "windows": [
+            ["window_id": "w9", "layers": [["kind": "tiled", "blocks": [FloatsTests.block("b9")]] as JSONObject]] as JSONObject]])
+        m.results.read(s)
+        rig.set("b1", "error", "1")
+        rig.set("b9", "done", "1")
+        for _ in 0..<5 { await Task.yield() }
+        #expect(NextAgent.pick(m)?.id == "b1")
+        s.handle(event: ["type": "session_event", "payload": [
+            "session_id": "s1", "event": ["type": "block_closed", "payload": ["block_id": "b1"]] as JSONObject] as JSONObject])
+        #expect(s.views["s1"]?.window("w1")?.block("b1") != nil, "the old layout stands until the read")
+        #expect(NextAgent.pick(m)?.id == "b9")
+    }
+
+    /// Jump to Waiting asks what Next Agent asks, but for a waiting agent on screen.
+    @Test func jumpToWaitingGoesOnlyWhereTheAgentIsKnownToWait() async throws {
+        let rig = try Rig(results: ["b1": ("blocked", "1"), "b2": ("working", "1"), "b3": ("blocked", "1")])
+        let m = rig.model, s = rig.server
+        m.servers = [s]
+        m.firstSeenWaiting = { ["b1": Date(timeIntervalSince1970: 10), "b3": Date(timeIntervalSince1970: 20)] }
+        m.results.read(s)
+        for _ in 0..<5 { await Task.yield() }
+        func jump() -> String? { NextAgent.pick(m, waitingOnScreen: true)?.id }
+        #expect(jump() == "b1")
+        let tab = Selection(serverID: s.id, sessionID: "s1", windowID: "w1")
+        m.selection = tab
+        m.awake.panes = .init(tab: tab, blocks: ["b1", "b2"])
+        #expect(jump() == "b1", "also on screen")
+        #expect(NextAgent.pick(m)?.id == "b3")
+        m.awake.panes = nil
+
+        // Connected again without b1's records, and b2 finished: b1's old question holds nobody up.
+        rig.reconnect(unread: ["b1", "b3"])
+        rig.set("b2", "done", "2")
+        for _ in 0..<5 { await Task.yield() }
+        #expect(s.agentKeys.first?.state == "blocked", "the row still says so")
+        #expect(jump() == "b2")
+        s.phase = .offline(ConnectionProblem(kind: .notAnswering, detail: "test"))
+        #expect(jump() == nil)
+    }
+
+    /// A pane in a floating window minimized on the computer is a stop only where the app can show
+    /// the window again.
+    @Test func aMinimizedPaneIsAStopOnlyWhereItCanBeShown() async throws {
+        let rig = try Rig()
+        let m = rig.model, s = rig.server
+        m.servers = [s]
+        let tiled: JSONObject = ["kind": "tiled", "blocks": [FloatsTests.block("b1")]]
+        let window: JSONObject = ["window_id": "w1", "layers": [tiled, FloatsTests.float("layer:m", "b2", [0.1, 0.1, 0.4, 0.4], state: "minimized")]]
+        s.views = ["s1": SessionView(["revision": 1, "session_id": "s1", "windows": [window]])]
+        m.results.read(s)
+        rig.set("b1", "done", "2")
+        rig.set("b2", "error", "1")
+        for _ in 0..<5 { await Task.yield() }
+        #expect(!s.capabilities.paneSupport.has(.restore))
+        #expect(NextAgent.pick(m)?.id == "b1")
+        s.capabilities.connected(serial: 1, revision: 40, serverRevision: 40, features: [])
+        #expect(s.capabilities.paneSupport.has(.restore))
+        #expect(NextAgent.pick(m)?.id == "b2")
+    }
+
     @Test func aResultThatWasSeenIsNoStop() async throws {
         let rig = try Rig()
-        rig.model.servers = [rig.server]
-        rig.model.results.read(rig.server)
+        let m = rig.model, s = rig.server
+        m.servers = [s]
+        m.results.read(s)
+        m.results.screen = .init(whenCurrent: { _, body in body() }, current: { _ in 0 },
+                                 holds: { s.currentMeta($0.pane.block)?.result == $0.result })
+        func stops() async -> [String] {
+            for _ in 0..<5 { await Task.yield() }
+            return NextAgent.stops(m).map(\.id)
+        }
         rig.set("b1", "done", "1")
-        for _ in 0..<5 { await Task.yield() }
-        #expect(NextAgent.stops(rig.model).map(\.id) == ["b1"])
-        rig.model.results.look([.init(server: Rig.id, block: "b1")], due: [])
-        #expect(NextAgent.stops(rig.model).isEmpty)
+        #expect(await stops() == ["b1"])
+        let pane: Set<ScreenAwake.Pane> = [.init(server: Rig.id, block: "b1")]
+        // In view, left before the second is up: still a stop.
+        m.results.look(pane, due: m.results.due(in: pane, on: [s]))
+        #expect(await stops() == [])
+        m.results.look([], due: [])
+        #expect(await stops() == ["b1"])
+        // Seen, and left.
+        m.results.look(pane, due: m.results.due(in: pane, on: [s]))
+        _ = try #require(await Poll.until(timeout: 10) { m.results.due(in: pane, on: [s]).isEmpty ? true : nil })
+        m.results.look([], due: [])
+        #expect(await stops() == [])
+        rig.set("b1", "done", "2")
+        #expect(await stops() == ["b1"])
     }
 
     @Test func reportTimesAreReadAsEachSystemWritesThem() throws {
@@ -418,6 +602,72 @@ import Testing
         #expect(await second.dots() == ["b1"])
     }
 
+    /// An agent that says its result again every few seconds, once it was seen, doesn't write the
+    /// file each time; what a person sees still does, soon.
+    @Test func aRepeatedResultDoesNotWriteTheFileEachTime() async throws {
+        let url = file()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let rig = try Rig(store: SeenResultsStore(file: url))
+        #expect(await loaded(rig))
+        func written() async -> Bool {
+            await Poll.until { FileManager.default.fileExists(atPath: url.path) ? true : nil } ?? false
+        }
+        func see(_ block: String) async {
+            rig.hear(block, "done", "1")
+            await rig.look(at: [block])
+            await rig.second()
+            await rig.look(at: [])
+        }
+        await see("b1")
+        for _ in 0..<5 { await Task.yield() }
+        #expect(rig.waits.asked == [SeenResults.saveDelay])
+        rig.disk.wake()
+        #expect(await written())
+        try FileManager.default.removeItem(at: url)
+
+        for at in 2...40 {
+            rig.hear("b1", "done", "\(at)")
+            await Task.yield()
+        }
+        #expect(rig.waits.asked == [SeenResults.saveDelay, SeenResults.lateDelay])
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+
+        await see("b2")
+        #expect(rig.waits.asked == [SeenResults.saveDelay, SeenResults.lateDelay, SeenResults.saveDelay])
+        rig.disk.wake()
+        #expect(await written())
+
+        // Leaving the app writes what waits.
+        rig.hear("b1", "done", "41")
+        await rig.results.flush()
+        #expect(try String(contentsOf: url, encoding: .utf8).contains("\"41\""))
+    }
+
+    /// Agent panes made, looked at and closed all day leave only the last few behind.
+    @Test func panesThatComeAndGoAreLetGo() async throws {
+        let rig = try Rig()
+        let many = SeenResults.keptGone + 30
+        for i in 0..<many {
+            rig.showOnly(["x\(i)"])
+            rig.hear("x\(i)", "done", "1")
+            await rig.look(at: ["x\(i)"])
+            await rig.second()
+        }
+        await rig.look(at: [])
+        let seen = try #require(rig.results.computers[Rig.id]?.seen)
+        #expect(seen.count == SeenResults.keptGone + 1)
+        #expect(seen["x0"] == nil && seen["x\(many - 1)"] != nil)
+        // Undo brings back one of the last.
+        rig.showOnly(["x\(many - 2)", "x\(many - 1)"])
+        #expect(await rig.dots() == [])
+
+        // A session not read yet: nothing is known to be gone.
+        rig.server.sessions.append(SessionEntry(id: "s2", label: "s2"))
+        rig.server.views = ["s1": SessionView(["revision": 1, "session_id": "s1", "windows": []])]
+        rig.server.agentsWereRead()
+        #expect(rig.results.computers[Rig.id]?.seen.count == seen.count)
+    }
+
     @Test func aDamagedFileBeginsAnew() async throws {
         let url = file()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
@@ -443,7 +693,8 @@ import Testing
 
         let known = ComputerResults(seen: ["b1": [ResultRef(record: "", at: "1")], "b9": [ResultRef(record: "", at: "1")]],
                                     pending: ["b2", "b8"])
-        let left = ResultRules.prune(known, panes: ["b1", "b2"])
+        #expect(ResultRules.gone(["b8", "b1", "b7"], known: known, panes: ["b1", "b2"]) == ["b8", "b9"])
+        let left = ResultRules.without(["b8", "b9"], known)
         #expect(Array(left.seen.keys) == ["b1"] && left.pending == ["b2"])
     }
 

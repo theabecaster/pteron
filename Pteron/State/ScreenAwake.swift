@@ -69,6 +69,9 @@ final class ScreenAwake {
     struct Panes: Equatable {
         var tab: Selection
         var blocks: Set<String>
+        /// Those of them that show less than half: under floating windows, or below the screen in
+        /// the float sheet (`TabPresentation.covered`).
+        var covered: Set<String> = []
     }
 
     struct Pane: Hashable {

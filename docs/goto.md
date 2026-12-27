@@ -207,13 +207,17 @@ that finished, the oldest first and only results you haven't looked at
 while there is a stop, and from a key the user's init.lua binds to `client.agents.next`. Nothing
 moves without that tap or key.
 
-- It skips the panes on screen, exited ones, and those whose state isn't read on this connection.
-  At the tap each stop is checked once more against what was last heard, so one that changed or
-  closed gives way to the next.
+- It skips the panes on screen, exited ones, those whose state isn't read on this connection, and
+  those in a floating window the app can't show again. A pane mostly under a floating window is
+  a stop until the person is in it.
+- At the tap each stop is checked once more against what was last heard, so one that changed gives
+  way to the next. So does every pane of a session whose layout changed on the server and wasn't
+  read since (`ServerConnection.layoutKnown`): it may have closed or moved.
 - Finished agents are ordered by the time in their reports, each by its own computer's clock.
-- **Jump to Waiting** goes to a waiting agent as before, also one on screen. With nobody waiting it
-  goes where Next Agent does. With neither, both say "No agent is waiting, and nothing new has
-  finished." The waiting pill, the Control Center control and its link are for waiting agents only.
+- **Jump to Waiting** is the same with the same checks, but goes to a waiting agent on screen as
+  well. With nothing known, both say "No agent is waiting, and nothing new has finished."; while
+  an agent on screen waits, or one whose pane or state isn't known now may, there is only the
+  haptic. The waiting pill, the Control Center control and its link are for waiting agents only.
 
 ## Move Tab to Session
 

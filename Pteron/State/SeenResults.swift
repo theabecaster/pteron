@@ -12,11 +12,15 @@ struct ComputerResults: Codable, Equatable {
 
 /// The rules of the dot, without the app.
 enum ResultRules {
-    /// How long a pane has to be in view before its result counts as seen.
-    static let dwell: Duration = .seconds(1)
-    /// How many reports are kept for a pane: one that several programs report to shows the result
-    /// of one and then of another, and neither is new twice.
-    static let kept = 6
+    /// How long a pane has to be in view before its result counts as seen: this many steps in a
+    /// row, with a look at the screen at both ends of each, one second in all.
+    static let steps = 4
+    static let step: Duration = .milliseconds(250)
+    /// How many reports are kept for a pane. One that several programs report to shows the result
+    /// of one and then of another, and neither is new twice: each program's last two are kept, the
+    /// one its row shows and the newest that says the same.
+    static let kept = 16
+    static let keptOfRecord = 2
 
     static func isNew(_ result: ResultRef, block: String, in known: ComputerResults?) -> Bool {
         guard let known, !known.pending.contains(block) else { return false }
@@ -24,7 +28,12 @@ enum ResultRules {
     }
 
     static func see(_ results: [ResultRef], block: String, in known: inout ComputerResults) {
-        known.seen[block] = Array(((known.seen[block] ?? []).filter { !results.contains($0) } + results).suffix(kept))
+        var all = (known.seen[block] ?? []).filter { !results.contains($0) } + results
+        for record in Set(results.map(\.record)) {
+            let old = all.filter { $0.record == record }.dropLast(keptOfRecord)
+            all.removeAll { old.contains($0) }
+        }
+        known.seen[block] = Array(all.suffix(kept))
     }
 
     /// After a read of a computer's agents. The first one ever is where its dots begin: everything
@@ -43,9 +52,16 @@ enum ResultRules {
         return next
     }
 
-    /// Without the panes the computer no longer has.
-    static func prune(_ known: ComputerResults, panes: Set<String>) -> ComputerResults {
-        ComputerResults(seen: known.seen.filter { panes.contains($0.key) }, pending: known.pending.intersection(panes))
+    static func without(_ panes: Set<String>, _ known: ComputerResults) -> ComputerResults {
+        ComputerResults(seen: known.seen.filter { !panes.contains($0.key) }, pending: known.pending.subtracting(panes))
+    }
+
+    /// The panes the computer no longer has, the last to go last: `before` in its order, without
+    /// those that are back, then the new ones.
+    static func gone(_ before: [String], known: ComputerResults, panes: Set<String>) -> [String] {
+        let away = Set(known.seen.keys).union(known.pending).subtracting(panes)
+        let still = before.filter(away.contains)
+        return still + away.subtracting(still).sorted()
     }
 }
 
@@ -87,23 +103,34 @@ final class SeenResults {
     @ObservationIgnored var servers: () -> [ServerConnection] = { [] }
     @ObservationIgnored private let store: SeenResultsStore?
     @ObservationIgnored private let sleep: @MainActor (Duration) async -> Void
+    /// The wait before a write.
+    @ObservationIgnored private let settle: @MainActor (Duration) async -> Void
     @ObservationIgnored private var loading: Task<Void, Never>?
     @ObservationIgnored private var loaded: Bool
     @ObservationIgnored private var saving: Task<Void, Never>?
+    /// The write that waits is one that can (`lateDelay`).
+    @ObservationIgnored private var savesLate = false
     @ObservationIgnored private var unsaved = false
     static let saveDelay: Duration = .seconds(1)
-    /// The newest report of a result that was said again, for the pane that goes on showing the first.
-    @ObservationIgnored private var repeats: [Pane: (shown: ResultRef, newest: ResultRef)] = [:]
-    /// The computers whose gone panes were let go. Once for each run of the app: a pane that a close
-    /// took and Undo brings back has nothing new to say.
-    @ObservationIgnored private var pruned: Set<UUID> = []
+    /// For what no one would miss: the newer time of a result already seen, which some agents
+    /// report every few seconds, and panes that are gone.
+    static let lateDelay: Duration = .seconds(300)
+    /// The newest report of a result that was said again, for the pane that goes on showing the
+    /// first: by pane and record, as each of a pane's programs repeats its own.
+    @ObservationIgnored private var repeats: [Pane: [String: (shown: ResultRef, newest: ResultRef)]] = [:]
+    /// Panes a computer no longer has, the last to go last. What was seen of the last few is kept:
+    /// one that Undo brings back, or that is on its way to another session, has nothing new to say.
+    @ObservationIgnored private var gone: [UUID: [String]] = [:]
+    static let keptGone = 50
     @ObservationIgnored private var looks: [Look: UUID] = [:]
 
     /// `store` nil keeps what was seen for as long as the app runs (tests and test launches).
     init(store: SeenResultsStore? = nil,
-         sleep: @escaping @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }) {
+         sleep: @escaping @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) },
+         settle: @escaping @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }) {
         self.store = store
         self.sleep = sleep
+        self.settle = settle
         loaded = store == nil
     }
 
@@ -131,31 +158,41 @@ final class SeenResults {
         for k in server.agentKeys {
             if let r = k.result { results[k.blockID] = reports(of: r, in: Pane(server: server.id, block: k.blockID)) }
         }
-        var next = ResultRules.read(computers[server.id], results: results, unread: server.unreadStates)
-        // Not after a read that missed a session: its panes would look gone.
-        if !server.readFailed, pruned.insert(server.id).inserted {
-            next = ResultRules.prune(next, panes: Set(server.views.values.flatMap { $0.windows.flatMap(\.allBlocks).map(\.id) }))
+        let next = ResultRules.read(computers[server.id], results: results, unread: server.unreadStates)
+        if next != computers[server.id] {
+            computers[server.id] = next
+            generation += 1
+            changed()
         }
-        guard next != computers[server.id] else { return }
-        computers[server.id] = next
-        generation += 1
-        changed()
+        prune(server)
+    }
+
+    /// Lets go of the panes that closed, but for the last few. No dot changes with it.
+    private func prune(_ server: ServerConnection) {
+        // A session that isn't read yet: its panes would look gone.
+        guard let known = computers[server.id], server.sessions.allSatisfy({ server.views[$0.id] != nil }) else { return }
+        let panes = Set(server.views.values.flatMap { $0.windows.flatMap(\.allBlocks).map(\.id) })
+        let away = ResultRules.gone(gone[server.id] ?? [], known: known, panes: panes)
+        let kept = Array(away.suffix(Self.keptGone))
+        gone[server.id] = kept
+        repeats = repeats.filter { $0.key.server != server.id || panes.contains($0.key.block) || kept.contains($0.key.block) }
+        guard away.count > kept.count else { return }
+        computers[server.id] = ResultRules.without(Set(away.dropLast(Self.keptGone)), known)
+        changed(late: true)
     }
 
     /// An agent said the result its pane shows again (`ServerConnection.resultRepeated`). Seen
     /// before, it stays seen, also when the pane is next read and gives the newer time.
     func repeated(_ pane: Pane, shown: ResultRef, newest: ResultRef) {
-        let last = repeats.updateValue((shown, newest), forKey: pane)
+        repeats[pane, default: [:]][shown.record] = (shown, newest)
         guard var known = computers[pane.server], known.seen[pane.block]?.contains(shown) == true else { return }
-        // Only the newest can come back in a read.
-        if let last, last.shown == shown { known.seen[pane.block]?.removeAll { $0 == last.newest } }
         ResultRules.see([shown, newest], block: pane.block, in: &known)
         computers[pane.server] = known
-        changed()
+        changed(late: true)
     }
 
     private func reports(of result: ResultRef, in pane: Pane) -> [ResultRef] {
-        guard let r = repeats[pane], r.shown == result else { return [result] }
+        guard let r = repeats[pane]?[result.record], r.shown == result else { return [result] }
         return [result, r.newest]
     }
 
@@ -170,7 +207,7 @@ final class SeenResults {
     /// The app's computers changed: what was kept for one that is gone goes with it.
     func keep(_ ids: Set<UUID>) {
         repeats = repeats.filter { ids.contains($0.key.server) }
-        pruned.formIntersection(ids)
+        gone = gone.filter { ids.contains($0.key) }
         guard computers.keys.contains(where: { !ids.contains($0) }) else { return }
         computers = computers.filter { ids.contains($0.key) }
         generation += 1
@@ -204,18 +241,21 @@ final class SeenResults {
         }
     }
 
-    /// The second starts once the pane shows the current screen, and starts over if that screen
-    /// was out of date meanwhile.
+    /// The second starts once the pane shows the current screen, at least half of it, and starts
+    /// over when a step finds that it no longer does or was out of date meanwhile.
     private func wait(_ look: Look, _ token: UUID) {
         screen.whenCurrent(look.pane) { [weak self] in
             guard let self, self.looks[look] == token else { return }
-            let began = self.screen.current(look.pane)
+            let began = self.screen.current(look.pane), held = self.screen.holds(look)
             Task { [weak self, sleep = self.sleep] in
-                await sleep(ResultRules.dwell)
-                guard let self, self.looks[look] == token else { return }
-                guard let began, self.screen.current(look.pane) == began, self.screen.holds(look) else {
-                    return self.wait(look, token)
+                for _ in 0..<(held ? ResultRules.steps : 1) {
+                    await sleep(ResultRules.step)
+                    guard let self, self.looks[look] == token else { return }
+                    guard held, let began, self.screen.current(look.pane) == began, self.screen.holds(look) else {
+                        return self.wait(look, token)
+                    }
                 }
+                guard let self else { return }
                 self.looks[look] = nil
                 self.see(look)
             }
@@ -237,12 +277,14 @@ final class SeenResults {
         }
     }
 
-    private func changed() {
+    private func changed(late: Bool = false) {
         guard store != nil, loaded else { return }
         unsaved = true
-        guard saving == nil else { return }
+        guard saving == nil || (savesLate && !late) else { return }
+        saving?.cancel()
+        savesLate = late
         saving = Task {
-            try? await Task.sleep(for: Self.saveDelay)
+            await settle(late ? Self.lateDelay : Self.saveDelay)
             guard !Task.isCancelled else { return }
             saving = nil
             await flush()
@@ -295,10 +337,11 @@ struct ResultLooker: View {
         var due: Set<SeenResults.Look>
     }
 
-    /// The panes of the tab on screen with nothing of the app over them.
+    /// The panes of the tab on screen with nothing of the app over them, nor most of one under a
+    /// floating window.
     static func panes(_ model: AppModel) -> Set<ScreenAwake.Pane> {
         guard let tab = model.awake.panes, tab.tab == model.selection else { return [] }
-        return Set(tab.blocks.map { ScreenAwake.Pane(server: tab.tab.serverID, block: $0) }).intersection(model.awake.inView)
+        return Set(tab.blocks.subtracting(tab.covered).map { ScreenAwake.Pane(server: tab.tab.serverID, block: $0) }).intersection(model.awake.inView)
     }
 
     var body: some View {

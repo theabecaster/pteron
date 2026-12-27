@@ -221,13 +221,17 @@ and everything else that finished is new.
   seen. A pane whose read failed then (`unreadStates`) begins at its own first read. While a pane is
   in `unreadStates` it has no dot, is not cleared and is no stop of Next Agent.
 - **Looking.** `ResultLooker`, a view of no size in the root beside `AwakeWatcher`, reads the same
-  panes in view and gives each new result there one second (`ResultRules.dwell`). The second starts
-  when the pane's fence is down (`whenPaneCurrent`), and at its end everything is asked again:
-  the same fence, the pane at least half on screen (`VisiblePanes`), the same result.
+  panes in view, without those mostly under floating windows or the float sheet
+  (`TabPresentation.covered`), and gives each new result there one second. The second starts when
+  the pane's fence is down (`whenPaneCurrent`) and at least half of it is on screen
+  (`VisiblePanes`). Every quarter of it (`ResultRules.step`) everything is asked again: the same
+  fence, half on screen, the same result. A no starts it over.
 - **On disk:** `Application Support/seen-results.json`, ids and times only, written off the main
-  thread 1 s after a change and as the app leaves the front. A file that can't be read counts as
-  none. Panes that are gone are dropped once in each run, after a full read, so one that Undo brings
-  back stays seen; a computer's part goes with it. Test launches and the sample computer save
+  thread 1 s after a change and as the app leaves the front. The newer time of a result already
+  seen, which some agents report every few seconds, waits up to 5 minutes (`lateDelay`). A file
+  that can't be read counts as none. Of the panes that are gone the last 50 of each computer are
+  kept, so one that Undo brings back stays seen; a computer's part goes with it. For a pane, the
+  last two reports of each record are kept, 16 in all. Test launches and the sample computer save
   nothing.
 
 ## Drafts

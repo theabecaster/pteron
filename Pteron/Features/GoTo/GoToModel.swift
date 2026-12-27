@@ -111,7 +111,7 @@ final class GoToModel {
            let host = model.palette.pool?.host(for: TerminalHostPool.Key(server: t.serverID, session: t.sessionID, block: b)) {
             pane = GoToPaneState(hasSelection: host.hasSelection, findOpen: host.findOpen)
         }
-        GoToCommands.add(model.servers, target: target, waitingCount: waitingItems.count,
+        GoToCommands.add(model.servers, target: target, waitingCount: NextAgent.stops(model, waitingOnScreen: true).count,
                          nextAgent: !NextAgent.stops(model).isEmpty,
                          navigation: model.prefs.navigation, pane: pane,
                          history: NavAvailability(back: model.canNavigate(back: true), forward: model.canNavigate(back: false)),
@@ -177,7 +177,7 @@ final class GoToModel {
                 _ = s.agentKeys
                 _ = s.portRows
             }
-            _ = NextAgent.stops(model)
+            _ = NextAgent.stops(model, waitingOnScreen: true)
         } onChange: { [weak self] in
             Task { @MainActor in self?.changed() }
         }

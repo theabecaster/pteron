@@ -103,8 +103,8 @@ Sessions are what people look for, so their names are full contrast and semibold
   theme's accent beside its state; VoiceOver adds "New". Nothing else tells of it: no count, sound,
   motion or change of order, and a row that can have one keeps its room, so no text moves.
   `SeenResults` ([architecture.md](architecture.md), Results seen) decides it.
-  - You looked once the pane was on screen for a second: at least half of it, nothing of the app
-    over it, the app in front, and its screen current (`TerminalStream.isFenced`). A cover, a drop
+  - You looked once the pane was on screen for a second: at least half of it, floating windows over
+    it counted, nothing else of the app over it, the app in front, and its screen current (`TerminalStream.isFenced`). A cover, a drop
     of the stream or another result starts the second over. A pane on screen shows no dot
     meanwhile. A row in a list, a widget or a notification is no look.
   - An answer typed at the desk makes the agent work again, and the dot goes with its result. Only

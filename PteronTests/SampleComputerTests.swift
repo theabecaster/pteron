@@ -419,8 +419,8 @@ import UIKit
     // MARK: Watch-out: localhost links
 
     /// What the sample's agents had done at the start is no news; one that finishes while its pane
-    /// isn't on screen gets the dot, in the sidebar as the app draws it. The picture goes to the
-    /// test host's temporary folder, as `new-results.png`.
+    /// isn't on screen gets the dot, in the sidebar and on the board as the app draws them. The
+    /// pictures go to the test host's temporary folder, as `new-results-….png`.
     @Test func anAgentThatFinishesUnseenGetsTheDot() async throws {
         let (prefs, _) = try prefs()
         prefs.sampleComputer = true
@@ -439,14 +439,24 @@ import UIKit
         _ = try #require(await Poll.until { new().map(\.blockID) == [asks.blockID] ? true : nil })
         #expect(s.agentKeys.filter { $0.state == "done" }.count == 2, "the other one was done before")
 
-        let window = Hosted.window(SidebarView(mode: .constant(.agents), onSelect: { _ in }).environment(m).environment(m.prefs)
-            .background(m.prefs.theme(for: .dark).chrome.sidebar))
-        defer { window.isHidden = true }
-        try await Task.sleep(for: .seconds(1))
-        let picture = UIGraphicsImageRenderer(bounds: window.bounds).pngData { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        #expect(BoardSource.machines([s], since: [:], results: m.results)[0].agents.filter(\.isNew).map(\.blockID) == [asks.blockID])
+
+        for (name, scheme) in [("light", ColorScheme.light), ("dark", .dark)] {
+            let theme = m.prefs.theme(for: scheme)
+            let sidebar = SidebarView(mode: .constant(.agents), onSelect: { _ in }).environment(m).environment(m.prefs)
+                .background(theme.chrome.sidebar)
+            let board = AgentBoardView(machines: BoardSource.machines([s], since: [:], results: m.results), theme: theme,
+                                       onOpen: { _ in }, onMore: {})
+            for (view, window) in [("sidebar", Hosted.window(sidebar)), ("board", Hosted.window(board, size: CGSize(width: 874, height: 402)))] {
+                defer { window.isHidden = true }
+                window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+                try await Task.sleep(for: .seconds(1))
+                let picture = UIGraphicsImageRenderer(bounds: window.bounds).pngData { _ in
+                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+                }
+                try picture.write(to: FileManager.default.temporaryDirectory.appendingPathComponent("new-results-\(view)-\(name).png"))
+            }
         }
-        try picture.write(to: FileManager.default.temporaryDirectory.appendingPathComponent("new-results.png"))
     }
 
     /// A tapped `localhost` link in a sample pane dials nothing and leaves the app for nothing:

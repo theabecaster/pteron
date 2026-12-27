@@ -366,6 +366,10 @@ final class ServerConnection: Identifiable {
     @ObservationIgnored private var refreshScheduled: Set<String> = []
     /// `refreshView`s scheduled or under way.
     @ObservationIgnored private var viewReads = 0
+    /// Sessions whose layout changed on the server and hasn't been read since, each with the number
+    /// of its last change: a pane there may have closed or moved (`layoutKnown`).
+    @ObservationIgnored private var layoutChanges: [String: Int] = [:]
+    @ObservationIgnored private var layoutChange = 0
     @ObservationIgnored private var started = false
     // Resync bookkeeping.
     @ObservationIgnored var lastSeq = 0
@@ -1190,6 +1194,7 @@ final class ServerConnection: Identifiable {
         syncing = true
         let stale = agentsStale
         let connection = connectionSerial
+        let change = layoutChange
         // Bars reported from here on are as new as anything this sync reads.
         let progressMark = ContinuousClock.now
         touchedBlocks = []
@@ -1249,6 +1254,7 @@ final class ServerConnection: Identifiable {
             if entries != sessions { sessions = entries } else { sessionsConfirmed() }
             let next = held(fresh, server: Set(fresh.keys))
             if next != views { views = next } else { viewsConfirmed() }
+            layoutChanges = layoutChanges.filter { $0.value > change }
             if fresh.count < list.count { readFailed = true }
             let live = Set(fresh.values.flatMap { $0.windows.flatMap(\.allBlocks).map(\.id) })
             paneNames.removeAll { !live.contains($0) }
@@ -1370,8 +1376,15 @@ final class ServerConnection: Identifiable {
         }
     }
 
+    /// Whether the panes of a session are where its view says, as far as the server has told.
+    func layoutKnown(_ sessionID: String) -> Bool {
+        agentsCurrent && layoutChanges[sessionID] == nil
+    }
+
     /// Re-reads a session's layout from the server. Bursts of calls collapse into one read.
     func refreshView(_ sessionID: String) {
+        layoutChange += 1
+        layoutChanges[sessionID] = layoutChange
         guard !refreshScheduled.contains(sessionID) else { return }
         refreshScheduled.insert(sessionID)
         viewReads += 1
@@ -1379,9 +1392,12 @@ final class ServerConnection: Identifiable {
             defer { viewReads -= 1 }
             try? await Task.sleep(nanoseconds: 80_000_000)
             refreshScheduled.remove(sessionID)
+            let change = layoutChanges[sessionID]
             if let r = try? await control.call("session.view", ["session_id": sessionID]) {
                 let v = r.obj("view") ?? r
                 apply(view: SessionView(v))
+                // Unless it changed again while this was read.
+                if layoutChanges[sessionID] == change { layoutChanges[sessionID] = nil }
             } else {
                 readFailed = true
             }

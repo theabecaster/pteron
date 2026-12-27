@@ -3,7 +3,8 @@ import SwiftUI
 
 /// Where Next Agent goes: the agent waiting longest, then the one that failed, then the one that
 /// finished, the oldest first and only results that are new (`SeenResults`). Never to a pane that
-/// is on screen already.
+/// is on screen already. Jump to Waiting is the same, but for a waiting agent on screen, which it
+/// goes to as well (`waitingOnScreen`).
 @MainActor
 enum NextAgent {
     struct Stop: Equatable {
@@ -29,19 +30,20 @@ enum NextAgent {
         return ISO8601DateFormatter().date(from: whole)?.addingTimeInterval(part)
     }
 
-    /// Every stop there is, the next one first. It reads what the Agents list reads, so a view
-    /// that calls it draws again only when an agent changes state or a result is seen.
-    static func stops(_ model: AppModel) -> [Waiting.Item] {
+    /// Every stop there is, the next one first. It reads what the Agents list reads and the tabs'
+    /// layout, so a view that calls it draws again only when one of them changes or a result is seen.
+    static func stops(_ model: AppModel, waitingOnScreen: Bool = false) -> [Waiting.Item] {
         let since = model.firstSeenWaiting()
-        let shown = model.awake.panes.flatMap { $0.tab == model.selection ? $0 : nil }
         var found: [(item: Waiting.Item, stop: Stop)] = []
         for s in model.servers where s.agentStatesKnown {
             for k in s.agentKeys where !k.exited && !s.unreadStates.contains(k.blockID) && AppModel.mayJump(to: k, on: s) {
-                if let shown, shown.tab.serverID == s.id, shown.blocks.contains(k.blockID) { continue }
+                guard canShow(k, on: s) else { continue }
+                let here = isHere(k, on: s, model)
                 let stop: Stop
                 if k.state == "blocked" {
+                    if here, !waitingOnScreen { continue }
                     stop = Stop(why: .waits, since: since[k.blockID])
-                } else if let r = k.result, model.results.isNew(k, on: s) {
+                } else if !here, let r = k.result, model.results.isNew(k, on: s) {
                     stop = Stop(why: k.state == "error" ? .failed : .finished, since: date(r.at))
                 } else {
                     continue
@@ -53,12 +55,29 @@ enum NextAgent {
         return found.sorted { precedes($0.stop, $1.stop) }.map(\.item)
     }
 
-    /// Where a tap goes now: the first stop whose pane is still there and, as last heard, still
-    /// says what the stop stands for. The list may be a moment behind.
-    static func pick(_ model: AppModel) -> Waiting.Item? {
-        stops(model).first { item in
+    /// The pane has a place the app can show: not one in a floating window that is minimized, or
+    /// has no place, where the server can't bring it back.
+    private static func canShow(_ k: AgentKey, on s: ServerConnection) -> Bool {
+        guard let w = s.views[k.sessionID]?.window(k.windowID), w.block(k.blockID) != nil else { return false }
+        return !w.isHidden(k.blockID) || (w.isMinimized(k.blockID) && s.capabilities.paneSupport.has(.restore))
+    }
+
+    /// On screen, or the pane the person is in already, though a floating window lies over it:
+    /// going there would change nothing.
+    private static func isHere(_ k: AgentKey, on s: ServerConnection, _ model: AppModel) -> Bool {
+        guard let shown = model.awake.panes, shown.tab == model.selection, shown.tab.serverID == s.id,
+              shown.blocks.contains(k.blockID) else { return false }
+        guard shown.covered.contains(k.blockID) else { return true }
+        return s.views[k.sessionID]?.window(k.windowID)
+            .flatMap { ActivePane.of($0, phone: model.focusedPane[$0.id]) } == k.blockID
+    }
+
+    /// Where a tap goes now: the first stop whose pane is known to be there still and, as last
+    /// heard, still says what the stop stands for. The list may be a moment behind.
+    static func pick(_ model: AppModel, waitingOnScreen: Bool = false) -> Waiting.Item? {
+        stops(model, waitingOnScreen: waitingOnScreen).first { item in
             let k = item.key
-            guard item.server.views[k.sessionID]?.window(k.windowID)?.block(k.blockID) != nil,
+            guard item.server.layoutKnown(k.sessionID), !item.server.transferring.contains(k.blockID),
                   let meta = item.server.currentMeta(k.blockID), !meta.exited else { return false }
             return meta.topStatus?.state == k.state && meta.result == k.result
         }

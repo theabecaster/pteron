@@ -768,6 +768,30 @@ final class ServerEventsTests: XCTestCase {
         XCTAssertTrue(s.unreadStates.isEmpty, "session 2 is gone")
     }
 
+    /// From the moment the server says that a session's layout changed until it is read again,
+    /// where its panes are isn't known (`NextAgent`). A change while it is read asks once more.
+    func testAChangedLayoutIsUnknownUntilItIsRead() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        let s = rig.server
+        await rig.connect()
+        let settled = await eventually { s.layoutKnown("session:1") && s.layoutKnown("session:2") }
+        XCTAssertTrue(settled, snapshot(s))
+        rig.fake.delay("session.view", seconds: 0.5)
+        let before = rig.fake.count("session.view")
+        rig.fake.send(session: "session:1", event: "session_view_changed", ["revision": 90])
+        let unknown = await eventually { !s.layoutKnown("session:1") }
+        XCTAssertTrue(unknown)
+        XCTAssertTrue(s.layoutKnown("session:2"))
+        let out = await eventually { rig.fake.count("session.view") == before + 1 }
+        XCTAssertTrue(out)
+        s.handle(event: ["type": "session_event", "payload": ["session_id": "session:1", "event":
+            ["type": "session_view_changed", "payload": ["revision": 91]] as JSONObject] as JSONObject])
+        let known = await eventually { s.layoutKnown("session:1") }
+        XCTAssertTrue(known)
+        XCTAssertEqual(rig.fake.count("session.view"), before + 2, "the first answer was older than the change")
+    }
+
     private func statusEvent(_ rig: Rig, _ block: String, session: String, _ record: JSONObject) {
         rig.fake.send(session: session, event: "block_event", [
             "block_id": block, "name": "program_status_changed",
