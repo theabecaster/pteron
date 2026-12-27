@@ -32,12 +32,6 @@ jobs:
       # The app's shaders are compiled with it, and Xcode ships it as a separate download.
       - name: Metal toolchain
         run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
-      # Packages run at normal priority: a wall-time test passes at background priority when it
-      # should fail (F0 H-F0c).
-      - name: RexKit tests
-        run: swift test --package-path Packages/RexKit
-      - name: RexGlance tests
-        run: swift test --package-path Packages/RexGlance
       # Only the built framework and its stamp are cached, not Zig or the Ghostty checkout. The
       # key covers what the stamp is made from (the pins and the patches) and the script that
       # writes it, so a hit has a matching stamp and build-ghostty.sh does nothing.
@@ -72,12 +66,55 @@ jobs:
           trap 'xcrun simctl delete "$SIM" >/dev/null 2>&1' EXIT
           xcodebuild test -project Pteron.xcodeproj -scheme Pteron -destination "id=$SIM" \
             -derivedDataPath build/dd -quiet -resultBundlePath build/tests.xcresult
-      # The watch app's own tests (its rows, and the rules for Enter and Interrupt), on a watch
-      # simulator made for this run. They run also when an app test failed, to show both at once.
-      - name: Watch tests
-        if: success() || failure()
+      # -quiet names a failing test but not what failed in it: each failure's message, from the
+      # result bundle, with the test's time. A Swift Testing test with arguments keeps its
+      # messages a level down, under each argument.
+      - name: What failed
+        if: failure()
         run: |
-          [ -d Pteron.xcodeproj ] || exit 0
+          [ -d build/tests.xcresult ] || exit 0
+          xcrun xcresulttool get test-results tests --path build/tests.xcresult | jq -r '.. | objects
+            | select(.nodeType? == "Test Case" and .result == "Failed") | .name as $n | (.duration // "?") as $d
+            | [.. | objects | select(.nodeType? == "Failure Message") | .name] | unique[] | "\($n) (\($d)): \(.)"'
+
+  # The packages and the watch app are jobs of their own beside `build`, so none waits for another.
+  packages:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      # The image's default Xcode is 27.1; the app is built with 27.2.
+      - name: Xcode 27.2
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app
+          xcodebuild -version
+          xcrun simctl list runtimes
+      # Packages run at normal priority: a wall-time test passes at background priority when it
+      # should fail (F0 H-F0c).
+      - name: RexKit tests
+        run: swift test --package-path Packages/RexKit
+      - name: RexGlance tests
+        run: swift test --package-path Packages/RexGlance
+
+  watch:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      # The image's default Xcode is 27.1; the app is built with 27.2.
+      - name: Xcode 27.2
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app
+          xcodebuild -version
+          xcrun simctl list runtimes
+      - name: XcodeGen
+        run: |
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          xcodegen generate --quiet
+      # The watch app's own tests (its rows, and the rules for Enter and Interrupt), on a watch
+      # simulator made for this run.
+      - name: Watch tests
+        run: |
           RUNTIMES=$(xcrun simctl list runtimes -j)
           RUNTIME=$(echo "$RUNTIMES" | jq -r '[.runtimes[] | select(.platform == "watchOS" and .isAvailable and (.version | startswith("27.2")))] | first | .identifier // empty')
           [ -n "$RUNTIME" ] || { echo "no watchOS 27.2 simulator runtime on this image"; exit 1; }
@@ -87,10 +124,8 @@ jobs:
           echo "simulator $SIM: $DEVICE on $RUNTIME"
           trap 'xcrun simctl delete "$SIM" >/dev/null 2>&1' EXIT
           xcodebuild test -project Pteron.xcodeproj -scheme PteronWatch -destination "id=$SIM" \
-            -derivedDataPath build/dd-watch -quiet
-      # -quiet names a failing test but not what failed in it: each failure's message, from the
-      # result bundle, with the test's time. A Swift Testing test with arguments keeps its
-      # messages a level down, under each argument.
+            -derivedDataPath build/dd-watch -quiet -resultBundlePath build/tests.xcresult
+      # As in `build`.
       - name: What failed
         if: failure()
         run: |
@@ -130,7 +165,7 @@ jobs:
   # commit. A newer push cancels this run, and its own build takes over. The secrets come from the
   # testflight environment, which GitHub opens to dev alone.
   testflight:
-    needs: [build, helper, helper-windows]
+    needs: [build, packages, watch, helper, helper-windows]
     if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
     uses: ./.github/workflows/testflight.yml
     secrets: inherit
