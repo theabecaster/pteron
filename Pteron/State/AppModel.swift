@@ -304,8 +304,12 @@ enum RexCommand: Equatable {
     case closeOtherTabs
     /// Settings → Add Computer (`client.host.add`).
     case addComputer
+    /// The New Task sheet (`client.tab.new_task`, the app's own).
+    case newTask
     case nextTab, previousTab, goToTab(Int), nextPane, previousPane
     case toggleZoom, clear, toggleSidebar, toggleAgents, tabOverview, jumpToWaiting
+    /// The next agent that waits, failed or finished (`NextAgent`; `client.agents.next`, the app's own).
+    case nextAgent
     /// The pane shown before this one, or the one Navigate Back left (`client.navigate.back`,
     /// `client.navigate.forward`; `NavHistory`).
     case navigateBack, navigateForward
@@ -364,6 +368,7 @@ final class AppModel {
         didSet {
             for s in servers where s.viewsChanged == nil {
                 s.viewsChanged = { [weak self] s, old in self?.viewsChanged(on: s, old: old) }
+                s.paneNews = { [weak self] s, block, meta in self?.tasks.heard(server: s.id, block: block, meta) }
                 s.tabMoved = { [weak self] s, move in self?.tabMoved(on: s, move) }
                 s.tabMoving = { [weak self] s, moving in self?.tabMoving(on: s, moving) }
                 s.shownTab = { [weak self, weak s] in
@@ -427,7 +432,7 @@ final class AppModel {
     /// "+K more"); the sidebar keeps its own Agents mode. Does nothing while Settings or the
     /// scanner is up, which would hold the one sheet the root can show.
     func showAgents() {
-        guard !showSettings, !showPairing else { return }
+        guard !showSettings, !showPairing, newTask == nil else { return }
         agentsShown = true
     }
 
@@ -438,9 +443,13 @@ final class AppModel {
     /// Shows a machine's ports in a sheet: the list its sidebar header opens. Does nothing while
     /// another sheet or the scanner is up, which would hold the one sheet the root can show.
     func showPorts(_ id: UUID) {
-        guard !showSettings, !showPairing, !agentsShown, server(id) != nil else { return }
+        guard !showSettings, !showPairing, !agentsShown, newTask == nil, server(id) != nil else { return }
         portsShown = id
     }
+
+    /// The New Task sheet while it is up. Open it with `showNewTask()`, and close it with
+    /// `closeNewTask()`, which keeps its message.
+    var newTask: NewTaskModel?
 
     /// Keeps the screen on: the one owner of the idle timer. Tests put their own.
     @ObservationIgnored var awake = ScreenAwake()
@@ -453,6 +462,9 @@ final class AppModel {
     @ObservationIgnored private(set) lazy var palette = GoToCenter(model: self)
     /// The "Pair via QR Code" scanner, opened from the screen shown when there are no servers.
     var showPairing = false
+    /// A full-screen cover of the root's is up: pairing or an install. The panes under it get no
+    /// sign of it from UIKit (`TerminalHost.underCover`), so a new cover there goes in here.
+    var coverShown: Bool { showPairing || helperSetup.active != nil }
     /// The setup guide while it covers the app (`OnboardingCover`), and where it starts: the
     /// welcome on a first run, the checklist from Setup Guide. Nil the rest of the time.
     var guide: OnboardingStart?
@@ -537,12 +549,16 @@ final class AppModel {
     @ObservationIgnored let bridge: GlanceBridge
     /// Answers an action from the watch: Enter or Interrupt for one waiting agent.
     @ObservationIgnored let actions = GlanceActions()
+    /// The tasks whose message may not have arrived yet, and the messages that came back.
+    @ObservationIgnored let tasks = PendingTasks()
     /// Opens computers' dev servers on the phone, one browser at a time.
     @ObservationIgnored let forward = PortForward()
     /// The fs blocks folder transfers make, one per transfer (`TreeBlocks`).
     @ObservationIgnored let treeBlocks = TreeBlocks()
     /// The panes' drafts, and the one way for anything but typing to add to them.
     @ObservationIgnored let compose: ComposeIntake
+    /// The finished and failed agents the person has looked at.
+    @ObservationIgnored let results: SeenResults
     /// What a row of each machine's ports list does: open, copy its link, show its pane, stop.
     @ObservationIgnored private(set) lazy var ports = PortActions(model: self)
     /// Links that programs in a pane ask to open, each a short notice with Open.
@@ -573,6 +589,7 @@ final class AppModel {
         // The drafts of the app's own launches only, as the snapshot: a test launch must not
         // touch what waits to be sent.
         compose = ComposeIntake(store: mode == .live(only: nil) ? DraftStore(folder: DraftStore.standardFolder) : nil)
+        results = SeenResults(store: mode == .live(only: nil) ? SeenResultsStore(file: SeenResultsStore.standardFile) : nil)
         // One fetcher for the release list: the installs use it, and so does the one check that
         // tells every computer's row which Beacon version is the latest.
         let fetcher = HelperReleaseFetcher.standard()
@@ -595,7 +612,7 @@ final class AppModel {
         helperSetup.servers = { [weak self] in self?.servers.filter { !$0.isSample } ?? [] }
         helperSetup.sheetIsUp = { [weak self] in
             self?.showSettings == true || self?.showPairing == true || self?.agentsShown == true
-                || self?.portsShown != nil
+                || self?.portsShown != nil || self?.newTask != nil
         }
         helperSetup.shownSession = { [weak self] server in
             guard let self else { return nil }
@@ -627,6 +644,7 @@ final class AppModel {
             guard let self else { return nil }
             return (Set(self.servers.map(\.id)), { id in self.server(id).flatMap(Self.draftPlace) })
         }
+        connectResults()
         self.glance.source = { [weak self] in
             guard let self else { return [] }
             var only: String?
@@ -707,6 +725,7 @@ final class AppModel {
             wire(s)
             return s
         }
+        results.keep(Set(configs.map(\.id)))
         // The tab on screen went with its computer: pick one as at a launch.
         if let sel = selection, server(sel.serverID) == nil {
             selection = nil
@@ -768,7 +787,13 @@ final class AppModel {
 
     /// What every computer's connection tells the model, the sample's too.
     private func wire(_ s: ServerConnection) {
-        s.agentsKnown = { [weak self] in self?.tidy.request() }
+        s.agentsKnown = { [weak self, weak s] in
+            self?.tidy.request()
+            if let s { self?.results.read(s) }
+        }
+        s.resultRepeated = { [weak self, weak s] block, shown, newest in
+            if let s { self?.results.repeated(.init(server: s.id, block: block), shown: shown, newest: newest) }
+        }
         s.undoAsked = { [weak self] s, token in
             Task { await self?.undoClose(on: s, token: token) }
         }
@@ -901,6 +926,7 @@ final class AppModel {
         #endif
         startInTurns()
         compose.load()
+        results.load()
         #if DEBUG
         // `-glanceDemo <scenario>`: a made-up snapshot for the widgets, written once.
         Task { await glance.writeDemo() }
@@ -1228,6 +1254,7 @@ final class AppModel {
     /// was closed, its session ended), shows the next one `CloseNext` picks, in this same turn,
     /// so the empty state never draws in between. Changes elsewhere move nothing.
     private func viewsChanged(on server: ServerConnection, old: [String: SessionView]) {
+        if tasks.count > 0 { tasks.viewsChanged(on: server, old: old) }
         guard let sel = selection, sel.serverID == server.id else { return }
         // The tab a launch picked has loaded: where Navigate Back comes back to.
         if navHistory.current == nil { noteVisit() }
@@ -1345,6 +1372,24 @@ final class AppModel {
         checkTunnel()
     }
 
+    /// What a look at a result needs of the panes (`SeenResults.Screen`).
+    private func connectResults() {
+        results.servers = { [weak self] in self?.servers ?? [] }
+        results.screen = .init(
+            whenCurrent: { [weak self] pane, body in self?.server(pane.server)?.whenPaneCurrent(pane.block, body) },
+            current: { [weak self] pane in
+                guard let stream = self?.server(pane.server)?.control.stream(block: pane.block), !stream.isFenced else { return nil }
+                return stream.fenceCount
+            },
+            holds: { [weak self] look in
+                guard let self, let server = self.server(look.pane.server),
+                      // As last heard: the row may not show it yet.
+                      server.currentMeta(look.pane.block)?.result == look.result else { return false }
+                return self.results.due(in: ResultLooker.panes(self), on: [server]).contains(look)
+                    && VisiblePanes.onScreen().contains(look.pane.block)
+            })
+    }
+
     /// What the tidier reads of the servers: where each is, and which of its agents wait, once
     /// every agent's state has been read on a live connection.
     private func connectTidy() {
@@ -1459,6 +1504,11 @@ final class AppModel {
             await compose.flush()
             drafts.end()
         }
+        let seen = BackgroundTask(name: "seen_results") {}
+        Task {
+            await results.flush()
+            seen.end()
+        }
     }
 
     // MARK: Opening a pane from a push or toast
@@ -1565,7 +1615,7 @@ final class AppModel {
             break
         case .plain(.pair):
             // Only onto the bare app: a sheet or a cover that is up stays, and the link is dropped.
-            guard !showSettings, !showPairing, !agentsShown, portsShown == nil, helperSetup.active == nil else { return }
+            guard !showSettings, !showPairing, !agentsShown, portsShown == nil, newTask == nil, helperSetup.active == nil else { return }
             pairingStart = nil
             showPairing = true
             // Straight to pairing: the guide steps aside for this run (a cancel lands on the
@@ -1576,7 +1626,7 @@ final class AppModel {
             if hasSample { return exploreSample() }
             // The card a scan of the code in the app gives, so adding it stays the person's tap,
             // with the same rule for what is up as `pair`.
-            guard !showSettings, !showPairing, !agentsShown, portsShown == nil, helperSetup.active == nil else { return }
+            guard !showSettings, !showPairing, !agentsShown, portsShown == nil, newTask == nil, helperSetup.active == nil else { return }
             prepareSamplePairing()
             showPairing = true
             guide = nil
@@ -1662,9 +1712,9 @@ final class AppModel {
         }
     }
 
-    /// In a test launch (`-autoOpen <label>`) a link jumps only to agents in the session with that
+    /// In a test launch (`-autoOpen <label>`) a link and Next Agent jump only to agents in the session with that
     /// label, so a test never opens, focuses or resizes a pane in anyone's real session.
-    private static func mayJump(to key: AgentKey, on server: ServerConnection) -> Bool {
+    static func mayJump(to key: AgentKey, on server: ServerConnection) -> Bool {
         mayOpen(session: key.sessionID, on: server)
     }
 

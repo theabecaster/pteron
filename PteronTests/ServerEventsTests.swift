@@ -768,6 +768,30 @@ final class ServerEventsTests: XCTestCase {
         XCTAssertTrue(s.unreadStates.isEmpty, "session 2 is gone")
     }
 
+    /// From the moment the server says that a session's layout changed until it is read again,
+    /// where its panes are isn't known (`NextAgent`). A change while it is read asks once more.
+    func testAChangedLayoutIsUnknownUntilItIsRead() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        let s = rig.server
+        await rig.connect()
+        let settled = await eventually { s.layoutKnown("session:1") && s.layoutKnown("session:2") }
+        XCTAssertTrue(settled, snapshot(s))
+        rig.fake.delay("session.view", seconds: 0.5)
+        let before = rig.fake.count("session.view")
+        rig.fake.send(session: "session:1", event: "session_view_changed", ["revision": 90])
+        let unknown = await eventually { !s.layoutKnown("session:1") }
+        XCTAssertTrue(unknown)
+        XCTAssertTrue(s.layoutKnown("session:2"))
+        let out = await eventually { rig.fake.count("session.view") == before + 1 }
+        XCTAssertTrue(out)
+        s.handle(event: ["type": "session_event", "payload": ["session_id": "session:1", "event":
+            ["type": "session_view_changed", "payload": ["revision": 91]] as JSONObject] as JSONObject])
+        let known = await eventually { s.layoutKnown("session:1") }
+        XCTAssertTrue(known)
+        XCTAssertEqual(rig.fake.count("session.view"), before + 2, "the first answer was older than the change")
+    }
+
     private func statusEvent(_ rig: Rig, _ block: String, session: String, _ record: JSONObject) {
         rig.fake.send(session: session, event: "block_event", [
             "block_id": block, "name": "program_status_changed",
@@ -811,6 +835,56 @@ final class ServerEventsTests: XCTestCase {
                                                              "payload": ["ids": [two ?? ""]] as JSONObject])
         XCTAssertNotEqual(GlanceSource.current(rig.server.currentMeta("block:2a"))?.record, two)
         XCTAssertEqual(told, 1)
+    }
+
+    /// The same result said again changes nothing the lists read, whatever its time. One that comes
+    /// after more work, or after reports may have been missed, is another result.
+    func testAResultSaidAgainIsTheSameOneOnlyWhileNothingWasMissed() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        // Only the record under test: a working one would be the pane's top.
+        rig.setStatus("block:2a", [])
+        await rig.connect()
+        let s = rig.server
+        var told: [[String]] = []
+        s.resultRepeated = { told.append([$0, $1.at, $2.at]) }
+        func report(_ state: String, _ at: String, _ words: String = "All tests pass") {
+            s.handleBlockEvent(sessionID: "session:2", [
+                "block_id": "block:2a", "name": "program_status_changed",
+                "payload": ["id": "", "record": ["id": "", "app": "claude", "state": state, "msg": words,
+                                                 "updated_at": at] as JSONObject] as JSONObject])
+        }
+        func shown() -> String? {
+            s.applyPendingMeta()
+            return s.currentAgentKeys().first { $0.blockID == "block:2a" }?.result?.at
+        }
+        report("done", "1")
+        XCTAssertEqual(shown(), "1")
+        let keys = s.currentAgentKeys(), meta = s.meta["block:2a"]
+        report("done", "2")
+        report("done", "3")
+        XCTAssertEqual(shown(), "1")
+        XCTAssertEqual(s.currentAgentKeys(), keys)
+        XCTAssertEqual(s.meta["block:2a"], meta, "nothing draws again")
+        XCTAssertEqual(told, [["block:2a", "1", "2"], ["block:2a", "1", "3"]])
+
+        // It worked in between, too briefly for any row to show it.
+        report("working", "4")
+        report("done", "5")
+        XCTAssertEqual(shown(), "5")
+        // Other words are another result.
+        report("done", "6", "Pushed")
+        XCTAssertEqual(shown(), "6")
+        // Between these two anything may have been missed.
+        s.agentsWentStale()
+        report("done", "7", "Pushed")
+        XCTAssertEqual(shown(), "7")
+        XCTAssertEqual(told.count, 2)
+        // Working and waiting agents show no result.
+        report("working", "8")
+        XCTAssertNil(shown())
+        report("blocked", "9")
+        XCTAssertNil(shown())
     }
 
     /// A pane with two reporters whose read failed after a reconnect: an event changes one of

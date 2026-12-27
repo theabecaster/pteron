@@ -111,7 +111,8 @@ final class GoToModel {
            let host = model.palette.pool?.host(for: TerminalHostPool.Key(server: t.serverID, session: t.sessionID, block: b)) {
             pane = GoToPaneState(hasSelection: host.hasSelection, findOpen: host.findOpen)
         }
-        GoToCommands.add(model.servers, target: target, waitingCount: waitingItems.count,
+        GoToCommands.add(model.servers, target: target, waitingCount: NextAgent.stops(model, waitingOnScreen: true).count,
+                         nextAgent: !NextAgent.stops(model).isEmpty,
                          navigation: model.prefs.navigation, pane: pane,
                          history: NavAvailability(back: model.canNavigate(back: true), forward: model.canNavigate(back: false)),
                          into: &copy)
@@ -161,7 +162,7 @@ final class GoToModel {
     /// Watches only what changes the list: servers, their phase, sessions, tabs, agents and ports,
     /// and whether their agents' states are known (`ServerConnection.agentStatesKnown`,
     /// `unreadStates`), which can change with the agents as they were. Titles and directories live in the metadata
-    /// boxes, which the copy reads outside this.
+    /// boxes, which the copy reads outside this. A result that was seen counts too (Next Agent).
     private func track() {
         guard let model else { return }
         withObservationTracking {
@@ -176,6 +177,7 @@ final class GoToModel {
                 _ = s.agentKeys
                 _ = s.portRows
             }
+            _ = NextAgent.stops(model, waitingOnScreen: true)
         } onChange: { [weak self] in
             Task { @MainActor in self?.changed() }
         }

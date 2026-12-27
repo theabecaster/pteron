@@ -49,8 +49,10 @@ struct MetaTable {
             server.paneNames.set(id, PaneNameParts(newValue))
             server.typingAids.metaChanged(id, from: old, to: newValue)
             // A reason alone counts too: a permission that becomes a question reaches the pickers.
+            // So does another result in the same state: the agent worked in between, unseen here.
             if old?.agentKind != newValue?.agentKind || old?.topStatus?.state != newValue?.topStatus?.state
-                || old?.waitingWhy != newValue?.waitingWhy || old?.exited != newValue?.exited {
+                || old?.waitingWhy != newValue?.waitingWhy || old?.exited != newValue?.exited
+                || old?.result != newValue?.result {
                 server.agentsMayHaveChanged()
             }
         }
@@ -75,6 +77,25 @@ struct AgentKey: Equatable, Identifiable {
     var why: String? = nil
     /// The pane's program has exited (`BlockMeta.exited`); the agent's last state may still stand.
     var exited = false
+    /// Which result it shows while done or failed (`BlockMeta.result`).
+    var result: ResultRef? = nil
+}
+
+/// Names one result of an agent: the report in which its status record finished or failed. The
+/// server gives such a report no id, only when it came, so a server that says no time has none.
+struct ResultRef: Codable, Hashable, Sendable {
+    /// The status record's id; empty for the pane's root record.
+    var record: String
+    /// The report's `updated_at`, as the server wrote it.
+    var at: String
+}
+
+extension BlockMeta {
+    /// The result its row shows: the top record's, when that finished or failed.
+    var result: ResultRef? {
+        guard let top = topRecord, ProgramStatus.isResult(top.status.state), let at = top.status.reportedAt else { return nil }
+        return ResultRef(record: top.id, at: at)
+    }
 }
 
 /// A computer from a server's host list that isn't saved in the app, for the sidebar.
@@ -258,13 +279,25 @@ final class ServerConnection: Identifiable {
         let token: Int
         var superseded = false
     }
-    /// Every agent's state has just been read, or one changed while they were all known.
-    /// AppModel sets it, to clear notifications that no longer hold (`NotificationTidier`).
+    /// Every agent's state has just been read, or while they were all known one changed or a pane
+    /// left `unreadStates`. AppModel sets it, to clear notifications that no longer hold
+    /// (`NotificationTidier`) and to keep the results seen (`SeenResults`).
     @ObservationIgnored var agentsKnown: (@MainActor () -> Void)?
     /// What a pane waits for has another report, also when it says the same as before. AppModel
     /// sets it, so the snapshot names the newest one (`GlanceSnapshot.Agent.at`): nothing on
     /// screen changes for it, and an action that names an older report is refused.
     @ObservationIgnored var waitReported: (@MainActor () -> Void)?
+    /// An agent said the same result again: the pane, the result it shows and the newest report of
+    /// it. The pane goes on showing the first, so nothing draws again; a later full read gives the
+    /// newest one, which is no new result either (`SeenResults`).
+    @ObservationIgnored var resultRepeated: (@MainActor (_ block: String, _ shown: ResultRef, _ newest: ResultRef) -> Void)?
+    /// A pane's statuses were heard or read, or its program ended (`PendingTasks`). AppModel sets it.
+    @ObservationIgnored var paneNews: (@MainActor (ServerConnection, _ block: String, BlockMeta) -> Void)?
+    /// New Task's look for agents on the latest connection it was made on (`agentLook()`).
+    @ObservationIgnored var lastAgentLook: AgentLook?
+    /// New Task's reads of folders and programs, four out at a time however many sheets ask. One
+    /// that is no longer waited for keeps its place until it ends.
+    @ObservationIgnored let taskReads = CallGate(limit: 4)
     /// How often each pane's records were heard or read, so an action can tell that they changed
     /// and changed back (`LiveActionChannel`).
     @ObservationIgnored private(set) var statusNews: [String: Int] = [:]
@@ -342,6 +375,10 @@ final class ServerConnection: Identifiable {
     @ObservationIgnored private var refreshScheduled: Set<String> = []
     /// `refreshView`s scheduled or under way.
     @ObservationIgnored private var viewReads = 0
+    /// Sessions whose layout changed on the server and hasn't been read since, each with the number
+    /// of its last change: a pane there may have closed or moved (`layoutKnown`).
+    @ObservationIgnored private var layoutChanges: [String: Int] = [:]
+    @ObservationIgnored private var layoutChange = 0
     @ObservationIgnored private var started = false
     // Resync bookkeeping.
     @ObservationIgnored var lastSeq = 0
@@ -502,12 +539,14 @@ final class ServerConnection: Identifiable {
         Task { @MainActor [weak self] in
             guard let self else { return }
             self.agentKeysPending = false
-            let keys = self.currentAgentKeys()
-            if keys != self.agentKeys {
+            let keys = self.currentAgentKeys(), changed = keys != self.agentKeys
+            if changed {
                 self.agentKeys = keys
-                if self.agentsCurrent { self.agentsKnown?() }
+                self.rememberAgents()
             }
-            self.applyStatusesKnown()
+            // A pane that is read at last counts too, also when it holds the agent it did.
+            let read = self.applyStatusesKnown()
+            if changed || read, self.agentsCurrent { self.agentsKnown?() }
         }
     }
 
@@ -521,7 +560,7 @@ final class ServerConnection: Identifiable {
                     let m = metaBoxes[b.id]?.value ?? BlockMeta()
                     guard m.agentKind != nil || m.topStatus != nil else { continue }
                     keys.append(AgentKey(sessionID: s.id, windowID: w.id, blockID: b.id, kind: m.agentKind,
-                                         state: m.topStatus?.state, why: m.waitingWhy, exited: m.exited))
+                                         state: m.topStatus?.state, why: m.waitingWhy, exited: m.exited, result: m.result))
                 }
             }
         }
@@ -1132,11 +1171,15 @@ final class ServerConnection: Identifiable {
     }
 
     /// Takes the panes known again out of `unreadStates`, right after `agentKeys` was updated.
-    private func applyStatusesKnown() {
-        guard !statusesKnown.isEmpty else { return }
+    /// True when there were any.
+    @discardableResult
+    private func applyStatusesKnown() -> Bool {
+        guard !statusesKnown.isEmpty else { return false }
         let next = unreadStates.subtracting(statusesKnown)
         statusesKnown = []
-        if next != unreadStates { unreadStates = next }
+        guard next != unreadStates else { return false }
+        unreadStates = next
+        return true
     }
 
     /// The agent states may be out of date until the next full read ends.
@@ -1163,6 +1206,7 @@ final class ServerConnection: Identifiable {
         syncing = true
         let stale = agentsStale
         let connection = connectionSerial
+        let change = layoutChange
         // Bars reported from here on are as new as anything this sync reads.
         let progressMark = ContinuousClock.now
         touchedBlocks = []
@@ -1180,6 +1224,8 @@ final class ServerConnection: Identifiable {
             if let st = r.obj("server_status"), let ts = st.obj("tailscale") {
                 hostName = ts.str("dns_name")
             }
+            // Another system may run at this address now (a computer with two).
+            if let old = capabilities.hostID, old != r.obj("server_status")?.str("host_id") { platform = nil }
             capabilities.status(instance: r.obj("server_status")?.str("instance_id"),
                                 hostID: r.obj("server_status")?.str("host_id"))
             // Once per server process and revision, not on every sync: the list is about 70 KB.
@@ -1222,6 +1268,7 @@ final class ServerConnection: Identifiable {
             if entries != sessions { sessions = entries } else { sessionsConfirmed() }
             let next = held(fresh, server: Set(fresh.keys))
             if next != views { views = next } else { viewsConfirmed() }
+            layoutChanges = layoutChanges.filter { $0.value > change }
             if fresh.count < list.count { readFailed = true }
             let live = Set(fresh.values.flatMap { $0.windows.flatMap(\.allBlocks).map(\.id) })
             paneNames.removeAll { !live.contains($0) }
@@ -1343,8 +1390,15 @@ final class ServerConnection: Identifiable {
         }
     }
 
+    /// Whether the panes of a session are where its view says, as far as the server has told.
+    func layoutKnown(_ sessionID: String) -> Bool {
+        agentsCurrent && layoutChanges[sessionID] == nil
+    }
+
     /// Re-reads a session's layout from the server. Bursts of calls collapse into one read.
     func refreshView(_ sessionID: String) {
+        layoutChange += 1
+        layoutChanges[sessionID] = layoutChange
         guard !refreshScheduled.contains(sessionID) else { return }
         refreshScheduled.insert(sessionID)
         viewReads += 1
@@ -1352,9 +1406,12 @@ final class ServerConnection: Identifiable {
             defer { viewReads -= 1 }
             try? await Task.sleep(nanoseconds: 80_000_000)
             refreshScheduled.remove(sessionID)
+            let change = layoutChanges[sessionID]
             if let r = try? await control.call("session.view", ["session_id": sessionID]) {
                 let v = r.obj("view") ?? r
                 apply(view: SessionView(v))
+                // Unless it changed again while this was read.
+                if layoutChanges[sessionID] == change { layoutChanges[sessionID] = nil }
             } else {
                 readFailed = true
             }
@@ -1371,6 +1428,7 @@ final class ServerConnection: Identifiable {
     /// A pane's records were heard or read.
     func statusesChanged(_ bid: String, from before: BlockMeta, to m: BlockMeta) {
         statusNews[bid, default: 0] += 1
+        paneNews?(self, bid, m)
         if before.statuses.mapValues(\.state) != m.statuses.mapValues(\.state) { stateChanged(bid) }
         let top = GlanceSource.current(m)
         if top?.state == ActionGuard.waiting, top != GlanceSource.current(before) { waitReported?() }

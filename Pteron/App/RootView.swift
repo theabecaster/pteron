@@ -53,6 +53,8 @@ struct RootView: View {
     @State private var tabUnderDrawer: Selection?
     /// What a row of the ports sheet opens, held until the sheet has gone.
     @State private var portsWait = DismissalWait()
+    /// The same for the Agents sheet's New Task.
+    @State private var agentsWait = DismissalWait()
     #if DEBUG
     @State private var simIndex = 0
     @State private var simKeyboard: CGFloat = 0
@@ -83,6 +85,7 @@ struct RootView: View {
             .background(WaitingWatcher())
             .background(GlanceWatcher())
             .background(AwakeWatcher(drawer: drawerShown))
+            .background(ResultLooker(drawer: drawerShown))
             .background(VerticalBarObserver { e, column in
                 if barEdge != e { barEdge = e }
                 if barColumn != column { barColumn = column }
@@ -98,8 +101,15 @@ struct RootView: View {
                 SettingsView().environment(model)
             }
             .sheet(isPresented: Binding(get: { model.agentsShown }, set: { model.agentsShown = $0 }),
-                   onDismiss: { model.helperSetup.presentPending() }) {
-                AgentsSheet().environment(model)
+                   onDismiss: {
+                       agentsWait.dismissed()
+                       model.helperSetup.presentPending()
+                   }) {
+                AgentsSheet(wait: agentsWait).environment(model)
+            }
+            .sheet(item: Binding(get: { model.newTask }, set: { if $0 == nil { model.closeNewTask() } }),
+                   onDismiss: { model.helperSetup.presentPending() }) { task in
+                NewTaskSheet(task: task).environment(model)
             }
             .sheet(isPresented: Binding(get: { model.portsShown != nil }, set: { if !$0 { model.portsShown = nil } }),
                    onDismiss: {
@@ -112,6 +122,7 @@ struct RootView: View {
             }
             #if DEBUG
             .modifier(PortsSheetAtLaunch())
+            .modifier(NewTaskAtLaunch())
             #endif
             .helperSetupCover(model: model)
             .pairingCover(isPresented: Binding(get: { model.showPairing }, set: { model.showPairing = $0 }), model: model) {
@@ -210,7 +221,7 @@ struct RootView: View {
                     .environment(\.horizontalSizeClass, sim.horizontal)
                     .environment(\.verticalSizeClass, sim.vertical)
                     .overlay(alignment: .topLeading) {
-                        if let d = sim.division {
+                        if let d = sim.division, !DuoSimulation.plain {
                             Path { p in
                                 if d.isVertical {
                                     p.move(to: CGPoint(x: d.frame.midX, y: 0))
@@ -224,7 +235,7 @@ struct RootView: View {
                             .allowsHitTesting(false)
                         }
                     }
-                    .border(Color.gray)
+                    .border(DuoSimulation.plain ? .clear : .gray)
                 Spacer(minLength: 0)
             }
         }
@@ -524,7 +535,9 @@ struct RootView: View {
             Haptic.tap()
             sidebar.resolve(inline: inline)
             _ = sidebar.perform(r.command)
-        case .jumpToWaiting: jumpToWaiting()
+        case .newTask: model.showNewTask()
+        case .jumpToWaiting: goToAgent(waitingOnScreen: true)
+        case .nextAgent: goToAgent()
         case .undoClose:
             guard model.undoCloseServer != nil else { Haptic.bump(); return }
             Haptic.tap()
@@ -595,14 +608,19 @@ struct RootView: View {
         sidebar.reveal()
     }
 
-    private func jumpToWaiting() {
-        guard let first = Waiting.all(model.servers).first else {
+    /// Next Agent, and Jump to Waiting (`waitingOnScreen`).
+    private func goToAgent(waitingOnScreen: Bool = false) {
+        guard let agent = NextAgent.pick(model, waitingOnScreen: waitingOnScreen) else {
             Haptic.bump()
-            Notice.shared.show("No agent is waiting for you.")
+            // Said only when it is so: an agent on screen or one whose pane isn't known to be there
+            // may still wait.
+            if NextAgent.stops(model, waitingOnScreen: true).isEmpty, Waiting.all(model.servers).isEmpty {
+                Notice.shared.show(Messages.noNextAgent)
+            }
             return
         }
         Haptic.selection()
-        show(Waiting.prepare(model, first))
+        show(Waiting.prepare(model, agent))
     }
 
     private var activeServer: ServerConnection? {

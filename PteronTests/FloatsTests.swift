@@ -301,6 +301,31 @@ struct FloatsTests {
         #expect(VisiblePanes.inTab(minimized, active: "A", single: false) == ["A", "B"])
     }
 
+    /// What counts as looked at (`SeenResults`): at least half of the pane shows.
+    @Test func aPaneMostlyUnderAFloatIsCovered() {
+        #expect(TabPresentation.shownPart(CGRect(x: 0, y: 0, width: 2, height: 1), in: CGRect(x: 0, y: 0, width: 1, height: 1),
+                                          under: []) == 0.5)
+        func covered(_ w: WindowInfo, narrow: Bool = false, active: String? = nil, _ sheet: TabPresentation.Sheet = .init()) -> Set<String> {
+            Self.decide(w, narrow: narrow, active: active)!.covered(in: w, canvas: Self.canvas, sheet: sheet)
+        }
+        // Wide: a float over a part of the tab, then over most of one of its splits.
+        #expect(covered(Self.window(tiled: Self.one, tiledBlocks: ["A"], floats: [Self.floatF])) == [])
+        #expect(covered(Self.window(tiled: Self.two, tiledBlocks: ["A", "B"], floats: [Self.float("layer:f", "F", [0, 0, 0.5, 0.8])])) == ["A"])
+        // Two that overlap: neither hides half of the tab, together they do. The front one hides
+        // most of the back one.
+        let back = Self.float("layer:b", "F", [0.1, 0.1, 0.6, 0.7]), front = Self.float("layer:g", "G", [0.2, 0.2, 0.7, 0.7])
+        #expect(covered(Self.window(tiled: Self.one, tiledBlocks: ["A"], floats: [back])) == [])
+        #expect(covered(Self.window(tiled: Self.one, tiledBlocks: ["A"], floats: [front])) == [])
+        #expect(covered(Self.window(tiled: Self.one, tiledBlocks: ["A"], floats: [back, front])) == ["A", "F"])
+
+        // Narrow: under the sheet at both sizes, uncovered once it is down.
+        let w = Self.window(tiled: Self.one, tiledBlocks: ["A"], floats: [Self.floatF])
+        #expect(covered(w, narrow: true, active: "F") == ["A"])
+        #expect(covered(w, narrow: true, active: "F", .init(detent: .medium)) == ["A"])
+        #expect(covered(w, narrow: true, active: "F", .init(keyboardUp: true)) == ["A"])
+        #expect(covered(w, narrow: true, active: "A") == [])
+    }
+
     // MARK: Commands
 
     @Test func minimizeIsOfferedOnlyWhereThePaneStaysOnScreen() {

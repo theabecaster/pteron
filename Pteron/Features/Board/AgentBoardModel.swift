@@ -19,6 +19,8 @@ struct BoardAgent: Equatable, Identifiable {
     var place: String
     /// When it began to wait, as the app saw it. Only for a waiting agent.
     var waitingSince: Date?
+    /// It finished or failed since the person last looked (`SeenResults`).
+    var isNew = false
 
     var id: String { "\(server.uuidString):\(blockID)" }
 }

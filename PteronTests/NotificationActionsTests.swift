@@ -254,6 +254,23 @@ import UserNotifications
         #expect(PushAction.target(bare, servers: Self.servers) != nil)
     }
 
+    /// The pane's root record has an empty id: Beacon leaves `record` out, and `at` names the wait.
+    @Test func aPayloadWithoutARecordIsNamedByItsReport() async {
+        var info = Self.info
+        info["record"] = nil
+        info["at"] = "2026-12-26T10:00:00.123456Z"
+        let target = PushAction.target(info, servers: Self.servers)
+        #expect(target?.record == "" && target?.at == "2026-12-26T10:00:00.123456Z")
+        for (at, typed) in [("2026-12-26T10:00:00.123456Z", ["\r"]), ("2026-12-26T10:05:00Z", [])] {
+            var record = GlanceActionsTests.asked(at)
+            record["id"] = nil
+            let rig = Rig()
+            rig.channel?.records = ["": ProgramStatus(record)]
+            await rig.actions.handle(Self.response(info: info))
+            #expect(rig.channel?.written == typed, "\(at)")
+        }
+    }
+
     @Test func thePayloadsOwnFieldsAreItsStrings() {
         let userInfo: [AnyHashable: Any] = ["aps": ["alert": ["title": "t"], "category": "AGENT_BLOCKED_ACT"], "server": Self.address,
                                             "record": "claude", "fp": GlanceActionsTests.fp, "n": 7, 3: "x"]

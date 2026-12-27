@@ -67,7 +67,8 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   `GlanceWriter` (the snapshot's one writer), `GlanceBridge` (sends each written snapshot to the
   watch), `GlanceActions` (answers the watch's Enter and Interrupt: status read, guard, one
   write), `AgentReport` (what an agent's row showed, which its swipe's Enter and Interrupt are
-  held to), `CloseUndo` (which close the Undo notice may bring back; docs/goto.md), `NotificationActions` (the same two on a question's notification, through
+  held to), `SeenResults` (which finished agents the person has looked at; docs/architecture.md,
+  Results seen), `NextAgent` (where Next Agent goes; docs/goto.md), `CloseUndo` (which close the Undo notice may bring back; docs/goto.md), `NotificationActions` (the same two on a question's notification, through
   `GlanceActions`), `ReturnRead` (whether a return to the front reads a
   computer again; docs/architecture.md, Return to the front), `ScenePhases` (what each scene phase asks; servers
   start at the first one that shows the app), `CloseNext` (what shows when the tab on screen
@@ -90,7 +91,8 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   sign-in that comes back to the computer; docs/terminal.md, Links a program opens), GoTo (Go to
   Anything, Change Session and the command palette, and the questions of actions the phone ran;
   docs/goto.md), Changes (a pane's Git changes, read by its computer's Beacon, and comments on their
-  lines that go into its Compose; `State/ChangesChannel`, `State/ChangesReview`; docs/changes.md).
+  lines that go into its Compose; `State/ChangesChannel`, `State/ChangesReview`; docs/changes.md), NewTask (a folder, an agent
+  and a first message, started in a new tab; docs/new-task.md).
 - `Pteron/App`: entry point, `RootView` (sidebar and tab for the window and the fold), launch
   transition.
 - `Pteron/DesignSystem`: terminal themes, chrome colors derived from them, fonts, glass, the
@@ -106,7 +108,8 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   documents), the launch art and its outline, the glyph, and `make-launch-art.swift`, which
   writes the launch image and `Pteron/App/LaunchArt.swift` from them.
 - `scripts/`: `check-brand.sh` (no earlier product name outside the places that must keep
-  one), the Ghostty build and checks, the benchmark (`bench/`), release through a build Mac.
+  one), the Ghostty build and checks, the benchmark (`bench/`), the App Store art (`store/`;
+  docs/release.md, Store art), release through a build Mac.
 - Glossary: Rex's *window* is a tab in the UI, *block* is a pane. Code keeps Rex's names
   (`WindowInfo`, `blockID`) to match the server's `/llms.txt`; user-facing text says tab and pane.
 
@@ -260,6 +263,8 @@ is for users. Read the one for the area you touch:
 - [docs/selection.md](docs/selection.md): touch selection (loupe, handles, haptics).
 - [docs/goto.md](docs/goto.md): the palette (Go to Anything, Change Session, commands), its
   ranking, the keyboard hold, and questions from the phone's own runs.
+- [docs/new-task.md](docs/new-task.md): New Task: how each agent is started, where its message is
+  until the agent has it.
 - [docs/terminal-checklist.md](docs/terminal-checklist.md): what the terminal must do, the test for
   each row, and the manual device scripts.
 - [docs/changes.md](docs/changes.md): a pane's Git changes, the comments on them, and which agent

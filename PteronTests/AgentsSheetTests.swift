@@ -114,6 +114,29 @@ import UIKit
         #expect(!m.agentsShown, "the sheet closed")
     }
 
+    /// A finished agent's row says that it is new, until its pane was looked at. The order stays.
+    @Test func aNewResultSaysSoInItsRow() async throws {
+        try #require(Hosted.setAccessibility(on: true), "the simulator's accessibility runtime")
+        defer { _ = Hosted.setAccessibility(on: false) }
+        let m = try model()
+        let s = server(m)
+        m.results.read(s)
+        var meta = BlockMeta()
+        meta.title = "task b2"
+        meta.statuses = ["claude": ProgramStatus(["id": "claude", "app": "claude", "state": "done", "updated_at": "1"])]
+        s.meta["b2"] = meta
+
+        let sidebar = Hosted.window(SidebarView(mode: .constant(.agents), onSelect: { _ in })
+            .environment(m).environment(m.prefs))
+        defer { sidebar.isHidden = true }
+        #expect(await Hosted.settle { rows(in: sidebar).last?.contains("Done, New") == true })
+        let order = rows(in: sidebar).map { $0.contains("task b2") }
+        // The pane came into view.
+        m.results.look([.init(server: s.id, block: "b2")], due: [])
+        #expect(await Hosted.settle { rows(in: sidebar).last?.contains("New") == false })
+        #expect(rows(in: sidebar).map { $0.contains("task b2") } == order)
+    }
+
     @Test func theEmptySheetSaysWhatTheSidebarSays() async throws {
         try #require(Hosted.setAccessibility(on: true), "the simulator's accessibility runtime")
         defer { _ = Hosted.setAccessibility(on: false) }

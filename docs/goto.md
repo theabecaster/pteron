@@ -152,7 +152,8 @@ wins); the keys below are the defaults the app sends, which are the Mac's.
 | View | Increase, Decrease, Reset Font Size | ⌘= ⌘- ⌘0 | always |
 | View | Show/Hide Sidebar | ⌘/ | sidebar mode |
 | View | Show/Hide Agents | ⌘. | always |
-| View | Jump to Waiting (the app's own) | ⌥⌘. | an agent waits |
+| View | Jump to Waiting (the app's own) | ⌥⌘. | an agent waits, or Next Agent has a stop |
+| View | Next Agent (the app's own) | | an agent waits off screen, or finished or failed since you last looked |
 
 The app's wording wins where the Mac's breaks it: "…" where a question follows (Rename Tab…,
 Rename Session…), Show/Hide for the Mac's Toggle (Toggle Sidebar, Toggle Activity), Send Key to
@@ -199,6 +200,26 @@ Not here, with the reason:
   "Running Dev Layout…" shows on the notice job lane, for about 6 s at most.
 - A place that closed meanwhile says "That tab closed." and leaves the recents.
 
+## Next Agent
+
+`NextAgent` goes to the agent waiting longest; with none waiting, to one that failed, then to one
+that finished, the oldest first and only results you haven't looked at
+([sidebar.md](sidebar.md), New results). It runs from here, from the pane menu, where it shows only
+while there is a stop, and from a key the user's init.lua binds to `client.agents.next`. Nothing
+moves without that tap or key.
+
+- It skips the panes on screen, exited ones, those whose state isn't read on this connection, and
+  those in a floating window the app can't show again. A pane mostly under a floating window is
+  a stop until the person is in it.
+- At the tap each stop is checked once more against what was last heard, so one that changed gives
+  way to the next. So does every pane of a session whose layout changed on the server and wasn't
+  read since (`ServerConnection.layoutKnown`): it may have closed or moved.
+- Finished agents are ordered by the time in their reports, each by its own computer's clock.
+- **Jump to Waiting** is the same with the same checks, but goes to a waiting agent on screen as
+  well. With nothing known, both say "No agent is waiting, and nothing new has finished."; while
+  an agent on screen waits, or one whose pane or state isn't known now may, there is only the
+  haptic. The waiting pill, the Control Center control and its link are for waiting agents only.
+
 ## Move Tab to Session
 
 The palette's way to Move to Session ([sidebar.md](sidebar.md), Move to Session). The Rex app
@@ -214,6 +235,12 @@ it works as any other.
   the keyboard goes back to the pane, which stays on screen in its new session. Esc closes it
   and moves nothing.
 - It shows only where the computer moves tabs and has another session.
+
+## New Task
+
+"New Task…" opens the sheet of [new-task.md](new-task.md), with a tab on screen or without. It is
+the app's own action, `client.tab.new_task`, listed after New Tab, and shows only while a connected
+computer can start a task.
 
 ## Undo Close
 

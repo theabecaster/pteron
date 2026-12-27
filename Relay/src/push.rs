@@ -29,6 +29,10 @@ pub struct Wait {
 /// `AGENT_BLOCKED` has none, so a push that can't name its wait shows no button.
 pub const BLOCKED_ACT: &str = "AGENT_BLOCKED_ACT";
 
+/// The `push_version` from which an app takes a question whose record has no name (no
+/// `record` in its push). An older app would show actions that always fail.
+pub const UNNAMED_RECORDS: u64 = 2;
+
 /// The most bytes a record id may have to go into a push (the gateway takes 128 characters).
 pub const MAX_RECORD_BYTES: usize = 128;
 
@@ -37,13 +41,15 @@ pub const MAX_PAYLOAD_BYTES: usize = 4096;
 
 impl Wait {
     /// The wait of a question, when the push can name it: a fingerprint, and a record id
-    /// that is not empty (the app refuses an empty one), within the gateway's length, and
-    /// written as an identifier: ASCII letters, digits and `. _ : -`. The id is the reporting
-    /// program's own and goes into the push as it is, so one that reads like text (a space,
-    /// any other character) is not sent: a push carries no words but its title and body.
+    /// within the gateway's length and written as an identifier: ASCII letters, digits and
+    /// `. _ : -`. The id is the reporting program's own and goes into the push as it is, so
+    /// one that reads like text (a space, any other character) is not sent: a push carries no
+    /// words but its title and body.
     /// A report whose time can't be sent (`StatusReport::at`) can't be named either: without
     /// it the app could not tell this question from the same words asked again. A Rex that
     /// gives no time at all is older, and its questions are told apart by their words alone.
+    /// A pane's root record has an empty id, which tells no two questions apart: it is named
+    /// by its report's time, and without one not at all.
     pub fn of(i: &PushIntent) -> Option<Wait> {
         if i.category != PushCategory::Blocked {
             return None;
@@ -53,7 +59,8 @@ impl Wait {
             return None;
         }
         let identifier = record.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_:".contains(&b));
-        let fits = !record.is_empty() && record.len() <= MAX_RECORD_BYTES && identifier;
+        let named = !record.is_empty() || i.at.is_some();
+        let fits = named && record.len() <= MAX_RECORD_BYTES && identifier;
         fits.then(|| Wait { record: record.into(), fp: fp.into(), at: i.at.clone() })
     }
 }
@@ -91,9 +98,19 @@ impl PushMessage {
         }
     }
 
-    /// The same push without the time of the report, for a gateway from before `at`.
+    /// The same push without the time of the report, for a gateway from before `at`. A record
+    /// without a name is named by that time alone, so its wait goes with it.
     pub fn without_at(&self) -> PushMessage {
-        PushMessage { wait: self.wait.clone().map(|w| Wait { at: None, ..w }), ..self.clone() }
+        let wait = self.wait.clone().filter(|w| !w.record.is_empty()).map(|w| Wait { at: None, ..w });
+        PushMessage { wait, ..self.clone() }
+    }
+
+    /// The push as a phone whose app registered with this `push_version` can use it.
+    pub fn for_version(&self, version: u64) -> PushMessage {
+        if version < UNNAMED_RECORDS && self.wait.as_ref().is_some_and(|w| w.record.is_empty()) {
+            return self.without_wait();
+        }
+        self.clone()
     }
 
     /// The same push without the wait: the category without actions and no `record`, `fp` or
@@ -148,7 +165,10 @@ impl PushMessage {
             p["window_id"] = json!(w);
         }
         if let Some(w) = &self.wait {
-            p["record"] = json!(w.record);
+            // Left out for a record without a name: a gateway takes no empty one.
+            if !w.record.is_empty() {
+                p["record"] = json!(w.record);
+            }
             p["fp"] = json!(w.fp);
             if let Some(at) = &w.at {
                 p["at"] = json!(at);
@@ -498,6 +518,35 @@ mod tests {
             assert_eq!(p["aps"]["category"], "AGENT_BLOCKED", "{record:?}");
             assert!(p.get("record").is_none() && p.get("fp").is_none(), "{record:?}");
         }
+    }
+
+    /// The root record has an empty id: its question is named by the time of its report, and
+    /// only for a phone whose app knows that.
+    #[test]
+    fn a_question_of_a_record_without_a_name_goes_with_its_report() {
+        let mut i = PushIntent::new(PushCategory::Blocked, block());
+        i.record_id = Some(String::new());
+        i.fp = Some(crate::policy::fingerprint("blocked", None, None));
+        let compose = |i: &PushIntent| PushMessage::compose(i, &BlockContext::default());
+        assert_eq!(compose(&i).wait, None, "without a time nothing names it");
+        i.at = Some("soon".into());
+        assert_eq!(compose(&i).wait, None);
+        i.at = Some("2026-12-26T10:00:00.123456Z".into());
+        let m = compose(&i);
+        let p = m.for_version(UNNAMED_RECORDS).payload();
+        assert_eq!((&p["aps"]["category"], &p["fp"], &p["at"]), (&json!(BLOCKED_ACT), &json!(i.fp), &json!(i.at)));
+        assert!(p.get("record").is_none());
+        // An older app, and an older gateway: the question as it always was.
+        let plain = m.without_wait().payload();
+        assert_eq!(plain["aps"]["category"], "AGENT_BLOCKED");
+        for older in [m.for_version(0), m.for_version(1), m.without_at()] {
+            assert_eq!(older.payload(), plain);
+        }
+        // A record with a name goes to every phone as it did.
+        i.record_id = Some("claude".into());
+        let named = compose(&i);
+        assert_eq!(named.for_version(0).payload(), named.payload());
+        assert_eq!(named.payload()["record"], "claude");
     }
 
     /// A "finished" and a notice never name a wait, whatever their intent holds: their whole

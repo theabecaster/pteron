@@ -120,6 +120,7 @@ enum AppAction {
         if let c = FilesCommand.forAction(name) { return .files(c) }
         switch name {
         case "client.tab.new": return .command(.newTab)
+        case "client.tab.new_task": return .command(.newTask)
         case "client.tab.close": return .command(.closeTab)
         case "client.tab.rename": return .command(.renameTab)
         case "client.tab.next": return .command(.nextTab)
@@ -172,6 +173,7 @@ enum AppAction {
         case "client.sidebar.toggle": return .command(.toggleSidebar)
         case "client.sidebar.activity.toggle": return .command(.toggleAgents)
         case "client.agents.jump_to_waiting": return .command(.jumpToWaiting)
+        case "client.agents.next": return .command(.nextAgent)
         case "client.settings": return .command(.settings)
         case "pane.send_key":
             guard let k = a.str("key"), let c = KeyChord(spelling: k) else { return nil }
@@ -222,6 +224,8 @@ enum KeyActions {
         Info(name: "session.undo_close", title: "Undo Close", category: "Session", repeats: false),
         Info(name: "client.host.add", title: "Add Computer…", category: "Computer", repeats: false),
         Info(name: "client.tab.new", title: "New Tab", category: "Tab", repeats: false),
+        // The app's own: the Rex app has no action that starts an agent with a message.
+        Info(name: "client.tab.new_task", title: "New Task…", category: "Tab", repeats: false),
         Info(name: "client.tab.close", title: "Close Tab", category: "Tab", repeats: false),
         Info(name: "client.tab.close_others", title: "Close Other Tabs", category: "Tab", repeats: false),
         Info(name: "client.tab.rename", title: "Rename Tab…", category: "Tab", repeats: false),
@@ -279,6 +283,7 @@ enum KeyActions {
         Info(name: "client.sidebar.toggle", title: "Show/Hide Sidebar", category: "View", repeats: false),
         Info(name: "client.sidebar.activity.toggle", title: "Show/Hide Agents", category: "View", repeats: false),
         Info(name: "client.agents.jump_to_waiting", title: "Jump to Waiting", category: "View", repeats: false),
+        Info(name: "client.agents.next", title: "Next Agent", category: "View", repeats: false),
     ]
 
     /// What `client.keymap` tells the server the app performs. Once an app has listed its actions

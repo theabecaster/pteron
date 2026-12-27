@@ -18,7 +18,8 @@ public struct WatchAction: Codable, Equatable, Sendable {
         public var server: String
         public var session: String
         public var block: String
-        /// The id of the status record that reports the wait. Never empty.
+        /// The id of the status record that reports the wait. Empty for a pane's root record,
+        /// which only `at` can name (`isNamed`).
         public var record: String
         /// `ActionGuard.fingerprint` of the wait, as the phone wrote it.
         public var fp: String
@@ -37,10 +38,20 @@ public struct WatchAction: Codable, Equatable, Sendable {
         }
 
         /// The wait of a snapshot's agent. Nil when the snapshot can't name it well enough to
-        /// act on: no record id, or no fingerprint (a snapshot from an older phone app).
+        /// act on (`isNamed`), or has no fingerprint (a snapshot from an older phone app).
         public init?(server: String, agent: GlanceSnapshot.Agent) {
-            guard !agent.record.isEmpty, let fp = agent.fp, !fp.isEmpty else { return nil }
+            guard let fp = agent.fp, !fp.isEmpty else { return nil }
             self.init(server: server, session: agent.session, block: agent.block, record: agent.record, fp: fp, at: agent.at)
+            guard isNamed else { return nil }
+        }
+
+        /// Whether the record and its report tell this wait from another one.
+        public var isNamed: Bool { Self.isNamed(record: record, at: at) }
+
+        /// A record with an id is named by it. An empty id tells no two waits apart, so such a
+        /// record is named only together with its report.
+        public static func isNamed(record: String, at: String?) -> Bool {
+            !record.isEmpty || at?.isEmpty == false
         }
     }
 
@@ -170,8 +181,8 @@ public enum ActionGuard {
     /// The state of an agent at work.
     public static let working = "working"
 
-    /// True only when the agent still waits, its top record is the one the watch saw (an id
-    /// that isn't empty), and its state, kind and message are the same. `current` nil: the pane
+    /// True only when the agent still waits, its top record is the one the watch saw
+    /// (`Target.isNamed`), and its state, kind and message are the same. `current` nil: the pane
     /// has no status any more.
     ///
     /// The same words can be asked again. An action that names its report (`Target.at`) passes
@@ -180,7 +191,7 @@ public enum ActionGuard {
     /// names none comes from an older version and is checked by the words alone.
     public static func allows(_ action: WatchAction, current: Current?) -> Bool {
         guard let current, current.state == waiting else { return false }
-        guard !action.target.record.isEmpty, current.record == action.target.record else { return false }
+        guard action.target.isNamed, current.record == action.target.record else { return false }
         if let at = action.target.at, current.at != at { return false }
         return !action.target.fp.isEmpty && current.fingerprint == action.target.fp
     }
@@ -188,7 +199,8 @@ public enum ActionGuard {
     /// For an Interrupt from the app's own list, on an agent that works: true only while the same
     /// record still says it works. Its words are left out, since they change all the time. An
     /// agent that asks something meanwhile is refused: the key would turn down a question the
-    /// person has not seen. Whether it is still the same turn is the app's to know.
+    /// person has not seen. Whether it is still the same turn is the app's to know. A record
+    /// without an id is refused: a working agent has no report to name it by.
     public static func allowsWhileWorking(_ action: WatchAction, current: Current?) -> Bool {
         guard action.kind == .interrupt, let current, current.state == working else { return false }
         return !action.target.record.isEmpty && current.record == action.target.record

@@ -1,0 +1,40 @@
+{
+  "about": "What scripts/store/capture.py photographs: the app with its built-in sample computer. `args` are debug launch arguments (docs/debug-args.md). `wait` is the seconds from launch to the picture: the sample agent asks its question after about 6.",
+  "time": "9:41",
+  "devices": {
+    "iphone": { "type": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max", "runtime": "plain", "size": [1320, 2868] },
+    "ipad": { "type": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB", "runtime": "plain", "size": [2064, 2752] },
+    "duo": { "type": "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo", "runtime": "iPhone", "display": "1", "size": [1398, 2034] }
+  },
+  "captures": [
+    { "id": "iphone-question", "device": "iphone", "look": "dark", "wait": 14, "font": 17, "args": ["-sample", "web-app/filters", "-themeID", "abyssal-trench"] },
+    { "id": "iphone-agents", "device": "iphone", "look": "dark", "wait": 13, "args": ["-sample", "web-app/filters", "-showAgents", "YES", "-themeID", "abyssal-trench"] },
+    { "id": "iphone-agents-light", "device": "iphone", "look": "light", "wait": 13, "args": ["-sample", "web-app/filters", "-showAgents", "YES", "-lightThemeID", "lavender-postcard"] },
+    { "id": "iphone-answer", "device": "iphone", "look": "dark", "wait": 15, "font": 17, "args": ["-sample", "web-app/filters", "-keyboardTest", "up", "-themeID", "heliotrope-haze"] },
+    { "id": "iphone-permission", "device": "iphone", "look": "dark", "wait": 9, "font": 17, "args": ["-sample", "api/auth", "-themeID", "polar-aurora"] },
+    { "id": "iphone-terminal", "device": "iphone", "look": "light", "wait": 11, "font": 17, "args": ["-sample", "api/shell", "-keyboardTest", "up", "-lightThemeID", "glacier-mint"] },
+    { "id": "iphone-split", "device": "iphone", "look": "dark", "wait": 13, "font": 13, "turn": 90, "args": ["-sample", "web-app/dev", "-sidebar", "closed", "-focus", "none", "-keyboardTest", "rotate:landscapeLeft", "-themeID", "abyssal-trench"] },
+    { "id": "iphone-split-light", "device": "iphone", "look": "light", "wait": 13, "font": 13, "turn": 90, "args": ["-sample", "web-app/dev", "-sidebar", "closed", "-focus", "none", "-keyboardTest", "rotate:landscapeLeft", "-lightThemeID", "glacier-mint"] },
+    { "id": "iphone-goto", "device": "iphone", "look": "dark", "wait": 12, "font": 17, "args": ["-sample", "web-app/tests", "-goTo", "anything", "-goToQuery", "a", "-themeID", "velvet-dusk"] },
+    { "id": "iphone-find", "device": "iphone", "look": "dark", "wait": 14, "font": 17, "args": ["-sample", "web-app/tests", "-findScript", "up;open;type:date;prev", "-themeID", "polar-aurora"] },
+    { "id": "iphone-select", "device": "iphone", "look": "light", "wait": 13, "font": 17, "args": ["-sample", "web-app/tests", "-focus", "none", "-selectionDemo", "press:2,9;move:39,11;lift", "-lightThemeID", "lavender-postcard"] },
+    { "id": "iphone-tests-light", "device": "iphone", "look": "light", "wait": 9, "font": 17, "args": ["-sample", "web-app/tests", "-focus", "none", "-lightThemeID", "lavender-postcard"] },
+    { "id": "iphone-tests-dark", "device": "iphone", "look": "dark", "wait": 9, "font": 17, "args": ["-sample", "web-app/tests", "-focus", "none", "-themeID", "heliotrope-haze"] },
+    { "id": "iphone-widgets", "device": "iphone", "look": "dark", "wait": 12, "home": true, "args": ["-sample", "web-app/filters", "-themeID", "abyssal-trench"] },
+
+    { "id": "ipad-panes", "device": "ipad", "look": "dark", "wait": 15, "font": 14.5, "args": ["-sample", "web-app/dev", "-goTo", "commands", "-goToQuery", "Split Pane Down", "-goToRun", "1", "-typeTest", "npm test\\n", "-themeID", "abyssal-trench"] },
+    { "id": "ipad-answer", "device": "ipad", "look": "dark", "wait": 15, "font": 20, "args": ["-sample", "web-app/filters", "-sidebarMode", "agents", "-themeID", "heliotrope-haze"] },
+    { "id": "ipad-goto", "device": "ipad", "look": "dark", "wait": 12, "font": 20, "args": ["-sample", "web-app/tests", "-goTo", "anything", "-goToQuery", "a", "-themeID", "velvet-dusk"] },
+    { "id": "ipad-light", "device": "ipad", "look": "light", "wait": 9, "font": 20, "args": ["-sample", "web-app/tests", "-focus", "none", "-lightThemeID", "lavender-postcard"] },
+    { "id": "ipad-dark", "device": "ipad", "look": "dark", "wait": 9, "font": 20, "args": ["-sample", "web-app/tests", "-focus", "none", "-themeID", "heliotrope-haze"] },
+    { "id": "ipad-tabs", "device": "ipad", "look": "light", "wait": 9, "font": 17, "args": ["-sample", "web-app/dev", "-navigation", "tabs", "-focus", "none", "-lightThemeID", "glacier-mint"] },
+    { "id": "ipad-find", "device": "ipad", "look": "dark", "wait": 14, "font": 20, "args": ["-sample", "web-app/tests", "-findScript", "up;open;type:date;prev", "-themeID", "polar-aurora"] },
+
+    { "id": "duo-answer", "device": "duo", "look": "dark", "wait": 15, "font": 15, "args": ["-sample", "web-app/filters", "-keyboardTest", "up", "-themeID", "heliotrope-haze"] },
+    { "id": "duo-agents", "device": "duo", "look": "dark", "wait": 13, "font": 15, "args": ["-sample", "web-app/filters", "-sidebar", "open", "-sidebarMode", "agents", "-themeID", "abyssal-trench"] },
+    { "id": "duo-log", "device": "duo", "look": "light", "wait": 9, "font": 15, "args": ["-sample", "web-app/dev", "-focus", "none", "-lightThemeID", "glacier-mint"] },
+    { "id": "duo-tent", "device": "duo", "look": "dark", "wait": 16, "turn": 90, "args": ["-sample", "web-app/filters", "-focus", "none", "-keyboardTest", "rotate:landscapeLeft", "-simulateTent", "90", "-themeID", "abyssal-trench"] },
+    { "id": "duo-open-panes", "device": "ipad", "window": [951, 669], "look": "dark", "wait": 9, "font": 15, "args": ["-sample", "web-app/dev", "-focus", "none", "-simulateDuo", "unfolded", "-simulateDuoPlain", "YES", "-sidebar", "closed", "-themeID", "abyssal-trench"] },
+    { "id": "duo-open-sidebar", "device": "ipad", "window": [951, 669], "look": "light", "wait": 15, "font": 15, "args": ["-sample", "web-app/filters", "-focus", "none", "-simulateDuo", "unfolded", "-simulateDuoPlain", "YES", "-sidebar", "open", "-sidebarMode", "agents", "-lightThemeID", "lavender-postcard"] }
+  ]
+}

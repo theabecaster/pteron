@@ -69,11 +69,11 @@ final class PageMarkupTests: XCTestCase {
     func testARotationOnlyScalesTheBoard() throws {
         let screen = PageMarkup(picture: picture(CGSize(width: 390, height: 700))) { _, _ in }
         screen.loadViewIfNeeded()
-        screen.canvas?.drawing = PKDrawing(strokes: [Self.line(CGPoint(x: 100, y: 100), CGPoint(x: 200, y: 100))])
+        screen.canvas.drawing = PKDrawing(strokes: [Self.line(CGPoint(x: 100, y: 100), CGPoint(x: 200, y: 100))])
         for size in [CGSize(width: 390, height: 844), CGSize(width: 844, height: 390), CGSize(width: 320, height: 480), CGSize(width: 1000, height: 800)] {
             screen.view.frame = CGRect(origin: .zero, size: size)
             screen.view.layoutIfNeeded()
-            let canvas = try XCTUnwrap(screen.canvas)
+            let canvas = screen.canvas
             XCTAssertEqual(canvas.bounds, CGRect(x: 0, y: 0, width: 390, height: 700), "the canvas keeps the picture's points")
             XCTAssertEqual(canvas.frame, screen.board.bounds)
             XCTAssertEqual(canvas.zoomScale, 1)
@@ -110,7 +110,7 @@ final class PageMarkupTests: XCTestCase {
         return condition()
     }
 
-    /// Next lets the page's bitmap and the canvas go; back from Send To both are as they were.
+    /// Next lets the page's bitmap go; back from Send To both are as they were.
     func testThePageIsSetAsideWhileSendToIsUp() async throws {
         final class Seen { var made: [Data] = [] }
         let seen = Seen(), window = try window()
@@ -122,7 +122,7 @@ final class PageMarkupTests: XCTestCase {
         }()
         screen.loadViewIfNeeded()
         window.rootViewController?.present(screen, animated: false)
-        screen.canvas?.drawing = PKDrawing(strokes: [Self.line(CGPoint(x: 40, y: 60), CGPoint(x: 120, y: 60))])
+        screen.canvas.drawing = PKDrawing(strokes: [Self.line(CGPoint(x: 40, y: 60), CGPoint(x: 120, y: 60))])
         for round in 1...2 {
             screen.makePicture()
             let made = await eventually { seen.made.count == round }
@@ -133,7 +133,7 @@ final class PageMarkupTests: XCTestCase {
             XCTAssertTrue(gone, "the page's bitmap")
             screen.resume()
             XCTAssertFalse(screen.isSetAside)
-            XCTAssertEqual(screen.canvas?.drawing.strokes.count, 1)
+            XCTAssertEqual(screen.canvas.drawing.strokes.count, 1)
             XCTAssertTrue(screen.nextButton.isEnabled && screen.undoButton.isEnabled)
         }
         for png in seen.made {
@@ -166,7 +166,7 @@ final class PageMarkupTests: XCTestCase {
         XCTAssertTrue(again, "the list is back")
         XCTAssertEqual(Notice.shared.message, Messages.agentPaneClosed)
         XCTAssertTrue(model.compose.slots.slot(for: .init(server: server.id, session: "s1", block: "near")).draft.isEmpty)
-        weak var shown = list(over: root)
+        weak let shown = list(over: root)
         shown?.pickFirst?()
         let slot = model.compose.slots.slot(for: .init(server: server.id, session: "s1", block: "far"))
         let landed = await eventually { slot.draft.files.count == 1 }
@@ -182,7 +182,7 @@ final class PageMarkupTests: XCTestCase {
         let (model, server) = try model(), window = try window(), root = try XCTUnwrap(window.rootViewController)
         let browser = PreviewBrowser(page: PreviewPage(load: try XCTUnwrap(URL(string: "http://127.0.0.1:9/")), shown: "localhost:3000"), onClose: {})
         model.ports.markup(server, block: "dev").send(MarkedPage(address: "http://localhost:3000/", png: Data([1])), root, browser)
-        weak var shown = root.presentedViewController as? DraftTargetScreen
+        weak let shown = root.presentedViewController as? DraftTargetScreen
         XCTAssertNotNil(shown)
         let up = await eventually { shown?.isBeingPresented == false }
         XCTAssertTrue(up)
@@ -191,11 +191,11 @@ final class PageMarkupTests: XCTestCase {
         XCTAssertTrue(released)
     }
 
-    func testUndoTakesTheLastStroke() throws {
+    func testUndoTakesTheLastStroke() {
         let screen = PageMarkup(picture: picture(CGSize(width: 300, height: 300))) { _, _ in }
         screen.loadViewIfNeeded()
         XCTAssertFalse(screen.undoButton.isEnabled)
-        let canvas = try XCTUnwrap(screen.canvas)
+        let canvas = screen.canvas
         canvas.drawing = PKDrawing(strokes: [Self.line(CGPoint(x: 10, y: 10), CGPoint(x: 50, y: 10)), Self.line(CGPoint(x: 10, y: 90), CGPoint(x: 50, y: 90))])
         screen.canvasViewDrawingDidChange(canvas)
         XCTAssertTrue(screen.undoButton.isEnabled)

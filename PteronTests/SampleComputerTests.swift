@@ -1,7 +1,9 @@
 import Foundation
 import GlanceModel
 @_spi(Sample) import RexKit
+import SwiftUI
 import Testing
+import UIKit
 @testable import Pteron
 
 /// The sample computer in the app (docs/architecture.md, The sample computer): never saved as a
@@ -31,6 +33,19 @@ import Testing
         }
         Issue.record("the sample computer never synced")
         throw CancellationError()
+    }
+
+    /// The sample runs no programs, so nothing offers to start one there.
+    @Test func newTaskIsNotOffered() async throws {
+        let (prefs, _) = try prefs()
+        prefs.sampleComputer = true
+        let m = model(prefs, start: true)
+        m.sceneVisible()
+        let s = try await synced(m)
+        _ = await Poll.until { s.capabilities.catalog }
+        #expect(s.capabilities.hasOption("cwd", flavor: PaneFolder.shellFlavor, host: s.capabilities.hostID))
+        #expect(!m.startsTasks)
+        #expect(prefs.taskAgents.isEmpty)
     }
 
     // MARK: Hazard 1: never saved as a computer
@@ -415,6 +430,48 @@ import Testing
     }
 
     // MARK: Watch-out: localhost links
+
+    /// What the sample's agents had done at the start is no news; one that finishes while its pane
+    /// isn't on screen gets the dot, in the sidebar and on the board as the app draws them. The
+    /// pictures go to the test host's temporary folder, as `new-results-….png`.
+    @Test func anAgentThatFinishesUnseenGetsTheDot() async throws {
+        let (prefs, _) = try prefs()
+        prefs.sampleComputer = true
+        let m = model(prefs, start: true)
+        defer { m.removeSample() }
+        m.sceneVisible()
+        let s = try await synced(m)
+        func new() -> [AgentKey] { s.agentKeys.filter { m.results.isNew($0, on: s) } }
+        try #require(await Poll.until { s.agentStatesKnown && m.results.computers[s.id] != nil ? true : nil } != nil)
+        #expect(s.agentKeys.contains { $0.state == "done" && $0.result != nil })
+        #expect(new().isEmpty)
+
+        let asks = try #require(s.agentKeys.first { $0.why == "permission" })
+        _ = try await s.control.blockCall("com.superlogical.terminal.write", session: asks.sessionID, block: asks.blockID,
+                                          args: ["data": "1"])
+        try #require(await Poll.until { new().map(\.blockID) == [asks.blockID] ? true : nil } != nil)
+        #expect(s.agentKeys.filter { $0.state == "done" }.count == 2, "the other one was done before")
+
+        #expect(BoardSource.machines([s], since: [:], results: m.results)[0].agents.filter(\.isNew).map(\.blockID) == [asks.blockID])
+
+        for (name, scheme) in [("light", ColorScheme.light), ("dark", .dark)] {
+            m.prefs.systemScheme = scheme
+            let theme = m.prefs.theme(for: scheme)
+            let sidebar = SidebarView(mode: .constant(.agents), onSelect: { _ in }).environment(m).environment(m.prefs)
+                .background(theme.chrome.sidebar)
+            let board = AgentBoardView(machines: BoardSource.machines([s], since: [:], results: m.results), theme: theme,
+                                       onOpen: { _ in }, onMore: {})
+            for (view, window) in [("sidebar", Hosted.window(sidebar)), ("board", Hosted.window(board, size: CGSize(width: 874, height: 402)))] {
+                defer { window.isHidden = true }
+                window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+                try await Task.sleep(for: .seconds(1))
+                let picture = UIGraphicsImageRenderer(bounds: window.bounds).pngData { _ in
+                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+                }
+                try picture.write(to: FileManager.default.temporaryDirectory.appendingPathComponent("new-results-\(view)-\(name).png"))
+            }
+        }
+    }
 
     /// A tapped `localhost` link in a sample pane dials nothing and leaves the app for nothing:
     /// a notice says the sample has no pages.

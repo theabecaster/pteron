@@ -90,6 +90,7 @@ pub fn actions() -> Value {
                     "device_id": {"type": "string", "description": "Short id the app also puts in its client label as \"#<id>\"."},
                     "paused": {"type": "boolean", "description": "Pause (true) or resume (false) notifications to this phone with this registration. Left out, a registration with the secret the helper already holds keeps its value and any other starts resumed."},
                     "setup_seal": {"type": "string", "description": concat!("From the ", crate::app_name!(), " setup that installed this helper: base64 of 32 bytes, made from its setup code for this registration.")},
+                    "push_version": {"type": "integer", "description": "What the phone's app can take in a push. Left out: an app from before this."},
                     "token": {"type": "string", "description": "No longer used."}
                 }
             }
@@ -1418,6 +1419,8 @@ impl Relay {
         };
         let mut d = Device::new(dev_id, &gateway, secret, env, identity);
         d.device_name = args.text("device_name");
+        // Not a number from 0: as an app that sends none.
+        d.push_version = args.get("push_version").and_then(Value::as_u64).unwrap_or(0);
         // Only a phone that confirmed this computer as its owner's own sends one; without it
         // the phone is pushed to as before. One that isn't a key is left out, never logged.
         d.presence_key = match args.str("presence_key") {
@@ -2413,7 +2416,7 @@ mod tests {
         declared.sort_unstable();
         assert_eq!(known, declared);
         let args: Vec<&str> = a[0]["args"]["properties"].as_object().unwrap().keys().map(String::as_str).collect();
-        assert_eq!(args, ["device_id", "device_name", "environment", "gateway", "paused", "push_secret", "setup_seal", "token"]);
+        assert_eq!(args, ["device_id", "device_name", "environment", "gateway", "paused", "push_secret", "push_version", "setup_seal", "token"]);
         assert_eq!(a[0]["args"]["properties"]["paused"]["type"], "boolean");
         let args: Vec<&str> = a[1]["args"]["properties"].as_object().unwrap().keys().map(String::as_str).collect();
         assert_eq!(args, ["challenge", "device_id", "setup_challenge"]);
@@ -4546,6 +4549,14 @@ mod tests {
         // An app that sends none (an old one, or a computer it doesn't count as its owner's).
         register(&r, &register_args(), ALEX).unwrap();
         assert_eq!(devices(&r)[0].presence_key, None);
+        // So does what its app can take in a push.
+        assert_eq!(devices(&r)[0].push_version, 0);
+        for (sent, kept) in [(json!(2), 2), (json!("2"), 0), (json!(-1), 0)] {
+            let mut args = register_args();
+            args["push_version"] = sent;
+            register(&r, &args, ALEX).unwrap();
+            assert_eq!(devices(&r)[0].push_version, kept);
+        }
         for bad in [json!("short"), json!(42), json!(format!("{PRESENCE_KEY}A"))] {
             let mut args = register_args();
             args["presence_key"] = bad.clone();

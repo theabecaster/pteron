@@ -333,6 +333,10 @@ Back and Forward keep the phone's own history (docs/goto.md). Why, from probes:
   `foreground.cwd` from `terminal.process`, else the first of `ancestors` with one, else
   `child.cwd` (`PaneFolder`). A `cwd` that is empty, missing, not a folder or not allowed starts
   the shell in the home folder; the call doesn't fail.
+- New Task ([new-task.md](new-task.md)) also sends `command`, the program and its arguments as a
+  list, and `interactive: true`, which runs it through the person's interactive shell, each only when
+  the schema lists it. `session.create` answers with the new tab in `initial_windows[0]`
+  (`window_id`, `block_ids`).
 - Floating layers come in the view: `layers[]` back to front, the tiled one first. A floating
   layer's `bounds` and its layout's rects are window fractions; `state: "minimized"` isn't
   drawn. An unknown `kind` is drawn as floating, an unknown `state` as normal, a null
@@ -573,8 +577,9 @@ auth). A block shows its most urgent record: blocked > error > working > done > 
 `updated_at` is when the report arrived, by the server's clock (RFC 3339, with the computer's
 offset on Windows). It is the only thing in a record that changes from one wait to the next, and it
 changes for every report, also one that says the same again. There is no revision, count or start
-time. The app keeps it for blocked records alone, as text (`ProgramStatus.reportedAt`), to tell the
-same words asked twice apart ([glance.md](glance.md), Actions from the wrist).
+time. The app keeps it as text (`ProgramStatus.reportedAt`) for blocked records, to tell the same
+words asked twice apart ([glance.md](glance.md), Actions from the wrist), and for done and error
+ones, to tell a new result from one already seen ([sidebar.md](sidebar.md), New results).
 
 ## Keymap
 

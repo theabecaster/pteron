@@ -2,7 +2,7 @@ import Foundation
 
 /// A tab action, with the title and symbol it shows everywhere it appears.
 enum TabAction: Hashable, CaseIterable {
-    case splitRight, splitDown, newTab, allTabs, unzoom, hideKeyboard, paneActions, goTo, rename, floats
+    case splitRight, splitDown, newTab, allTabs, unzoom, hideKeyboard, paneActions, goTo, rename, floats, newTask
     /// The vertical bar's first item in sidebar mode: the sidebar toggle.
     case sidebar
 
@@ -18,6 +18,7 @@ enum TabAction: Hashable, CaseIterable {
         case .goTo: "Go to Anything…"
         case .rename: "Rename Tab…"
         case .floats: "Floating Windows"
+        case .newTask: "New Task…"
         case .sidebar: "Sidebar"
         }
     }
@@ -36,6 +37,7 @@ enum TabAction: Hashable, CaseIterable {
         case .rename: "pencil"
         // Not All Tabs' square.on.square: a window over a window.
         case .floats: "macwindow.on.rectangle"
+        case .newTask: "square.and.pencil"
         case .sidebar: "sidebar.left"
         }
     }
@@ -142,9 +144,10 @@ enum TabActions {
             + tabItems(navigation, zoomed: zoomed, hidesKeyboard: hidesKeyboard, room: room)
     }
 
-    /// The Pane Actions menu's first section.
-    static let paneMenuFirstSection: [TabAction] = [.splitRight, .splitDown, .newTab, .allTabs]
+    /// The Pane Actions menu's first section. New Task shows only where it can start one
+    /// (`AppModel.startsTasks`), here and in the title menu.
+    static let paneMenuFirstSection: [TabAction] = [.splitRight, .splitDown, .newTab, .newTask, .allTabs]
 
     /// The title menu's rows after the session's tabs.
-    static let titleMenu: [TabAction] = [.allTabs, .goTo, .newTab, .rename]
+    static let titleMenu: [TabAction] = [.allTabs, .goTo, .newTab, .newTask, .rename]
 }

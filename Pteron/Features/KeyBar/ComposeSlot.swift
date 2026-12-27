@@ -5,7 +5,7 @@ import RexKit
 /// a draft outlives a parked or evicted host and goes with the pane's session or computer.
 @MainActor
 final class ComposeSlot {
-    var open = false
+    var open = false { didSet { dropDelivered() } }
     var draft = ComposeDraft() {
         didSet { if draft != oldValue { changed() } }
     }
@@ -30,6 +30,9 @@ final class ComposeSlot {
     fileprivate weak var table: ComposeSlots?
     /// Its drafts and their files are kept on disk. The sample computer's never are.
     fileprivate(set) var kept = false
+    /// The message the pane's agent was started with and has taken (`PendingTasks`), until its
+    /// copy here is dropped.
+    private var delivered: String?
 
     /// The draft's text, as typed or added.
     var text: String {
@@ -134,6 +137,19 @@ final class ComposeSlot {
         guard draft.isEmpty, let first = unsent.first else { return }
         draft = first
         unsent.removeFirst()
+    }
+
+    /// The agent has `message`: its copy goes, so it isn't sent a second time. Not while compose
+    /// is open, and never once it was edited or given a file.
+    func wasDelivered(_ message: String) {
+        delivered = message
+        dropDelivered()
+    }
+
+    private func dropDelivered() {
+        guard !open, let message = delivered else { return }
+        delivered = nil
+        if text == message, files.isEmpty { draft = ComposeDraft() }
     }
 
     /// What goes to disk, the draft first. A message that waits to leave is still unsent there.

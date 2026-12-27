@@ -41,20 +41,10 @@ extension ServerConnection {
     func folder(of block: String, in sid: String) async -> String? {
         guard capabilities.hasOption("cwd", flavor: PaneFolder.shellFlavor, host: capabilities.hostID),
               let b = blockInfo(session: sid, block: block), b.isShell, isLocal(b) else { return nil }
-        // The first of the answer and the limit counts. A call can't be taken back, so it isn't
-        // waited for (a task group would).
-        let (first, out) = AsyncStream.makeStream(of: String?.self)
-        Task {
+        return await Poll.answer(within: PaneFolder.wait) { [control] in
             let process = try? await control.blockCall("com.superlogical.terminal.process", session: sid, block: block)
-            out.yield(process.flatMap(PaneFolder.choose))
+            return process.flatMap(PaneFolder.choose)
         }
-        let limit = Task {
-            try? await Task.sleep(for: PaneFolder.wait)
-            out.yield(nil)
-        }
-        defer { limit.cancel() }
-        for await folder in first { return folder }
-        return nil
     }
 
     /// The pane a new tab starts from when none is named: the focused one of the session's active tab.

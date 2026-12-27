@@ -226,8 +226,8 @@ from a program state the user has not seen.
   (mode 1004) is told where its pane is, ahead of any held keys (`GhosttyTerminalView.sayFocus`):
   a report made before may never have arrived.
 - **A program's focus is the front pane's** (`PaneFront`, `ProgramFocus`), not the keyboard's:
-  the tab's active pane, on screen, in the app in front, with no agent board, sheet, alert, menu
-  or palette over it. It hears `CSI I` when its pane becomes the front pane and `CSI O` when it
+  the tab's active pane, on screen, in the app in front, with no agent board, sheet, full-screen
+  cover, alert, menu or palette over it. It hears `CSI I` when its pane becomes the front pane and `CSI O` when it
   stops (`TerminalHost.refreshProgramFocus`).
   - The keyboard says nothing: hiding it, a scrollback drag that puts it away, and a hardware
     keyboard's quiet hold leave the program focused. Only the cursor (solid or hollow) follows
@@ -1035,8 +1035,10 @@ and paths stay as typed. Only a tap on ✎ opens it.
   on screen, compose is open and the keyboard is owed when the pane is.
 - **A draft for one agent.** Comments from Changes ([changes.md](changes.md)) are for the agent they
   were made for (`ComposeDraft.recipient`) until the field is empty. Send checks that it is in front,
-  before a paste is asked about, after it, and in the turn each write leaves (One program). If it isn't, or that isn't known,
-  nothing is sent, the draft stays, and the notice offers Copy.
+  before a paste is asked about, after it, and in the turn each write leaves (One program). If it
+  isn't, or that isn't known, nothing is sent, the draft stays, and the notice offers Copy.
+- **New Task** puts its message here until the agent has it ([new-task.md](new-task.md)): the draft
+  then goes, unless it was edited, and never while compose is open (`ComposeSlot.wasDelivered`).
 - **Closing.** A send, ✎ again, or the handle dragged down. The handle is a 30 pt strip across the
   card's top (the compact card too), under the field's top edge but not under + or ↑
   (`ComposeDrag`). A drag starting there that goes down more than sideways is the handle's,
@@ -1967,7 +1969,7 @@ machine, so nobody scrolls a pane's history for a link (`State/ServerConnection+
     (`DraftTargetList`): the computer's agents, the likeliest first and checked (`AgentGuess`): the
     port's own pane, then the agent whose folder is the port's or nearest over or under it, then
     its tab, its session, and the tab shown last. The rows don't move while it is open. Meanwhile
-    the page is kept compressed and the marks as strokes, for a Cancel that goes back to them.
+    the page is kept compressed, for a Cancel that goes back to them.
   - A tap closes the browser, then opens that agent's pane and its Compose, with the page's address as
     the computer knows it (never the phone's or a shared one), an empty line, and the picture.
     Nothing is sent. Only the run of the agent that was listed gets it. When that ended or its pane

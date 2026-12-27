@@ -107,7 +107,7 @@ enum PortsTest {
             (top as? PreviewBrowser)?.markUp()
         case "draw":
             guard let screen = top as? PageMarkup else { return NSLog("PORTS_TEST no picture") }
-            screen.canvas?.drawing = ring(around: CGPoint(x: screen.board.bounds.midX, y: screen.board.bounds.height * 0.3))
+            screen.canvas.drawing = ring(around: CGPoint(x: screen.board.bounds.midX, y: screen.board.bounds.height * 0.3))
         case "next":
             (top as? PageMarkup)?.makePicture()
         case "pick":

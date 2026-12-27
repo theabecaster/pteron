@@ -300,6 +300,10 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// The palette lies over the pane. `PaneHostView` sets it together with `isActive` and
     /// then calls `refreshProgramFocus`, so the two changing at once are one change.
     var underPalette = false
+    /// A cover SwiftUI presents full screen lies over the pane (`AppModel.coverShown`,
+    /// `tabCovered`): nothing under it is dimmed or leaves its window, so UIKit says nothing.
+    /// `PaneHostView` sets it as it does `underPalette`.
+    var underCover = false
     /// The setup guide lies over the app (`AppModel.guide`), as `PaneHostView` last said.
     private(set) var underGuide = false
     /// The drawer is over the pane and put its keyboard away (`setUnderDrawer`).
@@ -1284,7 +1288,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     private func isFront(active: Bool, appActive: Bool) -> Bool {
         PaneFront(active: active, onScreen: !leftScreen && !isParked, appActive: appActive,
-                  underBoard: covered, underSheet: dimmed || underGuide, underPalette: underPalette).isFront
+                  underBoard: covered, underSheet: dimmed || underGuide || underCover, underPalette: underPalette).isFront
     }
 
     /// Tells the engine whether this is the front pane now; a program that asked for focus
@@ -1445,7 +1449,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     }
 
     /// UIKit dims the tint of everything under a sheet, an alert or a menu, and tells each view:
-    /// the one sign a view gets that it has been covered. A covered pane gives up the keyboard,
+    /// the one sign a view gets that it has been covered. Under SwiftUI's full-screen cover there
+    /// is none (`underCover`). A covered pane gives up the keyboard,
     /// so neither a hardware key nor the software keyboard types into it behind the cover, and
     /// takes it back when the cover goes.
     override func tintColorDidChange() {

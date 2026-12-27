@@ -60,6 +60,13 @@ final class ServerCapabilities {
     /// The connection these answers are for (`ServerConnection.connectionSerial`).
     @ObservationIgnored private(set) var serial = 0
 
+    /// The connection the latest status is from.
+    @ObservationIgnored private var statusSerial: Int?
+
+    /// The creator list was read from the server of this connection. One kept over a reconnect
+    /// may be another version's until the sync has said which process answers.
+    var isCurrent: Bool { statusSerial == serial && catalog != nil && !needsCreatorRead }
+
     /// How long a probe that gave no answer waits before it is asked again on one connection.
     static let probeRetry: TimeInterval = 60
     /// How often a probe is asked on one connection: once, and once more after `probeRetry`.
@@ -91,6 +98,7 @@ final class ServerCapabilities {
         if self.hostID != hostID { self.hostID = hostID }
         if let old = self.instance, old != instance, creators != .unknown { creators = .unknown }
         self.instance = instance
+        statusSerial = serial
         currentKey = ListKey(instance: instance, revision: revision, serial: instance == nil ? serial : nil)
     }
 

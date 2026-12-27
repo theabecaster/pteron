@@ -196,7 +196,6 @@ private struct FolderScreen: View {
         .buttonStyle(.plain)
         .disabled(!live)
         .contextMenu { menu(entry, facts: facts) }
-        .accessibilityElement(children: .ignore)
         .accessibilityLabel(BrowserCopy.rowLabel(entry))
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityActions { menu(entry, facts: facts) }

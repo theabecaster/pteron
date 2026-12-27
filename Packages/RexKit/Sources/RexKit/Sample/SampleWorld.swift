@@ -425,7 +425,7 @@ final class SampleWorld {
             process["cwd"] = SampleFiles.absolute(pane.cwd)
             return ["foreground": process]
         case "program_status":
-            return ["records": pane.status.map { [$0.record] } ?? []]
+            return ["records": pane.statusRecord.map { [$0] } ?? []]
         case "input_mode":
             // A prompt in raw mode, as zsh's line editor and an agent's input keep it.
             return ["echo": false, "canonical": false]

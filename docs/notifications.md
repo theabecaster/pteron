@@ -651,7 +651,8 @@ The app's side:
    does not apply: the helper is pinned only after it showed the run's setup proof ("Installing
    the helper from the app").
 5. It registers with `register_push`: `gateway`, `push_secret` (that server's), `environment`
-   (`sandbox` for debug builds, `production` for TestFlight), `device_name`, `device_id`, and
+   (`sandbox` for debug builds, `production` for TestFlight), `device_name`, `device_id`,
+   `push_version` (what this app can take in a push, `PushRegistration.version`), and
    `paused` false. The reply carries `helper_version`. Only the registration that completes an
    install from the app adds `setup_seal` (`SetupSeal`). Only a computer confirmed as the
    person's own gets `presence_key` ("Whose computer"); every other registration leaves it out,
@@ -688,7 +689,8 @@ Seen ids are kept in `seen_devices.json`, so it is once per phone.
 
 Pushes carry `server` (the Tailscale URL as entered in the app), `session_id`, `window_id` and
 `block_id`, so a tap can open the pane. A question's push of the category `AGENT_BLOCKED_ACT`
-also carries `record` (the id of the status record that reports the wait), `fp` (the wait's
+also carries `record` (the id of the status record that reports the wait, left out when the
+record has none), `fp` (the wait's
 fingerprint, 16 hex characters) and, from Beacon 0.10.0, `at` (the time of its newest report, as
 Rex wrote it), so an action can answer it and no other. The gateway sets the APNs topic, the
 bundle id `dev.abrahamgonzalez.rexduo`. The full payload is in Relay/README.md, step 7.
@@ -838,6 +840,11 @@ is no setting, prompt, sound or haptic for them.
   optional field (Gateway/README.md), and Beacon sends it from 0.10.0. A push from an older
   Beacon is checked by the words alone: one that outlived its question, because the next
   one's push was held or didn't arrive, can still answer the same words asked again.
+- **A record without an id.** Most agents report on the pane's root record, whose id is empty.
+  That tells no two waits apart, so only its report names it (`Target.isNamed`): with `at` the
+  wait can be answered, without it never. Beacon 0.11.0 sends such a question with `fp` and `at`
+  and no `record`, to phones that registered with `push_version` 2; an earlier Beacon sends it
+  without actions.
 - **What a tap does** (`NotificationActions`, `State/NotificationActions.swift`).
   `NotificationDelegate` hands it the response, and tells iOS the response was handled only once
   all of the following has ended, inside a background task.
