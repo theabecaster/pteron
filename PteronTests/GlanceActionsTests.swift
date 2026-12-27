@@ -481,6 +481,35 @@ import Testing
         #expect(silent.written.isEmpty)
     }
 
+    // MARK: From an agent's row
+
+    @Test func aRowsActionWorksWhereMessagesAreOffAndSharesTheirHold() async {
+        // A launch that takes nothing from the watch still takes what the person taps in the app.
+        let channel = FakeChannel()
+        let a = actions(nil, enabled: false, clock: TestClock())
+        #expect(await a.takeFromApp(Self.action(), working: false, through: channel) == .fresh(.sent))
+        #expect(await a.handle(Self.action()) == .changed)
+        // The wait was just answered from the row: the watch types nothing more, and the reverse.
+        let shared = FakeChannel()
+        let b = actions(shared, clock: TestClock())
+        #expect(await b.takeFromApp(Self.action(), working: false, through: shared) == .fresh(.sent))
+        #expect(await b.take(Self.action()) == .answered)
+        #expect(shared.written == ["\r"])
+    }
+
+    @Test func aRowsInterruptStopsAWorkingAgentButNeverAQuestionThatCameMeanwhile() async {
+        var target = Self.target
+        target.fp = "working 0.1"
+        for (state, app, result, written) in [("working", "claude", WatchActionResult.sent, ["\u{1b}"]), ("blocked", "claude", .changed, []),
+                                              ("done", "claude", .changed, []), ("working", "opencode", .changed, [])] {
+            let channel = FakeChannel()
+            channel.records = ["claude": ProgramStatus(["id": "claude", "app": app, "state": state, "msg": "Editing"])]
+            let answer = await actions(nil).takeFromApp(Self.action(.interrupt, target: target), working: true, through: channel)
+            #expect(answer == .fresh(result), "\(state) \(app)")
+            #expect(channel.written == written, "\(state) \(app)")
+        }
+    }
+
     // MARK: Against a server
 
     /// A server whose one pane waits, with every request recorded.

@@ -341,7 +341,7 @@ final class ServerEventsTests: XCTestCase {
             XCTAssertTrue(s.sharesAllOutput(session: "session:1", block: "block:v"))
             XCTAssertFalse(s.sharesAllOutput(session: "session:1", block: "block:o"))
 
-            await s.write("session:1", "block:v", "j")
+            _ = try await s.paneCall("\(Self.terminal).write", session: "session:1", block: "block:v", args: ["data": "j"])
             _ = await s.preview("session:1", "block:v")
             let none = await s.preview("session:1", "block:o")
             XCTAssertNil(none)

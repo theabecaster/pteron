@@ -47,6 +47,14 @@ enum Messages {
     /// A pane that isn't on screen, or that the user acted on a moment ago, closed.
     static let paneClosed = "That pane closed."
 
+    /// Enter or Interrupt from an agent's row: the row's report is no longer the pane's.
+    static let agentMovedOn = "Not sent. The agent has moved on."
+    /// The same, right after another one for the same wait or turn.
+    static let keyJustSent = "Not sent again. This agent got a key a moment ago."
+    static func notReached(_ name: String) -> String { "Not sent. Can't reach \(name)." }
+    /// It left and no answer came.
+    static let unconfirmed = "Couldn't confirm. Check the pane."
+
     // MARK: Files
 
     /// The camera's photo couldn't be read or put aside for sending.

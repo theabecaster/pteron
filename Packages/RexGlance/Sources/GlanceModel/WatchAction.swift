@@ -167,6 +167,8 @@ public enum ActionGuard {
 
     /// The state of an agent that waits for the person.
     public static let waiting = "blocked"
+    /// The state of an agent at work.
+    public static let working = "working"
 
     /// True only when the agent still waits, its top record is the one the watch saw (an id
     /// that isn't empty), and its state, kind and message are the same. `current` nil: the pane
@@ -181,6 +183,15 @@ public enum ActionGuard {
         guard !action.target.record.isEmpty, current.record == action.target.record else { return false }
         if let at = action.target.at, current.at != at { return false }
         return !action.target.fp.isEmpty && current.fingerprint == action.target.fp
+    }
+
+    /// For an Interrupt from the app's own list, on an agent that works: true only while the same
+    /// record still says it works. Its words are left out, since they change all the time. An
+    /// agent that asks something meanwhile is refused: the key would turn down a question the
+    /// person has not seen. Whether it is still the same turn is the app's to know.
+    public static func allowsWhileWorking(_ action: WatchAction, current: Current?) -> Bool {
+        guard action.kind == .interrupt, let current, current.state == working else { return false }
+        return !action.target.record.isEmpty && current.record == action.target.record
     }
 
     /// A short name for what an agent waits for: its state, kind and whole message. The same

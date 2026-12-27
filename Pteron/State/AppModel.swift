@@ -1315,6 +1315,28 @@ final class AppModel {
         Task { [bridge] in bridge.listen() }
     }
 
+    /// Enter or Interrupt from an agent's row, for the report its swipe showed (`RowAction`). Only
+    /// over the computer's live connection. Says why when nothing was typed.
+    func act(_ kind: WatchAction.Kind, on key: AgentKey, showing report: AgentReport, server: ServerConnection) async {
+        let block = key.blockID, serial = server.connectionSerial
+        let channel = LiveActionChannel(server) { [weak self, unowned server] in
+            RowAction.refusal(report, block: block, on: server, serial: serial, only: LaunchTab.autoOpen,
+                              onScreen: self?.isOnScreen(block, server) ?? false)
+        }
+        let target = report.target(server: server.id, session: key.sessionID, block: block)
+        let answer = await actions.takeFromApp(WatchAction(id: UUID().uuidString, kind: kind, target: target),
+                                               working: !report.waits, through: channel)
+        if let text = RowAction.notice(answer, connected: server.control.state == .connected, computer: server.config.name) {
+            Notice.shared.show(text, style: .neutral)
+        }
+    }
+
+    /// The pane is the active one of the tab on screen.
+    private func isOnScreen(_ block: String, _ server: ServerConnection) -> Bool {
+        guard let c = current, c.server === server else { return false }
+        return ActivePane.of(c.window, phone: focusedPane[c.window.id]) == block
+    }
+
     /// The way to the pane an action from the watch names. Nil: the server is not one of the
     /// app's. It starts nothing: with the app in front and the server's connection up, that
     /// connection; otherwise (the system woke the app for this) one short connection, labelled

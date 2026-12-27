@@ -350,7 +350,8 @@ counts, orders, dates and dims as they do.
 Enter and Interrupt for a waiting agent: Return (`\r`), or the key that stops the agent and keeps
 it open, typed into its pane. A question's notification on the phone has the same two actions, and they go through
 the same `GlanceActions` and the same guard: [notifications.md](notifications.md), Answering
-from a notification.
+from a notification. So do Enter and Interrupt on an agent's row in the app, which also check
+what the row showed and can interrupt an agent at work ([sidebar.md](sidebar.md), Agents mode).
 
 **What Interrupt sends** is one key, picked in one place (RexKit's `AgentInterrupt`) for the watch,
 a notification and the sidebar:
@@ -399,7 +400,7 @@ phone:  WCSessionLink ─▶ GlanceBridge ─▶ GlanceActions: read the status 
   3. types once. A write that left is never sent again, and a tap that reaches the phone twice
      is answered from memory.
 
-  A wait is answered once, whether from the watch or from a notification's action: for
+  A wait is answered once, whether from the watch, a notification's action or a row's swipe: for
   15 s after a write left for it, another action for the same wait types nothing and the
   watch hears `changed` ([notifications.md](notifications.md), Answering from a
   notification).

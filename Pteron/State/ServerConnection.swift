@@ -41,6 +41,8 @@ struct MetaTable {
         get { server.metaBox(id).value }
         nonmutating set {
             let box = server.metaBox(id)
+            // Also for metadata that reads the same: the agent may have changed state and back.
+            server.reports.set(id, AgentReport(newValue, run: server.run(id)))
             guard box.value != newValue else { return }
             let old = box.value
             box.value = newValue
@@ -262,6 +264,12 @@ final class ServerConnection: Identifiable {
     /// How often each pane's records were heard or read, so an action can tell that they changed
     /// and changed back (`LiveActionChannel`).
     @ObservationIgnored private(set) var statusNews: [String: Int] = [:]
+    /// What each agent's row reports now, for its swipe's buttons (`AgentReport`). Its own table,
+    /// written in the same turn as `meta`: the Agents list reads it for every row, and a title or
+    /// a progress line writes nothing here.
+    @ObservationIgnored let reports = BlockBoxTable<AgentReport>()
+    /// How often each pane was seen to change state (`AgentReport.Run`).
+    @ObservationIgnored private var stateChanges: [String: Int] = [:]
     /// Counts what makes the agent states stale, so a sync that began before the latest one
     /// doesn't call them current.
     @ObservationIgnored private var agentsStale = 0
@@ -512,6 +520,19 @@ final class ServerConnection: Identifiable {
         pendingMeta[id] ?? metaBoxes[id]?.value
     }
 
+    fileprivate func run(_ id: String) -> AgentReport.Run {
+        AgentReport.Run(seen: stateChanges[id] ?? 0, missed: agentsStale)
+    }
+
+    /// The pane's report as last heard, which its row may not show yet.
+    func newestReport(_ id: String) -> AgentReport? { AgentReport(currentMeta(id), run: run(id)) }
+
+    /// A change of the pane's states may have been missed: what its row offered no longer stands.
+    func stateMayHaveChanged(_ id: String) {
+        stateChanges[id, default: 0] += 1
+        reports.set(id, AgentReport(metaBoxes[id]?.value, run: run(id)))
+    }
+
     fileprivate func metaBox(_ id: String) -> BlockMetaBox {
         if let b = metaBoxes[id] { return b }
         let b = BlockMetaBox()
@@ -592,6 +613,7 @@ final class ServerConnection: Identifiable {
         switch st {
         case .connected:
             connectionSerial += 1
+            agentsWentStale()
             // Nothing reads the bars back, and reports from before may be stale.
             resetProgress()
             resetPorts()
@@ -1082,6 +1104,7 @@ final class ServerConnection: Identifiable {
     func agentsWentStale() {
         agentsStale += 1
         agentsCurrent = false
+        for (id, box) in metaBoxes { reports.set(id, AgentReport(box.value, run: run(id))) }
     }
 
     /// Every agent's state has been read. `agentKeys` is brought up to date now, not a turn
@@ -1306,6 +1329,7 @@ final class ServerConnection: Identifiable {
     /// A pane's records were heard or read.
     func statusesChanged(_ bid: String, from before: BlockMeta, to m: BlockMeta) {
         statusNews[bid, default: 0] += 1
+        if before.statuses.mapValues(\.state) != m.statuses.mapValues(\.state) { stateChanges[bid, default: 0] += 1 }
         let top = GlanceSource.current(m)
         if top?.state == ActionGuard.waiting, top != GlanceSource.current(before) { waitReported?() }
     }
@@ -1598,13 +1622,6 @@ final class ServerConnection: Identifiable {
                 "session_id": sid, "direction": direction, "before_block_id": before, "after_block_id": after,
                 "ratio": min(max(ratio, 0.05), 0.95),
             ])
-        }
-    }
-
-    /// Types text into a pane. Escape sequences work: "\u{1b}" is Esc, "\r" is Enter.
-    func write(_ sid: String, _ bid: String, _ text: String) async {
-        await act("send to the pane", session: nil) {
-            try await self.paneCall("com.superlogical.terminal.write", session: sid, block: bid, args: ["data": text])
         }
     }
 
