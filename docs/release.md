@@ -1,7 +1,8 @@
 # Release
 
-Device builds and TestFlight uploads run on a build Mac over ssh, because signing needs its unlocked
-GUI keychain. Run these only when asked: they install on a real phone or upload to App Store Connect.
+TestFlight uploads run on GitHub's machines (TestFlight, below). Device builds, and an upload by hand,
+run on a build Mac over ssh, because signing needs its unlocked GUI keychain. Run these only when
+asked: they install on a real phone or upload to App Store Connect.
 
 The scripts default to the maintainer's setup. Point them at yours with `PTERON_BUILD_HOST` (the
 build Mac's ssh host), `PTERON_DEVICE` (the phone's UDID), and `ASC_KEY_ID` and `ASC_KEY` (the App
@@ -11,8 +12,8 @@ Store Connect key). The scripts' file names still say `macdesk`; any build Mac w
   it), team `R2PVQ496X7`, automatic signing. Display name "Pteron" (`CFBundleDisplayName`, from
   `APP_DISPLAY_NAME` in project.yml), product `Pteron.app`.
 - The build number is passed as `CURRENT_PROJECT_VERSION`; it must be higher than the last upload.
-- The project is generated and the build Mac needs no XcodeGen, so every flow generates it
-  locally and copies the result.
+- The project is generated and the build Mac needs no XcodeGen, so every flow through it generates
+  the project locally and copies the result. GitHub's machine generates its own.
 
 ## Copying the tree to the build Mac
 
@@ -72,7 +73,7 @@ and exits 1.
 
 ## TestFlight
 
-**Pushing to `dev` ships it.** When CI's three test jobs pass, `ci.yml` runs
+**Pushing to `dev` ships it.** When all of CI's test jobs pass, `ci.yml` runs
 `.github/workflows/testflight.yml`: it archives and uploads `dev`, sets the notes, submits the
 build to Beta App Review and adds it to the testers' group when Apple approves it. The latest
 build is always the latest commit of `dev` that passed.
@@ -85,10 +86,10 @@ build is always the latest commit of `dev` that passed.
   of a version that is out.
 - The build number is the date and time in New York. By hand:
   `gh workflow run testflight.yml --ref dev`.
-- It signs with the App Store Connect API key, held in the secrets of the repository's
+- It talks to App Store Connect with an API key, held in the secrets of the repository's
   `testflight` environment. GitHub gives them to runs on dev only, so pull requests, forks and
   other branches never reach the key. Nothing prints it, and the runner deletes it.
-- It archives with one lasting certificate (below). No upload makes or revokes one.
+- It archives with one lasting certificate (below) instead of making one for every upload.
 
 ### The signing certificate
 
@@ -108,7 +109,8 @@ for the App Store through Apple's cloud signing. On a machine without a valid de
 - **What stops a run before the archive:** the certificate is missing, expired, or Apple no longer
   lists it. From 30 days before the end each run warns.
 - **What stops it before the upload:** the archive is signed with another certificate, or xcodebuild
-  made one of its own (`== CERTIFICATE_FAILED`). The log also has the account's number of
+  made one of its own (`== CERTIFICATE_FAILED`). This is noticed, not prevented: automatic signing
+  may make one when it doesn't accept ours, and that one is then revoked by hand. The log also has the account's number of
   certificates before and after, as a number.
 
 **Renew it** (once a year, when the warning comes). Work in a new folder under `umask 077`:
@@ -117,9 +119,10 @@ for the App Store through Apple's cloud signing. On a machine without a valid de
    -subj "/CN=Pteron CI"`.
 2. Create the certificate: `POST /v1/certificates` with `certificateType` `DEVELOPMENT` and the
    request as `csrContent` (`scripts/asc.mjs`), or in the developer portal under Certificates → "+" →
-   Apple Development. Save it as `cert.pem`.
+   Apple Development. The portal's download, and `certificateContent` once decoded from base64, are
+   DER: `openssl x509 -inform DER -in cert.cer -out cert.pem`.
 3. Pack both, with Apple's intermediate certificate that issued it (apple.com/certificateauthority),
-   under a long random password: `/usr/bin/openssl pkcs12 -export -inkey key.pem -in cert.pem
+   under a long random password (`openssl rand -hex 32 > password`): `/usr/bin/openssl pkcs12 -export -inkey key.pem -in cert.pem
    -certfile intermediate.pem -passout file:password -out cert.p12`.
 4. Replace both secrets from standard input: `base64 < cert.p12 | gh secret set SIGNING_CERT_P12
    --env testflight` and `tr -d '\n' < password | gh secret set SIGNING_CERT_PASSWORD --env testflight`.

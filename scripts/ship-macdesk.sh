@@ -47,7 +47,7 @@ scripts/check-symbols.sh build/Pteron.xcarchive || { echo "== SYMBOLS_FAILED"; e
 # The export takes the entitlements from the archive, and would leave out a missing one silently.
 scripts/check-entitlements.sh build/Pteron.xcarchive || { echo "== ENTITLEMENTS_FAILED"; exit 1; }
 # With the API key, xcodebuild may make a certificate when it doesn't accept the one it was given.
-if (( $#AUTH )); then
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then
   scripts/ci-certificate.sh check build/Pteron.xcarchive || { echo "== CERTIFICATE_FAILED"; exit 1; }
 fi
 cat > build/ExportOptions.plist <<P

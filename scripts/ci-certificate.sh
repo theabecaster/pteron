@@ -69,18 +69,22 @@ apple)
 check)
   APP=${2:?usage: ci-certificate.sh check <archive>}/Products/Applications
   OURS=$(sha1 -in "$DIR/cert.pem"); [[ -n $OURS ]] || exit 1
-  OTHERS=$(security find-certificate -a -Z -c "Apple Development" | sed -n 's/^SHA-1 hash: //p' | sort -u | grep -vix "$OURS")
+  # The search finds ours at least; one that finds nothing has failed.
+  ALL=$(security find-certificate -a -Z -c "Apple Development" | sed -n 's/^SHA-1 hash: //p' | sort -u) && [[ -n $ALL ]] || fail "The certificates on this machine could not be read; nothing is uploaded"
+  OTHERS=$(print -r -- "$ALL" | grep -vix "$OURS")
   [[ -z $OTHERS ]] || fail "xcodebuild made a development certificate of its own; nothing is uploaded"
   n=0
   for bundle in "$APP"/**/*.(app|appex)(N/); do
-    rm -f "$DIR"/leaf*; codesign -d --extract-certificates="$DIR/leaf" "$bundle" 2>/dev/null
+    rm -f "$DIR"/leaf*(N); codesign -d --extract-certificates="$DIR/leaf" "$bundle" 2>/dev/null
     [[ -f $DIR/leaf0 && $(sha1 -inform DER -in "$DIR/leaf0") == $OURS ]] || fail "${bundle:t} is not signed with the signing certificate; nothing is uploaded"
     n=$((n+1))
   done
   (( n > 0 )) || fail "no app in $2"
   echo "ok: $n bundles signed with the signing certificate, no other on this machine" ;;
 remove)
-  [[ ! -f $KEYCHAIN ]] || security delete-keychain "$KEYCHAIN"
-  rm -rf "$DIR" ;;
+  rc=0
+  [[ ! -f $KEYCHAIN ]] || security delete-keychain "$KEYCHAIN" || rc=1
+  rm -rf "$DIR" || rc=1
+  exit $rc ;;
 *) echo "usage: scripts/ci-certificate.sh import | apple | check <archive> | remove" >&2; exit 2 ;;
 esac

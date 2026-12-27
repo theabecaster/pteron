@@ -101,8 +101,10 @@ jobs:
           rc=0; zsh scripts/ship-macdesk.sh "$BUILD" || rc=$?
           cat build/ship.log 2>/dev/null || true
           exit $rc
+      # Only says so: the build may be uploaded already, and must still reach the testers.
       - name: Certificates at Apple after
         if: always() && steps.before.outcome == 'success'
+        continue-on-error: true
         env: *asc
         run: *count
       - name: Remove the signing certificate
