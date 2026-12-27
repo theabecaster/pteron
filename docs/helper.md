@@ -354,6 +354,15 @@ failed, never what an agent or a notification said, and only your own account ca
 A phone can ask for notifications without names and words. Beacon then sends the gateway only that an
 agent needs you or finished, and which pane to open.
 
+## Reading an agent's last answer
+
+A phone can ask Beacon for the answer an agent finished with, once it was allowed on that computer. Allow in
+the app opens a tab there for a moment, which hands Beacon a code from the phone. Beacon then reads an answer
+only when that phone asks for it, sends it to that phone through Rex, and neither keeps it nor logs it. The
+gateway has no part in it. To take it back: Settings → Notifications, the computer's menu, **Agent Access…**.
+Removing Beacon, or the computer from the app, ends it too. How the app does it:
+[last-answer.md](last-answer.md).
+
 ## Keeping the computer awake
 
 From 0.12.0 Beacon can keep its computer from going to sleep by itself while an agent works. It is

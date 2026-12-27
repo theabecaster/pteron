@@ -304,6 +304,10 @@ Most of these type into, resize or act on the pane on screen: run those only wit
   `-findScriptEvery <s>` spaces the steps. `-findHandover spacer` tries the fallback hand-over,
   `-findHandover nil` the variant with no accessory on the find field (it lost the keyboard in the
   simulator), `-findCarriesCommands YES` the field carrying app commands itself (`FindHandover`).
+- `-answerDemo <state>`: opens Last Answer over the tab on screen with a made-up answer, with nothing
+  asked of any computer: `text`, `cut` (its end left out), `ask` (the question; Allow works, and is
+  followed by the sentence about the next answer), `failed` or `moved`. For example
+  `-sample web-app/filters -answerDemo text`.
 - `-changesDemo '<step>;<step>…'`: every terminal pane has Changes, with made-up replies in the
   Beacon's place, and the steps run in the active pane (`Features/Changes/ChangesDemo.swift` lists
   them): `-sample web-app/filters -changesDemo 'open;file:2;select:5-6;write:Why both?;done'`.
