@@ -540,7 +540,9 @@ struct ComputerReadingsTests {
         w.clock.advance(by: 60)
         let looks = push.readings.looks[studio] ?? 0, proofs = c.count("helper_identity")
         #expect(await !push.readings.read(studio))
-        #expect(push.readings.keepAwake(studio) == nil && push.readings.looks[studio] == looks + 1, "an open page asks again")
+        // With notifications off the new one is asked at once, so its answer may be here already.
+        #expect(push.readings.keepAwake(studio)?.on != false, "what the one that left said is gone")
+        #expect(push.readings.looks[studio] == looks + 1, "an open page asks again")
         push.readComputers([studio])
         await w.eventually { push.readings.keepAwake(self.studio)?.on == true }
         #expect(push.readings.keepAwake(studio)?.on == true && c.count("helper_identity") == proofs + 1, "it proved its key first")
