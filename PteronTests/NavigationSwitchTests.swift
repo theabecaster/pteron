@@ -221,36 +221,21 @@ final class NavigationSwitchTests: XCTestCase {
         return host.convert(host.bounds, to: window).minX
     }
 
-    /// What each step on a window redraws, in both navigation styles.
-    func testWhatAWindowsStateRedraws() async throws {
-        for style in [NavigationStyle.sidebar, .tabs] {
-            prefs.navigation = style
-            let (model, s) = model()
-            let shown = model.front
-            shown.selection = Selection(serverID: s.id, sessionID: "work", windowID: "w0")
-            showRoot(model)
-            await settle(12)
-            let steps: [(String, @MainActor () -> Void)] = [
-                ("another tab", { shown.select(s, session: "work", window: "w1") }),
-                ("back", { _ = shown.navigate(back: true) }),
-                ("a command", { shown.perform(.navigateForward) }),
-                ("the palette opens", { shown.palette.open(.anything, target: shown.palette.currentTarget()) }),
-                ("the palette closes", { shown.palette.close() }),
-                ("Settings opens", { shown.showSettings = true }),
-                ("Settings closes", { shown.showSettings = false }),
-            ]
-            for (name, step) in steps {
-                let before = RenderCount.Counter.allCases.map(RenderCount.value)
-                step()
-                await settle(12)
-                // What animates in settles.
-                try await Task.sleep(for: .milliseconds(400))
-                let runs = zip(RenderCount.Counter.allCases, before).compactMap { c, n in
-                    RenderCount.value(c) > n ? "\(c.rawValue)=\(RenderCount.value(c) - n)" : nil
-                }
-                NSLog("WINDOW_REDRAWS %@ %@: %@", style.rawValue, name, runs.joined(separator: " "))
-            }
-        }
+    /// The palette opens over a pane on screen. The pane says it is covered inside SwiftUI's
+    /// update of its view; written to observed state right there, that update never ended.
+    func testThePaletteOpensOverAPaneOnScreen() async throws {
+        let (model, s) = model()
+        model.front.selection = Selection(serverID: s.id, sessionID: "work", windowID: "w0")
+        showRoot(model)
+        await settle(12)
+        XCTAssertFalse(model.awake.inView.isEmpty, "the pane is in view")
+        model.front.palette.open(.anything, target: model.front.palette.currentTarget())
+        await settle(12)
+        XCTAssertNotNil(model.front.goTo)
+        XCTAssertTrue(model.awake.inView.isEmpty, "under the palette")
+        model.front.palette.close()
+        await settle(12)
+        XCTAssertFalse(model.awake.inView.isEmpty, "back in view")
     }
 
     /// Sidebar, tabs, sidebar: nothing that happens in tab mode touches the sidebar. A tab

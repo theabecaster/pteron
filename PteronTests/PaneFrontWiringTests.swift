@@ -160,13 +160,35 @@ final class PaneFrontWiringTests: XCTestCase {
         model.front.goTo = nil
         await wait("the pane to be back after the palette") { seen() }
         pool.setCovered(true)
-        XCTAssertTrue(hidden(), "the board")
+        XCTAssertTrue(model.awake.inViewNow.isEmpty, "the board")
+        await wait("the board to hide it") { hidden() }
         pool.setCovered(false)
-        XCTAssertTrue(seen())
+        await wait("the pane to be back after the board") { seen() }
 
         // The tab was left.
         window.rootViewController = nil
         await wait("the pane to leave the screen") { hidden() }
         pool.host(for: TerminalHostPool.Key(server: server.id, session: "work", block: "b0"))?.evict()
+    }
+
+    /// A pane let go while it is out of its window, before it has stayed away, still leaves: its
+    /// host is gone and nobody could say so later.
+    func testAPaneLetGoOutOfItsWindowHasLeft() async throws {
+        let model = AppModel(prefs: prefs, connect: false)
+        let server = ServerConnection(config: ServerConfig(name: "desk", url: "https://desk-rex.tail1234.ts.net"),
+                                      prefs: prefs, notifier: model.notifier, deviceID: "a1b2c3d4")
+        model.servers.append(server)
+        let pool = TerminalHostPool()
+        let pane = PaneView(server: server, sessionID: "work", blockID: "b0", active: true, onFocus: {})
+        window.rootViewController = UIHostingController(rootView: pane.environment(model).environment(model.front).environment(prefs).environment(pool))
+        window.makeKeyAndVisible()
+        await wait("the pane to come into view") { !model.awake.inView.isEmpty }
+        let host = try XCTUnwrap(pool.host(for: TerminalHostPool.Key(server: server.id, session: "work", block: "b0")))
+        host.removeFromSuperview()
+        XCTAssertFalse(model.awake.inViewNow.isEmpty, "a fold does this too")
+        host.evict()
+        XCTAssertTrue(model.awake.inViewNow.isEmpty)
+        await wait("the views to hear of it") { model.awake.inView.isEmpty }
+        window.rootViewController = nil
     }
 }
