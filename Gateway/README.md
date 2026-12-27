@@ -129,14 +129,14 @@ field is a string, and a field that is not in this table is refused with `400`:
 |---|---|---|
 | `aps.alert.title`, `aps.alert.body` | required | 120 and 1000 characters |
 | `aps.alert.subtitle` | optional | 256 characters |
-| `aps.category` | `AGENT_BLOCKED`, `AGENT_BLOCKED_ACT`, `AGENT_DONE` or `NOTICE` | |
+| `aps.category` | `AGENT_BLOCKED`, `AGENT_BLOCKED_ACT`, `AGENT_DONE`, `AGENT_DONE_ACT` or `NOTICE` | |
 | `aps.interruption-level` | `passive`, `active` or `time-sensitive` | |
 | `aps.thread-id` | the pane's id | 256 characters |
 | `aps.sound` | `default` | |
 | `server` | the Rex server's address | 512 characters |
 | `session_id`, `window_id`, `block_id` | ids the app opens | 256 characters each |
-| `record` | optional: the id of the status record a question is about | 1 to 128 characters, none a control character |
-| `fp` | optional: the fingerprint of that wait | exactly 16 lowercase hex characters |
+| `record` | optional: the id of the status record a question or a finish is about | 1 to 128 characters, none a control character |
+| `fp` | optional: the fingerprint of that report | exactly 16 lowercase hex characters |
 | `at` | optional: the time of that report (`updated_at`), as Rex wrote it | an RFC 3339 time with `T`, up to 9 fraction digits, and `Z` or an offset, so at most 35 characters |
 
 `record` and `fp` come with the category `AGENT_BLOCKED_ACT`, on which the app offers Enter and
@@ -145,6 +145,10 @@ their form. A helper from before them sends neither and the category `AGENT_BLOC
 stays valid. `at` lets the app tell the same words asked again from the first time; a helper that
 doesn't know it leaves it out, and its pushes stay valid too. The app only compares the text, so
 the gateway checks its form and not whether the date exists.
+
+`AGENT_DONE_ACT` is a finished agent whose push names its report with `fp`, `at` and, when the
+record has an id, `record`, so the app can offer Reply. A helper from before it sends `AGENT_DONE`
+with none of the three, which stays valid.
 
 It reaches Apple as `JSON.stringify` of the parsed `payload`: same keys, order and values,
 compact, which is what the helper sends. The 4096-byte limit applies to that text.

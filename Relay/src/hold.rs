@@ -300,11 +300,6 @@ impl Holds {
                 Verdict::Park
             }
             PushCategory::Done => {
-                // The agent finished: a question of the same record that was held is moot.
-                if let Some(i) = held.filter(|&i| self.parked[i].record() == record(intent)) {
-                    self.parked.remove(i);
-                    self.save_parked();
-                }
                 // The phone shows this pane's question: the done replaces it, at a desk or not,
                 // and is never held, so no stale question stays on the phone.
                 match self.delivered.iter().find(|e| e.is(device_id, b)) {
@@ -502,14 +497,16 @@ impl Holds {
         self.parked.iter().find(|q| q.device_id == p.device_id && q.intent.same(&p.intent)).cloned()
     }
 
-    /// An agent of this pane reported: `tell` gives each question held for the pane the time of
-    /// the newest report of its wait (`PushPolicy::retell`). Nothing is sent for it.
+    /// Something is known anew of this pane, which is in the session `b` names: each question held
+    /// for it takes that session, and `tell` gives it the newest report of its wait
+    /// (`PushPolicy::retell`). Nothing is sent for it.
     pub fn retold(&mut self, b: &BlockRef, mut tell: impl FnMut(&mut PushIntent)) {
         let mut news = false;
         for p in self.parked.iter_mut().filter(|p| same_block(&p.intent.block, b)) {
-            let before = p.intent.at.clone();
+            let before = p.intent.clone();
+            p.intent.block.session_id = b.session_id.clone();
             tell(&mut p.intent);
-            news |= p.intent.at != before;
+            news |= p.intent != before;
         }
         if news {
             self.save_parked();
@@ -769,8 +766,11 @@ mod tests {
         let mut h = Holds::load(None);
         assert_eq!(h.decide(PHONE, &blocked("", "Which DB?"), true, at(0.0)), Verdict::Park);
         assert_eq!(h.parked().len(), 1);
-        // The agent finished while held: the phone never saw the question, and gets nothing.
+        // The agent finished while held: the phone never saw the question, and gets nothing. Its
+        // report ends the hold; the push, which may come later, takes no question with it.
         assert_eq!(h.decide(PHONE, &done(""), true, at(5.0)), Verdict::Drop("at the desk"));
+        assert_eq!(h.parked().len(), 1);
+        assert_eq!(h.moved_on(&block("block:b1"), Some("")), 1);
         assert!(h.parked().is_empty());
         assert_eq!(h.decide(PHONE, &notice(), true, at(6.0)), Verdict::Drop("at the desk"));
         // Another phone is its own.

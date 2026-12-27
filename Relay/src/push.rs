@@ -1,6 +1,6 @@
 //! Turns a push intent into the APNs payload the app reads (`server`, `session_id`,
-//! `window_id`, `block_id`, categories, thread and collapse ids, and for a question the wait
-//! it is about: `record`, `fp` and `at`).
+//! `window_id`, `block_id`, categories, thread and collapse ids, and for a question or a finish
+//! the report it is about: `record`, `fp` and `at`).
 
 use crate::policy::{is_report_time, BlockRef, PushCategory, PushIntent};
 use serde_json::{json, Value};
@@ -18,6 +18,7 @@ pub struct BlockContext {
 /// (Enter, Interrupt): the status record's id and the wait's fingerprint
 /// (`policy::fingerprint`), and the time of its newest report as Rex wrote it, which tells it
 /// from the same words asked again. The app types only while the pane still shows this wait.
+/// A finish is named the same way, for the app's Reply.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Wait {
     pub record: String,
@@ -28,6 +29,14 @@ pub struct Wait {
 /// The category of a question that names its wait. The app gives it the two actions;
 /// `AGENT_BLOCKED` has none, so a push that can't name its wait shows no button.
 pub const BLOCKED_ACT: &str = "AGENT_BLOCKED_ACT";
+
+/// The category of a finish that names its report. The app gives it Reply; `AGENT_DONE` has no
+/// action.
+pub const DONE_ACT: &str = "AGENT_DONE_ACT";
+
+/// The `push_version` from which an app takes a finish that names its report (`DONE_ACT`). An
+/// older one doesn't know the category: it would never clear such a notification.
+pub const FINISH_REPLIES: u64 = 3;
 
 /// The `push_version` from which an app takes a question whose record has no name (no
 /// `record` in its push). An older app would show actions that always fail.
@@ -49,9 +58,10 @@ impl Wait {
     /// it the app could not tell this question from the same words asked again. A Rex that
     /// gives no time at all is older, and its questions are told apart by their words alone.
     /// A pane's root record has an empty id, which tells no two questions apart: it is named
-    /// by its report's time, and without one not at all.
+    /// by its report's time, and without one not at all. The same goes for every finish: agents
+    /// finish with the same words again and again.
     pub fn of(i: &PushIntent) -> Option<Wait> {
-        if i.category != PushCategory::Blocked {
+        if i.category == PushCategory::Notice {
             return None;
         }
         let (record, fp) = (i.record_id.as_deref()?, i.fp.as_deref()?);
@@ -59,7 +69,7 @@ impl Wait {
             return None;
         }
         let identifier = record.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_:".contains(&b));
-        let named = !record.is_empty() || i.at.is_some();
+        let named = i.at.is_some() || (!record.is_empty() && i.category == PushCategory::Blocked);
         let fits = named && record.len() <= MAX_RECORD_BYTES && identifier;
         fits.then(|| Wait { record: record.into(), fp: fp.into(), at: i.at.clone() })
     }
@@ -81,7 +91,8 @@ pub struct PushMessage {
     pub session_id: String,
     pub window_id: Option<String>,
     pub block_id: String,
-    /// The wait a question is about. With it the category is `BLOCKED_ACT`.
+    /// The wait a question is about, or the report of a finish. With it the category is
+    /// `BLOCKED_ACT` or `DONE_ACT`.
     pub wait: Option<Wait>,
     /// The desks whose presence may hold this push at the gateway (`hold_if_desk`), set per
     /// phone and only on a send that may be held (`hold::SendKind::may_hold`).
@@ -99,15 +110,16 @@ impl PushMessage {
     }
 
     /// The same push without the time of the report, for a gateway from before `at`. A record
-    /// without a name is named by that time alone, so its wait goes with it.
+    /// without a name is named by that time alone, and so is a finish, so the wait goes with it.
     pub fn without_at(&self) -> PushMessage {
-        let wait = self.wait.clone().filter(|w| !w.record.is_empty()).map(|w| Wait { at: None, ..w });
+        let wait = self.wait.clone().filter(|w| !w.record.is_empty() && self.category == PushCategory::Blocked).map(|w| Wait { at: None, ..w });
         PushMessage { wait, ..self.clone() }
     }
 
     /// The push as a phone whose app registered with this `push_version` can use it.
     pub fn for_version(&self, version: u64) -> PushMessage {
-        if version < UNNAMED_RECORDS && self.wait.as_ref().is_some_and(|w| w.record.is_empty()) {
+        let unnamed = self.wait.as_ref().is_some_and(|w| w.record.is_empty());
+        if (version < UNNAMED_RECORDS && unnamed) || (version < FINISH_REPLIES && self.category == PushCategory::Done) {
             return self.without_wait();
         }
         self.clone()
@@ -119,9 +131,11 @@ impl PushMessage {
         PushMessage { wait: None, ..self.clone() }
     }
 
-    /// The category as the phone gets it: a question that names its wait has the actions.
+    /// The category as the phone gets it: a question or a finish that names its report has the
+    /// actions.
     pub fn category_name(&self) -> &'static str {
         match self.wait {
+            Some(_) if self.category == PushCategory::Done => DONE_ACT,
             Some(_) => BLOCKED_ACT,
             None => self.category.as_str(),
         }
@@ -445,7 +459,7 @@ mod tests {
     }
 
     #[test]
-    fn a_question_names_its_report_beside_the_wait_and_nothing_else_does() {
+    fn a_question_names_its_report_beside_the_wait_and_a_notice_does_not() {
         let mut i = PushIntent::new(PushCategory::Blocked, block());
         i.record_id = Some("claude".into());
         i.fp = Some(crate::policy::fingerprint("blocked", None, None));
@@ -463,7 +477,7 @@ mod tests {
         assert_eq!(m.without_at().payload(), without);
         assert!(m.without_wait().payload().get("at").is_none());
         // Without a record or a fingerprint there is no wait to name, and so no report of it.
-        for plain in [PushIntent { record_id: None, ..i.clone() }, PushIntent { fp: None, ..i.clone() }, PushIntent { category: PushCategory::Done, ..i.clone() }] {
+        for plain in [PushIntent { record_id: None, ..i.clone() }, PushIntent { fp: None, ..i.clone() }, PushIntent { category: PushCategory::Notice, ..i.clone() }] {
             let p = payload(&plain);
             assert!(p.get("at").is_none() && p.get("record").is_none() && p.get("fp").is_none());
         }
@@ -549,8 +563,8 @@ mod tests {
         assert_eq!(named.payload()["record"], "claude");
     }
 
-    /// A "finished" and a notice never name a wait, whatever their intent holds: their whole
-    /// payloads are what they were.
+    /// A "finished" without its report's time and a notice name no report: their whole payloads
+    /// are what they were.
     #[test]
     fn a_finished_agent_and_a_notice_are_unchanged() {
         let c = BlockContext { window_id: Some("window:w1".into()), tab_label: Some("api".into()), session_label: Some("work".into()), ..Default::default() };
@@ -600,6 +614,35 @@ mod tests {
             })
         );
         assert_eq!(PushMessage::test("https://rex.example.ts.net").wait, None);
+    }
+
+    /// A finish is named by its report's time, and only for an app that can answer it.
+    #[test]
+    fn a_finish_that_names_its_report_has_a_category_of_its_own() {
+        let mut i = PushIntent::new(PushCategory::Done, block());
+        i.state = Some("done".into());
+        i.record_id = Some("claude".into());
+        i.fp = Some(crate::policy::fingerprint("done", None, None));
+        let compose = |i: &PushIntent| PushMessage::compose(i, &BlockContext::default());
+        let plain = compose(&i).payload();
+        assert_eq!(plain["aps"]["category"], "AGENT_DONE");
+        i.at = Some("2026-12-26T10:00:00.123456Z".into());
+        for record in ["claude", ""] {
+            i.record_id = Some(record.into());
+            let m = compose(&i);
+            let mut p = m.for_version(FINISH_REPLIES).payload();
+            assert_eq!((&p["aps"]["category"], &p["fp"], &p["at"]), (&json!(DONE_ACT), &json!(i.fp), &json!(i.at)));
+            assert_eq!(p.get("record").and_then(Value::as_str), (!record.is_empty()).then_some(record));
+            // The rest is what it was, and all of it for an older app or gateway.
+            for key in ["record", "fp", "at"] {
+                p.as_object_mut().unwrap().remove(key);
+            }
+            p["aps"]["category"] = json!("AGENT_DONE");
+            assert_eq!(p, plain);
+            for older in [m.for_version(0), m.for_version(2), m.without_at(), m.without_wait()] {
+                assert_eq!(older.payload(), plain);
+            }
+        }
     }
 
     /// What a push says of the wait beside its title and body: the program's record id and

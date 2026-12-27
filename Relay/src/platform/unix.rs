@@ -1148,6 +1148,14 @@ pub const TAILSCALE: [&str; 3] = ["/Applications/Tailscale.app/Contents/MacOS/Ta
 #[cfg(target_os = "linux")]
 pub const TAILSCALE: [&str; 3] = ["/usr/bin/tailscale", "/usr/sbin/tailscale", "/usr/local/bin/tailscale"];
 
+/// Where git is, in the order it is looked for (changes.rs). On a Mac `/usr/bin/git` is not
+/// among them: without Apple's developer tools it is a stub that opens an install dialog.
+#[cfg(target_os = "macos")]
+pub const GIT: [&str; 4] =
+    ["/Library/Developer/CommandLineTools/usr/bin/git", "/Applications/Xcode.app/Contents/Developer/usr/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git"];
+#[cfg(target_os = "linux")]
+pub const GIT: [&str; 4] = ["/usr/bin/git", "/usr/local/bin/git", "/run/current-system/sw/bin/git", "/home/linuxbrew/.linuxbrew/bin/git"];
+
 /// The group whose members administer this computer and can act as root there, so that
 /// what only they can change is as safe as what only root can: macOS's `admin` (the system
 /// makes `/Applications` writable by it, so without this no app there could ever be run).

@@ -982,6 +982,10 @@ fn vouches_for_servers(cert: *const windows_sys::Win32::Security::Cryptography::
 /// Where the Tailscale client's command line is: where its installer puts it.
 pub const TAILSCALE: [&str; 1] = [r"C:\Program Files\Tailscale\tailscale.exe"];
 
+/// Where git is (changes.rs): nowhere yet. The tests that prove a repository can't make git
+/// run a program have not passed on Windows, so a phone is told there are no changes to read.
+pub const GIT: [&str; 0] = [];
+
 /// The real file of the program at `path`, when only an administrator could have put it there
 /// or can replace it: a file Windows runs, under the system's program folders or its own
 /// folder, which only administrators can write to as Windows sets them up. None for anything
