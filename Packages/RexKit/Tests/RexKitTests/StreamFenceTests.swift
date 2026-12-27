@@ -1062,6 +1062,49 @@ final class StreamFenceTests: XCTestCase {
         XCTAssertEqual(link.written, ["held\r"])
     }
 
+    /// The fence let it through and it left, then the connection broke before the answer: Rex
+    /// may have run it, so it is not unsent.
+    func testAHeldMessageWhoseAnswerWasLostIsUnknown() async {
+        let link = FakeLink()
+        let (s, _, _) = stream(link)
+        var ends: [TerminalStream.Delivery] = []
+        s.start()
+        await catchUp(s, link)
+        let socket = await dropAndWaitForResume(link, s)
+        s.send(Array("held".utf8), thenAlone: [0x0d], ended: { ends.append($0) })
+        link.held = ["com.superlogical.terminal.write"]
+        socket.push(FakeLink.welcome())
+        _ = await eventually { link.waitingCount == 1 }
+        link.held = []
+        link.disconnect()
+        let told = await eventually { ends == [.unknown] }
+        XCTAssertTrue(told, "\(ends)")
+        XCTAssertEqual(link.written, ["held\r"])
+    }
+
+    /// The screen changes with a message half sent: its Return is dropped, it says so itself, and
+    /// the fence doesn't say that nothing was sent.
+    func testAMessageTheFenceCutSaysThatAPartArrived() async {
+        let link = FakeLink()
+        let (s, _, _) = stream(link)
+        var ends: [TerminalStream.Delivery] = [], told: [TerminalStream.Notice] = []
+        s.onFenceNotice = { told.append($0) }
+        s.start()
+        await catchUp(s, link)
+        link.held = ["com.superlogical.terminal.write"]
+        s.send(Array("message".utf8), thenAlone: [0x0d], ended: { ends.append($0) })
+        _ = await eventually { link.waitingCount == 1 }
+        let socket = await dropAndWaitForResume(link, s)
+        link.release()
+        socket.push(FakeLink.welcome() + Array("out".utf8))
+        let ended = await eventually { ends == [.partial] }
+        XCTAssertTrue(ended, "\(ends)")
+        _ = await eventually { !s.isFenced }
+        await settle()
+        XCTAssertEqual(link.written, ["message"])
+        XCTAssertEqual(told, [])
+    }
+
     // MARK: A key that would leave in its own turn (`StreamLink.start`)
 
     /// Behind the fence no request starts, in the key's turn or later; when the fence comes

@@ -182,7 +182,7 @@ final class GlanceActions {
         case .delivered: return .sent
         case .unsent: return .unreachable
         case .refused: return .changed
-        case .unknown, nil: return .unconfirmed
+        case .unknown, .partial, nil: return .unconfirmed
         }
     }
 

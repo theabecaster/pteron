@@ -729,17 +729,17 @@ public final class TerminalStream {
         }
         fence.onStale = { [weak self] in
             guard let self, !self.inputQueue.isEmpty else { return false }
+            // The fence's notice says that nothing was sent. A message that had begun to leave
+            // says itself what became of it (`Message`).
+            let begun = self.queueHoldsBegunMessage
             self.dropQueue(ended: true)
-            return true
+            return !begun
         }
         // Held keys go out through the same queue as any typed key.
-        fence.onFlush = { [weak self] bytes in
-            self?.enqueueText(bytes)
-            self?.followHeld()
-        }
+        fence.onFlush = { [weak self] bytes in self?.enqueueHeld(bytes) }
         fence.onDiscarded = { [weak self] in
             self?.onInputDropped?()
-            self?.endHeld()
+            self?.endHeldMessage()
         }
         fence.onDropped = { [weak self] why in
             guard let self else { return }
@@ -2032,16 +2032,56 @@ public final class TerminalStream {
     //   user can see is missing and type again. So it is dropped, together with everything that
     //   was queued behind it (typed on the assumption that it had arrived), and the user is told
     //   (`onActionFailed`).
+    //
+    // A message and its Return (`send(_:thenAlone:)`) take several writes and have one fate
+    // (`Message`): once a piece of it is refused or dropped, nothing further of it is sent.
 
-    /// Each item carries the sequence number of the last input call it holds.
+    /// Each item carries the sequence number of the last input call it holds, and a text the
+    /// message it is a piece of. A message's pieces stand together in the queue and are never
+    /// joined with each other or with what is typed around them.
     private enum InputItem {
-        case text(String, through: Int)
+        case text(String, through: Int, of: Message?)
         case work(Work, through: Int)
 
         var through: Int {
             switch self {
-            case .text(_, let t), .work(_, let t): return t
+            case .text(_, let t, _), .work(_, let t): return t
             }
+        }
+
+        /// The message this is a piece of.
+        var message: Message? {
+            if case .text(_, _, let message) = self { message } else { nil }
+        }
+    }
+    /// One thing to send, however many writes it takes, and who hears what became of it.
+    @MainActor
+    private final class Message {
+        private var leaving: [@MainActor () -> Void] = []
+        private var ended: [@MainActor (Delivery) -> Void] = []
+        /// The server took a piece of it.
+        var arrived = false
+        /// What was left of it was dropped while a piece was out: that piece's answer ends it.
+        var cut = false
+
+        func add(leaving: (@MainActor () -> Void)?, ended: @escaping @MainActor (Delivery) -> Void) {
+            if let leaving { self.leaving.append(leaving) }
+            self.ended.append(ended)
+        }
+
+        /// A piece is about to leave: said for the first one.
+        func leaves() {
+            let told = leaving
+            leaving = []
+            for tell in told { tell() }
+        }
+
+        /// It is over; only the first word counts. A message that stops after a piece of it
+        /// arrived was neither unsent nor refused.
+        func ends(_ delivery: Delivery) {
+            let told = ended, stopped = delivery == .unsent || delivery == .refused
+            ended = []
+            for tell in told { tell(arrived && stopped ? .partial : delivery) }
         }
     }
     /// A server call bound to a key (`client.action`, `client.key`).
@@ -2058,8 +2098,6 @@ public final class TerminalStream {
         /// Set for input that goes once or not at all (`sendOnce`): told how it ended, always,
         /// and never reported through `onActionFailed`.
         var once: (@MainActor (Delivery) -> Void)?
-        /// Belongs to the text right before it: where that text is refused, this doesn't go either.
-        var follows = false
         let run: @MainActor () async throws -> Void
     }
     private enum Fate { case unsent, refused, unknown }
@@ -2081,6 +2119,8 @@ public final class TerminalStream {
     private var flightID = 0
     /// Whether the request in flight is a write of typed text.
     private var textIsOut = false
+    /// The message whose piece left last; it is out while `inFlight`.
+    private var messageOut: Message?
     /// Counts `stop()`s. An answer for an item sent before the last one changes nothing.
     private var inputEpoch = 0
     private var inputRetryScheduled = false
@@ -2122,68 +2162,61 @@ public final class TerminalStream {
     }
 
     /// Types `bytes`, then `after` as a write of its own: it leaves once the write before it has
-    /// been answered, and is never joined with it or with what is typed later. Compose's
+    /// been answered, and is never joined with it or with what is typed around them. Compose's
     /// message and its Return, so a program reads the two apart. Behind the fence both are held
     /// together, as typed keys are, and go as one write only if the screen was exact. Returns
     /// false when they were dropped.
     ///
-    /// `ended` is told once what became of it, now or much later: `.unsent` when it was dropped
-    /// here (the fence, a queue that was emptied, a stream that stopped), so nothing of it is on
-    /// its way any more. A connection lost between the two writes ends as `.unsent` too, with
-    /// the text at the program's prompt and no Return.
+    /// The two are one message with one fate, also when `bytes` takes several writes. `leaving`
+    /// is called once, in the turn its first write leaves and before it does. `ended` is told
+    /// once what became of it, now or much later, and is the only one told: `.unsent` when it
+    /// was dropped here (the fence, a queue that was emptied, a stream that stopped) and
+    /// `.refused` when the server took none of it, `.partial` when that happened after a piece
+    /// had arrived. The rest of a message that stopped is never sent, above all not its Return,
+    /// which would answer whatever is on screen.
     @discardableResult
-    public func send(_ bytes: [UInt8], thenAlone after: [UInt8],
+    public func send(_ bytes: [UInt8], thenAlone after: [UInt8], leaving: (@MainActor () -> Void)? = nil,
                      ended: @escaping @MainActor (Delivery) -> Void = { _ in }) -> Bool {
-        guard !stopped, let tail = String(bytes: after, encoding: .utf8) else {
+        guard !stopped, let text = String(bytes: bytes, encoding: .utf8), let tail = String(bytes: after, encoding: .utf8) else {
             onInputDropped?()
             ended(.unsent)
             return false
         }
         if fence.isUp {
             // First: a fence that holds nothing any more drops it at once (`onDiscarded`).
-            heldEnds.append(ended)
-            guard send(bytes + after) else {
-                endHeld()
-                return false
-            }
-            return true
+            let message = heldMessage ?? Message()
+            message.add(leaving: leaving, ended: ended)
+            heldMessage = message
+            return send(bytes + after)
         }
-        guard send(bytes) else {
-            ended(.unsent)
-            return false
-        }
-        var work = Work(action: nil) { [link, write = writeRequest(tail)] in
-            _ = try await link.call(write.method, write.payload)
-        }
-        // Like a key: never sent twice, and no notice of its own.
-        work.once = ended
-        work.follows = true
-        enqueue(work, kind: EchoInputClassifier.boundary(after))
+        let message = Message()
+        message.add(leaving: leaving, ended: ended)
+        // Both are queued before anything leaves: the first answer may come at once.
+        if !text.isEmpty { inputQueue.append(.text(text, through: noteInput(EchoInputClassifier.classify(bytes)), of: message)) }
+        inputQueue.append(.text(tail, through: noteInput(EchoInputClassifier.boundary(after)), of: message))
+        pump(now: true)
         return true
     }
 
-    /// Who waits to hear what became of a message the fence holds (`send(_:thenAlone:ended:)`).
-    private var heldEnds: [@MainActor (Delivery) -> Void] = []
+    /// The messages the fence holds, as one: they go in one write.
+    private var heldMessage: Message?
 
     /// The fence dropped what it held.
-    private func endHeld() {
-        let ends = heldEnds
-        heldEnds = []
-        for end in ends { end(.unsent) }
+    private func endHeldMessage() {
+        let message = heldMessage
+        heldMessage = nil
+        message?.ends(.unsent)
     }
 
-    /// The fence let what it held through: whoever waits hears once the write is answered. An
-    /// item of the queue behind it that asks the server nothing, and is dropped with it.
-    private func followHeld() {
-        let ends = heldEnds
-        heldEnds = []
-        guard !ends.isEmpty else { return }
-        var work = Work(action: nil) {}
-        work.once = { delivery in for end in ends { end(delivery) } }
-        work.follows = true
-        inputQueue.append(.work(work, through: noteInput(EchoInputClassifier.action)))
-        pump()
+    /// Whether a message in the queue has a piece that arrived or is out.
+    private var queueHoldsBegunMessage: Bool {
+        inputQueue.contains { item in
+            guard let message = item.message else { return false }
+            return message.arrived || isOut(message)
+        }
     }
+
+    private func isOut(_ message: Message) -> Bool { inFlight && messageOut === message }
 
     /// Bytes for the program that describe a place or a state of the screen, not a key: a
     /// mouse or wheel report, a focus report, a tap that moves the cursor. They are right only
@@ -2195,18 +2228,21 @@ public final class TerminalStream {
         return send(bytes, report: true)
     }
 
-    /// Held keys the fence lets through: checked as UTF-8 when they were typed.
-    private func enqueueText(_ bytes: [UInt8]) {
-        guard !stopped, let text = String(bytes: bytes, encoding: .utf8) else { return }
-        append(text, through: noteInput(EchoInputClassifier.boundary(bytes)))
+    /// What the fence held and lets through: checked as UTF-8 when it was typed. With a message
+    /// in it, all of it has that message's fate.
+    private func enqueueHeld(_ bytes: [UInt8]) {
+        guard !stopped, let text = String(bytes: bytes, encoding: .utf8) else { return endHeldMessage() }
+        let message = heldMessage
+        heldMessage = nil
+        append(text, through: noteInput(EchoInputClassifier.boundary(bytes)), of: message)
     }
 
     /// `now`: typed in this turn, so it may leave in it (`pump(now:)`).
-    private func append(_ text: String, through seq: Int, now: Bool = false) {
-        if case .text(let have, _)? = inputQueue.last {
-            inputQueue[inputQueue.count - 1] = .text(have + text, through: seq)
+    private func append(_ text: String, through seq: Int, of message: Message? = nil, now: Bool = false) {
+        if message == nil, case .text(let have, _, nil)? = inputQueue.last {
+            inputQueue[inputQueue.count - 1] = .text(have + text, through: seq, of: nil)
         } else {
-            inputQueue.append(.text(text, through: seq))
+            inputQueue.append(.text(text, through: seq, of: message))
         }
         pump(now: now)
     }
@@ -2231,12 +2267,14 @@ public final class TerminalStream {
         cutFront()
         let item = inputQueue.removeFirst()
         textIsOut = if case .text = item { true } else { false }
+        messageOut = item.message
         leftThrough = item.through
         flightID += 1
         let id = flightID, epoch = inputEpoch
         if let observer = writeObserver { observer.left(through: seq(item)) }
         switch item {
-        case .text(let text, _):
+        case .text(let text, _, let message):
+            message?.leaves()
             // The round trip runs from here, so time spent waiting in the queue never counts.
             // Without a gate nothing is timed.
             let timed = echoGate.map { _ in Flight(started: echoNow(), syncMark: syncCalls?.mark) }
@@ -2301,11 +2339,11 @@ public final class TerminalStream {
     /// the piece out. The piece acknowledges no input of its own (it carries the number of what
     /// left before it): only the write that ends the text does.
     private func cutFront() {
-        guard case .text(let text, let through)? = inputQueue.first,
+        guard case .text(let text, let through, let message)? = inputQueue.first,
               let cut = WriteChunks.cut(text, budget: writeBudget) else { return }
         inputQueue.replaceSubrange(0..<1, with: [
-            .text(String(text[..<cut]), through: min(leftThrough, through)),
-            .text(String(text[cut...]), through: through),
+            .text(String(text[..<cut]), through: min(leftThrough, through), of: message),
+            .text(String(text[cut...]), through: through, of: message),
         ])
     }
 
@@ -2341,6 +2379,11 @@ public final class TerminalStream {
         if let failure, case .text = item, epoch == inputEpoch, !(current && Self.fate(of: failure) == .unsent) {
             onInputDropped?()
         }
+        if let message = item.message,
+           pieceEnded(of: message, item, failure: failure, live: current && epoch == inputEpoch) {
+            if current { pump() }
+            return
+        }
         if case .work(let work, _) = item, let once = work.once {
             // Told whatever happened since, a `stop()` too: its request did leave, or didn't.
             let delivery = Delivery(failure: failure)
@@ -2369,8 +2412,8 @@ public final class TerminalStream {
             // It never left, so it goes first again, ahead of anything typed since. Its echo
             // arrives unpredicted: the merge moves the items' sequence ranges.
             echoCleared(.unsent)
-            if case .text(let text, _) = item, case .text(let next, let through)? = inputQueue.first {
-                inputQueue[0] = .text(text + next, through: through)
+            if case .text(let text, _, nil) = item, case .text(let next, let through, nil)? = inputQueue.first {
+                inputQueue[0] = .text(text + next, through: through, of: nil)
             } else {
                 inputQueue.insert(item, at: 0)
             }
@@ -2380,11 +2423,6 @@ public final class TerminalStream {
         case .unsent, .refused:
             // Dropped: text writes go silently, so the guesses for them go too.
             echoCleared(.refused, through: seq(item))
-            // A Return must not go without its message: it would answer whatever is on screen.
-            if case .text = item, case .work(let next, _)? = inputQueue.first, next.follows {
-                inputQueue.removeFirst()
-                next.once?(.refused)
-            }
             if case .work(let work, _) = item, let action = work.action {
                 onActionFailed?(Self.unsent(failure) ? .actionNotSent(action: action, title: work.title)
                                                      : .actionRefused(action: action, title: work.title, code: Self.code(failure)))
@@ -2399,6 +2437,33 @@ public final class TerminalStream {
             }
             if current { pump() }
         }
+    }
+
+    /// A piece of `message` was answered, or failed. True when the message is over without having
+    /// arrived whole: nothing further of it is sent, and it alone says so. `live`: the piece was
+    /// the request in flight, and nobody stopped the stream since.
+    private func pieceEnded(of message: Message, _ item: InputItem, failure: Error?, live: Bool) -> Bool {
+        guard let failure else {
+            message.arrived = true
+            // The rest of it is next in the queue, unless that was dropped meanwhile.
+            if message.cut {
+                message.ends(.unsent)
+            } else if inputQueue.first?.message !== message {
+                message.ends(.delivered)
+            }
+            return false
+        }
+        let delivery = Delivery(failure: failure)
+        // It never left: it goes first again, as any text does.
+        if delivery == .unsent, live, !message.cut { return false }
+        if live {
+            var last = item
+            while let next = inputQueue.first, next.message === message { last = inputQueue.removeFirst() }
+            // Nobody knows whether it ran: what was typed behind it goes too, as for a key.
+            if delivery == .unknown { dropQueue(echo: .unknown) } else { echoCleared(.refused, through: seq(last)) }
+        }
+        message.ends(delivery)
+        return true
     }
 
     /// A palette pick that failed. One that never left is dropped, not queued for the next
@@ -2452,15 +2517,22 @@ public final class TerminalStream {
         let dropped = inputQueue
         inputQueue.removeAll()
         echoCleared(reason)
-        for case .work(let work, _) in dropped {
-            work.once?(.unsent)
-            // The fence dropped it while the stream goes on: whoever waits for it hears.
-            if ended, work.once == nil { work.ended?(false) }
+        for item in dropped {
+            switch item {
+            case .text(_, _, let message?):
+                // With a piece of it out, that piece's answer says what became of the message.
+                if isOut(message) { message.cut = true } else { message.ends(.unsent) }
+            case .text: break
+            case .work(let work, _):
+                work.once?(.unsent)
+                // The fence dropped it while the stream goes on: whoever waits for it hears.
+                if ended, work.once == nil { work.ended?(false) }
+            }
         }
         if dropped.contains(where: { if case .text = $0 { true } else { false } }) { onInputDropped?() }
     }
 
-    /// How input that goes once or not at all ended (`sendOnce`).
+    /// How input that goes once or not at all (`sendOnce`), or a message (`send(_:thenAlone:)`), ended.
     public enum Delivery: Equatable, Sendable {
         /// The server took it.
         case delivered
@@ -2470,6 +2542,9 @@ public final class TerminalStream {
         case refused
         /// It left and the connection broke before the answer: nobody knows whether it ran.
         case unknown
+        /// A message of several writes: the first ones arrived, and the rest was dropped or
+        /// refused and never goes. The program has a part of it, without its Return.
+        case partial
 
         /// From what a call threw, or nil when it answered.
         public init(failure: Error?) {
