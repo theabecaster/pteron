@@ -365,6 +365,27 @@ final class PaneCoverTests: XCTestCase {
         XCTAssertTrue(host.term.isFirstResponder)
     }
 
+    /// Compose's field had the keyboard: it gets it back after the lock, with its draft.
+    func testTheLockGivesTheKeyboardBackToCompose() async throws {
+        hardware = false
+        let host = makeHost()
+        host.isActive = true
+        host.focusKeyboard()
+        host.openCompose()
+        await settle()
+        try XCTSkipUnless(host.composeHoldsKeyboard, "the test host gave compose no keyboard")
+        host.keyBar.compose.field.text = "half a mess"
+        host.setLocked(true)
+        XCTAssertFalse(host.composeHoldsKeyboard || host.term.isFirstResponder)
+        XCTAssertFalse(host.term.canBecomeFirstResponder)
+        await settle()
+        XCTAssertFalse(host.composeHoldsKeyboard || host.term.isFirstResponder)
+        host.setLocked(false)
+        await settle()
+        XCTAssertTrue(host.composeHoldsKeyboard)
+        XCTAssertEqual(host.keyBar.compose.field.text, "half a mess")
+    }
+
     /// A pane made under the lock is locked too.
     func testAPaneMadeUnderTheLockIsLocked() {
         let pool = TerminalHostPool()

@@ -1487,12 +1487,13 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func setLocked(_ on: Bool) {
         guard on != locked else { return }
         locked = on
-        term.locked = on
+        if !on { term.locked = false }
         refreshProgramFocus()
         // The keyboard is on its way back from a sheet: it waits for the lock too.
         if on, hadKeyboard { resignedUnderCover = true }
         coverMoved(covered: dimmed || on || underGuide || drawerTookKeyboard)
-        if !on { reclaimKeyboard() }
+        // Only now: Compose's field hands its keyboard to the terminal first, which must take it.
+        if on { term.locked = true } else { reclaimKeyboard() }
     }
 
     /// The sidebar slid over the pane as a drawer with the software keyboard up, or went
