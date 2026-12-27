@@ -78,7 +78,7 @@ import Testing
         // Themes the user added, as the app sends them (`TermTheme.Interface`): gray and strong text
         // that reads on its background and is too faint at the watch's usual strength.
         let added = [("#000000", "#8f8f8f"), ("#030303", "#d16b27"), ("#6016f4", "#02f021")].map {
-            GlancePalette(appearance: "dark", bg: $0.0, fg: $0.1, accent: $0.1, ansi: GlancePalette.standardDark.ansi)
+            GlancePalette(appearance: "dark", bg: $0.0, fg: $0.1, accent: $0.1, ansi: Array(repeating: "#ffffff", count: 6))
         }
         for palette in [.standardDark] + added { check(WatchStyle(palette), palette.bg) }
     }
