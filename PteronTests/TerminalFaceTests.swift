@@ -349,18 +349,18 @@ final class TerminalFaceTests: XCTestCase {
 
     // MARK: Meslo behind another font
 
-    /// A letter the font has with a mark it lacks: CoreText would take any font, at a size that
-    /// isn't the cell's, and leave the bold out.
-    func testAClusterTheFontLacksAPartOfIsMeslos() throws {
+    /// A letter the font has with a mark it lacks: CoreText takes another font for both, and a
+    /// made-up bold still shows.
+    func testAClusterTheFontLacksAPartOfKeepsItsStyle() throws {
         try install("PteronBox-Regular")
         let r = GhosttyGlyphRasterizer(FaceSet(try face(box), px: px, scale: 3))
         for cluster in [[0x78, 0x301], [0x67, 0x333]] as [[UInt32]] {
-            XCTAssertNil(r.ownGlyph(cluster[1], style: 0).flatMap { $0.face == 0 ? $0 : nil }, "the test font has no marks")
-            for style in 0..<4 {
-                XCTAssertEqual(bytes(r.draw(cluster: cluster, style: style, cells: 1)),
-                               bytes(r.draw(text: GhosttyGlyphAtlas.text(cluster), face: r.fallbackFace(style), cells: 1)), "style \(style)")
-            }
-            XCTAssertGreaterThan(ink(r.draw(cluster: cluster, style: 1, cells: 1)), ink(r.draw(cluster: cluster, style: 0, cells: 1)))
+            XCTAssertNotEqual(r.ownGlyph(cluster[1], style: 0)?.face, 0, "the test font has no marks")
+            let drawn = (0..<4).map { r.draw(cluster: cluster, style: $0, cells: 1) }
+            XCTAssertTrue(drawn.allSatisfy(isWhole))
+            XCTAssertGreaterThan(ink(drawn[1]), ink(drawn[0]), "bold")
+            XCTAssertGreaterThan(ink(drawn[3]), ink(drawn[2]), "bold italic")
+            XCTAssertNotEqual(bytes(drawn[2]), bytes(drawn[0]), "italic")
         }
     }
 

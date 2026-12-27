@@ -236,7 +236,7 @@ What it is and when it runs: [terminal.md](terminal.md), Predicted echo. In the 
     and 1.8 times the text size, the baseline, underline and strike inside them.
   - Meslo's four faces stand behind it, scaled to the cell, for icons and other characters it
     lacks; such a glyph is scaled and moved to stay inside its cells. A letter with a mark the font
-    lacks is Meslo's as a whole. What Meslo lacks too is CoreText's choice. Box drawing, blocks, braille and Powerline are drawn by rule in any font.
+    lacks is CoreText's choice as a whole, bold and slanted like the rest. What Meslo lacks too is CoreText's choice. Box drawing, blocks, braille and Powerline are drawn by rule in any font.
   - Its ink reaches at most half a cell out of its cells: larger letters are scaled down, or a font
     with huge ones would fill the pages again and again and no frame would be drawn.
   - The faces are found and loaded once, off the main thread (`TerminalFace.find`, `FaceFamily`),

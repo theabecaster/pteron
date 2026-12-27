@@ -345,20 +345,17 @@ final class GhosttyGlyphRasterizer {
     /// a fallback font in the process loads it (hundreds of milliseconds were measured).
     func draw(text: String, face: Int, cells: Int) -> Bitmap {
         let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: lineAttributes[face]))
-        var isColor = false, isOwn = true
-        let isChosen = face < fonts.count - 4
+        var isColor = false
         for run in (CTLineGetGlyphRuns(line) as? [CTRun]) ?? [] {
             let attrs = CTRunGetAttributes(run) as NSDictionary
             if let f = attrs[kCTFontAttributeName as String] {
                 // swiftlint:disable:next force_cast
                 if CTFontGetSymbolicTraits(f as! CTFont).contains(.traitColorGlyphs) { isColor = true }
-                // swiftlint:disable:next force_cast
-                if isChosen, !CFEqual(CTFontCopyPostScriptName(f as! CTFont), CTFontCopyPostScriptName(fonts[face])) { isOwn = false }
             }
         }
-        // The chosen font lacks a part of it (an accent): all of it is drawn as with Meslo chosen,
-        // so its bold and italic are real ones. An emoji made from a letter (a keycap) too.
-        if isChosen, isColor || !isOwn { return draw(text: text, face: fallbackFace(face), cells: cells) }
+        let isChosen = face < fonts.count - 4
+        // An emoji made from a letter (a keycap) looks as it does in Meslo: never slanted.
+        if isChosen, isColor { return draw(text: text, face: fallbackFace(face), cells: cells) }
         guard let scratch = scratch(color: isColor, width: 16, height: 16) else { return Bitmap() }
         scratch.context.textMatrix = .identity
         scratch.context.textPosition = .zero
@@ -381,6 +378,9 @@ final class GhosttyGlyphRasterizer {
             dx = ((limitW - advance * scale) / 2).rounded()
         }
         var bounds = image.applying(CGAffineTransform(scaleX: scale, y: scale)).offsetBy(dx: dx, dy: dy)
+        // Also where the chosen font lacks a mark and CoreText took another for the whole cluster: it
+        // follows the face, which has no bold of its own when there is an outline, and leans with it.
+        // Not Meslo instead: its marks take room of their own, so the letter would be drawn small.
         let stroke = strokes[face]
         if stroke > 0 { bounds = bounds.insetBy(dx: -stroke / 2, dy: -stroke / 2) }
         return draw(bounds: bounds, color: isColor) { ctx in
