@@ -144,6 +144,16 @@ pub fn open_owned_private(path: &Path, user: UserId) -> Option<(File, std::fs::M
     Some((file, m))
 }
 
+/// The file at `path`, open for reading, when it is a regular file (not a link to one) that
+/// belongs to this user. Others may be able to read it: it is another program's.
+pub fn open_owned(path: &Path) -> Option<File> {
+    let named = std::fs::symlink_metadata(path).ok().filter(|m| m.file_type().is_file())?;
+    // O_NONBLOCK: a pipe that took the file's place since is not waited for.
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(if cfg!(target_os = "linux") { 0o4000 } else { 0x4 }).open(path).ok()?;
+    let m = file.metadata().ok()?;
+    (m.is_file() && (m.dev(), m.ino()) == (named.dev(), named.ino()) && m.uid() == user_id()).then_some(file)
+}
+
 /// The state file at `path` that holds a secret, open for reading. On macOS and Linux this is
 /// a plain open, as Beacon has always read these files: a link is followed, a readable file of
 /// another user's (one an administrator put there) is read, and nothing is changed. Windows
@@ -218,6 +228,19 @@ pub fn process(pid: u32) -> Option<Process> {
     // Only the process's own user (and root) can read the link.
     let exe = std::fs::read_link(dir.join("exe")).ok();
     proc_fs::process(pid, &stat, &status, exe.as_deref().and_then(Path::to_str))
+}
+
+/// When the process `pid` started, in seconds since 1970. Two processes that had the same id
+/// one after the other started at different times.
+#[cfg(target_os = "macos")]
+pub fn started(pid: u32) -> Option<f64> {
+    mac::started(pid)
+}
+
+#[cfg(target_os = "linux")]
+pub fn started(pid: u32) -> Option<f64> {
+    let stat = proc_fs::text(&std::fs::read(format!("/proc/{pid}/stat")).ok()?);
+    proc_fs::started(&stat, &std::fs::read_to_string("/proc/stat").ok()?)
 }
 
 /// The most processes of one group that are listed, and (Linux) the most processes looked
@@ -378,6 +401,15 @@ mod proc_fs {
         String::from_utf8_lossy(bytes).into_owned()
     }
 
+    /// When the process of a `stat` file started, in seconds since 1970: field 22 counts from
+    /// the start of the system, in hundredths of a second on every architecture Beacon is
+    /// built for, and `system` (`/proc/stat`) has the time of that start.
+    pub fn started(stat: &str, system: &str) -> Option<f64> {
+        let ticks: f64 = stat[stat.rfind(')')? + 1..].split_ascii_whitespace().nth(19)?.parse().ok()?;
+        let boot: f64 = system.lines().find_map(|l| l.strip_prefix("btime "))?.trim().parse().ok()?;
+        Some(boot + ticks / 100.0)
+    }
+
     /// The process group in a `stat` file.
     pub fn pgid(stat: &str) -> Option<u32> {
         stat[stat.rfind(')')? + 1..].split_ascii_whitespace().nth(2)?.parse().ok()
@@ -433,6 +465,14 @@ mod proc_fs {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn a_process_started_so_long_after_the_system() {
+            let stat = format!("42 (a (b) c) S 1 42 42 0 -1 {}250 9 9", "0 ".repeat(13));
+            assert_eq!(started(&stat, "cpu 1 2\nbtime 1000\nprocesses 5\n"), Some(1002.5));
+            assert_eq!(started(&stat, "cpu 1 2\n"), None);
+            assert_eq!(started("42 (a) S 1 42", "btime 1000\n"), None);
+        }
 
         #[test]
         fn arguments_with_a_variable_among_them_are_not_used() {
@@ -665,6 +705,19 @@ mod mac {
         start_tvusec: u64,
     }
 
+    fn info(pid: i32) -> Option<BsdInfo> {
+        // Safe: an all-zero BsdInfo is valid (integers only); the kernel fills at most `size`.
+        let mut info: BsdInfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<BsdInfo>() as i32;
+        let got = unsafe { proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, (&mut info as *mut BsdInfo).cast(), size) };
+        (got == size && info.pid == pid as u32).then_some(info)
+    }
+
+    pub fn started(pid: u32) -> Option<f64> {
+        let info = info(i32::try_from(pid).ok()?)?;
+        Some(info.start_tvsec as f64 + info.start_tvusec as f64 / 1e6)
+    }
+
     pub fn process(pid: u32) -> Option<Process> {
         let pid = i32::try_from(pid).ok()?;
         let mut path = vec![0u8; 4096];
@@ -674,13 +727,7 @@ mod mac {
             return None;
         }
         path.truncate(n as usize);
-        // Safe: an all-zero BsdInfo is valid (integers only); the kernel fills at most `size`.
-        let mut info: BsdInfo = unsafe { std::mem::zeroed() };
-        let size = std::mem::size_of::<BsdInfo>() as i32;
-        let got = unsafe { proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, (&mut info as *mut BsdInfo).cast(), size) };
-        if got != size || info.pid != pid as u32 {
-            return None;
-        }
+        let info = info(pid)?;
         let path = String::from_utf8_lossy(&path).into_owned();
         Some(Process {
             name: super::program_name(&path).to_string(),
@@ -713,6 +760,10 @@ mod mac {
             assert!(!me.name.is_empty() && me.path.ends_with(&format!("/{}", me.name)), "{me:?}");
             assert!(me.ppid > 0 && me.pgid > 0, "{me:?}");
             assert!(process(0x7fff_fff0).is_none());
+            // This test began a moment ago.
+            let (mine, now) = (started(std::process::id()).unwrap(), crate::util::now());
+            assert!(mine <= now && now - mine < 3600.0, "{mine} {now}");
+            assert!(started(0x7fff_fff0).is_none());
         }
 
         #[test]

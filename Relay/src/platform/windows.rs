@@ -467,6 +467,25 @@ pub fn check_state_dir(path: &Path) -> Result<bool, String> {
     }
 }
 
+/// The file at `path`, open for reading, when it is a regular file, not a link or another
+/// reparse point, that belongs to this user (or to the administrators, as one does that a
+/// program run by an administrator made). It is opened without following a link.
+pub fn open_owned(path: &Path) -> Option<File> {
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path).ok()?;
+    let m = file.metadata().ok().filter(|m| m.is_file())?;
+    let (mut owner, mut sd): (PSID, PSECURITY_DESCRIPTOR) = (null_mut(), null_mut());
+    // Safe: the handle is open with READ_CONTROL (read access); the owner points into the
+    // descriptor, which is freed after it is copied.
+    let read = unsafe { GetSecurityInfo(file.as_raw_handle(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &mut owner, null_mut(), null_mut(), null_mut(), &mut sd) };
+    if read != ERROR_SUCCESS {
+        return None;
+    }
+    let sd = Descriptor(sd);
+    let owner = sid_bytes(owner);
+    drop(sd);
+    refusal(m.file_attributes(), owner.as_deref(), own_sid()?, false).is_none().then_some(file)
+}
+
 /// The state file at `path` that holds a secret, open for reading, once it is this user's
 /// alone. The folder's list (`create_state_dir`) does not reach a file that carries entries
 /// of its own, and anyone may open a file by its path when its own list lets them, whatever
@@ -731,6 +750,20 @@ pub fn process(pid: u32) -> Option<Process> {
         }
     }
     Some(Process { path, name, uid, ppid, pgid: 0, sid: 0, tty_pgid: None })
+}
+
+/// When the process `pid` started, in seconds since 1970. Two processes that had the same id
+/// one after the other started at different times.
+pub fn started(pid: u32) -> Option<f64> {
+    // Safe: a plain call; the handle is closed by the OwnedHandle.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return None;
+    }
+    // Safe: OpenProcess gave a handle that nothing else owns.
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    // From 1601 to 1970, in seconds.
+    creation_time(handle.as_raw_handle()).map(|ticks| ticks as f64 / 1e7 - 11_644_473_600.0)
 }
 
 /// Windows has no process groups of the Unix kind: there is no group to list.

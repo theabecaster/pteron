@@ -22,6 +22,10 @@ are behind a listening port (`port_owner`, step 9).
 It also reads the git changes of a pane's folder for a registered phone (`git_changes`,
 `git_diff`, step 10). That runs git, and nothing the repository names.
 
+And it reads the last answer of a finished agent out of the agent's own session file, for a
+phone that someone at the computer allowed to ask (`last_answer`, step 12). The answer goes into
+the reply and nowhere else.
+
 Beacon holds no Apple key and never sees a phone's APNs token. Each phone registers with
 the push gateway (`Gateway/`), mints one secret per Beacon there, and hands that secret to the
 helper. For every event Beacon sends one `POST <gateway>/v1/push` with that phone's secret;
@@ -851,6 +855,7 @@ set `ZIG=/path/to/zig` if zig isn't on PATH). The script:
 | `run` | Run in the foreground (what the service runs). |
 | `update` | Look for a newer version and install it. `update --check` only looks. See Updates. |
 | `forget <device id>` | Remove a phone's registration, whoever registered it. Alone, `forget` lists the phones. The running Beacon notices. |
+| `allow-agents --setup-nonce-file <path>` | For Pteron: keeps the code with which the phone that made it may be allowed to read agents' answers (step 12). The file is read and removed as `install` does it. On Windows also `--setup-nonce-console`, as for `install`. |
 
 `run` takes `--dry-run` (log each push, priority, collapse id and payload, instead of sending
 it: no request goes to the gateway, and a dry run never updates; `REX_DUO_DRY_RUN=1` works too), `--verbose` (also log working/idle reports and every "no push"
@@ -942,7 +947,9 @@ What the gateway's answer to a push does:
 notifications (`private`, step 5), with who had registered it, for at most 256 phones. It is apart
 from `devices.json`, so it outlives a registration however that goes. A phone that is not listed
 gets them, unless the file could not be read once (`lost`): then it gets none until it asks for
-them. `awake.json` holds who switched on step 11 (`{"by": null}`: it is off).
+them. `awake.json` holds who switched on step 11 (`{"by": null}`: it is off). `agents.json` holds
+which phones may read agents' answers (step 12): for each its device id, who registered it, its
+public key and what it was allowed. An entry goes with the registration.
 
 A phone whose registration was removed is not left without pushes in silence: its next
 `push_presence` or `helper_status` answers `"registered": false`, and registering the refused
@@ -1183,7 +1190,8 @@ anyone else gets `false`. A `token` argument is ignored; alone it removes nothin
  "manifest_expires_at": "2027-05-16T12:00:00Z", "notices": "allowed", "linger": null,
  "os": "macOS 15.5", "devices": 2, "other_phones": 1, "last_push_at": 1794950000, "paused": false,
  "share_possible": true, "changes_possible": true, "private": false,
- "keep_awake": {"can": true, "on": true, "holding": true, "why": "working"}, "load": {"busy": false}}
+ "keep_awake": {"can": true, "on": true, "holding": true, "why": "working"}, "load": {"busy": false},
+ "agents": {"allowed": ["answers"], "answers": ["claude", "codex", "pi", "qwen-code"]}}
 ```
 
 `latest_version`, `min_version` and `checked_at` are null until Beacon has checked.
@@ -1226,6 +1234,10 @@ It is not in `status.json`.
 `changes_possible` is whether this computer has a git that Beacon knows the place of (step 10).
 A Beacon that does not send the field can't read changes. Nothing is run to find out, and it says
 nothing about a pane. It is false on Windows, where the tests of step 10 have not run yet.
+
+`agents` is what the caller's phone was allowed (step 12), and the agents whose answers this
+Beacon can read, by the `app` of their status records. An agent that is not listed is not
+supported. The field is there only for a registered phone, through a Rex server of this computer.
 
 `private` (from 0.12.0) is whether the caller's phone gets notifications without names and words
 (step 5); false when it has no registration. A Beacon that does not send the field can't leave
@@ -1918,6 +1930,78 @@ Only the sleep of a computer nobody uses is held off. The display still turns of
 lid, a low battery and a person who chooses Sleep still put the computer to sleep. Not tried yet:
 whether GNOME and KDE honor the two programs, and Windows on computers with Modern Standby.
 The log says when the switch is turned and when the hold begins and ends, and names no agent.
+
+### 12. The last answer of an agent (`allow_agents`, `revoke_agents`, `last_answer`)
+
+When an agent's turn ends, a phone may ask for the answer it ended with, as text. Beacon reads it
+from the end of the file in which the agent keeps its session. It reads only then, takes only the
+final answer (no thoughts, no tool calls, none of their output), and keeps and logs nothing of it.
+
+**Who may ask.** Any program that reaches Rex can call Beacon, and an iPhone's name and device id
+are its own word. So someone at the computer allows a phone once, and the phone then proves with a
+key of its own that it is the one (`agents/grants.rs`):
+
+1. The app makes 32 random bytes, the code, and runs `rex-duo-helper allow-agents` in a pane, with
+   the code in a private file as for `install` (step 2). The code lasts 10 minutes and is used once
+   (`agents_code.json`, mode 0600).
+2. The app makes an Ed25519 key pair, whose private half never leaves the phone, and calls
+   `allow_agents` with `{"allow": ["answers"], "key", "seal"}`. `key` is the public half (base64 of
+   32 bytes). `seal` is the base64 of HMAC-SHA256, keyed with the code's 32 bytes, over these
+   lines joined by `\n`, none at the end: `rexduo-agents-allow-v1`, the names of `allow` joined by
+   `,`, `key` as sent, the device id, Beacon's client id, the phone's client id. Result
+   `{"allowed": ["answers"]}`.
+3. `last_answer` takes `{"session", "block", "record", "at", "signature"}`. `record` is the id of the
+   status record that says `done` and `at` its `updated_at`, as Rex wrote it. `signature` is the
+   base64 Ed25519 signature over these lines: `rexduo-agents-answer-v1`, Beacon's client id, the
+   phone's client id, `session`, `block`, `id:` and `record` (`root` alone when `record` is empty),
+   `at`. Result `{"text": "…", "cut": false}`. `cut` is true when the end was left out: the text has
+   at most 64 KiB, and fits in one message of the Rex server.
+
+Both client ids are the Rex server's (`client.list`), so a request that another client saw is of no
+use to it. `revoke_agents` (no arguments) takes back everything the calling phone was allowed. So
+does the end of its registration, however it ends, and a registration by another identity. A new
+push secret of the same phone does not: the key is what was allowed. A tagged device of the
+tailnet can't be allowed.
+
+| Code | Meaning |
+|---|---|
+| `bad_request` | An argument is missing or wrong. |
+| `not_registered` | The caller is no iPhone registered with this Beacon by this identity. |
+| `not_allowed` | `allow_agents`: the seal was not made with a code from this computer that is still good. `last_answer`: this phone was not allowed, or the signature is not its key's. Both: a tagged device. |
+| `not_supported` | Beacon can't read this agent's answers. |
+| `not_available` | There is no answer that is certain to be this turn's: open the pane. Also for a Rex server behind an address. |
+| `busy` | Another answer is being read. |
+| `not_saved` | `agents.json` could not be written. |
+
+**When there is an answer.** Never on a guess (`agents/mod.rs`). All of this has to hold:
+
+- Beacon itself heard Rex tell of the turn's start (`working`) and of its end (`done` at `at`),
+  without a lost connection in between, and the record still says the same.
+- The process that Rex names for the record is this user's, runs in that pane on this computer,
+  and started before the turn.
+- That process says which session it has open: in its resume record (OSC 7577,
+  `program_resume_records`; one that Rex only worked out does not count), or Qwen Code in the file
+  `<session>.runtime.json`.
+- The session has exactly one file, in the agent's usual folder. It is a regular file of this user,
+  and neither it nor a folder on the way is a link. (The agent's own folder may be one.)
+- The newest turn in the file ended well, and its answer was written in the turn and at most 5 seconds
+  before its end. A row Beacon doesn't know, damaged or half written, ends the search. Only the
+  last 2 MiB are read.
+- After the file is read, the record, the process, its session, the registration and what the
+  phone was allowed are all as before.
+
+| Agent | `app` | Its files | Systems |
+|---|---|---|---|
+| Claude Code | `claude` | `~/.claude/projects/*/<session>.jsonl` | all |
+| Codex | `codex` | `~/.codex/sessions/*/*/*/rollout-*-<session>.jsonl` | macOS, Linux (it tells Rex of no session on Windows) |
+| Pi | `pi` | `~/.pi/agent/sessions/*/*_<session>.jsonl` | all |
+| Qwen Code | `qwen-code` | `~/.qwen/projects/*/chats/<session>.jsonl` | all |
+
+An agent with its folder elsewhere (`CLAUDE_CONFIG_DIR`, `CODEX_HOME` and the like) gets
+`not_available`. The formats of Codex, Pi and Qwen Code are in their source. Claude Code's is not
+documented, so an update of it may end its answers until Beacon follows; it can't bring a wrong
+one. OpenCode tells of a finished turn only with an experiment switched on, Crush keeps its
+sessions in a database, and the others keep no session that can be tied to a pane without a hook.
 
 ## Desk presence
 

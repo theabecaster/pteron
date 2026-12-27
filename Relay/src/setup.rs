@@ -389,7 +389,7 @@ fn held(state_dir: &Path, now: i64) -> Option<(std::fs::File, Record)> {
     record.map(|r| (lock, r))
 }
 
-fn unhex(s: &str) -> Option<Vec<u8>> {
+pub fn unhex(s: &str) -> Option<Vec<u8>> {
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
 }
 

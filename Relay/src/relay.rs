@@ -2,11 +2,13 @@
 //! agent and notification events into pushes, and serves the client actions the iOS app calls:
 //! `helper_identity`, `register_push`, `unregister_push`, `push_presence`, `set_push_paused`,
 //! `set_push_private`, `set_keep_awake`, `helper_status`, `update_helper`, `send_test`,
-//! `port_share`, `port_owner`, `git_changes`, `git_diff`.
+//! `port_share`, `port_owner`, `git_changes`, `git_diff`, `allow_agents`, `revoke_agents`,
+//! `last_answer`.
 //!
 //! Any client of the Rex server can call these actions, so each one first asks who the server
 //! says the caller is (`auth::Requester`) and what that identity may do.
 
+use crate::agents::{self, grants, Agents};
 use crate::auth::{is_device_id, Gateways, Requester};
 use crate::awake::{self, Awake};
 use crate::brand::{APP, BEACON};
@@ -62,9 +64,9 @@ fn cooldown_left(last: Option<Instant>, now: Instant) -> Option<u64> {
 }
 
 /// The actions the helper answers. Only one of these names is repeated in a log line.
-const KNOWN_ACTIONS: [&str; 14] = [
+const KNOWN_ACTIONS: [&str; 17] = [
     "register_push", "unregister_push", "push_presence", "set_push_paused", "set_push_private", "set_keep_awake", "helper_identity", "helper_status", "update_helper", "send_test", "port_share", "port_owner", "git_changes",
-    "git_diff",
+    "git_diff", "allow_agents", "revoke_agents", "last_answer",
 ];
 
 fn error(code: &str, message: &str) -> Value {
@@ -82,6 +84,7 @@ fn not_saved() -> Value {
 /// still reaches the helper, which answers it in words that app can show.
 pub fn actions() -> Value {
     let [git_changes, git_diff] = changes::declared();
+    let [allow_agents, revoke_agents, last_answer] = agents::declared();
     json!([
         {
             "name": "register_push", "kind": "client", "category": BEACON,
@@ -184,7 +187,10 @@ pub fn actions() -> Value {
             }}
         },
         git_changes,
-        git_diff
+        git_diff,
+        allow_agents,
+        revoke_agents,
+        last_answer
     ])
 }
 
@@ -303,6 +309,8 @@ pub struct Options {
     pub key: Option<HelperKey>,
     /// The state folder, where `install` leaves a setup code.
     pub state_dir: PathBuf,
+    /// The user's home folder, where the agents keep their sessions.
+    pub home: PathBuf,
     /// This computer's system as `helper_status` names it (`host::os`), read once at start.
     pub os: String,
     /// Idle time, lock, display and processes, for desk presence (`idle::System`).
@@ -383,6 +391,8 @@ pub struct Relay {
     share_allowed: bool,
     /// The git changes of a pane's folder (changes.rs).
     changes: Changes,
+    /// The agents' last answers (agents/). Its two locks are taken last, and one at a time.
+    agents: Agents,
     /// Keep Awake While Agents Work (awake.rs). Nothing else is locked while this is.
     awake: Mutex<Awake>,
     /// Asks for a look at it now (`awake_watch`).
@@ -466,6 +476,9 @@ impl Relay {
         }
         let mut policy = PushPolicy::new(o.debounce);
         policy.restore(holds.oldest_first());
+        // A phone may have been forgotten while no Beacon ran.
+        let mut grants = grants::Grants::load((!o.dry_run).then_some(o.state_dir.as_path()));
+        grants.keep(&store.devices);
         Arc::new(Relay {
             #[cfg(test)]
             no_rex_in_test: watch.iter().all(Option::is_none),
@@ -501,6 +514,7 @@ impl Relay {
             #[cfg(test)]
             shares: Shares::new(share::Net::testing()),
             changes: Changes::new(&o.state_dir),
+            agents: Agents::new(grants, o.home),
             awake: Mutex::new(Awake::load((!o.dry_run).then_some(o.state_dir.as_path()))),
             awake_look: tokio::sync::Notify::new(),
             awake_can: tokio::sync::OnceCell::new(),
@@ -532,6 +546,7 @@ impl Relay {
         // A phone that left the file since has no share any more.
         if store.sync() {
             self.shares.keep_devices(|id| store.get(id).is_some());
+            self.agents.grants.lock().unwrap().keep(&store.devices);
             // It may have been the last one of who keeps the computer awake.
             self.awake_look.notify_one();
         }
@@ -592,6 +607,7 @@ impl Relay {
         tokio::spawn(async move {
             loop {
                 crate::setup::sweep(&state_dir, now() as i64);
+                grants::sweep(&state_dir, now() as i64);
                 tokio::time::sleep(Duration::from_secs(60)).await;
             }
         });
@@ -729,6 +745,7 @@ impl Relay {
                     st.reads.clear();
                 }
                 self.agents_work(|a| a.lost(&s.key(), Moment::now()));
+                self.agents.turns.lock().unwrap().lost(&s.key());
                 if !self.stopping.load(Ordering::SeqCst) {
                     self.write_status();
                 }
@@ -1139,6 +1156,13 @@ impl Relay {
                 RelayEvent::BlockClosed(b) => a.closed(&key, &b.block_id, at),
                 RelayEvent::Notification(..) => false,
             });
+            let mut turns = self.agents.turns.lock().unwrap();
+            match &e {
+                RelayEvent::Status(b, rep) => turns.heard(&key, &b.block_id, rep),
+                RelayEvent::StatusRemoved(b, ids) => turns.removed(&key, &b.block_id, ids),
+                RelayEvent::BlockClosed(b) => turns.closed(&key, &b.block_id),
+                RelayEvent::Notification(..) => {}
+            }
         }
         let at = {
             let mut st = s.st.lock().unwrap();
@@ -1423,14 +1447,14 @@ impl Relay {
             SendResult::Gone(why) => {
                 info!("the gateway no longer has {who} ({why}); unregistering it until the phone registers again");
                 self.strikes.lock().unwrap().clear(&hash);
-                self.store().drop_secret(&d.device_id, &d.push_secret);
+                self.drop_secret(d);
                 self.shares.device_gone(&d.device_id);
                 self.awake_check();
             }
             SendResult::Unauthorized => {
                 if self.strikes.lock().unwrap().refused(&hash, t) {
                     info!("the gateway refused {who}'s secret again; unregistering it until the phone registers again");
-                    self.store().drop_secret(&d.device_id, &d.push_secret);
+                    self.drop_secret(d);
                     self.shares.device_gone(&d.device_id);
                     self.awake_check();
                 } else {
@@ -1441,6 +1465,13 @@ impl Relay {
             SendResult::Unregistered => info!("nothing sent to {who}: it is not registered with that secret any more"),
             SendResult::Limited(why, _) | SendResult::Failed(why) | SendResult::Lost(Loss { why, .. }) => info!("push to {who} failed: {why}"),
         }
+    }
+
+    /// Unregisters a phone whose secret the gateway refused. What it was allowed ends with that.
+    fn drop_secret(&self, d: &Device) {
+        let mut store = self.store();
+        store.drop_secret(&d.device_id, &d.push_secret);
+        self.agents.grants.lock().unwrap().keep(&store.devices);
     }
 
     /// Asks every connected server who's connected right now. Pushes are rare, so this stays exact.
@@ -1534,6 +1565,10 @@ impl Relay {
                 self.updater.take_command_result();
                 let mut status = self.updater.status();
                 let own = self.own_device(requester, identity);
+                if let Some(d) = own.as_ref().filter(|_| s.is_here()) {
+                    let allowed = self.agents.grants.lock().unwrap().allowed(&d.device_id, &d.owner);
+                    status["agents"] = json!({"allowed": allowed, "answers": agents::supported()});
+                }
                 status["registered"] = json!(own.is_some());
                 status["paused"] = json!(own.as_ref().is_some_and(|d| d.paused));
                 status["private"] = json!(own.is_some_and(|d| self.store().is_private(&d.device_id, &d.owner)));
@@ -1567,6 +1602,9 @@ impl Relay {
             "port_share" => self.share_port(s, args, requester, identity).await,
             "port_owner" => self.port_owner(args, requester, identity).await,
             "git_changes" | "git_diff" => self.git(s, action, args, requester, identity).await,
+            "allow_agents" => self.allow_agents(s, args, requester, identity),
+            "revoke_agents" => self.revoke_agents(requester, identity),
+            "last_answer" => self.last_answer(s, args, requester, identity).await,
             "update_helper" => self.begin_update(&who, identity).await.map(|(result, start)| {
                 after = start;
                 result
@@ -1845,6 +1883,7 @@ impl Relay {
                 self.strikes.lock().unwrap().clear(&secret_hash(&secret));
                 self.leases.lock().unwrap().forget(id);
                 self.shares.device_gone(id);
+                self.agents.grants.lock().unwrap().keep(&store.devices);
             }
             removed
         });
@@ -1963,6 +2002,91 @@ impl Relay {
         };
         let (code, message) = answer.as_ref().map_or_else(|refusal| refusal.words(), |_| ("answered", ""));
         info!("{action} from {who}: {code}");
+        answer.map_err(|_| error(code, message))
+    }
+
+    /// The requester's own phone for a request about the agents' sessions, and the two clients the
+    /// request goes between.
+    fn asks_about_agents(&self, s: &Server, action: &str, requester: &Requester, identity: &str) -> Result<(Device, String), Value> {
+        let refused = |code: &str, message: &str| {
+            info!("{action} from {}: {code}", requester.who());
+            Err(error(code, message))
+        };
+        let Some(device) = self.own_device(requester, identity) else {
+            return refused("not_registered", concat!("Only an iPhone registered with this ", crate::beacon_name!(), " can ask that."));
+        };
+        if requester.tagged {
+            return refused("not_allowed", "A tagged device of the tailnet can't be allowed this.");
+        }
+        // A server behind an address says itself who asks, and its panes may be elsewhere.
+        let helper = s.st.lock().unwrap().client_id.clone();
+        let Some(helper) = helper.filter(|_| s.is_here()) else {
+            return refused("not_available", "This isn't available for this computer.");
+        };
+        Ok((device, helper))
+    }
+
+    /// `allow_agents` (agents/grants.rs): what the holder of a code from this computer allows
+    /// the calling phone.
+    fn allow_agents(&self, s: &Server, args: &Value, requester: &Requester, identity: &str) -> Result<Value, Value> {
+        let who = requester.who();
+        let (device, helper) = self.asks_about_agents(s, "allow_agents", requester, identity)?;
+        let bad = |m: &str| Err(error("bad_request", m));
+        let allows: Option<Vec<String>> = args.get("allow").and_then(Value::as_array).map(|a| a.iter().filter_map(|n| n.as_str().map(String::from)).collect());
+        let Some(allows) = allows.filter(|a| !a.is_empty() && a.len() <= grants::NAMES.len() && a.iter().all(|n| grants::NAMES.contains(&n.as_str()))) else {
+            return bad("allow must be a list of what to allow");
+        };
+        let Some(key) = args.str("key").filter(|k| grants::is_key(k)) else { return bad("key must be the base64 of 32 bytes") };
+        let ends = grants::Ends { helper: &helper, requester: &requester.client_id };
+        let sealed = grants::seal_message(&allows, key, &device.device_id, ends);
+        if !sealed.is_some_and(|m| grants::unseal(&self.state_dir, &m, args.str("seal").unwrap_or(""), now() as i64)) {
+            info!("allow_agents from {who}: refused, not with a code from this computer");
+            return Err(error("not_allowed", "The code from this computer didn't match, or it is too old. Try again."));
+        }
+        if self.agents.grants.lock().unwrap().add(&device.device_id, identity, key, &allows).is_err() {
+            return Err(not_saved());
+        }
+        info!("{who} may now ask for: {}", allows.join(", "));
+        Ok(json!({"allowed": allows}))
+    }
+
+    /// `revoke_agents`: takes all of it back. It needs no signature: a phone that lost its key
+    /// can still end what it has.
+    fn revoke_agents(&self, requester: &Requester, identity: &str) -> Result<Value, Value> {
+        let Some(device) = self.own_device(requester, identity) else {
+            return Err(error("not_registered", concat!("Only an iPhone registered with this ", crate::beacon_name!(), " can ask that.")));
+        };
+        self.agents.grants.lock().unwrap().revoke(&device.device_id, identity).map_err(|_| not_saved())?;
+        info!("{} may not ask about the agents any more", requester.who());
+        Ok(json!({"allowed": []}))
+    }
+
+    /// `last_answer` (agents/mod.rs), for a phone that was allowed it and signs the request. The
+    /// log says that it was asked and how it ended, never a word of an agent, a session or a file.
+    async fn last_answer(&self, s: &Server, args: &Value, requester: &Requester, identity: &str) -> Result<Value, Value> {
+        let who = requester.who();
+        let (device, helper) = self.asks_about_agents(s, "last_answer", requester, identity)?;
+        let Some(ask) = agents::Ask::parse(args) else { return Err(error("bad_request", "An argument is missing or wrong.")) };
+        let not_allowed = || {
+            info!("last_answer from {who}: not_allowed");
+            error("not_allowed", "This iPhone isn't allowed to read answers on this computer.")
+        };
+        let message = grants::answer_message(&ask, grants::Ends { helper: &helper, requester: &requester.client_id });
+        let key = message.and_then(|m| self.agents.grants.lock().unwrap().check(&device.device_id, identity, grants::ANSWERS, &m, args.str("signature").unwrap_or("")));
+        let Some(key) = key else { return Err(not_allowed()) };
+        let turn = || self.agents.turns.lock().unwrap().ended(&s.key(), &ask.block, &ask.record, &ask.at);
+        let connection = s.st.lock().unwrap().connection;
+        let first = turn();
+        let mut answer = self.agents.answer(&s.conn, self.sense.clone(), &ask, first).await;
+        // What was allowed, and what Beacon saw, may have ended while the file was read.
+        if self.own_device(requester, identity).is_none() || !self.agents.grants.lock().unwrap().stands(&device.device_id, identity, grants::ANSWERS, &key) {
+            return Err(not_allowed());
+        }
+        if answer.is_ok() && (turn() != first || s.st.lock().unwrap().connection != connection) {
+            answer = Err(agents::Refusal::NotAvailable);
+        }
+        let (code, message) = answer.as_ref().map_or_else(|refusal| refusal.words(), |_| ("answered", ""));
+        info!("last_answer from {who}: {code}");
         answer.map_err(|_| error(code, message))
     }
 
@@ -3131,11 +3255,12 @@ mod tests {
     fn actions_declare_the_contract() {
         let a = actions();
         let names: Vec<&str> = a.as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["register_push", "helper_identity", "unregister_push", "push_presence", "set_push_paused", "set_push_private", "set_keep_awake", "helper_status", "update_helper", "send_test", "port_share", "port_owner", "git_changes", "git_diff"]);
+        assert_eq!(names, ["register_push", "helper_identity", "unregister_push", "push_presence", "set_push_paused", "set_push_private", "set_keep_awake", "helper_status", "update_helper", "send_test", "port_share", "port_owner", "git_changes", "git_diff", "allow_agents", "revoke_agents", "last_answer"]);
         let args = |i: usize| a[i]["args"]["properties"].as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>();
         assert_eq!((args(10), args(11)), (vec!["block", "phone_ip", "port"], vec!["pid", "port"]));
         assert!(a[10]["args"].get("required").is_none() && a[11]["args"].get("required").is_none());
         assert_eq!((args(12), args(13)), (vec!["block", "list", "offset", "scope", "session"], vec!["comparison", "old_path", "path", "root", "scope"]));
+        assert_eq!((args(14), args(15), args(16)), (vec!["allow", "key", "seal"], vec![], vec!["at", "block", "record", "session", "signature"]));
         assert_eq!(a[4], json!({"name": "set_push_paused", "kind": "client", "category": BEACON, "title": "Pause or Resume Notifications",
             "description": "Pause or resume notifications from this computer to the calling iPhone. Its registration stays as it is.",
             "args": {"type": "object", "properties": {"paused": {"type": "boolean"}}, "required": ["paused"]}}));
@@ -3194,6 +3319,8 @@ mod tests {
         processes: Mutex<HashMap<u32, crate::desk::Process>>,
         /// How those processes were started.
         invocations: Mutex<HashMap<u32, crate::platform::Invocation>>,
+        /// When they did.
+        starts: Mutex<HashMap<u32, f64>>,
         /// The sleep and wake events the test sends, taken by the first watcher.
         power: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<Power>>>,
         /// None: mains.
@@ -3239,6 +3366,11 @@ mod tests {
 
         fn invocation(&self, pid: u32) -> Option<crate::platform::Invocation> {
             self.invocations.lock().unwrap().get(&pid).cloned()
+        }
+
+        fn started(&self, pid: u32) -> Option<f64> {
+            self.may_block();
+            self.starts.lock().unwrap().get(&pid).copied()
         }
 
         fn group(&self, pgid: u32) -> Option<Vec<u32>> {
@@ -3299,6 +3431,7 @@ mod tests {
             port_share: true,
             key: Some(HelperKey::load_or_create(&dir.join("identity.key")).unwrap()),
             state_dir: dir.to_path_buf(),
+            home: dir.join("home"),
             os: OS.into(),
             name: None,
             sense,
@@ -3331,7 +3464,7 @@ mod tests {
 
     /// The phone app on a phone with this device id, as the server reports the caller.
     fn app(device_id: &str, identity: Option<&str>) -> Requester {
-        Requester { client_id: format!("client:{device_id}"), label: format!("Alex's iPhone #{device_id}"), identity: identity.map(String::from) }
+        Requester { client_id: format!("client:{device_id}"), label: format!("Alex's iPhone #{device_id}"), identity: identity.map(String::from), tagged: false }
     }
 
     fn register_args() -> Value {
@@ -3405,7 +3538,7 @@ mod tests {
         }
         // A client whose label names no device can't register one.
         for label in ["Alex's iPhone", "rex", "Alex's iPhone #A1B2C3D4", "a1b2c3d4"] {
-            let bare = Requester { client_id: "client:9".into(), label: label.into(), identity: Some(ALEX.into()) };
+            let bare = Requester { client_id: "client:9".into(), label: label.into(), identity: Some(ALEX.into()), tagged: false };
             assert_eq!(r.register(&register_args(), &bare, ALEX).unwrap_err()["code"], "bad_request", "{label}");
         }
         assert!(devices(&r).is_empty());
@@ -3530,7 +3663,7 @@ mod tests {
         for args in [json!({"token": "ab".repeat(32)}), json!({}), json!({"device_id": "ffff0000"}), json!({"device_id": "A1B2C3D4"})] {
             assert_eq!(r.unregister(&args, &alex, ALEX), Ok(json!({"removed": false})), "{args}");
         }
-        let other_client = Requester { client_id: "client:mac".into(), label: "rex".into(), identity: Some(ALEX.into()) };
+        let other_client = Requester { client_id: "client:mac".into(), label: "rex".into(), identity: Some(ALEX.into()), tagged: false };
         assert_eq!(r.unregister(&json!({"device_id": "a1b2c3d4", "token": "ab".repeat(32)}), &other_client, ALEX), Ok(json!({"removed": true})));
         assert!(devices(&r).is_empty());
 
@@ -3572,7 +3705,7 @@ mod tests {
 
         // Another phone of the same person, someone else's client with this phone's id in its
         // label, and a client with no device id: not registered.
-        for other in [app("ffff0000", Some(ALEX)), app("a1b2c3d4", Some(SAM)), Requester { client_id: "client:mac".into(), label: "rex".into(), identity: Some(ALEX.into()) }] {
+        for other in [app("ffff0000", Some(ALEX)), app("a1b2c3d4", Some(SAM)), Requester { client_id: "client:mac".into(), label: "rex".into(), identity: Some(ALEX.into()), tagged: false }] {
             assert_eq!(presence(&other, true).await, json!({"registered": false}), "{other:?}");
             assert_eq!(r.act(&s, "helper_status", &json!({}), &other).await.0.unwrap()["registered"], false);
         }
@@ -3712,7 +3845,7 @@ mod tests {
         // The helper is running before any setup stores a code.
         let r = relay(&dir, true);
         let s = server();
-        let phone = Requester { client_id: "client:phone".into(), label: "Alex's iPhone #a1b2c3d4".into(), identity: Some(ALEX.into()) };
+        let phone = Requester { client_id: "client:phone".into(), label: "Alex's iPhone #a1b2c3d4".into(), identity: Some(ALEX.into()), tagged: false };
         let sam = app("b2c3d4e5", Some(SAM));
         let plain = json!({"challenge": crate::util::base64url(&[5; 32]), "device_id": "a1b2c3d4"});
         let mut with_setup = plain.clone();
@@ -3834,6 +3967,7 @@ mod tests {
                 port_share: true,
                 key: None,
                 state_dir: dir.clone(),
+                home: dir.join("home"),
                 os: OS.into(),
                 sense: Arc::new(TestSense::default()),
                 away_after: crate::desk::AWAY_AFTER,
@@ -4195,7 +4329,7 @@ mod tests {
             r.store.lock().unwrap().register(phone(id, &base)).unwrap();
         }
         let (alex, other, sam) = (app("a1b2c3d4", Some(ALEX)), app("ffff0000", Some(ALEX)), app("a1b2c3d4", Some(SAM)));
-        let no_phone = Requester { client_id: "client:mac".into(), label: "rex".into(), identity: Some(ALEX.into()) };
+        let no_phone = Requester { client_id: "client:mac".into(), label: "rex".into(), identity: Some(ALEX.into()), tagged: false };
         for who in [&alex, &other, &sam, &no_phone] {
             assert_eq!(status(&r, who).await["last_push_at"], Value::Null, "{who:?}");
         }
@@ -4419,7 +4553,7 @@ mod tests {
         // Someone else's client with this phone's id in its label, another phone of the
         // owner, and a client with no device id: the ones `push_presence` answers
         // `registered: false`.
-        let others = [app("a1b2c3d4", Some(SAM)), app("a1b2c3d4", Some("peer:12345")), app("ffff0000", Some(ALEX)), Requester { client_id: "client:mac".into(), label: "rex".into(), identity: Some(ALEX.into()) }];
+        let others = [app("a1b2c3d4", Some(SAM)), app("a1b2c3d4", Some("peer:12345")), app("ffff0000", Some(ALEX)), Requester { client_id: "client:mac".into(), label: "rex".into(), identity: Some(ALEX.into()), tagged: false }];
         for other in &others {
             assert_eq!(r.act(&s, "push_presence", &json!({"active": false}), other).await.0.unwrap(), json!({"registered": false}), "{other:?}");
             assert_eq!(send_test(&r, &s, other).await, Err(not_registered.clone()), "{other:?}");
@@ -4706,7 +4840,7 @@ mod tests {
         // Someone else's client with this phone's id in its label, another phone of the
         // owner, and a client with no device id: the ones `push_presence` answers
         // `registered: false`. None of them pauses the phone.
-        let others = [app("a1b2c3d4", Some(SAM)), app("a1b2c3d4", Some("peer:12345")), app("ffff0000", Some(ALEX)), Requester { client_id: "client:mac".into(), label: "rex".into(), identity: Some(ALEX.into()) }];
+        let others = [app("a1b2c3d4", Some(SAM)), app("a1b2c3d4", Some("peer:12345")), app("ffff0000", Some(ALEX)), Requester { client_id: "client:mac".into(), label: "rex".into(), identity: Some(ALEX.into()), tagged: false }];
         for other in &others {
             assert_eq!(r.act(&s, "push_presence", &json!({"active": false}), other).await.0.unwrap(), json!({"registered": false}), "{other:?}");
             assert_eq!(set_paused(&r, other, true).await, Err(not_registered.clone()), "{other:?}");
@@ -4805,7 +4939,7 @@ mod tests {
         let dir = temp("pause-status");
         let r = relay(&dir, true);
         let (alex, other, sam) = (app("a1b2c3d4", Some(ALEX)), app("ffff0000", Some(ALEX)), app("a1b2c3d4", Some(SAM)));
-        let no_phone = Requester { client_id: "client:mac".into(), label: "rex".into(), identity: Some(ALEX.into()) };
+        let no_phone = Requester { client_id: "client:mac".into(), label: "rex".into(), identity: Some(ALEX.into()), tagged: false };
         // No registration: not paused.
         assert_eq!(status(&r, &alex).await["paused"], false);
         register(&r, &register_args(), ALEX).unwrap();
@@ -6203,6 +6337,8 @@ mod tests {
         unanswered: Mutex<Vec<Value>>,
         /// What `terminal.process` answers. Null: no such pane.
         process: Mutex<Value>,
+        /// What `program_resume_records` answers.
+        resumes: Mutex<Vec<Value>>,
         out: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Value>>>,
         connections: std::sync::atomic::AtomicUsize,
         /// Every method that was called.
@@ -6349,6 +6485,7 @@ mod tests {
                     self.panes.lock().unwrap().get(args.str("block_id").unwrap()).map_or(Value::Null, |records| json!({"records": records}))
                 }
                 "com.superlogical.terminal.process" => self.process.lock().unwrap().clone(),
+                "com.superlogical.terminal.program_resume_records" => json!({"records": *self.resumes.lock().unwrap()}),
                 "client.list" if self.phone.load(Ordering::SeqCst) => json!({"clients": [{"client_id": "client:a1b2c3d4", "connection_state": "connected",
                     "info": {"kind": "app", "platform": "ios", "label": "Alex's iPhone #a1b2c3d4"}}]}),
                 _ => json!({}),
@@ -8354,6 +8491,263 @@ mod tests {
         assert!(log.contains("git_diff from") && !log.contains("secret"), "{log}");
         stopped(r).await;
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// `s` seconds since 1970 as Rex writes a time.
+    #[cfg(unix)]
+    fn precisely(s: f64) -> String {
+        format!("{}.{:03}Z", crate::util::iso8601(s as i64).trim_end_matches('Z'), (s.fract() * 1000.0) as u32)
+    }
+
+    /// An agent in `block:1` of a server of this computer, with a session file of `turns`
+    /// answers, and a phone that was allowed to read them.
+    #[cfg(unix)]
+    struct Desk {
+        dir: PathBuf,
+        rex: Arc<FakeRex>,
+        sense: Arc<TestSense>,
+        r: Arc<Relay>,
+        file: PathBuf,
+        key: grants::testing::Phone,
+    }
+
+    #[cfg(unix)]
+    impl Desk {
+        const SESSION: &'static str = "0a1b2c3d-0000-4000-8000-000000000001";
+
+        async fn new(tag: &str) -> Desk {
+            let dir = temp(tag).canonicalize().unwrap();
+            let (rex, away) = FakeRex::start().await;
+            let sense = Arc::new(TestSense::default());
+            *sense.beacon.lock().unwrap() = Some(std::thread::current().id());
+            for (pid, ppid) in [(4200, 1), (4242, 4200)] {
+                sense.processes.lock().unwrap().insert(pid, crate::desk::Process { uid: crate::platform::user_id(), ppid, ..Default::default() });
+                sense.starts.lock().unwrap().insert(pid, now() - 3600.0);
+            }
+            *rex.process.lock().unwrap() = json!({"child": {"pid": 4200}});
+            let here = rex.also_at(&dir.join("s"));
+            let r = relay_sensing(vec![Some(here), Some(away)], &dir, false, Sender::Gateway, &[GATEWAY], sense.clone());
+            r.store.lock().unwrap().register(phone("a1b2c3d4", GATEWAY)).unwrap();
+            r.store.lock().unwrap().register(phone("b1b2c3d4", GATEWAY)).unwrap();
+            // The fake server's events go to the one that connected last.
+            for s in r.servers.iter().rev() {
+                tokio::spawn(r.clone().run_server(s.clone()));
+                assert!(until(|| s.st.lock().unwrap().checked).await);
+                s.st.lock().unwrap().client_id = Some("client:helper".into());
+            }
+            let file = dir.join(format!("home/.claude/projects/-app/{}.jsonl", Self::SESSION));
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            let desk = Desk { dir, rex, sense, r, file, key: grants::testing::Phone::new(1) };
+            desk.resumes(Self::SESSION);
+            desk
+        }
+
+        /// The session the agent tells Rex to resume.
+        fn resumes(&self, id: &str) {
+            *self.rex.resumes.lock().unwrap() =
+                vec![json!({"owner": {"pid": 4242, "name": "2.1.0"}, "program": "claude", "reported_at": precisely(now() - 1000.0), "command": ["claude", "--resume", id]})];
+        }
+
+        fn status(&self, state: &str, at: f64) -> Value {
+            let record = json!({"id": "claude", "state": state, "app": "claude", "updated_at": precisely(at), "owner": {"pid": 4242, "name": "2.1.0"}});
+            self.rex.panes.lock().unwrap().insert("block:1".into(), vec![record.clone()]);
+            record
+        }
+
+        async fn says(&self, state: &str, at: f64) {
+            self.rex.tell("block:1", self.status(state, at));
+            a_moment().await;
+        }
+
+        fn wrote(&self, text: &str, at: f64) {
+            let row = json!({"type": "assistant", "uuid": "u", "timestamp": precisely(at), "message": {"id": format!("m{at}"), "role": "assistant", "content": [{"type": "thinking", "thinking": "secret-thought"}, {"type": "text", "text": text}], "stop_reason": "end_turn"}});
+            let mut all = std::fs::read(&self.file).unwrap_or_default();
+            all.extend(agents::fixtures::lines(&[agents::fixtures::claude("user", 1.0, json!({"role": "user", "content": "secret-question"})), row]));
+            std::fs::write(&self.file, all).unwrap();
+        }
+
+        /// A whole turn that ended at `ended` with `text`.
+        async fn turn(&self, text: &str, ended: f64) {
+            self.says("working", ended - 20.0).await;
+            self.wrote(text, ended - 0.2);
+            self.says("done", ended).await;
+        }
+
+        fn allow(&self, who: &Requester, key: &grants::testing::Phone, code: &str) -> Value {
+            let ends = grants::Ends { helper: "client:helper", requester: &who.client_id };
+            let id = who.device_id().unwrap_or("none");
+            json!({"allow": ["answers"], "key": key.key(), "seal": grants::testing::seal(code, &grants::seal_message(&["answers".into()], &key.key(), id, ends).unwrap())})
+        }
+
+        async fn allowed(&self) -> &Desk {
+            grants::store_code(&self.dir, grants::testing::CODE, now() as i64).unwrap();
+            let alex = app("a1b2c3d4", Some(ALEX));
+            let reply = self.r.act(&self.r.servers[0], "allow_agents", &self.allow(&alex, &self.key, grants::testing::CODE), &alex).await.0;
+            assert_eq!(reply, Ok(json!({"allowed": ["answers"]})));
+            self
+        }
+
+        fn asks(&self, ended: f64, who: &Requester, key: &grants::testing::Phone) -> Value {
+            let ask = json!({"session": "session:1", "block": "block:1", "record": "claude", "at": precisely(ended)});
+            let message = grants::answer_message(&agents::Ask::parse(&ask).unwrap(), grants::Ends { helper: "client:helper", requester: &who.client_id }).unwrap();
+            let mut ask = ask;
+            ask["signature"] = json!(key.sign(&message));
+            ask
+        }
+
+        /// The answer of the turn that ended then, or the error's code.
+        async fn answer(&self, ended: f64) -> String {
+            let alex = app("a1b2c3d4", Some(ALEX));
+            let reply = self.r.act(&self.r.servers[0], "last_answer", &self.asks(ended, &alex, &self.key), &alex).await.0;
+            reply.map_or_else(|e| e["code"].as_str().unwrap().into(), |v| v["text"].as_str().unwrap().into())
+        }
+
+        async fn end(self) {
+            stopped(self.r).await;
+            std::fs::remove_dir_all(self.dir).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_last_answer_goes_to_a_phone_that_was_allowed_and_nowhere_else() {
+        let d = Desk::new("answer").await;
+        capture_log();
+        let t = now() - 30.0;
+        d.turn("secret-answer", t).await;
+        assert_eq!(d.answer(t).await, "not_allowed", "nobody allowed it yet");
+        // Not with another code, and a code is used once.
+        let (alex, second) = (app("a1b2c3d4", Some(ALEX)), app("b1b2c3d4", Some(ALEX)));
+        let (r, s) = (&d.r, &d.r.servers[0]);
+        let wrong = d.allow(&alex, &d.key, &grants::testing::CODE.replace('0', "1"));
+        assert_eq!(code(r, s, "allow_agents", &alex, &wrong).await, "not_allowed");
+        d.allowed().await;
+        assert_eq!(code(r, s, "allow_agents", &second, &d.allow(&second, &d.key, grants::testing::CODE)).await, "not_allowed");
+        assert_eq!(d.answer(t).await, "secret-answer");
+        let status = async |s: &Server, who: &Requester| r.act(s, "helper_status", &json!({}), who).await.0.unwrap()["agents"].clone();
+        assert_eq!(status(s, &alex).await, json!({"allowed": ["answers"], "answers": agents::supported()}));
+        assert_eq!(status(s, &second).await["allowed"], json!([]));
+        assert_eq!((status(&r.servers[1], &alex).await, status(s, &app("a1b2c3d4", Some(SAM))).await), (Value::Null, Value::Null));
+
+        // Another program of the same account that says it is this phone, with its own key, or
+        // with a request it saw; another phone; another person; a tagged device.
+        let good = d.asks(t, &alex, &d.key);
+        assert_eq!(code(r, s, "last_answer", &alex, &d.asks(t, &alex, &grants::testing::Phone::new(2))).await, "not_allowed");
+        let posing = Requester { client_id: "client:other".into(), ..alex.clone() };
+        assert_eq!(code(r, s, "last_answer", &posing, &good).await, "not_allowed");
+        assert_eq!(code(r, s, "last_answer", &second, &d.asks(t, &second, &d.key)).await, "not_allowed");
+        assert_eq!(code(r, s, "last_answer", &app("a1b2c3d4", Some(SAM)), &good).await, "not_registered");
+        let tagged = Requester { tagged: true, ..alex.clone() };
+        for (action, args) in [("last_answer", &good), ("allow_agents", &d.allow(&alex, &d.key, grants::testing::CODE))] {
+            assert_eq!(code(r, s, action, &tagged, args).await, "not_allowed");
+            // Through a server behind an address, though it says the same.
+            assert_eq!(code(r, &r.servers[1], action, &alex, args).await, "not_available");
+        }
+        for (k, v) in [("block", json!("block:2")), ("at", json!(precisely(t - 1.0))), ("signature", json!(""))] {
+            let mut bad = good.clone();
+            bad[k] = v;
+            assert_eq!(code(r, s, "last_answer", &alex, &bad).await, "not_allowed", "{k}");
+        }
+        assert_eq!(code(r, s, "last_answer", &alex, &json!({"block": "block:1"})).await, "bad_request");
+        for bad in [json!([]), json!(["everything"]), json!("answers"), json!(null)] {
+            let mut args = d.allow(&alex, &d.key, grants::testing::CODE);
+            args["allow"] = bad;
+            assert_eq!(code(r, s, "allow_agents", &alex, &args).await, "bad_request");
+        }
+
+        // Nothing of it stays: not in the log, nor in the state folder.
+        let log = captured_log();
+        assert!(log.contains("last_answer from") && log.contains("answered"), "{log}");
+        let mut kept = log;
+        for entry in std::fs::read_dir(&d.dir).unwrap().flatten().filter(|e| e.file_type().unwrap().is_file()) {
+            kept += &String::from_utf8_lossy(&std::fs::read(entry.path()).unwrap());
+        }
+        for part in ["secret-", grants::testing::CODE, good["signature"].as_str().unwrap(), Desk::SESSION, ".jsonl"] {
+            assert!(!kept.contains(part), "{part}");
+        }
+        assert_eq!(r.act(s, "revoke_agents", &json!({}), &alex).await.0, Ok(json!({"allowed": []})));
+        assert_eq!(d.answer(t).await, "not_allowed");
+        d.end().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_answer_is_the_turns_own_or_there_is_none() {
+        let d = Desk::new("turns").await;
+        d.allowed().await;
+        // A turn whose start Beacon did not see.
+        let t = now() - 400.0;
+        d.wrote("Zero", t - 0.2);
+        d.says("done", t).await;
+        assert_eq!(d.answer(t).await, "not_available");
+        let t = t + 50.0;
+        d.turn("One", t).await;
+        assert_eq!((d.answer(t).await, d.answer(t - 1.0).await), ("One".into(), "not_available".into()));
+        // The next turn works, then ends without an answer in the file.
+        d.says("working", t + 10.0).await;
+        assert_eq!(d.answer(t).await, "not_available");
+        d.says("done", t + 20.0).await;
+        assert_eq!((d.answer(t).await, d.answer(t + 20.0).await), ("not_available".into(), "not_available".into()));
+        d.turn("Three", t + 50.0).await;
+        assert_eq!(d.answer(t + 50.0).await, "Three");
+
+        // The same process has another session now; another process has the id; it left.
+        d.resumes("0a1b2c3d-0000-4000-8000-000000000002");
+        assert_eq!(d.answer(t + 50.0).await, "not_available");
+        d.resumes(Desk::SESSION);
+        let since = d.sense.starts.lock().unwrap().insert(4242, now()).unwrap();
+        assert_eq!(d.answer(t + 50.0).await, "not_available");
+        d.sense.starts.lock().unwrap().insert(4242, since);
+        d.sense.processes.lock().unwrap().get_mut(&4242).unwrap().ppid = 1;
+        assert_eq!(d.answer(t + 50.0).await, "not_available", "it is not in this pane");
+        d.sense.processes.lock().unwrap().get_mut(&4242).unwrap().ppid = 4200;
+        assert_eq!(d.answer(t + 50.0).await, "Three");
+
+        // An agent whose answers can't be read.
+        let mut record = d.status("done", t + 50.0);
+        record["app"] = json!("another-agent");
+        d.rex.panes.lock().unwrap().insert("block:1".into(), vec![record]);
+        assert_eq!(d.answer(t + 50.0).await, "not_supported");
+        d.status("done", t + 50.0);
+
+        // The connection ended in between: a turn may have gone unheard.
+        d.r.agents.turns.lock().unwrap().lost(&d.r.servers[0].key());
+        assert_eq!(d.answer(t + 50.0).await, "not_available");
+        d.end().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_changes_while_an_answer_is_read_ends_it() {
+        let d = Desk::new("during").await;
+        d.allowed().await;
+        // The end is now, so the file is read a second later.
+        let during = async |what: &dyn Fn()| {
+            let t = now();
+            d.turn("An answer", t).await;
+            let (answer, _) = tokio::join!(d.answer(t), async {
+                a_moment().await;
+                assert_eq!(d.answer(t).await, "busy");
+                what();
+            });
+            answer
+        };
+        assert_eq!(during(&|| {}).await, "An answer");
+        assert_eq!(during(&|| d.resumes("0a1b2c3d-0000-4000-8000-000000000002")).await, "not_available");
+        d.resumes(Desk::SESSION);
+        assert_eq!(during(&|| d.rex.tell("block:1", d.status("working", now()))).await, "not_available");
+        assert_eq!(during(&|| d.r.agents.turns.lock().unwrap().lost(&d.r.servers[0].key())).await, "not_available");
+        // `forget` at the computer, then the same phone again: it is not allowed any more.
+        let gone = || {
+            let mut store = DeviceStore::open(d.dir.join("devices.json"));
+            store.remove("a1b2c3d4").unwrap();
+        };
+        assert_eq!(during(&gone).await, "not_allowed");
+        d.r.store().register(phone("a1b2c3d4", GATEWAY)).unwrap();
+        assert_eq!(d.answer(now()).await, "not_allowed");
+        d.allowed().await;
+        assert_eq!(during(&|| d.r.agents.grants.lock().unwrap().revoke("a1b2c3d4", ALEX).unwrap()).await, "not_allowed");
+        d.end().await;
     }
 
     #[tokio::test]

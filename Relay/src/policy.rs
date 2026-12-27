@@ -119,14 +119,16 @@ pub fn is_report_time(text: &str) -> bool {
     rest == b"Z" || [&b"+00:00"[..], b"-00:00"].iter().any(|form| like(rest, form).is_some_and(<[u8]>::is_empty))
 }
 
-/// A time of the form of `is_report_time` as seconds since 1970, without its fraction.
-fn seconds_of(text: &str) -> Option<f64> {
+/// A time of the form of `is_report_time` as seconds since 1970, with its fraction.
+pub fn seconds_of(text: &str) -> Option<f64> {
     let whole = crate::util::parse_iso8601(&format!("{}Z", text.get(..19).filter(|_| is_report_time(text))?))?;
     let offset = text.get(text.len() - 6..).filter(|_| !text.ends_with('Z')).map_or(Some(0), |o| {
         let minutes = o[1..3].parse::<i64>().ok()? * 60 + o[4..].parse::<i64>().ok()?;
         Some(if o.starts_with('-') { -minutes } else { minutes })
     })?;
-    Some((whole - offset * 60) as f64)
+    let digits: String = text[19..].strip_prefix('.').unwrap_or("").chars().take_while(char::is_ascii_digit).collect();
+    let fraction = format!("0.{digits}0").parse::<f64>().ok()?;
+    Some((whole - offset * 60) as f64 + fraction)
 }
 
 /// What the relay reacts to, already reduced from Rex events.
@@ -887,8 +889,8 @@ mod tests {
     fn a_reports_time_is_also_a_moment_whatever_its_state() {
         let told = |at: &str| StatusReport::from_event(&json!({"id": "a", "record": {"state": "working", "updated_at": at}})).unwrap().told;
         let ten = crate::util::parse_iso8601("2026-12-26T10:00:00Z").unwrap() as f64;
-        for at in ["2026-12-26T10:00:00Z", "2026-12-26T10:00:00.999999Z", "2026-12-26T05:00:00.5-05:00", "2026-12-26T15:30:00+05:30"] {
-            assert_eq!(told(at), Some(ten), "{at}");
+        for (at, more) in [("2026-12-26T10:00:00Z", 0.0), ("2026-12-26T10:00:00.75Z", 0.75), ("2026-12-26T05:00:00.5-05:00", 0.5), ("2026-12-26T15:30:00+05:30", 0.0)] {
+            assert_eq!(told(at), Some(ten + more), "{at}");
         }
         for at in ["", "yesterday", "2026-12-26", "2026-13-26T10:00:00Z", "2026-12-26T10:00:00\u{e9}"] {
             assert_eq!(told(at), None, "{at}");
