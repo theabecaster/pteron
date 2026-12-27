@@ -82,17 +82,21 @@ public struct CreatorInfo: Equatable, Sendable {
     public var hostID: String?
     /// Full flavor names, such as `com.superlogical.terminal.shell`.
     public var flavors: Set<String>
+    /// The options a new block of a flavor takes, by full flavor name, from its `options_schema`.
+    /// A server may refuse an option it doesn't list. No entry for a flavor sent without a schema.
+    public var options: [String: Set<String>]
     /// The block methods by short name. Nil when the server sent no `api.methods`: that is an
     /// older shape, not a creator without methods, so it answers nothing.
     public var methods: Set<String>?
     /// The block events by name. Nil when the server sent no `api.events`.
     public var events: Set<String>?
 
-    public init(name: String, hostID: String? = nil, flavors: Set<String> = [], methods: Set<String>? = nil,
-                events: Set<String>? = nil) {
+    public init(name: String, hostID: String? = nil, flavors: Set<String> = [], options: [String: Set<String>] = [:],
+                methods: Set<String>? = nil, events: Set<String>? = nil) {
         self.name = name
         self.hostID = hostID
         self.flavors = flavors
+        self.options = options
         self.methods = methods
         self.events = events
     }
@@ -101,6 +105,11 @@ public struct CreatorInfo: Equatable, Sendable {
         name = o.str("name") ?? ""
         hostID = o.str("host_id")
         flavors = Set(o.arr("flavors").compactMap { $0.str("flavor") })
+        options = [:]
+        for f in o.arr("flavors") {
+            guard let name = f.str("flavor"), let known = f.obj("options_schema")?.obj("properties") else { continue }
+            options[name] = Set(known.keys)
+        }
         let api = o.obj("api")
         methods = api?.obj("methods").map { Set($0.keys) }
         events = api?.obj("events").map { Set($0.keys) }
@@ -128,6 +137,12 @@ public struct CreatorCatalog: Equatable, Sendable {
     /// Whether a host can make blocks of a flavor (full name).
     public func hasFlavor(_ flavor: String, host: String?) -> Bool {
         creators.contains { $0.hostID == host && $0.flavors.contains(flavor) }
+    }
+
+    /// Whether a new block of a flavor (full name) on a host takes an option. False when the
+    /// server lists no options for it.
+    public func option(_ option: String, flavor: String, host: String?) -> Bool {
+        creators.contains { $0.hostID == host && $0.options[flavor]?.contains(option) == true }
     }
 
     /// A creator's block methods on one host; nil when the creator is missing or lists none.

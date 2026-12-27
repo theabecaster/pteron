@@ -84,7 +84,8 @@ enum SampleWire {
         let events = ["title_changed", "process_changed", "program_status_changed", "program_status_removed", "bell", "child_exited"]
         return ["creators": [[
             "name": terminalCreator, "host_id": hostID, "label": "Terminal",
-            "flavors": [["flavor": shellFlavor, "label": "Shell", "ui": ["terminal"]] as JSONObject],
+            "flavors": [["flavor": shellFlavor, "label": "Shell", "ui": ["terminal"],
+                         "options_schema": ["properties": ["cwd": ["type": "string"] as JSONObject] as JSONObject] as JSONObject] as JSONObject],
             "api": [
                 "methods": Dictionary(uniqueKeysWithValues: methods.map { ($0, [:] as JSONObject) }),
                 "events": Dictionary(uniqueKeysWithValues: events.map { ($0, [:] as JSONObject) }),

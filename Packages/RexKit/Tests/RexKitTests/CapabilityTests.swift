@@ -49,6 +49,22 @@ struct CreatorCatalogTests {
         #expect(c.blockEvents(creator: "com.superlogical.tunnel", host: "host-a") == ["connection_requested"])
     }
 
+    /// An option is sent only where the server lists it, for that flavor on that host.
+    @Test func optionsComeFromTheFlavorsSchema() {
+        let shell = "com.superlogical.terminal.shell"
+        let schema: JSONObject = ["type": "object", "properties": ["cwd": ["type": "string"], "command": [:]] as JSONObject]
+        let c = CreatorCatalog(["creators": [
+            ["name": "com.superlogical.terminal", "host_id": "host-a",
+             "flavors": [["flavor": shell, "options_schema": schema] as JSONObject, ["flavor": "com.superlogical.terminal.other"]]],
+            ["name": "com.superlogical.terminal", "host_id": "host-b", "flavors": [["flavor": shell]]],
+        ] as [JSONObject]])
+        #expect(c.option("cwd", flavor: shell, host: "host-a"))
+        #expect(!c.option("size", flavor: shell, host: "host-a"))
+        #expect(!c.option("cwd", flavor: "com.superlogical.terminal.other", host: "host-a"))
+        #expect(!c.option("cwd", flavor: shell, host: "host-b"), "no schema: not sent")
+        #expect(!c.option("cwd", flavor: shell, host: nil))
+    }
+
     @Test func aMissingCreatorIsAbsent() {
         let c = CreatorCatalog(Self.result)
         #expect(c.method("info", creator: "com.superlogical.tunnel", host: "host-b") == .absent)

@@ -1483,6 +1483,23 @@ item is chosen.
   `blob_read` (both at revision 13 and below); its rows hide only when the pane's creator on its
   host is known to lack one, or a read on this connection found one missing.
 
+## New tabs and splits
+
+- New Tab and the four split actions open in the folder of the pane they start from
+  (`State/PaneFolder.swift`): the active pane for New Tab, the split pane for a split, and for New
+  Tab on a session (sidebar, tab overview) the current pane of its active tab (from a
+  tab's own menu, of that tab). New Session opens
+  in the home folder, and Move to New Tab's shell is only a placeholder.
+- The folder is the running program's (`terminal.process`), asked at the tap. Never the reported
+  `pwd`: over ssh it names a folder of another computer.
+- The pane is settled at the tap. The answer is waited for 800 ms at most; without one the shell
+  opens in the home folder, as it does for a pane of another host, a pane that is no shell, and a
+  server whose shell takes no `cwd` ([rex-protocol.md](rex-protocol.md)).
+- The tab or pane shown is the one whose id Rex returns (`window_id`, the first of `block_ids`),
+  never "one that wasn't there before". Someone who went to another tab meanwhile (for a split,
+  another pane too) stays there, and a request that hadn't left yet is sent with `focus: false`.
+  The sidebar's New Tab leaves the phone's tab as it is and follows the same focus rule.
+
 ## Arrange
 
 The Mac's pane commands, in the pane menu and on the keymap's keys
