@@ -21,6 +21,10 @@ final class ComposeIntake {
 
     private let store: DraftStore?
     private var loading: Task<Void, Never>?
+    /// The app has shown since its launch. Until then a notice would be seen by nobody, and one
+    /// that is due waits (`unsaid`).
+    private var shown = false
+    private var unsaid = false
     /// The drafts on disk were read, or none are kept.
     private var loaded: Bool
     /// What was handed over before that. It is added after: an item may be among those already
@@ -75,12 +79,52 @@ final class ComposeIntake {
             if let host { host.composeAppend(suffix) } else { slot.text += suffix }
             changed()
         }
-        guard show == .open else { return }
-        if host?.showCompose() == true { return }
+        if show == .open { open(key) }
+    }
+
+    /// Compose opens with the pane's draft and the keyboard, now or when the pane is on screen.
+    func open(_ key: TerminalHostPool.Key) {
+        let slot = slots.slot(for: key)
+        slot.takeUnsent()
+        if pool?.host(for: key)?.showCompose() == true { return }
         // The pane is not on screen, or not the active one yet: Compose is open when it is, and
         // the keyboard comes if that is soon.
         slot.open = true
         pool?.owe(key, quiet: false)
+    }
+
+    /// The panes of a computer with something still to be sent. Nil until the drafts were read.
+    func panesWithDrafts(server: UUID) -> Set<String>? {
+        loaded ? slots.panesWithDrafts(server: server) : nil
+    }
+
+    enum Held {
+        /// On disk, as a message of the slot that is on its way (`ComposeSlot.startSend`).
+        case held(ComposeSlot, ComposeDraft)
+        /// It was held before. `isDraft`: it is still to be sent, so nothing of it ever left.
+        case taken(isDraft: Bool)
+        /// It couldn't be written.
+        case notSaved
+    }
+
+    /// Takes a message that is to be sent without the pane on screen, and returns once it is on
+    /// disk: iOS may end the app at any moment after. The same `id` is held once, also after a
+    /// relaunch.
+    func hold(_ text: String, id: UUID, for key: TerminalHostPool.Key) async -> Held {
+        read()
+        await loading?.value
+        guard loaded else { return .notSaved }
+        let slot = slots.slot(for: key)
+        guard !taken.contains(id) else { return .taken(isDraft: slot.holds(id)) }
+        taken = (taken + [id]).suffix(Self.takenLimit)
+        let message = ComposeDraft(id: id, text: text, edited: Date())
+        slot.startSend(message)
+        changed()
+        guard await flush() else {
+            slot.sendEnded(message, .unsent)
+            return .notSaved
+        }
+        return .held(slot, message)
     }
 
     // MARK: On disk
@@ -89,13 +133,23 @@ final class ComposeIntake {
     /// unlock can't read them, and tries again then. Once they are read it writes what a full
     /// disk refused before.
     func load() {
-        guard let store, loading == nil else { return }
+        shown = true
+        if unsaid {
+            unsaid = false
+            say(Messages.sentUnknown)
+        }
+        guard store != nil, loading == nil else { return }
         guard !loaded else {
             // Tries again as from the start, without a second notice.
             failures = min(failures, 1)
             if failures > 0 { schedule(after: .zero) }
             return
         }
+        read()
+    }
+
+    private func read() {
+        guard let store, loading == nil, !loaded else { return }
         loading = Task {
             defer { loading = nil }
             guard let read = await store.load() else { return }
@@ -110,7 +164,8 @@ final class ComposeIntake {
             ended += read.left
             if unsaved || read.stale { changed() }
             // The app ended while they were on their way: nobody knows whether they ran.
-            if !read.left.isEmpty { say(Messages.sentUnknown) }
+            guard !read.left.isEmpty else { return }
+            if shown { say(Messages.sentUnknown) } else { unsaid = true }
         }
     }
 
@@ -120,12 +175,18 @@ final class ComposeIntake {
         slots.keep(servers: now.servers, place: now.place)
     }
 
-    /// Writes what isn't on disk yet, now. The caller holds a background task meanwhile.
-    func flush() async {
+    /// Writes what isn't on disk yet, now. The caller holds a background task meanwhile. False
+    /// when that write failed.
+    @discardableResult
+    func flush() async -> Bool {
         await loading?.value
-        guard let store, loaded else { return }
+        guard let store else { return true }
+        guard loaded else { return false }
         // Nothing new, but the last write may still be under way.
-        guard unsaved else { return await store.settle() }
+        guard unsaved else {
+            await store.settle()
+            return failures == 0
+        }
         saving?.cancel()
         saving = nil
         unsaved = false
@@ -134,11 +195,13 @@ final class ComposeIntake {
         if await store.save(SavedDrafts(entries: slots.saved, taken: taken), number: number, ended: ended) {
             self.ended.removeAll { ended.contains($0) }
             failures = 0
+            return true
         } else {
             unsaved = true
             failures += 1
             if failures == 1 { say(Messages.draftsNotSaved) }
             if saving == nil, failures <= retries.count { schedule(after: retries[failures - 1]) }
+            return false
         }
     }
 

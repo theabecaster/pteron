@@ -62,6 +62,12 @@ final class ComposeSlot {
         return message
     }
 
+    /// A message written elsewhere (`ReplySender`) goes out beside the draft, with the same fate.
+    func startSend(_ message: ComposeDraft) { waiting.append(message) }
+
+    /// Whether `id` is still to be sent from here.
+    func holds(_ id: UUID) -> Bool { saved.contains { $0.id == id } }
+
     /// The first byte of `message` is about to leave. From here on it may have been sent, so it
     /// is neither in memory nor offered from disk any more (`DraftStore.leaves`).
     func sendLeaves(_ message: ComposeDraft) {
@@ -71,6 +77,7 @@ final class ComposeSlot {
 
     /// What became of a message sent from here. Only one of which nothing arrived comes back
     /// (true: into the draft), as a new draft: the old one may be marked as sent on disk.
+    @discardableResult
     func sendEnded(_ message: ComposeDraft, _ delivery: TerminalStream.Delivery) -> Bool {
         owner?.ended?(message.id)
         waiting.removeAll { $0.id == message.id }
@@ -177,6 +184,10 @@ final class ComposeSlots {
         guard old != new, let s = slots.removeValue(forKey: old) else { return }
         slots[new] = s
         changed?()
+    }
+
+    func panesWithDrafts(server: UUID) -> Set<String> {
+        Set(slots.filter { $0.key.server == server && !$0.value.saved.isEmpty }.map(\.key.block))
     }
 
     /// The drafts to keep on disk. The sample computer's never are.
