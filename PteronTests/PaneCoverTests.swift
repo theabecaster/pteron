@@ -375,9 +375,7 @@ final class PaneCoverTests: XCTestCase {
         // takes a new simulator a while the first time.
         for _ in 0..<100 where host.keyBar.window == nil { try await Task.sleep(for: .milliseconds(50)) }
         host.openCompose()
-        // The key bar comes into the keyboard's window with the keyboard, which takes a new
-        // simulator a while the first time.
-        for _ in 0..<100 where !host.composeHoldsKeyboard { try await Task.sleep(for: .milliseconds(50)) }
+        await settle()
         try XCTSkipUnless(host.composeHoldsKeyboard, "the test host gave compose no keyboard")
         host.keyBar.compose.field.text = "half a mess"
         host.setLocked(true)
