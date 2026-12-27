@@ -75,16 +75,16 @@ enum ChangesDemo {
      "files":[
       {"path":"public/logo.png","kind":"modified","binary":true,"added":null,"removed":null},
       {"path":"scripts/check.sh","kind":"modified","added":0,"removed":0,"old_mode":"100644","new_mode":"100755"},
-      {"path":"src/filters/FilterBar.tsx","kind":"modified","added":11,"removed":4},
+      {"path":"src/filters/FilterBar.tsx","kind":"modified","added":10,"removed":4},
       {"path":"src/filters/useFilters.ts","kind":"new","added":9,"removed":0},
       {"path":"src/lib/query.ts","old_path":"src/query.ts","kind":"renamed","added":1,"removed":1},
       {"path":"src/old/Dropdown.tsx","kind":"deleted","added":0,"removed":3}],
-     "total":6,"added":21,"removed":8,"next":null,"truncated":false,"untracked":true,"submodules":[]}
+     "total":6,"added":20,"removed":8,"next":null,"truncated":false,"untracked":true,"submodules":[]}
     """#
 
     private static let patches = [
         "src/filters/FilterBar.tsx": """
-        @@ -1,12 +1,16 @@ import { useState } from "react"
+        @@ -1,12 +1,17 @@ import { useState } from "react"
          import { Chip } from "../ui/Chip"
         -import { useState } from "react"
         +import { useFilters } from "./useFilters"
@@ -106,7 +106,7 @@ enum ChangesDemo {
              </div>
            )
          }
-        @@ -30,3 +34,4 @@ export function FilterCount({ n }: { n: number }) {
+        @@ -30,3 +35,4 @@ export function FilterCount({ n }: { n: number }) {
            if (n === 0) return null
         +  // 0 is hidden above
            return <span className="count">{n}</span>
