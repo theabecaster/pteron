@@ -54,6 +54,7 @@ struct PairingSheet: View {
     let onEnterAddress: () -> Void
 
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
     @Environment(Prefs.self) private var prefs
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dismiss) private var dismiss
@@ -206,7 +207,7 @@ struct PairingSheet: View {
                 if offered.contains(.getTailscale) {
                     PrimaryButton(title: "Get Tailscale", busy: false, theme: theme) {
                         Haptic.tap()
-                        TailscaleApp.showInAppStore()
+                        TailscaleApp.showInAppStore(over: appWindow.uiWindow)
                     }
                     .accessibilityHint("Opens Tailscale in the App Store.")
                 }
@@ -436,9 +437,9 @@ struct PairingSheet: View {
                 }
             })
         pairing = p
-        if let start = model.pairingStart {
+        if let start = appWindow.pairingStart {
             // No camera, so no permission question: the card stands on the plain background.
-            model.pairingStart = nil
+            appWindow.pairingStart = nil
             picked = true
             if start.sample {
                 p.startSample()
@@ -461,35 +462,35 @@ struct PairingSheet: View {
     /// Done: back to the sidebar, where the server is, closing Settings when the scan started there.
     private func finish() {
         dismiss()
-        model.showSettings = false
+        appWindow.showSettings = false
     }
 }
 
 extension View {
     /// Presents "Pair via QR Code" full screen. `enterAddress` runs after the cover is gone when the
     /// person chose to type the address, so what it presents or focuses next sticks.
-    func pairingCover(isPresented: Binding<Bool>, model: AppModel, enterAddress: @escaping () -> Void) -> some View {
-        modifier(PairingCover(isPresented: isPresented, model: model, enterAddress: enterAddress))
+    func pairingCover(isPresented: Binding<Bool>, appWindow: WindowModel, enterAddress: @escaping () -> Void) -> some View {
+        modifier(PairingCover(isPresented: isPresented, appWindow: appWindow, enterAddress: enterAddress))
     }
 }
 
 private struct PairingCover: ViewModifier {
     @Binding var isPresented: Bool
-    let model: AppModel
+    let appWindow: WindowModel
     let enterAddress: () -> Void
     @State private var wantsAddress = false
 
     func body(content: Content) -> some View {
         content.fullScreenCover(isPresented: $isPresented, onDismiss: {
             // A picked computer the sheet never got to must not start the next scan.
-            model.pairingStart = nil
+            appWindow.pairingStart = nil
             // An install asked for on the offer page starts once this sheet is gone.
-            model.helperSetup.presentPending()
+            appWindow.app.helperSetup.presentPending()
             guard wantsAddress else { return }
             wantsAddress = false
             enterAddress()
         }, content: {
-            PairingSheet { wantsAddress = true }.environment(model)
+            PairingSheet { wantsAddress = true }.environment(appWindow.app).environment(appWindow)
         })
     }
 }

@@ -100,7 +100,7 @@ extension AppModel {
     /// Send To, for an item whose agent is gone: the agents of the same computer. For one that never
     /// had an agent, the person picks the computer first where there are several.
     private func pickAgent(for item: SharedItem) {
-        guard var top = ScreenInspector.keyWindow?.rootViewController else { return }
+        guard var top = front.uiWindow?.rootViewController else { return }
         while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
         if let target = item.target {
             if let id = UUID(uuidString: target.server), let server = server(id) { pickAgent(for: item, on: server, over: top) }

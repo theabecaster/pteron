@@ -79,8 +79,6 @@ final class ScreenAwake {
         var block: String
     }
 
-    /// The tab's layout. Written by `WindowScreen`, read by `AwakeWatcher`.
-    var panes: Panes?
     /// The panes on screen with nothing of the app over them, as each pane says it itself
     /// (`TerminalHost.inView`).
     private(set) var inView: Set<Pane> = []
@@ -155,6 +153,7 @@ final class ScreenAwake {
 /// runs it.
 struct AwakeWatcher: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
     @Environment(\.scenePhase) private var phase
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     /// The sidebar's drawer lies over the tab.
@@ -169,8 +168,9 @@ struct AwakeWatcher: View {
     /// Whether a pane in view holds a working agent, on a real computer whose agent states are
     /// known and read since the latest connect. Not under anything of the app's (`inView`), and not
     /// once the pane's program has exited, whatever its agent last said.
-    static func working(_ model: AppModel) -> Bool {
-        guard let panes = model.awake.panes, panes.tab == model.selection,
+    static func working(_ appWindow: WindowModel) -> Bool {
+        let model = appWindow.app
+        guard let panes = appWindow.shownPanes, panes.tab == appWindow.selection,
               let server = model.server(panes.tab.serverID), !server.isSample, server.agentStatesKnown else { return false }
         let unread = server.unreadStates, inView = model.awake.inView
         return server.agentKeys.contains {
@@ -184,7 +184,7 @@ struct AwakeWatcher: View {
     static func phase(_ phase: ScenePhase, hidden: Bool) -> ScenePhase { hidden && phase == .active ? .inactive : phase }
 
     var body: some View {
-        let key = Key(phase: Self.phase(phase, hidden: model.lock.hides), lowPower: lowPower, working: !drawer && Self.working(model))
+        let key = Key(phase: Self.phase(phase, hidden: model.lock.hides), lowPower: lowPower, working: !drawer && Self.working(appWindow))
         Color.clear
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)

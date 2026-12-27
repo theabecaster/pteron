@@ -87,7 +87,8 @@ final class GoToModel {
         self.anchor = anchor
     }
 
-    private var model: AppModel? { center?.model }
+    private var appWindow: WindowModel? { center?.appWindow }
+    private var model: AppModel? { appWindow?.app }
 
     // MARK: Lifetime
 
@@ -101,20 +102,21 @@ final class GoToModel {
     func finish() { closed = true }
 
     private func rebuild(first: Bool = false) {
-        guard !closed, let model else { return }
+        guard !closed, let appWindow else { return }
+        let model = appWindow.app
         if !first { rebuilds += 1 }
         var copy = GoToSource.Copy()
         let waitingItems = Waiting.all(model.servers)
         GoToSource.places(model.servers, target: target, waiting: Set(waitingItems.map(\.id)), into: &copy, scope: .anything)
         var pane = GoToPaneState()
         if let t = target, let b = t.blockID,
-           let host = model.palette.pool?.host(for: TerminalHostPool.Key(server: t.serverID, session: t.sessionID, block: b)) {
+           let host = center?.pool?.host(for: TerminalHostPool.Key(server: t.serverID, session: t.sessionID, block: b)) {
             pane = GoToPaneState(hasSelection: host.hasSelection, findOpen: host.findOpen)
         }
-        GoToCommands.add(model.servers, target: target, waitingCount: NextAgent.stops(model, waitingOnScreen: true).count,
-                         nextAgent: !NextAgent.stops(model).isEmpty,
+        GoToCommands.add(model.servers, target: target, waitingCount: NextAgent.stops(appWindow, waitingOnScreen: true).count,
+                         nextAgent: !NextAgent.stops(appWindow).isEmpty,
                          navigation: model.prefs.navigation, pane: pane,
-                         history: NavAvailability(back: model.canNavigate(back: true), forward: model.canNavigate(back: false)),
+                         history: NavAvailability(back: appWindow.canNavigate(back: true), forward: appWindow.canNavigate(back: false)),
                          into: &copy)
         items = copy.items
         runs = copy.runs
@@ -164,9 +166,9 @@ final class GoToModel {
     /// `unreadStates`), which can change with the agents as they were. Titles and directories live in the metadata
     /// boxes, which the copy reads outside this. A result that was seen counts too (Next Agent).
     private func track() {
-        guard let model else { return }
+        guard let appWindow else { return }
         withObservationTracking {
-            for s in model.servers {
+            for s in appWindow.app.servers {
                 _ = s.phase
                 _ = s.synced
                 _ = s.waking
@@ -177,7 +179,7 @@ final class GoToModel {
                 _ = s.agentKeys
                 _ = s.portRows
             }
-            _ = NextAgent.stops(model, waitingOnScreen: true)
+            _ = NextAgent.stops(appWindow, waitingOnScreen: true)
         } onChange: { [weak self] in
             Task { @MainActor in self?.changed() }
         }

@@ -12,6 +12,7 @@ struct MachinePortsButton: View {
     let server: ServerConnection
     let theme: TermTheme
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
     @Environment(Prefs.self) private var prefs
     @Environment(\.sidebarShown) private var sidebarShown
     @State private var seen = PortsSeen()
@@ -63,6 +64,7 @@ struct MachinePortsButton: View {
                 .presentationCompactAdaptation(.popover)
                 .modifier(PopoverSurface(fill: theme.chrome.sidebar))
                 .environment(model)
+                .environment(appWindow)
                 .environment(prefs)
         }
         #if DEBUG
@@ -169,21 +171,20 @@ struct PortsListFrame<Rows: View>: View {
 /// A machine's ports in a sheet, for tab mode, where there is no sidebar header to open them
 /// from: the session popover's machine heading does (`SessionPopover.Action.ports`). The same
 /// list and rows; a page or a pane comes up once the sheet has gone (`DismissalWait`). Shown by
-/// `AppModel.showPorts(_:)`.
+/// `WindowModel.showPorts(_:)`.
 struct PortsSheet: View {
     let server: ServerConnection
     /// Holds a row's action until the sheet has gone; whoever shows the sheet reports that.
     let wait: DismissalWait
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
     @Environment(Prefs.self) private var prefs
 
     var body: some View {
         let theme = prefs.theme
-        let model = model
-        PortsSheetFrame(theme: theme, done: { model.portsShown = nil }) {
+        PortsSheetFrame(theme: theme, done: { appWindow.portsShown = nil }) {
             PortsList(server: server, title: server.config.name, theme: theme) { action in
                 wait.hold(action)
-                model.portsShown = nil
+                appWindow.portsShown = nil
             }
         }
     }

@@ -12,6 +12,7 @@ import RexKit
 /// which changes only when a question or a state does, and whether it is new (`SeenResults`).
 struct AgentsList: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
     let theme: TermTheme
     var onSelect: (Selection) -> Void
     /// Opens New Task. Nil: over the app as it is; the Agents sheet closes itself first.
@@ -27,7 +28,7 @@ struct AgentsList: View {
             (server: s, keys: AgentOrder.sorted(s.agentKeys, state: \.state, id: \.blockID, since: since))
         }
         .filter { !$0.keys.isEmpty }
-        let selection = model.selection
+        let selection = appWindow.selection
         return List {
             ForEach(Array(groups.enumerated()), id: \.element.server.id) { i, g in
                 MachineHeader(server: g.server, windows: [], sessionCount: g.server.sessions.count, collapsed: false, foldable: false, theme: theme) {}
@@ -57,7 +58,7 @@ struct AgentsList: View {
                                         .tint(theme.systemTint(theme.chrome.blocked))
                                 }
                             }
-                            Button { AgentRow.open(g.server, key, model, actions) } label: {
+                            Button { AgentRow.open(g.server, key, appWindow, actions) } label: {
                                 Label("Show", systemImage: "arrow.up.forward.square")
                             }
                             .tint(theme.systemTint(theme.accent))
@@ -75,7 +76,7 @@ struct AgentsList: View {
                     .padding(.vertical, 12)
                     .modifier(SidebarRowStyle(theme: theme))
                 if model.startsTasks {
-                    Button(TabAction.newTask.title) { if let onNewTask { onNewTask() } else { model.perform(.newTask) } }
+                    Button(TabAction.newTask.title) { if let onNewTask { onNewTask() } else { appWindow.perform(.newTask) } }
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(theme.accent)
                         .buttonStyle(.plain)
@@ -115,13 +116,14 @@ struct AgentRow: View, Equatable {
     let theme: TermTheme
     let actions: SidebarActions
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.server === b.server && a.key == b.key && a.dim == b.dim && a.isNew == b.isNew && a.theme.id == b.theme.id && a.actions === b.actions
     }
 
     var body: some View {
-        Button { Self.open(server, key, model, actions) } label: {
+        Button { Self.open(server, key, appWindow, actions) } label: {
             AgentRowLabel(server: server, key: key, isNew: isNew, theme: theme)
                 .padding(.leading, SidebarMetrics.sessionLeading - SidebarMetrics.pad)
                 .padding(.horizontal, SidebarMetrics.pad)
@@ -132,20 +134,20 @@ struct AgentRow: View, Equatable {
         .contextMenu {
             if key.state == "done" {
                 LastAnswerMenuItem(server: server, sessionID: key.sessionID, block: key.blockID) {
-                    model.answers.open(server, session: key.sessionID, block: key.blockID)
+                    appWindow.answers.open(server, session: key.sessionID, block: key.blockID)
                 }
             }
         }
         .onKeyPress(.return) {
-            Self.open(server, key, model, actions)
+            Self.open(server, key, appWindow, actions)
             return .handled
         }
         .opacity(dim ? 0.45 : 1)
     }
 
     /// Opens the agent's tab with its pane in view.
-    static func open(_ server: ServerConnection, _ key: AgentKey, _ model: AppModel, _ actions: SidebarActions) {
-        model.select(server, session: key.sessionID, window: key.windowID, block: key.blockID)
+    static func open(_ server: ServerConnection, _ key: AgentKey, _ appWindow: WindowModel, _ actions: SidebarActions) {
+        appWindow.select(server, session: key.sessionID, window: key.windowID, block: key.blockID)
         Task { await server.focus(key.sessionID, block: key.blockID) }
         actions.onSelect(Selection(serverID: server.id, sessionID: key.sessionID, windowID: key.windowID))
     }

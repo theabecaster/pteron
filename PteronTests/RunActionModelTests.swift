@@ -363,13 +363,13 @@ import Testing
         let rig = try await GoToModelTests.Rig(revision: 18, keymap: .result(GoToModelTests.configured))
         defer { rig.stop() }
         await rig.connect()
-        rig.model.actionCovered = { false }
+        rig.model.front.actionCovered = { false }
         rig.model.appActive = { true }
-        rig.model.openAction(link(rig))
-        let card = try #require(rig.model.runAction)
+        rig.model.front.openAction(link(rig))
+        let card = try #require(rig.model.front.runAction)
         await Self.until { card.step == .ready }
-        rig.model.openAction(link(rig))
-        #expect(rig.model.runAction === card, "the same control twice is one card")
+        rig.model.front.openAction(link(rig))
+        #expect(rig.model.front.runAction === card, "the same control twice is one card")
         #expect(rig.fake.count("client.action") == 0)
         rig.fake.reply("client.action", [:])
         card.appeared()
@@ -379,7 +379,7 @@ import Testing
         #expect(rig.fake.count("client.action") == 1)
         #expect(rig.fake.calls("client.action").last?["session_id"] == nil)
         card.close()
-        #expect(rig.model.runAction == nil)
+        #expect(rig.model.front.runAction == nil)
     }
 
     /// Two of one computer's actions: the first runs without its card while the second one asks.
@@ -390,22 +390,22 @@ import Testing
         defer { rig.stop() }
         await rig.connect()
         let active = Box(true)
-        rig.model.actionCovered = { false }
+        rig.model.front.actionCovered = { false }
         rig.model.appActive = { active.value }
         rig.fake.reply("client.action", .none)
-        rig.model.openAction(link(rig))
-        let first = try #require(rig.model.runAction)
+        rig.model.front.openAction(link(rig))
+        let first = try #require(rig.model.front.runAction)
         first.appeared()
         await Self.until { first.canRun }
         first.run()
         await Self.until { rig.fake.count("client.action") == 1 }
         first.close()
-        rig.model.openAction(ActionLink(server: rig.server.id.uuidString, name: "wipe", title: "Wipe"))
-        let second = try #require(rig.model.runAction)
+        rig.model.front.openAction(ActionLink(server: rig.server.id.uuidString, name: "wipe", title: "Wipe"))
+        let second = try #require(rig.model.front.runAction)
         #expect(second !== first)
         second.close()
-        rig.model.openAction(link(rig))
-        #expect(rig.model.runAction === first && first.isRunning)
+        rig.model.front.openAction(link(rig))
+        #expect(rig.model.front.runAction === first && first.isRunning)
         first.close()
         // Its answer is lost while the app is away.
         active.value = false
@@ -461,11 +461,11 @@ import Testing
         let rig = try await GoToModelTests.Rig(revision: 18, keymap: .result(GoToModelTests.configured))
         defer { rig.stop() }
         await rig.connect()
-        rig.model.actionCovered = { false }
+        rig.model.front.actionCovered = { false }
         rig.model.appActive = { true }
         rig.fake.reply("client.action", .none)
-        rig.model.openAction(link(rig))
-        let card = try #require(rig.model.runAction)
+        rig.model.front.openAction(link(rig))
+        let card = try #require(rig.model.front.runAction)
         card.appeared()
         await Self.until { card.canRun }
         card.run()
@@ -476,10 +476,10 @@ import Testing
         ])
         await Self.until { card.aside }
         card.dismissed()
-        await Self.until { rig.model.goTo?.prompt?.callID == "call:1" }
-        rig.model.palette.cancelPrompt()
-        await Self.until { rig.model.goTo == nil }
-        #expect(!card.aside && rig.model.runAction === card && card.isRunning)
+        await Self.until { rig.model.front.goTo?.prompt?.callID == "call:1" }
+        rig.model.front.palette.cancelPrompt()
+        await Self.until { rig.model.front.goTo == nil }
+        #expect(!card.aside && rig.model.front.runAction === card && card.isRunning)
     }
 
     @Test func aLinkWaitsForTheScreenAndIsDroppedWhenTheAppIsLeft() async throws {
@@ -489,21 +489,21 @@ import Testing
         defer { clock.end() }
         let held = OpenWaiting.Clock(now: { clock.now }, sleep: { await clock.sleep($0) })
         let covered = Box(true)
-        rig.model.actionCovered = { covered.value }
-        rig.model.openAction(link(rig), clock: held)
+        rig.model.front.actionCovered = { covered.value }
+        rig.model.front.openAction(link(rig), clock: held)
         _ = await clock.fireWhenWaiting(0.1)
-        #expect(rig.model.runAction == nil)
+        #expect(rig.model.front.runAction == nil)
         covered.value = false
         _ = await clock.fireWhenWaiting(0.1)
-        await Self.until { rig.model.runAction != nil }
-        rig.model.runAction?.close()
+        await Self.until { rig.model.front.runAction != nil }
+        rig.model.front.runAction?.close()
         covered.value = true
-        rig.model.openAction(link(rig), clock: held)
-        rig.model.leftAction()
+        rig.model.front.openAction(link(rig), clock: held)
+        rig.model.front.leftAction()
         covered.value = false
         clock.fire(0.1)
         try await Task.sleep(for: .milliseconds(50))
-        #expect(rig.model.runAction == nil && rig.model.actionHeld == nil)
+        #expect(rig.model.front.runAction == nil && rig.model.front.actionHeld == nil)
     }
 
     @Test func theSampleComputerAndAnUnknownOneRunNothing() async throws {
@@ -518,12 +518,12 @@ import Testing
         defer { sample.stop() }
         // Its keymap is read last, and no read of the connections' own may come after the count below.
         await Self.until { sample.keymap.isCurrent && rig.server.keymap.isCurrent }
-        rig.model.actionCovered = { false }
+        rig.model.front.actionCovered = { false }
         rig.model.appActive = { true }
         let reads = rig.fake.count("client.keymap")
         for id in [SampleComputer.id, UUID()] {
-            rig.model.openAction(ActionLink(server: id.uuidString, name: "dev_layout", title: "Dev Layout"))
-            let card = try #require(rig.model.runAction)
+            rig.model.front.openAction(ActionLink(server: id.uuidString, name: "dev_layout", title: "Dev Layout"))
+            let card = try #require(rig.model.front.runAction)
             await Self.until { outcome(card) != nil }
             #expect(outcome(card)?.text == Messages.actionComputerGone)
             card.run()
@@ -539,7 +539,7 @@ import Testing
         let world = AppLockTests.World()
         let rig = try await GoToModelTests.Rig(revision: 18, keymap: .result(GoToModelTests.configured), lock: AppLock(on: on, parts: world.parts))
         rig.model.lock.changed = {}
-        rig.model.actionCovered = { false }
+        rig.model.front.actionCovered = { false }
         rig.model.appActive = { true }
         await rig.connect()
         return (rig, world)
@@ -556,9 +556,9 @@ import Testing
     /// Out of the app for longer than the lock lets pass, and back in front of the cover.
     private func away(_ rig: GoToModelTests.Rig, _ world: AppLockTests.World) {
         rig.model.lock.resigned()
-        rig.model.runAction?.resigned()
+        rig.model.front.runAction?.resigned()
         rig.model.lock.enteredBackground()
-        rig.model.leftAction()
+        rig.model.front.leftAction()
         world.now += .seconds(3600)
         rig.model.lock.willEnterForeground()
         rig.model.returnedToAction()
@@ -567,8 +567,8 @@ import Testing
 
     /// A card on screen whose Run works.
     private func asking(_ rig: GoToModelTests.Rig) async throws -> RunActionModel {
-        rig.model.openAction(link(rig))
-        let card = try #require(rig.model.runAction)
+        rig.model.front.openAction(link(rig))
+        let card = try #require(rig.model.front.runAction)
         card.appeared()
         await Self.until { card.canRun }
         return card
@@ -579,9 +579,9 @@ import Testing
         defer { rig.stop() }
         rig.model.releaseLinks()
         rig.model.openLink(link(rig).url)
-        #expect(rig.model.runAction == nil && rig.model.actionHeld == nil)
+        #expect(rig.model.front.runAction == nil && rig.model.front.actionHeld == nil)
         await unlock(rig, world)
-        #expect(rig.model.runAction?.link == link(rig))
+        #expect(rig.model.front.runAction?.link == link(rig))
         #expect(rig.fake.count("client.action") == 0)
     }
 
@@ -597,18 +597,18 @@ import Testing
         #expect(card.step == .ready)
         away(rig, world)
         card.run()
-        #expect(rig.model.runAction == nil)
+        #expect(rig.model.front.runAction == nil)
         await unlock(rig, world)
-        let anew = try #require(rig.model.runAction)
+        let anew = try #require(rig.model.front.runAction)
         #expect(anew !== card && anew.link == card.link && !anew.canRun)
         #expect(rig.fake.count("client.action") == 0)
         anew.appeared()
         await Self.until { anew.canRun }
         // Something else was opened meanwhile, as by a tapped notification.
         away(rig, world)
-        rig.model.openRequest = OpenRequest(selection: Selection(serverID: rig.server.id, sessionID: "session:1", windowID: "w"))
+        rig.model.front.openRequest = OpenRequest(selection: Selection(serverID: rig.server.id, sessionID: "session:1", windowID: "w"))
         await unlock(rig, world)
-        #expect(rig.model.runAction == nil)
+        #expect(rig.model.front.runAction == nil)
     }
 
     @Test func aRunThatWasSentShowsItsEndOnceAfterTheUnlock() async throws {
@@ -625,9 +625,9 @@ import Testing
         await Self.until { outcome(card)?.ran == true }
         // Left once more without the unlock: nobody has seen it.
         away(rig, world)
-        #expect(rig.model.runAction === card)
+        #expect(rig.model.front.runAction === card)
         await unlock(rig, world)
-        #expect(rig.model.runAction === card && outcome(card)?.ran == true)
+        #expect(rig.model.front.runAction === card && outcome(card)?.ran == true)
         card.close()
         // In a notice, when its card was closed.
         let other = try await asking(rig)
@@ -661,7 +661,7 @@ import Testing
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         window.rootViewController = UIHostingController(rootView: RunActionCard(card: card) { said.value.append($0) }
-            .environment(model).environment(prefs).environment(\.scenePhase, .active))
+            .environment(model).environment(model.front).environment(prefs).environment(\.scenePhase, .active))
         window.isHidden = false
         defer { window.isHidden = true }
         try await Task.sleep(for: .milliseconds(500))

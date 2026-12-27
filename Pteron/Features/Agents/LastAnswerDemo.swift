@@ -6,20 +6,20 @@ import SwiftUI
 /// screen, answered from below in the place of the computer's Beacon, so it runs over the sample
 /// computer (`-sample web-app/filters`).
 struct LastAnswerAtLaunch: ViewModifier {
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
     @State private var opened = false
 
     func body(content: Content) -> some View {
         let state = UserDefaults.standard.string(forKey: "answerDemo")
         // Nothing is read without the argument.
-        let server = state == nil || opened ? nil : model.current.flatMap { $0.server.synced ? $0.server : nil }
+        let server = state == nil || opened ? nil : appWindow.current.flatMap { $0.server.synced ? $0.server : nil }
         content.onChange(of: server?.id, initial: true) { _, _ in
-            guard let server, let state, let target = model.palette.currentTarget(), let block = target.blockID else { return }
+            guard let server, let state, let target = appWindow.palette.currentTarget(), let block = target.blockID else { return }
             opened = true
             let place = AnswerPlace(session: target.sessionID, block: block, record: "demo", at: "demo", app: "claude")
             let parts = LastAnswerDemo.parts(state, tab: AllowTab(session: target.sessionID, block: block))
-            model.answers.present(server, place, parts, agent: FrontProgram(pid: 4242, name: "claude"))
-            if state == "allowing" { model.answers.shown?.allow() }
+            appWindow.answers.present(server, place, parts, agent: FrontProgram(pid: 4242, name: "claude"))
+            if state == "allowing" { appWindow.answers.shown?.allow() }
         }
     }
 }

@@ -1,20 +1,20 @@
 import GlanceModel
 import SwiftUI
 
-/// The setup guide over the whole root while `AppModel.guide` is set: the first run's welcome, or
+/// The setup guide over the whole root while `WindowModel.guide` is set: the first run's welcome, or
 /// the checklist from Setup Guide. The rest of the time it is nothing, so it costs nothing.
 struct OnboardingCover: ViewModifier {
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
 
     func body(content: Content) -> some View {
-        let start = model.guide
+        let start = appWindow.guide
         content
             // VoiceOver reads only the guide while it covers the app.
             .accessibilityHidden(start != nil)
             .overlay {
                 ZStack {
                     if let start {
-                        OnboardingScreen(start: start, model: model)
+                        OnboardingScreen(start: start, appWindow: appWindow)
                             .transition(.opacity)
                     }
                 }
@@ -45,17 +45,17 @@ struct OnboardingScreen: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var flow: OnboardingModel
 
-    init(start: OnboardingStart, model: AppModel) {
+    init(start: OnboardingStart, appWindow: WindowModel) {
         _flow = State(initialValue: OnboardingModel(start: start, effects: .init(
-            pair: { [weak model] in
-                model?.pairingStart = nil
-                model?.showPairing = true
+            pair: { [weak appWindow] in
+                appWindow?.pairingStart = nil
+                appWindow?.showPairing = true
             },
-            enterAddress: { [weak model] in model?.openSettings(at: .addServer) },
-            getTailscale: { closed in TailscaleApp.showInAppStore(onClose: closed) },
-            close: { [weak model] in model?.closeGuide() },
-            explore: { [weak model] in model?.exploreSample() },
-            onTailnet: { [weak model] in model?.network?.snapshot.onPrivateNetwork == true })))
+            enterAddress: { [weak appWindow] in appWindow?.openSettings(at: .addServer) },
+            getTailscale: { [weak appWindow] closed in TailscaleApp.showInAppStore(over: appWindow?.uiWindow, onClose: closed) },
+            close: { [weak appWindow] in appWindow?.closeGuide() },
+            explore: { [weak appWindow] in appWindow?.app.exploreSample() },
+            onTailnet: { [weak appWindow] in appWindow?.app.network?.snapshot.onPrivateNetwork == true })))
     }
 
     var body: some View {

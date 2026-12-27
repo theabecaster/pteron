@@ -71,7 +71,7 @@ final class PaneFrontWiringTests: XCTestCase {
                 PaneView(server: server, sessionID: "s1", blockID: $0, active: false, onFocus: {})
             }
         }
-        window.rootViewController = UIHostingController(rootView: panes.environment(model).environment(prefs).environment(pool))
+        window.rootViewController = UIHostingController(rootView: panes.environment(model).environment(model.front).environment(prefs).environment(pool))
         window.makeKeyAndVisible()
         await wait("the terminals to get their hosts") { host("old")?.window != nil && host("shell")?.window != nil }
         XCTAssertNil(host("welcome"))
@@ -90,7 +90,7 @@ final class PaneFrontWiringTests: XCTestCase {
                                 sizing: .mirror, fontSize: CGFloat(prefs.fontSize), theme: ThemeStore.fallback)
         pool.add(host, for: TerminalHostPool.Key(server: server.id, session: "work", block: "b0"))
         let pane = PaneView(server: server, sessionID: "work", blockID: "b0", active: true, onFocus: {})
-        window.rootViewController = UIHostingController(rootView: pane.environment(model).environment(prefs).environment(pool))
+        window.rootViewController = UIHostingController(rootView: pane.environment(model).environment(model.front).environment(prefs).environment(pool))
         window.makeKeyAndVisible()
         await wait("the pane to take its host") { host.window != nil && host.isActive }
         host.appActiveChanged(true)
@@ -98,12 +98,12 @@ final class PaneFrontWiringTests: XCTestCase {
         XCTAssertTrue(host.isFrontPane)
 
         // The palette opens (`GoToCenter.open` sets the model's palette).
-        model.goTo = GoToModel(scope: .anything, target: nil, center: nil, anchor: nil)
+        model.front.goTo = GoToModel(scope: .anything, target: nil, center: nil, anchor: nil)
         await wait("the pane to hear of the palette") { host.underPalette }
         XCTAssertFalse(host.isFrontPane, "under the palette no pane is the front pane")
         XCTAssertFalse(host.term.programFocus.front)
 
-        model.goTo = nil
+        model.front.goTo = nil
         await wait("the pane to hear that the palette is gone") { !host.underPalette }
         XCTAssertTrue(host.isFrontPane)
         XCTAssertTrue(host.term.programFocus.front)
@@ -119,7 +119,7 @@ final class PaneFrontWiringTests: XCTestCase {
 
         var body: some View {
             PaneView(server: server, sessionID: "work", blockID: "b0", active: false, onFocus: {})
-                .fullScreenCover(isPresented: Binding(get: { model.showPairing }, set: { model.showPairing = $0 })) { Color.blue }
+                .fullScreenCover(isPresented: Binding(get: { model.front.showPairing }, set: { model.front.showPairing = $0 })) { Color.blue }
         }
     }
 
@@ -132,17 +132,17 @@ final class PaneFrontWiringTests: XCTestCase {
         model.servers.append(server)
         let pool = TerminalHostPool()
         let pane = CoveredPane(server: server)
-        let root = UIHostingController(rootView: pane.environment(model).environment(prefs).environment(pool))
+        let root = UIHostingController(rootView: pane.environment(model).environment(model.front).environment(prefs).environment(pool))
         window.rootViewController = root
         window.makeKeyAndVisible()
         func seen() -> Bool { model.awake.inView == [.init(server: server.id, block: "b0")] }
         func hidden() -> Bool { model.awake.inView.isEmpty }
         await wait("the pane to come into view, active or not") { seen() }
 
-        model.showPairing = true
+        model.front.showPairing = true
         await wait("SwiftUI to present the cover") { root.presentedViewController != nil }
         await wait("a SwiftUI cover to hide it") { hidden() }
-        model.showPairing = false
+        model.front.showPairing = false
         await wait("the pane to be back after the cover") { seen() }
 
         for style in [UIModalPresentationStyle.pageSheet, .fullScreen] {
@@ -155,9 +155,9 @@ final class PaneFrontWiringTests: XCTestCase {
             await wait("the pane to be back after style \(style.rawValue)") { seen() }
         }
 
-        model.goTo = GoToModel(scope: .anything, target: nil, center: nil, anchor: nil)
+        model.front.goTo = GoToModel(scope: .anything, target: nil, center: nil, anchor: nil)
         await wait("the palette to hide it") { hidden() }
-        model.goTo = nil
+        model.front.goTo = nil
         await wait("the pane to be back after the palette") { seen() }
         pool.setCovered(true)
         XCTAssertTrue(hidden(), "the board")

@@ -17,7 +17,7 @@ import Testing
         let server: ServerConnection
         let dialogs = SidebarActions()
         let opened = Opened()
-        var routes: StripRoutes { StripRoutes(model: model, dialogs: dialogs, open: { [opened] in opened.selections.append($0) }) }
+        var routes: StripRoutes { StripRoutes(appWindow: model.front, dialogs: dialogs, open: { [opened] in opened.selections.append($0) }) }
     }
 
     /// One server, session "work" with tabs api, web (an agent) and logs, and session "play".
@@ -48,7 +48,7 @@ import Testing
         s.synced = true
         s.agentsWereRead()
         if revision > 0 { s.capabilities.connected(serial: 1, revision: revision, serverRevision: revision, features: []) }
-        model.selection = Selection(serverID: s.id, sessionID: "work", windowID: "api")
+        model.front.selection = Selection(serverID: s.id, sessionID: "work", windowID: "api")
         return Rig(model: model, server: s)
     }
 
@@ -60,24 +60,24 @@ import Testing
         r.routes.run(.open(play))
         #expect(r.opened.selections == [play])
         // The tab on screen is on screen already.
-        r.routes.run(.open(try #require(r.model.selection)))
+        r.routes.run(.open(try #require(r.model.front.selection)))
         #expect(r.opened.selections == [play])
     }
 
     @Test func theFooterLeadsWhereTheSidebarDid() throws {
         let r = try rig()
         r.routes.run(.settings)
-        #expect(r.model.showSettings)
-        r.model.showSettings = false
+        #expect(r.model.front.showSettings)
+        r.model.front.showSettings = false
 
         r.routes.run(.agents)
-        #expect(r.model.agentsShown)
-        r.model.agentsShown = false
+        #expect(r.model.front.agentsShown)
+        r.model.front.agentsShown = false
 
         r.routes.run(.goTo)
-        #expect(r.model.lastCommand?.command == .goTo(.anything))
+        #expect(r.model.front.lastCommand?.command == .goTo(.anything))
         r.routes.changeSession()
-        #expect(r.model.lastCommand?.command == .goTo(.sessions))
+        #expect(r.model.front.lastCommand?.command == .goTo(.sessions))
     }
 
     /// Rename Session… and Close Session… put up the sidebar's own alert and confirmation, and
@@ -104,7 +104,7 @@ import Testing
         let r = try rig()
         // No address is known for it: the scanner.
         r.routes.run(.add(KnownHost(id: "h1", label: "attic", candidate: nil)))
-        #expect(r.model.showPairing)
+        #expect(r.model.front.showPairing)
     }
 
     /// The actions that put a sheet, an alert or the palette on screen wait for the popover.
@@ -206,7 +206,7 @@ import Testing
         }
         r.server.views["work"] = SessionView(["revision": 2, "session_id": "work", "label": "work", "active_window_id": "api",
                                               "windows": ["logs", "api", "web"].map(window)])
-        r.model.selection = Selection(serverID: r.server.id, sessionID: "work", windowID: "logs")
+        r.model.front.selection = Selection(serverID: r.server.id, sessionID: "work", windowID: "logs")
         #expect(r.server.orderedWindowIDs("work") == ["logs", "api", "web"])
 
         let closed = try #require(r.routes.confirmCloseTab())

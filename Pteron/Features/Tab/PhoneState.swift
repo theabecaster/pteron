@@ -18,10 +18,10 @@ final class PhoneState {
     @ObservationIgnored var waitingSince: [String: Date] = [:]
 }
 
-/// Runs `handle` for every new `AppModel.lastCommand`. It reads the command in its own body,
+/// Runs `handle` for every new `WindowModel.lastCommand`. It reads the command in its own body,
 /// so a command never re-renders the screen that owns it.
 struct CommandListener: View {
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
     let handle: (CommandRequest) -> Void
 
     var body: some View {
@@ -29,7 +29,7 @@ struct CommandListener: View {
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
-            .onChange(of: model.lastCommand) { _, r in
+            .onChange(of: appWindow.lastCommand) { _, r in
                 if let r { ActOrigin.$byPerson.withValue(r.byPerson) { handle(r) } }
             }
     }

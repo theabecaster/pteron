@@ -69,7 +69,7 @@ import UIKit
         let model = try model()
         let size = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.screen.bounds.size }.first
             ?? CGSize(width: 402, height: 874)
-        let window = Hosted.window(RootView().environment(model).environment(model.prefs), size: size)
+        let window = Hosted.window(RootView().environment(model).environment(model.front).environment(model.prefs), size: size)
         defer {
             window.rootViewController?.dismiss(animated: false)
             window.isHidden = true
@@ -106,11 +106,11 @@ import UIKit
             let up = top(window)
             guard up !== popover else { return false }
             switch row {
-            case .settings: return model.showSettings && up != nil
-            case .agents: return model.agentsShown && up != nil
-            case .goTo: return model.goTo != nil && up == nil
+            case .settings: return model.front.showSettings && up != nil
+            case .agents: return model.front.agentsShown && up != nil
+            case .goTo: return model.front.goTo != nil && up == nil
             case .renameSession, .closeSession: return up != nil
-            case .add: return model.showPairing && up != nil
+            case .add: return model.front.showPairing && up != nil
             }
         }
         let up = top(window)

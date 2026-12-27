@@ -57,7 +57,7 @@ final class NewTaskModel: Identifiable {
     /// Every folder programs are installed in was read.
     private var looked = false
 
-    @ObservationIgnored private weak var model: AppModel?
+    @ObservationIgnored private weak var appWindow: WindowModel?
     @ObservationIgnored private let origin: Origin?
     /// Counts the computers shown: an answer about an earlier one is dropped.
     @ObservationIgnored private var turn = 0
@@ -72,9 +72,9 @@ final class NewTaskModel: Identifiable {
     /// The start under way, for tests to wait for.
     @ObservationIgnored private(set) var run: Task<Void, Never>?
 
-    init(model: AppModel, server: ServerConnection?, origin: Origin?, readWait: Duration = .seconds(5)) {
+    init(appWindow: WindowModel, server: ServerConnection?, origin: Origin?, readWait: Duration = .seconds(5)) {
         self.readWait = readWait
-        self.model = model
+        self.appWindow = appWindow
         self.server = server
         self.origin = origin
         load()
@@ -82,7 +82,7 @@ final class NewTaskModel: Identifiable {
 
     // MARK: What can be chosen
 
-    var servers: [ServerConnection] { model?.servers.filter(\.startsTasks) ?? [] }
+    var servers: [ServerConnection] { appWindow?.app.servers.filter(\.startsTasks) ?? [] }
 
     /// The folders listed, the chosen one always among them.
     var folders: [String] {
@@ -137,7 +137,7 @@ final class NewTaskModel: Identifiable {
         findingFolder = false
         findingAgents = false
         look = nil
-        if message.isEmpty, let back = model?.tasks.takeUnsent(for: server?.id) { message = back }
+        if message.isEmpty, let back = appWindow?.app.tasks.takeUnsent(for: server?.id) { message = back }
         guard let server else { return }
         recent = server.taskFolders
         server.rememberAgents()
@@ -238,7 +238,7 @@ final class NewTaskModel: Identifiable {
     /// The line under the message, only when there is something to say.
     var note: String? {
         guard let server else {
-            let shown = origin.flatMap { model?.server($0.server)?.config.name }
+            let shown = origin.flatMap { appWindow?.app.server($0.server)?.config.name }
             return (shown.map { "\(Messages.capitalized($0)) can't start a task now. " } ?? "") + "Choose the computer to start it on."
         }
         let name = server.config.name
@@ -265,11 +265,11 @@ final class NewTaskModel: Identifiable {
     /// Starts the agent, once: a second tap does nothing, and a request that left is never
     /// repeated. The sheet closes when the tab is there.
     func start() {
-        guard canStart, let server, let agent, let model else { return }
+        guard canStart, let server, let agent, let appWindow else { return }
         step = .checking
         problem = nil
         let path = path, message = TaskMessage.clean(message)
-        let serial = server.connectionSerial, shown = model.selection, slowAfter = slowAfter
+        let serial = server.connectionSerial, shown = appWindow.selection, slowAfter = slowAfter
         run = Task { [self] in
             if let path, case .no(let why) = await server.checkFolder(path) { return failed(why) }
             // The session is picked from every folder read, not from those read so far.
@@ -298,7 +298,7 @@ final class NewTaskModel: Identifiable {
                 let made = try await server.startTask(session: session, folder: path,
                                                       command: TaskAgent.command(for: agent, message: argument))
                 server.rememberTask(folder: path, agent: agent)
-                self.model?.taskStarted(made, on: server, message: message, passed: argument != nil)
+                self.appWindow?.app.taskStarted(made, on: server, message: message, passed: argument != nil)
                 problem = nil
                 step = .made(late: false)
                 await follow(made, on: server, from: shown)
@@ -312,7 +312,7 @@ final class NewTaskModel: Identifiable {
     private func failed(_ why: String) {
         let sent = step == .sent
         step = .editing
-        if !closed { problem = why } else if sent { model?.tasks.keep(TaskMessage.clean(message), for: server?.id) }
+        if !closed { problem = why } else if sent { appWindow?.app.tasks.keep(TaskMessage.clean(message), for: server?.id) }
     }
 
     /// Waits for the made tab to show, over a lost connection too, and ends the sheet. It only
@@ -332,7 +332,7 @@ final class NewTaskModel: Identifiable {
                 }
             }
             try? await Task.sleep(for: wait)
-            guard model?.servers.contains(where: { $0 === server }) == true else { return }
+            guard appWindow?.app.servers.contains(where: { $0 === server }) == true else { return }
             await follow(made, on: server, from: shown, again: min(wait * 2, .seconds(30)))
         }
     }
@@ -341,19 +341,19 @@ final class NewTaskModel: Identifiable {
     /// tab shows unless the person closed the sheet or is somewhere else by now. A tab that
     /// closed under the sheet is not somewhere else.
     private func arrived(_ made: ServerConnection.StartedTask, on server: ServerConnection, from shown: Selection?) {
-        guard !closed, let model else { return }
-        let stays = model.selection == shown || shown.map { s in
-            model.server(s.serverID)?.views[s.sessionID]?.window(s.windowID) == nil
+        guard !closed, let appWindow else { return }
+        let stays = appWindow.selection == shown || shown.map { s in
+            appWindow.app.server(s.serverID)?.views[s.sessionID]?.window(s.windowID) == nil
         } ?? true
-        model.closeNewTask(discarding: true)
+        appWindow.closeNewTask(discarding: true)
         guard stays else { return }
         // Showing it makes it the session's active tab, as for any tab.
-        model.openRequest = OpenRequest(selection: Selection(serverID: server.id, sessionID: made.session, windowID: made.window))
+        appWindow.openRequest = OpenRequest(selection: Selection(serverID: server.id, sessionID: made.session, windowID: made.window))
     }
 
     /// The tab closed before the app ever saw it.
     private func gone(_ made: ServerConnection.StartedTask, on server: ServerConnection) {
-        guard let model else { return }
+        guard let model = appWindow?.app else { return }
         model.tasks.closed(server: server.id, block: made.block, unseen: true)
         guard !closed else { return }
         if let back = model.tasks.takeUnsent(for: server.id) { message = back }
@@ -379,7 +379,7 @@ final class NewTaskModel: Identifiable {
         guard !closed else { return }
         closed = true
         guard !discarding, step == .editing || step == .checking, hasMessage else { return }
-        model?.tasks.keep(TaskMessage.clean(message), for: server?.id)
+        appWindow?.app.tasks.keep(TaskMessage.clean(message), for: server?.id)
     }
 }
 
@@ -413,7 +413,7 @@ extension WindowModel {
             origin = .init(server: target.serverID, session: target.sessionID, block: target.blockID)
         }
         let server = origin.map { o in able.first { $0.id == o.server } } ?? (able.count == 1 ? able[0] : nil)
-        newTask = NewTaskModel(model: app, server: server, origin: origin)
+        newTask = NewTaskModel(appWindow: self, server: server, origin: origin)
     }
 
     /// Puts the sheet away. `discarding`: Cancel.

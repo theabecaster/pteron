@@ -255,7 +255,7 @@ import RexKit
         let clock = FakeClock()
         let step = await m.openWaiting(clock: clock.clock)
         #expect(step == .open(OpenWaiting.Target(server: 0, block: "b3")))
-        #expect(m.openRequest?.selection == Selection(serverID: s.id, sessionID: "s1", windowID: "w2"))
+        #expect(m.front.openRequest?.selection == Selection(serverID: s.id, sessionID: "s1", windowID: "w2"))
         #expect(m.focusedPane["w2"] == "b3")
         #expect(clock.sleeps == 0)
     }
@@ -267,16 +267,16 @@ import RexKit
         let notice = Notice.shared.message
         let step = await m.openWaiting(clock: FakeClock().clock)
         #expect(step == .nothing(.noneWaiting))
-        #expect(m.openRequest == nil)
-        #expect(m.lastCommand == nil)
+        #expect(m.front.openRequest == nil)
+        #expect(m.front.lastCommand == nil)
         #expect(Notice.shared.message == notice)
-        #expect(m.selection == nil)
+        #expect(m.front.selection == nil)
     }
 
     @Test func noServersJustOpens() async throws {
         let m = try model()
         #expect(await m.openWaiting(clock: FakeClock().clock) == .nothing(.noServers))
-        #expect(m.openRequest == nil && m.lastCommand == nil)
+        #expect(m.front.openRequest == nil && m.front.lastCommand == nil)
     }
 
     @Test func waitsForAServerThatSyncsLate() async throws {
@@ -288,7 +288,7 @@ import RexKit
         let step = await m.openWaiting(clock: clock.clock)
         #expect(step == .open(OpenWaiting.Target(server: 0, block: "b1")))
         #expect(abs(clock.time - 3) < 0.2)
-        #expect(m.openRequest?.selection.windowID == "w1")
+        #expect(m.front.openRequest?.selection.windowID == "w1")
     }
 
     @Test func syncedIsNotEnoughTheAgentStatesMustBeRead() async throws {
@@ -317,7 +317,7 @@ import RexKit
         clock.at(4) { down.phase = .offline(ConnectionProblem(kind: .notAnswering, detail: "test")) }
         #expect(await m.openWaiting(clock: clock.clock) == .nothing(.noneWaiting))
         #expect(abs(clock.time - 4) < 0.2)
-        #expect(m.openRequest == nil)
+        #expect(m.front.openRequest == nil)
     }
 
     @Test func givesUpAfterTenSecondsOnTheInjectedClock() async throws {
@@ -330,11 +330,11 @@ import RexKit
         // the wait asks of it.
         #expect(abs(clock.time - 10) < 0.2)
         #expect(clock.sleeps > 0)
-        #expect(m.openRequest == nil && m.lastCommand == nil)
+        #expect(m.front.openRequest == nil && m.front.lastCommand == nil)
         // A server that comes up afterwards pulls nobody anywhere.
         load(s, tabs: ["w1": ["b1"]], blocked: ["b1"])
         await settle()
-        #expect(m.openRequest == nil)
+        #expect(m.front.openRequest == nil)
     }
 
     @Test func aSlowSecondServerGetsTwoSecondsOnceAnAgentIsKnown() async throws {
@@ -352,11 +352,11 @@ import RexKit
         let s = server(m, "desk")
         s.phase = .connecting
         let clock = FakeClock()
-        clock.at(1) { m.selection = Selection(serverID: s.id, sessionID: "other", windowID: "w9") }
+        clock.at(1) { m.front.selection = Selection(serverID: s.id, sessionID: "other", windowID: "w9") }
         clock.at(2) { self.load(s, tabs: ["w1": ["b1"]], blocked: ["b1"]) }
         #expect(await m.openWaiting(clock: clock.clock) == .nothing(.personMoved))
         #expect(abs(clock.time - 1) < 0.2)
-        #expect(m.openRequest == nil)
+        #expect(m.front.openRequest == nil)
     }
 
     @Test func autoSelectMidWaitDoesNotCancelTheJump() async throws {
@@ -368,7 +368,7 @@ import RexKit
         clock.at(1) {
             self.load(s, tabs: ["w1": ["b1"], "w2": ["b2"]], blocked: [])
             s.agentsWentStale()
-            m.autoSelect()
+            m.front.autoSelect()
         }
         clock.at(2) {
             var meta = BlockMeta()
@@ -377,9 +377,9 @@ import RexKit
             s.agentsWereRead()
         }
         let step = await m.openWaiting(clock: clock.clock)
-        #expect(m.autoSelected == Selection(serverID: s.id, sessionID: "s1", windowID: "w1"))
+        #expect(m.front.autoSelected == Selection(serverID: s.id, sessionID: "s1", windowID: "w1"))
         #expect(step == .open(OpenWaiting.Target(server: 0, block: "b2")))
-        #expect(m.openRequest?.selection == Selection(serverID: s.id, sessionID: "s1", windowID: "w2"))
+        #expect(m.front.openRequest?.selection == Selection(serverID: s.id, sessionID: "s1", windowID: "w2"))
     }
 
     @Test func aTapAfterAutoSelectStillCancelsTheJump() async throws {
@@ -390,12 +390,12 @@ import RexKit
         clock.at(1) {
             self.load(s, tabs: ["w1": ["b1"], "w2": ["b2"]], blocked: [])
             s.agentsWentStale()
-            m.autoSelect()
+            m.front.autoSelect()
         }
-        clock.at(1.5) { m.selection = Selection(serverID: s.id, sessionID: "s1", windowID: "w2") }
+        clock.at(1.5) { m.front.selection = Selection(serverID: s.id, sessionID: "s1", windowID: "w2") }
         clock.at(2) { s.agentsWereRead() }
         #expect(await m.openWaiting(clock: clock.clock) == .nothing(.personMoved))
-        #expect(m.openRequest == nil)
+        #expect(m.front.openRequest == nil)
     }
 
     @Test func aTapOnATabAutoSelectedBeforeTheLinkStillCancelsTheJump() async throws {
@@ -404,16 +404,16 @@ import RexKit
         load(s, tabs: ["w1": ["b1"], "w2": ["b2"]], blocked: [])
         slow.phase = .connecting
         // The launch landed on w1 long ago; the person has since moved to w2.
-        m.autoSelect()
-        let landed = try #require(m.autoSelected)
-        m.selection = Selection(serverID: s.id, sessionID: "s1", windowID: "w2")
+        m.front.autoSelect()
+        let landed = try #require(m.front.autoSelected)
+        m.front.selection = Selection(serverID: s.id, sessionID: "s1", windowID: "w2")
         let clock = FakeClock()
         // During the wait the person taps the tab the launch once landed on: their move.
-        clock.at(1) { m.selection = landed }
+        clock.at(1) { m.front.selection = landed }
         clock.at(2) { self.load(slow, tabs: ["w5": ["b5"]], blocked: ["b5"]) }
         #expect(await m.openWaiting(clock: clock.clock) == .nothing(.personMoved))
         #expect(abs(clock.time - 1) < 0.2)
-        #expect(m.openRequest == nil)
+        #expect(m.front.openRequest == nil)
     }
 
     @Test func agentKeysAreExactTheMomentAServerTurnsCurrent() throws {
@@ -466,7 +466,7 @@ import RexKit
         let now = Date()
         m.firstSeenWaiting = { ["a1": now.addingTimeInterval(-60), "b1": now.addingTimeInterval(-30), "b2": now.addingTimeInterval(-600)] }
         #expect(await m.openWaiting(clock: FakeClock().clock) == .open(OpenWaiting.Target(server: 1, block: "b2")))
-        #expect(m.openRequest?.selection == Selection(serverID: b.id, sessionID: "s1", windowID: "w5"))
+        #expect(m.front.openRequest?.selection == Selection(serverID: b.id, sessionID: "s1", windowID: "w5"))
         #expect(m.focusedPane["w5"] == "b2")
     }
 
@@ -476,7 +476,7 @@ import RexKit
         load(a, tabs: ["w1": ["a1"], "w2": ["a2"]], blocked: ["a2"])
         load(b, tabs: ["w5": ["b1"]], blocked: ["b1"])
         #expect(await m.openWaiting(clock: FakeClock().clock) == .open(OpenWaiting.Target(server: 0, block: "a2")))
-        #expect(m.openRequest?.selection.serverID == a.id)
+        #expect(m.front.openRequest?.selection.serverID == a.id)
     }
 
     // MARK: openLink
@@ -487,10 +487,10 @@ import RexKit
         load(s, tabs: ["w1": ["b1"]], blocked: ["b1"])
         m.openLink(try url("rexduo://waiting"))
         await settle()
-        #expect(m.openRequest == nil)
+        #expect(m.front.openRequest == nil)
         m.releaseLinks()
         await settle()
-        #expect(m.openRequest?.selection == Selection(serverID: s.id, sessionID: "s1", windowID: "w1"))
+        #expect(m.front.openRequest?.selection == Selection(serverID: s.id, sessionID: "s1", windowID: "w1"))
     }
 
     @Test func aQueuedJumpIsNotReplacedByOpen() async throws {
@@ -501,7 +501,7 @@ import RexKit
         m.openLink(try url("rexduo://open"))
         m.releaseLinks()
         await settle()
-        #expect(m.openRequest?.selection.windowID == "w1")
+        #expect(m.front.openRequest?.selection.windowID == "w1")
     }
 
     @Test func openChangesNothing() async throws {
@@ -509,17 +509,17 @@ import RexKit
         let s = server(m, "desk")
         load(s, tabs: ["w1": ["b1"]], blocked: ["b1"])
         m.releaseLinks()
-        m.boardShown = true
-        m.showSettings = true
+        m.front.boardShown = true
+        m.front.showSettings = true
         for link in ["rexduo://open", "rexduo://open?x=1", "rexduo://settings", "rexduo://pane?block=b1", "rexduo://waiting/extra"] {
             m.openLink(try url(link))
         }
         await settle()
-        #expect(m.openRequest == nil)
-        #expect(m.lastCommand == nil)
-        #expect(m.selection == nil)
+        #expect(m.front.openRequest == nil)
+        #expect(m.front.lastCommand == nil)
+        #expect(m.front.selection == nil)
         #expect(m.focusedPane.isEmpty)
-        #expect(m.boardShown && m.showSettings)
+        #expect(m.front.boardShown && m.front.showSettings)
     }
 
     @Test func otherSchemesAreIgnored() async throws {
@@ -531,7 +531,7 @@ import RexKit
             m.openLink(try url(link))
         }
         await settle()
-        #expect(m.openRequest == nil && m.lastCommand == nil && m.selection == nil)
+        #expect(m.front.openRequest == nil && m.front.lastCommand == nil && m.front.selection == nil)
         // And none of them is kept for later.
         let fresh = try model()
         let t = server(fresh, "desk")
@@ -539,7 +539,7 @@ import RexKit
         fresh.openLink(try url("https://waiting"))
         fresh.releaseLinks()
         await settle()
-        #expect(fresh.openRequest == nil)
+        #expect(fresh.front.openRequest == nil)
     }
 
     @Test func aWaitingLinkAfterReleaseJumps() async throws {
@@ -549,20 +549,20 @@ import RexKit
         m.releaseLinks()
         m.openLink(try url("rexduo://waiting"))
         await settle()
-        #expect(m.openRequest?.selection == Selection(serverID: s.id, sessionID: "s1", windowID: "w2"))
+        #expect(m.front.openRequest?.selection == Selection(serverID: s.id, sessionID: "s1", windowID: "w2"))
     }
 
     @Test func autoSelectRecordsWhatItSet() throws {
         let m = try model()
         let s = server(m, "desk")
-        #expect(m.autoSelected == nil)
+        #expect(m.front.autoSelected == nil)
         load(s, tabs: ["w1": ["b1"]], blocked: [])
-        m.autoSelect()
-        #expect(m.selection == Selection(serverID: s.id, sessionID: "s1", windowID: "w1"))
-        #expect(m.autoSelected == m.selection)
+        m.front.autoSelect()
+        #expect(m.front.selection == Selection(serverID: s.id, sessionID: "s1", windowID: "w1"))
+        #expect(m.front.autoSelected == m.front.selection)
         // A tab the person picks is not recorded as the launch's.
-        m.selection = Selection(serverID: s.id, sessionID: "s1", windowID: "w9")
-        m.autoSelect()
-        #expect(m.autoSelected != m.selection)
+        m.front.selection = Selection(serverID: s.id, sessionID: "s1", windowID: "w9")
+        m.front.autoSelect()
+        #expect(m.front.autoSelected != m.front.selection)
     }
 }

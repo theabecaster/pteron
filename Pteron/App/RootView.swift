@@ -12,6 +12,7 @@ import UIKit
 /// the tab's own thin title bar holds them. The chrome background runs edge to edge, under the bar.
 struct RootView: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
     @Environment(\.colorScheme) private var scheme
     @Environment(Prefs.self) private var prefs
     @Environment(\.verticalSizeClass) private var vSize
@@ -61,7 +62,7 @@ struct RootView: View {
     private let simulations = DuoSimulation.sequence
     #endif
 
-    /// `launchHold`: a cold launch's first window, with a tab to show (`AppModel.launchHold`). A
+    /// `launchHold`: a cold launch's first window, with a tab to show (`WindowModel.launchHold`). A
     /// narrow window's drawer starts closed, decided here so the first frame already has it.
     /// `composeSlots`: the panes' drafts, which `AppModel` keeps.
     init(launchHold: Bool = false, composeSlots: ComposeSlots = ComposeSlots()) {
@@ -73,7 +74,7 @@ struct RootView: View {
         let theme = prefs.theme(for: scheme)
         rootContent(theme)
             .ignoresSafeArea(.keyboard)
-            .background(KeyboardInsetReader(padHold: model.palette.padHold,
+            .background(KeyboardInsetReader(padHold: appWindow.palette.padHold,
                                             onBottom: { b in if windowBottom != b { windowBottom = b } },
                                             onCard: { setComposeRoom($0) }) {
                 setKeyboardPad($0)
@@ -91,33 +92,34 @@ struct RootView: View {
                 if barColumn != column { barColumn = column }
             })
             .background(ParkWatcher(pool: hostPool))
+            .background(WindowReader { appWindow.uiWindow = $0 })
             .modifier(SidebarDialogs(actions: stripDialogs, shows: [.rename]))
             .background { Color.clear.modifier(SidebarDialogs(actions: commandDialogs, shows: [.closeSession, .closeOthers])) }
-            .accessibilityAction(.magicTap) { model.perform(.jumpToWaiting) }
+            .accessibilityAction(.magicTap) { appWindow.perform(.jumpToWaiting) }
             .tint(theme.accent)
             .preferredColorScheme(theme.isDark ? .dark : .light)
-            .sheet(isPresented: Binding(get: { model.showSettings }, set: { model.showSettings = $0 }),
+            .sheet(isPresented: Binding(get: { appWindow.showSettings }, set: { appWindow.showSettings = $0 }),
                    onDismiss: { model.helperSetup.presentPending() }) {
-                SettingsView().environment(model)
+                SettingsView().environment(model).environment(appWindow)
             }
-            .sheet(isPresented: Binding(get: { model.agentsShown }, set: { model.agentsShown = $0 }),
+            .sheet(isPresented: Binding(get: { appWindow.agentsShown }, set: { appWindow.agentsShown = $0 }),
                    onDismiss: {
                        agentsWait.dismissed()
                        model.helperSetup.presentPending()
                    }) {
-                AgentsSheet(wait: agentsWait).environment(model)
+                AgentsSheet(wait: agentsWait).environment(model).environment(appWindow)
             }
-            .sheet(item: Binding(get: { model.newTask }, set: { if $0 == nil { model.closeNewTask() } }),
+            .sheet(item: Binding(get: { appWindow.newTask }, set: { if $0 == nil { appWindow.closeNewTask() } }),
                    onDismiss: { model.helperSetup.presentPending() }) { task in
-                NewTaskSheet(task: task).environment(model)
+                NewTaskSheet(task: task).environment(model).environment(appWindow)
             }
-            .sheet(isPresented: Binding(get: { model.portsShown != nil }, set: { if !$0 { model.portsShown = nil } }),
+            .sheet(isPresented: Binding(get: { appWindow.portsShown != nil }, set: { if !$0 { appWindow.portsShown = nil } }),
                    onDismiss: {
                        portsWait.dismissed()
                        model.helperSetup.presentPending()
                    }) {
-                if let server = model.server(model.portsShown) {
-                    PortsSheet(server: server, wait: portsWait).environment(model)
+                if let server = model.server(appWindow.portsShown) {
+                    PortsSheet(server: server, wait: portsWait).environment(model).environment(appWindow)
                 }
             }
             .modifier(RunActionSheet())
@@ -126,14 +128,14 @@ struct RootView: View {
             .modifier(NewTaskAtLaunch())
             .modifier(LastAnswerAtLaunch())
             #endif
-            .helperSetupCover(model: model)
-            .pairingCover(isPresented: Binding(get: { model.showPairing }, set: { model.showPairing = $0 }), model: model) {
-                model.openSettings(at: .addServer)
+            .helperSetupCover(appWindow: appWindow)
+            .pairingCover(isPresented: Binding(get: { appWindow.showPairing }, set: { appWindow.showPairing = $0 }), appWindow: appWindow) {
+                appWindow.openSettings(at: .addServer)
             }
-            .onChange(of: model.autoSelectInputs) { _, _ in
-                model.autoSelect()
+            .onChange(of: appWindow.autoSelectInputs) { _, _ in
+                appWindow.autoSelect()
             }
-            .onChange(of: model.openRequest) { _, r in
+            .onChange(of: appWindow.openRequest) { _, r in
                 if let r { ActOrigin.$byPerson.withValue(r.byPerson) { show(r.selection) } }
             }
             // The mode the sidebar had last time, and saved when it changes.
@@ -144,15 +146,15 @@ struct RootView: View {
             // does, unless another tab was picked.
             .onChange(of: drawerShown) { _, shown in
                 if shown {
-                    tabUnderDrawer = model.selection
+                    tabUnderDrawer = appWindow.selection
                     if PaneBottom.softwareKeyboard(keyboardHeight - min(composeRoom, keyboardPad)) { hostPool.setUnderDrawer(true) }
                 } else {
-                    hostPool.setUnderDrawer(false, restore: tabUnderDrawer == model.selection)
+                    hostPool.setUnderDrawer(false, restore: tabUnderDrawer == appWindow.selection)
                 }
             }
             // The tab on screen always has a row: its folded session and machine open (a tap, Jump to
             // Waiting, a push, a toast, a new session).
-            .onChange(of: model.selection) { _, sel in
+            .onChange(of: appWindow.selection) { _, sel in
                 guard let sel else { return }
                 let open = SidebarCollapse.revealing(prefs.sidebarCollapsed, sel)
                 if open != prefs.sidebarCollapsed {
@@ -162,18 +164,18 @@ struct RootView: View {
             .onAppear {
                 connectPalette()
                 // A window made after this one starts as before.
-                model.launchHoldTaken()
+                appWindow.launchHoldTaken()
                 // Nothing to list yet: the tab area, which says how to add a server, shows.
                 if model.servers.isEmpty { sidebar.open = false }
                 sidebar.mode = prefs.sidebarMode
                 #if DEBUG
                 // `-simulateScan <payload>` (testing): open the scanner at launch.
                 if UserDefaults.standard.string(forKey: "simulateScan") != nil, SettingsPage.debugLaunch == nil {
-                    model.showPairing = true
+                    appWindow.showPairing = true
                 }
                 // `-pairHost <https address>` (testing): open the pairing flow at that address.
                 if let host = UserDefaults.standard.string(forKey: "pairHost").flatMap(URL.init(string:)) {
-                    model.startPairing(prefilled: host, guessed: true)
+                    appWindow.startPairing(prefilled: host, guessed: true)
                 }
                 // `-simulateHelperSetup <state>` (testing): the helper install sheet in that state.
                 model.helperSetup.simulateFromLaunchArguments()
@@ -182,7 +184,7 @@ struct RootView: View {
                 // `-sidebar open` (testing): a drawer shows at launch too, over the tab.
                 if UserDefaults.standard.string(forKey: "sidebar") == "open" { sidebar.open = true }
                 // `-showAgents YES` (testing): open the Agents sheet at launch.
-                if UserDefaults.standard.bool(forKey: "showAgents") { model.showAgents() }
+                if UserDefaults.standard.bool(forKey: "showAgents") { appWindow.showAgents() }
                 #endif
             }
     }
@@ -250,11 +252,11 @@ struct RootView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { n in
             let f = (n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect) ?? .zero
             let h = (n.object as? UIScreen).map { f.intersection($0.bounds).height } ?? 0
-            if model.palette.padHold.offer(.sim, h) { return }
+            if appWindow.palette.padHold.offer(.sim, h) { return }
             simKeyboard = h
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            if model.palette.padHold.offer(.sim, 0) { return }
+            if appWindow.palette.padHold.offer(.sim, 0) { return }
             simKeyboard = 0
         }
         .task(id: simulations.count) {
@@ -297,7 +299,7 @@ struct RootView: View {
                 // Only where the system has a vertical bar: the toggle and the tab's actions go there.
                 // Elsewhere the tab's title bar holds them, Mac-like, with no second bar above it.
                 // While the setup guide covers the app, its own bar is the one (`OnboardingScreen`).
-                .toolbar(barEdge == nil || model.guide != nil ? .hidden : .visible, for: .navigationBar)
+                .toolbar(barEdge == nil || appWindow.guide != nil ? .hidden : .visible, for: .navigationBar)
                 .toolbar {
                     // While a pane's key bar is up, and only then, Hide Keyboard is the bar's top
                     // item, above the sidebar toggle, which gives its place up where the bar is short
@@ -345,7 +347,7 @@ struct RootView: View {
             // The setup guide, over everything, while it shows (first run, Setup Guide).
             .modifier(OnboardingCover())
             // A new width resizes the panes anyway: the palette's hold on the keyboard's room ends.
-            .onChange(of: geo.size.width) { _, _ in model.palette.padHold.endNow() }
+            .onChange(of: geo.size.width) { _, _ in appWindow.palette.padHold.endNow() }
             .environment(\.division, division)
             .environment(\.rootOrigin, geo.frame(in: .global).origin)
             .environment(\.windowControls, geo.windowControls(verticalBar: barEdge != nil))
@@ -422,7 +424,7 @@ struct RootView: View {
         guard simulations.isEmpty else { return }
         #endif
         // The palette holds the room it opened with (`PadHold`).
-        if model.palette.padHold.offer(.pad, pad) { return }
+        if appWindow.palette.padHold.offer(.pad, pad) { return }
         guard pad != keyboardPad else { return }
         keyboardPad = pad
     }
@@ -430,13 +432,13 @@ struct RootView: View {
     /// Held with the padding it is a part of: without the card, that padding would be the
     /// keyboard's alone, and the pane would take back the card's rows.
     private func setComposeRoom(_ card: CGFloat) {
-        if model.palette.padHold.offer(.card, card) { return }
+        if appWindow.palette.padHold.offer(.card, card) { return }
         if composeRoom != card { composeRoom = card }
     }
 
     /// Lets the palette's hold write the keyboard's room back when it ends.
     private func connectPalette() {
-        let center = model.palette
+        let center = appWindow.palette
         center.pool = hostPool
         model.compose.pool = hostPool
         center.padHold.apply[.pad] = { pad in if keyboardPad != pad { keyboardPad = pad } }
@@ -460,7 +462,7 @@ struct RootView: View {
     private func tab(_ arr: Arrangement) -> some View {
         let mode: WindowScreen.Mode = arr.inline ? .wide(tabletop: arr.tabletop) : .narrow
         ZStack {
-            if let cur = model.current {
+            if let cur = appWindow.current {
                 WindowScreen(server: cur.server, sessionID: cur.view.sessionID, windowID: cur.window.id,
                              mode: mode, sidebarVisible: sidebarBinding, onOpen: open,
                              onBookFits: { if bookFits != $0 { bookFits = $0 } }, strip: stripRoutes)
@@ -472,8 +474,8 @@ struct RootView: View {
             }
         }
         // Signal back: the offline screen dissolves into the tab.
-        .animation(.easeInOut(duration: 0.35), value: model.current == nil)
-        .onChange(of: model.current == nil) { _, none in if none { bookFits = nil } }
+        .animation(.easeInOut(duration: 0.35), value: appWindow.current == nil)
+        .onChange(of: appWindow.current == nil) { _, none in if none { bookFits = nil } }
     }
 
     /// The sidebar lies over the tab, not beside it.
@@ -504,7 +506,7 @@ struct RootView: View {
 
     /// What tab mode's strip runs.
     private var stripRoutes: StripRoutes {
-        StripRoutes(model: model, dialogs: stripDialogs, open: show)
+        StripRoutes(appWindow: appWindow, dialogs: stripDialogs, open: show)
     }
 
     // MARK: Commands
@@ -513,24 +515,24 @@ struct RootView: View {
     /// screen, tab commands open the selected tab first.
     private func handle(_ r: CommandRequest) {
         if r.command.isWindowCommand {
-            guard model.current == nil, model.claim(r) else { return }
+            guard appWindow.current == nil, appWindow.claim(r) else { return }
             switch r.command {
             case .newTab:
                 newTabOffscreen()
             case .nextTab, .previousTab, .goToTab, .tabOverview:
-                if let sel = model.selection ?? firstTab() { show(sel) } else { Haptic.bump() }
+                if let sel = appWindow.selection ?? firstTab() { show(sel) } else { Haptic.bump() }
             case .find:
                 // No pane to search: as before find existed, the key does nothing.
                 break
             case .goTo(let scope):
                 // No tab: places and the commands that need no pane.
-                model.palette.open(scope, target: nil)
+                appWindow.palette.open(scope, target: nil)
             default:
                 Haptic.bump()
             }
             return
         }
-        guard model.claim(r) else { return }
+        guard appWindow.claim(r) else { return }
         switch r.command {
         case .newSession: newSession()
         case .toggleSidebar, .toggleAgents:
@@ -538,27 +540,27 @@ struct RootView: View {
             guard prefs.navigation == .sidebar else {
                 if r.command == .toggleAgents {
                     Haptic.tap()
-                    model.showAgents()
+                    appWindow.showAgents()
                 }
                 return
             }
             Haptic.tap()
             sidebar.resolve(inline: inline)
             _ = sidebar.perform(r.command)
-        case .newTask: model.showNewTask()
+        case .newTask: appWindow.showNewTask()
         case .jumpToWaiting: goToAgent(waitingOnScreen: true)
         case .nextAgent: goToAgent()
         case .undoClose:
-            guard model.undoCloseServer != nil else { Haptic.bump(); return }
+            guard appWindow.undoCloseServer != nil else { Haptic.bump(); return }
             Haptic.tap()
             Task { await model.undoClose() }
         case .navigateBack, .navigateForward:
-            guard model.navigate(back: r.command == .navigateBack) else { Haptic.bump(); return }
+            guard appWindow.navigate(back: r.command == .navigateBack) else { Haptic.bump(); return }
             Haptic.selection()
-        case .settings: model.showSettings = true
-        case .addComputer: model.openSettings(at: .addServer)
+        case .settings: appWindow.showSettings = true
+        case .addComputer: appWindow.openSettings(at: .addServer)
         case .nextSession, .previousSession:
-            guard let sel = model.selection,
+            guard let sel = appWindow.selection,
                   let next = SessionNav.neighbor(model.servers, from: sel, by: r.command == .nextSession ? 1 : -1) else {
                 Haptic.bump()
                 return
@@ -578,7 +580,7 @@ struct RootView: View {
     /// and questions as the sidebar's and the strip's menus. While one question is up, another
     /// asks nothing.
     private func sessionQuestion(_ c: RexCommand) {
-        guard let cur = model.current, !stripDialogs.asking, !commandDialogs.asking else { Haptic.bump(); return }
+        guard let cur = appWindow.current, !stripDialogs.asking, !commandDialogs.asking else { Haptic.bump(); return }
         let server = cur.server, sid = cur.view.sessionID
         let label = server.sessions.first { $0.id == sid }?.label ?? ""
         switch c {
@@ -620,11 +622,11 @@ struct RootView: View {
 
     /// Next Agent, and Jump to Waiting (`waitingOnScreen`).
     private func goToAgent(waitingOnScreen: Bool = false) {
-        guard let agent = NextAgent.pick(model, waitingOnScreen: waitingOnScreen) else {
+        guard let agent = NextAgent.pick(appWindow, waitingOnScreen: waitingOnScreen) else {
             Haptic.bump()
             // Said only when it is so: an agent on screen or one whose pane isn't known to be there
             // may still wait.
-            if NextAgent.stops(model, waitingOnScreen: true).isEmpty, Waiting.all(model.servers).isEmpty {
+            if NextAgent.stops(appWindow, waitingOnScreen: true).isEmpty, Waiting.all(model.servers).isEmpty {
                 Notice.shared.show(Messages.noNextAgent)
             }
             return
@@ -634,7 +636,7 @@ struct RootView: View {
     }
 
     private var activeServer: ServerConnection? {
-        model.current?.server ?? model.servers.first { $0.phase == .online } ?? model.servers.first
+        appWindow.current?.server ?? model.servers.first { $0.phase == .online } ?? model.servers.first
     }
 
     private func firstTab() -> Selection? {
@@ -653,11 +655,11 @@ struct RootView: View {
 
     /// New tab with none on screen: in the selected tab's session, else the first session.
     private func newTabOffscreen() {
-        guard let s = model.selection.flatMap({ model.server($0.serverID) }) ?? activeServer,
-              let sid = model.selection?.sessionID ?? s.sessions.first?.id else { Haptic.bump(); return }
+        guard let s = appWindow.selection.flatMap({ model.server($0.serverID) }) ?? activeServer,
+              let sid = appWindow.selection?.sessionID ?? s.sessions.first?.id else { Haptic.bump(); return }
         Haptic.tap()
         Task {
-            if let sel = await model.newTab(s, session: sid) { show(sel) }
+            if let sel = await appWindow.newTab(s, session: sid) { show(sel) }
         }
     }
 
@@ -670,12 +672,13 @@ struct RootView: View {
     /// Opens a tab (tab overview, title menu, tab swipes, waiting pill) in place.
     private func open(_ sel: Selection) {
         guard let s = model.server(sel.serverID) else { return }
-        model.select(s, session: sel.sessionID, window: sel.windowID)
+        appWindow.select(s, session: sel.sessionID, window: sel.windowID)
     }
 }
 
 struct EmptyState: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
     @Environment(\.colorScheme) private var scheme
     @Environment(Prefs.self) private var prefs
     @Environment(\.verticalSizeClass) private var vSize
@@ -755,11 +758,11 @@ struct EmptyState: View {
                 .accessibilityLabel(PairingCopy.spoken(copy.text))
             switch copy {
             case .noComputer:
-                PrimaryButton(title: "Pair via QR Code", busy: false, theme: theme) { model.showPairing = true }
-                Button("Enter Address") { model.openSettings(at: .addServer) }
+                PrimaryButton(title: "Pair via QR Code", busy: false, theme: theme) { appWindow.showPairing = true }
+                Button("Enter Address") { appWindow.openSettings(at: .addServer) }
                     .font(.subheadline.weight(.medium))
                     .frame(minWidth: 200, minHeight: 44)
-                Button("Setup Guide") { model.openGuide() }
+                Button("Setup Guide") { appWindow.openGuide() }
                     .font(.footnote)
                     .foregroundStyle(theme.chrome.secondary)
                     .frame(minWidth: 200, minHeight: 44)
@@ -787,7 +790,7 @@ struct EmptyState: View {
         Task {
             defer { creating = false }
             if let id = await s.createSession(label: nil), let w = s.views[id]?.windows.first {
-                model.select(s, session: id, window: w.id)
+                appWindow.select(s, session: id, window: w.id)
             }
         }
     }
@@ -936,6 +939,29 @@ private struct NoticeHosting: ViewModifier {
 }
 
 // MARK: - Vertical bar
+
+/// Tells which window the root is in (`WindowModel.uiWindow`).
+struct WindowReader: UIViewRepresentable {
+    let found: (UIWindow) -> Void
+
+    func makeUIView(context: Context) -> Probe {
+        let v = Probe()
+        v.found = found
+        v.isUserInteractionEnabled = false
+        return v
+    }
+
+    func updateUIView(_ v: Probe, context: Context) {}
+
+    final class Probe: UIView {
+        var found: (UIWindow) -> Void = { _ in }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if let window { found(window) }
+        }
+    }
+}
 
 /// Reports where the system puts its vertical bar (`UITraitCollection.verticalBarEdge`, iOS 27.1+), or
 /// nil where bars are horizontal. The trait gives the system's preferred edge whether or not a bar

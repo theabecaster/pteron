@@ -114,7 +114,7 @@ extension WindowModel {
 
     /// A sheet, a cover, an alert or a question is up, or still on its way off the screen.
     var screenTaken: Bool {
-        coverShown || goTo != nil || ScreenInspector.keyWindow?.rootViewController?.presentedViewController != nil
+        coverShown || goTo != nil || uiWindow?.rootViewController?.presentedViewController != nil
     }
 }
 

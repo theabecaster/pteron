@@ -116,12 +116,12 @@ import Testing
         let clock = FakeClock()
         let step = await m.openPane(link: link(s, window: "w2", block: "b3"), clock: clock.clock)
         #expect(step == .open)
-        #expect(m.openRequest?.selection == Selection(serverID: s.id, sessionID: "s1", windowID: "w2"))
+        #expect(m.front.openRequest?.selection == Selection(serverID: s.id, sessionID: "s1", windowID: "w2"))
         #expect(m.focusedPane["w2"] == "b3" && clock.sleeps == 0)
         // The pane moved to another tab since the widget was drawn: the tab that holds it now.
-        m.openRequest = nil
+        m.front.openRequest = nil
         #expect(await m.openPane(link: link(s, window: "w1", block: "b2"), clock: clock.clock) == .open)
-        #expect(m.openRequest?.selection.windowID == "w2")
+        #expect(m.front.openRequest?.selection.windowID == "w2")
     }
 
     @Test func anUnknownServerIDDoesNothing() async throws {
@@ -137,7 +137,7 @@ import Testing
         // The server's host is not its id.
         let byHost = PaneLink(server: "desk-rex.tail1234.ts.net", session: "s1", window: "w1", block: "b1")
         #expect(await m.openPane(link: byHost, clock: clock.clock) == .nothing(.unknownServer))
-        #expect(m.openRequest == nil && m.focusedPane.isEmpty && clock.sleeps == 0)
+        #expect(m.front.openRequest == nil && m.focusedPane.isEmpty && clock.sleeps == 0)
     }
 
     @Test func aPaneThatIsNeitherLoadedNorListedDoesNothing() async throws {
@@ -148,12 +148,12 @@ import Testing
         try list(st, server: s, session: "s1", window: "w1", block: "b1")
         let clock = FakeClock()
         #expect(await m.openPane(link: link(s, block: "b404"), clock: clock.clock) == .nothing(.unknownPane))
-        #expect(m.openRequest == nil && clock.sleeps == 0)
+        #expect(m.front.openRequest == nil && clock.sleeps == 0)
         // A link that names another session for a pane the app has loaded is one written before
         // the pane's tab moved to another session (Move to Session): the pane keeps its ID, so
         // it opens where it is now.
         #expect(await m.openPane(link: link(s, session: "s404", block: "b1"), clock: clock.clock) == .open)
-        #expect(m.openRequest?.selection == Selection(serverID: s.id, sessionID: "s1", windowID: "w1"))
+        #expect(m.front.openRequest?.selection == Selection(serverID: s.id, sessionID: "s1", windowID: "w1"))
         #expect(clock.sleeps == 0)
         // Without a snapshot at all (the writer is off), only loaded panes open.
         let plain = try model()
@@ -171,7 +171,7 @@ import Testing
         clock.at(3) { self.load(s, tabs: ["w1": ["b1"]]) }
         let step = await m.openPane(link: link(s, block: "b1"), clock: clock.clock)
         #expect(step == .open && clock.time >= 3 && clock.time < 3.5)
-        #expect(m.openRequest?.selection == Selection(serverID: s.id, sessionID: "s1", windowID: "w1"))
+        #expect(m.front.openRequest?.selection == Selection(serverID: s.id, sessionID: "s1", windowID: "w1"))
     }
 
     @Test func itStopsWaitingAfterTenSeconds() async throws {
@@ -181,7 +181,7 @@ import Testing
         try list(st, server: s, session: "s1", window: "w1", block: "b1")
         let clock = FakeClock()
         #expect(await m.openPane(link: link(s, block: "b1"), clock: clock.clock) == .nothing(.timedOut))
-        #expect(clock.time >= 10 && clock.time < 10.5 && m.openRequest == nil)
+        #expect(clock.time >= 10 && clock.time < 10.5 && m.front.openRequest == nil)
     }
 
     @Test func theLaunchLandingOnTheLastTabDoesNotCancelIt() async throws {
@@ -193,12 +193,12 @@ import Testing
         // The sessions load, and `autoSelect()` puts the first tab on screen, mid-wait.
         clock.at(1) {
             self.load(s, tabs: ["w1": ["b1"]])
-            m.autoSelect()
+            m.front.autoSelect()
         }
         clock.at(2) { self.load(s, tabs: ["w1": ["b1"], "w2": ["b2"]]) }
         let step = await m.openPane(link: link(s, window: "w2", block: "b2"), clock: clock.clock)
-        #expect(m.autoSelected?.windowID == "w1")
-        #expect(step == .open && m.openRequest?.selection.windowID == "w2")
+        #expect(m.front.autoSelected?.windowID == "w1")
+        #expect(step == .open && m.front.openRequest?.selection.windowID == "w2")
     }
 
     @Test func aTabThePersonOpensCancelsIt() async throws {
@@ -209,11 +209,11 @@ import Testing
         let clock = FakeClock()
         clock.at(1) {
             self.load(s, tabs: ["w1": ["b1"]])
-            m.select(s, session: "s1", window: "w1")
+            m.front.select(s, session: "s1", window: "w1")
         }
         clock.at(2) { self.load(s, tabs: ["w1": ["b1"], "w2": ["b2"]]) }
         #expect(await m.openPane(link: link(s, window: "w2", block: "b2"), clock: clock.clock) == .nothing(.personMoved))
-        #expect(m.openRequest == nil && m.selection?.windowID == "w1")
+        #expect(m.front.openRequest == nil && m.front.selection?.windowID == "w1")
     }
 
     @Test func aPaneLinkURLTakesTheSamePath() async throws {
@@ -223,12 +223,12 @@ import Testing
         m.releaseLinks()
         m.openLink(link(s, block: "b1").url)
         await settle()
-        #expect(m.openRequest?.selection == Selection(serverID: s.id, sessionID: "s1", windowID: "w1"))
+        #expect(m.front.openRequest?.selection == Selection(serverID: s.id, sessionID: "s1", windowID: "w1"))
         // A pane link with a value missing is no pane link: it is `open`, which does nothing.
-        m.openRequest = nil
+        m.front.openRequest = nil
         m.openLink(try #require(URL(string: "rexduo://pane?server=\(s.id.uuidString)&session=s1&window=w1")))
         await settle()
-        #expect(m.openRequest == nil)
+        #expect(m.front.openRequest == nil)
     }
 
     // MARK: Pair
@@ -237,20 +237,20 @@ import Testing
         let m = try model()
         m.releaseLinks()
         m.openLink(DeepLink.pair.url)
-        #expect(m.showPairing && m.pairingStart == nil)
+        #expect(m.front.showPairing && m.front.pairingStart == nil)
         // Settings is up: the link is ignored, and Settings stays.
         let busy = try model()
         busy.releaseLinks()
-        busy.showSettings = true
+        busy.front.showSettings = true
         busy.openLink(DeepLink.pair.url)
-        #expect(!busy.showPairing && busy.showSettings)
+        #expect(!busy.front.showPairing && busy.front.showSettings)
         // The scanner is already up at a computer's check: it stays as it is.
         let pairing = try model()
         pairing.releaseLinks()
-        pairing.startPairing(prefilled: try #require(URL(string: "https://desk-rex.tail1234.ts.net")), name: "desk")
-        let start = pairing.pairingStart
+        pairing.front.startPairing(prefilled: try #require(URL(string: "https://desk-rex.tail1234.ts.net")), name: "desk")
+        let start = pairing.front.pairingStart
         pairing.openLink(DeepLink.pair.url)
-        #expect(pairing.showPairing && pairing.pairingStart == start && start != nil)
+        #expect(pairing.front.showPairing && pairing.front.pairingStart == start && start != nil)
     }
 
     // MARK: Sample
@@ -259,20 +259,20 @@ import Testing
         let m = try model()
         m.releaseLinks()
         m.openLink(DeepLink.sample.url)
-        #expect(m.showPairing && m.pairingStart?.sample == true)
+        #expect(m.front.showPairing && m.front.pairingStart?.sample == true)
         // Settings is up: ignored, as `pair` is.
         let busy = try model()
         busy.releaseLinks()
-        busy.showSettings = true
+        busy.front.showSettings = true
         busy.openLink(DeepLink.sample.url)
-        #expect(!busy.showPairing && busy.pairingStart == nil && busy.showSettings)
+        #expect(!busy.front.showPairing && busy.front.pairingStart == nil && busy.front.showSettings)
         // Already added: no card for a computer the app has.
         let has = try model()
         has.exploreSample()
         #expect(has.hasSample)
         has.releaseLinks()
         has.openLink(DeepLink.sample.url)
-        #expect(!has.showPairing && has.pairingStart == nil)
+        #expect(!has.front.showPairing && has.front.pairingStart == nil)
         has.removeSample()
     }
 
@@ -284,12 +284,12 @@ import Testing
         let landing = Task { await m.openWhenReady(sample.config, timeout: 30, poll: 0.01) }
         await settle()
         load(desk, tabs: ["w1": ["b1"]])
-        m.autoSelect()
-        #expect(m.selection?.serverID == desk.id)
+        m.front.autoSelect()
+        #expect(m.front.selection?.serverID == desk.id)
         await settle()
         load(sample, session: "s2", tabs: ["w5": ["b5"]])
         #expect(await landing.value)
-        #expect(m.openRequest?.selection == Selection(serverID: sample.id, sessionID: "s2", windowID: "w5"))
+        #expect(m.front.openRequest?.selection == Selection(serverID: sample.id, sessionID: "s2", windowID: "w5"))
     }
 
     @Test func theSamplesCodeIsItsLink() {
@@ -299,8 +299,8 @@ import Testing
     @Test func aPairLinkBeforeTheFirstScreenWaits() async throws {
         let m = try model()
         m.openLink(DeepLink.pair.url)
-        #expect(!m.showPairing)
+        #expect(!m.front.showPairing)
         m.releaseLinks()
-        #expect(m.showPairing)
+        #expect(m.front.showPairing)
     }
 }

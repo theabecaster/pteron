@@ -36,7 +36,7 @@ final class LockCover {
         for scene in scenes where !windows.contains(where: { $0.windowScene === scene }) {
             windows.append(LockWindow(scene: scene, lock: model.lock))
         }
-        model.palette.pool?.setKeyBarsHidden(true)
+        model.front.palette.pool?.setKeyBarsHidden(true)
         for w in windows {
             w.screenView.refresh(model.prefs.theme)
             w.isHidden = false
@@ -57,14 +57,13 @@ final class LockCover {
     private func hold() {
         guard !holding else { return }
         holding = true
-        // Read before the cover's window is the key one, which this looks in.
-        let app = ScreenInspector.keyWindow
-        if UIResponder.rexCurrentFirstResponder() != nil, model.goTo == nil {
+        let app = model.front.uiWindow
+        if UIResponder.rexCurrentFirstResponder() != nil, model.front.goTo == nil {
             holdsPad = true
             FitHoldDeferral.set(true, in: app)
-            model.palette.padHold.begin()
+            model.front.palette.padHold.begin()
         }
-        model.palette.pool?.setLocked(true)
+        model.front.palette.pool?.setLocked(true)
         if let r = UIResponder.rexCurrentFirstResponder(), !(r is GhosttyTerminalView || r is TerminalHost) {
             field = r
             _ = r.resignFirstResponder()
@@ -87,13 +86,13 @@ final class LockCover {
 
     private func lift() {
         guard !windows.isEmpty else { return }
-        let app = ScreenInspector.keyWindow
+        let app = model.front.uiWindow
         if let keyObserver { NotificationCenter.default.removeObserver(keyObserver) }
         keyObserver = nil
         if let showObserver { NotificationCenter.default.removeObserver(showObserver) }
         showObserver = nil
         UIView.performWithoutAnimation {
-            model.palette.pool?.setKeyBarsHidden(false)
+            model.front.palette.pool?.setKeyBarsHidden(false)
             for w in windows {
                 w.isHidden = true
                 w.windowScene = nil
@@ -105,7 +104,7 @@ final class LockCover {
         if holding {
             holding = false
             app?.makeKey()
-            model.palette.pool?.setLocked(false)
+            model.front.palette.pool?.setLocked(false)
             _ = field?.becomeFirstResponder()
             field = nil
             if holdsPad {
@@ -113,7 +112,7 @@ final class LockCover {
                 // Once the pane has the keyboard back, which it takes a turn later.
                 DispatchQueue.main.async { FitHoldDeferral.set(false, in: app) }
                 // A palette opened meanwhile holds the room until it closes.
-                if model.goTo == nil { model.palette.padHold.release() }
+                if model.front.goTo == nil { model.front.palette.padHold.release() }
             }
         }
         UIAccessibility.post(notification: .screenChanged, argument: nil)

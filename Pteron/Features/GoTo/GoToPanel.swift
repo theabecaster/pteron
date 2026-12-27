@@ -58,14 +58,14 @@ enum GoToPanelLayout {
 /// Nothing of it is in the tree while it is closed. While it is open the root is hidden from
 /// VoiceOver.
 struct GoToOverlay: ViewModifier {
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
     let theme: TermTheme
     let narrow: Bool
     let division: Division?
     let keyboardPad: CGFloat
 
     func body(content: Content) -> some View {
-        let session = model.goTo
+        let session = appWindow.goTo
         content
             .accessibilityHidden(session != nil)
             .overlay {
@@ -73,12 +73,13 @@ struct GoToOverlay: ViewModifier {
                     GoToPanel(session: session, theme: theme, narrow: narrow, division: division, keyboardPad: keyboardPad)
                 }
             }
-            .onChange(of: model.boardShown) { _, shown in if shown { model.palette.boardShown() } }
+            .onChange(of: appWindow.boardShown) { _, shown in if shown { appWindow.palette.boardShown() } }
     }
 }
 
 struct GoToPanel: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     @AccessibilityFocusState private var fieldFocused: Bool
@@ -189,7 +190,7 @@ struct GoToPanel: View {
             }
             PaletteFieldView(model: session, placeholder: placeholder, font: .preferredFont(forTextStyle: .body),
                              color: UIColor(theme.fg), placeholderColor: UIColor(theme.chrome.tertiary),
-                             paletteKey: paletteKey, onScope: { model.palette.keyPressed($0) })
+                             paletteKey: paletteKey, onScope: { appWindow.palette.keyPressed($0) })
                 .accessibilityFocused($fieldFocused)
                 .frame(height: fieldHeight)
             if !session.query.isEmpty {

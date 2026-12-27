@@ -2,7 +2,7 @@ import SwiftUI
 
 extension View {
     /// In-app toasts for waiting agents and programs' notices. Apply once, at the app root,
-    /// inside the `AppModel` and `Prefs` environment.
+    /// inside the `AppModel`, `WindowModel` and `Prefs` environment.
     func agentToasts() -> some View { modifier(AgentToasts()) }
 }
 
@@ -11,6 +11,7 @@ extension View {
 /// Tapping it opens the pane; it fades on its own and can be swiped up.
 private struct AgentToasts: ViewModifier {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
     @Environment(Prefs.self) private var prefs
     @Environment(\.scenePhase) private var phase
     @Environment(\.colorScheme) private var scheme
@@ -41,16 +42,16 @@ private struct AgentToasts: ViewModifier {
                 // Every notice of the turn, in order.
                 for n in model.notifier.takeNotices() { considerNotice(n) }
             }
-            .onChange(of: model.openRequest) { _, _ in
+            .onChange(of: appWindow.openRequest) { _, _ in
                 // A push tapped while a sheet was up: close it so the pane shows.
-                model.showSettings = false
-                model.agentsShown = false
-                model.closeNewTask()
-                ScreenInspector.dismissModals()
+                appWindow.showSettings = false
+                appWindow.agentsShown = false
+                appWindow.closeNewTask()
+                ScreenInspector.dismissModals(over: appWindow.uiWindow)
             }
             // The board takes the screen: a waiting toast already up goes, a notice toast waits
             // for the board to go.
-            .onChange(of: model.boardShown) { _, shown in
+            .onChange(of: appWindow.boardShown) { _, shown in
                 if shown, state.toast != nil {
                     hideTask?.cancel()
                     state.boardCame()
@@ -62,13 +63,13 @@ private struct AgentToasts: ViewModifier {
     }
 
     /// A sheet or the lock's cover is over the app's screen.
-    private var covered: Bool { model.lock.hides || ScreenInspector.modalPresented() }
+    private var covered: Bool { model.lock.hides || ScreenInspector.modalPresented(over: appWindow.uiWindow) }
 
     private var context: ToastPolicy.Context {
         ToastPolicy.Context(appActive: phase == .active,
-                            visibleBlocks: VisiblePanes.onScreen(),
+                            visibleBlocks: VisiblePanes.onScreen(in: appWindow.uiWindow),
                             modalPresented: covered,
-                            boardShowing: model.boardShown)
+                            boardShowing: appWindow.boardShown)
     }
 
     private func consider(_ a: AgentAlert) {
@@ -114,7 +115,7 @@ private struct AgentToasts: ViewModifier {
             // The cheap checks first: the screen walk (`context`) runs only when the notices may
             // show, not every half second while a gap, the quiet or a held alert says no.
             let now = Date()
-            guard phase == .active, state.noticesMayShow(now: now), !model.boardShown,
+            guard phase == .active, state.noticesMayShow(now: now), !appWindow.boardShown,
                   !covered else { continue }
             let effect = state.releaseNotices(context: context, now: now)
             if case .shown(let t) = effect {
@@ -142,7 +143,7 @@ private struct AgentToasts: ViewModifier {
         dismiss()
         guard let s = model.server(t.alert.serverID) else { return }
         Haptic.selection()
-        model.openPane(s, session: t.alert.sessionID, window: t.alert.windowID, block: t.alert.blockID)
+        appWindow.openPane(s, session: t.alert.sessionID, window: t.alert.windowID, block: t.alert.blockID)
     }
 }
 

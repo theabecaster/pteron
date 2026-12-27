@@ -14,6 +14,9 @@ final class WindowModel {
 
     init(app: AppModel) { self.app = app }
 
+    /// The window its root is in. Written by the root (`WindowReader`).
+    @ObservationIgnored weak var uiWindow: UIWindow?
+
     // MARK: Commands
 
     /// Latest requested command; observe it with `CommandListener`.
@@ -32,9 +35,9 @@ final class WindowModel {
 
     /// Opens, runs and closes the palette, and keeps what outlives it: the runs a server's
     /// question may belong to, the questions waiting their turn, the keyboard hold.
-    @ObservationIgnored private(set) lazy var palette = GoToCenter(model: app)
+    @ObservationIgnored private(set) lazy var palette = GoToCenter(appWindow: self)
     /// An agent's last answer, in a sheet (docs/last-answer.md).
-    @ObservationIgnored private(set) lazy var answers = LastAnswers(app: app)
+    @ObservationIgnored private(set) lazy var answers = LastAnswers(appWindow: self)
 
     // MARK: The tab on screen
 
@@ -48,6 +51,8 @@ final class WindowModel {
             app.showed(selection)
         }
     }
+    /// The panes that tab shows. Written by `WindowScreen`, read by `AwakeWatcher` and `ResultLooker`.
+    var shownPanes: ScreenAwake.Panes?
     /// Latest request to show a tab; RootView observes it.
     var openRequest: OpenRequest?
 

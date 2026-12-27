@@ -118,7 +118,7 @@ enum SettingsSummary {
 /// The top level is one short list, one row per page with that page's current value; each page
 /// is built only when it is opened.
 struct SettingsView: View {
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
     @Environment(Prefs.self) private var prefs
     @Environment(\.dismiss) private var dismiss
     @State private var path = SettingsPage.debugLaunch?.path ?? []
@@ -157,8 +157,8 @@ struct SettingsView: View {
         .tint(theme.accent)
         .preferredColorScheme(theme.isDark ? .dark : .light)
         .onAppear {
-            if let page = model.settingsStart {
-                model.settingsStart = nil
+            if let page = appWindow.settingsStart {
+                appWindow.settingsStart = nil
                 path = page.path
             }
         }
@@ -246,7 +246,7 @@ struct ServerDot: View {
 /// Add a server: scan its pairing code, or type its address. The name is optional.
 struct AddServerView: View {
     let theme: TermTheme
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
     @Environment(Prefs.self) private var prefs
     @Environment(\.dismiss) private var dismiss
     @State private var address = ""
@@ -308,7 +308,7 @@ struct AddServerView: View {
             .settingsRows(theme)
 
             Section {
-                Button("How to Set Up a Computer") { model.openGuide() }
+                Button("How to Set Up a Computer") { appWindow.openGuide() }
             }
             .settingsRows(theme)
         }
@@ -320,7 +320,7 @@ struct AddServerView: View {
                     .disabled(url == nil && !sample)
             }
         }
-        .pairingCover(isPresented: $showPairing, model: model) { addressFocused = true }
+        .pairingCover(isPresented: $showPairing, appWindow: appWindow) { addressFocused = true }
         .task(id: address) {
             // Gone at once when the address is right; after a pause when it isn't.
             guard problem != nil else { return hint = nil }
@@ -344,9 +344,9 @@ struct AddServerView: View {
     /// Beacon offer and the landing, in the pairing sheet over this page.
     private func add(_ url: URL?, sample: Bool) {
         if sample {
-            model.prepareSamplePairing()
+            appWindow.prepareSamplePairing()
         } else if let url {
-            model.preparePairing(typed: url, name: name)
+            appWindow.preparePairing(typed: url, name: name)
         } else {
             showHint()
             return

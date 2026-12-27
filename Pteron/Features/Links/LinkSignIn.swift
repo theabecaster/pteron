@@ -30,9 +30,13 @@ final class LinkSignIn {
     var sleep: @MainActor (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
     var notify: @MainActor (String) -> Void = { Notice.shared.show($0, style: .neutral) }
     /// Shows the page; false when there is nothing to show it from. Tests put their own here.
-    var present: @MainActor (URL, @escaping @MainActor () -> Void) async -> Bool = { await SignInBrowser.present($0, onClose: $1) }
+    var present: @MainActor (URL, @escaping @MainActor () -> Void) async -> Bool
 
-    init(forward: PortForward) { self.forward = forward }
+    /// `window`: the window the page comes up over.
+    init(forward: PortForward, over window: UIWindow?) {
+        self.forward = forward
+        present = { [weak window] in await SignInBrowser.present($0, over: window, onClose: $1) }
+    }
 
     func start(_ link: OpenLink, target: PortForward.Target, on server: any TunnelServer) async {
         do {
@@ -92,8 +96,8 @@ final class SignInBrowser: SFSafariViewController {
     /// The pane's view that held the keyboard when the page came up.
     private weak var keyboardHolder: UIResponder?
 
-    static func present(_ url: URL, onClose: @escaping @MainActor () -> Void) async -> Bool {
-        guard var top = ScreenInspector.keyWindow?.rootViewController else { return false }
+    static func present(_ url: URL, over window: UIWindow?, onClose: @escaping @MainActor () -> Void) async -> Bool {
+        guard var top = window?.rootViewController else { return false }
         while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
         // UIKit drops a page presented while a sheet is still on its way out.
         for _ in 0..<20 where top.presentedViewController != nil {
