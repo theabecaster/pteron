@@ -1239,8 +1239,11 @@ A Beacon that does not send the field can't read changes. Nothing is run to find
 nothing about a pane. It is false on Windows, where the tests of step 10 have not run yet.
 
 `agents` is what the caller's phone was allowed (step 12), and the agents whose answers this
-Beacon can read, by the `app` of their status records. An agent that is not listed is not
-supported. The field is there only for a registered phone, through a Rex server of this computer.
+Beacon can read through this Rex server, by the `app` of their status records. An agent that is not
+listed is not supported. The list follows the server: one below API revision 24 can't say which
+session an agent has open, so only an agent that names it itself (Qwen Code, on Linux) is left, or
+none. After Rex is updated the next status has the others. The field is there only for a registered
+phone, through a Rex server of this computer.
 
 `private` (from 0.12.0) is whether the caller's phone gets notifications without names and words
 (step 5); false when it has no registration. A Beacon that does not send the field can't leave
@@ -1975,7 +1978,7 @@ its end, `revoke_agents` or another phone's `forget` that comes while Beacon loo
 | `bad_request` | An argument is missing or wrong. |
 | `not_registered` | The caller is no iPhone registered with this Beacon by this identity. |
 | `not_allowed` | `allow_agents`: the seal was not made with a code from this computer that is still good, or the registration changed meanwhile. `last_answer`: this phone was not allowed, or the signature is not its key's. Both: a tagged device. |
-| `not_supported` | Beacon can't read this agent's answers. |
+| `not_supported` | Beacon can't read this agent's answers, or not through this Rex server (API revision 24 or later, except for Qwen Code). |
 | `not_available` | There is no answer that is certain to be this turn's: open the pane. Also for a Rex server behind an address. |
 | `busy` | Another answer is being read. |
 | `not_saved` | `devices.json` could not be written: what the phone was allowed is as it was. |
@@ -1988,8 +1991,8 @@ its end, `revoke_agents` or another phone's `forget` that comes while Beacon loo
   `working` and `blocked`. Otherwise the turn may have begun long before.
 - The process that Rex names for the record is this user's and runs in that pane on this computer.
 - That process says which session it has open: in its resume record (OSC 7577,
-  `program_resume_records`; one that Rex only worked out does not count), or Qwen Code in the file
-  `<session>.runtime.json`, which has to name the process by its id and its start.
+  `program_resume_records`, API revision 24; one that Rex only worked out does not count), or Qwen
+  Code in the file `<session>.runtime.json`, which has to name the process by its id and its start.
 - The process (its id and its start as the system keeps it), its session and the session's file are
   taken down when the turn begins. They are the same when it ends, and before
   and after the file is read. The file may be missing when the turn begins: an agent makes it with

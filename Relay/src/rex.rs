@@ -20,7 +20,16 @@ use tokio_tungstenite::tungstenite::protocol::{frame::coding::CloseCode, CloseFr
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 
-pub const API_REVISION: i64 = 14;
+/// The newest revision of the control API that Beacon speaks. The server picks the newest that both
+/// know, so an older one is spoken to as before (`Conn::revision` says which it is), and no
+/// `api_min_revision` is sent: with one, a server below it would refuse the connection.
+///
+/// 24 is what `program_resume_records` needs (`RESUME_RECORDS`). Nothing else that Beacon calls or
+/// hears changed between 14 and 24 (docs/rex-protocol.md, API revisions). Look again before
+/// raising it.
+pub const API_REVISION: i64 = 24;
+/// The revision that brought `com.superlogical.terminal.program_resume_records`.
+pub const RESUME_RECORDS: i64 = 24;
 
 /// How the relay introduces itself. The phone app finds it by `name` in `client.list`.
 #[derive(Clone, Debug)]
@@ -95,6 +104,8 @@ pub struct Welcome {
     pub client_id: Option<String>,
     pub reconnect_token: Option<String>,
     pub resumed: bool,
+    /// The API revision of this connection. A server that names none means 0.
+    pub revision: i64,
     /// The largest message the server takes, in bytes. It closes the connection on a larger one.
     pub max_message: usize,
 }
@@ -164,6 +175,7 @@ pub async fn open(ep: &Endpoint, me: &Identity, reconnect_token: Option<&str>) -
                 client_id: c.and_then(|c| c.str("id")).map(String::from),
                 reconnect_token: c.and_then(|c| c.str("reconnect_token")).map(String::from),
                 resumed: c.and_then(|c| c.bool("resumed")).unwrap_or(false),
+                revision: v.int("api_revision").unwrap_or(0),
                 max_message: v.obj("limits").and_then(|l| l.int("max_message_bytes")).and_then(|n| usize::try_from(n).ok()).unwrap_or(LEAST_MESSAGE),
             },
         ));
@@ -176,6 +188,7 @@ struct Live {
     out: mpsc::UnboundedSender<Message>,
     pending: HashMap<String, Reply>,
     max_message: usize,
+    revision: i64,
 }
 
 /// The call side of one server connection. Survives reconnects; calls fail while it's down.
@@ -214,6 +227,12 @@ impl Conn {
         self.live.lock().unwrap().as_ref().map_or(LEAST_MESSAGE, |l| l.max_message)
     }
 
+    /// The API revision of the connection there is, 0 without one. It may be another after each
+    /// connect: Rex is updated, or replaced by an older one, while Beacon runs.
+    pub fn revision(&self) -> i64 {
+        self.live.lock().unwrap().as_ref().map_or(0, |l| l.revision)
+    }
+
     pub async fn call(&self, method: &str, payload: Value) -> Result<Value, RexError> {
         let (_waiting, rx) = {
             let mut g = self.live.lock().unwrap();
@@ -242,12 +261,12 @@ impl Conn {
         }
     }
 
-    /// Takes over an open connection: calls go out on it from now on. `max_message` is the
-    /// welcome's.
-    pub fn attach(&self, ws: Ws, max_message: usize) -> Attached {
+    /// Takes over an open connection: calls go out on it from now on. `max_message` and
+    /// `revision` are the welcome's.
+    pub fn attach(&self, ws: Ws, max_message: usize, revision: i64) -> Attached {
         let (mut sink, stream) = ws.split();
         let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
-        *self.live.lock().unwrap() = Some(Live { out: tx, pending: HashMap::new(), max_message });
+        *self.live.lock().unwrap() = Some(Live { out: tx, pending: HashMap::new(), max_message, revision });
         let writer = tokio::spawn(async move {
             while let Some(m) = rx.recv().await {
                 let closing = matches!(m, Message::Close(_));
@@ -344,7 +363,7 @@ mod tests {
         let conn = Conn::default();
         let waiting = || conn.live.lock().unwrap().as_ref().unwrap().pending.len();
         let (ws, _far) = open().await;
-        let _first = conn.attach(ws, LEAST_MESSAGE);
+        let _first = conn.attach(ws, LEAST_MESSAGE, 0);
         let mut old = Box::pin(conn.call("a", Value::Null));
         let mut given_up = Box::pin(conn.call("b", Value::Null));
         assert!((&mut old).now_or_never().is_none() && (&mut given_up).now_or_never().is_none());
@@ -353,7 +372,7 @@ mod tests {
         assert_eq!(waiting(), 1);
         // One of an earlier connection takes no call of this one with it.
         let (ws, _far) = open().await;
-        let _second = conn.attach(ws, LEAST_MESSAGE);
+        let _second = conn.attach(ws, LEAST_MESSAGE, 0);
         let mut new = Box::pin(conn.call("a", Value::Null));
         assert!((&mut new).now_or_never().is_none());
         drop(old);
