@@ -6,6 +6,8 @@ import Foundation
 protocol TerminalEngineDelegate: AnyObject {
     /// The local grid changed: synchronously from `setGrid`, or after a snapshot was restored.
     func engineGridChanged(cols: Int, rows: Int)
+    /// A cell has another size in points with the same font: the view is on a display of another scale.
+    func engineCellSizeChanged()
     /// Bytes for the program that the user typed: keys and pastes.
     func engineSend(_ bytes: [UInt8])
     /// Bytes for the program that describe a place or a state of the screen: mouse and wheel
@@ -25,6 +27,8 @@ protocol TerminalEngineDelegate: AnyObject {
 }
 
 extension TerminalEngineDelegate {
+    func engineCellSizeChanged() {}
+
     @discardableResult func engineSendReport(_ bytes: [UInt8]) -> Bool {
         engineSend(bytes)
         return true

@@ -1214,7 +1214,12 @@ struct WindowScreen: View {
                     }
                 }
             }
-            Section { NextAgentMenuItem() }
+            Section {
+                LastAnswerMenuItem(server: server, sessionID: sessionID, block: block) {
+                    model.answers.open(server, session: sessionID, block: block, host: host(block))
+                }
+                NextAgentMenuItem()
+            }
             Section {
                 if canZoom(w, p) {
                     Button { toggleZoom() } label: {

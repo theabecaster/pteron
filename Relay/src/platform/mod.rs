@@ -35,6 +35,30 @@ pub fn read_secret(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
     Ok(data)
 }
 
+/// What a file only this user can open holds, when it is a regular file, not a link, of at most
+/// `limit` bytes. On Windows one that others could open is made private first.
+pub fn read_private(path: &std::path::Path, limit: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    #[cfg(unix)]
+    let file = open_owned_private(path, user_id())?.0;
+    #[cfg(windows)]
+    let file = open_secret(path).ok()?;
+    let mut data = vec![];
+    file.take(limit + 1).read_to_end(&mut data).ok()?;
+    (data.len() as u64 <= limit).then_some(data)
+}
+
+/// When a process started, as the system keeps it: it tells apart two processes that had the same
+/// id one after the other.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Birth {
+    /// On Linux it is written as Qwen Code writes it for others to compare (`proc_start`).
+    pub mark: String,
+    /// The latest moment that can be, with the system's resolution added: in seconds since 1970,
+    /// on Linux by `since_boot`.
+    pub by: f64,
+}
+
 /// The systems Beacon runs on. `OS` is the one this program was built for.
 #[allow(dead_code)] // a build is for one of them, so the others are never made
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

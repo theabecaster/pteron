@@ -36,6 +36,8 @@ targets:
       - path: Brand/AppIcon.icon
       # The intent the controls run. The system runs it in the app, so the app compiles it too.
       - path: PteronWidgets/OpenLinkIntent.swift
+      # The Rex action a control or a widget is given: the app's shortcut takes the same.
+      - path: PteronWidgets/ActionEntity.swift
       # The agents' marks (custom symbols), which identify each agent wherever it is drawn
       # (GlanceUI's AgentGlyph; Brand/agents/README.md). Every target that draws an agent has them.
       - path: Brand/agents/AgentMarks.xcassets
@@ -127,6 +129,18 @@ targets:
           - $(SRCROOT)/Relay/install-bootstrap.ps1
         outputFiles:
           - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/install-bootstrap.ps1
+      # What lets this phone read agents' answers on a Mac or Linux computer (docs/last-answer.md),
+      # the same way from Relay/allow-agents.sh.
+      - name: Copy the allow script
+        script: |
+          /bin/cp -f "$SCRIPT_INPUT_FILE_0" "$SCRIPT_OUTPUT_FILE_0"
+          /bin/chmod 0644 "$SCRIPT_OUTPUT_FILE_0"
+        shell: /bin/sh
+        basedOnDependencyAnalysis: false
+        inputFiles:
+          - $(SRCROOT)/Relay/allow-agents.sh
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/allow-agents.sh
     # Push from Beacon. Development signing keeps "development" (sandbox tokens);
     # exporting for App Store Connect switches it to production. Blocked-agent pushes use the
     # time-sensitive interruption level, which needs its own entitlement.
@@ -150,7 +164,7 @@ targets:
         # libghostty-vt's simdutf and highway are C++.
         OTHER_LDFLAGS: "-lc++"
   # The agents widget (Home Screen and Lock Screen) and the controls for Control Center, the Lock
-  # Screen and the Action button. The widget reads the snapshot the app writes to the App Group;
+  # Screen and the Action button. The widgets read what the app writes to the App Group;
   # the controls only open the app with a link (PteronWidgets/OpenLinkIntent.swift). So the
   # extension links neither RexKit nor GhosttyVt, and the Ghostty check stays on the app.
   PteronWidgets:

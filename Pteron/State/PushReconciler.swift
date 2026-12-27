@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import GlanceModel
 import RexKit
@@ -468,16 +469,23 @@ final class PushReconciler {
         return link.relay
     }
 
+    /// `provenRelay` as far as it is known, with nothing asked.
+    func knownRelay(_ id: UUID) -> String? {
+        if let relay = relay(id) { return relay }
+        guard setups[id] == nil, !heldBack.contains(id), let link = links[id], link.connection == channel.connection(id),
+              let proven = link.proven, proven == link.relay else { return nil }
+        return proven
+    }
+
     /// The computer's Beacon for a question that is not about notifications: also while they are
     /// off or paused there, when `relay` has none. It must prove the key pinned for the computer
     /// first, once on each connection. Nil where this phone was never signed up, where another
     /// Beacon is there now, and while an install decides which one it is. Nothing is pinned or
     /// signed up here.
     func provenRelay(_ id: UUID) async -> String? {
-        if let relay = relay(id) { return relay }
-        guard setups[id] == nil, !heldBack.contains(id), let serial = channel.connection(id) else { return nil }
         // Before the pin: that is in the Keychain, and is read once on a connection.
-        if let link = links[id], link.connection == serial, let proven = link.proven, proven == link.relay { return proven }
+        if let known = knownRelay(id) { return known }
+        guard setups[id] == nil, !heldBack.contains(id), let serial = channel.connection(id) else { return nil }
         guard let pinned = record?.servers[id.uuidString]?.helperKey else { return nil }
         let link = link(id, serial)
         guard case .found(let relay) = await find(id, link), let me = channel.clientID(id) else { return nil }
@@ -1142,6 +1150,19 @@ final class PushReconciler {
         if let key = record?.presenceKey { return key }
         guard let made = PresenceKey.make(random) else { return nil }
         return (try? edit { if $0.presenceKey == nil { $0.presenceKey = made } })?.presenceKey
+    }
+
+    /// The key with which this phone asks the computer's Beacon for agents' answers. It is kept with
+    /// that Beacon's pin and goes with it. `making`: a new one when there is none, written before it
+    /// is handed to anyone.
+    func answerKey(_ id: UUID, making: Bool = false) -> Curve25519.Signing.PrivateKey? {
+        let name = id.uuidString
+        if let key = record?.servers[name]?.answerKey.flatMap({ Data(base64Encoded: $0) })
+            .flatMap({ try? Curve25519.Signing.PrivateKey(rawRepresentation: $0) }) { return key }
+        guard making else { return nil }
+        let made = Curve25519.Signing.PrivateKey(), text = made.rawRepresentation.base64EncodedString()
+        guard let saved = try? edit(nil, { $0.servers[name]?.answerKey = text }), saved.servers[name]?.answerKey == text else { return nil }
+        return made
     }
 
     /// `key` becomes the pin of a computer's helper. The secret the helper before it held is

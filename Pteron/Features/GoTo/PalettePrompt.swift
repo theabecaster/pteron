@@ -16,22 +16,28 @@ struct PaletteOrigins {
         var started: Date
         /// Its `client.action` hasn't answered yet.
         var inFlight = true
+        /// How long after it started a prompt still counts as its own.
+        var window = PaletteOrigins.window
         /// This phone answered a prompt from this run (an action that asks twice).
         var answered = false
     }
 
     /// How long after a run starts a prompt counts as its own.
     static let window: TimeInterval = 10
+    /// The same for a run whose card covers the app until it ends (`RunActionModel`): as long as
+    /// Rex lets an action take.
+    static let cardWindow: TimeInterval = 30
 
     private(set) var runs: [Run] = []
     private var next = 0
 
     /// A run left this phone. Returns its id, for `ended`.
-    mutating func started(server: UUID, serial: Int, action: String, title: String, at date: Date) -> Int {
+    mutating func started(server: UUID, serial: Int, action: String, title: String, at date: Date,
+                          window: TimeInterval = Self.window) -> Int {
         next += 1
-        runs.append(Run(id: next, serverID: server, serial: serial, action: action, title: title, started: date))
+        runs.append(Run(id: next, serverID: server, serial: serial, action: action, title: title, started: date, window: window))
         // Runs that answered and are out of the window can't own a prompt any more.
-        runs.removeAll { !$0.inFlight && date.timeIntervalSince($0.started) > Self.window }
+        runs.removeAll { !$0.inFlight && date.timeIntervalSince($0.started) > $0.window }
         if runs.count > 32 { runs.removeFirst(runs.count - 32) }
         return next
     }
@@ -56,7 +62,7 @@ struct PaletteOrigins {
         guard !boardShown, p.isKnownKind, let action = p.action else { return nil }
         return runs.last { r in
             r.serverID == server && r.serial == p.connectionSerial && r.action == action && r.inFlight
-                && (r.answered || now.timeIntervalSince(r.started) <= Self.window)
+                && (r.answered || now.timeIntervalSince(r.started) <= r.window)
         }
     }
 }

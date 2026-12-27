@@ -51,6 +51,35 @@ public struct GlanceStore: Sendable {
         try? Data(String(seq).utf8).write(to: counter, options: Self.options)
     }
 
+    // MARK: The actions a control can be given (`ActionList`)
+
+    var actionsFile: URL { folder.appendingPathComponent("actions.json") }
+
+    /// Nil when there is no list, or one from a newer app.
+    public func actions() -> ActionList? {
+        guard let data = try? Data(contentsOf: actionsFile), let list = try? JSONDecoder().decode(ActionList.self, from: data),
+              list.v == ActionList.current else { return nil }
+        return list
+    }
+
+    /// Fails over a list from a newer app, and over one that is there and can't be read: this app
+    /// can't say what it would lose.
+    public func write(_ list: ActionList) throws {
+        struct Version: Decodable { var v: Int }
+        if FileManager.default.fileExists(atPath: actionsFile.path) {
+            let old = try Data(contentsOf: actionsFile)
+            if let v = (try? JSONDecoder().decode(Version.self, from: old))?.v, v > ActionList.current {
+                throw CocoaError(.fileWriteFileExists)
+            }
+        }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try JSONEncoder().encode(list).write(to: actionsFile, options: Self.options)
+    }
+
+    public func removeActions() throws {
+        try FileManager.default.removeItem(at: actionsFile)
+    }
+
     private static var options: Data.WritingOptions {
         #if os(macOS)
         [.atomic]
@@ -60,7 +89,10 @@ public struct GlanceStore: Sendable {
     }
 }
 
-/// The widget's kind: what the extension declares and what the app asks WidgetKit to reload.
+/// The widgets' kinds, and the kind of the control that is redrawn: what the extension declares and
+/// what the app asks WidgetKit to reload.
 public enum GlanceKind {
     public static let agents = "dev.abrahamgonzalez.rexduo.widget.agents"
+    public static let action = "dev.abrahamgonzalez.rexduo.widget.action"
+    public static let actionControl = "dev.abrahamgonzalez.rexduo.control.action"
 }

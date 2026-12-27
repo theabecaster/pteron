@@ -4,7 +4,7 @@
 //! token: files only this user can read carry a security descriptor that names that SID alone
 //! from the moment they exist, and the Rex server is trusted only when its process runs as it.
 
-use super::{Invocation, Os, Process, SocketCheck};
+use super::{Birth, Invocation, Os, Process, SocketCheck};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -467,6 +467,34 @@ pub fn check_state_dir(path: &Path) -> Result<bool, String> {
     }
 }
 
+/// The file at `path`, open for reading, when it is a regular file, not a link or another
+/// reparse point, that belongs to this user (or to the administrators, as one does that a
+/// program run by an administrator made). It is opened without following a link.
+pub fn open_owned(path: &Path) -> Option<File> {
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path).ok()?;
+    let m = file.metadata().ok().filter(|m| m.is_file())?;
+    let (mut owner, mut sd): (PSID, PSECURITY_DESCRIPTOR) = (null_mut(), null_mut());
+    // Safe: the handle is open with READ_CONTROL (read access); the owner points into the
+    // descriptor, which is freed after it is copied.
+    let read = unsafe { GetSecurityInfo(file.as_raw_handle(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &mut owner, null_mut(), null_mut(), null_mut(), &mut sd) };
+    if read != ERROR_SUCCESS {
+        return None;
+    }
+    let sd = Descriptor(sd);
+    let owner = sid_bytes(owner);
+    drop(sd);
+    refusal(m.file_attributes(), owner.as_deref(), own_sid()?, false).is_none().then_some(file)
+}
+
+/// Which file is open, whatever its name is now: its volume and its number there.
+pub fn file_id(file: &File) -> Option<(u64, u64)> {
+    // Safe: all zeros is a valid value of this plain struct.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // Safe: the handle is open and the struct is ours to write.
+    let read = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } != 0;
+    read.then(|| (info.dwVolumeSerialNumber.into(), (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow)))
+}
+
 /// The state file at `path` that holds a secret, open for reading, once it is this user's
 /// alone. The folder's list (`create_state_dir`) does not reach a file that carries entries
 /// of its own, and anyone may open a file by its path when its own list lets them, whatever
@@ -731,6 +759,25 @@ pub fn process(pid: u32) -> Option<Process> {
         }
     }
     Some(Process { path, name, uid, ppid, pgid: 0, sid: 0, tty_pgid: None })
+}
+
+pub fn birth(pid: u32) -> Option<Birth> {
+    // Safe: a plain call; the handle is closed by the OwnedHandle.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return None;
+    }
+    // Safe: OpenProcess gave a handle that nothing else owns.
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    // In units of 100 ns since 1601, by a clock that goes on each 1/64 s.
+    creation_time(handle.as_raw_handle()).map(|ticks| Birth { mark: ticks.to_string(), by: ticks as f64 / 1e7 - 11_644_473_600.0 + 1.0 / 64.0 })
+}
+
+/// Seconds on a clock that nobody sets and that goes on while the computer sleeps, from the
+/// start of the system. Every process reads the same one.
+pub fn since_boot() -> f64 {
+    // Safe: it takes nothing and can't fail.
+    unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() as f64 / 1e3 }
 }
 
 /// Windows has no process groups of the Unix kind: there is no group to list.

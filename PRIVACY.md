@@ -64,6 +64,11 @@ computers, the titles of their tabs and panes, and the name and process number o
 This list stays on your device and is left out of backups. With **Require Face ID** on, it holds no names,
 and you choose the agent in the app.
 
+From version 1.0.2, you can read an agent's last answer as text. The first time, the app asks you to allow it for
+that computer. Beacon there reads the answer only when you ask for it, and sends it straight to your
+device over your own connection. Neither Beacon nor the app saves or logs it, and it never reaches us. The app lets go of it
+when you close it. You can take the permission back in Settings → Notifications.
+
 ## Notifications and the push service
 
 Notifications are optional. When you turn them on, Beacon on your computer sends each
@@ -109,9 +114,10 @@ and Apple, which delivers the notifications.
 ## Require Face ID
 
 If you turn on **Require Face ID**, iOS checks your face, fingerprint or passcode and tells the
-app only whether the check passed. Pteron never gets any of them. While it is on, the widgets, the watch
-and the share sheet get no names and no messages from the app, and a reply from a notification is kept as an
-unsent message instead of being sent.
+app only whether the check passed. Pteron never gets any of them. While it is on, the widgets, the
+controls, Shortcuts, the watch and the share sheet get no names and no messages from the app, and a reply from a notification is kept as an
+unsent message instead of being sent. A control that is already
+in Control Center can keep the name of its action until you tap it.
 
 ## Installing Beacon
 

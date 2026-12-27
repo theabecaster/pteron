@@ -2885,6 +2885,14 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         localGrid = (cols, rows)
     }
 
+    /// As a new font size (`setFontSize`): the grid that fits is another one.
+    func engineCellSizeChanged() {
+        releaseFitHold(deferrable: false)
+        positionTerm()
+        lastBounds = .zero
+        setNeedsLayout()
+    }
+
     func engineSend(_ bytes: [UInt8]) {
         let began = EchoProbe.active != nil ? EchoProbe.clock() : 0  // PERF
         stream.send(bytes)

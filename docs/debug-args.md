@@ -97,9 +97,10 @@ where an entry says otherwise; `-autoOpen` and `-sizing` also work in the benchm
     Beacon has not said its version yet), `reconnecting`, `reconnect-failed`, `changed`,
     `click-allow`, `limit` (the notification service asked for an hour's wait), `too-many` (it
     holds as many computers for this phone as it takes), `removing`, `remove-failed`,
-    `updating`, and a test's results, `test-sent` and `test-failed`.
+    `updating`, a test's results, `test-sent` and `test-failed`, and `agent-access` (off, and
+    this phone may read agents' answers there).
   - `all` lists one computer per state under made-up names. `long-names` gives the longest lines
-    a long computer name, to check how they wrap. `confirm-remove`, `confirm-trust`, `details`
+    a long computer name, to check how they wrap. `confirm-remove`, `confirm-trust`, `confirm-access`, `details`
     and `how` open the screen with that confirm or sheet up over the first computer; a row's menu
     has none, because iOS opens a menu only for a touch.
   - Use it with `-servers x -settings notifications`. `-settingsScroll` scrolls that page, and
@@ -211,6 +212,9 @@ where an entry says otherwise; `-autoOpen` and `-sizing` also work in the benchm
 - `-showNewTask <message>`: open New Task with that message once the tab on screen has loaded, with
   two agents listed. The sample computer offers it in such a run: use it with `-sample`. It lists no
   folders, so Start works there with Home Folder only, and opens a plain shell.
+- `-runActionDemo <state>`: the card that asks about a Rex action (docs/glance.md, Run Rex Action)
+  with a made-up action and computer; nothing runs. States: `ready`, `renamed`, `connecting`,
+  `unreachable`, `running`, `ran`, `failed`, `unknown`.
 - `-showPorts YES`: the first machine's ports button in the sidebar opens its popover as soon as
   it shows, once (`PortsList`). In tab mode the first computer that connects has its ports sheet
   opened instead (`PortsSheet`).
@@ -304,6 +308,11 @@ Most of these type into, resize or act on the pane on screen: run those only wit
   `-findScriptEvery <s>` spaces the steps. `-findHandover spacer` tries the fallback hand-over,
   `-findHandover nil` the variant with no accessory on the find field (it lost the keyboard in the
   simulator), `-findCarriesCommands YES` the field carrying app commands itself (`FindHandover`).
+- `-answerDemo <state>`: opens Last Answer over the tab on screen with a made-up answer, with nothing
+  asked of any computer: `text`, `cut` (its end left out), `ask` (the question; Allow works, and is
+  followed by the sentence about the next answer), `allowing` (Allow was tapped; the tab on screen
+  stands in for the one it runs in), `failed` or `moved`. For example
+  `-sample web-app/filters -answerDemo text`.
 - `-changesDemo '<step>;<step>…'`: every terminal pane has Changes, with made-up replies in the
   Beacon's place, and the steps run in the active pane (`Features/Changes/ChangesDemo.swift` lists
   them): `-sample web-app/filters -changesDemo 'open;file:2;select:5-6;write:Why both?;done'`.

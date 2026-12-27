@@ -5,8 +5,13 @@ import Foundation
 extension AppModel {
     /// Called once, by `init`. With the setting off it only stores closures.
     func connectLock() {
-        lock.changed = { [weak self] in self?.lockCover.update() }
+        lock.changed = { [weak self] in
+            guard let self else { return }
+            self.lockCover.update()
+            if self.lock.state == .locked { self.answers.locked() }
+        }
         glance.redacts = { [prefs] in prefs.requireFaceID }
+        actionList.redacts = { [prefs] in prefs.requireFaceID }
         actions.refuses = { [prefs] in prefs.requireFaceID }
         push.reconciler.textHidden = { [weak self] id in
             guard let self, let s = self.server(id) else { return }
@@ -22,6 +27,7 @@ extension AppModel {
         prefs.requireFaceID = on
         push.textHidingChanged()
         await glance.redactionChanged()
+        await actionList.flush()
         await share.write().value
         if on, share.namesLeft { lock.whenOpen(.list) { Notice.shared.show(Messages.sharedNamesLeft) } }
         if on { await tidy.clearWords() }

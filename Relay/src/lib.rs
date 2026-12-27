@@ -2,6 +2,7 @@
 //! machine. One program for macOS, Linux and Windows; see Relay/README.md. Its executables
 //! (src/main.rs, and Windows's background run in src/bin) call `main` and `background` here.
 
+mod agents;
 mod auth;
 mod awake;
 mod brand;
@@ -108,6 +109,10 @@ Commands:
   update       look for a newer version; download, check and install it if there is one
                (--check only looks)
   forget ID    remove a phone's registration by its device id (alone: list the phones)
+  allow-agents take the code with which a phone may read agents' answers (for ",
+    app_name!(),
+    ";
+               --setup-nonce-file FILE, on Windows also --setup-nonce-console)
   version      print the version (--json: as a JSON object)
 
 Options for run:
@@ -211,6 +216,7 @@ pub fn main() {
             }
         },
         "forget" => forget(rest),
+        "allow-agents" => allow_agents(rest),
         // What the helper runs itself after it swapped in a new version (src/update.rs).
         "finish-update" => update::finish_command(rest),
         // What the helper runs itself to give its Mac app its name (src/rename.rs).
@@ -303,6 +309,44 @@ fn install(args: &[String]) -> i32 {
         }
     }
     service::install(config_changed, &background)
+}
+
+/// `rex-duo-helper allow-agents --setup-nonce-file PATH [--state-dir DIR]`, and on Windows
+/// `--setup-nonce-console` instead of the file: keeps the code with which the phone that made it
+/// may be allowed to read agents' answers (agents/grants.rs). The app runs it in a pane of this
+/// computer. The running helper reads the code when that phone asks.
+fn allow_agents(args: &[String]) -> i32 {
+    let (mut file, mut console, mut state_dir) = (None, false, default_state_dir());
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match (a.as_str(), it.len()) {
+            ("--state-dir", n) if n > 0 => state_dir = expand(it.next().unwrap()),
+            ("--setup-nonce-file", n) if n > 0 && file.is_none() => file = it.next(),
+            ("--setup-nonce-console", _) if cfg!(windows) => console = true,
+            _ => return allow_agents_usage(),
+        }
+    }
+    let code = match (file, console) {
+        (Some(path), false) => setup::read_nonce_file(std::path::Path::new(path), platform::user_id()),
+        #[cfg(windows)]
+        (None, true) => setup::read_typed_nonce(),
+        _ => return allow_agents_usage(),
+    };
+    match code.and_then(|code| agents::grants::store_code(&state_dir, &code, platform::since_boot())) {
+        Ok(()) => {
+            println!(concat!("Go back to ", app_name!(), " on the iPhone to finish."));
+            0
+        }
+        Err(e) => {
+            eprintln!("{}", e.replace("Nothing was installed.", "Nothing was allowed."));
+            1
+        }
+    }
+}
+
+fn allow_agents_usage() -> i32 {
+    eprintln!("usage: rex-duo-helper allow-agents --setup-nonce-file <path> [--state-dir DIR]");
+    2
 }
 
 /// `rex-duo-helper forget [<device_id>] [--state-dir DIR]`: the way out when a phone is
@@ -591,6 +635,7 @@ async fn run(o: RunOptions) -> i32 {
             port_share: cfg.port_share.unwrap_or(true) && platform::SHARES,
             key,
             state_dir: o.state_dir.clone(),
+            home: config::home(),
             os: host::os(),
             sense,
             away_after: o.idle_away.unwrap_or(desk::AWAY_AFTER),

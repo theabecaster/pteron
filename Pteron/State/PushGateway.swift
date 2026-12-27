@@ -15,6 +15,10 @@ struct ServerPush: Codable, Equatable {
     /// The secret is written here before it is sent, and the gateway has not confirmed storing
     /// it yet. The same id and value are sent again until it has.
     var unconfirmed: Bool?
+    /// The private key with which this phone shows that helper that it is the one allowed to read
+    /// agents' answers: base64 of the 32 raw bytes. Never leaves the phone. Nil until the person
+    /// first allows it.
+    var answerKey: String?
 }
 
 /// This phone's registration with the push gateway: the service that holds the APNs key and this

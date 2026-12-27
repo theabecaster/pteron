@@ -79,6 +79,22 @@ struct NotificationSettingsSection: View {
             }
             .settingsRows(theme)
         }
+
+        // What this phone may read has nothing to do with the switch, and can be taken back without it.
+        let access = push.accessWithoutRows
+        if !access.isEmpty {
+            Section {
+                ForEach(access) { row in
+                    Button(row.name) { confirmAccess(row) }
+                        .foregroundStyle(theme.fg)
+                }
+            } header: {
+                SettingsHeader(NotificationCopy.agentAccessTitle, theme)
+            } footer: {
+                SettingsFooter(NotificationCopy.agentAccessFooter, theme)
+            }
+            .settingsRows(theme)
+        }
     }
 
     /// The master switch, with its line under it. The confirms and sheets hang off this row
@@ -143,6 +159,7 @@ struct NotificationSettingsSection: View {
             // An install's details are its own sheet, with the installer's output.
             guard !push.showSetupDetails(for: row.id) else { return }
             Task { sheet = .details(name: row.name, rows: await push.details(for: row.id)?.rows() ?? []) }
+        case .agentAccess: confirmAccess(row)
         case .remove:
             Task {
                 let copy = await push.removeConfirm(for: row.id)
@@ -151,8 +168,14 @@ struct NotificationSettingsSection: View {
         }
     }
 
+    private func confirmAccess(_ row: ComputerRow, failed: Bool = false) {
+        confirm = Pending(copy: NotificationCopy.agentAccess(name: row.name, failed: failed), destructive: !failed) {
+            Task { if await !model.push.revokeAnswers(row.id) { confirmAccess(row, failed: true) } }
+        }
+    }
+
     #if DEBUG
-    /// `-simulateNotifications confirm-remove|confirm-trust|details|how`: the screen opens with
+    /// `-simulateNotifications confirm-remove|confirm-trust|confirm-access|details|how`: the screen opens with
     /// that confirm or sheet up over its first computer, as the menu or the button would put it.
     private func presentSimulated() async {
         let push = model.push
@@ -162,6 +185,7 @@ struct NotificationSettingsSection: View {
         switch shown {
         case .confirmRemove: choose(.remove, row)
         case .confirmTrust: perform(.trust, row)
+        case .confirmAccess: choose(.agentAccess, row)
         case .details: choose(.showDetails, row)
         case .how: perform(.how, row)
         }

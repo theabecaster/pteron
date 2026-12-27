@@ -47,6 +47,19 @@ enum Hosted {
         return try #require(found, sourceLocation: sourceLocation)
     }
 
+    /// Everything on the screen, a window over another too, into `folder` of the test host's temporary
+    /// folder, to be looked at.
+    static func draw(_ scene: UIWindowScene?, to folder: String, _ name: String) throws {
+        let windows = (scene?.windows ?? []).filter { !$0.isHidden }.sorted { $0.windowLevel < $1.windowLevel }
+        let size = scene?.screen.bounds.size ?? .zero
+        let image = UIGraphicsImageRenderer(size: size).image { _ in
+            for w in windows { w.drawHierarchy(in: w.frame, afterScreenUpdates: true) }
+        }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(folder, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try #require(image.pngData()).write(to: folder.appendingPathComponent("\(name).png"))
+    }
+
     static func navigationController(in vc: UIViewController?) -> UINavigationController? {
         guard let vc else { return nil }
         if let nav = vc as? UINavigationController { return nav }

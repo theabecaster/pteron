@@ -20,6 +20,9 @@ pub struct Requester {
     /// Who the server says it is, or None when the server couldn't tell (`anonymous`, a kind
     /// this helper doesn't know, or a principal without its identifying field).
     pub identity: Option<String>,
+    /// Whether its device is a tagged one of the tailnet: a machine of nobody's own, whose
+    /// account says nothing about who uses it.
+    pub tagged: bool,
 }
 
 /// The stable name of a principal: its kind and the one field of that kind that names an
@@ -41,6 +44,8 @@ impl Requester {
             client_id: requester.str("client_id").unwrap_or("").to_string(),
             label: requester.obj("info").and_then(|i| i.str("label")).unwrap_or("").to_string(),
             identity: requester.obj("principal").and_then(identity_of),
+            // Anything there but an empty list: a form this doesn't know is not "no tags".
+            tagged: requester.obj("principal").and_then(|p| p.get("tags")).is_some_and(|t| !t.is_null() && t.as_array().is_none_or(|t| !t.is_empty())),
         }
     }
 
@@ -153,6 +158,14 @@ mod tests {
     }
 
     #[test]
+    fn a_tagged_device_is_told_from_a_persons() {
+        let tagged = |tags: Value| requester(json!({"kind": "tailscale", "user_id": "12345", "tags": tags})).tagged;
+        assert!(tagged(json!(["tag:server"])) && tagged(json!("tag:server")) && tagged(json!({"a": 1})));
+        assert!(!tagged(json!([])) && !tagged(json!(null)));
+        assert!(!requester(json!({"kind": "tailscale", "user_id": "12345"})).tagged);
+    }
+
+    #[test]
     fn a_requester_the_server_could_not_name_has_no_identity() {
         for principal in [
             json!({"kind": "anonymous", "transport": "tcp", "display": "anonymous"}),
@@ -179,7 +192,7 @@ mod tests {
 
     #[test]
     fn the_device_id_is_the_end_of_the_label() {
-        let with = |label: &str| Requester { client_id: "client:7".into(), label: label.into(), identity: None };
+        let with = |label: &str| Requester { client_id: "client:7".into(), label: label.into(), identity: None, tagged: false };
         assert_eq!(with("Alex's iPhone #a1b2c3d4").device_id(), Some("a1b2c3d4"));
         assert_eq!(with("a #b #00ff00ff").device_id(), Some("00ff00ff"));
         for bad in ["Alex's iPhone", "Alex's iPhone #A1B2C3D4", "iPhone#a1b2c3d4", "#a1b2c3d4", "iPhone #a1b2c3d4 ", "iPhone #a1b2c3d", "iPhone #a1b2c3d4e", "iPhone #a1b2c3dg", ""] {
