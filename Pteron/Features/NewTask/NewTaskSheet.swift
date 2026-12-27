@@ -16,10 +16,10 @@ struct NewTaskSheet: View {
                 Section {
                     choices(theme)
                 }
-                .disabled(task.starting)
+                .disabled(task.busy)
                 .settingsRows(theme)
                 Section {
-                    NewTaskField(text: Binding(get: { task.message }, set: { task.message = $0 }), editable: !task.starting,
+                    NewTaskField(text: Binding(get: { task.message }, set: { task.message = $0 }), editable: !task.busy,
                                  theme: theme, onCommandReturn: { task.start() })
                         .frame(height: min(messageHeight, 220))
                         .listRowInsets(EdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10))
@@ -37,10 +37,11 @@ struct NewTaskSheet: View {
             .settingsBar(theme)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { model.closeNewTask(discarding: true) }
+                    // With the tab made there is nothing left to cancel.
+                    Button(task.step == .made(late: true) ? "Close" : "Cancel") { model.closeNewTask(discarding: true) }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    if task.starting {
+                    if task.busy {
                         ProgressView().accessibilityLabel("Starting")
                     } else {
                         Button("Start") { task.start() }
@@ -51,20 +52,30 @@ struct NewTaskSheet: View {
             }
         }
         // A swipe down never loses what was written: Cancel does that.
-        .interactiveDismissDisabled(!task.message.isEmpty || task.starting)
+        .interactiveDismissDisabled(!task.message.isEmpty || task.busy)
         .tint(theme.accent)
         .preferredColorScheme(theme.isDark ? .dark : .light)
     }
 
     @ViewBuilder private func choices(_ theme: TermTheme) -> some View {
+        // Always there: the message goes to this computer.
         let servers = task.servers
-        if servers.count > 1 {
-            NewTaskChoice(title: "Computer", value: task.server.config.name, theme: theme) {
+        if servers.contains(where: { $0 !== task.server }) {
+            NewTaskChoice(title: "Computer", value: task.server?.config.name ?? "Choose", theme: theme) {
                 ForEach(servers) { s in
                     pick(s.config.name, chosen: s === task.server) { task.choose(s) }
                 }
             }
+        } else {
+            LabeledContent("Computer") {
+                Text(verbatim: task.server?.config.name ?? "None").foregroundStyle(theme.chrome.secondary)
+            }
         }
+        if task.server != nil { place(theme) }
+    }
+
+    /// Where on the computer, and which agent.
+    @ViewBuilder private func place(_ theme: TermTheme) -> some View {
         NewTaskChoice(title: "Folder", value: task.folder.map(task.label) ?? (task.findingFolder ? "Finding…" : "Choose"),
                       theme: theme) {
             ForEach(task.folders, id: \.self) { path in
@@ -220,13 +231,11 @@ struct NewTaskAtLaunch: ViewModifier {
         // Nothing is read without the argument.
         let server = message == nil || opened ? nil : model.current.flatMap { $0.server.synced ? $0.server : nil }
         content.onChange(of: server?.id, initial: true) { _, _ in
-            guard let server, let message, let target = model.palette.currentTarget() else { return }
+            guard let server, let message, model.palette.currentTarget() != nil else { return }
             opened = true
             if server.knownAgents.isEmpty { server.prefs.taskAgents[PathRecents.key(server: server.id, host: nil)] = ["claude", "cursor"] }
-            let task = NewTaskModel(model: model, server: server,
-                                    origin: .init(server: target.serverID, session: target.sessionID, block: target.blockID))
-            task.message = message
-            model.newTask = task
+            model.showNewTask()
+            model.newTask?.message = message
         }
     }
 }

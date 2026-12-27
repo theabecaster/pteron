@@ -13,17 +13,20 @@ struct TaskFoldersTests {
     }
 
     @Test func theTabOpensWhereTheFolderIs() {
-        #expect(TaskFolders.session(for: "/w/b", open: open, shown: "s1") == "s2")
-        #expect(TaskFolders.session(for: "/w/b", open: open, shown: "s3") == "s3", "the one on screen first")
-        #expect(TaskFolders.session(for: "/w/z", open: open, shown: "s3") == "s3")
-        #expect(TaskFolders.session(for: nil, open: open, shown: "s1") == "s1")
-        #expect(TaskFolders.session(for: "/w/z", open: open, shown: nil) == nil, "a new session")
+        #expect(TaskFolders.session(for: "/w/b", home: "/home/sam", open: open, shown: "s1") == "s2")
+        #expect(TaskFolders.session(for: "/w/b", home: "/home/sam", open: open, shown: "s3") == "s3", "the one on screen first")
+        #expect(TaskFolders.session(for: "/w/z", home: "/home/sam", open: open, shown: "s3") == "s3")
+        #expect(TaskFolders.session(for: nil, home: "/home/sam", open: open, shown: "s2") == "s1", "the home folder is a folder too")
+        #expect(TaskFolders.session(for: nil, home: nil, open: open, shown: "s2") == "s2")
+        #expect(TaskFolders.session(for: "/w/z", home: "/home/sam", open: open, shown: nil) == nil, "a new session")
     }
 
     @Test func foldersReadShort() {
         #expect(TaskFolders.label("/home/sam/web", home: "/home/sam") == "~/web")
         #expect(TaskFolders.label("/home/alex/web", home: "/home/sam") == "/home/alex/web")
-        #expect(TaskFolders.label("/Users/sam/web", home: nil) == "~/web")
+        // Two people's folders never read alike while it isn't known whose home is whose.
+        #expect(TaskFolders.label("/home/sam/web", home: nil) == "/home/sam/web")
+        #expect(TaskFolders.label("/home/alex/web", home: nil) == "/home/alex/web")
         #expect(TaskFolders.label(#"C:\work\web"#, home: nil) == #"C:\work\web"#)
     }
 }

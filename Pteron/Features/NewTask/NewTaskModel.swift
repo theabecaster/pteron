@@ -12,19 +12,33 @@ final class NewTaskModel: Identifiable {
         case path(String)
     }
 
-    /// The pane on screen when the sheet opened.
+    /// The tab on screen when the sheet opened.
     struct Origin {
         var server: UUID
         var session: String
         var block: String?
     }
 
+    /// Where a start is. The message is in the sheet until `made`, then in the new pane's Compose.
+    enum Step: Equatable {
+        case editing
+        /// The folder is being checked: nothing was sent.
+        case checking
+        /// The request that makes the tab left this phone.
+        case sent
+        /// The tab was made. `late`: the computer hasn't shown it yet.
+        case made(late: Bool)
+    }
+
     /// How long the folder of the pane on screen is waited for. After that the person picks one.
     static let folderWait: Duration = .seconds(3)
+    /// How long the panes' folders and the agents are waited for. What comes later still counts.
+    @ObservationIgnored private let readWait: Duration
     /// After this long without an answer the sheet says so.
     @ObservationIgnored var slowAfter: Duration = .seconds(10)
 
-    private(set) var server: ServerConnection
+    /// Nil until the person picks one: the tab on screen is on a computer that can't start a task.
+    private(set) var server: ServerConnection?
     private(set) var folder: Folder?
     private(set) var agent: AgentKind?
     var message = "" { didSet { if message != oldValue { problem = nil } } }
@@ -32,7 +46,7 @@ final class NewTaskModel: Identifiable {
     private(set) var findingFolder = false
     /// The computer is being looked at for agents, and none is known yet.
     private(set) var findingAgents = false
-    private(set) var starting = false
+    private(set) var step = Step.editing
     /// Why the last Start didn't work, or that it has had no answer yet.
     private(set) var problem: String?
 
@@ -40,19 +54,26 @@ final class NewTaskModel: Identifiable {
     private var open: [TaskFolders.Open] = []
     private var home: String?
     private var known: [AgentKind] = []
+    /// Every folder programs are installed in was read.
+    private var looked = false
 
-    @ObservationIgnored private unowned let model: AppModel
+    @ObservationIgnored private weak var model: AppModel?
     @ObservationIgnored private let origin: Origin?
     /// Counts the computers shown: an answer about an earlier one is dropped.
     @ObservationIgnored private var turn = 0
+    /// The read of the panes' folders, and the connection it is made on.
+    @ObservationIgnored private var scan: (serial: Int, task: Task<Void, Never>)?
+    /// What that read has found so far, by the panes' places.
+    @ObservationIgnored private var found: [Int: TaskFolders.Open] = [:]
+    /// The look for agents, which also says where the home folder is.
+    @ObservationIgnored private var look: Task<Void, Never>?
     /// The sheet has gone.
     @ObservationIgnored private var closed = false
-    /// The request that makes the tab left this phone.
-    @ObservationIgnored private var sent = false
     /// The start under way, for tests to wait for.
     @ObservationIgnored private(set) var run: Task<Void, Never>?
 
-    init(model: AppModel, server: ServerConnection, origin: Origin?) {
+    init(model: AppModel, server: ServerConnection?, origin: Origin?, readWait: Duration = .seconds(5)) {
+        self.readWait = readWait
         self.model = model
         self.server = server
         self.origin = origin
@@ -61,7 +82,7 @@ final class NewTaskModel: Identifiable {
 
     // MARK: What can be chosen
 
-    var servers: [ServerConnection] { model.servers.filter(\.startsTasks) }
+    var servers: [ServerConnection] { model?.servers.filter(\.startsTasks) ?? [] }
 
     /// The folders listed, the chosen one always among them.
     var folders: [String] {
@@ -79,21 +100,23 @@ final class NewTaskModel: Identifiable {
         }
     }
 
+    var busy: Bool { step != .editing }
+
     func choose(_ s: ServerConnection) {
-        guard s !== server, !starting else { return }
+        guard s !== server, !busy else { return }
         server = s
         load()
     }
 
     func choose(_ f: Folder) {
-        guard !starting else { return }
+        guard !busy else { return }
         findingFolder = false
         folder = f
         problem = nil
     }
 
     func choose(_ a: AgentKind) {
-        guard !starting else { return }
+        guard !busy else { return }
         agent = a
         problem = nil
     }
@@ -102,16 +125,23 @@ final class NewTaskModel: Identifiable {
 
     private func load() {
         turn += 1
-        let turn = turn, server = server
+        let turn = turn
         problem = nil
         folder = nil
         agent = nil
         open = []
-        home = server.agentLook?.found.home
+        home = nil
+        recent = []
+        known = []
+        looked = false
+        findingFolder = false
+        findingAgents = false
+        look = nil
+        if message.isEmpty, let back = model?.tasks.takeUnsent(for: server?.id) { message = back }
+        guard let server else { return }
         recent = server.taskFolders
         server.rememberAgents()
         known = server.knownAgents
-        if message.isEmpty, let back = model.tasks.takeUnsent(for: server.id) { message = back }
 
         let here = origin.flatMap { $0.server == server.id ? $0 : nil }
         if let here, let block = here.block {
@@ -121,30 +151,72 @@ final class NewTaskModel: Identifiable {
         if let here, let block = here.block, let b = server.blockInfo(session: here.session, block: block),
            b.isShell, server.isLocal(b) {
             findingFolder = true
-            Task {
-                let path = await server.folder(of: block, in: here.session, within: Self.folderWait)
-                guard turn == self.turn, findingFolder else { return }
-                findingFolder = false
+            Task { [weak self] in
+                try? await Task.sleep(for: Self.folderWait)
                 // With no answer the person picks: Home Folder could be the wrong one.
-                if let path { folder = .path(path) }
+                if let self, turn == self.turn { self.findingFolder = false }
             }
         } else {
-            findingFolder = false
             folder = recent.first.map { .path($0) } ?? .home
         }
-        Task {
-            let open = await server.openFolders()
-            if turn == self.turn { self.open = open }
+        // First, so the folder of the pane on screen is the first thing asked for.
+        readFolders()
+        lookForAgents()
+    }
+
+    /// Reads the open panes' folders, that of the pane on screen first.
+    private func readFolders() {
+        guard let server else { return }
+        let turn = turn, serial = server.connectionSerial, wait = readWait
+        let block = origin.flatMap { $0.server == server.id ? $0.block : nil }
+        found = [:]
+        let current: @MainActor () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return !self.closed && turn == self.turn && serial == server.connectionSerial
         }
-        findingAgents = known.isEmpty
-        Task {
-            let look = await server.lookForAgents()
-            guard turn == self.turn else { return }
-            findingAgents = false
-            guard let look else { return }
-            home = look.home ?? home
-            known += AgentKind.allCases.filter { look.agents.contains($0) && !known.contains($0) }
-            agent = agent ?? known.first
+        let read: @MainActor (Int, ServerConnection.ShellPane, String?) -> Void = { [weak self] place, pane, path in
+            guard let self, current() else { return }
+            if pane.block == block, self.findingFolder {
+                self.findingFolder = false
+                if let path { self.folder = .path(path) }
+            }
+            guard let path else { return }
+            self.found[place] = .init(session: pane.session, path: path)
+            self.open = self.found.sorted { $0.key < $1.key }.map(\.value)
+        }
+        let task = Task {
+            _ = await Poll.answer(within: wait) {
+                await server.readFolders(first: block, wanted: current, read: read)
+                return true
+            }
+        }
+        scan = (serial, task)
+    }
+
+    private func lookForAgents() {
+        guard let server, let look = server.agentLook() else { return }
+        let turn = turn, wait = readWait
+        let current: @MainActor () -> Bool = { [weak self] in self.map { !$0.closed && turn == $0.turn } ?? false }
+        let heard: @MainActor () -> Void = { [weak self, weak look] in
+            guard let self, let look, current() else { return }
+            self.home = look.home ?? self.home
+            self.looked = look.left.isEmpty
+            self.known += AgentKind.allCases.filter { look.agents.contains($0) && !self.known.contains($0) }
+            // One that came with the first folder isn't replaced by a later one's.
+            self.agent = self.agent ?? self.known.first
+            self.findingAgents = self.known.isEmpty && !self.looked && self.findingAgents
+        }
+        findingAgents = true
+        look.changed = heard
+        heard()
+        self.look = Task { [weak self] in
+            _ = await Poll.answer(within: wait) {
+                await server.ask(look, wanted: current)
+                // A sheet before this one may have asked, with the answers still to come.
+                while !look.out.isEmpty, current() { try? await Task.sleep(for: .milliseconds(100)) }
+                return true
+            }
+            if let self, current() { self.findingAgents = false }
         }
     }
 
@@ -153,7 +225,7 @@ final class NewTaskModel: Identifiable {
     /// The message goes along with the launch, rather than waiting in Compose.
     private var argument: String? {
         guard let agent, TaskAgent.takesMessage(agent) else { return nil }
-        return TaskMessage.argument(message, platform: server.platform, folder: path)
+        return TaskMessage.argument(message, platform: server?.platform, folder: path)
     }
 
     private var path: String? {
@@ -161,69 +233,132 @@ final class NewTaskModel: Identifiable {
         return nil
     }
 
-    private var hasMessage: Bool { !TaskMessage.clean(message).isEmpty }
+    private var hasMessage: Bool { !TaskMessage.isBlank(message) }
 
     /// The line under the message, only when there is something to say.
     var note: String? {
+        guard let server else {
+            let shown = origin.flatMap { model?.server($0.server)?.config.name }
+            return (shown.map { "\(Messages.capitalized($0)) can't start a task now. " } ?? "") + "Choose the computer to start it on."
+        }
+        let name = server.config.name
+        if step == .made(late: true) { return "Created on \(name), not shown yet. It opens by itself when \(name) answers." }
         if let problem { return problem }
-        if server.phase != .online { return Messages.offline(server.config.name) }
+        if busy { return nil }
+        if server.phase != .online { return Messages.offline(name) }
+        if server.capabilities.catalog != nil, !server.startsTasks { return Messages.rexTooOld(name) }
         guard let agent else {
-            return findingAgents ? nil : "No agents found on \(server.config.name). Start one in a tab once and it shows up here."
+            if findingAgents { return nil }
+            return (looked ? "No agents found on \(name)." : "Couldn't check which agents \(name) has.")
+                + " Start one in a tab once and it shows up here."
         }
         guard hasMessage, argument == nil else { return nil }
         return "\(ComposePlaceholder.name(agent)) opens first. Your message waits in Compose."
     }
 
     var canStart: Bool {
-        !starting && !closed && server.phase == .online && folder != nil && !findingFolder && agent != nil && hasMessage
+        !busy && !closed && server?.startsTasks == true && folder != nil && !findingFolder && agent != nil && hasMessage
     }
 
     // MARK: Start
 
     /// Starts the agent, once: a second tap does nothing, and a request that left is never
-    /// repeated. The sheet closes when the tab is there; until then the message stays in it.
+    /// repeated. The sheet closes when the tab is there.
     func start() {
-        guard canStart, let agent else { return }
-        starting = true
+        guard canStart, let server, let agent, let model else { return }
+        step = .checking
         problem = nil
-        let server = server, path = path, message = TaskMessage.clean(message)
-        let argument = argument
-        let slow = Task { [slowAfter] in
-            try? await Task.sleep(for: slowAfter)
-            guard !Task.isCancelled else { return }
-            problem = "\(Messages.capitalized(server.config.name)) hasn't answered yet. Check the tabs before trying again."
-        }
+        let path = path, message = TaskMessage.clean(message)
+        let serial = server.connectionSerial, shown = model.selection, slowAfter = slowAfter
         run = Task {
-            defer { slow.cancel() }
-            var gone: String?
-            if let path { gone = await server.folderProblem(path) }
+            if let path, case .no(let why) = await server.checkFolder(path) { return failed(why) }
+            // The session is picked from every folder read, not from those read so far.
+            if scan?.serial != server.connectionSerial { readFolders() }
+            await scan?.task.value
+            if path == nil, home == nil { await look?.value }
             // The sheet went before anything was sent: nothing starts behind the person's back.
             guard !closed else { return }
-            if let gone { return failed(gone, message) }
-            sent = true
-            let shown = model.selection
-            // Read now: the views may have changed since the sheet opened.
+            // What the computer can do was known of another connection, maybe of another version.
+            guard server.connectionSerial == serial, server.startsTasks, server.capabilities.isCurrent else {
+                return failed("The connection to \(server.config.name) changed, so nothing was started. Try again.")
+            }
+            let argument = self.argument
             let on = origin.flatMap { $0.server == server.id ? $0.session : nil }
-            let open = open.filter { o in server.sessions.contains { $0.id == o.session } }
-            let session = TaskFolders.session(for: path, open: open, shown: on.flatMap { sid in
-                server.sessions.contains { $0.id == sid } ? sid : nil
-            })
+            let sessions = Set(server.sessions.map(\.id))
+            let session = TaskFolders.session(for: path, home: home, open: open.filter { sessions.contains($0.session) },
+                                              shown: on.flatMap { sessions.contains($0) ? $0 : nil })
+            step = .sent
+            let slow = Task { [weak self] in
+                try? await Task.sleep(for: slowAfter)
+                guard let self, !Task.isCancelled, self.step == .sent else { return }
+                self.problem = "\(Messages.capitalized(server.config.name)) hasn't answered yet. Check the tabs before trying again."
+            }
+            defer { slow.cancel() }
             do {
                 let made = try await server.startTask(session: session, folder: path,
                                                       command: TaskAgent.command(for: agent, message: argument))
                 server.rememberTask(folder: path, agent: agent)
-                model.taskStarted(made, on: server, message: message, passed: argument != nil,
-                                  show: { [self] in !closed && model.selection == shown })
+                self.model?.taskStarted(made, on: server, message: message, passed: argument != nil)
+                problem = nil
+                step = .made(late: false)
+                await follow(made, on: server, from: shown)
             } catch {
-                failed(Self.reason(error, computer: server.config.name), message)
+                failed(Self.reason(error, computer: server.config.name))
             }
         }
     }
 
-    private func failed(_ why: String, _ message: String) {
-        starting = false
-        sent = false
-        if closed { model.tasks.keep(message, for: server.id) } else { problem = why }
+    /// The tab wasn't made, or may not have been.
+    private func failed(_ why: String) {
+        let sent = step == .sent
+        step = .editing
+        if !closed { problem = why } else if sent { model?.tasks.keep(TaskMessage.clean(message), for: server?.id) }
+    }
+
+    /// Waits for the made tab to show, over a lost connection too, and ends the sheet. It only
+    /// reads. With the sheet gone it goes on, so the message of a tab that never shows comes back.
+    private func follow(_ made: ServerConnection.StartedTask, on server: ServerConnection, from shown: Selection?,
+                        again wait: Duration = .seconds(2)) async {
+        switch await server.finds(made) {
+        case true?: arrived(made, on: server, from: shown)
+        case false?: gone(made, on: server)
+        case nil:
+            step = .made(late: true)
+            guard server.control.state == .connected else {
+                // Holds this model until then: the message depends on it.
+                return server.control.observeConnected { [self] in
+                    run = Task { await self.follow(made, on: server, from: shown) }
+                    return false
+                }
+            }
+            try? await Task.sleep(for: wait)
+            guard model?.servers.contains(where: { $0 === server }) == true else { return }
+            await follow(made, on: server, from: shown, again: min(wait * 2, .seconds(30)))
+        }
+    }
+
+    /// The tab is in its session's view. The sheet has done its work whatever is on screen; the
+    /// tab shows unless the person closed the sheet or is somewhere else by now. A tab that
+    /// closed under the sheet is not somewhere else.
+    private func arrived(_ made: ServerConnection.StartedTask, on server: ServerConnection, from shown: Selection?) {
+        guard !closed, let model else { return }
+        let stays = model.selection == shown || shown.map { s in
+            model.server(s.serverID)?.views[s.sessionID]?.window(s.windowID) == nil
+        } ?? true
+        model.closeNewTask(discarding: true)
+        guard stays else { return }
+        // Showing it makes it the session's active tab, as for any tab.
+        model.openRequest = OpenRequest(selection: Selection(serverID: server.id, sessionID: made.session, windowID: made.window))
+    }
+
+    /// The tab closed before the app ever saw it.
+    private func gone(_ made: ServerConnection.StartedTask, on server: ServerConnection) {
+        guard let model else { return }
+        model.tasks.closed(server: server.id, block: made.block, unseen: true)
+        guard !closed else { return }
+        if let back = model.tasks.takeUnsent(for: server.id) { message = back }
+        step = .editing
+        problem = "\(agent.map(ComposePlaceholder.name) ?? "The agent") ended right after it started, and its tab closed. Your message is still here."
     }
 
     /// Why the tab wasn't made, or may not have been.
@@ -243,8 +378,8 @@ final class NewTaskModel: Identifiable {
     func close(discarding: Bool) {
         guard !closed else { return }
         closed = true
-        guard !discarding, !sent else { return }
-        model.tasks.keep(TaskMessage.clean(message), for: server.id)
+        guard !discarding, step == .editing || step == .checking, hasMessage else { return }
+        model?.tasks.keep(TaskMessage.clean(message), for: server?.id)
     }
 }
 
@@ -252,19 +387,22 @@ extension AppModel {
     /// New Task is offered: a connected computer can start one.
     var startsTasks: Bool { servers.contains(where: \.startsTasks) }
 
-    /// Opens New Task on the pane on screen's computer, else on the first that can start one.
-    /// Does nothing while another sheet, the scanner or an install is up.
+    /// Opens New Task on the computer of the tab on screen. Where that one can't start a task the
+    /// person picks another: it never goes to a computer they didn't have in view. Does nothing
+    /// while another sheet, the scanner or an install is up.
     func showNewTask() {
-        let target = palette.currentTarget()
+        let able = servers.filter(\.startsTasks)
         guard newTask == nil, !showSettings, !showPairing, !agentsShown, portsShown == nil, helperSetup.active == nil,
-              let server = servers.first(where: { $0.id == target?.serverID && $0.startsTasks }) ?? servers.first(where: \.startsTasks)
-        else {
+              !able.isEmpty else {
             Haptic.bump()
             return
         }
-        newTask = NewTaskModel(model: self, server: server, origin: target.map {
-            .init(server: $0.serverID, session: $0.sessionID, block: $0.blockID)
-        })
+        var origin = selection.map { NewTaskModel.Origin(server: $0.serverID, session: $0.sessionID) }
+        if let target = palette.currentTarget() {
+            origin = .init(server: target.serverID, session: target.sessionID, block: target.blockID)
+        }
+        let server = origin.map { o in able.first { $0.id == o.server } } ?? (able.count == 1 ? able[0] : nil)
+        newTask = NewTaskModel(model: self, server: server, origin: origin)
     }
 
     /// Puts the sheet away. `discarding`: Cancel.
@@ -274,30 +412,12 @@ extension AppModel {
         task.close(discarding: discarding)
     }
 
-    /// A task's tab was made: its message goes into the pane's Compose before the pane shows,
-    /// and the tab comes on screen, if the person is still where they started it.
-    func taskStarted(_ made: ServerConnection.StartedTask, on server: ServerConnection, message: String, passed: Bool,
-                     show: @escaping @MainActor () -> Bool) {
+    /// A task's tab was made: its message goes into the pane's Compose, before the pane shows.
+    func taskStarted(_ made: ServerConnection.StartedTask, on server: ServerConnection, message: String, passed: Bool) {
         let key = TerminalHostPool.Key(server: server.id, session: made.session, block: made.block)
-        tasks.started(message, passed: passed, server: server.id, block: made.block,
-                      slot: compose.slots.slot(for: key))
+        compose.add(DraftItem(pieces: [.text(message)]), to: key, show: .quietly)
+        tasks.started(message, passed: passed, server: server.id, block: made.block, slot: compose.slots.slot(for: key))
         // What the pane said before its request was answered.
         if let meta = server.currentMeta(made.block) { tasks.heard(server: server.id, block: made.block, meta) }
-        let shows = show()
-        if shows { closeNewTask(discarding: true) }
-        let selected = selection
-        Task {
-            if server.views[made.session] == nil { await server.attach(made.session) }
-            let view = await Poll.until(timeout: 10) { server.views[made.session].flatMap { $0.window(made.window) } }
-            if view != nil {
-                // Never over a tab or a sheet the person opened meanwhile.
-                guard shows, selection == selected, newTask == nil, !showSettings, !showPairing, !agentsShown else { return }
-                openRequest = OpenRequest(selection: Selection(serverID: server.id, sessionID: made.session, windowID: made.window))
-            } else if let r = try? await server.control.call("session.view", ["session_id": made.session]),
-                      SessionView(r.obj("view") ?? r).windowContaining(block: made.block) == nil {
-                // It ended before the app ever saw it.
-                tasks.closed(server: server.id, block: made.block)
-            }
-        }
     }
 }

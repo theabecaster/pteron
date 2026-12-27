@@ -202,9 +202,9 @@ where an entry says otherwise; `-autoOpen` and `-sizing` also work in the benchm
   this run (`SidebarCollapse` keys).
 - `-showAgents YES`: open the Agents sheet at launch (`AgentsSheet`, the Agents list for a layout
   without the sidebar).
-- `-showNewTask <message>`: open New Task with that message once the tab on screen has loaded, on any
-  computer, the sample one too, with two agents listed. Use it with `-sample`, where Start opens a
-  plain shell.
+- `-showNewTask <message>`: open New Task with that message once the tab on screen has loaded, with
+  two agents listed. The sample computer offers it in such a run: use it with `-sample`. It lists no
+  folders, so Start works there with Home Folder only, and opens a plain shell.
 - `-showPorts YES`: the first machine's ports button in the sidebar opens its popover as soon as
   it shows, once (`PortsList`). In tab mode the first computer that connects has its ports sheet
   opened instead (`PortsSheet`).

@@ -15,7 +15,7 @@ struct TaskMessageTests {
         #expect(argument("--help") == " --help ")
         #expect(argument("- one\n- two") == " - one\n- two")
         #expect(argument("update") == "update ")
-        #expect(argument("  resume\n") == "resume ")
+        #expect(argument("  resume\n") == "  resume\n")
         #expect(argument("Fix the tests") == "Fix the tests")
     }
 
@@ -27,7 +27,9 @@ struct TaskMessageTests {
 
     @Test func controlCharactersGoAndLineEndsStay() {
         #expect(TaskMessage.clean("a\u{1b}[31m\u{0}b\r\nc\rd\te\u{7f}\u{9b}") == "a[31mb\nc\nd\te")
-        #expect(TaskMessage.clean(" \n\t ") == "")
+        #expect(TaskMessage.clean("    if x {\n        y()\n    }\n") == "    if x {\n        y()\n    }\n", "indentation stays")
+        #expect(TaskMessage.isBlank(" \n\t \u{1b}"))
+        #expect(!TaskMessage.isBlank(" a "))
         #expect(TaskMessage.clean("naïve 👩‍💻 日本") == "naïve 👩‍💻 日本")
     }
 
@@ -41,6 +43,9 @@ struct TaskMessageTests {
         let long = String(repeating: "a", count: TaskMessage.limit - 2) + " b"
         #expect(argument(long) == long)
         #expect(argument(long + "c") == nil)
+        // The limit is for what is passed, the added space included.
+        #expect(argument(String(repeating: "a", count: TaskMessage.limit - 1))?.utf8.count == TaskMessage.limit)
+        #expect(argument(String(repeating: "a", count: TaskMessage.limit)) == nil)
     }
 
     @Test func eachAgentsCommand() {

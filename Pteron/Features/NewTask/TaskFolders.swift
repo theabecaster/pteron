@@ -21,16 +21,15 @@ enum TaskFolders {
     }
 
     /// The session that has a pane in `path`, the one on screen first; else the one on screen.
-    /// Nil makes a new one. `path` nil is the home folder.
-    static func session(for path: String?, open: [Open], shown: String?) -> String? {
-        let holding = open.filter { $0.path == path }.map(\.session)
+    /// Nil makes a new one. `path` nil is the home folder, matched once it is known where that is.
+    static func session(for path: String?, home: String?, open: [Open], shown: String?) -> String? {
+        let folder = path ?? home
+        let holding = open.filter { $0.path == folder }.map(\.session)
         if let shown, holding.contains(shown) { return shown }
         return holding.first ?? shown
     }
 
-    /// A folder as the sheet writes it: `~/web-app`.
-    static func label(_ path: String, home: String?) -> String {
-        guard let home else { return ComposePlaceholder.folder(path) ?? path }
-        return DirPath.display(path, home: home)
-    }
+    /// A folder as the sheet writes it: `~/web-app`. Whole until the computer has said where its
+    /// home folder is: a guess would write two people's folders alike.
+    static func label(_ path: String, home: String?) -> String { DirPath.display(path, home: home ?? "") }
 }

@@ -19,6 +19,7 @@ struct PendingTasksTests {
     }
 
     private func start(passed: Bool = true) {
+        slot.text = "Fix it"
         tasks.started("Fix it", passed: passed, server: server, block: "b", slot: slot)
     }
 
@@ -69,6 +70,27 @@ struct PendingTasksTests {
         #expect(slot.text == "Fix it")
     }
 
+    /// It reported a status, never had the message, and ended: the draft in its pane was the only one.
+    @Test(arguments: ["working", "blocked"])
+    func aMessageItNeverHadComesBackWhenItEndsAfterAStatus(state: String) {
+        start(passed: false)
+        tasks.heard(server: server, block: "b", meta(state))
+        #expect(slot.text == "Fix it")
+        tasks.heard(server: server, block: "b", meta(state, exited: true))
+        #expect(tasks.takeUnsent(for: server) == "Fix it")
+        #expect(slot.text.isEmpty)
+    }
+
+    @Test func aDraftThatWasSentOrEditedIsNotOfferedAgain() {
+        for text in ["", "Fix it, and the docs"] {
+            start(passed: false)
+            slot.text = text
+            tasks.closed(server: server, block: "b", unseen: true)
+            #expect(tasks.takeUnsent(for: server) == nil)
+            #expect(slot.text == text)
+        }
+    }
+
     @Test func aFailedLaunchBringsTheMessageBackOnce() {
         start()
         tasks.heard(server: server, block: "b", meta(exited: true))
@@ -86,6 +108,11 @@ struct PendingTasksTests {
         tasks.closed(server: server, block: "b")
         #expect(tasks.takeUnsent(for: server) == nil)
         #expect(tasks.count == 0)
+        // Unless the app never saw the pane, and hears that only now.
+        start()
+        time += PendingTasks.launchWindow + 1
+        tasks.closed(server: server, block: "b", unseen: true)
+        #expect(tasks.takeUnsent(for: server) == "Fix it")
     }
 
     @Test func twoMessagesThatCameBackAreBothThere() {
@@ -93,5 +120,8 @@ struct PendingTasksTests {
         tasks.keep("One", for: server)
         tasks.keep("Two", for: server)
         #expect(tasks.takeUnsent(for: server) == "One\n\nTwo")
+        // Written before a computer was chosen: the next sheet has it, whichever it opens on.
+        tasks.keep("Three", for: nil)
+        #expect(tasks.takeUnsent(for: UUID()) == "Three")
     }
 }

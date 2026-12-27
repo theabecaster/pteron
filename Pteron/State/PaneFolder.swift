@@ -37,11 +37,11 @@ enum PaneFolder {
 extension ServerConnection {
     /// The folder `block` works in, asked now. Nil when a new shell can't start there (another
     /// host's pane, no shell, a server whose terminal takes no `cwd`), and when no answer came
-    /// within `limit`.
-    func folder(of block: String, in sid: String, within limit: Duration = PaneFolder.wait) async -> String? {
+    /// within `PaneFolder.wait`.
+    func folder(of block: String, in sid: String) async -> String? {
         guard capabilities.hasOption("cwd", flavor: PaneFolder.shellFlavor, host: capabilities.hostID),
               let b = blockInfo(session: sid, block: block), b.isShell, isLocal(b) else { return nil }
-        return await Poll.answer(within: limit) { [control] in
+        return await Poll.answer(within: PaneFolder.wait) { [control] in
             let process = try? await control.blockCall("com.superlogical.terminal.process", session: sid, block: block)
             return process.flatMap(PaneFolder.choose)
         }

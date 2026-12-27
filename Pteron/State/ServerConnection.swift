@@ -265,8 +265,11 @@ final class ServerConnection: Identifiable {
     @ObservationIgnored var waitReported: (@MainActor () -> Void)?
     /// A pane's statuses were heard or read, or its program ended (`PendingTasks`). AppModel sets it.
     @ObservationIgnored var paneNews: (@MainActor (ServerConnection, _ block: String, BlockMeta) -> Void)?
-    /// What New Task's look for agents found on the connection `serial` (`lookForAgents`).
-    @ObservationIgnored var agentLook: (serial: Int, found: AgentLook)?
+    /// New Task's look for agents on the latest connection it was made on (`agentLook()`).
+    @ObservationIgnored var lastAgentLook: AgentLook?
+    /// New Task's reads of folders and programs, four out at a time however many sheets ask. One
+    /// that is no longer waited for keeps its place until it ends.
+    @ObservationIgnored let taskReads = CallGate(limit: 4)
     /// How often each pane's records were heard or read, so an action can tell that they changed
     /// and changed back (`LiveActionChannel`).
     @ObservationIgnored private(set) var statusNews: [String: Int] = [:]
@@ -1183,6 +1186,8 @@ final class ServerConnection: Identifiable {
             if let st = r.obj("server_status"), let ts = st.obj("tailscale") {
                 hostName = ts.str("dns_name")
             }
+            // Another system may run at this address now (a computer with two).
+            if let old = capabilities.hostID, old != r.obj("server_status")?.str("host_id") { platform = nil }
             capabilities.status(instance: r.obj("server_status")?.str("instance_id"),
                                 hostID: r.obj("server_status")?.str("host_id"))
             // Once per server process and revision, not on every sync: the list is about 70 KB.
