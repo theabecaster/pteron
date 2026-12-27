@@ -31,6 +31,9 @@ final class Notice {
 
     struct Action {
         var title: String
+        /// Taps this soon after the notice shows do nothing: they were meant for what is under
+        /// it. For a notice nobody at this phone caused.
+        var settles: TimeInterval = 0
         var run: @MainActor () -> Void
 
         static func copy(_ text: String) -> Action { Action(title: "Copy") { UIPasteboard.general.string = text } }
@@ -48,6 +51,7 @@ final class Notice {
     /// The notice's button: its title is observed, the action is not.
     private(set) var actionTitle: String?
     @ObservationIgnored private var action: Action?
+    @ObservationIgnored private var shownAt = Date.distantPast
     @ObservationIgnored private var hide: Task<Void, Never>?
     /// How long a plain notice shows, without and with a button. Tests shorten them.
     @ObservationIgnored var plainSeconds = 3.5
@@ -98,6 +102,7 @@ final class Notice {
     func show(_ text: String, style: Style = .error, action: Action? = nil) {
         slot = .plain(text, style, action)
         lastPlain = PlainID(raw: lastPlain.raw + 1)
+        shownAt = Date()
         heldProgress = nil
         hide?.cancel()
         // Long enough to reach a button.
@@ -165,6 +170,7 @@ final class Notice {
             return
         }
         let a = action
+        guard Date().timeIntervalSince(shownAt) >= a?.settles ?? 0 else { return }
         dismiss()
         a?.run()
     }
@@ -252,6 +258,9 @@ final class Notice {
         render()
         passLane()
     }
+
+    /// A plain notice is up.
+    var plainShown: Bool { if case .plain = slot { true } else { false } }
 
     /// True while a job holds the lane.
     var jobRunning: Bool { job != nil }
@@ -1421,6 +1430,7 @@ final class AppModel {
         let fromBackground = inBackground
         let suspended = suspension.ended()
         inBackground = false
+        palette.becameActive()
         // The selected server is first in every order the governor keeps.
         reconnect.select(selection.flatMap { sel in servers.first { $0.id == sel.serverID && !$0.isSample } }?.control)
         // Back from the background: whoever still waited a turn starts now. At a launch they
@@ -1557,6 +1567,7 @@ final class AppModel {
     func enteredBackground() {
         // First: its background task must begin before anything else is queued.
         forward.enteredBackground()
+        palette.enteredBackground()
         inBackground = true
         suspension.began()
         // Before the connections hear of it: from then on nothing is known of their agents.

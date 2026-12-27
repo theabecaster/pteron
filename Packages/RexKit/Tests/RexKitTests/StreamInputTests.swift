@@ -621,6 +621,22 @@ final class StreamInputTests: XCTestCase {
         XCTAssertEqual(notices, [])
     }
 
+    /// The palette's center lets go of a question first: the call waits for it, in its place.
+    func testWhatRunsFirstHoldsTheActionAndTheKeysBehindIt() async {
+        let link = FakeLink()
+        let (s, _) = stream(link)
+        let gate = Flag()
+        s.perform(action: "dev_layout", args: nil, origin: .palette, title: "Dev Layout", first: {
+            while gate.on { try? await Task.sleep(for: .milliseconds(2)) }
+        }) { _ in }
+        s.send(text: "b")
+        await settle()
+        XCTAssertEqual(link.inputTrace, [])
+        gate.on = false
+        _ = await eventually { link.inputTrace.count == 2 }
+        XCTAssertEqual(link.inputTrace, ["client.action", "w:b"])
+    }
+
     func testAKeyStillSaysKey() async {
         let link = FakeLink()
         let (s, _) = stream(link)

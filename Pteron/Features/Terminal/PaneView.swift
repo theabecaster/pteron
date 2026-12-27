@@ -163,6 +163,9 @@ struct PaneHostView: UIViewRepresentable {
                 guard let center, let server else { return nil }
                 return center.keyRun(server, action: name, title: title)
             }
+            host.beforeServerRun = { [weak center, weak server] in
+                if let center, let server { await center.clearTheWay(server) }
+            }
         }
         apply(host)
         let c = Container(host, key: key, pool: pool)

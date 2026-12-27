@@ -312,7 +312,7 @@ struct PalettePromptTests {
             "multiple": true, "items": [["id": "a", "title": "main", "selected": true, "icon": "branch", "detail": "M"],
                                         ["id": "b", "title": "dev"], ["title": "no id"]] as [Any],
         ])
-        let p = try #require(PalettePrompt(r, serverID: server, runID: 1, actionTitle: "Dev Layout"))
+        let p = try #require(PalettePrompt(r, serverID: server, source: .ownRun(1), actionTitle: "Dev Layout"))
         guard case .pick(let items, let multiple, let other, let selected) = p.kind else { Issue.record("pick"); return }
         #expect(items.map(\.id) == ["a", "b"])
         #expect(items.first?.detail == "M" && items.first?.symbol == "arrow.triangle.branch")
@@ -320,7 +320,7 @@ struct PalettePromptTests {
         #expect(selected == ["a"])
         #expect(p.deadline == r.receivedAt.addingTimeInterval(60))
         let single = try #require(PalettePrompt(request(kind: "pick", extra: ["allow_other": true, "items": [[String: Any]]()]),
-                                                serverID: server, runID: 1, actionTitle: "x"))
+                                                serverID: server, source: .ownRun(1), actionTitle: "x"))
         guard case .pick(_, false, true, _) = single.kind else { Issue.record("allow_other"); return }
     }
 
@@ -330,12 +330,12 @@ struct PalettePromptTests {
             var r = request(id)
             r.timeoutMS = Int(life * 1000)
             r.receivedAt = now
-            return PalettePrompt(r, serverID: server, runID: 1, actionTitle: "x")!
+            return PalettePrompt(r, serverID: server, source: .ownRun(1), actionTitle: "x")!
         }
         var q = PromptQueue()
         let first = q.add(p("1", life: 60)), second = q.add(p("2", life: 1)), third = q.add(p("3", life: 60))
         #expect(first && !second && !third)
-        let next = q.remove("1", now: now.addingTimeInterval(5))
+        let next = q.remove(PalettePrompt.id("1", server: server), now: now.addingTimeInterval(5))
         #expect(next?.callID == "3", "the one whose time ran out is skipped")
         let dropped = q.dropAll(server: server)
         #expect(dropped.map(\.callID) == ["3"])

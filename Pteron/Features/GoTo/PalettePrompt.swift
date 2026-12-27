@@ -20,6 +20,8 @@ struct PaletteOrigins {
         var window = PaletteOrigins.window
         /// This phone answered a prompt from this run (an action that asks twice).
         var answered = false
+        /// How much had been typed on this phone when it left (`GoToCenter.typedCount`).
+        var typed: Int?
     }
 
     /// How long after a run starts a prompt counts as its own.
@@ -46,6 +48,11 @@ struct PaletteOrigins {
     mutating func ended(_ id: Int) {
         guard let i = runs.firstIndex(where: { $0.id == id }) else { return }
         runs[i].inFlight = false
+    }
+
+    mutating func noteTyped(_ id: Int, _ count: Int) {
+        guard let i = runs.firstIndex(where: { $0.id == id }) else { return }
+        runs[i].typed = count
     }
 
     /// This phone answered a prompt of run `id`; the run may ask again.
@@ -82,11 +89,21 @@ struct PalettePrompt: Identifiable {
         case pick(items: [Item], multiple: Bool, allowOther: Bool, selected: Set<String>)
     }
 
-    var id: String { callID }
+    enum Source: Equatable {
+        /// A run of this phone (`PaletteOrigins.Run.id`).
+        case ownRun(Int)
+        /// This action, run by someone else (`OutsideQuestion`).
+        case elsewhere(String)
+    }
+
+    /// Two computers may use one `call_id` at a time: each counts its own connection's.
+    var id: String { Self.id(callID, server: serverID) }
+    static func id(_ callID: String, server: UUID) -> String { "\(server.uuidString) \(callID)" }
     var callID: String
     var serverID: UUID
     var serial: Int
-    var runID: Int
+    var source: Source
+    var isElsewhere: Bool { if case .elsewhere = source { true } else { false } }
     var title: String
     /// The action's title, as the keymap lists it: the heading's subtitle.
     var actionTitle: String
@@ -95,7 +112,7 @@ struct PalettePrompt: Identifiable {
     /// When to stop showing it, from its arrival.
     var deadline: Date
 
-    init?(_ r: PromptRequest, serverID: UUID, runID: Int, actionTitle: String) {
+    init?(_ r: PromptRequest, serverID: UUID, source: Source, actionTitle: String) {
         let p = r.prompt
         let kind: Kind
         switch r.kind {
@@ -116,10 +133,10 @@ struct PalettePrompt: Identifiable {
         callID = r.callID
         self.serverID = serverID
         serial = r.connectionSerial
-        self.runID = runID
-        title = p.str("title") ?? actionTitle
-        self.actionTitle = actionTitle
-        confirm = p.str("confirm").flatMap { $0.isEmpty ? nil : $0 }
+        self.source = source
+        title = LabelText.clean(p.str("title") ?? actionTitle, limit: 1000)
+        self.actionTitle = LabelText.clean(actionTitle, limit: 80)
+        confirm = p.str("confirm").map { LabelText.clean($0, limit: 40) }.flatMap { $0.isEmpty ? nil : $0 }
         self.kind = kind
         deadline = r.receivedAt.addingTimeInterval(Double(max(r.timeoutMS, 0)) / 1000)
     }
@@ -169,9 +186,9 @@ struct PromptQueue {
 
     /// Takes a prompt away (answered, ended, timed out). Returns the one to show next, if the
     /// shown one went and another waits whose time hasn't run out.
-    mutating func remove(_ callID: String, now: Date) -> PalettePrompt? {
-        waiting.removeAll { $0.callID == callID }
-        guard shown?.callID == callID else { return nil }
+    mutating func remove(_ id: String, now: Date) -> PalettePrompt? {
+        waiting.removeAll { $0.id == id }
+        guard shown?.id == id else { return nil }
         shown = nil
         waiting.removeAll { $0.deadline <= now }
         guard !waiting.isEmpty else { return nil }
@@ -187,12 +204,11 @@ struct PromptQueue {
         return gone
     }
 
-    /// After `dropAll` took the shown one: the next to show.
-    mutating func advance(now: Date) -> PalettePrompt? {
-        guard shown == nil else { return nil }
+    /// Takes the one shown, else the first one waiting, out of the line; none shows then.
+    mutating func take(now: Date) -> PalettePrompt? {
+        defer { shown = nil }
+        if let shown { return shown }
         waiting.removeAll { $0.deadline <= now }
-        guard !waiting.isEmpty else { return nil }
-        shown = waiting.removeFirst()
-        return shown
+        return waiting.isEmpty ? nil : waiting.removeFirst()
     }
 }

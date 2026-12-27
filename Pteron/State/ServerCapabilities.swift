@@ -239,6 +239,9 @@ final class PromptHook {
     /// A new connection was made: every `call_id` from the old one means nothing now. Close
     /// those prompts without replying.
     var onConnected: ((_ serial: Int) -> Void)?
+    /// The connection is gone, and with it every prompt that came on it. It never comes back:
+    /// the server ends the prompt here, also when this app resumes.
+    var onDropped: (() -> Void)?
     /// Another client asks this app to perform one of its actions (`client_perform_requested`).
     /// The answer goes back in the same turn; with no handler the app has no such action.
     var onPerform: ((PerformRequest) -> PerformRequest.Answer)?

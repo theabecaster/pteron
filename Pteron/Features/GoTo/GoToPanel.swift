@@ -268,8 +268,9 @@ struct GoToPanel: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(p.title)
                 .font(.headline)
+                .lineLimit(4)
                 .accessibilityAddTraits(.isHeader)
-            Text(p.actionTitle)
+            Text(asker(p))
                 .font(.caption)
                 .foregroundStyle(theme.chrome.tertiary)
         }
@@ -278,20 +279,64 @@ struct GoToPanel: View {
         .padding(.top, 12)
     }
 
+    /// Which action asks, and on which computer when someone else ran it there.
+    private func asker(_ p: PalettePrompt) -> String {
+        guard p.isElsewhere, model.servers.count > 1, let name = model.server(p.serverID)?.config.name else { return p.actionTitle }
+        return "\(p.actionTitle) · \(name)"
+    }
+
     private func promptButtons(_ p: PalettePrompt) -> some View {
-        HStack(spacing: 12) {
-            Spacer()
-            Button("Cancel") { session.dismiss() }
-                .buttonStyle(.bordered)
-            if showsConfirm(p) {
-                Button { session.confirm() } label: { Text(p.confirm ?? "OK").onAccent(theme) }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
+        Group {
+            if p.isElsewhere {
+                // Far from the confirm button: it ends the question on every device.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        cancelForEveryone
+                        Spacer(minLength: 24)
+                        notNow
+                        confirmButton(p)
+                    }
+                    VStack(alignment: .trailing, spacing: 10) {
+                        HStack(spacing: 12) {
+                            notNow
+                            confirmButton(p)
+                        }
+                        cancelForEveryone.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            } else {
+                HStack(spacing: 12) {
+                    Spacer()
+                    Button("Cancel") { session.cancel() }
+                        .buttonStyle(.bordered)
+                    confirmButton(p)
+                }
             }
         }
         .tint(theme.accent)
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+    }
+
+    private var cancelForEveryone: some View {
+        Button("Cancel for Everyone") { session.cancel() }
+            .buttonStyle(.borderless)
+            .lineLimit(1)
+    }
+
+    private var notNow: some View {
+        Button("Not Now") { session.dismiss() }
+            .buttonStyle(.bordered)
+            .lineLimit(1)
+    }
+
+    @ViewBuilder
+    private func confirmButton(_ p: PalettePrompt) -> some View {
+        if showsConfirm(p) {
+            Button { session.confirm() } label: { Text(p.confirm ?? "OK").lineLimit(1).onAccent(theme) }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+        }
     }
 
     /// Input and a multiple pick confirm with a button; a single pick answers on a tap.

@@ -704,6 +704,7 @@ final class ServerConnection: Identifiable {
         retireUndo()
         // A connection that starts, is made or drops: the states known are from before it.
         statesWentStale()
+        if st != .connected { prompts.onDropped?() }
         switch st {
         case .connected:
             connectionSerial += 1

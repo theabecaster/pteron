@@ -1084,6 +1084,11 @@ final class GoToModelTests: XCTestCase {
                                       notifier: model.notifier, deviceID: "a1b2c3d4")
             model.servers = [server]
             model.palette.attach(server)
+            // Whatever the test host's own screen is like.
+            model.palette.settles = 0
+            model.appActive = { true }
+            model.palette.sheetUp = { false }
+            model.palette.fieldHasKeyboard = { false }
             fake.onRequest { r in
                 switch r.method {
                 case "session.attach", "session.view":
@@ -1200,7 +1205,8 @@ final class GoToModelTests: XCTestCase {
         let shown = await eventually { rig.model.goTo?.prompt?.callID == "call:mine" }
         XCTAssertTrue(shown)
         XCTAssertEqual(rig.model.goTo?.prompt?.actionTitle, "Dev Layout")
-        // Others are declined at once: no action, another action, an unknown kind.
+        // Others are declined at once: no action, an unknown kind, and another action's, since a
+        // question is on screen already.
         rig.fake.send(event: "client_prompt_requested", prompt("call:noaction", action: nil))
         rig.fake.send(event: "client_prompt_requested", prompt("call:other", action: "other"))
         rig.fake.send(event: "client_prompt_requested", prompt("call:future", kind: "color_wheel"))
@@ -1330,6 +1336,280 @@ final class GoToModelTests: XCTestCase {
         let declined = await eventually { rig.fake.count("client.reply") == 1 }
         XCTAssertTrue(declined)
         XCTAssertEqual(rig.fake.calls("client.reply").first?.obj("error")?.str("code"), "not_supported")
+        rig.stop()
+    }
+
+    // MARK: Questions of other people's runs
+
+    /// A rig on which a question from elsewhere is held already.
+    private func holding(_ id: String = "7", revision: Int = 31, extra: JSONObject = [:]) async throws -> Rig {
+        Notice.shared.dismiss()
+        let rig = try await Rig(revision: revision, keymap: .result(Self.configured))
+        await rig.connect()
+        rig.fake.forget()
+        rig.fake.send(event: "client_prompt_requested", prompt(id, extra: extra))
+        let held = await eventually { rig.model.palette.outside.held?.callID == id }
+        XCTAssertTrue(held)
+        XCTAssertNil(rig.model.goTo, "it never opens by itself")
+        return rig
+    }
+
+    private func replies(_ rig: Rig) -> [JSONObject] { rig.fake.calls("client.reply") }
+
+    func testAQuestionFromElsewhereShowsOneNoticeAndOpensOnlyOnAnswer() async throws {
+        let rig = try await holding()
+        rig.model.palette.settles = 0.4
+        XCTAssertNil(Notice.shared.message, "one answered at once on the Mac never shows")
+        let noticed = await eventually(5) { Notice.shared.message == "Dev Layout asks: Branch" }
+        XCTAssertTrue(noticed)
+        XCTAssertEqual(Notice.shared.actionTitle, "Answer")
+        Notice.shared.runAction()
+        XCTAssertNil(rig.model.goTo, "a tap meant for what was under the notice does nothing")
+        XCTAssertNotNil(Notice.shared.message)
+        await wait(450)
+        Notice.shared.runAction()
+        let s = try XCTUnwrap(rig.model.goTo)
+        XCTAssertEqual(s.prompt?.callID, "7")
+        s.setQuery("main")
+        s.submit()
+        s.cancel()
+        await wait(100)
+        XCTAssertTrue(replies(rig).isEmpty, "nor does a Return or a tap right after the panel came")
+        await wait(400)
+        s.submit()
+        let answered = await eventually { rig.model.goTo == nil }
+        XCTAssertTrue(answered)
+        XCTAssertEqual(replies(rig).map { $0.obj("result")?.str("text") }, ["main"])
+        XCTAssertNil(rig.model.palette.outside.held)
+        rig.stop()
+    }
+
+    func testOneAnsweredAtOnceOnTheMacNeverShows() async throws {
+        let rig = try await holding()
+        rig.fake.send(event: "client_prompt_ended", ["call_id": "7", "reason": "answered"])
+        let gone = await eventually { rig.model.palette.outside.held == nil }
+        XCTAssertTrue(gone)
+        await wait(2300)
+        XCTAssertNil(Notice.shared.message)
+        XCTAssertTrue(replies(rig).isEmpty)
+        rig.stop()
+    }
+
+    /// Esc, a tap outside and Not Now send nothing: the Mac keeps the question. The palette's
+    /// first row brings it back with what was typed.
+    func testNotNowSendsNothingAndTheRowBringsItBack() async throws {
+        let rig = try await holding()
+        rig.model.palette.openHeld(try XCTUnwrap(rig.model.palette.outside.held).id)
+        rig.model.goTo?.setQuery("fea")
+        rig.model.goTo?.dismiss()
+        XCTAssertNil(rig.model.goTo)
+        XCTAssertEqual(rig.model.palette.outside.held?.callID, "7")
+        for scope in [GoToScope.anything, .commands] {
+            rig.model.palette.open(scope, target: nil)
+            let s = try XCTUnwrap(rig.model.goTo)
+            XCTAssertEqual(s.rows.first?.title, "Answer “Branch”")
+            XCTAssertEqual(s.rows.first?.subtitle, "Dev Layout")
+            if s.rows.count > 1 { XCTAssertNotEqual(s.selected, s.rows.first?.id, "Return still runs what it ran") }
+            rig.model.palette.close()
+        }
+        rig.model.palette.open(.anything, target: nil)
+        let s = try XCTUnwrap(rig.model.goTo)
+        s.run(GoToModel.heldID)
+        XCTAssertTrue(rig.model.goTo === s, "the palette turns into the question")
+        XCTAssertEqual(s.prompt?.callID, "7")
+        XCTAssertEqual(s.query, "fea")
+        await wait(100)
+        XCTAssertTrue(replies(rig).isEmpty)
+        s.cancel()
+        let cancelled = await eventually { rig.model.goTo == nil }
+        XCTAssertTrue(cancelled)
+        XCTAssertEqual(replies(rig).first?.obj("result")?.bool("cancelled"), true, "Cancel for Everyone ends it")
+        rig.stop()
+    }
+
+    func testASecondQuestionNeverTakesTheFirstOnesPlace() async throws {
+        let rig = try await holding()
+        rig.model.palette.openHeld(try XCTUnwrap(rig.model.palette.outside.held).id)
+        rig.fake.send(event: "client_prompt_requested", prompt("8"))
+        let declined = await eventually { self.replies(rig).count == 1 }
+        XCTAssertTrue(declined)
+        XCTAssertEqual(replies(rig).first?.str("call_id"), "8")
+        XCTAssertNotNil(replies(rig).first?["error"])
+        XCTAssertEqual(rig.model.goTo?.prompt?.callID, "7")
+        rig.stop()
+    }
+
+    func testHowItEndedIsSaidOnlyWhenItWasOpen() async throws {
+        for (reason, text) in [("answered", "Answered or cancelled on another device."), ("cancelled", "Dev Layout stopped asking.")] {
+            let rig = try await holding()
+            rig.model.palette.openHeld(try XCTUnwrap(rig.model.palette.outside.held).id)
+            rig.fake.send(event: "client_prompt_ended", ["call_id": "7", "reason": reason])
+            let closed = await eventually { rig.model.goTo == nil }
+            XCTAssertTrue(closed)
+            XCTAssertEqual(Notice.shared.message, text)
+            XCTAssertTrue(replies(rig).isEmpty)
+            rig.stop()
+        }
+        Notice.shared.dismiss()
+    }
+
+    /// Rex ends a question with its connection and never asks again.
+    func testADropClosesItAndItDoesNotComeBack() async throws {
+        let rig = try await holding()
+        rig.model.palette.openHeld(try XCTUnwrap(rig.model.palette.outside.held).id)
+        let serial = rig.server.connectionSerial
+        rig.fake.dropAll()
+        let closed = await eventually(8) { rig.model.goTo == nil }
+        XCTAssertTrue(closed)
+        XCTAssertEqual(Notice.shared.message, OutsideQuestion.connectionDropped)
+        XCTAssertNil(rig.model.palette.outside.held)
+        let back = await eventually(15) { rig.server.connectionSerial > serial && rig.server.synced }
+        XCTAssertTrue(back)
+        await wait(200)
+        XCTAssertNil(rig.model.goTo)
+        XCTAssertTrue(replies(rig).isEmpty)
+        Notice.shared.dismiss()
+        rig.stop()
+    }
+
+    /// Rex answers `busy` when the two leave in one moment: the action waits for the decline's answer.
+    func testThePhonesOwnRunWaitsUntilTheHeldQuestionIsLetGo() async throws {
+        let rig = try await holding()
+        rig.fake.delay("client.reply", seconds: 0.3)
+        let stream = TerminalStream(control: rig.server.control, sessionID: "session:1", blockID: "block:1a")
+        let center = rig.model.palette, server = rig.server
+        stream.perform(action: "dev_layout", args: nil, first: { await center.clearTheWay(server) }) { _ in }
+        let declined = await eventually { self.replies(rig).count == 1 }
+        XCTAssertTrue(declined)
+        XCTAssertNotNil(replies(rig).first?["error"], "declined, not cancelled")
+        await wait(100)
+        XCTAssertEqual(rig.fake.count("client.action"), 0)
+        let ran = await eventually { rig.fake.count("client.action") == 1 }
+        XCTAssertTrue(ran)
+        stream.stop()
+        rig.stop()
+    }
+
+    func testARunWithNoPaneLetsGoOfItToo() async throws {
+        let rig = try await holding()
+        _ = await rig.model.palette.runAlone("dev_layout", title: "Dev Layout", on: rig.server, showing: true)
+        XCTAssertEqual(rig.fake.requests.map(\.method), ["client.reply", "client.action"])
+        rig.stop()
+    }
+
+    /// The phone's own question, while the person types on: it waits behind its notice.
+    func testAnOwnQuestionNeverTakesTheKeyboardFromTyping() async throws {
+        for typing in ["field", "sheet", "pane", "palette"] {
+            Notice.shared.dismiss()
+            let rig = try await Rig(revision: 31, keymap: .result(Self.configured))
+            await rig.connect()
+            let stream = TerminalStream(control: rig.server.control, sessionID: "session:1", blockID: "block:1a")
+            _ = rig.model.palette.keyRun(rig.server, action: "dev_layout", title: "Dev Layout")
+            await wait(50)
+            rig.fake.forget()
+            switch typing {
+            case "field": rig.model.palette.fieldHasKeyboard = { true }
+            case "sheet": rig.model.palette.sheetUp = { true }
+            case "pane": stream.send(text: "l")
+            default: rig.model.palette.open(.anything, target: nil)
+            }
+            let open = rig.model.goTo
+            rig.fake.send(event: "client_prompt_requested", prompt("9"))
+            let held = await eventually { rig.model.palette.outside.held?.callID == "9" }
+            XCTAssertTrue(held, typing)
+            XCTAssertTrue(rig.model.goTo === open && open?.prompt == nil, typing)
+            if typing == "field" || typing == "pane" {
+                let noticed = await eventually { Notice.shared.actionTitle == "Answer" }
+                XCTAssertTrue(noticed, typing)
+                Notice.shared.runAction()
+                XCTAssertEqual(rig.model.goTo?.prompt?.callID, "9")
+                rig.model.goTo?.dismiss()
+                let cancelled = await eventually { self.replies(rig).first?.obj("result")?.bool("cancelled") == true }
+                XCTAssertTrue(cancelled, "Esc still cancels the phone's own")
+            } else {
+                await wait(200)
+                XCTAssertNil(Notice.shared.message, "\(typing): it waits until nothing is over the screen")
+            }
+            stream.stop()
+            rig.stop()
+        }
+        Notice.shared.dismiss()
+    }
+
+    func testAPanesQuestionIsAnsweredHereOrDeclinedAtOnce() async throws {
+        let rename = "com.superlogical.fs.rename"
+        for busy in [false, true] {
+            let rig = try await Rig(revision: 69, keymap: .result(Self.configured))
+            await rig.connect()
+            _ = rig.model.palette.keyRun(rig.server, action: rename, title: "Rename")
+            rig.model.palette.fieldHasKeyboard = { busy }
+            rig.fake.forget()
+            rig.fake.send(event: "client_prompt_requested", prompt("5", action: rename))
+            if busy {
+                let declined = await eventually { self.replies(rig).first?["error"] != nil }
+                XCTAssertTrue(declined)
+                XCTAssertNil(rig.model.palette.outside.held)
+                XCTAssertNil(rig.model.goTo)
+            } else {
+                let shown = await eventually { rig.model.goTo?.prompt?.actionTitle == "Rename" }
+                XCTAssertTrue(shown)
+                // Nobody here ran this one.
+                rig.fake.send(event: "client_prompt_requested", prompt("6", action: "com.superlogical.fs.filter"))
+                let declined = await eventually { self.replies(rig).first?.str("call_id") == "6" }
+                XCTAssertTrue(declined)
+            }
+            rig.stop()
+        }
+    }
+
+    func testBehindOtherAppsItIsLetGoAndAShortTripKeepsIt() async throws {
+        for long in [false, true] {
+            let rig = try await holding()
+            rig.model.palette.openHeld(try XCTUnwrap(rig.model.palette.outside.held).id)
+            rig.model.palette.awayTime = long ? .milliseconds(50) : .seconds(15)
+            rig.model.palette.enteredBackground()
+            rig.fake.send(event: "client_prompt_requested", prompt("8"))
+            let declined = await eventually { self.replies(rig).contains { $0.str("call_id") == "8" } }
+            XCTAssertTrue(declined, "none is taken there")
+            if long {
+                let gone = await eventually { self.replies(rig).contains { $0.str("call_id") == "7" && $0["error"] != nil } }
+                XCTAssertTrue(gone)
+                XCTAssertNil(rig.model.goTo)
+            }
+            rig.model.palette.becameActive()
+            await wait(100)
+            XCTAssertEqual(rig.model.goTo?.prompt?.callID, long ? nil : "7")
+            XCTAssertEqual(replies(rig).count, long ? 2 : 1, "one word for each")
+            rig.stop()
+        }
+    }
+
+    func testNotInFrontOrUnderTheBoardItIsDeclinedAndTheBoardLetsGoOfAHeldOne() async throws {
+        let rig = try await holding()
+        rig.model.boardShown = true
+        rig.model.palette.boardShown()
+        let first = await eventually { self.replies(rig).count == 1 }
+        XCTAssertTrue(first)
+        rig.fake.send(event: "client_prompt_requested", prompt("8"))
+        let second = await eventually { self.replies(rig).count == 2 }
+        XCTAssertTrue(second)
+        rig.model.boardShown = false
+        rig.model.appActive = { false }
+        rig.fake.send(event: "client_prompt_requested", prompt("9"))
+        let third = await eventually { self.replies(rig).count == 3 }
+        XCTAssertTrue(third)
+        XCTAssertTrue(replies(rig).allSatisfy { $0.obj("error")?.str("code") == "not_supported" })
+        rig.stop()
+    }
+
+    func testALateAnswerSaysSo() async throws {
+        let rig = try await holding()
+        rig.model.palette.openHeld(try XCTUnwrap(rig.model.palette.outside.held).id)
+        rig.fake.reply("client.reply", .error(code: "not_found", status: 404))
+        rig.model.goTo?.submit()
+        let closed = await eventually { rig.model.goTo == nil && Notice.shared.message == OutsideQuestion.over }
+        XCTAssertTrue(closed)
+        Notice.shared.dismiss()
         rig.stop()
     }
 }

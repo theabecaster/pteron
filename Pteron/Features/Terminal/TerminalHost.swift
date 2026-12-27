@@ -347,6 +347,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// A key ran a Lua or block action here (name, title). Returns what to call when its
     /// `client.action` answers. The palette keeps the run, so a question it asks shows here.
     var onServerRun: ((String, String) -> (@MainActor (Bool) -> Void)?)?
+    /// Runs right before such an action leaves, which waits for it (`GoToCenter.clearTheWay`).
+    var beforeServerRun: (@MainActor () async -> Void)?
     /// The view let go of its stream for good (see `TerminalHostPool`).
     var onStopped: (() -> Void)?
 
@@ -1212,7 +1214,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             term.scrollToPrompt(next: true)
         case .server(let name, let args):
             let ended = onServerRun?(name, keymap?.title(forAction: name) ?? name)
-            stream.perform(action: name, args: args, ended: ended) { [weak self] queued in
+            stream.perform(action: name, args: args, first: beforeServerRun, ended: ended) { [weak self] queued in
                 // A configuration-file action may ask this client to perform its own actions.
                 self?.performQueued(queued)
             }
@@ -1254,7 +1256,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func runFromPalette(_ name: String, args: JSONObject?, title: String,
                         ended: @escaping @MainActor (Bool) -> Void, skipped: @escaping @MainActor (Int) -> Void) {
         used()
-        stream.perform(action: name, args: args, origin: .palette, title: title, ended: ended) { [weak self] queued in
+        stream.perform(action: name, args: args, origin: .palette, title: title, first: beforeServerRun, ended: ended) { [weak self] queued in
             skipped(self?.performQueued(queued) ?? 0)
         }
     }

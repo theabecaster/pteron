@@ -541,8 +541,8 @@ A metadata read is older than any live event that arrives while it is out: what 
 ## Prompts (`client_prompt_requested`, revision 17)
 
 An action from the configuration file that calls `rex.ui` asks every connected app a question;
-the first answer wins. The app shows only the questions of actions it ran itself, in the palette
-(below); every other one is declined. `ServerConnection.receivePrompt` answers each it isn't given with
+the first answer wins. The app shows the questions of actions it ran itself, and offers one at a
+time of the others (docs/goto.md, Questions); every other one is declined. `ServerConnection.receivePrompt` answers each it isn't given with
 `client.reply {call_id, error: {code: "not_supported"}}` in the turn the event arrives
 (`RexControl.post`), which takes only this app out of the prompt: it stays open on the Mac. The
 decline is the same at every revision, so a prompt that reaches an older connection isn't left
@@ -555,7 +555,7 @@ returns true to take it, after which it owes the reply. A prompt whose `kind` is
 `client_prompt_ended`. A `call_id` belongs to its connection: after a reconnect the holder drops
 the prompt without replying (`prompts.onConnected`).
 
-The palette (`GoToCenter`) takes a prompt only on a connection at revision 17 or later, when its
+The palette (`GoToCenter`) takes a prompt as its own only on a connection at revision 17 or later, when its
 `action` names a Lua or block action this phone ran (from a key or the palette) on the same
 server and connection, whose `client.action` hasn't answered yet, started within 10 s (or
 answered from here since), of kind `input` or `pick`, and the tent board isn't up. It replies
@@ -563,6 +563,13 @@ with `client.reply` straight on `RexControl`, never through the pane's input que
 waiting `client.action` holds the one slot: `{"text": …}`, `{"ids": […]}` or
 `{"cancelled": true}`. A `bad_request` answer keeps the question open; anything else closes it.
 Questions taken while one shows wait their turn and keep their `timeout_ms`.
+
+A client that holds a prompt gets no other: the server fails the next action's question with `busy`.
+Its decline frees it only once the server has it, so the app waits for that answer before its own
+`client.action`. `client_prompt_ended` says `answered` for a cancel by another client too. The panes
+of a plugin ask in the same way from server revision 75, with the action's full name; `block_id`
+comes from revision 74 (`PromptRequest.isPaneQuestion`). Once declined by every app, such a pane asks
+in itself.
 
 ## Actions other clients ask for (`client_perform_requested`)
 

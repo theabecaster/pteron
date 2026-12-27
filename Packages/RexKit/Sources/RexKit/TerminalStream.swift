@@ -2657,8 +2657,10 @@ public final class TerminalStream {
     /// From a key it waits in the queue like a keystroke, also for a connection. From the palette
     /// it goes now or not at all: without a connection it fails at once, and one that can't leave
     /// is dropped, never sent later; its failure notices name it by `title`. `ended` is told once
-    /// how the call ended (not for work that `stop()` dropped).
+    /// how the call ended (not for work that `stop()` dropped). `first` runs when its turn comes,
+    /// and the call waits for it.
     public func perform(action: String, args: JSONObject?, origin: ActionOrigin = .key, title: String? = nil,
+                        first: (@MainActor () async -> Void)? = nil,
                         ended: (@MainActor (Bool) -> Void)? = nil,
                         then: @escaping @MainActor ([JSONObject]) -> Void) {
         let palette = origin == .palette
@@ -2676,6 +2678,7 @@ public final class TerminalStream {
         var work = Work(action: action, title: palette ? title : nil) { [sessionID, blockID, link] in
             var p: JSONObject = ["action": action, "origin": origin.rawValue, "session_id": sessionID, "block_id": blockID]
             if let args, !args.isEmpty { p["args"] = args }
+            await first?()
             let r = try await link.call("client.action", p)
             then(r.arr("client_actions"))
         }
