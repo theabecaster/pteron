@@ -8,8 +8,10 @@ import XCTest
 final class KeyboardFocusHostTests: XCTestCase {
     private var window: UIWindow!
     private var hardware = true
+    private var trace: KeyboardTrace!
 
     override func setUp() async throws {
+        trace = KeyboardTrace()
         window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
         if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first { window.windowScene = scene }
         window.rootViewController = UIViewController()
@@ -18,6 +20,7 @@ final class KeyboardFocusHostTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        trace.stop()
         window.isHidden = true
         window = nil
     }
@@ -30,6 +33,7 @@ final class KeyboardFocusHostTests: XCTestCase {
         // Too small to lay out, so the host never starts its stream.
         host.frame = CGRect(x: 0, y: 0, width: 10, height: 10)
         window.rootViewController?.view.addSubview(host)
+        trace.follow(host)
         return host
     }
 
@@ -355,11 +359,13 @@ final class KeyboardFocusHostTests: XCTestCase {
         try XCTSkipUnless(a.term.isFirstResponder, "the test host gave no first responder")
         // What UIKit does to the views under a presentation.
         let root = try XCTUnwrap(window.rootViewController?.view)
+        trace.mark("cover")
         root.tintAdjustmentMode = .dimmed
         XCTAssertEqual(a.tintAdjustmentMode, .dimmed)
         XCTAssertFalse(a.term.isFirstResponder)
+        trace.mark("uncover")
         root.tintAdjustmentMode = .automatic
         await settle(until: a.term.isFirstResponder)
-        XCTAssertTrue(a.term.isFirstResponder)
+        XCTAssertTrue(a.term.isFirstResponder, trace.report(a))
     }
 }

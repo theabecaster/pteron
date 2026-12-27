@@ -8,6 +8,7 @@ import XCTest
 final class PaneCoverTests: XCTestCase {
     private var window: UIWindow!
     private var hardware = true
+    private var trace: KeyboardTrace!
 
     private final class Sink: TerminalEngineDelegate {
         var sent: [[UInt8]] = []
@@ -24,6 +25,7 @@ final class PaneCoverTests: XCTestCase {
     }
 
     override func setUp() async throws {
+        trace = KeyboardTrace()
         window = UIWindow(frame: CGRect(x: 0, y: 0, width: 400, height: 600))
         if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first { window.windowScene = scene }
         window.rootViewController = UIViewController()
@@ -31,6 +33,7 @@ final class PaneCoverTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        trace.stop()
         window.isHidden = true
         window = nil
     }
@@ -63,6 +66,7 @@ final class PaneCoverTests: XCTestCase {
         // Too small to lay out, unless the test is about the layout.
         host.frame = small ? CGRect(x: 0, y: 0, width: 10, height: 10) : CGRect(x: 0, y: 0, width: 300, height: 400)
         window.rootViewController?.view.addSubview(host)
+        trace.follow(host)
         return host
     }
 
@@ -345,11 +349,12 @@ final class PaneCoverTests: XCTestCase {
         let host = makeHost()
         host.isActive = true
         await settle(until: host.term.isFirstResponder)
-        XCTAssertTrue(host.term.isFirstResponder)
+        XCTAssertTrue(host.term.isFirstResponder, trace.report(host))
         let sink = Sink()
         host.term.engineDelegate = sink
         var pastes = 0
         host.term.pasteHook = { pastes += 1 }
+        trace.mark("lock")
         host.setLocked(true)
         XCTAssertFalse(host.term.isFirstResponder)
         XCTAssertFalse(host.term.canBecomeFirstResponder)
@@ -367,9 +372,10 @@ final class PaneCoverTests: XCTestCase {
         XCTAssertFalse(host.term.isFirstResponder)
         XCTAssertTrue(sink.sent.isEmpty)
         XCTAssertEqual(pastes, 0)
+        trace.mark("unlock")
         host.setLocked(false)
         await settle(until: host.term.isFirstResponder)
-        XCTAssertTrue(host.term.isFirstResponder)
+        XCTAssertTrue(host.term.isFirstResponder, trace.report(host))
     }
 
     /// Compose's field had the keyboard: it gets it back after the lock, with its draft.
