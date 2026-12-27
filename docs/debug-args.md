@@ -92,14 +92,14 @@ where an entry says otherwise; `-autoOpen` and `-sizing` also work in the benchm
     `master-denied`, `master-no-address` (with two healthy computers where the switch lists them).
   - A computer, listed first with a healthy one under it: `healthy`, `update-available` (the
     Beacon before the newest; the simulated release list says 0.3.1), `off`, `offline`,
-    `turns-off` (turned off while it could not be reached), `not-installed`, `needs-manual`,
+    `agent-access` (off, and this phone may read agents' answers there), `turns-off` (turned off while it could not be reached), `not-installed`, `needs-manual`,
     `setting-up`, `waiting`, `setup-failed`, `too-old`, `not-running`, `connecting` (on, and its
     Beacon has not said its version yet), `reconnecting`, `reconnect-failed`, `changed`,
     `click-allow`, `limit` (the notification service asked for an hour's wait), `too-many` (it
     holds as many computers for this phone as it takes), `removing`, `remove-failed`,
     `updating`, and a test's results, `test-sent` and `test-failed`.
   - `all` lists one computer per state under made-up names. `long-names` gives the longest lines
-    a long computer name, to check how they wrap. `confirm-remove`, `confirm-trust`, `details`
+    a long computer name, to check how they wrap. `confirm-remove`, `confirm-trust`, `confirm-access`, `details`
     and `how` open the screen with that confirm or sheet up over the first computer; a row's menu
     has none, because iOS opens a menu only for a touch.
   - Use it with `-servers x -settings notifications`. `-settingsScroll` scrolls that page, and
@@ -309,7 +309,8 @@ Most of these type into, resize or act on the pane on screen: run those only wit
   simulator), `-findCarriesCommands YES` the field carrying app commands itself (`FindHandover`).
 - `-answerDemo <state>`: opens Last Answer over the tab on screen with a made-up answer, with nothing
   asked of any computer: `text`, `cut` (its end left out), `ask` (the question; Allow works, and is
-  followed by the sentence about the next answer), `failed` or `moved`. For example
+  followed by the sentence about the next answer), `allowing` (Allow was tapped; the tab on screen
+  stands in for the one it runs in), `failed` or `moved`. For example
   `-sample web-app/filters -answerDemo text`.
 - `-changesDemo '<step>;<step>…'`: every terminal pane has Changes, with made-up replies in the
   Beacon's place, and the steps run in the active pane (`Features/Changes/ChangesDemo.swift` lists

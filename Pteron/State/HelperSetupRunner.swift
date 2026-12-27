@@ -825,7 +825,8 @@ final class HelperSetupCenter {
     /// Lets this phone read agents' answers on a server. A code goes to the Beacon there through a
     /// tab of its own, as an install's does, which only someone who can run commands on that computer
     /// can open; then the phone shows Beacon that it knows the code. The tab closes however it ends.
-    func allowAnswers(on server: ServerConnection) async -> AllowOutcome {
+    /// `opened` is told of it before anything is typed there, for the person to see it.
+    func allowAnswers(on server: ServerConnection, opened: @MainActor (AllowTab) -> Void) async -> AllowOutcome {
         let id = server.id, control = server.control
         guard control.state == .connected, !isRunning(id), removing[id] == nil, allowing[id] == nil,
               let version = try? await control.call("server.version"),
@@ -842,6 +843,8 @@ final class HelperSetupCenter {
             try await control.blockCall(method, session: entry.sessionID, block: entry.blockID, args: args)
         }
         allowing[id] = (entry.blockID, run)
+        opened(AllowTab(session: entry.sessionID, block: entry.blockID))
+        let seen = ContinuousClock.now + AllowCommand.shownFor
         server.dropHiddenSessions()
         // Its events are part of the gate on Windows.
         _ = try? await control.call("session.attach", ["session_id": entry.sessionID])
@@ -850,6 +853,7 @@ final class HelperSetupCenter {
         if exit == 0, !Task.isCancelled, await push.allowAnswers(id, code: code) { outcome = .allowed }
         // Beacon's answer to a command it doesn't know.
         if exit == 2 { outcome = .unsupported }
+        try? await Task.sleep(until: seen, clock: .continuous)
         allowing[id] = nil
         await tabs.handle(.done, entry, on: id)
         return outcome

@@ -20,10 +20,12 @@ for a phone that was allowed there.
 The first time on a computer the sheet asks "Read Answers From <computer>?". Allow proves two things to
 Beacon: that the person can run commands on that computer, and which phone it is.
 
-1. `HelperSetupCenter.allowAnswers` opens a tab there, hidden in the app as an install's is, with
-   `Relay/allow-agents.sh` (on Windows, Beacon itself).
+1. `HelperSetupCenter.allowAnswers` opens a tab there with `Relay/allow-agents.sh` (on Windows, Beacon
+   itself). The sheet shows the tab live while it runs, for two seconds at least; it takes no touches, and
+   the sidebar leaves it out, as an install's.
 2. It types a new random code into that tab once, when the program there asks for it with the echo off, under
-   the installer's own rules (`SetupCode.allows`, `WindowsCodeGate`). The code is in no argument and on no screen.
+   the installer's own rules (`SetupCode.allows`, `WindowsCodeGate`). The code is in no argument and on no
+   screen: the sheet says that it is typed unseen.
 3. The phone sends Beacon its public key, sealed with the code (`AgentProof.seal`). The tab closes.
 
 The key is made on the phone for that one Beacon. It is kept in the Keychain beside Beacon's pinned identity
@@ -35,6 +37,14 @@ Beacon reads only turns that began after it was allowed, so after Allow the shee
 can be shown. Settings → Notifications → the computer's menu → **Agent Access…** takes the permission back.
 Where that fails, it says that the phone can still read answers there.
 
+None of it depends on notifications being on: Beacon keeps a paused registration, its permission included, and
+answers it. So the app also asks a Beacon it doesn't sign up with what it says of this phone, once the Beacon
+proved its pinned key (`PushReconciler.provenRelay`). With the master switch off, or notifications off in iOS,
+the computers' rows are away, and **Agent Access** lists the ones to take it back from.
+
+The two sides are tested against one file, `Relay/fixtures/agents.json`: requests the app's code made, which
+Beacon's tests check and answer, and Beacon's statuses, answers and refusals, which the app's tests read.
+
 ## Never the wrong answer
 
 `LastAnswer` (`State/LastAnswer.swift`) is one look at one turn: computer, session, pane, record and time.
@@ -44,9 +54,14 @@ When an answer arrives it is shown only if
 - the connection is the one it was asked on;
 - the sheet is still open and the app isn't locked.
 
-It is checked again after the text was parsed. If the agent works again while the sheet is up, the text goes
+It is checked again after the text was parsed, and once more right before it is on the screen. What isn't known
+then counts as another turn. The time is the report's own, word for word: where an agent says the same result
+again, the pane goes on showing the first report, and `ServerConnection.saidAgain` has the newest. If the agent works again while the sheet is up, the text goes
 and the sheet says that the agent has moved on. While the connection is away nothing is known, so a text that
 is up stays, and one that arrives is not shown.
+
+A Beacon that doesn't know this phone any more (`not_registered`) is signed up with again, as after a test
+notification that finds this. That permission is gone, so the sheet offers the pane.
 
 Beacon gives one reason for everything it can't read. The sheet then closes, the pane opens, and a notice says
 "The answer can't be read. Open the pane to see it." Only what may work the next time has Try Again.
@@ -68,7 +83,7 @@ the person's own Copy and Reply take it further.
   touching and holding shows the address and no preview. An address of the computer itself (`localhost`) can only be copied.
 - **Long answers.** `AnswerLayout` makes the text off the main thread for the theme and text size.
   `AnswerTextView` is a TextKit 2 text view, which lays out only what is near the screen. It does lay out a
-  paragraph whole, so one over 2,000 characters is cut into pieces. The added breaks are marked and are
+  paragraph whole, so one over 2,000 characters is cut into pieces, within a character where that is longer. The added breaks are marked and are
   never copied. Beacon sends 64 KiB at most and says when it left something out; the sheet passes that on.
 - **Reply** puts the selection as a quote into the pane's Compose (`ComposeSlots.add`), or only opens Compose.
   The agent in front must be the one that was there when the sheet opened. Nothing is sent by it.

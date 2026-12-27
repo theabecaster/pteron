@@ -17,19 +17,22 @@ struct LastAnswerAtLaunch: ViewModifier {
             guard let server, let state, let target = model.palette.currentTarget(), let block = target.blockID else { return }
             opened = true
             let place = AnswerPlace(session: target.sessionID, block: block, record: "demo", at: "demo", app: "claude")
-            model.answers.present(server, place, LastAnswerDemo.parts(state), agent: FrontProgram(pid: 4242, name: "claude"))
+            let parts = LastAnswerDemo.parts(state, tab: AllowTab(session: target.sessionID, block: block))
+            model.answers.present(server, place, parts, agent: FrontProgram(pid: 4242, name: "claude"))
+            if state == "allowing" { model.answers.shown?.allow() }
         }
     }
 }
 
 enum LastAnswerDemo {
     @MainActor
-    static func parts(_ state: String) -> LastAnswer.Parts {
+    static func parts(_ state: String, tab: AllowTab? = nil) -> LastAnswer.Parts {
         LastAnswer.Parts(
-            isAllowed: { state != "ask" },
+            isAllowed: { state != "ask" && state != "allowing" },
             ask: { _ in state == "failed" ? nil : .success(["text": text, "cut": state == "cut"]) },
-            allow: {
-                try? await Task.sleep(for: .seconds(2))
+            allow: { opened in
+                if let tab { opened(tab) }
+                try? await Task.sleep(for: .seconds(state == "allowing" ? 600 : 2))
                 return .allowed
             },
             standing: { _ in state == "moved" ? .moved : .same },

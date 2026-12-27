@@ -7,7 +7,7 @@ import SwiftUI
 final class LastAnswers {
     private unowned let app: AppModel
     private weak var sheet: UIViewController?
-    private weak var shown: LastAnswer?
+    private(set) weak var shown: LastAnswer?
 
     init(app: AppModel) { self.app = app }
 
@@ -17,9 +17,9 @@ final class LastAnswers {
         let parts = LastAnswer.Parts(
             isAllowed: { [weak server] in server.flatMap { $0.push?.agentAccess($0.id)?.allowed } == true },
             ask: { [weak server] in await server?.push?.lastAnswer(server?.id ?? UUID(), $0) },
-            allow: { [weak app, weak server] in
+            allow: { [weak app, weak server] opened in
                 guard let app, let server else { return .failed }
-                return await app.helperSetup.allowAnswers(on: server)
+                return await app.helperSetup.allowAnswers(on: server, opened: opened)
             },
             standing: { [weak app, weak server] in
                 // The computer was removed, or its address changed: this one is nobody's any more.
@@ -63,7 +63,7 @@ final class LastAnswers {
                 close()
             }
         }
-        let sheet = PaneSheet(rootView: LastAnswerSheet(model: model, prefs: server.prefs, onReply: reply,
+        let sheet = PaneSheet(rootView: LastAnswerSheet(model: model, server: server, prefs: server.prefs, onReply: reply,
                                                         onPane: { [weak model] in model?.toPane(nil) }, onClose: { close() }))
         close = { [weak sheet] in sheet.map { Self.dismiss($0, animated: true) } }
         sheet.modalPresentationStyle = .pageSheet

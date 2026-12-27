@@ -32,6 +32,14 @@ enum AnswerLayout {
         let text: NSAttributedString
     }
 
+    /// Nil once the task that waits for it was cancelled, which also stops the work.
+    static func made(_ answer: AnswerText, _ style: AnswerStyle) async -> Made? {
+        let work = Task.detached(priority: .userInitiated) { make(answer, style) }
+        let made = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+        return Task.isCancelled ? nil : made
+    }
+
+    /// In a cancelled task it stops halfway.
     static func make(_ answer: AnswerText, _ style: AnswerStyle) -> Made {
         let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(style.size))
         func font(_ text: UIFont.TextStyle, _ size: CGFloat, bold: Bool = false, italic: Bool = false, code: Bool = false) -> UIFont {
@@ -46,6 +54,7 @@ enum AnswerLayout {
         let out = NSMutableAttributedString()
         let step = UIFontMetrics(forTextStyle: .body).scaledValue(for: 20, compatibleWith: traits)
         for (i, block) in answer.blocks.enumerated() {
+            guard !Task.isCancelled else { return Made(text: out) }
             let start = out.length
             var size: CGFloat = 17, bold = false, color = style.theme.uiFG
             if block.quoted { color = style.theme.chrome.uiSecondary }
@@ -130,20 +139,22 @@ enum AnswerLayout {
         let text = out.string as NSString
         var cuts: [(at: Int, first: Bool)] = []
         var at = 0
-        while at < text.length {
+        while at < text.length, !Task.isCancelled {
             let whole = text.paragraphRange(for: NSRange(location: at, length: 0))
             var from = whole.location
-            while whole.upperBound - from > longest {
+            while whole.upperBound - from > longest, !Task.isCancelled {
                 let window = NSRange(location: from + longest / 2, length: longest / 2)
                 let gap = text.rangeOfCharacter(from: .whitespaces, options: .backwards, range: window)
-                let cut = gap.location != NSNotFound ? gap.upperBound : text.rangeOfComposedCharacterSequence(at: window.upperBound).location
+                var cut = gap.location != NSNotFound ? gap.upperBound : text.rangeOfComposedCharacterSequence(at: window.upperBound).location
+                // One character that is longer than a piece is cut too, though never within a surrogate pair.
+                if cut <= from { cut = window.upperBound - (UTF16.isTrailSurrogate(text.character(at: window.upperBound)) ? 1 : 0) }
                 cuts.append((cut, from == whole.location))
                 from = cut
             }
             at = max(whole.upperBound, at + 1)
         }
         // From the end, so the places before stay right.
-        for cut in cuts.reversed() {
+        for cut in cuts.reversed() where !Task.isCancelled {
             let whole = (out.string as NSString).paragraphRange(for: NSRange(location: cut.at, length: 0))
             guard let style = out.attribute(.paragraphStyle, at: cut.at, effectiveRange: nil) as? NSParagraphStyle else { continue }
             let rest = NSRange(location: cut.at, length: whole.upperBound - cut.at), head = NSRange(location: whole.location, length: cut.at - whole.location)

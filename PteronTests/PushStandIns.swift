@@ -243,7 +243,8 @@ final class HelperStandIn: HelperChannel {
         var answerKey: Curve25519.Signing.PublicKey?
         /// The next `revoke_agents` can't be saved.
         var revokeFails = false
-        /// Every `last_answer`, as it was asked.
+        /// Every `allow_agents` and `last_answer`, as it was asked.
+        var allowsAsked: [JSONObject] = []
         var answersAsked: [JSONObject] = []
 
         enum Update {
@@ -413,6 +414,8 @@ final class HelperStandIn: HelperChannel {
         case "allow_agents":
             c.calls.append(action)
             // The lines of Relay/README.md, step 12, written out here a second time.
+            c.allowsAsked.append(args)
+            guard c.secret != nil else { return refuse("not_registered") }
             guard let code = c.allowCode, let secret = SetupProof.bytes(hex: code), let key = args.str("key"),
                   let raw = Data(base64Encoded: key), args["allow"] as? [String] == ["answers"] else { return refuse("not_allowed") }
             c.allowCode = nil
@@ -423,12 +426,14 @@ final class HelperStandIn: HelperChannel {
             return .success(["allowed": ["answers"]])
         case "revoke_agents":
             c.calls.append(action)
+            guard c.secret != nil else { return refuse("not_registered") }
             if c.revokeFails { return refuse("not_saved") }
             c.answerKey = nil
             return .success(["allowed": [String]()])
         case "last_answer":
             c.calls.append(action)
             c.answersAsked.append(args)
+            guard c.secret != nil else { return refuse("not_registered") }
             let record = args.str("record") ?? ""
             let lines = ["rexduo-agents-answer-v1", relay, Self.app, args.str("session") ?? "", args.str("block") ?? "",
                          record.isEmpty ? "root" : "id:" + record, args.str("at") ?? ""].joined(separator: "\n")

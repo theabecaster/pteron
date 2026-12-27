@@ -469,16 +469,23 @@ final class PushReconciler {
         return link.relay
     }
 
+    /// `provenRelay` as far as it is known, with nothing asked.
+    func knownRelay(_ id: UUID) -> String? {
+        if let relay = relay(id) { return relay }
+        guard setups[id] == nil, !heldBack.contains(id), let link = links[id], link.connection == channel.connection(id),
+              let proven = link.proven, proven == link.relay else { return nil }
+        return proven
+    }
+
     /// The computer's Beacon for a question that is not about notifications: also while they are
     /// off or paused there, when `relay` has none. It must prove the key pinned for the computer
     /// first, once on each connection. Nil where this phone was never signed up, where another
     /// Beacon is there now, and while an install decides which one it is. Nothing is pinned or
     /// signed up here.
     func provenRelay(_ id: UUID) async -> String? {
-        if let relay = relay(id) { return relay }
-        guard setups[id] == nil, !heldBack.contains(id), let serial = channel.connection(id) else { return nil }
         // Before the pin: that is in the Keychain, and is read once on a connection.
-        if let link = links[id], link.connection == serial, let proven = link.proven, proven == link.relay { return proven }
+        if let known = knownRelay(id) { return known }
+        guard setups[id] == nil, !heldBack.contains(id), let serial = channel.connection(id) else { return nil }
         guard let pinned = record?.servers[id.uuidString]?.helperKey else { return nil }
         let link = link(id, serial)
         guard case .found(let relay) = await find(id, link), let me = channel.clientID(id) else { return nil }

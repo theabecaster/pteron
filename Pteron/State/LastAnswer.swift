@@ -1,4 +1,5 @@
 import Foundation
+import GlanceModel
 import Observation
 import RexKit
 
@@ -15,6 +16,9 @@ enum AnswerCopy {
 
     static func askTitle(_ computer: String) -> String { "Read Answers From \(computer)?" }
     static func lost(_ computer: String) -> String { "Couldn't read the answer from \(computer)." }
+    /// Beacon holds nothing for this phone any more.
+    static func forgotten(_ computer: String) -> String { "\(Brand.beaconName) on \(computer) doesn't know this \(DeviceWord.current) any more. The answer is in the pane." }
+    static func allowing(_ computer: String) -> String { "\(computer) takes a code from this \(DeviceWord.current) here. It is typed without being shown." }
     static func notAllowed(_ computer: String) -> String { "Couldn't allow it on \(computer). Try again." }
     static func unsupported(_ computer: String) -> String { "This can't be allowed on \(computer) from here. Update Rex and Beacon there." }
 }
@@ -38,13 +42,16 @@ final class LastAnswer {
     enum Phase: Equatable {
         /// This phone isn't allowed yet. `problem`: why the last try didn't work.
         case permission(problem: String?)
-        case allowing
+        /// `tab`: where the computer takes the code, once it is open. The person sees it.
+        case allowing(tab: AllowTab?)
         /// Allowed now. Beacon can tell only of turns that begin after that.
         case allowed
         case reading
         case shown(AnswerText, cut: Bool)
         /// It may work the next time.
         case failed(String)
+        /// Another try can't work.
+        case onlyInPane(String)
         case movedOn
         case closed
     }
@@ -53,7 +60,7 @@ final class LastAnswer {
     struct Parts {
         var isAllowed: () -> Bool
         var ask: (AnswerPlace) async -> Result<JSONObject, HelperFailure>?
-        var allow: () async -> AllowOutcome
+        var allow: (_ opened: @escaping @MainActor (AllowTab) -> Void) async -> AllowOutcome
         var standing: (AnswerPlace) -> AnswerStanding
         /// Which connection to the computer this is.
         var connection: () -> Int
@@ -69,6 +76,8 @@ final class LastAnswer {
     @ObservationIgnored var toPane: (String?) -> Void = { _ in }
     @ObservationIgnored private let parts: Parts
     @ObservationIgnored private(set) var work: Task<Void, Never>?
+    /// The connection the answer was asked on.
+    @ObservationIgnored private var askedOn: Int?
 
     init(place: AnswerPlace, agent: String, detail: String, computer: String, parts: Parts) {
         self.place = place
@@ -91,24 +100,16 @@ final class LastAnswer {
         guard standing != .moved else { return drop() }
         phase = .reading
         work = Task {
-            let connection = parts.connection()
+            askedOn = parts.connection()
             let answer = await parts.ask(place)
-            guard !Task.isCancelled else { return }
-            // An answer is for the turn it was asked about, on the connection it was asked on, or for nobody.
-            switch standing {
-            case .moved: return drop()
-            case .same where parts.connection() == connection: break
-            default:
-                phase = .failed(AnswerCopy.lost(computer))
-                return
-            }
+            guard !Task.isCancelled, isStillItsTurn() else { return }
             switch answer {
             case .success(let o)?:
                 guard let raw = o.str("text"), raw.utf8.count <= AnswerText.limit else { return toPane(AnswerCopy.unavailable) }
                 let text = await Task.detached(priority: .userInitiated) { AnswerText(raw) }.value
                 guard !Task.isCancelled else { return }
                 guard !text.blocks.isEmpty else { return toPane(AnswerCopy.unavailable) }
-                guard standing != .moved else { return drop() }
+                guard isStillItsTurn() else { return }
                 phase = .shown(text, cut: o.bool("cut") ?? false)
             case .failure(let f)?: refused(f.code)
             case nil: phase = .failed(AnswerCopy.lost(computer))
@@ -116,10 +117,23 @@ final class LastAnswer {
         }
     }
 
+    /// An answer is for the turn it was asked about, on the connection it was asked on, or for nobody:
+    /// asked each time after something was waited for, and by the sheet right before the text is on
+    /// the screen. What isn't known counts as another turn.
+    func isStillItsTurn() -> Bool {
+        switch standing {
+        case .moved: drop()
+        case .same where parts.connection() == askedOn: return true
+        case .same, .unknown: phase = .failed(AnswerCopy.lost(computer))
+        }
+        return false
+    }
+
     private func refused(_ code: String) {
         switch code {
         case "not_allowed": phase = .permission(problem: nil)
         case "busy": phase = .failed(AnswerCopy.busy)
+        case "not_registered": phase = .onlyInPane(AnswerCopy.forgotten(computer))
         case "not_available", "not_supported", "bad_request": toPane(AnswerCopy.unavailable)
         default: phase = .failed(AnswerCopy.lost(computer))
         }
@@ -127,9 +141,11 @@ final class LastAnswer {
 
     func allow() {
         guard case .permission = phase else { return }
-        phase = .allowing
+        phase = .allowing(tab: nil)
         work = Task {
-            let outcome = await parts.allow()
+            let outcome = await parts.allow { [weak self] tab in
+                if let self, self.phase == .allowing(tab: nil) { self.phase = .allowing(tab: tab) }
+            }
             guard !Task.isCancelled else { return }
             phase = switch outcome {
             case .allowed: .allowed
@@ -145,7 +161,7 @@ final class LastAnswer {
         switch phase {
         case .reading, .shown, .failed: drop()
         // These are about the computer, not about this turn.
-        case .permission, .allowing, .allowed, .movedOn, .closed: break
+        case .permission, .allowing, .allowed, .onlyInPane, .movedOn, .closed: break
         }
     }
 
@@ -169,13 +185,16 @@ extension ServerConnection {
         guard let readable = push?.agentAccess(id)?.readable, agentStatesKnown, !unreadStates.contains(block),
               let b = blockInfo(session: session, block: block), b.isTerminal, isLocal(b),
               let meta = meta[block], !meta.exited, meta.foreground.map(ProcessNames.isRemoteWrapper) != true,
-              let turn = Self.finished(meta, session: session, block: block), readable.contains(turn.app) else { return nil }
+              let turn = finished(meta, session: session, block: block), readable.contains(turn.app) else { return nil }
         return turn
     }
 
-    private static func finished(_ meta: BlockMeta, session: String, block: String) -> AnswerPlace? {
+    /// With the newest report's own time: Beacon answers for that one only, also where the pane goes on
+    /// showing the first of several that said the same.
+    private func finished(_ meta: BlockMeta, session: String, block: String) -> AnswerPlace? {
         guard let top = meta.topRecord, top.status.state == "done", let at = top.status.reportedAt, let app = top.status.app else { return nil }
-        return AnswerPlace(session: session, block: block, record: top.id, at: at, app: app)
+        let again = saidAgain[block]?[top.id].flatMap { $0.shown == at ? $0.newest : nil }
+        return AnswerPlace(session: session, block: block, record: top.id, at: again ?? at, app: app)
     }
 
     /// Whether `place` is still what its pane says. Reads the coalesced state, so a view that calls it
@@ -184,7 +203,7 @@ extension ServerConnection {
         let shown = meta[place.block]
         guard agentStatesKnown, !unreadStates.contains(place.block) else { return .unknown }
         guard session(holding: place.block) == place.session, let now = currentMeta(place.block) ?? shown, !now.exited,
-              Self.finished(now, session: place.session, block: place.block) == place else { return .moved }
+              finished(now, session: place.session, block: place.block) == place else { return .moved }
         return .same
     }
 }

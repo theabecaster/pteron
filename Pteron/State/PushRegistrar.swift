@@ -102,6 +102,8 @@ final class PushRegistrar {
     private(set) var versions: [UUID: HelperVersion] = [:]
     /// How many statuses each helper has given (`statusReads`).
     private var statusReadCounts: [UUID: Int] = [:]
+    /// What each computer's Beacon last said of agents' answers (`agentAccess`).
+    private var accessSaid: [UUID: AccessSaid] = [:]
     /// The version each helper gave when it took this phone (`register_push`'s
     /// `helper_version`). It usually arrives before the helper's status does, and the row shows
     /// whichever is there, the status first.
@@ -367,8 +369,8 @@ final class PushRegistrar {
             checkRelease()
             // A Beacon may have replaced itself while the app was away, with nothing to tell
             // the app: each one that holds the phone says which version it is now.
-            for id in channel.computers where reconciler.relay(id) != nil {
-                Task { await self.lookAgain(id) }
+            for id in channel.computers {
+                if reconciler.relay(id) != nil { Task { await self.lookAgain(id) } } else { readAccess(id) }
             }
         }
     }
@@ -569,29 +571,59 @@ final class PushRegistrar {
 
     // MARK: Agents' answers
 
-    /// What the computer's Beacon says of reading agents' answers for this phone. Nil where it can't,
-    /// and while no Beacon on the computer's connection holds this phone.
-    func agentAccess(_ id: UUID) -> AgentAccess? { reconciler.relay(id) != nil ? versions[id]?.agents : nil }
+    /// What a Beacon said of agents' answers, and on which connection.
+    private struct AccessSaid: Equatable {
+        var connection: Int
+        var beacon: String
+        var access: AgentAccess?
+    }
+
+    /// What the computer's Beacon says of reading agents' answers for this phone, also while
+    /// notifications are off there. Nil where it can't, and while the Beacon that said it isn't
+    /// known to be the one on the computer's connection.
+    func agentAccess(_ id: UUID) -> AgentAccess? {
+        guard let said = accessSaid[id], said.connection == channel.connection(id), said.beacon == reconciler.knownRelay(id) else { return nil }
+        return said.access
+    }
+
+    /// The computers where this phone may read answers, while their rows and so the menus that take
+    /// it back are away.
+    var accessWithoutRows: [ComputerRow] {
+        master.showsComputers ? [] : computers.filter { $0.status.menu.contains(.agentAccess) }
+    }
+
+    /// Where notifications are off, no registration asks the Beacon what it says of this phone.
+    private func readAccess(_ id: UUID) {
+        switch intent(for: id) {
+        case .paused: break
+        case .waiting where permission != .unknown && !allowed: break
+        case .waiting, .on, .leaveAlone: return
+        }
+        Task { await readings.read(id, unlessWithin: ComputerReadings.recent) }
+    }
 
     /// Asks the computer's Beacon for the answer that ended this turn, signed for this one request.
-    /// Nil when no Beacon there holds this phone, or it was never allowed.
+    /// Nil when no Beacon there is known to be this phone's.
     func lastAnswer(_ id: UUID, _ place: AnswerPlace) async -> Result<JSONObject, HelperFailure>? {
-        guard !simulated, let relay = reconciler.relay(id), let me = channel.clientID(id) else { return nil }
+        guard !simulated, let relay = await reconciler.provenRelay(id), let me = channel.clientID(id) else { return nil }
         guard let key = reconciler.answerKey(id),
               let signature = try? key.signature(for: AgentProof.question(place, helper: relay, requester: me)) else {
-            versions[id]?.agents?.allowed = false
+            accessSaid[id]?.access?.allowed = false
             return .failure(HelperFailure(code: "not_allowed", message: ""))
         }
         let args: JSONObject = ["session": place.session, "block": place.block, "record": place.record, "at": place.at,
                                 "signature": signature.base64EncodedString()]
         let answer = await channel.perform(id, relay: relay, action: "last_answer", args: args, timeout: 10_000)
-        if case .failure(let f) = answer, f.code == "not_allowed" { versions[id]?.agents?.allowed = false }
+        if case .failure(let f) = answer {
+            if f.code == "not_allowed" { accessSaid[id]?.access?.allowed = false }
+            accessLost(id, relay, f)
+        }
         return answer
     }
 
     /// Lets this phone read agents' answers there, with a code that computer's Beacon was given.
     func allowAnswers(_ id: UUID, code: String) async -> Bool {
-        guard !simulated, let relay = reconciler.relay(id), let me = channel.clientID(id),
+        guard !simulated, let relay = await reconciler.provenRelay(id), let me = channel.clientID(id),
               let key = reconciler.answerKey(id, making: true)?.publicKey.rawRepresentation.base64EncodedString(),
               let seal = AgentProof.seal(code: code, key: key, device: deviceID, helper: relay, requester: me) else { return false }
         return await changeAccess(id, relay: relay, "allow_agents", ["allow": [AgentAccess.answers], "key": key, "seal": seal]) == true
@@ -599,7 +631,7 @@ final class PushRegistrar {
 
     /// Takes that back. False when nothing changed there: this phone is still allowed.
     func revokeAnswers(_ id: UUID) async -> Bool {
-        guard !simulated, let relay = reconciler.relay(id) else { return false }
+        guard !simulated, let relay = await reconciler.provenRelay(id) else { return false }
         return await changeAccess(id, relay: relay, "revoke_agents", [:]) == false
     }
 
@@ -607,11 +639,24 @@ final class PushRegistrar {
     private func changeAccess(_ id: UUID, relay: String, _ action: String, _ args: JSONObject) async -> Bool? {
         let answer = await channel.perform(id, relay: relay, action: action, args: args, timeout: 10_000)
         // A status read meanwhile may still say what was before.
-        defer { Task { await readVersion(id, afterChange: true) } }
-        guard case .success(let o) = answer, reconciler.relay(id) == relay else { return nil }
+        defer { Task { await readings.read(id, afterChange: true) } }
+        if case .failure(let f) = answer {
+            accessLost(id, relay, f)
+            // The permission is a part of the registration: with none there is none to take back.
+            return f.code == "not_registered" && action == "revoke_agents" ? false : nil
+        }
+        guard case .success(let o) = answer, reconciler.knownRelay(id) == relay else { return nil }
         let allowed = AgentAccess.isAllowed(o)
-        versions[id]?.agents?.allowed = allowed
+        accessSaid[id]?.access?.allowed = allowed
         return allowed
+    }
+
+    /// The Beacon holds nothing for this phone any more, and so no permission: it is signed up again
+    /// as after a test that says so, and its next status tells what is so then.
+    private func accessLost(_ id: UUID, _ relay: String, _ failure: HelperFailure) {
+        guard failure.code == "not_registered", reconciler.knownRelay(id) == relay else { return }
+        accessSaid[id]?.access = nil
+        reconciler.helperLost(id)
     }
 
     /// Require Face ID was turned on or off: what notifications say follows it.
@@ -813,6 +858,7 @@ final class PushRegistrar {
         guard !simulated else { return }
         readings.synced(s.id)
         reconciler.trigger(s.id)
+        readAccess(s.id)
     }
 
     /// A helper joined or left this server: look for it again.
@@ -828,6 +874,7 @@ final class PushRegistrar {
         guard !simulated else { return }
         readings.beaconChanged(id)
         reconciler.helperChanged(id)
+        readAccess(id)
     }
 
     /// An install on this server has typed its setup code into the installer: from now until
@@ -870,6 +917,7 @@ final class PushRegistrar {
     /// forgotten.
     func serverRemoved(_ id: UUID) {
         versions[id] = nil
+        accessSaid[id] = nil
         registeredVersions[id] = nil
         settingUp.remove(id)
         updating.remove(id)
@@ -997,6 +1045,10 @@ final class PushRegistrar {
     /// A helper gave its status. One that says it holds nothing for this phone, or holds it paused
     /// while the computer is on, is put right by the reconciler.
     private func statusRead(_ id: UUID, _ beacon: ComputerReadings.Beacon, _ status: JSONObject) {
+        if let connection = channel.connection(id), reconciler.knownRelay(id) == beacon.client {
+            let said = AccessSaid(connection: connection, beacon: beacon.client, access: AgentAccess(status))
+            if accessSaid[id] != said { accessSaid[id] = said }
+        }
         guard beacon.registered, reconciler.relay(id) == beacon.client, let v = HelperVersion(status) else { return }
         if versions[id] != v { versions[id] = v }
         statusReadCounts[id, default: 0] += 1
@@ -1020,6 +1072,7 @@ final class PushRegistrar {
         guard !simulated else { return }
         if active, tokenOverride == nil { system.registerForNotifications() }
         reconciler.reconcileAll(by: who)
+        for id in channel.computers { readAccess(id) }
     }
 
     /// Tells a computer's helper that this phone is gone from it, before the helper is removed.

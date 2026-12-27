@@ -79,6 +79,22 @@ struct NotificationSettingsSection: View {
             }
             .settingsRows(theme)
         }
+
+        // What this phone may read has nothing to do with the switch, and can be taken back without it.
+        let access = push.accessWithoutRows
+        if !access.isEmpty {
+            Section {
+                ForEach(access) { row in
+                    Button(row.name) { confirmAccess(row) }
+                        .foregroundStyle(theme.fg)
+                }
+            } header: {
+                SettingsHeader(NotificationCopy.agentAccessTitle, theme)
+            } footer: {
+                SettingsFooter(NotificationCopy.agentAccessFooter, theme)
+            }
+            .settingsRows(theme)
+        }
     }
 
     /// The master switch, with its line under it. The confirms and sheets hang off this row
@@ -159,7 +175,7 @@ struct NotificationSettingsSection: View {
     }
 
     #if DEBUG
-    /// `-simulateNotifications confirm-remove|confirm-trust|details|how`: the screen opens with
+    /// `-simulateNotifications confirm-remove|confirm-trust|confirm-access|details|how`: the screen opens with
     /// that confirm or sheet up over its first computer, as the menu or the button would put it.
     private func presentSimulated() async {
         let push = model.push
@@ -169,6 +185,7 @@ struct NotificationSettingsSection: View {
         switch shown {
         case .confirmRemove: choose(.remove, row)
         case .confirmTrust: perform(.trust, row)
+        case .confirmAccess: choose(.agentAccess, row)
         case .details: choose(.showDetails, row)
         case .how: perform(.how, row)
         }

@@ -71,6 +71,8 @@ struct AnswerPlace: Equatable, Sendable {
 enum AllowCommand {
     /// How long the whole takes at most. The script itself waits 60 s for the code.
     static let timeout: TimeInterval = 75
+    /// The tab stays at least this long, so what ran in it can be seen.
+    static let shownFor: Duration = .seconds(2)
 
     /// `script`: `Relay/allow-agents.sh`, for a Mac and Linux.
     static func unix(script: String) -> [String] { [SetupArgs.shell, "-c", script, SetupArgs.name] }
@@ -93,6 +95,12 @@ enum AllowCommand {
               !data.isEmpty, data.count < SetupScript.maxBytes else { return nil }
         return String(data: data, encoding: .utf8)
     }
+}
+
+/// The tab in which a code is handed over.
+struct AllowTab: Equatable {
+    var session: String
+    var block: String
 }
 
 /// How a try to allow this phone ended.

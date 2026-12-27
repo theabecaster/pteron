@@ -22,6 +22,9 @@ struct LastAnswerTests {
         var connection = 1
         var outcome = AllowOutcome.allowed
         var asked: [AnswerPlace] = []
+        /// What happens right before the pane is looked at for the nth time.
+        var onLook: [Int: () -> Void] = [:]
+        private var looks = 0
         var reply: CheckedContinuation<Reply, Never>?
         var left: [String?] = []
 
@@ -32,7 +35,11 @@ struct LastAnswerTests {
                     self.asked.append(place)
                     return await withCheckedContinuation { self.reply = $0 }.value
                 },
-                allow: { self.outcome }, standing: { _ in self.standing }, connection: { self.connection }))
+                allow: { _ in self.outcome }, standing: { _ in
+                    self.looks += 1
+                    self.onLook[self.looks]?()
+                    return self.standing
+                }, connection: { self.connection }))
             look.toPane = { self.left.append($0) }
             return look
         }
@@ -67,10 +74,10 @@ struct LastAnswerTests {
     }
 
     @Test func anOlderBeaconSaysNothingOfAnswers() throws {
-        #expect(HelperVersion(["version": "0.11.0"])?.agents == nil)
-        let access = try #require(HelperVersion(["version": "0.12.0", "agents": ["allowed": ["answers", "later"], "answers": ["claude", "pi"]] as JSONObject])?.agents)
+        #expect(AgentAccess(["version": "0.11.0"]) == nil)
+        let access = try #require(AgentAccess(["agents": ["allowed": ["answers", "later"], "answers": ["claude", "pi"]] as JSONObject]))
         #expect(access == AgentAccess(readable: ["claude", "pi"], allowed: true))
-        #expect(HelperVersion(["version": "0.12.0", "agents": ["allowed": [String](), "answers": ["claude"]] as JSONObject])?.agents?.allowed == false)
+        #expect(AgentAccess(["agents": ["allowed": [String](), "answers": ["claude"]] as JSONObject])?.allowed == false)
     }
 
     @Test func aRegistrationSavedBeforeThisStillReads() throws {
@@ -128,7 +135,237 @@ struct LastAnswerTests {
         #expect(w.store.value?.servers[studio.uuidString]?.answerKey == key)
     }
 
+    private func signedUp(_ w: PushWorld, _ id: UUID, _ phone: NotificationChoiceTests.Phone = .init()) async -> PushRegistrar {
+        let push = PushRegistrar(prefs: w.prefs, deviceID: "abcd1234", environment: "sandbox", defaults: w.defaults, parts: w.parts, system: phone.system)
+        await push.refresh()
+        await w.quiet()
+        return push
+    }
+
+    private func world(_ id: UUID) -> PushWorld {
+        let w = PushWorld()
+        w.helpers.add(id, name: "Studio").statusSays = ["agents": ["answers": ["claude"]] as JSONObject]
+        w.defaults.set(PushWorld.token, forKey: "pushToken.last")
+        w.prefs.pushEnabled = true
+        return w
+    }
+
+    /// Relay/fixtures/agents.json: what one side's code made, checked by the other's tests.
+    private func contract() throws -> (app: JSONObject, beacon: JSONObject) {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let all = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent("Relay/fixtures/agents.json"))) as? JSONObject)
+        return (try #require(all.obj("app")), try #require(all.obj("beacon")))
+    }
+
+    @Test func whatTheAppSendsIsWhatBeaconsTestsTake() async throws {
+        let app = try contract().app, studio = UUID(), w = world(studio), beacon = w.helpers[studio]
+        let code = try #require(app.str("code")), raw = try #require(app.str("phone_key").flatMap { Data(base64Encoded: $0) })
+        #expect(app.str("helper") == beacon.relay && app.str("requester") == HelperStandIn.app && app.str("device") == "abcd1234")
+        // The code has the form of those the app makes, and is typed as it is.
+        let made = SetupCode.make()
+        #expect(made.count == code.count && (made + code).allSatisfy { "0123456789abcdef".contains($0) })
+        #expect(SetupCode.input(code) == code + "\r")
+
+        let push = await signedUp(w, studio)
+        w.store.value?.servers[studio.uuidString]?.answerKey = raw.base64EncodedString()
+        beacon.allowCode = code
+        #expect(await push.allowAnswers(studio, code: code))
+        #expect(beacon.allowsAsked.last.map { NSDictionary(dictionary: $0) } == app.obj("allow").map { NSDictionary(dictionary: $0) })
+
+        let key = try Curve25519.Signing.PrivateKey(rawRepresentation: raw).publicKey
+        let asks = app.arr("asks")
+        #expect(asks.count == 4)
+        for ask in asks {
+            let args = try #require(ask.obj("args")), signed = Data(try #require(ask.str("signed")).utf8)
+            let place = AnswerPlace(session: args.str("session") ?? "", block: args.str("block") ?? "", record: args.str("record") ?? "",
+                                    at: args.str("at") ?? "", app: "claude")
+            #expect(AgentProof.question(place, helper: beacon.relay, requester: HelperStandIn.app) == signed)
+            _ = await push.lastAnswer(studio, place)
+            // A signature is another each time, so it is checked. The rest is the same.
+            var sent = try #require(beacon.answersAsked.last), known = args
+            for signature in [sent.removeValue(forKey: "signature"), known.removeValue(forKey: "signature")] {
+                let bytes = try #require((signature as? String).flatMap { Data(base64Encoded: $0) })
+                #expect(key.isValidSignature(bytes, for: signed))
+            }
+            #expect(NSDictionary(dictionary: sent) == NSDictionary(dictionary: known))
+        }
+    }
+
+    @Test func whatBeaconSaysIsReadAsItIsMeant() async throws {
+        let beacon = try contract().beacon
+        let status = try #require(beacon.obj("status"))
+        func access(_ name: String) throws -> AgentAccess? { AgentAccess(try #require(status.obj(name))) }
+        #expect(try access("a phone it doesn't know") == nil)
+        #expect(try access("not allowed") == AgentAccess(readable: ["claude", "codex", "pi"], allowed: false))
+        for name in ["allowed", "allowed, notifications off"] { #expect(try access(name) == AgentAccess(readable: ["claude", "codex", "pi"], allowed: true)) }
+        #expect(AgentAccess.isAllowed(try #require(beacon.obj("allowed"))) && !AgentAccess.isAllowed(try #require(beacon.obj("revoked"))))
+
+        // Whole answers, through the same envelope as in the app.
+        let reply = try #require(beacon.obj("answer")?.obj("reply")), text = try #require(reply.str("text"))
+        var w = World(), look = w.look()
+        look.start()
+        try await w.answer(HelperFailure.read(["result": reply]), look)
+        #expect(look.phase == .shown(AnswerText(text), cut: false))
+        #expect(AnswerText(text).raw == text, "nothing in it is taken out a second time")
+        let long = try #require(beacon.obj("long")), sent = String(repeating: long.str("unit") ?? "", count: long.int("sent") ?? 0)
+        w = World()
+        look = w.look()
+        look.start()
+        try await w.answer(HelperFailure.read(["result": ["text": sent, "cut": true] as JSONObject]), look)
+        #expect(look.phase == .shown(AnswerText(sent), cut: true))
+
+        // Each refusal.
+        let refusals = try #require(beacon.obj("refusals"))
+        let shows: [String: LastAnswer.Phase] = ["not_allowed": .permission(problem: nil), "busy": .failed(AnswerCopy.busy),
+                                                 "not_registered": .onlyInPane(AnswerCopy.forgotten("desk"))]
+        #expect(refusals.arr("last_answer").count == 6)
+        for refusal in refusals.arr("last_answer") {
+            let code = try #require(refusal.str("code"))
+            let w = World(), look = w.look()
+            look.start()
+            try await w.answer(HelperFailure.read(["error": refusal]), look)
+            if let phase = shows[code] {
+                #expect(look.phase == phase && w.left.isEmpty, "\(code)")
+            } else {
+                #expect(["bad_request", "not_supported", "not_available"].contains(code) && w.left == [refusals.arr("last_answer").first { $0.str("code") == "not_available" }?.str("message")], "\(code)")
+            }
+        }
+        for action in ["allow_agents", "revoke_agents"] {
+            #expect(!refusals.arr(action).isEmpty)
+            for refusal in refusals.arr(action) {
+                guard case .failure(let f) = HelperFailure.read(["error": refusal]) else { return #expect(Bool(false), "taken for a yes") }
+                #expect(f.code == refusal.str("code"))
+            }
+        }
+    }
+
+    /// Notifications have nothing to do with it: with those of one computer or all of them off, or
+    /// off in iOS, answers are read, and the permission can be found and taken back. Also after a launch.
+    @Test(arguments: ["one", "all", "iOS"])
+    func itWorksAndCanBeTakenBackWhileNotificationsAreOff(_ which: String) async throws {
+        let studio = UUID(), w = world(studio), beacon = w.helpers[studio], code = SetupCode.make(), phone = NotificationChoiceTests.Phone()
+        var push = await signedUp(w, studio, phone)
+        beacon.allowCode = code
+        #expect(await push.allowAnswers(studio, code: code))
+        await w.quiet()
+        switch which {
+        case "one": push.setComputer(studio, on: false)
+        case "all": push.setMaster(on: false)
+        default: phone.permission = .denied
+        }
+        await w.quiet()
+        #expect(beacon.paused == (which != "iOS"))
+        let computer = ServerConnection(config: ServerConfig(id: studio, name: "Studio", url: "http://127.0.0.1:1"),
+                                        prefs: w.prefs, notifier: AgentNotifier(), deviceID: "abcd1234")
+        computer.platform = "darwin_arm64"
+        computer.phase = .online
+        for launch in [false, true] {
+            if launch {
+                // Nothing signs up on the new connection.
+                beacon.serial = 2
+                beacon.calls = []
+                push = await signedUp(w, studio, phone)
+                #expect(!beacon.calls.contains("register_push"))
+            }
+            push.servers = { [computer] }
+            await w.eventually { push.agentAccess(studio) != nil }
+            #expect(push.agentAccess(studio)?.allowed == true, "launch \(launch)")
+            #expect(push.status(for: studio)?.menu.contains(.agentAccess) == true)
+            #expect(push.accessWithoutRows.map(\.id) == (which == "one" ? [] : [studio]))
+            guard case .success? = await push.lastAnswer(studio, Self.place) else { return #expect(Bool(false), "refused") }
+        }
+        #expect(await push.revokeAnswers(studio))
+        await w.quiet()
+        #expect(push.agentAccess(studio)?.allowed == false && push.accessWithoutRows.isEmpty && beacon.answerKey == nil)
+    }
+
+    /// As after Send Test: the phone signs up again, and what it was allowed is gone.
+    @Test func aBeaconThatForgotThePhoneIsSignedUpWithAgain() async throws {
+        let studio = UUID(), w = world(studio), beacon = w.helpers[studio], code = SetupCode.make()
+        let push = await signedUp(w, studio)
+        beacon.allowCode = code
+        #expect(await push.allowAnswers(studio, code: code))
+        await w.quiet()
+        beacon.secret = nil
+        beacon.answerKey = nil
+        let before = beacon.count("register_push")
+        guard case .failure(let f)? = await push.lastAnswer(studio, Self.place) else { return #expect(Bool(false), "answered") }
+        #expect(f.code == "not_registered" && push.agentAccess(studio) == nil)
+        await w.eventually { push.agentAccess(studio) != nil }
+        #expect(beacon.count("register_push") == before + 1 && beacon.secret != nil)
+        #expect(push.agentAccess(studio)?.allowed == false)
+
+        let world = World(), look = world.look()
+        look.start()
+        try await world.fail("not_registered", look)
+        #expect(look.phase == .onlyInPane(AnswerCopy.forgotten("desk")) && world.left.isEmpty)
+    }
+
     // MARK: One look
+
+    /// The text is read off the main thread, and laid out after that: whatever happens meanwhile, it
+    /// isn't shown unless the pane is known to say the same on the same connection.
+    @Test func whatHappensWhileTheTextIsMadeReadyCounts() async throws {
+        for (what, change, phase): (String, (World) -> Void, LastAnswer.Phase) in [
+            ("unknown", { $0.standing = .unknown }, .failed(AnswerCopy.lost("desk"))),
+            ("another connection", { $0.connection = 2 }, .failed(AnswerCopy.lost("desk"))),
+            ("moved on", { $0.standing = .moved }, .movedOn),
+        ] {
+            // Looks: before it asks, when the answer is there, and once it is read.
+            var w = World(), look = w.look()
+            w.onLook[3] = { [unowned w] in change(w) }
+            look.start()
+            try await w.text("old", look)
+            #expect(look.phase == phase, "\(what)")
+
+            // While the sheet lays it out.
+            w = World()
+            look = w.look()
+            look.start()
+            try await w.text("old", look)
+            #expect(look.isStillItsTurn())
+            change(w)
+            #expect(!look.isStillItsTurn() && look.phase == phase, "\(what)")
+        }
+    }
+
+    @Test func theSheetAsksOnceMoreBeforeTheTextIsOnTheScreen() async throws {
+        let w = World(), look = w.look(), server = try pane()
+        look.start()
+        try await w.text("old", look)
+        w.connection = 2
+        let window = Hosted.window(LastAnswerSheet(model: look, server: server, prefs: server.prefs, onReply: nil, onPane: {}, onClose: {}))
+        defer { window.isHidden = true }
+        #expect(await Hosted.settle { look.phase == .failed(AnswerCopy.lost("desk")) })
+        #expect(Hosted.views(AnswerUITextView.self, in: window).isEmpty)
+    }
+
+    /// The person sees the tab Allow runs in, from when it opens until it is done.
+    @Test func theTabInWhichAllowRunsIsOnTheSheet() async throws {
+        let server = try pane(), tab = AllowTab(session: "s1", block: "b1")
+        var opened: (@MainActor (AllowTab) -> Void)?
+        var end: CheckedContinuation<AllowOutcome, Never>?
+        let look = LastAnswer(place: Self.place, agent: "Claude", detail: "desk", computer: "desk", parts: .init(
+            isAllowed: { false }, ask: { _ in nil },
+            allow: { tell in
+                opened = tell
+                return await withCheckedContinuation { end = $0 }
+            }, standing: { _ in .same }, connection: { 1 }))
+        look.start()
+        let window = Hosted.window(LastAnswerSheet(model: look, server: server, prefs: server.prefs, onReply: nil, onPane: {}, onClose: {}))
+        defer { window.isHidden = true }
+        look.allow()
+        try #require(await Hosted.settle { end != nil })
+        #expect(look.phase == .allowing(tab: nil) && Hosted.views(TerminalHost.self, in: window).isEmpty)
+        opened?(tab)
+        #expect(look.phase == .allowing(tab: tab))
+        let host = try await Hosted.eventually { Hosted.views(TerminalHost.self, in: window).first }
+        #expect(host.stream.blockID == "b1" && !host.isUserInteractionEnabled && host.bounds.height > 200)
+        end?.resume(returning: .allowed)
+        await look.work?.value
+        #expect(look.phase == .allowed)
+        #expect(await Hosted.settle { Hosted.views(TerminalHost.self, in: window).isEmpty })
+    }
 
     @Test func anAnswerShowsForItsOwnTurn() async throws {
         let w = World(), look = w.look()
@@ -230,9 +467,9 @@ struct LastAnswerTests {
 
     // MARK: The pane
 
-    private func pane() throws -> ServerConnection {
+    private func pane(id: UUID = UUID()) throws -> ServerConnection {
         let model = AppModel(prefs: Prefs(defaults: try #require(UserDefaults(suiteName: "last-answer-\(UUID().uuidString)"))), connect: false)
-        let server = ServerConnection(config: ServerConfig(name: "desk", url: "https://desk-rex.tail1234.ts.net"), prefs: model.prefs,
+        let server = ServerConnection(config: ServerConfig(id: id, name: "desk", url: "https://desk-rex.tail1234.ts.net"), prefs: model.prefs,
                                       notifier: model.notifier, deviceID: "a1b2c3d4")
         server.sessions = [SessionEntry(id: "s1", label: "s1")]
         server.views = ["s1": SessionView(["revision": 1, "session_id": "s1", "active_window_id": "w1", "windows": [
@@ -249,6 +486,27 @@ struct LastAnswerTests {
         var meta = BlockMeta()
         meta.statuses = [id: ProgramStatus(["id": id, "app": "claude", "state": state, "updated_at": at])]
         server.meta["b1"] = meta
+    }
+
+    /// The row is in the pane's menu once the computer's Beacon can read this agent's answers, and
+    /// is a menu's row to look at (`answer-shots`).
+    @Test(arguments: [false, true])
+    func theMenuHasItsRow(dark: Bool) async throws {
+        let studio = UUID(), w = world(studio), server = try pane(id: studio), push = await signedUp(w, studio)
+        server.push = push
+        await w.eventually { push.agentAccess(studio) != nil }
+        #expect(server.answerPlace(session: "s1", block: "b1") == Self.place)
+        let menu = Menu("Pane") {
+            LastAnswerMenuItem(server: server, sessionID: "s1", block: "b1") {}
+            Button {} label: { Label("Rename Tab…", systemImage: "pencil") }
+        }
+        let window = Hosted.window(menu, size: UIScreen.main.bounds.size)
+        defer { window.isHidden = true }
+        window.overrideUserInterfaceStyle = dark ? .dark : .light
+        let button = try await Hosted.eventually { Hosted.views(UIButton.self, in: window).first }
+        button.performPrimaryAction()
+        try? await Task.sleep(for: .seconds(1))
+        try Hosted.draw(window.windowScene, to: "answer-shots", "menu-row-\(dark ? "dark" : "light")")
     }
 
     @Test func onlyThatVeryReportStands() throws {
@@ -269,6 +527,27 @@ struct LastAnswerTests {
         #expect(server.standing(of: other) == .moved)
         server.synced = false
         #expect(server.standing(of: Self.place) == .unknown)
+    }
+
+    /// The pane goes on showing the first of two reports that say the same. Beacon has the second.
+    @Test func aResultSaidAgainIsAnotherReport() throws {
+        let server = try pane()
+        #expect(server.standing(of: Self.place) == .same)
+        func hear(_ at: String) {
+            server.handleBlockEvent(sessionID: "s1", ["block_id": "b1", "name": "program_status_changed",
+                "payload": ["id": "claude", "record": ["id": "claude", "app": "claude", "state": "done", "updated_at": at] as JSONObject] as JSONObject])
+        }
+        hear("2026-12-27T10:00:07.25Z")
+        #expect(server.currentMeta("b1")?.result?.at == Self.place.at, "nothing draws again")
+        #expect(server.standing(of: Self.place) == .moved)
+        var newest = Self.place
+        newest.at = "2026-12-27T10:00:07.25Z"
+        #expect(server.standing(of: newest) == .same)
+        server.applyPendingMeta()
+        #expect(server.standing(of: newest) == .same && server.standing(of: Self.place) == .moved)
+        // A full read gives the newest report itself.
+        set(server, "done", newest.at)
+        #expect(server.standing(of: newest) == .same)
     }
 
     // MARK: Handing over the code
@@ -368,6 +647,11 @@ struct LastAnswerTests {
         #expect(!ComputerStatus.make(facts).menu.contains(.agentAccess))
         facts.readsAnswers = true
         #expect(ComputerStatus.make(facts).menu == [.sendTest, .showDetails, .agentAccess, .reinstall, .remove])
+        facts.choice = false
+        #expect(ComputerStatus.make(facts).menu == [.showDetails, .agentAccess, .remove])
+        // Nothing can be asked of it then.
+        facts.online = false
+        #expect(ComputerStatus.make(facts).menu.isEmpty)
         #expect(NotificationCopy.agentAccess(name: "desk", failed: true).message.contains("still"))
     }
 }
@@ -432,7 +716,9 @@ struct AnswerTextTests {
         let prose = String(repeating: "word ", count: 8000).trimmingCharacters(in: .whitespaces)
         let line = String(repeating: "x", count: 9000)
         let emoji = String(repeating: "👩‍👩‍👧", count: 900)
-        for (source, whole) in [(prose, prose), ("```\n\(line)\nend\n```", line + "\nend"), (emoji, emoji)] {
+        // One character each, as far as Unicode goes: marks of one unit, and of two at odd places.
+        let marks = "e" + String(repeating: "\u{0301}", count: 9000), pairs = "ee" + String(repeating: "\u{1D165}", count: 4000)
+        for (source, whole) in [(prose, prose), ("```\n\(line)\nend\n```", line + "\nend"), (emoji, emoji), (marks, marks), (pairs, pairs)] {
             let made = AnswerLayout.make(AnswerText(source), style).text
             let text = made.string as NSString
             var at = 0, longest = 0
@@ -444,6 +730,20 @@ struct AnswerTextTests {
             #expect(longest <= AnswerLayout.longest + 32)
             #expect(AnswerLayout.plain(made, NSRange(location: 0, length: made.length)) == whole)
         }
+    }
+
+    @Test func theLayoutStopsWithTheSheet() async {
+        let answer = AnswerText(String(repeating: "word and `code` in **bold** text.\n\n", count: 1900)), style = style
+        let whole = AnswerLayout.make(answer, style).text.length
+        let stopped = Task.detached {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return AnswerLayout.make(answer, style).text.length
+        }
+        #expect(await stopped.value < whole / 2)
+        let sheet = Task { await AnswerLayout.made(answer, style)?.text.length }
+        sheet.cancel()
+        #expect(await sheet.value == nil)
+        #expect(await AnswerLayout.made(answer, style)?.text.length == whole)
     }
 
     @Test func theLongestAnswersAreReadyInAMoment() {
@@ -495,18 +795,21 @@ struct LastAnswerShotsTests {
         let defaults = try #require(UserDefaults(suiteName: "answer-shots-\(UUID().uuidString)"))
         let prefs = Prefs(defaults: defaults)
         prefs.systemScheme = dark ? .dark : .light
+        let server = ServerConnection(config: ServerConfig(name: "studio", url: "https://studio-rex.tail1234.ts.net"), prefs: prefs,
+                                      notifier: AgentNotifier(), deviceID: "a1b2c3d4")
         let sizes: [(String, CGSize, UIContentSizeCategory)] = [
             ("phone", CGSize(width: 402, height: 820), .large), ("folded", CGSize(width: 382, height: 720), .large),
             ("open", CGSize(width: 820, height: 640), .large), ("small-window", CGSize(width: 320, height: 480), .large),
             ("largest-type", CGSize(width: 402, height: 820), .accessibilityExtraExtraExtraLarge),
         ]
         for (name, size, category) in sizes {
-            for state in ["text", "cut", "ask", "failed", "moved"] {
+            for state in ["text", "cut", "ask", "allowing", "failed", "moved"] {
                 let look = LastAnswer(place: LastAnswerTests.place, agent: "Claude", detail: "studio › web-app › filters", computer: "studio",
                                       parts: LastAnswerDemo.parts(state))
                 look.start()
-                await look.work?.value
-                let window = Hosted.window(LastAnswerSheet(model: look, prefs: prefs, onReply: { _ in }, onPane: {}, onClose: {}), size: size, category: category)
+                if state == "allowing" { look.allow() } else { await look.work?.value }
+                defer { look.close() }
+                let window = Hosted.window(LastAnswerSheet(model: look, server: server, prefs: prefs, onReply: { _ in }, onPane: {}, onClose: {}), size: size, category: category)
                 window.overrideUserInterfaceStyle = dark ? .dark : .light
                 try? await Task.sleep(for: .milliseconds(700))
                 if state == "text" {
