@@ -575,6 +575,7 @@ final class AppModel {
     @ObservationIgnored let treeBlocks = TreeBlocks()
     /// The panes' drafts, and the one way for anything but typing to add to them.
     @ObservationIgnored let compose: ComposeIntake
+    @ObservationIgnored let fonts: TerminalFonts
     /// The messages sent to agents, to use again.
     @ObservationIgnored let messages: RecentMessages
     /// What other apps share to an agent, on its way to the agent's draft.
@@ -597,6 +598,7 @@ final class AppModel {
     init(prefs: Prefs, connect: Bool = true, glance: GlanceWriter? = nil, log: ConnectionLog? = nil, files: LaunchFiles = LaunchFiles(),
          lock: AppLock? = nil) {
         self.prefs = prefs
+        fonts = TerminalFonts(prefs: prefs)
         // First of all that shows something: a launch with the setting on starts locked.
         #if DEBUG
         self.lock = lock ?? AppLock(on: connect && prefs.requireFaceID, parts: AppLock.simulated)

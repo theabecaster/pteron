@@ -37,11 +37,13 @@ struct ReplayConfig {
     var rate: ReplayRate
     var delay: Double
     var fontSize: Double
+    /// The font the panes would have, found before the pane is made: nothing of it is measured.
+    var face: TerminalFace?
 
     /// The run's replay, or nil without `-replay <file>`.
-    @MainActor static let current = ReplayConfig(defaults: .standard, fontSize: Prefs.shared.fontSize)
+    @MainActor static let current = ReplayConfig(defaults: .standard, fontSize: Prefs.shared.fontSize, font: Prefs.shared.terminalFont)
 
-    init?(defaults d: UserDefaults, fontSize defaultSize: Double) {
+    init?(defaults d: UserDefaults, fontSize defaultSize: Double, font: FontChoice? = nil) {
         guard let p = d.string(forKey: Self.argument), !p.isEmpty else { return nil }
         path = p.hasPrefix("/") ? p
             : FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent(p).path
@@ -51,6 +53,7 @@ struct ReplayConfig {
         rate = ReplayRate(argument: d.string(forKey: "replayRate")) ?? .recorded
         delay = d.object(forKey: "replayDelay") != nil ? max(0, d.double(forKey: "replayDelay")) : 1
         fontSize = d.double(forKey: "replayFontSize") > 0 ? d.double(forKey: "replayFontSize") : defaultSize
+        if let font, case .ready(let found) = TerminalFace.find(font) { face = found }
     }
 }
 
@@ -120,7 +123,7 @@ final class ReplayView: UIView {
         let control = RexControl(address: "", client: ClientInfo(name: "replay", version: "0", label: "replay"))
         let stream = TerminalStream(control: control, sessionID: "replay", blockID: "replay")
         // Mirror: the host shows the grid the "server" has and never claims or resizes.
-        let host = TerminalHost(stream: stream, sizing: .mirror, fontSize: config.fontSize, theme: theme)
+        let host = TerminalHost(stream: stream, sizing: .mirror, face: config.face, fontSize: config.fontSize, theme: theme)
         stream.sink = nil
         host.frame = area
         addSubview(host)
@@ -182,7 +185,7 @@ final class ReplayView: UIView {
         // `-predict never`: no gate at all, which is the pane without predicted echo, to compare.
         let gate = UserDefaults.standard.string(forKey: "predict") == "never" ? nil : EchoGate()
         let stream = link.stream(control: control, sessionID: "replay", blockID: "replay", echoGate: gate)
-        let host = TerminalHost(stream: stream, sizing: .mirror, fontSize: config.fontSize, theme: theme)
+        let host = TerminalHost(stream: stream, sizing: .mirror, face: config.face, fontSize: config.fontSize, theme: theme)
         let player = EchoScriptPlayer(script: script, link: link, host: host)
         host.echoContext = { [weak player] in (agent: false, foreground: player?.foreground) }
         host.frame = area

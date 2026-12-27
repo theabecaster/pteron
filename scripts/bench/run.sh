@@ -4,7 +4,7 @@
 #
 #   scripts/bench/run.sh <simulator id> [--live <session label>] [--switch <session label>]
 #                        [--warm <session label>] [--runs N] [--only a,b] [--out <dir>] [--fresh]
-#                        [--skip-build]
+#                        [--skip-build] [--args "<launch arguments>"]
 #
 # Builds the app once (Release), then for every scenario and run launches it with
 # `-replay <file> -perfLog <name>`, waits for the result file in the app's Documents/perf and
@@ -19,6 +19,9 @@
 # Resumable: a run whose result file is already there is skipped, so after an interruption the
 # same command goes on where it stopped. --fresh deletes the old results first; use it after
 # changing the code.
+#
+# --args adds launch arguments to every replay run, to compare: --args "-terminalFont Menlo-Regular"
+# draws them in another font. The budgets are the same.
 #
 # --live <session label> also measures time to first frame on a real pane: 5 cold launches
 # with `-autoOpen <label> -sizing mirror`, after `seq 1 3000` in that session's pane.
@@ -53,10 +56,10 @@
 set -euo pipefail
 
 self=$0   # inside a function, $0 is the function's name
-usage() { sed -n '2,49p' "$self" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,52p' "$self" | sed 's/^# \{0,1\}//'; exit 2; }
 [[ $# -ge 1 ]] || usage
 sim=$1; shift
-live=""; switch=""; warm=""; runs=3; only=""; out=""; build=1; fresh=0
+live=""; switch=""; warm=""; runs=3; only=""; out=""; build=1; fresh=0; args=()
 while [[ $# -gt 0 ]]; do
   case $1 in
     --live) live=$2; shift 2 ;;
@@ -67,6 +70,7 @@ while [[ $# -gt 0 ]]; do
     --out) out=$2; shift 2 ;;
     --fresh) fresh=1; shift ;;
     --skip-build) build=0; shift ;;
+    --args) args=(${=2}); shift 2 ;;
     *) usage ;;
   esac
 done
@@ -195,7 +199,7 @@ warm_up() {
   file="$data/Documents/perf/$name.json"
   rm -f "$file"
   xcrun simctl launch "$sim" $bundle -perfLog $name -replay "$out/scenarios/unicode.vt" \
-    -replayCols $cols -replayRows $rows -replayRate max >/dev/null
+    -replayCols $cols -replayRows $rows -replayRate max $args >/dev/null
   until [[ -f $file ]] || (( waited >= 240 )); do sleep 0.25; (( waited += 1 )); done
   [[ -f $file ]] || echo "  warm-up: no result after 60 s, going on" >&2
   rm -f "$file"
@@ -206,7 +210,7 @@ for run in $(seq 1 $runs); do
     name=${s%%|*}; rest=${s#*|}; file=${rest%%|*}; extra=${rest#*|}
     [[ -z $only || ",$only," == *",$name,"* ]] || continue
     if [[ $name == unicode* && ! -f "$out/results/${name}__${run}.json" ]]; then warm_up; fi
-    run_one "${name}__${run}" 60 -replay "$out/scenarios/$file" -replayCols $cols -replayRows $rows ${=extra}
+    run_one "${name}__${run}" 60 -replay "$out/scenarios/$file" -replayCols $cols -replayRows $rows ${=extra} $args
   done
 done
 

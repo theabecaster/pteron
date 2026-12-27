@@ -62,6 +62,17 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     var sizing: SizingMode
     var fontSize: CGFloat
+    /// The font; nil for Meslo.
+    private(set) var face: TerminalFace?
+    /// The app still looks for the chosen font at launch (`TerminalFonts.waiting`). The pane opens
+    /// but asks for no size: the font decides it. It asks once this ends, whatever font there is.
+    var waitsForFont: Bool {
+        didSet {
+            guard oldValue, !waitsForFont else { return }
+            lastBounds = .zero
+            setNeedsLayout()
+        }
+    }
     var theme: TermTheme
     /// The tab's active pane. Only the active pane holds the keyboard: a pane that becomes
     /// active takes it (`reclaimKeyboard`), and one that stops being active gives it up and
@@ -472,13 +483,16 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private static let forcedStatus = UserDefaults.standard.string(forKey: "forceStatus").flatMap { $0.isEmpty ? nil : $0 }
     #endif
 
-    init(stream: TerminalStream, sizing: SizingMode, fontSize: CGFloat, theme: TermTheme, claim: FitClaim? = nil) {
+    init(stream: TerminalStream, sizing: SizingMode, face: TerminalFace? = nil, waitsForFont: Bool = false, fontSize: CGFloat,
+         theme: TermTheme, claim: FitClaim? = nil) {
         PerfProbe.active?.paneOpening()  // PERF: pane open, before the engine view is made
         self.stream = stream
         self.sizing = sizing
+        self.face = face
+        self.waitsForFont = waitsForFont
         self.fontSize = fontSize
         self.theme = theme
-        term = GhosttyTerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 240), fontSize: fontSize)
+        term = GhosttyTerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 240), face: face, fontSize: fontSize)
         keyBar = KeyBar()
         self.claim = claim ?? FitClaim(transport: AttachGatedFitTransport(stream: stream))
         super.init(frame: .zero)
@@ -1812,14 +1826,18 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         refreshBarHidesKeyboard()
     }
 
-    func setFontSize(_ s: CGFloat) {
-        guard abs(s - fontSize) > 0.01 else { return }
+    func setFontSize(_ s: CGFloat) { setFont(face: face, size: s) }
+
+    /// Font and size together: one new cell size, and at most one resize.
+    func setFont(face f: TerminalFace?, size s: CGFloat) {
+        guard f != face || abs(s - fontSize) > 0.01 else { return }
+        face = f
         fontSize = s
         // A new font ends find's hold: the grid that fits changes anyway.
         releaseFitHold(deferrable: false)
         // The server's grid at the new cell size. The terminal keeps its modes and its content;
         // fit mode then claims the grid that fits now and the program redraws itself.
-        term.setFont(size: s)
+        term.setFont(face: f, size: s)
         applyLocalGrid(serverSize.0, serverSize.1, force: true)
         positionTerm()
         lastBounds = .zero
@@ -2205,6 +2223,11 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             // this client. The fence holds input until both are done, and the screen holds
             // still until the resize has landed (`streamFence`, `streamResized`).
             if !started { startStream() }
+            guard !waitsForFont else {
+                // As for a claim on its way: the fence and the held screen stay until it is known.
+                stream.setClaimPending(true)
+                return
+            }
             let want = fitGrid()
             // A new size needs no redraw from the server: the terminal reflows as the server's
             // does (both are Ghostty), and the stream carries the resize.

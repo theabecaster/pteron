@@ -28,6 +28,8 @@ final class GhosttyTerminalView: UIView {
     let metalView = MetalView()
     private(set) var atlas: GhosttyGlyphAtlas
     private(set) var fontSize: CGFloat
+    /// The font; nil for Meslo.
+    private(set) var face: TerminalFace?
     private(set) var cols: Int
     private(set) var rows: Int
     private(set) var theme: TermTheme?
@@ -163,12 +165,13 @@ final class GhosttyTerminalView: UIView {
         return 3
     }()
 
-    init(frame: CGRect, fontSize: CGFloat, cols: Int = 80, rows: Int = 24) {
+    init(frame: CGRect, face: TerminalFace? = nil, fontSize: CGFloat, cols: Int = 80, rows: Int = 24) {
         self.fontSize = fontSize
+        self.face = face
         self.cols = cols
         self.rows = rows
         displayScale = UIScreen.main.scale
-        atlas = GhosttyGlyphAtlas.shared(pointSize: fontSize, scale: displayScale)
+        atlas = GhosttyGlyphAtlas.shared(face: face, pointSize: fontSize, scale: displayScale)
         core = GhosttyCore(cols: cols, rows: rows)
         renderer = GhosttyRenderer(core: core, atlas: atlas)
         super.init(frame: frame)
@@ -374,14 +377,16 @@ final class GhosttyTerminalView: UIView {
         engineDelegate?.engineGridChanged(cols: c, rows: r)
     }
 
-    func setFont(size: CGFloat) {
-        guard size != fontSize else { return }
+    /// Font and size in one change: one atlas, one new cell size.
+    func setFont(face: TerminalFace?, size: CGFloat) {
+        guard size != fontSize || face != self.face else { return }
         fontSize = size
+        self.face = face
         reloadAtlas()
     }
 
     private func reloadAtlas() {
-        atlas = GhosttyGlyphAtlas.shared(pointSize: fontSize, scale: displayScale)
+        atlas = GhosttyGlyphAtlas.shared(face: face, pointSize: fontSize, scale: displayScale)
         renderer.setAtlas(atlas)
         // Same grid, new cell pixel size. Terminal modes are untouched.
         core.resize(cols: cols, rows: rows, cellWidthPx: atlas.metrics.cellWidth, cellHeightPx: atlas.metrics.cellHeight)
