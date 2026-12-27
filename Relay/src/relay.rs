@@ -2054,7 +2054,7 @@ impl Relay {
             };
             if m.session_id != sid {
                 let there = PushMessage::compose(&before, &context(&s, b).await).stacked();
-                *m = PushMessage { sound: m.sound, collapse_id: m.collapse_id.take(), ..there };
+                *m = PushMessage { sound: m.sound, collapse_id: m.collapse_id.take(), hold_if_desk: m.hold_if_desk.take(), ..there };
             }
             let answer = agents(&s, &sid, &b.block_id).await;
             let (mut asked, waits) = self.known(intent);
@@ -2073,6 +2073,10 @@ impl Relay {
                 Err(_) => return None,
             };
             if asked.category == PushCategory::Done {
+                // Another agent of the pane waits, heard of or not: its question keeps its place.
+                if reports.iter().any(|rep| rep.question().is_some()) {
+                    return Some(false);
+                }
                 let rep = reports.iter().find(|rep| Some(&rep.record_id) == asked.record_id.as_ref());
                 if rep.is_some_and(|rep| Some(&rep.state) != asked.state.as_ref()) {
                     return Some(false);
@@ -6066,8 +6070,9 @@ mod tests {
     #[tokio::test]
     async fn a_finish_the_agent_left_while_rex_was_asked_goes_only_to_an_app_that_never_asked() {
         // The answer is newer than any event; an event comes before the answer; another agent of
-        // the pane asks something meanwhile, and that push must not be replaced by this one.
-        for how in ["answer", "event", "question"] {
+        // the pane asks something meanwhile, or waits already, and that push must not be replaced
+        // by this one.
+        for how in ["answer", "event", "question", "waiting"] {
             let (r, rex, seen, dir) = two_apps("finish-left", vec![canned(200, "{}")]).await;
             let done = record("claude", "done", "Built", 1);
             let working = record("claude", "working", "", 2);
@@ -6079,7 +6084,7 @@ mod tests {
             };
             rex.panes.lock().unwrap().insert("block:1".into(), there);
             match how {
-                "answer" => {}
+                "answer" | "waiting" => {}
                 "event" => *rex.on_read.lock().unwrap() = vec![rex.news("block:1", working)],
                 _ => {
                     let mut e = rex.news("block:1", asks);
