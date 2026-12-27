@@ -186,11 +186,10 @@ The agents widget can't reach Rex, so the app tells it what it knows through one
 
 ## Require Face ID
 
-Settings has one switch, on a page of its own that is named for what the device has (Require Touch
-ID, Optic ID or Passcode), off at first. With it on, the app shows nothing until iOS has checked
-who holds it. Turning it on or off takes the same check. iOS's own lock on an app (touch and hold
-its icon, Require Face ID) works too, but it leaves the widgets, the watch and the notifications
-as they are.
+Settings' top page has one switch, named for what the device has (Require Touch ID, Optic ID or
+Passcode), off at first. With it on, the app shows nothing until iOS has checked who holds it.
+Turning it on or off takes the same check. iOS's own lock on an app (touch and hold its icon,
+Require Face ID) works too, but it leaves the widgets, the watch and the notifications as they are.
 
 - **When.** `LockRules` (`State/AppLock.swift`, pure) has four states. A launch is `locked`.
   Leaving the front makes an open app `covered`, and a return within 60 s

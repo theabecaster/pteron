@@ -213,7 +213,7 @@ import UIKit
         field.becomeFirstResponder()
         model.lockCover.update()
         let cover = try #require(window.windowScene?.windows.compactMap { $0 as? LockWindow }.first { !$0.isHidden })
-        #expect(cover.windowLevel.rawValue > 10_000_000)
+        #expect(cover.windowLevel == LockWindow.level, "UIKit takes the level as it is")
         #expect(cover.isKeyWindow && cover.accessibilityViewIsModal)
         #expect(LockWindow.isUp && window.accessibilityElementsHidden)
         #expect(!(ScreenInspector.keyWindow is LockWindow))

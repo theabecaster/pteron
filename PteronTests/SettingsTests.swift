@@ -25,7 +25,7 @@ import UIKit
         let expected: [SettingsPage: [SettingsPage]] = [
             .main: [],
             .servers: [.servers], .appearance: [.appearance], .keyboard: [.keyboard],
-            .notifications: [.notifications], .lock: [.lock], .about: [.about],
+            .notifications: [.notifications], .about: [.about],
             .addServer: [.servers, .addServer],
             .darkTheme: [.appearance, .darkTheme], .lightTheme: [.appearance, .lightTheme],
             .acknowledgements: [.about, .acknowledgements],
@@ -38,7 +38,7 @@ import UIKit
         for page in SettingsPage.allCases {
             #expect(page.path == expected[page], "\(page)")
         }
-        #expect(SettingsPage.topLevel == [.servers, .appearance, .keyboard, .notifications, .lock, .about])
+        #expect(SettingsPage.topLevel == [.servers, .appearance, .keyboard, .notifications, .about])
         // Every page is reachable: on the top level, or under a row that is.
         for page in SettingsPage.allCases where page != .main {
             #expect(SettingsPage.topLevel.contains(page.path[0]), "\(page)")
@@ -118,7 +118,7 @@ import UIKit
     @Test func everyWayInLandsOnItsPage() async throws {
         let titles: [SettingsPage: String] = [
             .main: "Settings", .servers: "Computers", .appearance: "Appearance", .keyboard: "Keyboard",
-            .notifications: "Notifications", .lock: LockCopy.title(LockMethod.read()), .about: "About", .addServer: "Add Computer",
+            .notifications: "Notifications", .about: "About", .addServer: "Add Computer",
             .darkTheme: "Dark Theme", .lightTheme: "Light Theme", .acknowledgements: "Acknowledgements",
             .keyBarLayout: "Layout", .shortcutGroups: "Shortcut Groups", .charactersGroup: "Characters",
             .shortcutsGroup: "Shortcuts", .functionKeysGroup: "Function Keys",
@@ -137,9 +137,10 @@ import UIKit
     }
 
     /// The top level fits one screen, with nothing to scroll, on phone-sized windows at the
-    /// default text size, and at AX3 on an iPhone 17 Pro's. The folded Duo at AX3 may scroll. Each
-    /// case is a fixed window with a fixed safe area, so the simulator the tests run on doesn't
-    /// change the numbers.
+    /// default text size. One case may scroll: AX3 on an iPhone 17 Pro, whose list is 693 pt high.
+    /// With Require Face ID's switch and footer it needs 993 pt, and with one plain row in their
+    /// place still 701 pt, so nothing more fits there. Each case is a fixed window with a fixed
+    /// safe area, so the simulator the tests run on doesn't change the numbers.
     @Test func theTopLevelFitsOneScreen() async throws {
         struct Screen { let name: String; let size: CGSize; let safeArea: EdgeInsets }
         // The sheet starts under the status bar and the card above it.
@@ -148,11 +149,11 @@ import UIKit
         // The Duo's outer screen: the vertical bar's column on the right, nothing above.
         let folded = Screen(name: "folded Duo", size: CGSize(width: 466, height: 678),
                             safeArea: EdgeInsets(top: 0, leading: 0, bottom: 34, trailing: 84))
-        let cases: [(Screen, UIContentSizeCategory)] = [
-            (iPhone17Pro, .large), (iPhone17Pro, .accessibilityExtraLarge), (folded, .large),
+        let cases: [(screen: Screen, size: UIContentSizeCategory, mayScroll: Bool)] = [
+            (iPhone17Pro, .large, false), (iPhone17Pro, .accessibilityExtraLarge, true), (folded, .large, false),
         ]
         var needed: [CGFloat] = []
-        for (screen, size) in cases {
+        for (screen, size, mayScroll) in cases {
             let m = try model(servers: 3)
             let window = Hosted.window(SettingsView().environment(m).environment(m.prefs), size: screen.size,
                                        category: size, safeArea: screen.safeArea)
@@ -160,7 +161,7 @@ import UIKit
             let list = try await Hosted.eventually { Hosted.views(UICollectionView.self, in: window).first { $0.contentSize.height > 0 } }
             _ = await Hosted.settle { false }
             let height = list.contentSize.height + list.adjustedContentInset.top + list.adjustedContentInset.bottom
-            #expect(height <= list.bounds.height, "\(screen.name), \(size.rawValue): \(height) pt in \(list.bounds.height) pt")
+            #expect(height <= list.bounds.height || mayScroll, "\(screen.name), \(size.rawValue): \(height) pt in \(list.bounds.height) pt")
             needed.append(height)
         }
         #expect(needed[1] > needed[0] + 100, "AX3 took effect: \(needed)")

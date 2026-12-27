@@ -4,12 +4,12 @@ import SwiftUI
 /// under one of them: Keyboard's key bar pages two levels deep at most.
 enum SettingsPage: String, Hashable, CaseIterable {
     case main
-    case servers, appearance, keyboard, notifications, lock, about
+    case servers, appearance, keyboard, notifications, about
     case addServer, darkTheme, lightTheme, acknowledgements
     case keyBarLayout, shortcutGroups, charactersGroup, shortcutsGroup, functionKeysGroup
 
     /// The top level's rows, in order.
-    static let topLevel: [SettingsPage] = [.servers, .appearance, .keyboard, .notifications, .lock, .about]
+    static let topLevel: [SettingsPage] = [.servers, .appearance, .keyboard, .notifications, .about]
 
     /// The top-level page this one opens from; nil for the top level and its own rows.
     var parent: SettingsPage? {
@@ -135,7 +135,6 @@ struct SettingsView: View {
                     case .appearance: AppearancePage(theme: theme)
                     case .keyboard: KeyboardPage(theme: theme)
                     case .notifications: NotificationsPage(theme: theme)
-                    case .lock: LockPage(theme: theme)
                     case .about: AboutPage(theme: theme)
                     case .addServer: AddServerView(theme: theme)
                     case .darkTheme: ThemePicker(title: "Dark Theme", selection: $p.darkThemeID, dark: true, theme: theme)
@@ -193,9 +192,10 @@ struct SettingsTopLevel: View {
                 row(.keyboard, "Keyboard", "keyboard", value: SettingsSummary.keyboard(prefs.keyBarSetup))
                 row(.notifications, "Notifications", "bell",
                     value: SettingsSummary.notifications(on: model.push.master.switchOn))
-                LockRow()
             }
             .settingsRows(theme)
+
+            LockSection(theme: theme)
 
             Section {
                 row(.about, "About", "info.circle", value: nil)
