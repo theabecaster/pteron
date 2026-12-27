@@ -1099,7 +1099,7 @@ secret for this Beacon (`POST /v1/devices/{id}/secrets`). Then it gives that sec
 - `paused`: optional boolean. `true` registers the phone paused and `false` resumed (step 5).
   Left out, a registration with the secret Beacon already holds for this phone keeps the
   value it has, and any other (a first one, or a new secret) is resumed.
-- `private` (from 0.11.0): optional boolean. `true` keeps names and words out of the phone's
+- `private` (from 0.12.0): optional boolean. `true` keeps names and words out of the phone's
   notifications and `false` puts them in (step 5). Left out, it stays as it is, also with a new
   secret and after the registration was gone (`410`, `unregister_push`, `forget`), for the
   identity that had registered the phone. A phone Beacon never knew as private gets the words.
@@ -1158,7 +1158,7 @@ whole, secret included, so resuming needs nothing from the gateway. The value is
 `helper_status` reports the value as `paused`.
 
 A phone that keeps what its notifications say to itself asks for that with
-`action: "set_push_private"` (from 0.11.0), `args: {"private": true}`, and `{"private": false}` to
+`action: "set_push_private"` (from 0.12.0), `args: {"private": true}`, and `{"private": false}` to
 get the words back. Result `{"private": true|false, "registered": true}`, for the same callers and
 with the same errors as `set_push_paused`. It is kept per phone in `private_phones.json`. After
 `not_saved` the phone gets no words until it could be saved. From then on
@@ -1227,11 +1227,11 @@ It is not in `status.json`.
 A Beacon that does not send the field can't read changes. Nothing is run to find out, and it says
 nothing about a pane. It is false on Windows, where the tests of step 10 have not run yet.
 
-`private` (from 0.11.0) is whether the caller's phone gets notifications without names and words
+`private` (from 0.12.0) is whether the caller's phone gets notifications without names and words
 (step 5); false when it has no registration. A Beacon that does not send the field can't leave
 them out.
 
-`keep_awake` and `load` (from 0.11.0) are only for a caller whose identity has a phone registered
+`keep_awake` and `load` (from 0.12.0) are only for a caller whose identity has a phone registered
 on this Beacon, paused or not, and only through a Rex server Beacon reaches on this computer
 (a socket or a pipe, not an address). Everyone else gets the answer without them. `keep_awake` is step 11.
 `load.busy` is whether the computer is short of processor or memory, read at that moment:
@@ -1866,7 +1866,7 @@ names counts only when its file is inside the repository.
 What is kept: nothing. The log says which action was asked and how it ended, never a path, a
 branch or a line. The answer goes to the phone over the Rex connection, not through the gateway.
 
-### 11. Keep the computer awake while agents work (`set_keep_awake`, from 0.11.0)
+### 11. Keep the computer awake while agents work (`set_keep_awake`, from 0.12.0)
 
 `action: "set_keep_awake"`, `args: {"on": true}`, and `{"on": false}` to stop. Result
 `{"on": true|false}`. It is one switch for the computer, off at first. Anyone whose identity has a

@@ -666,7 +666,7 @@ The app's side:
 7. It pauses and resumes with `set_push_paused {paused}`. The helper keeps the registration and
    sends a paused phone nothing; `helper_status` reports `paused`, and `send_test` answers the
    error `paused`. `unregister_push {device_id}` is sent before the helper is removed, and to a
-   helper without `set_push_paused` in place of a pause. From Beacon 0.11.0, `set_push_private
+   helper without `set_push_paused` in place of a pause. From Beacon 0.12.0, `set_push_private
    {private}` (or `private` in `register_push`) keeps names and words out of every push to this
    phone; `helper_status` reports `private`, and a helper without that field can't do it.
 8. `helper_status` reports `version`, `can_update` and `updating`; `update_helper` starts an
