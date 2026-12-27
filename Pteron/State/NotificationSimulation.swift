@@ -55,8 +55,6 @@ struct NotificationSimulation: Equatable {
         // On Beacon before the newest, by the simulated release list.
         ("update-available", { ComputerFacts(name: $0, version: "0.3.0") }),
         ("off", { ComputerFacts(name: $0, choice: false) }),
-        // Off, and this phone may read agents' answers there all the same.
-        ("agent-access", { ComputerFacts(name: $0, choice: false, readsAnswers: true) }),
         ("offline", { ComputerFacts(name: $0, online: false) }),
         // Turned off while it could not be reached: its Beacon hears of it when it is back.
         ("turns-off", { ComputerFacts(name: $0, choice: false, online: false, pauseWaits: true) }),
@@ -83,6 +81,8 @@ struct NotificationSimulation: Equatable {
         ("updating", { ComputerFacts(name: $0, tooOld: true, updating: true) }),
         ("test-sent", { ComputerFacts(name: $0, test: .sent) }),
         ("test-failed", { ComputerFacts(name: $0, test: .failed("Wait a few seconds")) }),
+        // Off, and this phone may read agents' answers there all the same.
+        ("agent-access", { ComputerFacts(name: $0, choice: false, readsAnswers: true) }),
     ]
 
     /// The moment the `limit` state's wait is counted from: noon in UTC, so an hour's wait

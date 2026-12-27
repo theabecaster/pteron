@@ -781,7 +781,7 @@ struct NotificationStatusTests {
     // MARK: Screenshots
 
     @Test func everySimulatedStateHasAName() throws {
-        #expect(NotificationSimulation.names.count == 6 + 24 + 2 + 4)
+        #expect(NotificationSimulation.names.count == 6 + 25 + 2 + 5)
         #expect(Set(NotificationSimulation.names).count == NotificationSimulation.names.count)
         for name in NotificationSimulation.names {
             let s = try #require(NotificationSimulation(name: name))

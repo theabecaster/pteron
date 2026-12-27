@@ -12,7 +12,7 @@ enum AnswerCopy {
     static let cut = "This answer is long, and its end is left out here. The pane has all of it."
     static let busy = "Another answer is being read. Try again in a moment."
     static let notNext = "This agent's next answer can be shown here, once it has finished. The one it gave before now is in its pane."
-    static let ask = "Pteron can show an agent's last answer as plain text. Beacon reads it on this computer only when you ask, and doesn't keep it."
+    static let ask = "\(Brand.appName) can show an agent's last answer as plain text. Beacon reads it on this computer only when you ask, and doesn't keep it."
 
     static func askTitle(_ computer: String) -> String { "Read Answers From \(computer)?" }
     static func lost(_ computer: String) -> String { "Couldn't read the answer from \(computer)." }

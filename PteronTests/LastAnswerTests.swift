@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import GlanceModel
 import RexKit
 import SwiftUI
 import Testing
@@ -252,7 +253,9 @@ struct LastAnswerTests {
         switch which {
         case "one": push.setComputer(studio, on: false)
         case "all": push.setMaster(on: false)
-        default: phone.permission = .denied
+        default:
+            phone.permission = .denied
+            await push.refresh()
         }
         await w.quiet()
         #expect(beacon.paused == (which != "iOS"))
@@ -612,7 +615,7 @@ struct LastAnswerTests {
 
     @Test func onWindowsItGoesOnlyIntoTheBeaconThatAsked() async {
         let shell: JSONObject = ["pid": 7, "name": "powershell.exe", "path": #"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"#]
-        let beacon: JSONObject = ["pid": 8, "name": "rex-duo-helper.exe", "path": #"C:\Users\sam\AppData\Local\Programs\Pteron Beacon\rex-duo-helper.exe"#]
+        let beacon: JSONObject = ["pid": 8, "name": "rex-duo-helper.exe", "path": #"C:\Users\sam\AppData\Local\Programs\\#(Brand.beaconName)\rex-duo-helper.exe"#]
         func tab(owner: Int?) -> Tab {
             let tab = Tab()
             tab.record = Tab.request
@@ -637,7 +640,7 @@ struct LastAnswerTests {
         #expect(AllowCommand.unix(script: script) == ["/bin/sh", "-c", script, "rexduo-setup"])
         #expect(script.contains("allow-agents --setup-nonce-file"))
         let windows = AllowCommand.windowsText
-        #expect(windows.contains(#"'Programs\Pteron Beacon\rex-duo-helper.exe'"#) && windows.contains("allow-agents --setup-nonce-console"))
+        #expect(windows.contains(#"'Programs\\#(Brand.beaconName)\rex-duo-helper.exe'"#) && windows.contains("allow-agents --setup-nonce-console"))
         #expect(windows.utf8.allSatisfy { $0 < 0x80 })
     }
 
