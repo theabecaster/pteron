@@ -5281,7 +5281,8 @@ mod tests {
         viewed: Mutex<Option<String>>,
         /// The phone, while it is connected.
         phone: AtomicBool,
-        /// Events that go out right before the answer to the next read of a pane.
+        /// Events that go out right before the answer to the next read of a pane. A pane whose
+        /// status they tell is there from then on.
         on_read: Mutex<Vec<Value>>,
         /// So many of the next reads of a pane bring an error.
         failing: std::sync::atomic::AtomicUsize,
@@ -5360,6 +5361,11 @@ mod tests {
                             if method.ends_with("program_status") {
                                 let first = std::mem::take(&mut *self.on_read.lock().unwrap());
                                 for e in first {
+                                    let told = &e["payload"]["event"]["payload"];
+                                    if told.str("name") == Some("program_status_changed") {
+                                        let pane = told.str("block_id").unwrap().to_string();
+                                        self.panes.lock().unwrap().entry(pane).or_insert_with(|| vec![told["payload"]["record"].clone()]);
+                                    }
                                     let _ = sink.send(Message::text(json!({"type": "event", "payload": e}).to_string())).await;
                                 }
                                 if self.cut.swap(false, Ordering::SeqCst) {
@@ -5628,19 +5634,21 @@ mod tests {
         let mut again = rex.set("block:1", "blocked", "Which database?");
         again["kind"] = json!("permission");
         rex.panes.lock().unwrap().insert("block:1".into(), vec![again]);
-        // The catch-up can't end before the question's cap does.
-        *rex.silent.lock().unwrap() = Some(("session.view", "session:2"));
+        // The catch-up gets no answer for the pane before the question's cap ends.
+        *rex.silent.lock().unwrap() = Some((STATUS, "block:1"));
         let r = started(&dir, &at, &base);
         tokio::spawn(r.clone().run_server(r.servers[0].clone()));
-        assert!(until(|| home_of(&r, "block:1").is_some() && !rex.unanswered.lock().unwrap().is_empty()).await);
+        assert!(until(|| !rex.unanswered.lock().unwrap().is_empty()).await);
+        *rex.silent.lock().unwrap() = None;
         r.release(Some(SendKind::Cap)).await;
         assert_eq!((held(&r), sent(&seen)), (1, 0), "not known yet which question this is");
-        rex.resume();
+        // Connected anew, it is read.
+        r.servers[0].conn.close(CloseCode::Away);
         assert_eq!(requests(&seen, 1).await, 1);
-        assert!(until(|| r.servers[0].st.lock().unwrap().checked).await);
         r.release(Some(SendKind::Cap)).await;
+        assert!(until(|| held(&r) == 0).await);
         a_moment().await;
-        assert_eq!((held(&r), sent(&seen)), (0, 1));
+        assert_eq!(sent(&seen), 1);
         assert_eq!(bodies(&seen)[0]["payload"]["fp"], crate::policy::fingerprint("blocked", Some("permission"), Some("Which database?")));
         stopped(r).await;
         std::fs::remove_dir_all(dir).unwrap();
@@ -5654,20 +5662,23 @@ mod tests {
         let r = beacon(&dir, &at, &base).await;
         rex.report("block:1", "blocked", "Which database?");
         assert!(until(|| held(&r) == 1).await);
-        *rex.broken.lock().unwrap() = Some(("session.view", "session:2"));
+        *rex.silent.lock().unwrap() = Some(("session.view", "session:2"));
         rex.put("block:1", "session:2");
         rex.says("session:1", "block_closed", "block:1");
-        tokio::time::sleep(MOVE_WAIT + Duration::from_millis(300)).await;
         // The old session's word comes when Rex was asked already, without an answer.
+        assert!(until(|| !rex.unanswered.lock().unwrap().is_empty()).await);
         rex.event(rex.removed("block:1"));
+        assert!(until(|| r.servers[0].st.lock().unwrap().status_removed_at.contains_key("block:1")).await);
         a_moment().await;
         assert_eq!((held(&r), closing(&r, "block:1")), (1, true));
         rex.says("session:2", "block_created", "block:1");
         assert!(until(|| home_of(&r, "block:1").as_deref() == Some("session:2")).await);
+        rex.resume();
         r.holds.lock().unwrap().no_wait("a1b2c3d4");
         assert_eq!(requests(&seen, 2).await, 2);
+        assert!(until(|| held(&r) == 0).await);
         a_moment().await;
-        assert_eq!((held(&r), sessions(&seen)), (0, vec!["session:1".to_string(), "session:2".to_string()]));
+        assert_eq!(sessions(&seen), ["session:1", "session:2"]);
         stopped(r).await;
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -6780,7 +6791,6 @@ mod tests {
         };
         *rex.on_read.lock().unwrap() = vec![report("block:1", json!({"id": "one", "state": "working", "app": "claude"})), report("block:9", ask("new"))];
         let r = beacon(&dir, &at, &base).await;
-        rex.panes.lock().unwrap().insert("block:9".into(), vec![ask("new")]);
         assert_eq!(requests(&seen, 2).await, 2);
         a_moment().await;
         let mut words: Vec<String> = bodies(&seen).iter().map(|b| b["payload"]["aps"]["alert"]["body"].as_str().unwrap().to_string()).collect();
