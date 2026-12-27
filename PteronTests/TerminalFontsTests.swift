@@ -138,7 +138,8 @@ final class TerminalFontsTests: XCTestCase {
         fonts.has = ["Menlo-Regular": ready(menlo)]
         let t = TerminalFonts(prefs: p, look: fonts.look)
         fonts.held = true
-        async let picked = t.choose(menlo)
+        let choice = menlo
+        async let picked = t.choose(choice)
         let asked = await eventually { fonts.asked == ["Menlo-Regular"] }
         XCTAssertTrue(asked)
         fonts.has = [:]
