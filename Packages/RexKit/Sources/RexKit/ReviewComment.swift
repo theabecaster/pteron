@@ -148,25 +148,3 @@ public enum ReviewMessage {
         return out.joined(separator: "\n")
     }
 }
-
-/// Text from a file, with the characters nobody would see made visible.
-public enum VisibleText {
-    /// Control characters, direction marks, invisible characters and line separators become U+FFFD:
-    /// they could hide text, or make a line read otherwise than the computer reads it. Tabs stay,
-    /// and so do the joiners emoji and some scripts are written with.
-    public static func clean(_ text: String, keepsNewlines: Bool = false) -> String {
-        func hides(_ s: Unicode.Scalar) -> Bool {
-            switch s.value {
-            case 0x09: false
-            case 0x0a: !keepsNewlines
-            case 0..<0x20, 0x7f..<0xa0, 0xad, 0x61c, 0x180e, 0x200b, 0x200e, 0x200f, 0x2028...0x202e, 0x2060...0x206f,
-                 0xfeff, 0xfff9...0xfffb, 0xe0000...0xe007f: true
-            default: false
-            }
-        }
-        guard text.unicodeScalars.contains(where: hides) else { return text }
-        var out = String.UnicodeScalarView()
-        for s in text.unicodeScalars { out.append(hides(s) ? "\u{FFFD}" : s) }
-        return String(out)
-    }
-}
