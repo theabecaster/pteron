@@ -987,6 +987,8 @@ and paths stay as typed. Only a tap on ✎ opens it.
   draft, kept in memory while the app runs in `TerminalHostPool`, so a parked or evicted pane
   keeps it. A draft stays with its pane's session or computer; a pane closing or a connection
   dropping does nothing to it.
+- **New Task** puts its message here until the agent has it ([new-task.md](new-task.md)): the draft
+  then goes, unless it was edited, and never while compose is open (`ComposeSlot.wasDelivered`).
 - **Closing.** A send, ✎ again, or the handle dragged down. The handle is a 30 pt strip across the
   card's top (the compact card too), under the field's top edge but not under + or ↑
   (`ComposeDrag`). A drag starting there that goes down more than sideways is the handle's,

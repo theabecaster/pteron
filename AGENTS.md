@@ -86,7 +86,8 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   notice for a link a program asks to open, decided by `State/LinkCenter`, and the in-app page of a
   sign-in that comes back to the computer; docs/terminal.md, Links a program opens), GoTo (Go to
   Anything, Change Session and the command palette, and the questions of actions the phone ran;
-  docs/goto.md).
+  docs/goto.md), NewTask (a folder, an agent and a first message, started in a new tab;
+  docs/new-task.md).
 - `Pteron/App`: entry point, `RootView` (sidebar and tab for the window and the fold), launch
   transition.
 - `Pteron/DesignSystem`: terminal themes, chrome colors derived from them, fonts, glass, the
@@ -256,6 +257,8 @@ is for users. Read the one for the area you touch:
 - [docs/selection.md](docs/selection.md): touch selection (loupe, handles, haptics).
 - [docs/goto.md](docs/goto.md): the palette (Go to Anything, Change Session, commands), its
   ranking, the keyboard hold, and questions from the phone's own runs.
+- [docs/new-task.md](docs/new-task.md): New Task: how each agent is started, where its message is
+  until the agent has it.
 - [docs/terminal-checklist.md](docs/terminal-checklist.md): what the terminal must do, the test for
   each row, and the manual device scripts.
 - [docs/duo-layout.md](docs/duo-layout.md): sidebar, postures and the Duo's vertical bar.

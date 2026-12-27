@@ -214,6 +214,12 @@ it works as any other.
   and moves nothing.
 - It shows only where the computer moves tabs and has another session.
 
+## New Task
+
+"New Task…" opens the sheet of [new-task.md](new-task.md), with a tab on screen or without. It is
+the app's own action, `client.tab.new_task`, listed after New Tab, and shows only while a connected
+computer can start a task.
+
 ## Undo Close
 
 The Mac's Undo Close (`session.undo_close`, ⇧⌘T): the server's `client.undo_close` (revision

@@ -5,7 +5,7 @@ import Foundation
 /// rows by group in this order, and each group in this order (`GoToCommands`).
 ///
 /// Every Mac action is here, those the phone doesn't run too, so the order of the ones it runs
-/// never depends on which they are. The app's own: Show All Tabs after Go to Tab, Clear and Reset
+/// never depends on which they are. The app's own: New Task after New Tab, Show All Tabs after Go to Tab, Clear and Reset
 /// Terminal at the end of Pane (Rex lists them under Pane as the terminal's actions), Jump to
 /// Waiting after the agents' toggle.
 enum MacPalette {
@@ -22,7 +22,7 @@ enum MacPalette {
                      "session.collapse", "session.expand", "session.collapse_others"]),
         ("Computer", ["client.host.switch", "client.host.add", "client.host.remove", "client.host.disconnect",
                   "client.host.connect", "client.host.forward_port"]),
-        ("Tab", ["client.tab.new", "client.tab.close", "client.tab.close_others", "client.tab.rename", "client.tab.next",
+        ("Tab", ["client.tab.new", "client.tab.new_task", "client.tab.close", "client.tab.close_others", "client.tab.rename", "client.tab.next",
                  "client.tab.previous", "client.tab.goto", "client.tab.overview", "client.tab.move",
                  "client.tab.move.backward", "client.tab.move.forward", "client.tab.move_to_session",
                  "client.tab.move_to_new_window",

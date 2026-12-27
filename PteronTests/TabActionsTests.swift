@@ -123,8 +123,8 @@ struct TabActionsTests {
     }
 
     @Test func theMenusAreAsTheyWere() {
-        #expect(TabActions.paneMenuFirstSection == [.splitRight, .splitDown, .newTab, .allTabs])
-        #expect(TabActions.titleMenu == [.allTabs, .goTo, .newTab, .rename])
+        #expect(TabActions.paneMenuFirstSection == [.splitRight, .splitDown, .newTab, .newTask, .allTabs])
+        #expect(TabActions.titleMenu == [.allTabs, .goTo, .newTab, .newTask, .rename])
         #expect(TabAction.allTabs.symbol == "square.on.square")
         #expect(TabAction.paneActions.symbol == "square.split.2x2")
         #expect(TabAction.hideKeyboard.symbol == "keyboard.chevron.compact.down")

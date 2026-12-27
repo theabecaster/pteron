@@ -108,6 +108,10 @@ Sessions are what people look for, so their names are full contrast and semibold
   `AppModel.showAgents()`): the same rows, order, swipe actions and empty state, a title and
   Done. Tapping an agent opens its pane and closes the sheet. Sidebar mode never opens it.
 
+- The empty list has New Task… under its text, and a long press on the bottom `+` lists it with New
+  Session, where a connected computer can start one ([new-task.md](new-task.md)). In the sheet, the
+  Agents list closes before New Task opens.
+
 ## Ports
 
 A machine's web ports, the ports programs in its panes listen on, open from its header: a

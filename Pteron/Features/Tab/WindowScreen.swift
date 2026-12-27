@@ -990,7 +990,7 @@ struct WindowScreen: View {
         case .minimizeAllFloats: minimizeAllFloats()
         case .goTo(let scope): openGoTo(scope, w)
         case .newSession, .toggleSidebar, .toggleAgents, .jumpToWaiting, .fontBigger, .fontSmaller, .fontReset, .settings,
-             .nextSession, .previousSession, .renameSession, .closeSession, .closeOtherTabs, .addComputer,
+             .nextSession, .previousSession, .renameSession, .closeSession, .closeOtherTabs, .addComputer, .newTask,
              .navigateBack, .navigateForward, .undoClose: break
         }
     }
@@ -1186,7 +1186,11 @@ struct WindowScreen: View {
             Section {
                 // All Tabs among them: it is here while Hide Keyboard has its place in the bar.
                 ForEach(TabActions.paneMenuFirstSection, id: \.self) { a in
-                    Button { runFirstSection(a) } label: { Label(a.title, systemImage: a.symbol) }
+                    if a == .newTask {
+                        NewTaskMenuItem()
+                    } else {
+                        Button { runFirstSection(a) } label: { Label(a.title, systemImage: a.symbol) }
+                    }
                 }
             }
             Section {

@@ -45,6 +45,7 @@ private struct AgentToasts: ViewModifier {
                 // A push tapped while a sheet was up: close it so the pane shows.
                 model.showSettings = false
                 model.agentsShown = false
+                model.closeNewTask()
                 ScreenInspector.dismissModals()
             }
             // The board takes the screen: a waiting toast already up goes, a notice toast waits

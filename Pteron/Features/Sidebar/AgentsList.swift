@@ -13,6 +13,8 @@ struct AgentsList: View {
     @Environment(AppModel.self) private var model
     let theme: TermTheme
     var onSelect: (Selection) -> Void
+    /// Opens New Task. Nil: over the app as it is; the Agents sheet closes itself first.
+    var onNewTask: (() -> Void)?
     @State private var actions = SidebarActions()
     @ScaledMetric(relativeTo: .headline) private var machineGapScaled: CGFloat = 18
     private var machineGap: CGFloat { min(machineGapScaled, 30) }
@@ -66,6 +68,15 @@ struct AgentsList: View {
                     .padding(.horizontal, SidebarMetrics.pad)
                     .padding(.vertical, 12)
                     .modifier(SidebarRowStyle(theme: theme))
+                if model.startsTasks {
+                    Button(TabAction.newTask.title) { if let onNewTask { onNewTask() } else { model.perform(.newTask) } }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(theme.accent)
+                        .buttonStyle(.plain)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .padding(.horizontal, SidebarMetrics.pad)
+                        .modifier(SidebarRowStyle(theme: theme))
+                }
             }
         }
         .listStyle(.plain)

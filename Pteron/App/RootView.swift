@@ -53,6 +53,8 @@ struct RootView: View {
     @State private var tabUnderDrawer: Selection?
     /// What a row of the ports sheet opens, held until the sheet has gone.
     @State private var portsWait = DismissalWait()
+    /// The same for the Agents sheet's New Task.
+    @State private var agentsWait = DismissalWait()
     #if DEBUG
     @State private var simIndex = 0
     @State private var simKeyboard: CGFloat = 0
@@ -95,8 +97,15 @@ struct RootView: View {
                 SettingsView().environment(model)
             }
             .sheet(isPresented: Binding(get: { model.agentsShown }, set: { model.agentsShown = $0 }),
-                   onDismiss: { model.helperSetup.presentPending() }) {
-                AgentsSheet().environment(model)
+                   onDismiss: {
+                       agentsWait.dismissed()
+                       model.helperSetup.presentPending()
+                   }) {
+                AgentsSheet(wait: agentsWait).environment(model)
+            }
+            .sheet(item: Binding(get: { model.newTask }, set: { if $0 == nil { model.closeNewTask() } }),
+                   onDismiss: { model.helperSetup.presentPending() }) { task in
+                NewTaskSheet(task: task).environment(model)
             }
             .sheet(isPresented: Binding(get: { model.portsShown != nil }, set: { if !$0 { model.portsShown = nil } }),
                    onDismiss: {
@@ -109,6 +118,7 @@ struct RootView: View {
             }
             #if DEBUG
             .modifier(PortsSheetAtLaunch())
+            .modifier(NewTaskAtLaunch())
             #endif
             .helperSetupCover(model: model)
             .pairingCover(isPresented: Binding(get: { model.showPairing }, set: { model.showPairing = $0 }), model: model) {
@@ -518,6 +528,7 @@ struct RootView: View {
             Haptic.tap()
             sidebar.resolve(inline: inline)
             _ = sidebar.perform(r.command)
+        case .newTask: model.showNewTask()
         case .jumpToWaiting: jumpToWaiting()
         case .undoClose:
             guard model.undoCloseServer != nil else { Haptic.bump(); return }

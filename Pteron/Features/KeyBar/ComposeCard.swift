@@ -319,9 +319,10 @@ private final class ComposeHandle: UIView {
     }
 }
 
-/// Compose's text field: a plain text view, with ⌘Return to send from a hardware keyboard.
+/// Compose's text field, and New Task's: a plain text view, with ⌘Return to send from a hardware
+/// keyboard.
 @MainActor
-final class ComposeField: UITextView {
+class ComposeField: UITextView {
     var onCommandReturn: (() -> Void)?
 
     override var keyCommands: [UIKeyCommand]? {

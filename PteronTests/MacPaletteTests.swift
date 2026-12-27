@@ -70,6 +70,8 @@ struct MacPaletteTests {
         #expect(command("session.close") == .closeSession)
         #expect(command("client.tab.close_others") == .closeOtherTabs)
         #expect(command("client.host.add") == .addComputer)
+        #expect(command("client.tab.new_task") == .newTask)
+        #expect(!RexCommand.newTask.isWindowCommand, "it opens with no tab on screen")
         // The session ones and Add Computer run app-wide; the splits on the tab on screen.
         #expect(!RexCommand.nextSession.isWindowCommand && !RexCommand.closeOtherTabs.isWindowCommand)
         #expect(RexCommand.splitLeft.isWindowCommand)
