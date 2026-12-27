@@ -1,4 +1,5 @@
 import Foundation
+import GlanceModel
 import Network
 
 /// A file ready to send: a copy in the app's temporary folder, under the name the server gets.

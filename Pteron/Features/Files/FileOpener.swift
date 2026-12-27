@@ -1,4 +1,5 @@
 import CryptoKit
+import GlanceModel
 import QuickLook
 import UIKit
 import RexKit

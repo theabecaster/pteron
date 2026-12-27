@@ -1,58 +1,12 @@
 import Foundation
+import GlanceModel
 import RexKit
 import UniformTypeIdentifiers
 
 // The pure rules of sending files to a pane: the names files get, where the menu says they go,
 // and what Paste does with what is on the clipboard. Tested in FileRulesTests.
 
-/// File names as they reach the server, which types them into the pane inside a path.
-enum UploadName {
-    /// The longest name sent, in UTF-8 bytes. The server's own limit is 255; it cuts longer ones.
-    static let maxBytes = 200
-    /// An extension longer than this isn't kept whole when a name is cut.
-    static let maxExtensionBytes = 16
-
-    /// One path component: the last one of `raw`, NFC normalized, without control characters, with
-    /// spaces at either end trimmed, at most `maxBytes` with its extension kept. A name that is
-    /// left empty, or is `.` or `..`, becomes `fallback`.
-    static func sanitize(_ raw: String, fallback: String = "File") -> String {
-        let last = raw.split(separator: "/", omittingEmptySubsequences: true).last.map(String.init) ?? ""
-        let clean = String(String.UnicodeScalarView(last.unicodeScalars.filter { !isControl($0) }))
-            .precomposedStringWithCanonicalMapping
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty, clean != ".", clean != ".." else { return fallback }
-        return cut(clean)
-    }
-
-    /// Control characters (C0, DEL, C1), the bidi embeddings, overrides and isolates that can make
-    /// a name read in another order (U+202A–202E, U+2066–2069), and the zero-width space. The
-    /// zero-width joiner and non-joiner stay: scripts such as Persian and Hindi and emoji need them.
-    static func isControl(_ s: Unicode.Scalar) -> Bool {
-        if s.properties.generalCategory == .control { return true }
-        switch s.value {
-        case 0x202A...0x202E, 0x2066...0x2069, 0x200B: return true
-        default: return false
-        }
-    }
-
-    /// `name` cut to `maxBytes`, keeping its extension, never inside a character.
-    static func cut(_ name: String) -> String {
-        guard name.utf8.count > maxBytes else { return name }
-        let ext = (name as NSString).pathExtension
-        let keep = !ext.isEmpty && ext.utf8.count <= maxExtensionBytes && ext.utf8.count < name.utf8.count - 1
-        let suffix = keep ? "." + ext : ""
-        let base = keep ? String(name.dropLast(suffix.count)) : name
-        var out = ""
-        var bytes = 0
-        for ch in base {
-            let n = String(ch).utf8.count
-            if bytes + n + suffix.utf8.count > maxBytes { break }
-            out.append(ch)
-            bytes += n
-        }
-        return out + suffix
-    }
-
+extension UploadName {
     /// `name` with its extension replaced by `ext`, as when a HEIC photo goes as a JPEG.
     static func withExtension(_ name: String, _ ext: String) -> String {
         let base = (name as NSString).deletingPathExtension

@@ -1335,8 +1335,9 @@ and the file browser lists the folders of the pane's computer. Wire rules:
 - **Where files land**: the server's uploads folder, readable by the shell and any agent in the
   pane, deleted when the pane closes (rex-protocol.md, Files, Landing folder).
 - **Names** (`UploadName`). One path component, NFC, at most 200 bytes with the extension kept,
-  without control characters, bidi embeddings, overrides and isolates (U+202A–202E,
-  U+2066–2069) or the zero-width space. The zero-width joiner and non-joiner stay (emoji,
+  without control characters, line separators, or characters that show nothing or turn the reading
+  order (bidi marks, embeddings, overrides and isolates, the zero-width space). The share sheet
+  shows and keeps the same names. The zero-width joiner and non-joiner stay (emoji,
   Persian). A nameless photo gets `Photo 2026-11-17 17.31.jpg`, a pasted image `Pasted Image …`.
 - **Photos** (`ImagePrep`): fixed values for the agents that read them (Claude Code, Codex: JPEG,
   PNG, GIF, WebP, no HEIC) and for the tunnel. Photos, camera, pastes and drops are prepared
