@@ -220,7 +220,8 @@ extension TerminalHost {
         // Its files are on the computer, now and not only when ↑ was drawn.
         guard draft.files.isEmpty || files?.drafts.isReady(draft.files) == true else { return showDraft() }
         // What the person sees in front as they tap.
-        let seen = files?.programShown, note = SentNote(draft.text, messages)
+        let seen = files?.programShown
+        let note = SentNote(draft.text, messages, bracketedPaste: term.core.input.modes.bracketedPaste)
         guard let text = files?.message(draft) ?? (draft.files.isEmpty ? draft.text : nil) else { return }
         let decision = draft.files.isEmpty ? nil : files?.insertDecision
         // Why it can't go to what is in front now; nil while it can.

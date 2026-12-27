@@ -329,18 +329,18 @@ extension ServerConnection {
         createdAt[bid] = now
     }
 
-    /// A view arrived: its blocks drawn as terminals that are new to it, marked by `block_created` and
-    /// without metadata, get their read now or when the delay is up.
-    func createdBlocksShown(_ view: SessionView, old: SessionView?, now: Date = Date()) {
+    /// A view arrived: its blocks drawn as terminals, marked by `block_created` and not read yet, get
+    /// their read now or when the delay is up. An event that came first tells one thing of a pane
+    /// and not the rest.
+    func createdBlocksShown(_ view: SessionView, now: Date = Date()) {
         // A new block's ports may have come before its view.
         if !pendingPorts.isEmpty { scheduleFlush(after: Self.coalesce) }
         guard !createdAt.isEmpty else { return }
-        let before = Set(old?.windows.flatMap(\.allBlocks).map(\.id) ?? [])
         var due: [(String, TimeInterval)] = []
         for w in view.windows {
-            for b in w.allBlocks where drawsAsTerminal(b) && !before.contains(b.id) {
+            for b in w.allBlocks where drawsAsTerminal(b) {
                 guard let at = createdAt.removeValue(forKey: b.id) else { continue }
-                guard currentMeta(b.id) == nil else { continue }
+                guard !metaKnown(b.id) else { continue }
                 due.append((b.id, max(0, Self.createdMetaDelay - now.timeIntervalSince(at))))
             }
         }
@@ -348,7 +348,7 @@ extension ServerConnection {
         for (bid, wait) in due {
             Task {
                 if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
-                await loadMeta([(sid, bid)])
+                await loadNewMeta([(sid, bid)])
             }
         }
     }

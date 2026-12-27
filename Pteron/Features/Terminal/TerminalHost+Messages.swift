@@ -6,7 +6,9 @@ import UIKit
 struct PaneMessages {
     let list: RecentMessages
     /// The agent in front now, nil when that isn't known for certain (`agentInFront`).
-    let agent: @MainActor () -> FrontProgram?
+    let agent: @MainActor () -> FrontAgent?
+    /// Asks the server whether that agent is in front still (`isStillInFront`).
+    let isStill: @MainActor (FrontAgent) async -> Bool
     /// A message arrived.
     let sent: @MainActor (String) -> Void
     /// Adds a message to the pane's draft. Nothing is sent.
@@ -16,6 +18,7 @@ struct PaneMessages {
 extension PaneMessages {
     init(model: AppModel, server: ServerConnection, sessionID: String, blockID: String) {
         self.init(list: model.messages, agent: { [weak server] in server?.agentInFront(blockID) },
+                  isStill: { [weak server] in await server?.isStillInFront($0, blockID) == true },
                   sent: { [weak model, id = server.id] in model?.messages.sent($0, to: id) },
                   add: { [weak model, weak server] text in
             // The pane whose + was tapped, wherever its tab is now, and no other.
@@ -29,30 +32,33 @@ extension PaneMessages {
 }
 
 /// One message on its way, until it is known whether it is listed. Made as Send is tapped, for
-/// the agent in front then. Once it is excluded it stays so.
+/// the agent in front then. Once it is excluded it stays so. Agents ask for bracketed paste; a
+/// password prompt never does.
 @MainActor
 final class SentNote {
     private let text: String
     private let messages: PaneMessages?
-    private let agent: FrontProgram?
+    private let agent: FrontAgent?
     private var asked = false, excluded = false
 
-    init(_ text: String, _ messages: PaneMessages?) {
+    init(_ text: String, _ messages: PaneMessages?, bracketedPaste: Bool) {
         self.text = text
         self.messages = messages
-        agent = messages?.agent()
+        agent = bracketedPaste ? messages?.agent() : nil
     }
 
-    /// A write of it is about to leave, or to be tried again: the same agent must be there each
-    /// time. Agents ask for bracketed paste; a password prompt never does.
+    /// A write of it is about to leave, or to be tried again: the same agent must be there each time.
     func leaves(bracketedPaste: Bool) {
         asked = true
-        if !bracketedPaste || agent == nil || messages?.agent() != agent { excluded = true }
+        guard bracketedPaste, let agent, messages?.agent()?.isStill(agent) == true else { return excluded = true }
     }
 
-    /// Only one that arrived whole is listed.
+    /// Only one that arrived whole is listed, once the server said that the agent is there still.
     func ended(_ delivery: TerminalStream.Delivery) {
-        if asked, !excluded, delivery == .delivered { messages?.sent(text) }
+        guard asked, !excluded, delivery == .delivered, let agent, let messages else { return }
+        Task { [text] in
+            if await messages.isStill(agent) { messages.sent(text) }
+        }
     }
 }
 

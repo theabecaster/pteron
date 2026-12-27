@@ -395,20 +395,25 @@ struct ComposeTests {
 
     // MARK: Recent Messages
 
-    private nonisolated static func front(_ pid: Int) -> FrontProgram {
+    private nonisolated static func front(_ pid: Int) -> FrontAgent {
         var meta = BlockMeta()
         meta.foreground = "claude"
         meta.foregroundPID = pid
-        return FrontProgram(meta)
+        return FrontAgent(program: FrontProgram(meta), record: nil, records: [], doubt: 0)
     }
 
-    private func messages(agent: @escaping @MainActor () -> FrontProgram? = { ComposeTests.front(1) },
+    private func messages(agent: @escaping @MainActor () -> FrontAgent? = { ComposeTests.front(1) },
+                          isStill: @escaping @MainActor (FrontAgent) async -> Bool = { _ in true },
                           sent: @escaping @MainActor (String) -> Void = { _ in }) -> PaneMessages {
-        PaneMessages(list: RecentMessages(), agent: agent, sent: sent, add: { _ in })
+        PaneMessages(list: RecentMessages(), agent: agent, isStill: isStill, sent: sent, add: { _ in })
     }
 
-    /// Only what arrived whole at an agent is listed, as it was typed.
-    @Test func onlyAMessageThatArrivedAtAnAgentIsListed() {
+    /// Lets the work a delivery started run to its end: here none of it waits for anything.
+    private func settle() async { for _ in 0..<20 { await Task.yield() } }
+
+    /// Only what arrived whole at an agent is listed, as it was typed, and only then the server is
+    /// asked, once.
+    @Test func onlyAMessageThatArrivedAtAnAgentIsListed() async {
         defer { Notice.shared.dismiss() }
         for (setup, agent, end, listed) in [
             (Self.bracketed, true, TerminalStream.Delivery.delivered, true),
@@ -419,17 +424,37 @@ struct ComposeTests {
             ("", true, .delivered, false),
         ] {
             let (host, writes, _) = makeHost(setup)
-            var sent: [String] = []
-            host.messages = messages(agent: { agent ? Self.front(1) : nil }, sent: { sent.append($0) })
+            var sent: [String] = [], reads = 0
+            host.messages = messages(agent: { agent ? Self.front(1) : nil }, isStill: { _ in reads += 1; return true }, sent: { sent.append($0) })
             type(host, "  fix it\n")
             host.confirmPaste = { _, answer in answer(true) }
             host.sendCompose()
             #expect(writes.still?() == true)
             writes.leave?()
-            #expect(sent.isEmpty, "not before it arrived")
+            await settle()
+            #expect(sent.isEmpty && reads == 0, "not before it arrived")
             writes.end?(end)
-            #expect(sent == (listed ? ["  fix it\n"] : []), "\(agent) \(end)")
+            await settle()
+            #expect(sent == (listed ? ["  fix it\n"] : []) && reads == (listed ? 1 : 0), "\(agent) \(end)")
         }
+    }
+
+    /// A prompt that didn't ask for bracketed paste at Send may be one for a password, also when
+    /// the program asks for it again before the message leaves. And the server has the last word.
+    @Test(arguments: [("", true, false), (bracketed, false, false), (bracketed, true, true)])
+    func aMessageThatMayBeAPasswordIsNotListed(_ atSend: String, _ still: Bool, _ listed: Bool) async {
+        let (host, writes, _) = makeHost(atSend)
+        var sent: [String] = []
+        host.messages = messages(isStill: { _ in still }, sent: { sent.append($0) })
+        type(host, "secret")
+        host.sendCompose()
+        host.term.feed(text: Self.bracketed)
+        host.term.core.sync()
+        #expect(writes.still?() == true, "it is sent all the same")
+        writes.leave?()
+        writes.end?(.delivered)
+        await settle()
+        #expect(sent == (listed ? ["secret"] : []))
     }
 
     /// The agent in front, which a test changes under a message on its way.
@@ -438,7 +463,7 @@ struct ComposeTests {
     /// The same agent has to be there at Send and at every write, a write tried again among them.
     /// Nil is an agent that waits for a sign-in, or one that isn't known now.
     @Test(arguments: [([nil, 1, 1], false), ([1, nil, 1], false), ([1, 1, nil], false), ([1, 2, 2], false), ([1, 1, 2], false), ([1, 1, 1], true)] as [([Int?], Bool)])
-    func aMessageOnceExcludedStaysExcluded(_ seen: [Int?], _ listed: Bool) {
+    func aMessageOnceExcludedStaysExcluded(_ seen: [Int?], _ listed: Bool) async {
         let (host, writes, _) = makeHost(Self.bracketed)
         let front = Front()
         var sent: [String] = []
@@ -454,6 +479,7 @@ struct ComposeTests {
         #expect(writes.still?() == true)
         front.pid = 1
         writes.end?(.delivered)
+        await settle()
         #expect(sent == (listed ? ["secret"] : []))
     }
 
@@ -549,7 +575,8 @@ struct ComposeTests {
         case .nothing, .paneSwitch:
             #expect(text("s1", "b1") == added && host.keyBar.compose.field.text == added)
         case .tabMoved:
-            #expect(text("s2", "b1") == "  one\ntwo", "where its tab is now")
+            #expect(text("s2", "b1") == added && host.keyBar.compose.field.text == added, "where its tab is now")
+            #expect(model.compose.slots.slot(for: key("s2", "b1")) === host.composeSlot, "the draft it had goes along")
         case .paneClosed:
             #expect(text("s1", "b1") == "half a thought" && Notice.shared.message == Messages.paneClosed)
         case .notPicked:

@@ -94,6 +94,10 @@ enum MessageRule {
     /// one that ended. One that waits must say for what, and not for a sign-in.
     static func lists(_ meta: BlockMeta) -> Bool {
         guard meta.isShell, !meta.exited, let program = meta.foreground, AgentKind.fromProgram(program) != nil else { return false }
-        return meta.statuses.values.allSatisfy { $0.state != "blocked" || ["question", "permission"].contains($0.waitingFor) }
+        return !mayAskForSecret(meta)
+    }
+
+    static func mayAskForSecret(_ meta: BlockMeta) -> Bool {
+        meta.statuses.values.contains { $0.state == "blocked" && !["question", "permission"].contains($0.waitingFor) }
     }
 }

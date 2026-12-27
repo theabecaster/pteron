@@ -1014,9 +1014,17 @@ and paths stay as typed. Only a tap on ✎ opens it.
     with nothing missed since. A title or a status alone never counts: an earlier agent may have
     left it. An agent that waits must say for what, and not for a sign-in. The program must have
     asked for bracketed paste, which no password prompt does.
-  - **Asked at Send and before every write** (`SentNote`), one that is tried again too: the same
-    program (`FrontProgram`) each time. In doubt a message isn't listed, and one that was excluded
-    once stays so. The text is kept exactly as sent.
+  - **Asked at Send and before every write** (`SentNote`), one that is tried again too: all of that
+    holds, for the same process and record (`FrontAgent`). One that was excluded once stays so.
+  - **Asked of the server once it arrived** (`isStillInFront`): the pane may show a shell before the
+    events say that the agent ended, so `terminal.process` is read, after the delivery. It must name
+    the same process, and between Send and its answer nothing may have cast doubt (`FrontDoubts`): a
+    dropped event, a gap, a new connection, a trip to the background, another program in front, a
+    question for a sign-in. The statuses are those the events brought by then. This is the one call
+    a sent message costs, only for one that passed so far, and nothing waits for it. In doubt, or
+    without an answer, the message isn't listed.
+  - **A new pane** is read when its view arrives, whatever events came first, and its statuses once
+    more when an event came during that read (`loadNewMeta`): what isn't known isn't listed.
 - **Open until closed.** Compose stays open for its pane across tab and pane switches until a
   send, ✎ or the handle closes it. Each pane has its own (`ComposeSlot`), open or not, with its
   draft, kept outside the pane's view and on disk, so a parked or evicted pane keeps it and so

@@ -195,6 +195,7 @@ extension ServerConnection {
             for read in metaReads.keys { metaReads[read]?[bid, default: []].formUnion(fields) }
         }
         if fields.contains(.foreground) { knownMeta[bid, default: []].insert(.foreground) }
+        if FrontProgram(m) != FrontProgram(before) || MessageRule.mayAskForSecret(m) { frontDoubts.changed(bid) }
         if fields.contains(.statuses) { statusesChanged(bid, from: before, to: m) }
         pendingMeta[bid] = m
         scheduleFlush(after: Self.coalesce)
@@ -275,6 +276,7 @@ extension ServerConnection {
         case .block(let session, let bid, let name):
             stateMayHaveChanged(bid)
             knownMeta[bid] = nil
+            frontDoubts.missed(bid)
             // Statuses, title and foreground: a dropped event is most often a large status.
             let sid = session ?? views.first { $0.value.windowContaining(block: bid) != nil }?.key
             if let sid, !hiddenSessions().contains(sid) { readDroppedBlock(sid, bid) }

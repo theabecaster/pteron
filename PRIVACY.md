@@ -30,10 +30,13 @@ From version 1.0.2, the text of a message you send to an agent from Compose is s
 too, exactly as you sent it, so that you can use it again: the last 20 messages, and up to 30 that
 you choose to keep. Text over 16 KB is not saved, nor are a message's files. A message is saved only
 if the app knows, both when you tap Send and as the message leaves, that an agent it recognizes is
-the program in front, and only once the message has arrived. What you send to a shell or another
-program is not saved, nor what you send while the agent reports that it waits for a password or a
-sign-in. The app can't tell whether a message you send to an agent holds a secret: delete such a
-message from the list.
+the program in front and takes pasted text as a message box does. Once the message has arrived, the
+app asks your computer which program is in front. It saves the message only if that is still the same
+running agent, and nothing it heard in between, or missed, puts that in doubt. So what you send to a
+shell or another program is not saved, nor what you send while the agent reports that it waits for a
+password or a sign-in. If the app isn't sure, it doesn't save the message. The app can't tell whether
+a message you send to an agent holds a secret, nor that an agent asks for one without reporting it:
+delete such a message from the list.
 
 A recent message is deleted after 7 days, and when you remove the computer it was sent to. The app
 does this while it is open, so a message can stay longer on your device if you don't open the app.
