@@ -394,6 +394,7 @@ import Testing
         let b1 = ScreenAwake.Pane(server: s.id, block: "b1"), b2 = ScreenAwake.Pane(server: s.id, block: "b2")
         m.selection = tab
         for p in [b1, b2] { m.awake.pane(p, inView: true) }
+        await mainTurn()
         m.awake.panes = .init(tab: tab, blocks: ["b1", "b2"])
         #expect(ResultLooker.panes(m) == [b1, b2])
         m.awake.panes = .init(tab: tab, blocks: ["b1", "b2"], covered: ["b1"])
