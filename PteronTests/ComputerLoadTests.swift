@@ -21,8 +21,8 @@ struct ComputerLoadTests {
         #expect(ComputerLoad.line(states: ["working"], partly: true, busy: false) == "1 agent working")
     }
 
-    /// The word joins a line that is there and never makes one, so no row grows when it comes.
-    @Test func theBusyWordNeverMovesTheRows() {
+    /// The word joins a line that is there and never makes one, so no row gets a line when it comes.
+    @Test func theBusyWordNeverMakesALine() {
         let cases: [([String?]?, Bool)] = [(nil, false), ([], false), ([], true), (["idle"], true), (["working"], true), (["blocked"], false)]
         for (states, partly) in cases {
             #expect((ComputerLoad.line(states: states, partly: partly, busy: true) == nil)

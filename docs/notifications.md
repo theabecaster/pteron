@@ -759,12 +759,21 @@ keeps what a Beacon says of its computer: Keep Awake While Agents Work, and whet
   Without the field, or while the computer isn't connected, there is no switch and no line. It is
   one switch for the computer, so another phone may turn it: the page asks how it stands when it
   opens, when the app is back in front, and when a connection or a Beacon is new.
+- **One place asks.** Every `helper_status` that the app reads for itself, for these and for the
+  version in the Notifications rows, goes through `ComputerReadings.read`: one request per computer at
+  a time, shared by all who want it meanwhile, none in the background, none for a page that opens
+  within 5 seconds of the last one. After a registration or a change of the switch it asks anew, once
+  a request from before has ended. ("Show Details" asks on its own, also a Beacon this phone isn't
+  signed up with.)
+- **A Beacon that gives no answer** may have restarted while the app was away: the computer's client
+  list is read, and another Beacon there is taken as changed, so the next read finds it. This is also
+  how a paused computer, which no sign-up looks at, gets its new one.
 - **The check mark follows Beacon's answer, not the tap.** After a refusal or a lost answer the
   status is asked again; when that fails too, the row goes and a notice says that the change
   couldn't be confirmed. A status asked for before a change doesn't undo it. Two seconds after
   switching on the status is read once more, since Beacon takes hold a moment after its answer.
 - **Busy** is shown only where a computer is chosen ([sidebar.md](sidebar.md), Which computer).
-- Every `helper_status` the app reads for its version also feeds both. There is no timer.
+- There is no timer.
 
 ### Whose computer
 

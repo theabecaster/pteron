@@ -88,8 +88,8 @@ The user decides: nothing is sorted, colored or chosen for them.
   agents working".
 - "Busy" is its Beacon's word (`ComputerReadings`). It joins a line that is there and never makes
   one, so no row moves when it comes. It is asked for when the sidebar or New Task comes into view,
-  when a computer connects, and when the menu opens, if the last answer is over 60 s old; after 5
-  minutes it isn't shown.
+  when a computer connects, and when the menu opens, if it was last asked over 60 s ago,
+  answered or not; an answer over 5 minutes old isn't shown.
 
 ## Agents mode
 

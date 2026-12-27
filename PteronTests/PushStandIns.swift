@@ -224,6 +224,10 @@ final class HelperStandIn: HelperChannel {
         /// More of what the helper's status says: `can_update`, `updating`, and its own view of
         /// which version is the latest.
         var statusSays: JSONObject = [:]
+        /// Runs between a status being made and its answer: it holds the answer on its way.
+        var beforeStatus: (@MainActor () async -> Void)?
+        /// How often the computer's client list was read.
+        var lists = 0
         /// How the helper answers `set_keep_awake`. Nil: it doesn't know the action.
         var keepAwake: (@MainActor (Bool) -> Result<JSONObject, HelperFailure>)?
         /// What the helper does when asked to update itself.
@@ -296,6 +300,7 @@ final class HelperStandIn: HelperChannel {
 
     func clients(_ computer: UUID) async -> [JSONObject]? {
         guard let c = all[computer], c.serial != nil else { return nil }
+        c.lists += 1
         guard c.installed else { return [] }
         return [["client_id": c.relay, "connection_state": "connected", "info": ["name": RelayLookup.clientName],
                  "principal": ["kind": "peer"]]]
@@ -325,6 +330,7 @@ final class HelperStandIn: HelperChannel {
             guard c.answersStatus else { return refuse("timeout") }
             var status: JSONObject = ["version": c.version, "registered": c.secret != nil, "paused": c.paused]
             status.merge(c.statusSays) { $1 }
+            await c.beforeStatus?()
             return .success(status)
         case "update_helper":
             c.calls.append(action)
@@ -422,11 +428,13 @@ final class CountingStore: RegistrationStore {
     struct Refused: Error {}
     var value: GatewayRegistration?
     var saves = 0
+    var loads = 0
     var failsLoad = false, failsSave = false
 
     init(_ value: GatewayRegistration? = nil) { self.value = value }
 
     func load() throws -> GatewayRegistration? {
+        loads += 1
         if failsLoad { throw Refused() }
         return value
     }
@@ -474,10 +482,10 @@ final class PushWorld {
 
     /// A reconciler over this world's store, gateway and helpers. A second one is the app
     /// started again.
-    func reconciler() -> PushReconciler {
+    func reconciler(deviceID: String = "abcd1234") -> PushReconciler {
         let parts = parts
         let r = PushReconciler(gateway: parts.gateway, store: store, channel: helpers, prefs: prefs,
-                               phone: PushReconciler.Phone(deviceID: "abcd1234", environment: "sandbox", deviceName: { "Test iPhone" }),
+                               phone: PushReconciler.Phone(deviceID: deviceID, environment: "sandbox", deviceName: { "Test iPhone" }),
                                now: parts.now, sleep: parts.sleep, random: parts.random)
         r.intent = { [unowned self] in self.intents[$0] ?? .on(token: self.token) }
         return r

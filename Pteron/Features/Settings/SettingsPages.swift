@@ -84,7 +84,7 @@ struct ServersPage: View {
             prefs.servers.removeAll { $0.id == s.config.id }
             model.rebuildServers()
         }
-        let awake = keepAwake(s)
+        let awake = keepAwake(s), changing = model.push.readings.changing.contains(s.id)
         return HStack(spacing: 10) {
             ServerDot(server: s, theme: theme)
             VStack(alignment: .leading, spacing: 2) {
@@ -112,8 +112,9 @@ struct ServersPage: View {
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
+        .accessibilityValue("Changing Keep Awake…", isEnabled: changing)
         .accessibilityActions {
-            if let awake {
+            if let awake, !changing {
                 Button("Turn \(awake.on ? "Off" : "On") \(Self.keepAwakeTitle)") { setKeepAwake(s, !awake.on) }
             }
         }
@@ -131,7 +132,7 @@ struct ServersPage: View {
                 Toggle(isOn: Binding(get: { awake.on }, set: { setKeepAwake(s, $0) })) {
                     Label(Self.keepAwakeTitle, systemImage: "cup.and.saucer")
                 }
-                .disabled(model.push.readings.changing.contains(s.id))
+                .disabled(changing)
             }
             if saved {
                 Button(role: .destructive, action: remove) { Label("Remove Computer", systemImage: "trash") }

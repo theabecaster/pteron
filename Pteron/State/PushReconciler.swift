@@ -463,15 +463,18 @@ final class PushReconciler {
     /// signed up here.
     func provenRelay(_ id: UUID) async -> String? {
         if let relay = relay(id) { return relay }
-        guard setups[id] == nil, !heldBack.contains(id), let serial = channel.connection(id),
-              let pinned = record?.servers[id.uuidString]?.helperKey else { return nil }
+        guard setups[id] == nil, !heldBack.contains(id), let serial = channel.connection(id) else { return nil }
+        // Before the pin: that is in the Keychain, and is read once on a connection.
+        if let link = links[id], link.connection == serial, let proven = link.proven, proven == link.relay { return proven }
+        guard let pinned = record?.servers[id.uuidString]?.helperKey else { return nil }
         let link = link(id, serial)
         guard case .found(let relay) = await find(id, link), let me = channel.clientID(id) else { return nil }
-        if link.proven == relay { return relay }
         let challenge = HelperIdentity.challenge()
-        guard case .success(let reply) = await channel.perform(id, relay: relay, action: "helper_identity",
-                                                               args: ["challenge": challenge, "device_id": phone.deviceID], timeout: 5000),
-              link === links[id], link.relay == relay, channel.connection(id) == serial, setups[id] == nil,
+        let asked = await channel.perform(id, relay: relay, action: "helper_identity",
+                                          args: ["challenge": challenge, "device_id": phone.deviceID], timeout: 5000)
+        // It may have left unseen: the next question looks for it anew. A run holds on to its own.
+        if case .failure = asked, link.relay == relay, link.held == nil, !running.contains(id) { link.relay = nil }
+        guard case .success(let reply) = asked, link === links[id], link.relay == relay, channel.connection(id) == serial, setups[id] == nil,
               case .success(let key) = HelperIdentity.verify(reply: reply, challenge: challenge, called: relay, requester: me,
                                                              device: phone.deviceID),
               key == pinned else { return nil }
