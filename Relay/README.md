@@ -430,9 +430,10 @@ whois` and `lsof` or `ss` once each; a `port_owner` that names no `pid` runs `ls
 once. Each has 5 s and a cap on what it may print (256 KB, 64 KB for `lsof` and `ss`); none
 runs otherwise.
 
-A `git_changes` or `git_diff` (step 10) runs about ten to thirty short git commands one after
-another, 0.1 to 0.3 s in all for a repository of a thousand files on a Mac. It has 6 s, then
-the git that runs is stopped. One request runs at a time and nothing is kept between two.
+A `git_changes` or `git_diff` (step 10) runs about fifteen to thirty short git commands one after
+another, on a thread of its own, 0.1 to 0.3 s in all for a repository of a thousand files on a
+Mac. It has 6 s, then the git that runs is stopped. One request runs at a time: the next one is
+`busy` until that thread has ended, and nothing is kept between two.
 
 ## Updates
 
@@ -1683,13 +1684,14 @@ and `cwd` links.
 ### 10. What changed in a pane's git repository (`git_changes`, `git_diff`)
 
 For the app's Changes screen. Both only for a phone registered here, asked by the identity that
-registered it. Beacon reads; it never stages, commits or changes a file.
+registered it, through a Rex server on this computer's own socket: one behind an address says
+itself which pane is where, so it gets `no_folder`, and `changes_possible: false`. Beacon reads; it never stages, commits or changes a file.
 
 `git_changes` takes `{"session": …, "block": …, "scope": "uncommitted"}` and lists the files:
 
 ```json
 {"root": "/Users/a/app", "branch": "fix", "base": {"name": "main"}, "scope": "uncommitted",
- "comparison": "2670ee19e4184ff7d846fe4a454eb77a", "list": "1e1893b1d193d5b82d95d544e7ba6a10",
+ "comparison": "2670ee19e418…", "list": "1e1893b1d193d5b82d95d544e7ba6a10",
  "files": [
    {"path": "logo.png", "kind": "modified", "binary": true, "added": null, "removed": null},
    {"path": "notes.txt", "kind": "new", "added": 2, "removed": 0},
@@ -1720,15 +1722,17 @@ commit where the branch left its base with them. The base is, of `origin/HEAD`, 
 `master`, `dev` and `develop` (at `origin` and here, without the current branch), the one with
 the fewest commits since. Without commits of its own the branch has no base.
 
-- `comparison` stands for the folder, the last commit, the base and the scope. When one of them
-  is another by the time a file is asked for, the answer is `stale`.
+- `comparison` stands for the folder, the last commit, the base and the scope, and for the
+  person, the phone and the server that asked. It is signed with a key that each start of Beacon
+  makes anew. When one of them is another by the time a file is asked for, the answer is `stale`;
+  whose it is and the folder are checked before anything in that folder is touched.
 - A list is cut into pages so that a reply fits the server's `limits.max_message_bytes`: `next`
   is the `offset` of the next page, asked for with the same `list`. At most 1,000 files are
   given (`truncated`); `total`, `added` and `removed` count all.
 - `kind` is `modified`, `new`, `deleted`, `renamed`, `conflict`, `submodule`, `link`, `type`,
   `staged_only` (staged, while the file on disk is as in the last commit) or `repository`
   (another repository inside this one that git doesn't track).
-- `added` and `removed` are null when nothing was counted: `binary`, `large` (over 2 MB), a
+- `added` and `removed` are null when nothing was counted: `binary`, `large` (over 2 MB before or after), a
   `filter` (`lfs` for Git LFS), or more than 2,000 new files. A file with a filter may turn out
   to be unchanged, since the filter is not run. `path_exact: false` marks a name that is not
   UTF-8 or has a control character; it can't be opened.
@@ -1741,11 +1745,15 @@ the fewest commits since. Without commits of its own the branch has no base.
 Errors: `not_registered`, `bad_request`, `no_folder`, `not_repository`, `not_yours` (another
 user's, by git's `safe.directory` rule), `denied` (the system doesn't let Beacon read the
 folder), `no_base`, `stale`, `gone` (the file has no such change now), `too_large` (an index over
-64 MB, or a list over 16 MB), `busy` (one request at a time), `timed_out` (6 s), `failed`.
+64 MB, or a list over 16 MB), `busy` (one request at a time), `timed_out` (6 s), `failed`
+(its `message` says when files outside the repository or a partial clone are the reason).
 
 **What can run.** A repository can name programs for git to run. None does. In the real
-repository Beacon runs only `git rev-parse` and `git config --no-includes`, which don't read the
-index and start no program. All else runs on a private git folder in Beacon's state folder
+repository Beacon runs only `git config --no-includes` and then `git rev-parse`, which don't read
+the index and start no program. `rev-parse` does follow the includes of the config, so Beacon
+checks first that those of the repository's own config lead to files inside it. A name that the
+repository chose, such as where `origin/HEAD` leads, is given to git only in a fixed form and
+where it can't be an option. All else runs on a private git folder in Beacon's state folder
 (`changes/`, mode 0700, removed with the request and at every start): a copy of the index, the
 ignore rules and attributes, the real objects by reference, and a config that Beacon wrote.
 
@@ -1755,7 +1763,7 @@ ignore rules and attributes, the real objects by reference, and a config that Be
 | `core.fsmonitor`, `core.hooksPath`, `.git/hooks` | The private folder has none, and the real index is never read in place |
 | `core.pager`, `alias.*` | `--no-pager`; git's own commands can't be aliased |
 | Fetching a missing object, `core.sshCommand`, `ext::` addresses, credential helpers | No remote in the config, no lazy fetch, no protocol allowed |
-| A submodule's own config | `--ignore-submodules=dirty`: git doesn't look inside |
+| A submodule's own config | `--ignore-submodules=dirty`: git runs nothing inside. It does read that config to learn the submodule's commit, so its includes are checked like the repository's |
 
 git itself is one of a few fixed paths (`GIT` in `src/platform`), never found through `PATH`, and
 starts with an environment of its own. The test
@@ -1766,12 +1774,16 @@ and after, and then shows that the user's own git does fall into them.
 What this does not protect against: it is not a sandbox. git parses the repository's files with
 this user's rights, so a fault in git itself is not contained. And files outside the repository
 can be read as rules: the user's own ignore and attributes files, and what `.git/info` links to.
+Of borrowed objects Beacon checks the folders, not what a single file in them links to.
 
 A repository that a copy can't stand in for is refused with `failed`: an extension or index
 version Beacon doesn't know, replaced objects or grafts, a config value it doesn't know, a
 working tree that is not the folder's own (`core.worktree`), objects borrowed from outside both
-the repository and the home folder, a missing object, and an `includeIf` whose file sets a value
-that matters to a diff. The user's unconditional includes count; one the repository's own config
+the repository and the home folder or through a link in a folder of objects, an index that names
+a file outside the working tree, an attributes file the repository names outside of it, a missing
+object, a partial clone when git is too old to be told not to fetch (before 2.45 and the fixes of
+May 2024), and an `includeIf` whose file sets a value that matters to a diff. An ignore file that
+the repository names outside of it is not read: new files are left out then. The user's unconditional includes count; one the repository's own config
 names counts only when its file is inside the repository.
 
 What is kept: nothing. The log says which action was asked and how it ended, never a path, a
