@@ -118,7 +118,15 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
         (compact ? compactBarHeight : barHeight) + (composeOpen ? ComposeCard.height(compact: compact, category: category) + cardGap : 0)
     }
     private var category: UIContentSizeCategory { traitCollection.preferredContentSizeCategory }
-    private var cardHeight: CGFloat { ComposeCard.height(compact: compact, category: category) }
+    /// The compose card's height, as its text needed when it was last asked (`applySize`).
+    private var cardHeight = ComposeCard.height(compact: false)
+    /// The card's width that was measured with.
+    private var fittedWidth: CGFloat = 0
+
+    /// Something was added to compose's text: an open card takes the height it needs.
+    func fitCompose() {
+        if composeOpen { applySize() }
+    }
 
     /// The part of the bar's height Compose's card takes, with its gap: 0 while it is closed.
     var cardRoom: CGFloat {
@@ -267,15 +275,17 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
     var onHeightChange: (() -> Void)?
 
     override var intrinsicContentSize: CGSize {
-        CGSize(width: UIView.noIntrinsicMetric, height: Self.height(compact: compact, composeOpen: composeOpen, category: category))
+        CGSize(width: UIView.noIntrinsicMetric, height: (compact ? Self.compactBarHeight : Self.barHeight) + cardRoom)
     }
 
     /// Thinner bar and keys under a short window; taller by the card while compose is open.
     private func applySize() {
-        let height = Self.height(compact: compact, composeOpen: composeOpen, category: category)
+        compose.fit(compact: compact, category: category)
+        fittedWidth = compose.bounds.width > 0 ? compose.bounds.width : bounds.width - 2 * Self.sideInset
+        cardHeight = compose.height(width: fittedWidth, category: category)
+        let height = intrinsicContentSize.height
         let changed = barHeightConstraint?.constant != height
         barHeightConstraint?.constant = height
-        compose.fit(compact: compact, category: category)
         for cap in leftCaps + caps + pinnedCaps + rightCaps { cap.heightConstraint?.constant = keyHeight }
         dividerWidth?.constant = 1 / max(traitCollection.displayScale, 1)
         invalidateIntrinsicContentSize()
@@ -446,6 +456,11 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
                                height: cardHeight)
         compose.bounds = CGRect(origin: .zero, size: cardFrame.size)
         compose.center = CGPoint(x: cardFrame.midX, y: cardFrame.midY)
+        // Its text wraps at another width now. Not inside a layout pass: the keyboard follows.
+        if composeOpen, window != nil, cardFrame.width != fittedWidth {
+            fittedWidth = cardFrame.width
+            DispatchQueue.main.async { [weak self] in self?.fitCompose() }
+        }
     }
 
     /// The vertical crease in the bar's coordinates, nil without one or out of a window.

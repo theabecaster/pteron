@@ -1048,8 +1048,10 @@ and paths stay as typed. Only a tap on ✎ opens it.
   on a flick down (700 pt/s), compose closes as ✎ closes it, draft kept; short of that the card
   settles back in 0.18 s. The card follows the finger; with Reduce Motion it stays put. VoiceOver:
   "Close Compose" (the handle), the field (labeled by its empty text), "Attach", "Send".
-- **Size.** Fixed: 112 pt, or one 52 pt row (+, field, ↑) under a short window. Longer text
-  scrolls inside, so writing resizes nothing. The key bar grows by the card and 8 pt, so the
+- **Size.** 112 pt, or one 52 pt row (+, field, ↑) under a short window. When Compose opens with a
+  text, or something is added to it, the card takes the height that text needs, up to four lines
+  (three with large text), so what was added shows. Typing never changes it: longer text scrolls
+  inside, so writing resizes nothing. The key bar grows by the card and 8 pt, so the
   keyboard's frame includes the card: the root keeps clear of it (Keyboard room) and a fitted
   pane's last rows sit above it. Opening or closing changes that height once: the bar's height is
   flexible, and the responder showing it reloads its input views (`KeyBar.onHeightChange`). The

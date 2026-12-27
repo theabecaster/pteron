@@ -92,6 +92,7 @@ extension TerminalHost {
         field.selectedRange = NSRange(location: (whole as NSString).length, length: 0)
         field.scrollRangeToVisible(field.selectedRange)
         keyBar.compose.textViewDidChange(field)
+        keyBar.fitCompose()
     }
 
     /// Compose is open with its field in the keyboard, whether or not the keyboard was up. False

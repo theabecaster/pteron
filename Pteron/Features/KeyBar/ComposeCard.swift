@@ -3,8 +3,9 @@ import UIKit
 
 /// Compose (docs/terminal.md, Compose): a card above the key bar's keys with a plain iOS text
 /// field, for writing a whole message with autocorrect, capitals, selection and dictation, and
-/// sending it to the pane at once. The key bar shows it while compose is open for its pane and
-/// keeps its height fixed, so typing never resizes the panes; longer text scrolls inside it.
+/// sending it to the pane at once. The key bar shows it while compose is open for its pane, as tall
+/// as the text it opens with needs (`height(width:category:)`), and keeps that height while the
+/// person types, so typing never resizes the panes; longer text scrolls inside it.
 /// A grab handle across the top closes it with a drag down, + opens the attach menu and ↑ sends.
 @MainActor
 final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate {
@@ -50,15 +51,33 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     /// Under a short window the card is one row: + , the field, ↑.
     private var compact = false
 
-    /// The card's height, fixed so that the panes resize once when compose opens or closes and
-    /// never while the message grows. Taller only for text above the system's default size, by
-    /// what its lines need.
+    /// The card's least height, and its height for an empty message. Taller only for text above
+    /// the system's default size, by what its lines need.
     static func height(compact: Bool, category: UIContentSizeCategory = .large) -> CGFloat {
         let base: CGFloat = compact ? 52 : 112
         guard category > .large else { return base }
         let line = font(compact: compact, category: category).lineHeight
         // Compact: one line. Else the default card's line and two thirds.
         return max(base, (compact ? line + 28 : 78 + line * 1.67).rounded(.up))
+    }
+
+    /// What the default card has above, below and between the field and its row of buttons.
+    private static let chrome: CGFloat = 62
+    /// How much taller than `height(compact:category:)` a text makes the card at most.
+    static let growth: CGFloat = 60
+
+    /// The card's height for the text in the field: all of it up to four lines, three where the
+    /// text is large. The key bar asks when compose opens and when something is added, never while
+    /// the person types. `width` is the card's.
+    func height(width: CGFloat, category: UIContentSizeCategory) -> CGFloat {
+        let base = Self.height(compact: compact, category: category)
+        guard !compact, field.hasText, let line = field.font?.lineHeight else { return base }
+        // Whole lines, whether it is scrolled to its start or to its end.
+        let most = [4, 3].map { field.textContainerInset.top + $0 * line + Self.chrome }.first { $0 <= base + Self.growth } ?? base
+        // A long text needs no measuring, which would lay out all of it.
+        let needed = field.text.utf16.count > 2000 ? most
+            : field.sizeThatFits(CGSize(width: max(width - 24, 1), height: .greatestFiniteMagnitude)).height + Self.chrome
+        return max(base, min(needed, most).rounded(.up))
     }
 
     /// The system's text font at the person's text size, up to a size that leaves the pane and
@@ -254,7 +273,13 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             let room = max(0, sendButton.frame.minX - 8 - lo)
             filesButton.frame = CGRect(x: lo, y: row, width: min(room, filesButton.intrinsicContentSize.width.rounded(.up)), height: b)
             removeButton.frame = CGRect(x: filesButton.frame.maxX - Self.removeWidth, y: row, width: Self.removeWidth, height: b)
+            let before = field.bounds.height
             field.frame = CGRect(x: 12, y: 16, width: bounds.width - 24, height: max(0, row - 18))
+            // A text scrolled in the lower card shows from its start where it fits, else at the cursor.
+            if field.bounds.height > before {
+                field.contentOffset = .zero
+                field.scrollRangeToVisible(field.selectedRange)
+            }
         }
         let inset = field.textContainerInset
         let pad = field.textContainer.lineFragmentPadding

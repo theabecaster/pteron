@@ -484,6 +484,40 @@ struct ComposeTests {
         #expect(writes.all.isEmpty)
     }
 
+    /// The page's address, a blank line and the cursor's line all show, whether Compose opens with
+    /// them or is open already. Typing then changes no height, and a long quote stops at a limit.
+    @Test func theCardTakesTheHeightAnAddedTextNeeds() {
+        for open in [false, true] {
+            let (host, _, _) = makeHost()
+            let bar = host.keyBar, card = bar.compose, field = card.field
+            func layOut() {
+                bar.frame = CGRect(x: 0, y: 0, width: 390, height: bar.intrinsicContentSize.height)
+                bar.setNeedsLayout()
+                bar.layoutIfNeeded()
+                card.layoutIfNeeded()
+            }
+            layOut()
+            if open { host.openCompose() }
+            layOut()
+            host.composeAppend("http://localhost:3000/a\n\n")
+            if !open { host.openCompose() }
+            layOut()
+            let line = field.font?.lineHeight ?? 0
+            #expect(field.bounds.height >= 3 * line + 16, "all three lines, open before: \(open)")
+            #expect(field.contentOffset.y == 0)
+            #expect(bar.intrinsicContentSize.height == KeyBar.barHeight + card.bounds.height + KeyBar.cardGap)
+            let fitted = card.bounds.height
+            type(host, field.text + "1\n2\n3\n4\n5")
+            layOut()
+            #expect(card.bounds.height == fitted, "typing resizes nothing")
+            host.composeAppend("\n\n" + String(repeating: "> a line\n", count: 400))
+            layOut()
+            #expect(card.bounds.height > fitted && card.bounds.height <= ComposeCard.height(compact: false) + ComposeCard.growth)
+            host.closeCompose()
+            #expect(bar.intrinsicContentSize.height == KeyBar.barHeight)
+        }
+    }
+
     @Test func anItemKeepsWhatAnInputMethodComposes() {
         let (host, _, _) = makeHost()
         let field = host.keyBar.compose.field
