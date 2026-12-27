@@ -1060,6 +1060,15 @@ final class StreamFenceTests: XCTestCase {
         XCTAssertTrue(written)
         XCTAssertEqual(ends.last, .delivered)
         XCTAssertEqual(link.written, ["held\r"])
+        // The same screen, but its sender no longer wants it sent as the fence opens.
+        socket = await dropAndWaitForResume(link, s)
+        s.send(Array("other".utf8), thenAlone: [0x0d], still: { false }, ended: say)
+        XCTAssertEqual(ends.count, 3, "asked when it would leave")
+        socket.push(FakeLink.welcome())
+        let refused = await eventually { ends.count == 4 }
+        XCTAssertTrue(refused)
+        XCTAssertEqual(ends.last, .unsent)
+        XCTAssertEqual(link.written, ["held\r"])
     }
 
     /// The fence let it through and it left, then the connection broke before the answer: Rex

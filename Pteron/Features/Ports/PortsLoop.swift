@@ -135,8 +135,8 @@ private final class BareSheet: UIViewController {
     }
 }
 
-/// One small page on 127.0.0.1, for the loop.
-private final class LoopPage: @unchecked Sendable {
+/// One small page on 127.0.0.1, for the loop and `-portsTest`'s `page`.
+final class LoopPage: @unchecked Sendable {
     // `@unchecked`: `listener` is set once in `start`, before anything else can call `stop`;
     // the connections live on `queue`.
     static let title = "Ports loop"

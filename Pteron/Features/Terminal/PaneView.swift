@@ -147,6 +147,10 @@ struct PaneHostView: UIViewRepresentable {
             guard let model, let server else { return nil }
             return model.ports.outside(server, block: blockID, port: port)
         }
+        host.ports?.markup = { [weak model, weak server, blockID] in
+            guard let model, let server else { return nil }
+            return model.ports.markup(server, block: blockID)
+        }
         host.onUse = { [weak model] in model?.awake.acted() }
         host.onInView = { [weak model, id = server.id, blockID] on in
             model?.awake.pane(.init(server: id, block: blockID), inView: on)

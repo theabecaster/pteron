@@ -107,6 +107,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             files?.bracketedPaste = { [weak self] in self?.term.core.input.modes.bracketedPaste ?? false }
             files?.keyboard = (capture: { [weak self] in self.map(KeyboardRecord.capture) ?? .none },
                                retake: { [weak self] record in self?.retakeKeyboard(record) })
+            files?.drafts.slot = { [weak self] in self?.composeSlot }
+            files?.drafts.onChange = { [weak self] in self?.showDraft() }
             keyBar.attachMenu = { [weak self] in self?.files?.menu() ?? UIMenu() }
             refreshFiles()
         }
@@ -216,13 +218,14 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// Reply in the edit menu: hands a cleaned quote to the pane's draft and opens compose. Nil
     /// where nothing can take it.
     var onQuote: ((String) -> Void)?
-    /// Writes a message: its bytes, then Return as a write of its own, and says once that it
-    /// leaves and once what became of it. Tests put their own here.
-    lazy var composeWrite: ([UInt8], [UInt8], _ leaving: @escaping @MainActor () -> Void,
+    /// Writes a message: its bytes, then Return as a write of its own. Asks right before each
+    /// write whether it may still go, and says once that it leaves and once what became of it.
+    /// Tests put their own here.
+    lazy var composeWrite: ([UInt8], [UInt8], _ still: @escaping @MainActor () -> Bool, _ leaving: @escaping @MainActor () -> Void,
                             _ ended: @escaping @MainActor (TerminalStream.Delivery) -> Void) -> Void = {
-        [weak self] bytes, then, leaving, ended in
+        [weak self] bytes, then, still, leaving, ended in
         guard let self else { return ended(.unsent) }
-        self.stream.send(bytes, thenAlone: then, leaving: leaving, ended: ended)
+        self.stream.send(bytes, thenAlone: then, still: still, leaving: leaving, ended: ended)
     }
     /// Counts what the user did to the pane (a tap, a long press, the hide key): a keyboard
     /// that waits for a click comes only if nothing else was done since.
@@ -2901,5 +2904,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func refreshFiles() {
         files?.checkSupport()
         keyBar.attachAvailable = files?.showsAttachKey == true
+        // The computer may be back, or say for the first time how it takes files.
+        if !composeSlot.draft.files.isEmpty { showDraft() }
     }
 }

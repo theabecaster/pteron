@@ -20,9 +20,11 @@ through any server of ours, and we cannot see them.
 Photos and files you send to a pane go only to the computer that pane runs on. Files you save
 from a computer stay on your device or go where you choose to share them.
 
-From version 1.0.2, text you write for a pane and haven't sent is saved on your device, so that it
-isn't lost when the app closes. It is left out of backups, and is deleted when you send or clear
-it, when its session is gone or its computer is removed, or after 30 days. It never reaches us.
+From version 1.0.2, a message you write for a pane and haven't sent is saved on your device, with
+its files, so that it isn't lost when the app closes. It is left out of backups, and is deleted
+when you send or clear it, when its session is gone or its computer is removed, or after 30 days.
+Its text never reaches us, and its files go only to the pane's computer, while you have the
+message open.
 
 ## Notifications and the push service
 

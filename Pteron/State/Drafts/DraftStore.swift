@@ -21,17 +21,24 @@ struct SavedDrafts: Codable, Equatable, Sendable {
 /// Keeps the drafts in Application Support, so they outlive the app. An actor: the drafts are
 /// read and written off the main thread, one at a time. Nothing of a draft is ever logged.
 ///
-/// A message that leaves gets a mark of its own, an empty file named by its draft's id
+/// A message that leaves gets a mark of its own, a small file named by its draft's id
 /// (`leaves`), because the drafts on disk may be half a second old and still hold it as unsent.
-/// The mark wins over them: a draft with one may have been sent, and is never offered again.
+/// The mark wins over them: a draft with one may have been sent, and is never offered again. It
+/// names the message's files too: one that went by itself is still in its draft on disk, and is
+/// taken out of there with the text left as it is.
 actor DraftStore {
     /// A draft nobody touched for this long goes (`Prefs`, Fixed choices).
     static let life: TimeInterval = 30 * 24 * 3600
 
+    /// The files of drafts, each in a folder named by its id.
+    nonisolated var files: URL { folder.appendingPathComponent("files", isDirectory: true) }
+    /// Folders older than this are an earlier run's.
+    private let started = Date()
+
     static var standardFolder: URL { URL.applicationSupportDirectory.appendingPathComponent("Drafts", isDirectory: true) }
 
     private static let markPrefix = "sent-", asidePrefix = "aside-"
-    private let folder: URL
+    private nonisolated let folder: URL
     private nonisolated var file: URL { folder.appendingPathComponent("drafts.json") }
     private var loaded = false
     /// The number of the newest state written: an older one that arrives later is dropped.
@@ -54,9 +61,13 @@ actor DraftStore {
     /// The drafts on disk. Nil when they are there and can't be read now (before the phone's
     /// first unlock): nothing is written then, and the next call tries again.
     func load(now: Date = Date()) -> Read? {
-        var saved = SavedDrafts(), names: [String] = []
+        var saved = SavedDrafts(), names: [String] = [], sent: Set<UUID> = []
         do {
             names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            for name in names where name.hasPrefix(Self.markPrefix) {
+                let mark = try Data(contentsOf: folder.appendingPathComponent(name))
+                sent.formUnion(String(decoding: mark, as: UTF8.self).split(separator: "\n").compactMap { UUID(uuidString: String($0)) })
+            }
             let data = try Data(contentsOf: file)
             struct Version: Decodable { var version: Int }
             let version = try? JSONDecoder().decode(Version.self, from: data).version
@@ -75,10 +86,14 @@ actor DraftStore {
         let left = names.compactMap { $0.hasPrefix(Self.markPrefix) ? UUID(uuidString: String($0.dropFirst(Self.markPrefix.count))) : nil }
         let onDisk = saved.entries
         for i in saved.entries.indices {
-            saved.entries[i].drafts.removeAll { left.contains($0.id) || now.timeIntervalSince($0.edited) > Self.life }
+            for j in saved.entries[i].drafts.indices {
+                saved.entries[i].drafts[j].files.removeAll { sent.contains($0.id) || $0.original.map(sent.contains) == true }
+            }
+            saved.entries[i].drafts.removeAll { left.contains($0.id) || $0.isEmpty || now.timeIntervalSince($0.edited) > Self.life }
         }
         saved.entries.removeAll { $0.drafts.isEmpty }
         loaded = true
+        sweep(keeping: saved)
         return Read(drafts: saved, left: left, stale: saved.entries != onDisk || !left.isEmpty)
     }
 
@@ -90,14 +105,31 @@ actor DraftStore {
         try? FileManager.default.removeItem(at: url)
     }
 
-    /// Writes the drafts as they are now, then lets go of the marks of the messages in `ended`,
-    /// which these drafts no longer hold. False when the write failed: the last ones stay on disk.
+    /// Removes the copies no draft names: their message may have been sent, their draft's life is
+    /// over, or a run that was killed left them. Not while a list that was set aside may name them.
+    private func sweep(keeping saved: SavedDrafts) {
+        let disk = FileManager.default
+        guard let names = try? disk.contentsOfDirectory(atPath: folder.path),
+              !names.contains(where: { $0.hasPrefix(Self.asidePrefix) }) else { return }
+        let named = Set(saved.entries.flatMap(\.drafts).flatMap(\.files).map(\.id.uuidString))
+        for dir in (try? disk.contentsOfDirectory(at: files, includingPropertiesForKeys: [.creationDateKey])) ?? []
+        where !named.contains(dir.lastPathComponent) {
+            guard let made = try? dir.resourceValues(forKeys: [.creationDateKey]).creationDate, made < started else { continue }
+            try? disk.removeItem(at: dir)
+        }
+    }
+
+    /// Writes the drafts as they are now, then lets go of the marks of the messages in `ended`
+    /// and of the copies in `gone`, which these drafts no longer hold. False when the write
+    /// failed: the last ones stay on disk, and so do the copies they name.
     @discardableResult
-    func save(_ drafts: SavedDrafts, number: Int, ended: [UUID] = []) -> Bool {
+    func save(_ drafts: SavedDrafts, number: Int, ended: [UUID] = [], gone: Set<UUID> = []) -> Bool {
         guard loaded else { return false }
+        // Written or not, a newer state doesn't need them either.
+        defer { if newest >= number { for id in gone { try? FileManager.default.removeItem(at: files.appendingPathComponent(id.uuidString)) } } }
         guard number > newest else { return true }
         do {
-            try makeFolder()
+            try Self.make(folder)
             try JSONEncoder().encode(drafts).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         } catch {
             return false
@@ -108,16 +140,16 @@ actor DraftStore {
     }
 
     /// Marks a message as sent, in the turn its first byte leaves and before it does. The one
-    /// thing done on the caller's thread: it makes one empty file, and a wait here would let the
+    /// thing done on the caller's thread: it makes one small file, and a wait here would let the
     /// screen change between the check for it and the write. Where even that fails (a full
     /// disk), the drafts file goes instead, so nothing sent is offered again, and this returns
     /// false: the drafts that are left have to be written again.
-    nonisolated func leaves(_ id: UUID) -> Bool {
-        let path = mark(id).path
-        if FileManager.default.createFile(atPath: path, contents: nil) { return true }
+    nonisolated func leaves(_ id: UUID, files: [UUID] = []) -> Bool {
+        let path = mark(id).path, names = Data(files.map(\.uuidString).joined(separator: "\n").utf8)
+        if FileManager.default.createFile(atPath: path, contents: names) { return true }
         // The first message ever sent: no folder yet.
-        try? makeFolder()
-        if FileManager.default.createFile(atPath: path, contents: nil) { return true }
+        try? Self.make(folder)
+        if FileManager.default.createFile(atPath: path, contents: names) { return true }
         try? FileManager.default.removeItem(at: file)
         return false
     }
@@ -127,7 +159,8 @@ actor DraftStore {
 
     private nonisolated func mark(_ id: UUID) -> URL { folder.appendingPathComponent(Self.markPrefix + id.uuidString) }
 
-    private nonisolated func makeFolder() throws {
+    /// The drafts' folder, protected and left out of backups with all that is in it.
+    static func make(_ folder: URL) throws {
         guard !FileManager.default.fileExists(atPath: folder.path) else { return }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                                 attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
