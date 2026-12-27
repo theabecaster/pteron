@@ -45,7 +45,7 @@ enum MacPalette {
         ("Keys", ["client.mode.enter", "client.mode.exit", "client.mode.exit_all"]),
         ("Find", ["client.find.open", "client.find.next", "client.find.previous"]),
         ("View", ["client.font.increase", "client.font.decrease", "client.font.reset", "client.sidebar.toggle",
-                  "client.sidebar.activity.toggle", "client.agents.jump_to_waiting",
+                  "client.sidebar.activity.toggle", "client.agents.jump_to_waiting", "client.agents.next",
                   "client.sidebar.activity.by_session", "client.sidebar.activity.by_priority",
                   "client.sidebar.filter.focus", "client.tab_style.toggle", "client.toolbar.reveal",
                   "client.pane_header.reveal", "client.theme.change", "client.theme.import",

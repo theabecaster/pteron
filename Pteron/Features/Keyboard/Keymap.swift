@@ -172,6 +172,7 @@ enum AppAction {
         case "client.sidebar.toggle": return .command(.toggleSidebar)
         case "client.sidebar.activity.toggle": return .command(.toggleAgents)
         case "client.agents.jump_to_waiting": return .command(.jumpToWaiting)
+        case "client.agents.next": return .command(.nextAgent)
         case "client.settings": return .command(.settings)
         case "pane.send_key":
             guard let k = a.str("key"), let c = KeyChord(spelling: k) else { return nil }
@@ -279,6 +280,7 @@ enum KeyActions {
         Info(name: "client.sidebar.toggle", title: "Show/Hide Sidebar", category: "View", repeats: false),
         Info(name: "client.sidebar.activity.toggle", title: "Show/Hide Agents", category: "View", repeats: false),
         Info(name: "client.agents.jump_to_waiting", title: "Jump to Waiting", category: "View", repeats: false),
+        Info(name: "client.agents.next", title: "Next Agent", category: "View", repeats: false),
     ]
 
     /// What `client.keymap` tells the server the app performs. Once an app has listed its actions

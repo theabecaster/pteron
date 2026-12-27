@@ -82,6 +82,20 @@ import Testing
         }
     }
 
+    @Test func anAgentWhoseRecordHasNoIDIsAnsweredOnceForTheReportShown() async throws {
+        func asks(_ at: String) -> JSONObject { ["app": "claude", "state": "blocked", "msg": "Run it?", "updated_at": at] }
+        let w = try await World(asks("1"))
+        defer { w.rig.stop() }
+        let shown = try #require(w.shown)
+        // The same words asked again, which the phone has not heard.
+        w.rig.setStatus(Self.block, [asks("2")])
+        #expect(await w.act(.enter, shown) == .fresh(.changed))
+        #expect(w.typed.isEmpty)
+        w.rig.setStatus(Self.block, [asks("1")])
+        #expect(await w.act(.enter, try #require(w.server.newestReport(Self.block))) == .fresh(.sent))
+        #expect(w.typed == ["\r"])
+    }
+
     @Test func aQuestionTheServerHasAndThePhoneHasNotHeardIsNotAnswered() async throws {
         let w = try await World(Self.asks("1"))
         defer { w.rig.stop() }
@@ -239,7 +253,10 @@ import Testing
         }
         #expect(report(Self.asks("1"))?.waits == true && report(Self.works("x"))?.waits == false)
         #expect(report(Self.works("x")) == report(Self.works("y")))
+        // A record without an id: a wait is named by its report, and nothing names work.
         #expect(report(["state": "blocked", "msg": "Password:"]) == nil)
+        #expect(report(["state": "blocked", "msg": "Password:", "updated_at": "1"])?.at == "1")
+        #expect(report(["state": "working", "updated_at": "1"]) == nil)
         #expect(report(["id": "claude", "state": "done"]) == nil)
         #expect(report(Self.asks("1"), exited: true) == nil)
     }

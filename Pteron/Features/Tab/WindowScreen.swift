@@ -211,7 +211,8 @@ struct WindowScreen: View {
             if keyboardUp != liveKeyboard.up { keyboardUp = liveKeyboard.up }
         }
         .onChange(of: ScreenAwake.Panes(tab: Selection(serverID: server.id, sessionID: sessionID, windowID: windowID),
-                                        blocks: window.map { visiblePanes($0, p) } ?? []),
+                                        blocks: window.map { visiblePanes($0, p) } ?? [],
+                                        covered: window.map { coveredPanes($0, p) } ?? []),
                   initial: true) { _, panes in model.awake.panes = panes }
         .onChange(of: bookFits, initial: true) { _, fits in onBookFits(fits) }
         .onChange(of: window.flatMap { activeBlock($0) }, initial: true) { _, b in noteTiled(b) }
@@ -418,6 +419,14 @@ struct WindowScreen: View {
     private func visiblePanes(_ w: WindowInfo, _ p: TabPresentation?) -> Set<String> {
         if let p { return VisiblePanes.inTab(w, p) }
         return activeBlock(w).map { VisiblePanes.inTab(w, active: $0, single: !useSplits(w)) } ?? []
+    }
+
+    /// Those of them mostly under a floating window.
+    private func coveredPanes(_ w: WindowInfo, _ p: TabPresentation?) -> Set<String> {
+        guard let p else { return [] }
+        return p.covered(in: w, canvas: legibleCanvas,
+                         sheet: .init(detent: PhoneState.shared.sheets[windowID]?.detent ?? .large, keyboardUp: keyboardUp,
+                                      mediumAllowed: vSize != .compact && !w.tiledPageIDs.isEmpty))
     }
 
     private func activeBlock(_ w: WindowInfo) -> String? { ActivePane.of(w, phone: model.focusedPane[w.id]) }
@@ -1001,7 +1010,7 @@ struct WindowScreen: View {
         case .minimizeFloat: minimizeFloat()
         case .minimizeAllFloats: minimizeAllFloats()
         case .goTo(let scope): openGoTo(scope, w)
-        case .newSession, .toggleSidebar, .toggleAgents, .jumpToWaiting, .fontBigger, .fontSmaller, .fontReset, .settings,
+        case .newSession, .toggleSidebar, .toggleAgents, .jumpToWaiting, .nextAgent, .fontBigger, .fontSmaller, .fontReset, .settings,
              .nextSession, .previousSession, .renameSession, .closeSession, .closeOtherTabs, .addComputer,
              .navigateBack, .navigateForward, .undoClose: break
         }
@@ -1201,6 +1210,7 @@ struct WindowScreen: View {
                     Button { runFirstSection(a) } label: { Label(a.title, systemImage: a.symbol) }
                 }
             }
+            Section { NextAgentMenuItem() }
             Section {
                 if canZoom(w, p) {
                     Button { toggleZoom() } label: {

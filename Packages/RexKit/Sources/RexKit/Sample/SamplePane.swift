@@ -29,6 +29,8 @@ final class SamplePane {
     private var sent = 0
     /// What was last reported in events: the status, title and process.
     private var reported: (status: SampleStatus?, title: String, process: String)?
+    /// When the status was last reported (`updated_at`).
+    private var statusAt = SamplePane.now()
 
     /// A tick every tenth of a second at most (`SampleWorld.timeScale` shortens it in tests).
     static let tickInterval = 0.1
@@ -68,9 +70,11 @@ final class SamplePane {
 
     var title: String { program.title }
     var process: String { program.process }
-    var status: SampleStatus? { program.status }
+    var statusRecord: JSONObject? { program.status?.record(at: statusAt) }
     /// The folder the program is in now, as a `~` path: a shell moves with `cd`.
     var cwd: String { (program as? SampleShell)?.cwd ?? started }
+
+    private static func now() -> String { Date().ISO8601Format(.init(includingFractionalSeconds: true)) }
 
     // MARK: Input
 
@@ -105,7 +109,8 @@ final class SamplePane {
         }
         reported = now
         if now.status != before.status, let st = now.status {
-            world?.blockEvent(self, "program_status_changed", ["id": SampleStatus.recordID, "record": st.record])
+            statusAt = Self.now()
+            world?.blockEvent(self, "program_status_changed", ["id": SampleStatus.recordID, "record": st.record(at: statusAt)])
         }
         if now.title != before.title { world?.blockEvent(self, "title_changed", ["title": now.title]) }
         if now.process != before.process {

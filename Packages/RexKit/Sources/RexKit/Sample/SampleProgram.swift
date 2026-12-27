@@ -65,8 +65,9 @@ struct SampleStatus: Equatable, Sendable {
     /// so it is written as a name.
     static let app = "Agent"
 
-    var record: JSONObject {
-        var r: JSONObject = ["id": Self.recordID, "state": state, "app": Self.app, "msg": msg]
+    /// The record as the server gives it. `at`: when this status was reported.
+    func record(at: String) -> JSONObject {
+        var r: JSONObject = ["id": Self.recordID, "state": state, "app": Self.app, "msg": msg, "updated_at": at]
         if let kind { r["kind"] = kind }
         return r
     }

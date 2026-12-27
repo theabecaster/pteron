@@ -206,6 +206,36 @@ empty. Only the benchmark's probe sets it as well.
     the same 15 minutes. Then iOS's own Auto-Lock runs.
   - Low Power Mode and leaving the app end it at once.
 
+## Results seen
+
+`SeenResults` (`State/SeenResults.swift`, one, in `AppModel`) knows which finished and failed agents
+the person has looked at ([sidebar.md](sidebar.md), New results). Rex keeps an agent's last record
+while the app is closed, so the app remembers only the reports that were seen, by computer and pane,
+and everything else that finished is new.
+
+- **A result** is one report (`ResultRef`): the record's id and its `updated_at`. While no event can
+  have been missed (`agentsCurrent`), the same state and words again are the same result
+  (`ProgramStatus.repeats`): `ServerConnection` goes on showing the first report, so nothing draws
+  again, and tells the newest (`resultRepeated`), which a later full read will give. After a
+  reconnect only the report itself counts. An agent that worked in between has a new result, also
+  when both changes fell into one update of the screen.
+- **It begins** with the first full read of a computer (`agentsKnown`): what that finds counts as
+  seen. A pane whose read failed then (`unreadStates`) begins at its own first read. While a pane is
+  in `unreadStates` it has no dot, is not cleared and is no stop of Next Agent.
+- **Looking.** `ResultLooker`, a view of no size in the root beside `AwakeWatcher`, reads the same
+  panes in view, without those mostly under floating windows or the float sheet
+  (`TabPresentation.covered`), and gives each new result there one second. The second starts when
+  the pane's fence is down (`whenPaneCurrent`) and at least half of it is on screen
+  (`VisiblePanes`). Every quarter of it (`ResultRules.step`) everything is asked again: the same
+  fence, half on screen, the same result. A no starts it over.
+- **On disk:** `Application Support/seen-results.json`, ids and times only, written off the main
+  thread 1 s after a change and as the app leaves the front. The newer time of a result already
+  seen, which some agents report every few seconds, waits up to 5 minutes (`lateDelay`). A file
+  that can't be read counts as none. Of the panes that are gone the last 50 of each computer are
+  kept, so one that Undo brings back stays seen; a computer's part goes with it. For a pane, the
+  last two reports of each record are kept, 16 in all. Test launches and the sample computer save
+  nothing.
+
 ## Drafts
 
 `State/Drafts` keeps what waits in the panes' Compose. `ComposeIntake`, owned by `AppModel`, holds

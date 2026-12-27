@@ -36,6 +36,17 @@ struct AgentBoardModelTests {
         #expect(head([]) == "All quiet")
     }
 
+    /// A new result marks its tile and moves nothing.
+    @Test func aNewResultKeepsItsPlace() {
+        var seen = agent("a", "done"), new = agent("b", "done")
+        seen.isNew = false
+        new.isNew = true
+        let board = AgentBoard.make([machine([seen, new])])
+        #expect(board.tiles.map(\.agent.isNew) == [false, true])
+        new.isNew = false
+        #expect(AgentBoard.make([machine([seen, new])]).tiles.map(\.id) == board.tiles.map(\.id))
+    }
+
     @Test func urgencyAndGlowFollowTheHeadline() {
         func board(_ states: [String?]) -> AgentBoard {
             AgentBoard.make([machine(states.enumerated().map { agent("b\($0.offset)", $0.element) })])

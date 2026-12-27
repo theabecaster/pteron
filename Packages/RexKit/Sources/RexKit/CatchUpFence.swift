@@ -118,7 +118,7 @@ final class CatchUpFence {
     private var waiters: [@MainActor () -> Void] = []
 
     /// Counts fences: a wait begun under an older one does nothing.
-    private var epoch = 0
+    private(set) var epoch = 0
     /// Counts bytes, messages and changes of the conditions: a quiet wait that sees another
     /// value starts over.
     private var activity = 0

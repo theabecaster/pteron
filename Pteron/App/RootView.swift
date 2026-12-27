@@ -83,6 +83,7 @@ struct RootView: View {
             .background(WaitingWatcher())
             .background(GlanceWatcher())
             .background(AwakeWatcher(drawer: drawerShown))
+            .background(ResultLooker(drawer: drawerShown))
             .background(VerticalBarObserver { e, column in
                 if barEdge != e { barEdge = e }
                 if barColumn != column { barColumn = column }
@@ -524,7 +525,8 @@ struct RootView: View {
             Haptic.tap()
             sidebar.resolve(inline: inline)
             _ = sidebar.perform(r.command)
-        case .jumpToWaiting: jumpToWaiting()
+        case .jumpToWaiting: goToAgent(waitingOnScreen: true)
+        case .nextAgent: goToAgent()
         case .undoClose:
             guard model.undoCloseServer != nil else { Haptic.bump(); return }
             Haptic.tap()
@@ -595,14 +597,19 @@ struct RootView: View {
         sidebar.reveal()
     }
 
-    private func jumpToWaiting() {
-        guard let first = Waiting.all(model.servers).first else {
+    /// Next Agent, and Jump to Waiting (`waitingOnScreen`).
+    private func goToAgent(waitingOnScreen: Bool = false) {
+        guard let agent = NextAgent.pick(model, waitingOnScreen: waitingOnScreen) else {
             Haptic.bump()
-            Notice.shared.show("No agent is waiting for you.")
+            // Said only when it is so: an agent on screen or one whose pane isn't known to be there
+            // may still wait.
+            if NextAgent.stops(model, waitingOnScreen: true).isEmpty, Waiting.all(model.servers).isEmpty {
+                Notice.shared.show(Messages.noNextAgent)
+            }
             return
         }
         Haptic.selection()
-        show(Waiting.prepare(model, first))
+        show(Waiting.prepare(model, agent))
     }
 
     private var activeServer: ServerConnection? {

@@ -130,6 +130,79 @@ enum TabPresentation: Equatable {
         }
     }
 
+    /// Where the float sheet stands, for `covered`.
+    struct Sheet {
+        var detent: FloatSheet.Detent = .large
+        var keyboardUp = false
+        var mediumAllowed = true
+    }
+
+    /// The panes of `visible` that show less than half: under the floating windows in front of
+    /// them or under the float sheet, or below the screen at the sheet's Medium.
+    func covered(in w: WindowInfo, canvas: CGSize, sheet: Sheet = .init()) -> Set<String> {
+        let leaves = w.layout?.leaves ?? []
+        switch self {
+        case .pages:
+            return []
+        case .floating(let tiled, let floats):
+            let area = CGRect(x: 0, y: 0, width: 1, height: 1)
+            var out: Set<String> = []
+            func check(_ id: String, _ r: CGRect, under front: some Sequence<FloatLayout.Frame>) {
+                if Self.shownPart(r, in: area, under: front.map(\.rect)) < 0.5 { out.insert(id) }
+            }
+            switch tiled {
+            case .empty: break
+            case .single(let id): check(id, area, under: floats)
+            case .splits: for l in leaves { check(l.id, l.rect, under: floats) }
+            }
+            for (i, f) in floats.enumerated() {
+                for l in f.leaves { check(l.id, l.rect, under: floats.dropFirst(i + 1)) }
+            }
+            return out
+        case .floatSheet(let s):
+            guard let shown = s.shown else { return [] }
+            // Not measured yet: nothing is known to show.
+            guard canvas.width > 0, canvas.height > 0 else { return visible(in: w) }
+            let area = CGRect(origin: .zero, size: canvas)
+            let g = FloatSheet.Geometry(canvas: canvas, live: canvas, keyboardUp: sheet.keyboardUp, mediumAllowed: sheet.mediumAllowed)
+            let top = g.top(FloatSheet.detent(sheet.detent, keyboardUp: sheet.keyboardUp, mediumAllowed: sheet.mediumAllowed))
+            let over = CGRect(x: g.content.minX, y: top, width: g.content.width, height: canvas.height - top)
+            let content = CGRect(x: g.content.minX, y: top + FloatSheet.Geometry.grabber, width: g.content.width, height: g.content.height)
+            func place(_ r: CGRect, _ a: CGRect) -> CGRect {
+                CGRect(x: a.minX + r.minX * a.width, y: a.minY + r.minY * a.height, width: r.width * a.width, height: r.height * a.height)
+            }
+            var out: Set<String> = []
+            switch s.tiled {
+            case .empty: break
+            case .page(let id, _): if Self.shownPart(area, in: area, under: [over]) < 0.5 { out.insert(id) }
+            case .splits: for l in leaves where Self.shownPart(place(l.rect, area), in: area, under: [over]) < 0.5 { out.insert(l.id) }
+            }
+            if let page = shown.page {
+                if Self.shownPart(content, in: area, under: []) < 0.5 { out.insert(page) }
+            } else {
+                for l in shown.leaves where Self.shownPart(place(l.rect, content), in: area, under: []) < 0.5 { out.insert(l.id) }
+            }
+            return out
+        }
+    }
+
+    /// The part of `r`, 0 to 1, inside `area` and under none of `covers`, which may overlap.
+    static func shownPart(_ r: CGRect, in area: CGRect, under covers: [CGRect]) -> CGFloat {
+        guard r.width > 0, r.height > 0 else { return 0 }
+        let seen = r.intersection(area)
+        guard !seen.isNull else { return 0 }
+        let over = covers.map { $0.intersection(seen) }.filter { !$0.isNull && !$0.isEmpty }
+        let xs = Set(over.flatMap { [$0.minX, $0.maxX] } + [seen.minX, seen.maxX]).sorted()
+        let ys = Set(over.flatMap { [$0.minY, $0.maxY] } + [seen.minY, seen.maxY]).sorted()
+        var shown: CGFloat = 0
+        for (x0, x1) in zip(xs, xs.dropFirst()) {
+            for (y0, y1) in zip(ys, ys.dropFirst()) where !over.contains(where: { $0.contains(CGPoint(x: (x0 + x1) / 2, y: (y0 + y1) / 2)) }) {
+                shown += (x1 - x0) * (y1 - y0)
+            }
+        }
+        return shown / (r.width * r.height)
+    }
+
     /// The panes on screen: the page shown, or the tiled panes drawn and every float's panes.
     func visible(in w: WindowInfo) -> Set<String> {
         switch self {

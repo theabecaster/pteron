@@ -573,8 +573,9 @@ auth). A block shows its most urgent record: blocked > error > working > done > 
 `updated_at` is when the report arrived, by the server's clock (RFC 3339, with the computer's
 offset on Windows). It is the only thing in a record that changes from one wait to the next, and it
 changes for every report, also one that says the same again. There is no revision, count or start
-time. The app keeps it for blocked records alone, as text (`ProgramStatus.reportedAt`), to tell the
-same words asked twice apart ([glance.md](glance.md), Actions from the wrist).
+time. The app keeps it as text (`ProgramStatus.reportedAt`) for blocked records, to tell the same
+words asked twice apart ([glance.md](glance.md), Actions from the wrist), and for done and error
+ones, to tell a new result from one already seen ([sidebar.md](sidebar.md), New results).
 
 ## Keymap
 

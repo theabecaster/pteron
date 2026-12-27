@@ -306,6 +306,8 @@ enum RexCommand: Equatable {
     case addComputer
     case nextTab, previousTab, goToTab(Int), nextPane, previousPane
     case toggleZoom, clear, toggleSidebar, toggleAgents, tabOverview, jumpToWaiting
+    /// The next agent that waits, failed or finished (`NextAgent`; `client.agents.next`, the app's own).
+    case nextAgent
     /// The pane shown before this one, or the one Navigate Back left (`client.navigate.back`,
     /// `client.navigate.forward`; `NavHistory`).
     case navigateBack, navigateForward
@@ -546,6 +548,8 @@ final class AppModel {
     @ObservationIgnored let treeBlocks = TreeBlocks()
     /// The panes' drafts, and the one way for anything but typing to add to them.
     @ObservationIgnored let compose: ComposeIntake
+    /// The finished and failed agents the person has looked at.
+    @ObservationIgnored let results: SeenResults
     /// What a row of each machine's ports list does: open, copy its link, show its pane, stop.
     @ObservationIgnored private(set) lazy var ports = PortActions(model: self)
     /// Links that programs in a pane ask to open, each a short notice with Open.
@@ -576,6 +580,7 @@ final class AppModel {
         // The drafts of the app's own launches only, as the snapshot: a test launch must not
         // touch what waits to be sent.
         compose = ComposeIntake(store: mode == .live(only: nil) ? DraftStore(folder: DraftStore.standardFolder) : nil)
+        results = SeenResults(store: mode == .live(only: nil) ? SeenResultsStore(file: SeenResultsStore.standardFile) : nil)
         // One fetcher for the release list: the installs use it, and so does the one check that
         // tells every computer's row which Beacon version is the latest.
         let fetcher = HelperReleaseFetcher.standard()
@@ -630,6 +635,7 @@ final class AppModel {
             guard let self else { return nil }
             return (Set(self.servers.map(\.id)), { id in self.server(id).flatMap(Self.draftPlace) })
         }
+        connectResults()
         self.glance.source = { [weak self] in
             guard let self else { return [] }
             var only: String?
@@ -710,6 +716,7 @@ final class AppModel {
             wire(s)
             return s
         }
+        results.keep(Set(configs.map(\.id)))
         // The tab on screen went with its computer: pick one as at a launch.
         if let sel = selection, server(sel.serverID) == nil {
             selection = nil
@@ -771,7 +778,13 @@ final class AppModel {
 
     /// What every computer's connection tells the model, the sample's too.
     private func wire(_ s: ServerConnection) {
-        s.agentsKnown = { [weak self] in self?.tidy.request() }
+        s.agentsKnown = { [weak self, weak s] in
+            self?.tidy.request()
+            if let s { self?.results.read(s) }
+        }
+        s.resultRepeated = { [weak self, weak s] block, shown, newest in
+            if let s { self?.results.repeated(.init(server: s.id, block: block), shown: shown, newest: newest) }
+        }
         s.undoAsked = { [weak self] s, token in
             Task { await self?.undoClose(on: s, token: token) }
         }
@@ -904,6 +917,7 @@ final class AppModel {
         #endif
         startInTurns()
         compose.load()
+        results.load()
         #if DEBUG
         // `-glanceDemo <scenario>`: a made-up snapshot for the widgets, written once.
         Task { await glance.writeDemo() }
@@ -1348,6 +1362,24 @@ final class AppModel {
         checkTunnel()
     }
 
+    /// What a look at a result needs of the panes (`SeenResults.Screen`).
+    private func connectResults() {
+        results.servers = { [weak self] in self?.servers ?? [] }
+        results.screen = .init(
+            whenCurrent: { [weak self] pane, body in self?.server(pane.server)?.whenPaneCurrent(pane.block, body) },
+            current: { [weak self] pane in
+                guard let stream = self?.server(pane.server)?.control.stream(block: pane.block), !stream.isFenced else { return nil }
+                return stream.fenceCount
+            },
+            holds: { [weak self] look in
+                guard let self, let server = self.server(look.pane.server),
+                      // As last heard: the row may not show it yet.
+                      server.currentMeta(look.pane.block)?.result == look.result else { return false }
+                return self.results.due(in: ResultLooker.panes(self), on: [server]).contains(look)
+                    && VisiblePanes.onScreen().contains(look.pane.block)
+            })
+    }
+
     /// What the tidier reads of the servers: where each is, and which of its agents wait, once
     /// every agent's state has been read on a live connection.
     private func connectTidy() {
@@ -1461,6 +1493,11 @@ final class AppModel {
         Task {
             await compose.flush()
             drafts.end()
+        }
+        let seen = BackgroundTask(name: "seen_results") {}
+        Task {
+            await results.flush()
+            seen.end()
         }
     }
 
@@ -1665,9 +1702,9 @@ final class AppModel {
         }
     }
 
-    /// In a test launch (`-autoOpen <label>`) a link jumps only to agents in the session with that
+    /// In a test launch (`-autoOpen <label>`) a link and Next Agent jump only to agents in the session with that
     /// label, so a test never opens, focuses or resizes a pane in anyone's real session.
-    private static func mayJump(to key: AgentKey, on server: ServerConnection) -> Bool {
+    static func mayJump(to key: AgentKey, on server: ServerConnection) -> Bool {
         mayOpen(session: key.sessionID, on: server)
     }
 

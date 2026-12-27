@@ -34,17 +34,21 @@ enum PushAction {
     }
 
     /// The wait a push names, on the server it came from. Nil when the payload names no wait
-    /// (no session, pane, record or fingerprint), when its server is not one of the app's,
+    /// (no session, pane or fingerprint, or neither a record nor a report), when its server is not one of the app's,
     /// and when its address fits more than one of them: an action never guesses where to type.
-    /// `at`, the report the push is about, is optional: a Beacon before 0.10.0 sends none.
+    /// `at`, the report the push is about, is optional: a Beacon before 0.10.0 sends none. A
+    /// push without `record` is about the pane's root record, whose id is empty, and only its
+    /// report names that one.
     static func target(_ info: [String: String], servers: [Server]) -> WatchAction.Target? {
         func text(_ key: String) -> String? { info[key].flatMap { $0.isEmpty ? nil : $0 } }
         guard let address = text("server"), let session = text("session_id"), let block = text("block_id"),
-              let record = text("record"), let fp = text("fp") else { return nil }
+              let fp = text("fp") else { return nil }
+        let record = text("record") ?? "", at = text("at")
+        guard WatchAction.Target.isNamed(record: record, at: at) else { return nil }
         let route = PushRoute(server: address, sessionID: session)
         let from = servers.filter { route.matches(serverURL: $0.url, hostName: $0.hostName) }
         guard from.count == 1 else { return nil }
-        return WatchAction.Target(server: from[0].id, session: session, block: block, record: record, fp: fp, at: text("at"))
+        return WatchAction.Target(server: from[0].id, session: session, block: block, record: record, fp: fp, at: at)
     }
 
     /// Names one tap on one delivered notification, so a tap that reaches the app twice types

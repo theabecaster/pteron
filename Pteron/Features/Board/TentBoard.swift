@@ -333,7 +333,7 @@ private struct LiveBoard: View {
     let onMore: () -> Void
 
     var body: some View {
-        AgentBoardView(machines: BoardSource.machines(model.servers, since: PhoneState.shared.waitingSince),
+        AgentBoardView(machines: BoardSource.machines(model.servers, since: PhoneState.shared.waitingSince, results: model.results),
                        theme: theme, onOpen: onOpen, onMore: onMore)
     }
 }
@@ -364,7 +364,7 @@ private struct DemoBoard: View {
 /// places as the sidebar's Agents mode, without panes whose program has exited.
 @MainActor
 enum BoardSource {
-    static func machines(_ servers: [ServerConnection], since: [String: Date]) -> [BoardMachine] {
+    static func machines(_ servers: [ServerConnection], since: [String: Date], results: SeenResults? = nil) -> [BoardMachine] {
         servers.map { s in
             let link: BoardMachine.Link
             if s.phase == .online, s.synced {
@@ -387,7 +387,8 @@ enum BoardSource {
                 return BoardAgent(server: s.id, sessionID: key.sessionID, windowID: key.windowID, blockID: key.blockID,
                                   kind: kind, name: kind?.displayName ?? status?.app ?? "Program", state: state,
                                   stateText: AgentRowLabel.stateText(status), progress: status?.progress, message: text,
-                                  place: place, waitingSince: state == "blocked" ? since[key.blockID] : nil)
+                                  place: place, waitingSince: state == "blocked" ? since[key.blockID] : nil,
+                                  isNew: results?.isNew(key, on: s) ?? false)
             }
             return BoardMachine(id: s.id, name: s.config.name, link: link, agents: agents)
         }
