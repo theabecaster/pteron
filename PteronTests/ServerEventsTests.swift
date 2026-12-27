@@ -330,6 +330,15 @@ final class ServerEventsTests: XCTestCase {
         one.stop()
         XCTAssertNil(offered(), "another connection has closes of its own")
 
+        // Two computers say the same: the first one's end leaves the other's notice.
+        let a = try await rig(), b = try await rig()
+        await a.server.closeWindow("session:1", "window:1")
+        await b.server.closeWindow("session:1", "window:1")
+        a.stop()
+        XCTAssertEqual(offered(), "Tab closed.")
+        b.stop()
+        XCTAssertNil(offered())
+
         // A server that can't undo, a pane not known to have started, a close that was refused.
         for (revision, pid) in [(19, 7), (33, nil)] as [(Int, Int?)] {
             let r = try await rig(revision, pid: pid)

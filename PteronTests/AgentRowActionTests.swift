@@ -91,20 +91,81 @@ import Testing
         #expect(w.typed.isEmpty)
     }
 
-    @Test func aWorkingAgentsWordsMayChangeButNotItsRun() async throws {
+    @Test func aWorkingAgentsWordsMayChange() async throws {
         let w = try await World(Self.works("Reading"))
         defer { w.rig.stop() }
         let first = try #require(w.shown)
         w.hears(Self.works("Writing"))
         #expect(await w.act(.interrupt, first) == .fresh(.sent))
         #expect(w.typed == ["\u{1b}"])
+    }
+
+    /// A server of its own, with no key sent before: the hold after a key would refuse too.
+    @Test func aWorkingAgentsRunMayNotChange() async throws {
+        let w = try await World(Self.works("Reading"))
+        defer { w.rig.stop() }
+        let first = try #require(w.shown)
         // It asked, was answered and works again, all before the row drew any of it.
         w.hears(Self.asks("1"))
-        w.hears(Self.works("Writing"))
+        w.hears(Self.works("Reading"))
+        var now = try #require(w.server.newestReport(Self.block))
+        #expect(now != first)
         #expect(await w.act(.interrupt, first) == .fresh(.changed))
+        #expect(w.typed.isEmpty)
+        // The run alone tells them apart, and the new one can be interrupted.
         w.server.flush()
-        #expect(w.shown != nil && w.shown != first)
-        #expect(w.typed == ["\u{1b}"])
+        #expect(w.shown == now)
+        #expect(await w.act(.interrupt, now) == .fresh(.sent))
+        now.run = first.run
+        #expect(now == first)
+    }
+
+    /// No event came: only the actions' own reads saw the agent stop working and start again.
+    @Test func aRunThatAnActionSawEndStaysOver() async throws {
+        for between in [[Self.asks("1")], []] as [[JSONObject]] {
+            let w = try await World(Self.works("Reading"))
+            defer { w.rig.stop() }
+            let first = try #require(w.shown)
+            w.rig.setStatus(Self.block, between)
+            #expect(await w.act(.interrupt, first) == .fresh(.changed))
+            w.rig.setStatus(Self.block, [Self.works("Reading")])
+            #expect(await w.act(.interrupt, first) == .fresh(.changed))
+            #expect(w.typed.isEmpty)
+            #expect(await w.act(.interrupt, try #require(w.shown)) == .fresh(.sent))
+        }
+    }
+
+    /// Two records wait at once: the one the row shows is the one its buttons answer.
+    @Test func theRowShowsTheRecordItActsOn() async throws {
+        for n in 0..<20 {
+            var m = BlockMeta()
+            for id in ["b\(n)", "a\(n)"] { m.statuses[id] = ProgramStatus(["id": id, "state": "blocked", "msg": "\(id)?"]) }
+            let report = try #require(AgentReport(m, run: .init()))
+            let shown = try #require(m.topStatus)
+            #expect(m.statuses[report.record] == shown)
+            #expect(report.fp == ActionGuard.fingerprint(state: "blocked", kind: nil, message: shown.text))
+        }
+    }
+
+    @Test func aPaneThatIsGoneLeavesNothingAndComesBackAsAnotherRun() async throws {
+        let w = try await World(Self.works("Reading"))
+        defer { w.rig.stop() }
+        let first = try #require(w.shown)
+        func resync() async {
+            let loads = w.rig.fake.count("client.keymap")
+            w.server.scheduleResync(after: 0)
+            await w.rig.settle(keymapLoads: loads + 1)
+        }
+        w.rig.setSessions(["session:2"])
+        await resync()
+        #expect(!w.server.reports.ids.contains(Self.block))
+        #expect(await w.act(.interrupt, first) == .fresh(.changed))
+        w.rig.setSessions(["session:1", "session:2"])
+        await resync()
+        let back = try #require(w.shown)
+        #expect(back.run.seen != first.run.seen)
+        #expect(await w.act(.interrupt, first) == .fresh(.changed))
+        #expect(w.typed.isEmpty)
     }
 
     @Test func newsBetweenTheReadAndTheWriteStopsTheWrite() async throws {

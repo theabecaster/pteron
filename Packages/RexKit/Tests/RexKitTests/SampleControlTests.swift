@@ -146,6 +146,7 @@ final class SampleControlTests: XCTestCase {
         XCTAssertEqual(undone.str("block_id"), first)
         v = try await changed("undo_close")
         XCTAssertEqual(v.window(web.windowID)?.orderedBlockIDs, [web.blockIDs[0], first])
+        XCTAssertFalse(h.types().contains("block_closed"), "a pane held for Undo is not freed")
 
         try await c.call("session.close_window", ["session_id": sid, "window_id": win, "undoable_for_secs": 0])
         v = try await changed("close_window")

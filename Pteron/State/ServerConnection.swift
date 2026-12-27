@@ -268,11 +268,13 @@ final class ServerConnection: Identifiable {
     /// written in the same turn as `meta`: the Agents list reads it for every row, and a title or
     /// a progress line writes nothing here.
     @ObservationIgnored let reports = BlockBoxTable<AgentReport>()
-    /// How often each pane was seen to change state (`AgentReport.Run`).
+    /// Each pane's last change of state, as a number no pane had before (`AgentReport.Run`), so one
+    /// that was forgotten (`forgetGonePanes`) and comes back never repeats a run.
     @ObservationIgnored private var stateChanges: [String: Int] = [:]
+    @ObservationIgnored private var stateChangeCount = 0
     /// Which close the Undo notice may bring back, and the notice while it is up.
     @ObservationIgnored private var closeUndo = CloseUndo()
-    @ObservationIgnored private var undoNotice: String?
+    @ObservationIgnored private var undoNotice: Notice.PlainID?
     /// The notice's button. Set by `AppModel`, which shows what comes back.
     @ObservationIgnored var undoAsked: (@MainActor (ServerConnection, CloseUndo.Token) -> Void)?
     /// The connection each session was last attached on.
@@ -528,7 +530,14 @@ final class ServerConnection: Identifiable {
     }
 
     fileprivate func run(_ id: String) -> AgentReport.Run {
-        AgentReport.Run(seen: stateChanges[id] ?? 0, missed: agentsStale)
+        AgentReport.Run(seen: stateChanges[id] ?? stateChanged(id), missed: agentsStale)
+    }
+
+    @discardableResult
+    private func stateChanged(_ id: String) -> Int {
+        stateChangeCount += 1
+        stateChanges[id] = stateChangeCount
+        return stateChangeCount
     }
 
     /// The pane's report as last heard, which its row may not show yet.
@@ -536,8 +545,25 @@ final class ServerConnection: Identifiable {
 
     /// A change of the pane's states may have been missed: what its row offered no longer stands.
     func stateMayHaveChanged(_ id: String) {
-        stateChanges[id, default: 0] += 1
+        stateChanged(id)
         reports.set(id, AgentReport(metaBoxes[id]?.value, run: run(id)))
+    }
+
+    /// An action read the pane's records. A state or a question other than the one last heard is a
+    /// change like any the events bring, also when the pane is back as it was before they come.
+    func actionRead(_ id: String, _ statuses: [String: ProgramStatus]) {
+        let known = GlanceSource.current(currentMeta(id)), now = GlanceActions.current(statuses)
+        guard known?.record != now?.record || known?.state != now?.state
+                || (now?.state == ActionGuard.waiting && known?.fingerprint != now?.fingerprint) else { return }
+        stateMayHaveChanged(id)
+    }
+
+    /// After a full read: lets go of what is kept for rows of panes that no session holds any more.
+    private func forgetGonePanes() {
+        let held = Set(views.values.flatMap { $0.windows.flatMap(\.allBlocks).map(\.id) })
+        reports.removeAll { !held.contains($0) }
+        stateChanges = stateChanges.filter { held.contains($0.key) }
+        attachedOn = attachedOn.filter { views[$0.key] != nil }
     }
 
     fileprivate func metaBox(_ id: String) -> BlockMetaBox {
@@ -1113,7 +1139,7 @@ final class ServerConnection: Identifiable {
     func agentsWentStale() {
         agentsStale += 1
         agentsCurrent = false
-        for (id, box) in metaBoxes { reports.set(id, AgentReport(box.value, run: run(id))) }
+        for id in reports.ids { reports.set(id, AgentReport(metaBoxes[id]?.value, run: run(id))) }
     }
 
     /// Every agent's state has been read. `agentKeys` is brought up to date now, not a turn
@@ -1195,6 +1221,7 @@ final class ServerConnection: Identifiable {
             if fresh.count < list.count { readFailed = true }
             let live = Set(fresh.values.flatMap { $0.windows.flatMap(\.allBlocks).map(\.id) })
             paneNames.removeAll { !live.contains($0) }
+            forgetGonePanes()
             if !unreadStates.isSubset(of: live) { unreadStates.formIntersection(live) }
             // A sync means events may have been missed, a bar's removal among them: bars with
             // no report since the sync began go. A bar reported during the sync is live and stays.
@@ -1340,7 +1367,7 @@ final class ServerConnection: Identifiable {
     /// A pane's records were heard or read.
     func statusesChanged(_ bid: String, from before: BlockMeta, to m: BlockMeta) {
         statusNews[bid, default: 0] += 1
-        if before.statuses.mapValues(\.state) != m.statuses.mapValues(\.state) { stateChanges[bid, default: 0] += 1 }
+        if before.statuses.mapValues(\.state) != m.statuses.mapValues(\.state) { stateChanged(bid) }
         let top = GlanceSource.current(m)
         if top?.state == ActionGuard.waiting, top != GlanceSource.current(before) { waitReported?() }
     }
@@ -1616,10 +1643,10 @@ final class ServerConnection: Identifiable {
     /// Says what closed, with Undo, while that is still the close the server would undo.
     func offerUndo(_ token: CloseUndo.Token?, _ text: String) {
         guard let token, canUndoClose, isNewestClose(token) else { return }
-        undoNotice = text
         Notice.shared.show(text, style: .neutral, action: Notice.Action(title: "Undo") { [weak self] in
             if let self { self.undoAsked?(self, token) }
         })
+        undoNotice = Notice.shared.lastPlain
     }
 
     func isNewestClose(_ token: CloseUndo.Token) -> Bool {
@@ -1633,7 +1660,7 @@ final class ServerConnection: Identifiable {
 
     private func retireUndo() {
         closeUndo.retire()
-        if let text = undoNotice { Notice.shared.withdraw(text) }
+        if let undoNotice { Notice.shared.withdraw(undoNotice) }
         undoNotice = nil
     }
 

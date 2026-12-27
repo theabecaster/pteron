@@ -429,6 +429,13 @@ final class TerminalHostPool {
 
     func host(for key: Key) -> TerminalHost? { hosts[key] }
 
+    /// Whether a container in a window shows the block, in whichever session its tab is.
+    func isShown(server: UUID, block: String) -> Bool {
+        containers.keys.contains { key in
+            key.server == server && key.block == block && live(key).contains { $0.window != nil }
+        }
+    }
+
     /// The pane is on screen again, as when its container joins a window. For tests of what a
     /// pane keeps across a park, which have no view hierarchy to put it back into.
     func bringBack(_ key: Key) { hosts[key]?.cameBackOnScreen() }

@@ -107,13 +107,8 @@ enum GlanceSource {
         return s.connectionSerial > 0 || s.phase.problem != nil ? .stale : .never
     }
 
-    /// The status record `BlockMeta.topStatus` picks, with its id. Among records of one rank
-    /// the lowest id, so the same wait names the same record every time.
-    static func topRecord(_ meta: BlockMeta?) -> (id: String, status: ProgramStatus)? {
-        let rank = ["blocked": 5, "error": 4, "working": 3, "done": 2, "idle": 1]
-        return meta?.statuses.sorted { $0.key < $1.key }.max { (rank[$0.value.state] ?? 0) < (rank[$1.value.state] ?? 0) }
-            .map { ($0.key, $0.value) }
-    }
+    /// The status record the app's rows show (`BlockMeta.topRecord`), with its id.
+    static func topRecord(_ meta: BlockMeta?) -> (id: String, status: ProgramStatus)? { meta?.topRecord }
 
     /// The same record as `ActionGuard` compares it: what the snapshot's fingerprint is made
     /// from, and what an action from the watch is checked against.

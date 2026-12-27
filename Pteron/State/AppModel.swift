@@ -58,6 +58,12 @@ final class Notice {
         case progress(String, Double, Action)
     }
     @ObservationIgnored private var slot = Slot.empty
+    /// One plain notice, whatever it says: another may say the same.
+    struct PlainID: Equatable {
+        fileprivate let raw: Int
+    }
+    /// The last plain notice shown.
+    @ObservationIgnored private(set) var lastPlain = PlainID(raw: 0)
     /// Progress that came while a plain notice was up; it shows when that notice hides.
     @ObservationIgnored private var heldProgress: (text: String, fraction: Double, cancel: Action)?
 
@@ -89,6 +95,7 @@ final class Notice {
 
     func show(_ text: String, style: Style = .error, action: Action? = nil) {
         slot = .plain(text, style, action)
+        lastPlain = PlainID(raw: lastPlain.raw + 1)
         heldProgress = nil
         hide?.cancel()
         // Long enough to reach a button.
@@ -137,6 +144,13 @@ final class Notice {
     /// so its progress shows at once.
     func withdraw(_ text: String) {
         guard case .plain(let t, _, _) = slot, t == text else { return }
+        hide?.cancel()
+        plainHid()
+    }
+
+    /// The same for one notice and no other with its words.
+    func withdraw(_ id: PlainID) {
+        guard case .plain = slot, id == lastPlain else { return }
         hide?.cancel()
         plainHid()
     }
@@ -1348,8 +1362,10 @@ final class AppModel {
         }
     }
 
-    /// The pane is the active one of the tab on screen.
-    private func isOnScreen(_ block: String, _ server: ServerConnection) -> Bool {
+    /// A pane on screen shows the block: the tab's active one, or any other its layout draws (a
+    /// split, a floating window). A pane that zoom or paging hides is not on screen.
+    func isOnScreen(_ block: String, _ server: ServerConnection) -> Bool {
+        if palette.pool?.isShown(server: server.id, block: block) == true { return true }
         guard let c = current, c.server === server else { return false }
         return ActivePane.of(c.window, phone: focusedPane[c.window.id]) == block
     }

@@ -54,8 +54,8 @@ enum RowAction {
     /// - `serial`: the connection at the tap. A later one may have missed something.
     /// - `only`: a test launch's session label; only that session's panes are typed into,
     ///   wherever the pane is now.
-    /// - `onScreen`: the pane is the one on screen, whose typing goes through its stream. Without
-    ///   that stream nothing is typed past it.
+    /// - `onScreen`: a pane on screen shows it, the active one or not, so its typing goes through its
+    ///   stream. Without that stream nothing is typed past it.
     static func refusal(_ report: AgentReport, block: String, on server: ServerConnection, serial: Int,
                         only: String?, onScreen: Bool) -> TerminalStream.Delivery? {
         guard server.control.state == .connected, server.connectionSerial == serial, server.agentsCurrent,

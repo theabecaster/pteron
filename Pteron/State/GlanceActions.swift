@@ -301,6 +301,7 @@ final class LiveActionChannel: ActionChannel {
         if let no = refusal?() { return no == .refused ? [:] : nil }
         news = server.statusNews[block]
         let statuses = await ActionCalls.statuses(server.control, session: current(session, block), block: block)
+        if let statuses { server.actionRead(block, statuses) }
         if let no = refusal?() { return no == .refused ? [:] : nil }
         read = statuses.flatMap(GlanceActions.current)
         return statuses

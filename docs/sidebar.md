@@ -107,15 +107,16 @@ Sessions are what people look for, so their names are full contrast and semibold
   - The buttons hold the row's report (`AgentReport`): the status record, what it asks, which
     report of it (`updated_at`), and the run. A new report makes a new row, so a swipe left open
     closes and never answers the next question.
-  - The run is the phone's own count. It moves with every change of state seen in the pane, and
+  - The run is the phone's own count. It moves with every change of state seen in the pane, by an
+    event or by an action's own status read, and
     whenever some may have been missed: a reconnect, a gap in the events, a trip to the
     background. So an agent that asked, was answered and works again is another run, though its
     record reads the same. A working agent's words may change; its record and run may not.
   - The report is compared at the tap, after the status read and right before the write
     (`RowAction.refusal`).
   - Only the computer's live connection is used, never a short one, and only once every agent's
-    state has been read on it. The pane on screen types through its stream, and gets nothing
-    while that catches up.
+    state has been read on it. A pane on screen, the active one or another
+    split, types through its stream, and gets nothing without it or while it catches up.
   - What stays open: Rex reads the status and writes in two calls. A question that changes
     between them, and whose event hasn't reached the phone, gets the key. A server without
     `updated_at` tells the same words asked twice apart only by what the phone saw.

@@ -46,7 +46,8 @@ final class SampleWorld {
         func window(containing block: String) -> Window? { windows.first { $0.blocks.contains(block) } }
     }
 
-    /// What `client.undo_close` can bring back, for a minute.
+    /// What `client.undo_close` can bring back, for a minute. As in Rex, `block_closed` says that a
+    /// block was freed, so a close that is held here sends none.
     private enum Closed {
         case block(session: String, window: String, block: String, layout: SampleLayout)
         case window(session: String, Window, index: Int)
@@ -523,10 +524,11 @@ final class SampleWorld {
             let s = try session(p)
             let w = try window(s, p)
             let index = s.windows.firstIndex { $0 === w } ?? 0
-            var events = w.blocks.map { ("block_closed", ["block_id": $0] as JSONObject) }
+            let held = (p.int("undoable_for_secs") ?? 0) > 0
+            var events = held ? [] : w.blocks.map { ("block_closed", ["block_id": $0] as JSONObject) }
             events += removeWindow(w, from: s)
             closeStreams(w.blocks)
-            if (p.int("undoable_for_secs") ?? 0) > 0 { remember(.window(session: s.id, w, index: index)) }
+            if held { remember(.window(session: s.id, w, index: index)) }
             changed(s, events)
             return ["revision": s.revision]
 
@@ -563,17 +565,18 @@ final class SampleWorld {
             guard let block = p.str("block_id"), let w = s.window(containing: block), let before = w.layout else {
                 throw SampleWire.Failure.notFound("block")
             }
-            var events: [(String, JSONObject)] = [("block_closed", ["block_id": block])]
+            let held = (p.int("undoable_for_secs") ?? 0) > 0
+            var events: [(String, JSONObject)] = held ? [] : [("block_closed", ["block_id": block])]
             let index = s.windows.firstIndex { $0 === w } ?? 0
             if let left = before.removing(block) {
                 w.layout = left
                 if w.focused == block { w.focused = left.leaves.first }
                 if w.zoomed == block { w.zoomed = nil }
-                if (p.int("undoable_for_secs") ?? 0) > 0 { remember(.block(session: s.id, window: w.id, block: block, layout: before)) }
+                if held { remember(.block(session: s.id, window: w.id, block: block, layout: before)) }
             } else {
                 // The tab's last pane: the tab closes with it, and comes back whole.
                 events += removeWindow(w, from: s)
-                if (p.int("undoable_for_secs") ?? 0) > 0 { remember(.window(session: s.id, w, index: index)) }
+                if held { remember(.window(session: s.id, w, index: index)) }
             }
             closeStreams([block])
             changed(s, events)

@@ -121,6 +121,34 @@ import Testing
         m.removeSample()
     }
 
+    /// Closing a tab or a pane of the sample offers Undo, and its button brings it back.
+    @Test func aCloseInTheSampleCanBeUndoneFromItsNotice() async throws {
+        let (prefs, _) = try prefs()
+        prefs.sampleComputer = true
+        let m = model(prefs, start: true)
+        m.sceneVisible()
+        let s = try await synced(m)
+        defer { Notice.shared.dismiss(); m.removeSample() }
+        let sid = s.sessions[0].id
+        let dev = try #require(s.views[sid]?.windows.first { $0.label == "dev" })
+        let pane = try #require(dev.allBlocks.first?.id)
+        func holds() -> Bool { s.views[sid]?.windows.contains { $0.allBlocks.contains { $0.id == pane } } ?? false }
+        func wait(_ condition: () -> Bool) async throws -> Bool {
+            for _ in 0..<200 where !condition() { try await Task.sleep(for: .milliseconds(25)) }
+            return condition()
+        }
+        #expect(try await wait { s.currentMeta(pane)?.foregroundPID != nil })
+        for tab in [true, false] {
+            if tab { await s.closeWindow(sid, dev.id) } else { await s.closeBlock(sid, pane) }
+            // The view without it comes after every event of the close.
+            #expect(try await wait { !holds() })
+            #expect(Notice.shared.message == (tab ? "Tab closed." : "Pane closed."))
+            #expect(Notice.shared.actionTitle == "Undo")
+            Notice.shared.runAction()
+            #expect(try await wait { holds() })
+        }
+    }
+
     /// Agents mode names an agent by the app it reports, then the pane's title: the sample's
     /// read as a name and a task, never "agent" twice.
     @Test func theSamplesAgentsReadAsANameAndATask() async throws {

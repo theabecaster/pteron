@@ -327,8 +327,15 @@ public struct BlockMeta: Equatable, Sendable {
     public init() {}
 
     /// The most important status among the records (blocked > error > working > done > idle).
-    public var topStatus: ProgramStatus? {
-        statuses.values.max { ProgramStatus.rank($0.state) < ProgramStatus.rank($1.state) }
+    public var topStatus: ProgramStatus? { topRecord?.status }
+
+    /// `topStatus` with its record's id. Among records of one rank the lowest id, so what a row
+    /// shows and what an action on it is checked against are the same record every time.
+    public var topRecord: (id: String, status: ProgramStatus)? {
+        statuses.max {
+            let a = ProgramStatus.rank($0.value.state), b = ProgramStatus.rank($1.value.state)
+            return a == b ? $0.key > $1.key : a < b
+        }.map { ($0.key, $0.value) }
     }
 
     /// What the pane waits for ("permission", "question", "auth"), when its top status is

@@ -231,6 +231,15 @@ struct StatusTests {
         #expect(m.hasAgent)
     }
 
+    /// Of two records of one rank the same one shows every time, whatever order they came in.
+    @Test func topStatusOfEqualRecordsIsTheLowestIDs() {
+        for n in 0..<20 {
+            var m = BlockMeta()
+            for id in ["b\(n)", "a\(n)", "c\(n)"] { m.statuses[id] = ProgramStatus(["state": "blocked", "msg": id]) }
+            #expect(m.topRecord?.id == "a\(n)" && m.topStatus?.text == "a\(n)")
+        }
+    }
+
     @Test func interruptIsOneKeyThatKeepsTheAgentOpen() {
         for working in [true, false] {
             for kind in [AgentKind.claude, .codex, .gemini, .cursor] {
