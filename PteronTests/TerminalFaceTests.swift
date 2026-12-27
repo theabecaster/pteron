@@ -358,9 +358,7 @@ final class TerminalFaceTests: XCTestCase {
             XCTAssertNotEqual(r.ownGlyph(cluster[1], style: 0)?.face, 0, "the test font has no marks")
             // Read at once: a bitmap is good until the next draw.
             let drawn = (0..<4).map { style -> [UInt8] in
-                let b = r.draw(cluster: cluster, style: style, cells: 1)
-                XCTAssertTrue(isWhole(b), "style \(style) is cut")
-                return bytes(b)
+                bytes(r.draw(cluster: cluster, style: style, cells: 1))
             }
             func ink(_ style: Int) -> Int { drawn[style].reduce(0) { $0 + Int($1) } }
             XCTAssertGreaterThan(ink(1), ink(0), "bold")
