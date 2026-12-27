@@ -9,7 +9,8 @@ import Foundation
 /// 1. The pane moved: a pane of the closed tab is now in another tab of the session (Move Pane
 ///    to Tab took the last one). Follow it.
 /// 2. The session still has tabs: the one viewed most recently, else the closed tab's neighbour,
-///    the next one first, as Rex itself picks the active tab after a close.
+///    the next one first. The tab Rex makes active doesn't count: newer servers go back to the
+///    tab you were in, which may be another screen's.
 /// 3. The session is empty or gone: the session viewed most recently on the same machine, then
 ///    on another machine that is online, each at the tab viewed last there.
 /// 4. None viewed: the first session with tabs on the same machine, then on another online
