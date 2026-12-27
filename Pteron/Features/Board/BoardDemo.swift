@@ -35,7 +35,8 @@ enum BoardDemo {
         }
         let ask = agent(1, .claude, "blocked", "Run `npm test` in api?", "api › tests", waiting: "permission", since: 12 * 60, now: now)
         let build = agent(2, .codex, "working", "Rewriting the sync queue", "web › build", progress: 62, now: now)
-        let done = agent(3, .gemini, "done", "Wrote the release notes", "docs › notes", now: now)
+        var done = agent(3, .gemini, "done", "Wrote the release notes", "docs › notes", now: now)
+        done.isNew = true
         let failed = agent(4, .claude, "error", "The build failed: 3 type errors", "ios › fix", now: now)
         let question = agent(5, .aider, "blocked", "Which branch should this go on?", "infra › deploy", waiting: "question", since: 3 * 60, now: now)
         let crawl = agent(6, .claude, "working", "Reading 48 files", "api › review", now: now)

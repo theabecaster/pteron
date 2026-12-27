@@ -204,6 +204,32 @@ empty. Only the benchmark's probe sets it as well.
     the same 15 minutes. Then iOS's own Auto-Lock runs.
   - Low Power Mode and leaving the app end it at once.
 
+## Results seen
+
+`SeenResults` (`State/SeenResults.swift`, one, in `AppModel`) knows which finished and failed agents
+the person has looked at ([sidebar.md](sidebar.md), New results). Rex keeps an agent's last record
+while the app is closed, so the app remembers only the reports that were seen, by computer and pane,
+and everything else that finished is new.
+
+- **A result** is one report (`ResultRef`): the record's id and its `updated_at`. While no event can
+  have been missed (`agentsCurrent`), the same state and words again are the same result
+  (`ProgramStatus.repeats`): `ServerConnection` goes on showing the first report, so nothing draws
+  again, and tells the newest (`resultRepeated`), which a later full read will give. After a
+  reconnect only the report itself counts. An agent that worked in between has a new result, also
+  when both changes fell into one update of the screen.
+- **It begins** with the first full read of a computer (`agentsKnown`): what that finds counts as
+  seen. A pane whose read failed then (`unreadStates`) begins at its own first read. While a pane is
+  in `unreadStates` it has no dot, is not cleared and is no stop of Next Agent.
+- **Looking.** `ResultLooker`, a view of no size in the root beside `AwakeWatcher`, reads the same
+  panes in view and gives each new result there one second (`ResultRules.dwell`). The second starts
+  when the pane's fence is down (`whenPaneCurrent`), and at its end everything is asked again:
+  the same fence, the pane at least half on screen (`VisiblePanes`), the same result.
+- **On disk:** `Application Support/seen-results.json`, ids and times only, written off the main
+  thread 1 s after a change and as the app leaves the front. A file that can't be read counts as
+  none. Panes that are gone are dropped once in each run, after a full read, so one that Undo brings
+  back stays seen; a computer's part goes with it. Test launches and the sample computer save
+  nothing.
+
 ## Drafts
 
 `State/Drafts` keeps what waits in the panes' Compose. `ComposeIntake`, owned by `AppModel`, holds

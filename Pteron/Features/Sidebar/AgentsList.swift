@@ -9,7 +9,7 @@ import RexKit
 /// The list reads only `agentKeys`, which change when an agent comes, goes or changes state. Each
 /// row is equatable and its label reads its own block's box, so a title or status line change in
 /// one pane re-renders that row alone, and nothing re-sorts. It also reads each row's report,
-/// which changes only when a question or a state does.
+/// which changes only when a question or a state does, and whether it is new (`SeenResults`).
 struct AgentsList: View {
     @Environment(AppModel.self) private var model
     let theme: TermTheme
@@ -35,7 +35,8 @@ struct AgentsList: View {
                     let key = row.key
                     let selected = selection == Selection(serverID: g.server.id, sessionID: key.sessionID, windowID: key.windowID)
                         && (model.focusedPane[key.windowID].map { $0 == key.blockID } ?? true)
-                    AgentRow(server: g.server, key: key, dim: g.server.phase.problem != nil, theme: theme, actions: actions)
+                    AgentRow(server: g.server, key: key, dim: g.server.phase.problem != nil,
+                             isNew: model.results.isNew(key, on: g.server), theme: theme, actions: actions)
                         .equatable()
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             // No confirmation, unlike the watch's: the swipe is already a deliberate
@@ -98,17 +99,19 @@ struct AgentRow: View, Equatable {
     let server: ServerConnection
     let key: AgentKey
     let dim: Bool
+    /// It finished or failed since the person last looked.
+    let isNew: Bool
     let theme: TermTheme
     let actions: SidebarActions
     @Environment(AppModel.self) private var model
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
-        a.server === b.server && a.key == b.key && a.dim == b.dim && a.theme.id == b.theme.id && a.actions === b.actions
+        a.server === b.server && a.key == b.key && a.dim == b.dim && a.isNew == b.isNew && a.theme.id == b.theme.id && a.actions === b.actions
     }
 
     var body: some View {
         Button { Self.open(server, key, model, actions) } label: {
-            AgentRowLabel(server: server, key: key, theme: theme)
+            AgentRowLabel(server: server, key: key, isNew: isNew, theme: theme)
                 .padding(.leading, SidebarMetrics.sessionLeading - SidebarMetrics.pad)
                 .padding(.horizontal, SidebarMetrics.pad)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -141,6 +144,7 @@ struct AgentRow: View, Equatable {
 struct AgentRowLabel: View {
     let server: ServerConnection
     let key: AgentKey
+    let isNew: Bool
     let theme: TermTheme
     /// The state pill's glyph follows its text's Dynamic Type size.
     @ScaledMetric(relativeTo: .caption2) private var pillGlyph: CGFloat = 10
@@ -168,6 +172,7 @@ struct AgentRowLabel: View {
                         .lineLimit(1)
                         .layoutPriority(1)
                     Spacer(minLength: 0)
+                    if let status, ProgramStatus.isResult(status.state) { ResultDot(shown: isNew, theme: theme) }
                     stateLabel(status)
                 }
                 Text(WindowTitle.condense(meta?.title ?? "shell"))
@@ -231,7 +236,7 @@ struct AgentRowLabel: View {
         }
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(text)
+        .accessibilityLabel(isNew ? text + ", New" : text)
     }
 
     private func statePill(_ content: some View, _ color: Color) -> some View {

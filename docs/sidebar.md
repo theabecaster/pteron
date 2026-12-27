@@ -99,6 +99,19 @@ Sessions are what people look for, so their names are full contrast and semibold
 - Agents mode lists agents grouped by machine. Machines keep their order. Inside a machine, the
   order is waiting (oldest first), error, working, done, idle. Machine headers here don't fold:
   a waiting agent is never hidden.
+- **New results.** An agent that finished or failed since you last looked has a small dot in the
+  theme's accent beside its state; VoiceOver adds "New". Nothing else tells of it: no count, sound,
+  motion or change of order, and a row that can have one keeps its room, so no text moves.
+  `SeenResults` ([architecture.md](architecture.md), Results seen) decides it.
+  - You looked once the pane was on screen for a second: at least half of it, nothing of the app
+    over it, the app in front, and its screen current (`TerminalStream.isFenced`). A cover, a drop
+    of the stream or another result starts the second over. A pane on screen shows no dot
+    meanwhile. A row in a list, a widget or a notification is no look.
+  - An answer typed at the desk makes the agent work again, and the dot goes with its result. Only
+    reading at the desk can't be known, because Rex says nothing of it: the dot then stays until
+    the phone looks or the agent moves.
+  - The dots of a computer begin after its first read: what had finished before that is not new.
+    A server that gives no `updated_at` shows none.
 - Tapping an agent, or Return on a focused row, opens its tab with its pane shown. Swipe gives
   Interrupt, Enter (when waiting) and Show.
 - **Enter and Interrupt act on what the row showed.** They go through the guard the watch uses

@@ -83,6 +83,7 @@ struct RootView: View {
             .background(WaitingWatcher())
             .background(GlanceWatcher())
             .background(AwakeWatcher(drawer: drawerShown))
+            .background(ResultLooker(drawer: drawerShown))
             .background(VerticalBarObserver { e, column in
                 if barEdge != e { barEdge = e }
                 if barColumn != column { barColumn = column }
