@@ -202,6 +202,7 @@ private struct AllowPane: View {
                 theme.bg
                 if let tab {
                     SetupDetailsTerminal.Mirror(server: server, sessionID: tab.session, blockID: tab.block, theme: theme)
+                        .padding(8)
                         .allowsHitTesting(false)
                 }
             }

@@ -23,6 +23,7 @@ struct SetupDetailsTerminal: View {
     private var content: some View {
         if let server = run.server, let tab = run.tab {
             Mirror(server: server, sessionID: tab.session, blockID: tab.block, theme: theme)
+                .padding(8)
                 .allowsHitTesting(false)
         } else {
             placeholder
