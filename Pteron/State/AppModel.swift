@@ -737,6 +737,10 @@ final class AppModel {
     /// What every computer's connection tells the model, the sample's too.
     private func wire(_ s: ServerConnection) {
         s.agentsKnown = { [weak self] in self?.tidy.request() }
+        s.waitReported = { [weak self] in
+            // As `GlanceWatcher`: a launch in the background writes nothing.
+            if let self, self.mayConnect { self.glance.changed(newWaiting: false) }
+        }
         s.tunnelShows = { [weak self] in self?.tunnel.shows ?? false }
         s.linkChanged = { [weak self, weak s] in
             self?.checkTunnel()

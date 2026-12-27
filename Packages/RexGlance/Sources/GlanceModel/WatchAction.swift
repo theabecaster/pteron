@@ -28,20 +28,25 @@ public struct WatchAction: Codable, Equatable, Sendable {
         public var record: String
         /// `ActionGuard.fingerprint` of the wait, as the phone wrote it.
         public var fp: String
+        /// Which report of the record this is about (`GlanceSnapshot.Agent.at`), so the same
+        /// words asked again are another wait. Added later: nil from an older watch app, Beacon
+        /// or server.
+        public var at: String?
 
-        public init(server: String, session: String, block: String, record: String, fp: String) {
+        public init(server: String, session: String, block: String, record: String, fp: String, at: String? = nil) {
             self.server = server
             self.session = session
             self.block = block
             self.record = record
             self.fp = fp
+            self.at = at
         }
 
         /// The wait of a snapshot's agent. Nil when the snapshot can't name it well enough to
         /// act on: no record id, or no fingerprint (a snapshot from an older phone app).
         public init?(server: String, agent: GlanceSnapshot.Agent) {
             guard !agent.record.isEmpty, let fp = agent.fp, !fp.isEmpty else { return nil }
-            self.init(server: server, session: agent.session, block: agent.block, record: agent.record, fp: fp)
+            self.init(server: server, session: agent.session, block: agent.block, record: agent.record, fp: fp, at: agent.at)
         }
     }
 
@@ -150,12 +155,15 @@ public enum ActionGuard {
         /// What it waits for (`permission`, `question`, …).
         public var kind: String?
         public var message: String?
+        /// Which report of the record this is, as the server names it (`GlanceSnapshot.Agent.at`).
+        public var at: String?
 
-        public init(record: String, state: String, kind: String?, message: String?) {
+        public init(record: String, state: String, kind: String?, message: String?, at: String? = nil) {
             self.record = record
             self.state = state
             self.kind = kind
             self.message = message
+            self.at = at
         }
 
         public var fingerprint: String {
@@ -169,9 +177,15 @@ public enum ActionGuard {
     /// True only when the agent still waits, its top record is the one the watch saw (an id
     /// that isn't empty), and its state, kind and message are the same. `current` nil: the pane
     /// has no status any more.
+    ///
+    /// The same words can be asked again. An action that names its report (`Target.at`) passes
+    /// only while that very report stands: a later one may be the wait told again or a new
+    /// question, the server doesn't say which, and nothing is typed on a guess. An action that
+    /// names none comes from an older version and is checked by the words alone.
     public static func allows(_ action: WatchAction, current: Current?) -> Bool {
         guard let current, current.state == waiting else { return false }
         guard !action.target.record.isEmpty, current.record == action.target.record else { return false }
+        if let at = action.target.at, current.at != at { return false }
         return !action.target.fp.isEmpty && current.fingerprint == action.target.fp
     }
 

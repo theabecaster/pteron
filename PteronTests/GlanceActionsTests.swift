@@ -374,6 +374,98 @@ import Testing
         #expect(GlanceSource.current(meta)?.fingerprint == Self.fp)
     }
 
+    // MARK: The same words asked again
+
+    /// The question everyone asks here, in the report of this time.
+    static func asked(_ at: String) -> JSONObject {
+        var r = waiting
+        r["updated_at"] = at
+        return r
+    }
+
+    /// The wait as the watch gets it: from the record, through the snapshot's own source.
+    private func shown(_ record: JSONObject) -> WatchAction.Target {
+        var meta = BlockMeta()
+        meta.statuses = ["claude": ProgramStatus(record)]
+        var target = Self.target
+        target.at = GlanceSource.current(meta)?.at
+        return target
+    }
+
+    @Test func anOldActionNeverAnswersTheSameWordsAskedAgain() async {
+        // Answered at the computer after the snapshot was sent; then the agent asks the very
+        // same words again.
+        let channel = FakeChannel()
+        channel.records = ["claude": ProgramStatus(Self.asked("2026-12-26T10:05:00.654321Z"))]
+        let a = actions(channel)
+        for kind in WatchAction.Kind.allCases {
+            #expect(await a.take(Self.action(kind, target: shown(Self.asked("2026-12-26T10:00:00.123456Z")))) == .fresh(.changed))
+        }
+        #expect(channel.written.isEmpty)
+        // The refusals hold nothing back: the question that stands is answered.
+        #expect(await a.take(Self.action(target: shown(Self.asked("2026-12-26T10:05:00.654321Z")))) == .fresh(.sent))
+        #expect(channel.written == ["\r"])
+    }
+
+    @Test func theComputersClockIsNeverComparedWithThePhones() async {
+        // A computer years behind or ahead, and one that writes its own offset.
+        for at in ["2001-01-01T00:00:00Z", "2099-01-01T00:00:00Z", "2026-12-06T03:41:07.5165894-05:00"] {
+            let channel = FakeChannel()
+            channel.records = ["claude": ProgramStatus(Self.asked(at))]
+            #expect(await actions(channel).handle(Self.action(target: shown(Self.asked(at)))) == .sent, "\(at)")
+        }
+        // A clock set back: an earlier time is another report all the same.
+        let channel = FakeChannel()
+        channel.records = ["claude": ProgramStatus(Self.asked("2026-12-26T09:00:00Z"))]
+        #expect(await actions(channel).handle(Self.action(target: shown(Self.asked("2026-12-26T10:00:00Z")))) == .changed)
+        #expect(channel.written.isEmpty)
+    }
+
+    @Test func afterAnAnswerTheSameWordsAreHeldBackThenOnlyTheNewQuestionIsAnswered() async {
+        let clock = TestClock()
+        let channel = FakeChannel()
+        channel.records = ["claude": ProgramStatus(Self.asked("1"))]
+        let a = actions(channel, clock: clock)
+        #expect(await a.take(Self.action(target: shown(Self.asked("1")))) == .fresh(.sent))
+        // The status still reads as before the write: nothing more is typed.
+        #expect(await a.take(Self.action(target: shown(Self.asked("1")))) == .answered)
+        // Another report of the words, seconds after the key: the answered wait or a new one.
+        channel.records = ["claude": ProgramStatus(Self.asked("2"))]
+        clock.advance(5)
+        #expect(await a.take(Self.action(target: shown(Self.asked("2")))) == .answered)
+        clock.advance(GlanceActions.Parts().answeredFor)
+        #expect(await a.take(Self.action(target: shown(Self.asked("1")))) == .fresh(.changed))
+        #expect(await a.take(Self.action(target: shown(Self.asked("2")))) == .fresh(.sent))
+        #expect(channel.written == ["\r", "\r"])
+    }
+
+    @Test func anOldActionUnderWayDoesNotTakeTheCurrentOneDownWithIt() async {
+        let channel = FakeChannel()
+        channel.records = ["claude": ProgramStatus(Self.asked("2"))]
+        let a = actions(channel, clock: TestClock())
+        let old = Task { @MainActor in await a.take(Self.action(target: shown(Self.asked("1")))) }
+        let current = Task { @MainActor in await a.take(Self.action(target: shown(Self.asked("2")))) }
+        let also = Task { @MainActor in await a.take(Self.action(target: shown(Self.asked("2")))) }
+        #expect(await old.value == .fresh(.changed))
+        // Of the two for the question that stands, one types.
+        #expect(await [current.value, also.value].filter { $0 == .fresh(.sent) }.count == 1)
+        #expect(channel.written == ["\r"])
+    }
+
+    @Test func anOlderWatchBeaconOrServerThatNamesNoReportStillWorks() async {
+        // No report in the action: the words alone decide, as before.
+        let channel = FakeChannel()
+        channel.records = ["claude": ProgramStatus(Self.asked("2"))]
+        #expect(await actions(channel).handle(Self.action()) == .sent)
+        // A server that gives no time: the snapshot then names none either.
+        #expect(shown(Self.waiting).at == nil)
+        #expect(await actions(FakeChannel()).handle(Self.action(target: shown(Self.waiting))) == .sent)
+        // An action that names a report the server no longer gives can't be told: nothing.
+        let silent = FakeChannel()
+        #expect(await actions(silent).handle(Self.action(target: shown(Self.asked("1")))) == .changed)
+        #expect(silent.written.isEmpty)
+    }
+
     // MARK: Against a server
 
     /// A server whose one pane waits, with every request recorded.
@@ -452,6 +544,19 @@ import Testing
         let hello = try #require(w.fake.lastHello)
         let label = try #require(hello.obj("client")?.str("label") ?? hello.str("label"))
         #expect(!label.contains("#") && !label.contains(w.model.push.deviceID))
+    }
+
+    @Test func anAppThatWasRestartedStillTellsTheReportsApart() async throws {
+        // Nothing is remembered: the action and one read of the server decide.
+        let w = try await World(record: Self.asked("2"))
+        defer { w.fake.stop() }
+        var old = w.action(), current = w.action()
+        old.target.at = "1"
+        current.target.at = "2"
+        #expect(await w.actions().handle(old) == .changed)
+        #expect(w.writes.isEmpty)
+        #expect(await w.actions().handle(current) == .sent)
+        #expect(w.writes.count == 1)
     }
 
     @Test func aWakeWhoseWaitChangedTypesNothing() async throws {
@@ -533,6 +638,53 @@ import Testing
         #expect(result == .sent)
         #expect(w.writes.compactMap { $0.obj("args")?.str("data") } == ["typed first", "\u{03}"])
         #expect(w.fake.helloCount == hellos)
+
+        // While it waits behind what was typed, that answers the question and the agent asks the
+        // same words again: the phone has heard it, so the text never leaves.
+        func hears(_ record: JSONObject) {
+            w.server.handleBlockEvent(sessionID: "session:1", ["block_id": "block:1a", "name": "program_status_changed",
+                                                               "payload": ["id": "claude", "record": record] as JSONObject])
+        }
+        for (then, answer) in [("2", WatchActionResult.changed), ("1", .sent)] {
+            w.fake.reply(Self.status, ["records": [Self.asked("1")]])
+            w.fake.forget()
+            stream.send(text: "typed first")
+            var queued = w.action(.enter)
+            queued.target.at = "1"
+            let channel = LiveActionChannel(w.server)
+            #expect(await channel.statuses(session: "session:1", block: "block:1a")?["claude"]?.reportedAt == "1")
+            let delivery = await channel.write("\r", session: "session:1", block: "block:1a", within: 60) {
+                // Asked first as the write is called for: what comes next is heard after that.
+                Task { @MainActor in hears(Self.asked(then)) }
+                return true
+            }
+            #expect(delivery == (answer == .sent ? .delivered : .refused), "\(then)")
+            #expect(w.writes.compactMap { $0.obj("args")?.str("data") } == (answer == .sent ? ["typed first", "\r"] : ["typed first"]))
+        }
+
+        // The same when the news comes between the read and the write, on screen or not.
+        for onScreen in [true, false] {
+            if !onScreen { stream.stop() }
+            hears(Self.asked("1"))
+            w.fake.reply(Self.status, ["records": [Self.asked("1")]])
+            w.fake.forget()
+            let channel = LiveActionChannel(w.server)
+            _ = await channel.statuses(session: "session:1", block: "block:1a")
+            hears(Self.asked("2"))
+            #expect(await channel.write("\r", session: "session:1", block: "block:1a", within: 60) { true } == .refused)
+            #expect(w.writes.isEmpty)
+        }
+        // Records the app had not read yet, which go while the text waits: gone is news too.
+        func leaves() {
+            w.server.handleBlockEvent(sessionID: "session:1", ["block_id": "block:1a", "name": "program_status_removed",
+                                                               "payload": ["ids": ["claude"]] as JSONObject])
+        }
+        leaves()
+        let unread = LiveActionChannel(w.server)
+        #expect(await unread.statuses(session: "session:1", block: "block:1a")?["claude"]?.reportedAt == "1")
+        leaves()
+        #expect(await unread.write("\r", session: "session:1", block: "block:1a", within: 60) { true } == .refused)
+        #expect(w.writes.isEmpty)
 
         // In the background the same server is not trusted to be up: a short connection.
         w.model.enteredBackground()

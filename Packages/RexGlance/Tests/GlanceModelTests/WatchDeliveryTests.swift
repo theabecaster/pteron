@@ -50,6 +50,18 @@ import Testing
         #expect(d.offer(working, reason: .wrote, link: ready, now: t0.addingTimeInterval(60)).context)
     }
 
+    @Test func theSameWordsReportedAgainGoSoTheWatchCanAnswerThem() {
+        var d = WatchDelivery()
+        _ = d.offer(snap("one"), reason: .wrote, link: ready, now: t0)
+        // Nothing on screen differs, so no widget reloads for it.
+        var again = snap("one", at: 40, seq: 2)
+        again.machines[0].waiting[0].at = "2026-12-26T10:05:00Z"
+        #expect(again.visibleKey == snap("one").visibleKey)
+        #expect(d.offer(again, reason: .wrote, link: ready, now: t0.addingTimeInterval(5)) == .none)
+        #expect(d.offer(again, reason: .leaving, link: ready, now: t0.addingTimeInterval(5)).context)
+        #expect(d.offer(again, reason: .wrote, link: ready, now: t0.addingTimeInterval(90)) == .none)
+    }
+
     @Test func nothingNewSendsNothing() {
         var d = WatchDelivery()
         _ = d.offer(snap("one"), reason: .wrote, link: ready, now: t0)

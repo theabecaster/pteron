@@ -830,12 +830,18 @@ is no setting, prompt, sound or haptic for them.
 - **The fingerprint** is Beacon's `policy::fingerprint` and the app's `ActionGuard.fingerprint`,
   one function written twice (Relay/README.md, step 7). `Relay/fixtures/fingerprints.json` holds
   the cases; `cargo test` and the RexGlance tests both read it.
+- **The same words asked again.** The fingerprint is the same for both questions. The app
+  refuses an old one when the push names its report in `at`, the record's `updated_at` as Rex
+  wrote it ([glance.md](glance.md), Actions from the wrist). No Beacon sends `at` yet, and the
+  gateway refuses a payload field it doesn't know, so it has to learn `at` first. Until then a
+  notification is checked by the words alone: one that outlived its question, because the next
+  one's push was held or didn't arrive, can still answer the same words asked again.
 - **What a tap does** (`NotificationActions`, `State/NotificationActions.swift`).
   `NotificationDelegate` hands it the response, and tells iOS the response was handled only once
   all of the following has ended, inside a background task.
   1. `PushAction.target` builds the wait from the payload: the server is found as a tapped push
      finds it (`PushRoute.matches`), and `session_id`, `block_id`, `record` and `fp` are taken as
-     they are. An address that fits none of the app's servers, or more than one, is refused: an
+     they are, and `at` when the push has one. An address that fits none of the app's servers, or more than one, is refused: an
      action never guesses where to type.
   2. `GlanceActions.handle` reads the pane's status now, guards and types once, as for the
      watch ([glance.md](glance.md), Actions from the wrist), so an agent that moved on after the

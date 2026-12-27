@@ -57,11 +57,13 @@ public struct WatchDelivery: Equatable, Sendable {
         public static let none = Step(context: false, complication: false)
     }
 
-    /// One wait: the machine, the pane and since when. An agent that is answered and asks
-    /// again in the same pane is another wait.
+    /// One wait: the machine, the pane, since when and its newest report. An agent that is
+    /// answered and asks again in the same pane is another wait, also with the same words: the
+    /// watch must hold its report, or an action from there is refused.
     struct Wait: Hashable, Sendable {
         var machine, block: String
         var since: Date
+        var at: String?
     }
 
     private var sentKey: GlanceSnapshot.VisibleKey?
@@ -74,7 +76,7 @@ public struct WatchDelivery: Equatable, Sendable {
     public init() {}
 
     static func waits(_ s: GlanceSnapshot) -> Set<Wait> {
-        Set(s.machines.flatMap { m in m.waiting.map { Wait(machine: m.id, block: $0.block, since: $0.since) } })
+        Set(s.machines.flatMap { m in m.waiting.map { Wait(machine: m.id, block: $0.block, since: $0.since, at: $0.at) } })
     }
 
     /// The count a complication shows: over the machines that were connected at the write.
@@ -84,7 +86,7 @@ public struct WatchDelivery: Equatable, Sendable {
 
     private func isNews(_ s: GlanceSnapshot) -> Bool {
         guard let sentKey, let sentAsOf else { return true }
-        return s.visibleKey != sentKey || s.asOf.timeIntervalSince(sentAsOf) >= Self.restampEvery
+        return s.visibleKey != sentKey || Self.waits(s) != sentWaits || s.asOf.timeIntervalSince(sentAsOf) >= Self.restampEvery
     }
 
     /// When `snapshot` may go: now or earlier when it is due, nil when it has nothing new.

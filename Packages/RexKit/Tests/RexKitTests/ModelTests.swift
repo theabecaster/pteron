@@ -190,6 +190,22 @@ struct StatusTests {
         #expect(m.waitingWhy == nil)
     }
 
+    private func asked(_ at: String?, state: String = "blocked") -> ProgramStatus {
+        var o: JSONObject = ["state": state, "kind": "permission", "msg": "Run it?"]
+        if let at { o["updated_at"] = at }
+        return ProgramStatus(o)
+    }
+
+    @Test func aBlockedRecordNamesItsReportAsTheServerWroteIt() {
+        // Rex for Windows writes the computer's offset: the text is kept and never read as a time.
+        #expect(asked("2026-12-06T03:41:07.5165894-05:00").reportedAt == "2026-12-06T03:41:07.5165894-05:00")
+        #expect(asked(nil).reportedAt == nil && asked("").reportedAt == nil)
+        #expect(asked("1") != asked("2"))
+        // A working agent that repeats itself is still the same status, and redraws nothing.
+        #expect(asked("1", state: "working").reportedAt == nil)
+        #expect(asked("1", state: "working") == asked("2", state: "working"))
+    }
+
     @Test func waitingWhyIsNilWhenTheTopIsntBlocked() {
         var m = BlockMeta()
         m.statuses = ["a": ProgramStatus(["state": "error", "kind": "permission"]), "b": status("working")]

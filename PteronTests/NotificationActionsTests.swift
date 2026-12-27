@@ -827,6 +827,25 @@ import UserNotifications
         #expect(rig.seen.replaced.first?.identifier == "1a-e40c292c")
     }
 
+    /// A push that names its report answers that one only; a push from a Beacon that names
+    /// none is checked by the words, as before.
+    @Test func aPushThatNamesItsReportNeverAnswersTheSameWordsAskedAgain() async {
+        var info = Self.info
+        info["at"] = "2026-12-26T10:00:00.123456Z"
+        #expect(PushAction.target(info, servers: Self.servers)?.at == "2026-12-26T10:00:00.123456Z")
+        #expect(PushAction.target(Self.info, servers: Self.servers)?.at == nil)
+        for (stands, typed) in [("2026-12-26T10:00:00.123456Z", true), ("2026-12-26T10:05:00Z", false)] {
+            let rig = Rig()
+            rig.channel?.records = ["claude": ProgramStatus(GlanceActionsTests.asked(stands))]
+            await rig.handle(Self.response(info: info))
+            // The same tap again types nothing more either way.
+            await rig.handle(Self.response(info: info))
+            #expect(rig.channel?.written == (typed ? ["\r"] : []))
+            #expect(rig.seen.replaced.map(\.body) == (typed ? [] : [Self.changed]))
+            #expect(rig.seen.removed.count == (typed ? 1 : 0))
+        }
+    }
+
     // MARK: A launch with no view
 
     /// The system starts the app for an action after it was swiped away: no scene, so no

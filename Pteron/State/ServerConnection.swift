@@ -255,6 +255,13 @@ final class ServerConnection: Identifiable {
     /// Every agent's state has just been read, or one changed while they were all known.
     /// AppModel sets it, to clear notifications that no longer hold (`NotificationTidier`).
     @ObservationIgnored var agentsKnown: (@MainActor () -> Void)?
+    /// What a pane waits for has another report, also when it says the same as before. AppModel
+    /// sets it, so the snapshot names the newest one (`GlanceSnapshot.Agent.at`): nothing on
+    /// screen changes for it, and an action that names an older report is refused.
+    @ObservationIgnored var waitReported: (@MainActor () -> Void)?
+    /// How often each pane's records were heard or read, so an action can tell that they changed
+    /// and changed back (`LiveActionChannel`).
+    @ObservationIgnored private(set) var statusNews: [String: Int] = [:]
     /// Counts what makes the agent states stale, so a sync that began before the latest one
     /// doesn't call them current.
     @ObservationIgnored private var agentsStale = 0
@@ -1056,7 +1063,7 @@ final class ServerConnection: Identifiable {
             return
         }
         var cur = pendingMeta[bid] ?? meta[bid] ?? BlockMeta()
-        cur.statuses = answer.statuses
+        applyRead(answer.statuses, to: &cur, bid)
         pendingMeta[bid] = nil
         statusShownAt[bid] = Date()
         meta[bid] = cur
@@ -1289,6 +1296,20 @@ final class ServerConnection: Identifiable {
         }
     }
 
+    /// Every record of a pane, as just read.
+    private func applyRead(_ statuses: [String: ProgramStatus], to m: inout BlockMeta, _ bid: String) {
+        let before = m
+        m.statuses = statuses
+        statusesChanged(bid, from: before, to: m)
+    }
+
+    /// A pane's records were heard or read.
+    func statusesChanged(_ bid: String, from before: BlockMeta, to m: BlockMeta) {
+        statusNews[bid, default: 0] += 1
+        let top = GlanceSource.current(m)
+        if top?.state == ActionGuard.waiting, top != GlanceSource.current(before) { waitReported?() }
+    }
+
     private func readStatuses(_ sid: String, _ bid: String, creator: String) async -> BlockMeta? {
         // Only the terminal creator's panes run programs: the others are asked for their title.
         guard BlockCall.isShell(creator: creator) else { return BlockMeta() }
@@ -1433,7 +1454,7 @@ final class ServerConnection: Identifiable {
             statusesNotApplied(sid, bid, failed: a.statuses == nil)
             return
         }
-        if let statuses = a.statuses, !live.contains(.statuses) { cur.statuses = statuses.statuses }
+        if let statuses = a.statuses, !live.contains(.statuses) { applyRead(statuses.statuses, to: &cur, bid) }
         pendingMeta[bid] = nil
         statusShownAt[bid] = Date()
         meta[bid] = cur
