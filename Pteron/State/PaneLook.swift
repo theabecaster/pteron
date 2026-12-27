@@ -18,6 +18,8 @@ struct PaneLook: Equatable, Sendable {
     /// The program in front, read for this look. `FrontProgram` is what the app last heard of it,
     /// which a launch in the background never has.
     struct Program: Equatable, Sendable {
+        /// As the app knows a program in front, for a draft that is for this one alone.
+        var front: FrontProgram
         var pid: Int
         /// Every name the server gives it.
         var names: Set<String>
@@ -29,6 +31,7 @@ struct PaneLook: Equatable, Sendable {
             guard let o = reply.obj("foreground"), let pid = o.int("pid") else { return nil }
             self.pid = pid
             let label = ProcessNames.label(o)
+            front = FrontProgram(pid: pid, name: label)
             let paths = [o.str("name"), o.str("path"), o.str("invoked_path"), o.str("argv0"), o.str("script")]
             names = Set((paths.compactMap(\.self).map { ($0 as NSString).lastPathComponent } + [label]).filter { !$0.isEmpty })
             // Claude Code's own installer names the program by its version, and Rex on Linux tells

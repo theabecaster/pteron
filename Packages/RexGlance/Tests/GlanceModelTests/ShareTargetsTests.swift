@@ -59,6 +59,18 @@ import Testing
         #expect(Set(first.keys) == ["server", "serverName", "session", "window", "block", "kind", "symbol", "name", "place", "pid", "program", "seen"])
     }
 
+    /// Require Face ID: no name in the file, and something can still be shared.
+    @Test func aRedactedListNamesNobodyAndStillTakesAnItem() throws {
+        let list = ShareTargets(machines: [.init(id: "a", name: "desk", rows: [row("a", "1")])], recent: [], previous: nil, now: now)
+        let hidden = list.redacted()
+        #expect(hidden.rows.isEmpty && hidden.computers == 1 && ShareTargets.hint(hidden) == nil && !hidden.shows(list))
+        let json = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(hidden)) as? [String: Any])
+        #expect(Set(json.keys) == ["v", "asOf", "computers", "rows", "picksInApp"])
+        #expect(ShareTargets.hint(ShareTargets(machines: [], recent: [], previous: nil, now: now).redacted()) != nil, "no computer to pick")
+        let item = SharedItem(id: UUID(), made: now, target: nil, text: "x")
+        #expect(try JSONDecoder().decode(SharedItem.self, from: JSONEncoder().encode(item)) == item)
+    }
+
     @Test func aDraftGetsTheMessageThenTheLinkThenTheText() {
         func texts(_ message: String, _ link: String?, _ text: String?) -> [String] {
             SharedItem(id: UUID(), made: now, target: row("a", "1"), message: message, text: text, link: link).texts

@@ -22,7 +22,7 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   apply (the jump-to-bottom button, only while scrolled into history), because every point of
   chrome costs rows of text.
 - **Few settings.** Settings holds only what a user would choose and understand: servers, a theme
-  for Light and Dark Mode, text size, the key bar layout, notifications. Pick the best value for
+  for Light and Dark Mode, text size, the key bar layout, notifications, Require Face ID. Pick the best value for
   everything else and record it under "Fixed choices" in `Prefs`.
 - **Performance first.** The main thread only hands bytes on; parsing and drawing run elsewhere.
   `scripts/bench/budgets.mjs` holds the budgets, and a change to a measured path runs the benchmark.
@@ -78,7 +78,8 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   `GlanceActions.reply`), `PaneLook` (what a reply is checked against), `AgentPrompt` (an agent's own message field on its screen),
   `ReturnRead` (whether a return to the front reads a computer again; docs/architecture.md, Return to the front), `ScenePhases` (what each scene phase asks; servers
   start at the first one that shows the app), `CloseNext` (what shows when the tab on screen
-  closes; docs/architecture.md), `ScreenAwake` (the one owner of the idle timer;
+  closes; docs/architecture.md), `AppLock` (Require Face ID;
+  docs/architecture.md, Require Face ID), `ScreenAwake` (the one owner of the idle timer;
   docs/architecture.md, Keeping the screen on), `SampleComputer` (the sample computer's id, name and pairing
   code; docs/architecture.md, The sample computer).
 - `Pteron/Features/<Feature>`: Sidebar (machines, sessions and tabs, folding, and the Agents
@@ -87,7 +88,8 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   `DismissalWait`; docs/tab-mode.md),
   Terminal (`PaneView` → UIKit `TerminalHost` → `GhosttyTerminalView`; `TerminalHostPool` keeps the panes on screen and parks the ones that left it last (docs/terminal.md, Parking); `Ghostty/` is the engine,
   `Selection/` the touch selection UI, `Predict/` predicted echo on a slow link (docs/terminal.md, Predicted echo), `Find/` find in history (docs/terminal.md, Find), `Perf/` the benchmark's replay and probe), KeyBar (the key bar's three capsules, the setup Settings arranges and Compose; docs/terminal.md, Input and Compose), Keyboard
-  (hardware keys, Rex's keymap, `TypingAids`: the system keyboard's corrections in an agent's prompt), Settings, Notifications (toasts), Offline, Onboarding (the
+  (hardware keys, Rex's keymap, `TypingAids`: the system keyboard's corrections in an agent's prompt), Settings, Notifications (toasts), Offline, Lock (the cover of Require
+  Face ID), Onboarding (the
   first-run guide and Setup Guide's checklist; docs/architecture.md, First run),
   Pairing ("Pair via QR Code": the scanner and the check before a server is added; its logic is
   `State/Pairing.swift`), Board (the agent board of tent mode; docs/duo-layout.md, Tent mode), Files (sending photos and files to a pane, drops, Open from a selection, the file

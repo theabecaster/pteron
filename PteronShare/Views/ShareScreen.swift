@@ -54,7 +54,7 @@ struct ShareScreen: View {
             }
             if !failed {
                 Section {
-                    if let hint = model.hint {
+                    if let hint = model.hint ?? (model.picksInApp ? "Choose where it goes in \(Brand.appName)." : nil) {
                         Text(hint).foregroundStyle(colors.secondary)
                     } else {
                         ForEach(model.targets?.rows ?? []) { row($0, colors) }

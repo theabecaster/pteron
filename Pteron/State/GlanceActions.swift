@@ -89,6 +89,9 @@ final class GlanceActions {
     var channel: @MainActor (WatchAction.Target) -> ActionChannel? = { _ in nil }
     /// False where the app must type nothing (a launch that shows made-up state).
     var enabled: @MainActor () -> Bool = { false }
+    /// Require Face ID is on: nothing is typed for the watch or a notification. Neither shows
+    /// what it would answer, so a tap there is one from before the setting.
+    var refuses: @MainActor () -> Bool = { false }
     /// A test launch's session label (`-autoOpen <label>`): only that session's panes are typed into.
     var only: @MainActor () -> String? = { nil }
 
@@ -210,7 +213,7 @@ final class GlanceActions {
         var working = false
         switch sender {
         case .message:
-            guard enabled(), let way = self.channel(action.target) else { return .changed }
+            guard enabled(), !refuses(), let way = self.channel(action.target) else { return .changed }
             channel = way
             label = only()
         case .app(let way, let works):
@@ -232,6 +235,8 @@ final class GlanceActions {
               let text = Self.text(action.kind, Self.top(statuses)?.status.app, channel.kind(block: target.block), working: working)
         else { return .changed }
         guard mayWrite() else { return .unreachable }
+        // Asked again: the setting may have been turned on while the pane was read.
+        if case .message = sender, refuses() { return .changed }
         // From here on nothing is tried twice.
         let leave = parts.leaveLimit
         let delivery = await within(parts.answerLimit) {
@@ -267,6 +272,8 @@ final class GlanceActions {
         case command
         /// Nothing was typed: something else was typed for this result a moment ago.
         case answered
+        /// Nothing was typed: Require Face ID is on.
+        case locked
         /// The text was typed. Its Return was held back.
         case typed
         /// It left and no answer came: nobody knows what was typed.
@@ -275,7 +282,7 @@ final class GlanceActions {
         fileprivate var result: WatchActionResult {
             switch self {
             case .sent: .sent
-            case .movedOn, .gone, .unsure, .noPrompt, .written, .command, .answered: .changed
+            case .movedOn, .gone, .unsure, .noPrompt, .written, .command, .answered, .locked: .changed
             case .unreachable: .unreachable
             case .typed, .unknown: .unconfirmed
             }
@@ -300,12 +307,13 @@ final class GlanceActions {
     /// Return goes, as a write of its own. Each of the two is written once at most, and neither
     /// once anything else was typed there on this phone since before the first look.
     ///
-    /// `mayWrite` is asked before each write; `leaving` is called as the text leaves.
+    /// `mayWrite` is asked before each write; `leaving` is called as the text leaves, and `found` with
+    /// the agent, once it is known to be the one that reported the result.
     func reply(_ text: String, id: String, to target: WatchAction.Target, mayWrite: @escaping @MainActor () -> Bool,
-               leaving: @escaping @MainActor () -> Void) async -> ReplyEnd {
+               leaving: @escaping @MainActor () -> Void, found: @escaping @MainActor (FrontProgram) -> Void) async -> ReplyEnd {
         var end: ReplyEnd?
         let answer = await once(id, for: target) {
-            let e = await self.runReply(text, to: target, mayWrite: mayWrite, leaving: leaving)
+            let e = await self.runReply(text, to: target, mayWrite: mayWrite, leaving: leaving, found: found)
             end = e
             return e.result
         }
@@ -313,7 +321,8 @@ final class GlanceActions {
     }
 
     private func runReply(_ text: String, to target: WatchAction.Target, mayWrite: @escaping @MainActor () -> Bool,
-                          leaving: @escaping @MainActor () -> Void) async -> ReplyEnd {
+                          leaving: @escaping @MainActor () -> Void, found: @escaping @MainActor (FrontProgram) -> Void) async -> ReplyEnd {
+        guard !refuses() else { return .locked }
         guard enabled(), let channel = channel(target) else { return .movedOn }
         defer { channel.close() }
         let session = target.session, block = target.block
@@ -321,7 +330,7 @@ final class GlanceActions {
         func rest(_ limit: TimeInterval) -> TimeInterval { min(limit, latest.timeIntervalSince(parts.now())) }
         // Set once this run no longer waits for a write: one that is still queued never leaves.
         let end = Race()
-        let may: @MainActor () -> Bool = { [parts] in !end.over && parts.now() < latest && mayWrite() }
+        let may: @MainActor () -> Bool = { [parts, refuses] in !end.over && parts.now() < latest && !refuses() && mayWrite() }
         func look() async -> PaneLook? { await within(rest(parts.lookLimit)) { await channel.look(session: session, block: block) } }
 
         if let label = only() {
@@ -336,6 +345,7 @@ final class GlanceActions {
         guard let status = Self.top(first.statuses)?.status, status.owner != nil, let front = first.front,
               let takesPaste = first.takesPaste, let screen = first.screen else { return .unsure }
         guard takesPaste, front.reported(status), let agent = front.agent else { return .movedOn }
+        found(front.front)
         guard let field = AgentPrompt(screen, of: agent) else { return .noPrompt }
         guard field.isEmpty else { return .written }
         guard !ReplyText.isCommand(text) else { return .command }
@@ -353,7 +363,8 @@ final class GlanceActions {
         switch pasted {
         case .delivered: break
         case .refused: return .movedOn
-        case .unsent: return .unreachable
+        // The setting may have been turned on while the pane was read.
+        case .unsent: return refuses() ? .locked : .unreachable
         case .unknown, .partial: return .unknown
         case nil:
             end.over = true

@@ -45,6 +45,12 @@ at any time. If the saved list is damaged, the app sets that file aside and dele
 time it starts after 7 days. If the file was saved by a newer version of the app, an older version
 leaves it as it is. The messages are left out of backups and never reach us.
 
+From version 1.0.2, a reply you type in a finished agent's notification is saved on your device in the same
+way before it is sent. Once it is known to be sent, that copy is deleted. If it isn't, the copy stays as an
+unsent message, and a notification on your device can show your words until you open the message or clear the
+notification. Replies are not added to the recent messages. The app also keeps a random-looking number for each of
+the last 64 replies, with the time and which result it answered, so that none is sent twice.
+
 What you share to Pteron from another app is saved on your device, left out of backups, until the app
 can put it in the message for the agent you picked. From then on it is part of that message, as above.
 One that can't be added waits. It is deleted when you delete it, when the app opens and the agent's
@@ -53,7 +59,8 @@ share to it. What a share that was cut short left behind goes the same way after
 
 To list your agents in the share sheet, the app saves the names of the agents, their sessions, tabs and
 computers, the titles of their tabs and panes, and the name and process number of each agent's program.
-This list stays on your device and is left out of backups.
+This list stays on your device and is left out of backups. With **Require Face ID** on, it holds no names,
+and you choose the agent in the app.
 
 ## Notifications and the push service
 
@@ -84,6 +91,9 @@ The push service never stores or logs what a notification says. Its log holds on
 of request it was, the result, and Apple's answer. It keeps fingerprints of keys and secrets,
 never the keys and secrets themselves.
 
+With **Require Face ID** on in the app, a computer whose Beacon is version 0.12.0 or later leaves
+the names and words out of the notifications it sends to your phone.
+
 Turning notifications off stops your computers from sending them and keeps your phone's entry
 for when you turn them on again. **Remove Beacon**, or removing a computer from the app, deletes
 that computer's entry. Entries unused for 180 days are deleted, and so are entries whose
@@ -93,6 +103,13 @@ We use this data only to deliver your notifications. It is kept with this iPhone
 Store Connect lists it as linked to your device, but it holds no name, email or account. It is
 not used for tracking, and not shared with anyone other than Cloudflare, which runs the service,
 and Apple, which delivers the notifications.
+
+## Require Face ID
+
+If you turn on **Require Face ID**, iOS checks your face, fingerprint or passcode and tells the
+app only whether the check passed. Pteron never gets any of them. While it is on, the widgets, the watch
+and the share sheet get no names and no messages from the app, and a reply from a notification is kept as an
+unsent message instead of being sent.
 
 ## Installing Beacon
 

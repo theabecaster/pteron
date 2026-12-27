@@ -145,6 +145,7 @@ struct NotificationTidyTests {
         var delivered: [Delivered] = []
         var reads = 0
         var removed: [[String]] = []
+        var dueRemoved = 0
 
         var center: NotificationTidier.Center {
             NotificationTidier.Center(delivered: {
@@ -154,7 +155,7 @@ struct NotificationTidyTests {
             }, remove: { ids in
                 self.removed.append(ids)
                 self.delivered.removeAll { ids.contains($0.identifier) }
-            })
+            }, removeDue: { self.dueRemoved += 1 })
         }
     }
 
@@ -264,5 +265,29 @@ struct NotificationTidyTests {
         r.tidier.becameActive()
         await r.until { !r.center.removed.isEmpty }
         #expect(r.center.removed == [["a"]])
+    }
+
+    // MARK: Require Face ID
+
+    @Test func onlyWhatNamesNothingStaysWhenWordsMustGo() async {
+        #expect(NotificationTidy.namesNothing(title: "Pteron", subtitle: "", body: "An agent needs you."))
+        #expect(NotificationTidy.namesNothing(title: "Pteron", subtitle: "", body: NotificationCopy.actionLocked))
+        #expect(!NotificationTidy.namesNothing(title: "Pteron", subtitle: "", body: "Run the tests?"))
+        #expect(!NotificationTidy.namesNothing(title: "Claude", subtitle: "", body: "An agent needs you."))
+        #expect(!NotificationTidy.namesNothing(title: "Pteron", subtitle: "api", body: "An agent needs you."))
+
+        var plain = note("plain")
+        plain.namesNothing = true
+        let r = rig()
+        r.center.delivered = [note("asks"), note("notice", "NOTICE", block: nil), note("other", server: "https://laptop.example.ts.net"), plain]
+        await r.tidier.clearWords(from: studio(waiting: nil))
+        #expect(r.center.removed == [["asks", "notice"]] && r.center.dueRemoved == 0)
+        r.center.delivered = [note("other", server: "https://laptop.example.ts.net"), plain]
+        await r.tidier.clearWords()
+        // What is due about a reply quotes it.
+        #expect(r.center.removed == [["asks", "notice"], ["other"]] && r.center.dueRemoved == 1)
+        r.center.delivered = [plain]
+        await r.tidier.clearWords()
+        #expect(r.center.removed.count == 2)
     }
 }

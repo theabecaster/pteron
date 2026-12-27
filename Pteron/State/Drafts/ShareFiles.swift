@@ -25,13 +25,15 @@ actor ShareFiles {
     }
 
     /// Writes the agents as they are now. `number`: a list that comes after a newer one is dropped.
-    /// `always` false: only if it shows something else than the last one, or that one is old.
-    func write(_ machines: [ShareTargets.Machine], recent: [String], number: Int, always: Bool = true, now: Date = Date()) {
+    /// `redacted`: without a name. `always` false: only if it shows something else than the last one, or that one is old.
+    func write(_ machines: [ShareTargets.Machine], recent: [String], number: Int, always: Bool = true, redacted: Bool = false, now: Date = Date()) {
         guard let box, number > newest else { return }
         newest = number
         let previous: ShareTargets?
         if let list { previous = list } else { previous = box.targets() }
-        let next = ShareTargets(machines: machines, recent: recent, previous: previous, now: now)
+        let list = ShareTargets(machines: machines, recent: recent, previous: previous, now: now)
+        // The finished one, with what it carries over from the file before.
+        let next = redacted ? list.redacted() : list
         if !always, let previous, next.shows(previous), abs(now.timeIntervalSince(previous.asOf)) < Self.refresh { return }
         guard (try? box.write(next)) != nil else { return }
         list = .some(next)

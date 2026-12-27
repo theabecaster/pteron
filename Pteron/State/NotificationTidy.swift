@@ -1,4 +1,5 @@
 import Foundation
+import GlanceModel
 import UserNotifications
 
 /// Which delivered notifications no longer say anything true. A helper's push about an agent
@@ -17,6 +18,27 @@ enum NotificationTidy {
         /// `server` and `block_id` of the payload, which name the pane whatever the identifier is.
         var server: String?
         var blockID: String?
+        /// Its words name nothing (`namesNothing`).
+        var namesNothing = false
+    }
+
+    /// The words a Beacon sends in place of names and messages while Require Face ID is on
+    /// (Relay/src/push.rs), and the app's own (`NotificationCopy.actionLocked`).
+    static let plainBodies: Set<String> = ["An agent needs you.", "An agent finished.", "A program sent a notification.",
+                                           "Test notification.", NotificationCopy.actionLocked]
+
+    static func namesNothing(title: String, subtitle: String, body: String) -> Bool {
+        title == Brand.appName && subtitle.isEmpty && plainBodies.contains(body)
+    }
+
+    /// The notifications with names or words in them, of any kind: all of them, or those that
+    /// came from `server`.
+    static func wordy(_ delivered: [Delivered], from server: Server? = nil) -> [String] {
+        delivered.filter { n in
+            guard !n.namesNothing else { return false }
+            guard let server else { return true }
+            return n.server.map { PushRoute(server: $0, sessionID: "").matches(serverURL: server.url, hostName: server.hostName) } ?? false
+        }.map(\.identifier)
     }
 
     /// One of the app's servers, as far as the rule reads it.
@@ -90,6 +112,8 @@ final class NotificationTidier {
     struct Center {
         var delivered: @MainActor () async -> [NotificationTidy.Delivered]
         var remove: @MainActor ([String]) -> Void
+        /// Removes what is due later: the word about a reply that is under way (`NotificationActions`).
+        var removeDue: @MainActor () -> Void = {}
 
         static let live = Center(
             delivered: {
@@ -100,12 +124,15 @@ final class NotificationTidier {
                             return NotificationTidy.Delivered(identifier: n.request.identifier, category: content.categoryIdentifier,
                                                               threadID: content.threadIdentifier,
                                                               server: content.userInfo["server"] as? String,
-                                                              blockID: content.userInfo["block_id"] as? String)
+                                                              blockID: content.userInfo["block_id"] as? String,
+                                                              namesNothing: NotificationTidy.namesNothing(
+                                                                  title: content.title, subtitle: content.subtitle, body: content.body))
                         })
                     }
                 }
             },
-            remove: { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: $0) })
+            remove: { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: $0) },
+            removeDue: { UNUserNotificationCenter.current().removeAllPendingNotificationRequests() })
     }
 
     /// The app's servers now. AppModel sets it.
@@ -136,6 +163,15 @@ final class NotificationTidier {
     func enteredBackground() {
         inFront = false
         again = false
+    }
+
+    /// Require Face ID was turned on, or a server's Beacon follows it from now on: the delivered
+    /// notifications with names or words in them go. Also while the app is not in front.
+    func clearWords(from server: NotificationTidy.Server? = nil) async {
+        // It quotes the reply, and its draft is in the pane.
+        if server == nil { center.removeDue() }
+        let wordy = NotificationTidy.wordy(await center.delivered(), from: server)
+        if !wordy.isEmpty { center.remove(wordy) }
     }
 
     /// Something the rule reads may have changed. Does nothing while the app is not in front.

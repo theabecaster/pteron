@@ -482,6 +482,22 @@ final class TerminalHostPool {
         for host in hosts.values { host.setCovered(c, softwareKeyboard: softwareKeyboard) }
     }
 
+    /// The app is locked (`TerminalHost.setLocked`), and its cover hides the key bars, which
+    /// live in the keyboard's window with Compose's text (`LockCover`). The panes made later too.
+    @ObservationIgnored private var locked = false
+    @ObservationIgnored private var keyBarsHidden = false
+
+    func setLocked(_ on: Bool) {
+        locked = on
+        for host in hosts.values { host.setLocked(on) }
+    }
+
+    /// Hidden by opacity: a bar that is `isHidden` gives up its room, and the panes would move.
+    func setKeyBarsHidden(_ on: Bool) {
+        keyBarsHidden = on
+        for host in hosts.values { host.keyBar.alpha = on ? 0 : 1 }
+    }
+
     /// The sidebar's drawer came over the panes with the software keyboard up, or went
     /// (`TerminalHost.setUnderDrawer`).
     func setUnderDrawer(_ up: Bool, restore: Bool = true) {
@@ -526,6 +542,8 @@ final class TerminalHostPool {
         hosts[key] = host
         hostsChanged &+= 1
         if covered { host.setCovered(true) }
+        host.setLocked(locked)
+        host.keyBar.alpha = keyBarsHidden ? 0 : 1
         host.onKeyPress = onKeyPress
         host.takeOwedKeyboard = { [weak self] asked in self?.takeOwed(key, asked: asked) }
         // A pane on its way out (its tab was left) loses the focus as the next one gains it.

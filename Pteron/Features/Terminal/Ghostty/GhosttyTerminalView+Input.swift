@@ -130,13 +130,13 @@ extension GhosttyTerminalView {
     /// action when it is picked and never types the text, and the iPad menu bar's Paste. The
     /// host pastes as its Paste key does (`pasteHook`).
     override func paste(_ sender: Any?) {
-        guard !covered else { return }
+        guard !takesNothing else { return }
         pasteHook?()
     }
 
     /// The keyboard offers what was just copied only where the responder can paste.
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-        if action == #selector(paste(_:)) { return pasteHook != nil && !covered }
+        if action == #selector(paste(_:)) { return pasteHook != nil && !takesNothing }
         return super.canPerformAction(action, withSender: sender)
     }
 
@@ -152,8 +152,8 @@ extension GhosttyTerminalView {
 // MARK: First responder
 
 extension GhosttyTerminalView {
-    /// Not under a cover (the agent board): a covered pane takes no keyboard.
-    override var canBecomeFirstResponder: Bool { !covered }
+    /// Not under a cover (the agent board, the app's lock): a covered pane takes no keyboard.
+    override var canBecomeFirstResponder: Bool { !takesNothing }
 
     override func becomeFirstResponder() -> Bool {
         let was = isFirstResponder
@@ -313,7 +313,7 @@ extension GhosttyTerminalView {
     /// about 20 ms. Only a Return and an over-long line reset the shadow and tell it. One plain
     /// key (`GhosttyPlainInsertion`) is sent at once, with nothing else asked.
     func insertText(_ text: String) {
-        guard !covered else { return }
+        guard !takesNothing else { return }
         if takeCommandKey(text) { return }
         if text == "\n" {
             // Return ends the line: nothing on it is edited any more.
@@ -386,7 +386,7 @@ extension GhosttyTerminalView {
     }
 
     func deleteBackward() {
-        guard !covered else { return }
+        guard !takesNothing else { return }
         if takeCommandKey("\u{7f}") { return }
         // The keyboard's own edit: it is not told.
         let edit = inputState.document.deleteBackward()
@@ -438,7 +438,7 @@ extension GhosttyTerminalView {
 extension GhosttyTerminalView {
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         // Covered: no key is this pane's, bound or not. They go on up the responder chain.
-        guard !covered else { return super.pressesBegan(presses, with: event) }
+        guard !takesNothing else { return super.pressesBegan(presses, with: event) }
         var rest = Set<UIPress>()
         for press in presses {
             guard let key = press.key else {
@@ -469,7 +469,7 @@ extension GhosttyTerminalView {
     /// A hardware key went down. True if it was handled here and must not go on to the text
     /// system. Takes `UIKey`'s properties, since a `UIKey` can't be made in a test.
     func hardwareKeyDown(usage: Int, flags: UIKeyModifierFlags, characters: String, charactersIgnoringModifiers: String) -> Bool {
-        guard !covered else { return false }
+        guard !takesNothing else { return false }
         let route = GhosttyInputKeymap.route(usage: usage, flags: flags, characters: characters,
                                              charactersIgnoringModifiers: charactersIgnoringModifiers,
                                              layoutLanguage: inputState.layoutLanguage ?? textInputMode?.primaryLanguage)

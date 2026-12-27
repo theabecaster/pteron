@@ -53,12 +53,15 @@ import UIKit
         case "added":
             if let row = m.targets?.rows[0] { m.phase = .added(row) }
         case "none": m.targets = nil
+        case "inApp":
+            m.targets = m.targets?.redacted()
+            m.phase = .ready
         default: m.phase = .ready
         }
         return m
     }
 
-    @Test(arguments: ["ready", "loading", "picked", "link", "full", "failed", "adding", "long", "added", "none"])
+    @Test(arguments: ["ready", "loading", "picked", "link", "full", "failed", "adding", "long", "added", "none", "inApp"])
     func everyStateIsDrawn(_ state: String) async throws {
         try FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
         for (device, size) in [("iphone", CGSize(width: 402, height: 800)), ("duo", CGSize(width: 382, height: 700))] {
@@ -84,6 +87,14 @@ import UIKit
         m.message = String(repeating: "a", count: ShareBox.messageBytes + 1)
         #expect(!m.canAdd && m.messageTooLong)
         #expect(!model("loading").canAdd && !model("failed").canAdd)
+    }
+
+    /// Require Face ID is on: the sheet names nobody, and the person picks in the app.
+    @Test func withoutNamesTheItemIsSavedForTheApp() {
+        let m = model("inApp")
+        #expect(m.canAdd && m.selected == nil && m.hint == nil && m.age == nil)
+        m.phase = .added(m.selected)
+        #expect(m.addedText == "Saved. Open \(Brand.appName) to choose where it goes.")
     }
 
     /// The inbox was full, or another sheet was adding: the same sheet can be used again.

@@ -70,7 +70,8 @@ final class ShareViewController: UIViewController {
     }
 
     private func add() {
-        guard model.canAdd, let row = model.selected, let box, let folder else { return }
+        guard model.canAdd, let box, let folder else { return }
+        let row = model.selected
         let item = SharedItem(id: id, made: Date(), target: row, message: model.message, text: content.text, link: content.link,
                               files: content.files)
         model.trouble = nil

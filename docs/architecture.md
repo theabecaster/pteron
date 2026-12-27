@@ -184,6 +184,45 @@ The agents widget can't reach Rex, so the app tells it what it knows through one
 - **Off** in the test host and in every test launch (`GlanceWriter.Mode`), so made-up or
   throwaway state never replaces what the widgets know.
 
+## Require Face ID
+
+Settings' top page has one switch, named for what the device has (Require Touch ID, Optic ID or
+Passcode), off at first. With it on, the app shows nothing until iOS has checked who holds it.
+Turning it on or off takes the same check. iOS's own lock on an app (touch and hold its icon,
+Require Face ID) works too, but it leaves the widgets, the watch and the notifications as they are.
+
+- **When.** `LockRules` (`State/AppLock.swift`, pure) has four states. A launch is `locked`.
+  Leaving the front makes an open app `covered`, and a return within 60 s
+  (`LockRules.grace`, on a clock that runs while the phone sleeps) uncovers it with no question; a
+  later one is `locked`. The check starts by itself once for each stay in front; after Cancel it
+  waits for Unlock. The policy is `deviceOwnerAuthentication`, so the passcode always works, also
+  with Face ID turned off for the app. With no passcode on the device the cover says to set one.
+- **The cover** (`Features/Lock/LockCover.swift`) is a window of its own on every scene, above
+  sheets, covers, alerts and the keyboard's window with Compose. It goes up in the turn of
+  `willResignActive`, before iOS takes the app switcher's picture, and goes without animation.
+  Code that looks for the app's window asks `ScreenInspector.keyWindow`, which skips it.
+- **Covered** only hides: nothing under it changes, so Control Center or iOS's own panel moves
+  nothing. **Locked** also takes the keyboard away, with the root's keyboard room held
+  (`PadHold`), so no pane is resized, and gives it back afterwards.
+- **What goes on under it:** the connections, and the panes, which are current when it goes.
+  **What doesn't:** keys, paste, dictation, drops, menu shortcuts and the focus the
+  computer moves (`TerminalHost.locked`, `GhosttyTerminalView.takesNothing`), a program's
+  clipboard write, VoiceOver's announcements (`UIAccessibility.announce`), toasts, and every
+  hold on the idle timer.
+- **Links.** A tapped notification or pane link goes to its place under the cover. What asks or
+  adds something (a pairing link, the sample computer) waits in `AppLock.whenOpen`, and so does the draft of
+  a reply that wasn't sent, which opens in Compose.
+- **Outside the app** `AppModel+Lock.swift` connects the setting to the snapshot
+  ([glance.md](glance.md), Privacy) and to the notifications ([notifications.md](notifications.md),
+  Without names and words). Enter and Interrupt from the watch or a notification type nothing
+  while the setting is on (`GlanceActions.refuses`): neither shows what it would answer. A Reply types
+  nothing either, and its text is kept as a draft.
+- **Share to Pteron** (below): the list the share sheet reads is written again at once, without a name
+  (`ShareTargets.redacted`). The sheet lists nobody and says to choose in Pteron. What is shared waits until
+  the cover is gone (`ShareIntake.whenOpen`), and then the person picks its agent in the app.
+- **Off,** `AppLock` observes nothing, makes no window and asks iOS nothing at a launch. The test
+  host's model never has it.
+
 ## Keeping the screen on
 
 `ScreenAwake` (`State/ScreenAwake.swift`, one, in `AppModel`) is the only owner of iOS's idle
@@ -281,6 +320,11 @@ the slots (`ComposeSlots`, one per pane) and is the one way for anything but typ
   once it is there, with a `SavedReply` in the same file, and reads the drafts first in a launch that has
   not shown the app. The reply's id is made from the tap and the text, so a tap delivered again after
   a relaunch types nothing. It gets no mark of its own, and a write that fails leaves the file as it was.
+  A draft it leaves is for the agent it was written to, where the look at the pane told which that is
+  (`ComposeDraft.recipient`).
+- **Emptied by hand, a draft is another one** (`ComposeDraft.next`): a new id, for nobody, and no reply any more.
+  Only the ids of what was shared into it (`joined`) go on to the next, so that the mark of the message that
+  is sent then names them too.
 - **A draft goes** when it was sent, when its computer is removed, when its session is gone, or 30
   days after its last change, from the file too at the next launch. A session counts as gone only
   when the computer's sessions and all their panes were read on this connection and there is at
@@ -351,6 +395,8 @@ writer.
   it goes and removed after the app said so. What the extension left half done goes after an hour. Both
   sweep, and a folder's name holds its time. The files are
   protected until the first unlock and left out of backups.
+- **An item without an agent** was shared while Require Face ID was on (`ShareTargets.picksInApp`). It waits as
+  one whose agent is gone: a notice offers Choose Agent. With several computers the person picks one first.
 - **Off** in tests and test launches, `-sample` too, as the drafts on disk (`LaunchFiles`), and where there is no App Group.
 
 ## Offline

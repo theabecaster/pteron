@@ -554,6 +554,9 @@ final class AppModel {
     @ObservationIgnored let glance: GlanceWriter
     /// Sends each written snapshot on to the watch. It only sends, and knows nothing of this model.
     @ObservationIgnored let bridge: GlanceBridge
+    /// Face ID before the app shows anything, when the person asked for it.
+    @ObservationIgnored let lock: AppLock
+    @ObservationIgnored private(set) lazy var lockCover = LockCover(model: self)
     /// Answers an action from the watch: Enter or Interrupt for one waiting agent.
     @ObservationIgnored let actions = GlanceActions()
     /// Sends a reply from a finished agent's notification.
@@ -588,9 +591,16 @@ final class AppModel {
     /// servers are built here and none is started: `sceneVisible()` starts them. `glance`: the
     /// snapshot's writer; without one, a writer that is on only in the app's own launches.
     /// `log`: the connection log (`ConnectionDiagnostics`); nil records nothing. `files`: what a
-    /// launch of the person's own keeps on disk.
-    init(prefs: Prefs, connect: Bool = true, glance: GlanceWriter? = nil, log: ConnectionLog? = nil, files: LaunchFiles = LaunchFiles()) {
+    /// launch of the person's own keeps on disk. `lock`: a test's own.
+    init(prefs: Prefs, connect: Bool = true, glance: GlanceWriter? = nil, log: ConnectionLog? = nil, files: LaunchFiles = LaunchFiles(),
+         lock: AppLock? = nil) {
         self.prefs = prefs
+        // First of all that shows something: a launch with the setting on starts locked.
+        #if DEBUG
+        self.lock = lock ?? AppLock(on: connect && prefs.requireFaceID, parts: AppLock.simulated)
+        #else
+        self.lock = lock ?? AppLock(on: connect && prefs.requireFaceID)
+        #endif
         recentTabs = Self.isTestLaunch ? [] : prefs.recentTabs
         connectionLog = log
         let mode = connect ? GlanceWriter.Mode.current() : .off
@@ -676,6 +686,7 @@ final class AppModel {
         self.glance.palette = { [weak self] in self.map { GlanceSource.palette($0.prefs) } ?? .standard }
         self.glance.anyLive = { [weak self] in self?.servers.contains { GlanceSource.link($0) == .live } ?? false }
         connectActions(mode)
+        connectLock()
         if connect { rebuildServers() }
         if connect, prefs.navigation == .sidebar {
             launchHold = Self.launchHasTab(last: prefs.lastSelection, servers: servers.map(\.id), autoOpen: Self.isTestLaunch)
@@ -1186,7 +1197,7 @@ final class AppModel {
         // A computer the user opens does not wait its turn.
         startNow(server.id)
         if tap { server.opened() }
-        Task { await server.focusWindow(session, window) }
+        lock.whenOpen(.tab) { Task { await server.focusWindow(session, window) } }
     }
 
     // MARK: Navigate Back and Forward
@@ -1562,10 +1573,7 @@ final class AppModel {
         let end = Date().addingTimeInterval(timeout)
         while true {
             if let s = servers.first(where: { route.matches(serverURL: $0.config.url, hostName: $0.hostName) }),
-               openPane(s, session: route.sessionID, window: route.windowID, block: route.blockID) {
-                if route.compose, let block = route.blockID {
-                    compose.open(.init(server: s.id, session: s.session(holding: block) ?? route.sessionID, block: block))
-                }
+               openPane(s, session: route.sessionID, window: route.windowID, block: route.blockID, compose: route.compose) {
                 return true
             }
             guard Date() < end else { return false }
@@ -1574,9 +1582,9 @@ final class AppModel {
     }
 
     /// Puts a pane on screen: its tab, with the pane shown when only one fits. With no window given,
-    /// the tab holding the block. False while the session or tab isn't loaded.
+    /// the tab holding the block. `compose`: with its draft open. False while the session or tab isn't loaded.
     @discardableResult
-    func openPane(_ s: ServerConnection, session sid: String, window wid: String?, block bid: String?) -> Bool {
+    func openPane(_ s: ServerConnection, session sid: String, window wid: String?, block bid: String?, compose: Bool = false) -> Bool {
         startNow(s.id)
         // A place named before its tab moved to another session (a notification, a widget, a
         // recent): the tab and its panes keep their IDs, so the session that holds them now.
@@ -1589,11 +1597,16 @@ final class AppModel {
         guard let v = s.views[sid] else { return false }
         let w = v.window(wid) ?? bid.flatMap { v.windowContaining(block: $0) } ?? (wid == nil && bid == nil ? v.activeWindow : nil)
         guard let w else { return false }
-        if let bid, w.allBlocks.contains(where: { $0.id == bid }) {
-            focusedPane[w.id] = bid
-            Task { await s.focus(sid, block: bid) }
-        }
+        let pane = w.allBlocks.contains { $0.id == bid } ? bid : nil
+        if let pane { focusedPane[w.id] = pane }
         openRequest = OpenRequest(selection: Selection(serverID: s.id, sessionID: sid, windowID: w.id))
+        if let pane {
+            // Both in one: the newest that waits takes the place of all of an older one.
+            lock.whenOpen(.pane) { [weak self] in
+                Task { await s.focus(sid, block: pane) }
+                if compose { self?.compose.open(.init(server: s.id, session: sid, block: pane)) }
+            }
+        }
         return true
     }
 
@@ -1654,6 +1667,10 @@ final class AppModel {
     }
 
     private func run(_ link: Link) {
+        // Adding a computer asks something of the person, who is not known yet under the lock.
+        if lock.hides, link == .plain(.pair) || link == .plain(.sample) {
+            return lock.whenOpen(.link) { [weak self] in self?.run(link) }
+        }
         switch link {
         case .plain(.open):
             // The app is in front, which is all it asks. The tab, a sheet and the agent board stay.

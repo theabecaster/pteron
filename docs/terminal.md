@@ -1062,7 +1062,8 @@ and paths stay as typed. Only a tap on ✎ opens it.
   (`composeAppend`). It can open compose with the keyboard (`showCompose`); for a pane that isn't
   on screen, compose is open and the keyboard is owed when the pane is. What is shared from another
   app comes in this way too ([architecture.md](architecture.md), Share to Pteron).
-- **A draft for one agent.** Comments from Changes ([changes.md](changes.md)) are for the agent they
+- **A draft for one agent.** Comments from Changes ([changes.md](changes.md)), and a reply from a
+  notification that wasn't sent, are for the agent they
   were made for (`ComposeDraft.recipient`) until the field is empty. Send checks that it is in front,
   before a paste is asked about, after it, and in the turn each write leaves (One program). If it
   isn't, or that isn't known, nothing is sent, the draft stays, and the notice offers Copy.

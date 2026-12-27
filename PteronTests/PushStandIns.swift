@@ -204,6 +204,11 @@ final class HelperStandIn: HelperChannel {
         var paused = false
         /// The helper knows `set_push_paused`.
         var pauses = true
+        /// Whether names and words are left out for the phone. Nil: a helper from before
+        /// `set_push_private`, which ignores the field and refuses the action.
+        var hidesText: Bool?
+        /// How many of the next `set_push_private` can't be saved.
+        var savesFail = 0
         /// Secrets the helper has seen the gateway refuse. It never takes one again.
         var dropped: Set<String> = []
         /// Every action asked for, in order; `set_push_paused` with the value it carried.
@@ -329,6 +334,7 @@ final class HelperStandIn: HelperChannel {
             c.calls.append(action)
             guard c.answersStatus else { return refuse("timeout") }
             var status: JSONObject = ["version": c.version, "registered": c.secret != nil, "paused": c.paused]
+            if let hides = c.hidesText { status["private"] = hides }
             status.merge(c.statusSays) { $1 }
             await c.beforeStatus?()
             return .success(status)
@@ -349,6 +355,7 @@ final class HelperStandIn: HelperChannel {
             // Left out, a registration with the secret the helper holds keeps its pause.
             c.paused = args.bool("paused") ?? (c.paused && c.secret == secret)
             c.secret = secret
+            if c.hidesText != nil, let hides = args.bool("private") { c.hidesText = hides }
             // A registration without the key takes away one the helper held.
             c.presenceKey = args.str("presence_key")
             c.presenceKeys.append(c.presenceKey)
@@ -366,6 +373,18 @@ final class HelperStandIn: HelperChannel {
             let on = args.bool("on") ?? false
             c.calls.append("set_keep_awake \(on)")
             return c.keepAwake?(on) ?? refuse("not_supported")
+        case "set_push_private":
+            let value = args.bool("private") ?? false
+            c.calls.append("set_push_private \(value)")
+            guard c.hidesText != nil else { return refuse("not_supported") }
+            guard c.secret != nil else { return refuse("not_registered") }
+            if c.savesFail > 0 {
+                c.savesFail -= 1
+                c.hidesText = true
+                return refuse("not_saved")
+            }
+            c.hidesText = value
+            return .success(["private": value, "registered": true])
         case "unregister_push":
             c.calls.append(action)
             c.secret = nil

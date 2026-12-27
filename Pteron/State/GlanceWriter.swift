@@ -65,6 +65,10 @@ final class GlanceWriter {
     /// answers from the servers' link alone, without building the rows `source` builds.
     var anyLive: @MainActor () -> Bool = { false }
 
+    /// Require Face ID is on: names and words stay out of the file, and so out of the widgets
+    /// and the watch.
+    var redacts: @MainActor () -> Bool = { false }
+
     private let file: SnapshotFileWriter?
     private let parts: Parts
     private var throttle = WriteThrottle<GlanceSnapshot.VisibleKey>()
@@ -118,8 +122,20 @@ final class GlanceWriter {
     /// The app goes to the background: write what is known now, and wait for the file. The
     /// caller holds a background task meanwhile.
     func flush() async {
-        guard live, let file else { return }
+        guard live else { return }
         active = false
+        await writeNow()
+    }
+
+    /// What the snapshot may say has changed (`redacts`): it is written, shown by the widgets
+    /// and sent to the watch now, whatever was written a moment ago.
+    func redactionChanged() async {
+        await writeNow()
+        schedule()
+    }
+
+    private func writeNow() async {
+        guard live, let file else { return }
         timer?.cancel()
         timer = nil
         await load()
@@ -195,7 +211,9 @@ final class GlanceWriter {
     }
 
     private func build() -> GlanceSnapshot {
-        GlanceSummary.snapshot(machines: source(), palette: palette(), previous: latest, seq: nil, now: parts.now())
+        let snapshot = GlanceSummary.snapshot(machines: source(), palette: palette(), previous: latest, seq: nil, now: parts.now())
+        // The finished one, with what it carries over from the file before.
+        return redacts() ? snapshot.redacted() : snapshot
     }
 
     private func write(_ snapshot: GlanceSnapshot, to file: SnapshotFileWriter, leaving: Bool = false) async {
@@ -208,7 +226,11 @@ final class GlanceWriter {
         // To check on a simulator that the app wrote: `eventMessage CONTAINS "GLANCE_WRITE"`.
         NSLog("GLANCE_WRITE seq=%d bytes=%d", seq, data.count)
         #endif
-        await file.write(data, seq: seq)
+        let mine = seq
+        await file.write(data, seq: mine)
+        // A newer one was built meanwhile: it goes on in this one's place, so that what it left
+        // out never follows it to the watch.
+        guard mine == seq else { return }
         parts.wrote(snapshot, data, leaving)
     }
 }

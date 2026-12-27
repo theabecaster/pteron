@@ -298,6 +298,8 @@ final class NotificationActions {
 
     private let center: Center
     private let parts: Parts
+    /// Require Face ID is on: what takes a notification's place names nothing either.
+    private let hidesText: @MainActor () -> Bool
     /// Takes the system's time for a job in the background, and gives back how to end it.
     /// Its argument runs if that time runs out first.
     private let background: @MainActor (@escaping @MainActor () -> Void) -> @MainActor () -> Void
@@ -306,13 +308,14 @@ final class NotificationActions {
     /// The replies taken since the launch, by their notification's identifier.
     private var replies: Set<String> = []
 
-    init(center: Center = .live, parts: Parts = Parts(),
+    init(center: Center = .live, parts: Parts = Parts(), hidesText: @escaping @MainActor () -> Bool = { Prefs.shared.requireFaceID },
          background: @escaping @MainActor (@escaping @MainActor () -> Void) -> @MainActor () -> Void = { expired in
              let task = BackgroundTask(name: "notification_action", expired: expired)
              return { task.end() }
          }) {
         self.center = center
         self.parts = parts
+        self.hidesText = hidesText
         self.background = background
     }
 
@@ -333,10 +336,7 @@ final class NotificationActions {
     func handle(_ response: PushActionResponse, handled: @escaping @MainActor () -> Void = {}) async {
         if response.action == PushAction.reply { return await reply(response, handled: handled) }
         guard let kind = PushAction.kind(response.action) else { return handled() }
-        func replacement(_ words: String) -> Replacement {
-            Replacement(identifier: response.request, title: response.title, subtitle: response.subtitle,
-                        body: words, thread: response.thread, info: response.info)
-        }
+        func replacement(_ words: String) -> Replacement { word(words, on: response, as: response.request) }
         let job = Job(handled)
         let expiry = Expiry()
         // The app may be in the background, or launched there for this. When that time runs
@@ -363,6 +363,18 @@ final class NotificationActions {
         }
     }
 
+    /// What is said of an action on `response`. While Require Face ID is on it names nothing and quotes
+    /// nothing, a reply's text neither, and still opens the pane.
+    private func word(_ words: String, on response: PushActionResponse, as identifier: String, category: String = PushAction.plain) -> Replacement {
+        guard !hidesText() else {
+            return Replacement(identifier: identifier, title: Brand.appName, subtitle: "", body: NotificationCopy.actionLocked,
+                               thread: response.thread,
+                               info: response.info.filter { ["server", "session_id", "window_id", "block_id"].contains($0.key) }, category: category)
+        }
+        return Replacement(identifier: identifier, title: response.title, subtitle: response.subtitle,
+                           body: words, thread: response.thread, info: response.info, category: category)
+    }
+
     /// Puts a notification into the list, and waits for that, `centerLimit` at most.
     private func put(_ replacement: Replacement) async {
         let replace = center.replace
@@ -383,8 +395,7 @@ final class NotificationActions {
         // its place.
         let identifier = PushAction.replyIdentifier(ReplySender.id(tap: tap, text: text))
         func word(_ words: String, category: String = PushAction.notice) -> Replacement {
-            Replacement(identifier: identifier, title: response.title, subtitle: response.subtitle,
-                        body: words, thread: response.thread, info: response.info, category: category)
+            self.word(words, on: response, as: identifier, category: category)
         }
         func told(_ outcome: ReplySender.Outcome) -> Replacement? {
             switch outcome {

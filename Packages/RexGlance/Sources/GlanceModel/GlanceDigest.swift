@@ -185,10 +185,12 @@ public struct GlanceDigest: Equatable, Sendable {
         let dimmed = freshness == .stale || live.isEmpty
         let glows = !dimmed && (urgency == .waiting || urgency == .error || urgency == .working)
         self = GlanceDigest(
-            kind: .agents, headline: headline, urgency: urgency, counts: total, rows: all, unlisted: max(0, counted - listed),
+            kind: .agents, headline: headline, urgency: urgency, counts: total, rows: all,
+            // A snapshot without names (`GlanceSnapshot.redacted`) lists none: the headline counts them.
+            unlisted: listed == 0 ? 0 : max(0, counted - listed),
             machines: (live + down).map { MachineLine(id: $0.id, name: $0.name, counts: $0.counts, live: $0.link == .live) },
             machineLine: several ? Self.machineLine(s.machines) : nil, age: age, dimmed: dimmed,
-            glow: glows ? urgency : nil, tap: all.isEmpty ? .open : .waiting)
+            glow: glows ? urgency : nil, tap: counted == 0 ? .open : .waiting)
 
         func others(_ group: [GlanceSnapshot.Machine], stale: Bool) -> [Tile] {
             group.flatMap { m in
@@ -241,10 +243,11 @@ public struct GlanceDigest: Equatable, Sendable {
         }
     }
 
-    /// Their names while all are connected and there are at most two, else how many are connected.
+    /// Their names while all are connected and there are at most two with names of their own, else
+    /// how many are connected.
     static func machineLine(_ machines: [GlanceSnapshot.Machine]) -> String {
         let live = machines.filter { $0.link == .live }.count
-        if machines.count <= 2, live == machines.count || live == 0 { return machines.map(\.name).joined(separator: " · ") }
+        if machines.count <= 2, Set(machines.map(\.name)).count == machines.count, live == machines.count || live == 0 { return machines.map(\.name).joined(separator: " · ") }
         if live == 0 { return machines.count == 1 ? "1 computer" : "\(machines.count) computers" }
         return "\(live) of \(machines.count) computers connected"
     }

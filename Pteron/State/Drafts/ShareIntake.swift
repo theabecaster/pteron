@@ -26,6 +26,8 @@ final class ShareIntake {
         case agentEnded
         /// An agent like it is there, and whether it is the same one can't be told.
         case unsure
+        /// None was picked yet: the share sheet named nobody (`ShareTargets.picksInApp`).
+        case unpicked
     }
 
     /// `picked`: the person picked the agent in the app, from what ran at that moment.
@@ -38,6 +40,11 @@ final class ShareIntake {
     /// The computers and their agents, and the tabs shown last: what the share sheet lists.
     var machines: () -> [ShareTargets.Machine] = { [] }
     var recent: () -> [String] = { [] }
+    /// The list names nobody.
+    var redacts: () -> Bool = { false }
+    /// Runs something now, or once the lock's cover is gone: nothing is added and nothing is said
+    /// under it. One that waits does for all.
+    var whenOpen: @MainActor (@escaping @MainActor () -> Void) -> Void = { $0() }
 
     private let files: ShareFiles?
     private let compose: ComposeIntake
@@ -88,6 +95,10 @@ final class ShareIntake {
     /// A computer's agents or panes were read, or one of them changed.
     func check() {
         guard files != nil, lookDue || !waiting.isEmpty else { return }
+        whenOpen { [weak self] in self?.start() }
+    }
+
+    private func start() {
         guard work == nil else {
             again = true
             return
@@ -106,7 +117,8 @@ final class ShareIntake {
     /// disk; false when it couldn't be written, and a notice said so.
     func pick(_ row: ShareTargets.Row, for id: UUID) async -> Bool {
         // It may have been added before this: its own agent is back.
-        guard let files, let first = waiting.first(where: { $0.id == id })?.target else { return true }
+        guard let files, let waits = waiting.first(where: { $0.id == id }) else { return true }
+        let first = waits.target
         aim(id, at: row)
         let isFirst = picked.insert(id).inserted
         told.remove(id)
@@ -130,8 +142,14 @@ final class ShareIntake {
         return true
     }
 
-    private func aim(_ id: UUID, at row: ShareTargets.Row) {
+    private func aim(_ id: UUID, at row: ShareTargets.Row?) {
         if let i = waiting.firstIndex(where: { $0.id == id }) { waiting[i].target = row }
+    }
+
+    private func placeNow(_ item: SharedItem) -> Place {
+        // Until a computer's agents are known there is nobody to pick.
+        guard let target = item.target else { return machines().contains { $0.rows != nil } ? .gone(.unpicked) : .unknown }
+        return place(target, picked.contains(item.id))
     }
 
     /// The person doesn't want it any more: as `pick`, and it goes nowhere.
@@ -175,7 +193,7 @@ final class ShareIntake {
         for id in waiting.map(\.id) where !compose.received.contains(id) {
             // As it is now: the person may have picked or deleted while another one was added.
             guard let item = waiting.first(where: { $0.id == id }) else { continue }
-            switch place(item.target, picked.contains(item.id)) {
+            switch placeNow(item) {
             case .unknown:
                 continue
             case .removed:
@@ -226,7 +244,7 @@ final class ShareIntake {
         return await compose.addShared(item.id, item.texts.map(DraftPiece.text) + copies.files.map(DraftPiece.file),
                                        takeOut: copies.takeOut) { [weak self] in
             guard let self, self.waiting.contains(where: { $0.id == item.id && $0.target == item.target }),
-                  case .here(let key) = self.place(item.target, self.picked.contains(item.id)) else { return nil }
+                  case .here(let key) = self.placeNow(item) else { return nil }
             return key
         }
     }
@@ -245,10 +263,10 @@ final class ShareIntake {
 
     /// Show Pane, where everything went to one agent.
     private func showing(_ items: [SharedItem]) -> Notice.Action? {
-        guard let item = items.last, items.allSatisfy({ $0.target.id == item.target.id }) else { return nil }
+        guard let item = items.last, items.allSatisfy({ $0.target?.id == item.target?.id }) else { return nil }
         return Notice.Action(title: "Show Pane") { [weak self] in
             guard let self else { return }
-            guard case .here(let key) = self.place(item.target, self.picked.contains(item.id)), self.show(key) else {
+            guard case .here(let key) = self.placeNow(item), self.show(key) else {
                 return self.say(Messages.paneClosed, nil)
             }
             self.compose.open(key)
@@ -280,10 +298,10 @@ final class ShareIntake {
         writing?.cancel()
         writing = nil
         number += 1
-        let now = files == nil ? [] : self.machines(), tabs = self.recent(), number = self.number
+        let now = files == nil ? [] : self.machines(), redacted = self.redacts(), tabs = self.recent(), number = self.number
         return Task { [files] in
             guard let files else { return }
-            await files.write(now, recent: tabs, number: number, always: always)
+            await files.write(now, recent: tabs, number: number, always: always, redacted: redacted)
         }
     }
 }
@@ -300,18 +318,21 @@ extension Messages {
     }
     static var sharedPickNotSaved: String { "Couldn't save that on this \(DeviceWord.current). Free up some space, then choose again." }
     static var sharedNotDeleted: String { "Couldn't delete that on this \(DeviceWord.current). Free up some space, then try again." }
+    static let sharedNobody = "No computer is connected. Try again once one is."
     static func sharedGone(_ item: SharedItem, _ why: ShareIntake.Gone) -> String {
-        switch why {
+        let name = item.target?.name ?? "The agent"
+        return switch why {
         case .paneClosed: "The pane for \(sharedName(item)) closed."
-        case .agentEnded: sharedWaits(item, "\(item.target.name) isn't running there any more.")
-        case .unsure: sharedWaits(item, "\(item.target.name) may have been started again since.")
+        case .agentEnded: sharedWaits(item, "\(name) isn't running there any more.")
+        case .unsure: sharedWaits(item, "\(name) may have been started again since.")
+        case .unpicked: sharedWaits(item, "choose where \(item.isPlural ? "they go" : "it goes").")
         }
     }
     static func sharedWaits(_ item: SharedItem, _ why: String) -> String { "\(item.title) \(item.isPlural ? "wait" : "waits"): \(why)" }
     static func shared(_ items: [SharedItem]) -> String {
-        let one = items.allSatisfy { $0.target.id == items[0].target.id }
-        guard items.count == 1 else { return one ? "What you shared is in \(items[0].target.name)'s draft." : "What you shared is in your agents' drafts." }
-        return "\(items[0].title) \(items[0].isPlural ? "are" : "is") in \(items[0].target.name)'s draft."
+        let one = items.allSatisfy { $0.target?.id == items[0].target?.id }, name = items[0].target?.name ?? "the agent"
+        guard items.count == 1 else { return one ? "What you shared is in \(name)'s draft." : "What you shared is in your agents' drafts." }
+        return "\(items[0].title) \(items[0].isPlural ? "are" : "is") in \(name)'s draft."
     }
     private static func sharedName(_ item: SharedItem) -> String {
         item.files.isEmpty ? item.title.prefix(1).lowercased() + item.title.dropFirst() : item.title

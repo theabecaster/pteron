@@ -14,6 +14,8 @@ extension AppModel {
         }
         share.recent = { [weak self] in (self?.recentTabs ?? []).map(\.windowID) }
         share.place = { [weak self] in self?.sharePlace($0, picked: $1) ?? .unknown }
+        share.redacts = { [prefs] in prefs.requireFaceID }
+        share.whenOpen = { [lock] in lock.whenOpen(.share, $0) }
         share.show = { [weak self] key in
             guard let self, let server = self.server(key.server) else { return false }
             return self.openPane(server, session: key.session, window: nil, block: key.block)
@@ -95,16 +97,33 @@ extension AppModel {
         return .here(.init(server: id, session: session, block: row.block))
     }
 
-    /// Send To, for an item whose agent is gone: the agents of the same computer.
+    /// Send To, for an item whose agent is gone: the agents of the same computer. For one that never
+    /// had an agent, the person picks the computer first where there are several.
     private func pickAgent(for item: SharedItem) {
-        guard let id = UUID(uuidString: item.target.server), let server = server(id),
-              var top = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-                  .first(where: { $0.activationState == .foregroundActive })?.keyWindow?.rootViewController else { return }
+        guard var top = ScreenInspector.keyWindow?.rootViewController else { return }
         while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
+        if let target = item.target {
+            if let id = UUID(uuidString: target.server), let server = server(id) { pickAgent(for: item, on: server, over: top) }
+            return
+        }
+        let computers = servers.filter { !$0.isSample && $0.agentStatesKnown }
+        guard !computers.isEmpty else { return Notice.shared.show(Messages.sharedNobody, style: .neutral) }
+        if computers.count == 1 { return pickAgent(for: item, on: computers[0], over: top) }
+        let ask = UIAlertController(title: "Send To", message: nil, preferredStyle: .alert)
+        for s in computers {
+            ask.addAction(UIAlertAction(title: s.config.name, style: .default) { [weak self, weak top] _ in
+                if let self, let top { self.pickAgent(for: item, on: s, over: top) }
+            })
+        }
+        ask.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        top.present(ask, animated: true)
+    }
+
+    private func pickAgent(for item: SharedItem, on server: ServerConnection, over top: UIViewController) {
         weak var sheet: DraftTargetScreen?
         let list = DraftTargetList(
             server: server, theme: prefs.theme,
-            agents: { [weak self] in self?.ports.draftTargets(server, port: item.target.block) ?? [] },
+            agents: { [weak self] in self?.ports.draftTargets(server, port: item.target?.block ?? "") ?? [] },
             isNew: { [weak self] in self?.results.isNew($0, on: server) ?? false },
             choose: { [weak self] agent in
                 guard let self, let screen = sheet, !screen.saving else { return true }

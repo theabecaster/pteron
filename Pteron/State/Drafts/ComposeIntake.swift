@@ -124,7 +124,7 @@ final class ComposeIntake {
         // In the field on screen in place: the cursor's text, undo and an input method stay.
         if let host = pool?.host(for: key) { host.composeAppend(suffix) } else { slot.text += suffix }
         guard !copies.isEmpty || id != nil else { return }
-        var draft = slot.draft
+        var draft = slot.draft.isEmpty ? slot.draft.next : slot.draft
         draft.files += copies
         if let id { draft.joined = (draft.joined ?? []) + [id] }
         draft.edited = Date()
@@ -280,10 +280,11 @@ final class ComposeIntake {
         return .held(slot, message)
     }
 
-    /// What became of a held reply. Written with the next `flush`.
-    func replyEnded(_ message: ComposeDraft, _ end: SavedReply.End, in slot: ComposeSlot) {
+    /// What became of a held reply. Written with the next `flush`. Its draft is for `agent` alone,
+    /// where that is known, as whatever is meant for one agent.
+    func replyEnded(_ message: ComposeDraft, _ end: SavedReply.End, for agent: FrontProgram? = nil, in slot: ComposeSlot) {
         if let i = replies.firstIndex(where: { $0.id == message.id }) { replies[i].end = end }
-        slot.replyEnded(message, end)
+        slot.replyEnded(message, end, for: agent)
         changed()
     }
 

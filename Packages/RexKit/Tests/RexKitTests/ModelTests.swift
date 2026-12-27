@@ -205,7 +205,7 @@ struct StatusTests {
         }
         let owner: JSONObject = ["pid": 71, "name": "claude"]
         #expect(status("done", owner).owner == .init(pid: 71, name: "claude") && status("error", owner).owner?.pid == 71)
-        #expect(status("working", owner).owner == nil && status("blocked", owner).owner == nil)
+        #expect(status("working", owner).owner?.pid == 71 && status("blocked", owner).owner?.pid == 71)
         for bad in [nil, ["pid": 71] as JSONObject, ["name": "claude"] as JSONObject, ["pid": 71, "name": ""] as JSONObject] as [JSONObject?] {
             #expect(status("done", bad).owner == nil)
         }

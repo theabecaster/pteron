@@ -131,7 +131,7 @@ import UserNotifications
         /// place of ones that pass at once.
         init(channel: FakeChannel? = FakeChannel(), servers: [PushAction.Server] = NotificationActionsTests.servers,
              enabled: Bool = true, attached: Bool = true, gated: GatedChannel? = nil, held: HeldLimits? = nil,
-             compose: ComposeIntake = ComposeIntake()) {
+             compose: ComposeIntake = ComposeIntake(), locked: Bool = false) {
             self.channel = channel
             self.compose = compose
             // Limits that pass at once, so a call that never answers ends the test quickly.
@@ -142,6 +142,7 @@ import UserNotifications
             typingParts.now = { [clock] in clock.now }
             let typing = GlanceActions(parts: typingParts)
             typing.enabled = { enabled }
+            typing.refuses = { locked }
             typing.channel = { [seen] target in
                 seen.log.append("channel \(target.server)")
                 return gated ?? channel
@@ -172,7 +173,7 @@ import UserNotifications
                 await limits.add(limit)
                 await pass()
             }
-            actions = NotificationActions(center: center, parts: parts, background: { [seen] expired in
+            actions = NotificationActions(center: center, parts: parts, hidesText: { locked }, background: { [seen] expired in
                 seen.log.append("begin")
                 seen.expire = expired
                 return { seen.log.append("end") }
@@ -965,5 +966,19 @@ import UserNotifications
         #expect(PushPresentation.options(test: true, local: false) == [.banner, .list, .sound])
         // The replacement: into the list, with no banner and no sound.
         #expect(PushPresentation.options(test: false, local: true) == [.list])
+    }
+
+    // MARK: Require Face ID
+
+    /// Enter on a question from before the setting types nothing, and what takes its place names
+    /// neither the agent nor the question, and still opens the pane.
+    @Test func withRequireFaceIDOnAnActionTypesNothingAndItsReplacementNamesNothing() async throws {
+        let rig = Rig(locked: true)
+        await rig.actions.handle(Self.response())
+        #expect(rig.channel?.written == [])
+        let r = try #require(rig.seen.replaced.first ?? rig.seen.posted.first)
+        #expect((r.title, r.subtitle, r.body) == ("Pteron", "", NotificationCopy.actionLocked))
+        #expect(Set(r.info.keys) == ["server", "session_id", "window_id", "block_id"])
+        #expect(NotificationTidy.namesNothing(title: r.title, subtitle: r.subtitle, body: r.body))
     }
 }

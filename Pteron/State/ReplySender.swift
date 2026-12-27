@@ -26,7 +26,7 @@ final class ReplySender {
     }
 
     /// Why a reply is a draft now.
-    enum Kept: Equatable, Sendable { case movedOn, gone, unreachable, unsure, noPrompt, written, command, answered, tooLong }
+    enum Kept: Equatable, Sendable { case movedOn, gone, unreachable, unsure, noPrompt, written, command, answered, tooLong, locked }
 
     /// How far one reply is, for the moment the system's time ends.
     @MainActor
@@ -90,12 +90,15 @@ final class ReplySender {
         case .notSaved: return .lost
         }
         progress.saved = true
+        // Whom the text is for, as far as this run gets to know.
+        var agent: FrontProgram?
         let end: GlanceActions.ReplyEnd? = if !ReplyText.fits(text) {
             nil
         } else if compose.answeredEarlier(wait, now: now()) {
             .answered
         } else {
-            await actions.reply(text, id: id.uuidString, to: target, mayWrite: mayWrite, leaving: { progress.left = true })
+            await actions.reply(text, id: id.uuidString, to: target, mayWrite: mayWrite,
+                                leaving: { progress.left = true }, found: { agent = $0 })
         }
         let became: SavedReply.End = switch end {
         // Told already that it may not have been sent: the copy that was promised stays.
@@ -103,7 +106,7 @@ final class ReplySender {
         case .typed, .unknown: .unsure
         default: .kept
         }
-        compose.replyEnded(message, became, in: slot)
+        compose.replyEnded(message, became, for: agent, in: slot)
         await compose.flush()
         if end == .sent, let at = target.at { await answered(server, target.block, ResultRef(record: target.record, at: at)) }
         switch end {
@@ -118,6 +121,7 @@ final class ReplySender {
         case .written: return .kept(.written)
         case .command: return .kept(.command)
         case .answered: return .kept(.answered)
+        case .locked: return .kept(.locked)
         case nil: return .kept(.tooLong)
         }
     }

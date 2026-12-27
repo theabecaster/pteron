@@ -65,6 +65,8 @@ public struct ShareTargets: Codable, Equatable, Sendable {
     /// How many computers the app has.
     public var computers: Int
     public var rows: [Row]
+    /// Require Face ID is on: the list names nobody, and the person picks in the app. Nil when it's off.
+    public var picksInApp: Bool?
 
     /// The list now: the agents of the tabs in `recent` (window ids, newest first) come first. A
     /// computer whose agents aren't known keeps the rows it had, each with the time it was seen.
@@ -84,6 +86,14 @@ public struct ShareTargets: Codable, Equatable, Sendable {
         }.map(\.element).prefix(Self.limit))
     }
 
+    /// The same list without a name in it.
+    public func redacted() -> ShareTargets {
+        var list = self
+        list.rows = []
+        list.picksInApp = true
+        return list
+    }
+
     /// Whether it lists the same as `other`, whenever each was seen.
     public func shows(_ other: ShareTargets) -> Bool {
         func still(_ rows: [Row]) -> [Row] {
@@ -93,7 +103,7 @@ public struct ShareTargets: Codable, Equatable, Sendable {
                 return row
             }
         }
-        return computers == other.computers && still(rows) == still(other.rows)
+        return computers == other.computers && picksInApp == other.picksInApp && still(rows) == still(other.rows)
     }
 
     /// What stands in the list's place when there is nothing to pick. `targets` is nil when the
@@ -101,7 +111,7 @@ public struct ShareTargets: Codable, Equatable, Sendable {
     public static func hint(_ targets: ShareTargets?) -> String? {
         guard let targets else { return "Open \(Brand.appName) once, then share again." }
         if targets.computers == 0 { return "Add a computer in \(Brand.appName) first." }
-        if targets.rows.isEmpty { return "No agents were running when \(Brand.appName) last looked. Open it, then share again." }
+        if targets.rows.isEmpty, targets.picksInApp != true { return "No agents were running when \(Brand.appName) last looked. Open it, then share again." }
         return nil
     }
 
@@ -131,14 +141,15 @@ public struct SharedItem: Codable, Equatable, Sendable, Identifiable {
     /// The draft takes an item once, by this id.
     public var id: UUID
     public var made: Date
-    public var target: ShareTargets.Row
+    /// Nil until the person picks one in the app (`ShareTargets.picksInApp`).
+    public var target: ShareTargets.Row?
     /// What the person wrote to go with it.
     public var message: String
     public var text: String?
     public var link: String?
     public var files: [File]
 
-    public init(id: UUID, made: Date, target: ShareTargets.Row, message: String = "", text: String? = nil, link: String? = nil,
+    public init(id: UUID, made: Date, target: ShareTargets.Row?, message: String = "", text: String? = nil, link: String? = nil,
                 files: [File] = []) {
         self.id = id
         self.made = made

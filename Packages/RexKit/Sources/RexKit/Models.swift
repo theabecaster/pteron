@@ -282,17 +282,13 @@ public struct ProgramStatus: Equatable, Sendable {
     public var label: String?
     public var waitingFor: String?
     public var progress: Int?
-    /// The program in front when the record came, where the server says (`owner`).
-    public var ownerPID: Int?
-    public var ownerName: String?
     /// When the report of a blocked, done or error record arrived (`updated_at`): the server's own
     /// text, which names the report: which wait it is, or which result. It is compared for being
     /// the same text, and read as a time only to put results in order (`NextAgent`).
     /// Nil for a record in any other state, so a working agent that repeats itself is still the
     /// same status and redraws nothing, and when the server gives no time.
     public var reportedAt: String?
-    /// The process that was in front when a done or error record was reported. Nil for any other
-    /// state, and when the server names none.
+    /// The process that was in front when the record was reported. Nil when the server names none.
     public var owner: Owner?
 
     public struct Owner: Equatable, Sendable {
@@ -308,7 +304,7 @@ public struct ProgramStatus: Equatable, Sendable {
     public init(_ o: JSONObject) {
         state = o.str("state") ?? "idle"
         reportedAt = state == "blocked" || Self.isResult(state) ? o.str("updated_at").flatMap { $0.isEmpty ? nil : $0 } : nil
-        if Self.isResult(state), let by = o.obj("owner"), let pid = by.int("pid"), let name = by.str("name"), !name.isEmpty {
+        if let by = o.obj("owner"), let pid = by.int("pid"), let name = by.str("name"), !name.isEmpty {
             owner = Owner(pid: pid, name: name)
         }
         app = o.str("effective_app") ?? o.str("app")
@@ -316,8 +312,6 @@ public struct ProgramStatus: Equatable, Sendable {
         label = o.str("title")
         waitingFor = o.str("kind")
         progress = o.int("progress")
-        ownerPID = o.obj("owner")?.int("pid")
-        ownerName = o.obj("owner")?.str("name")
     }
 
     /// The agent came to an end of its own: it finished or failed.

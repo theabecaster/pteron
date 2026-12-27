@@ -448,6 +448,60 @@ import UserNotifications
         #expect(slot.draft.maybeTyped == nil)
     }
 
+    // MARK: Beside the other features
+
+    /// Require Face ID on: a reply types nothing, and its words are in the draft and nowhere else.
+    @Test func withRequireFaceIDOnAReplyIsADraftAndNothingQuotesIt() async throws {
+        let rig = Rig(channel: Self.channel(), locked: true)
+        await rig.handle(Self.reply())
+        #expect(rig.channel?.calls.isEmpty == true && draft(rig) == Self.words)
+        let told = try #require(rig.seen.replaced.first)
+        #expect(told.category == PushAction.replyKept && PushRoute(userInfo: told.content.userInfo)?.blockID == "block:1a")
+        for r in rig.seen.scheduled + rig.seen.replaced {
+            #expect(NotificationTidy.namesNothing(title: r.title, subtitle: r.subtitle, body: r.body))
+            #expect(!r.info.values.contains { $0.contains(Self.words) } && r.info["fp"] == nil)
+        }
+        #expect(rig.seen.scheduled.count == 1 && rig.seen.replaced.count == 1)
+    }
+
+    /// Turned on while the pane is read, and between the text and its Return.
+    @Test func theSettingIsAskedBeforeEachWrite() async {
+        let rig = Rig(channel: Self.channel()), late = Rig(channel: Self.channel())
+        var on = false
+        rig.typing.refuses = { on }
+        rig.channel?.beforeWrite = { on = true }
+        await rig.handle(Self.reply())
+        #expect(rig.channel?.written.isEmpty == true && draft(rig) == Self.words && rig.seen.replaced.map(\.body) == [NotificationCopy.actionLocked])
+        var after = false
+        late.typing.refuses = { after }
+        late.channel?.afterWrite = { after = true }
+        await late.handle(Self.reply())
+        #expect(late.channel?.written == [Self.typed] && draft(late) == Self.words)
+    }
+
+    /// A reply that comes back is for the agent it was written to, as comments on changes are.
+    @Test func aReplyThatComesBackIsForItsAgentWhereThatIsKnown() async {
+        let known = Rig(channel: Self.channel([Self.look("❯\u{A0}please ▮")]))
+        await known.handle(Self.reply())
+        #expect(known.compose.slots.slot(for: Self.key).draft.recipient == FrontProgram(pid: 71, name: "claude"))
+        let unknown = Rig(channel: Self.channel([nil]))
+        await unknown.handle(Self.reply())
+        #expect(draft(unknown) == Self.words && unknown.compose.slots.slot(for: Self.key).draft.recipient == nil)
+    }
+
+    /// Emptied by hand, a draft is another one, also when only files come next. What was shared into
+    /// it still goes with the message that is sent.
+    @Test func anEmptiedDraftLeavesOnlyWhatWasSharedIntoIt() {
+        let slot = ComposeSlot(), shared = UUID()
+        slot.replyEnded(ComposeDraft(text: "yes", joined: [shared], maybeTyped: true), .unsure, for: FrontProgram(pid: 71, name: "claude"))
+        let first = slot.draft.id
+        slot.text = ""
+        let next = slot.draft.next
+        #expect(next.maybeTyped == nil && next.recipient == nil && next.id != first && next.joined == [shared])
+        slot.text = "another"
+        #expect(slot.draft.maybeTyped == nil && slot.draft.id != first && slot.startSend().joined == [shared])
+    }
+
     @Test func theScreenIsReadRowByRowWithItsCursor() {
         // Four rows on a screen of three: the first is history.
         #expect(GhosttyInputRows.read(vt: "old\r\nb\r\n\u{1b}[1m> 日本x y\u{1b}[0m\r\n\u{1b}[2;7H", cols: 10, rows: 3)

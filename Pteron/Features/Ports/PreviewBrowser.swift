@@ -842,7 +842,7 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
         sayLabel = pill
         pill.alpha = 0
         UIView.animate(withDuration: 0.2) { pill.alpha = 1 }
-        UIAccessibility.post(notification: .announcement, argument: text)
+        UIAccessibility.announce(text)
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak pill] in
             UIView.animate(withDuration: 0.3, animations: { pill?.alpha = 0 }, completion: { _ in pill?.removeFromSuperview() })
         }

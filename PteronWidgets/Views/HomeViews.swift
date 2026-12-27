@@ -493,7 +493,7 @@ struct GlanceHomeView: View {
         let cards = !tiles ? 4 : twoLines ? 2 : 3
         return VStack(spacing: 0) {
             Spacer(minLength: 0)
-            if digest.urgency == .working || digest.urgency == .error {
+            if digest.urgency == .working || digest.urgency == .error || digest.urgency == .waiting {
                 GlanceGlideRing(urgency: digest.urgency, style: style, mark: mark, diameter: 64)
                     .opacity(digest.dimmed ? style.dim : 1)
             } else {

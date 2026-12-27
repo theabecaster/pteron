@@ -13,3 +13,8 @@
 - A dot marks agents that finished or failed since you last looked. Next Agent takes you to them.
 - Circle a problem on a page in Pteron's browser and send the picture to an agent.
 - VoiceOver can open the agent board's tiles and the file browser's rows.
+- Share to Pteron: send text, links, pictures and files from other apps to an agent's draft.
+- Reply to a finished agent from its notification. Needs Pteron Beacon 0.11.0.
+- Recent Messages: use a message you sent to an agent again, from + in Compose. Swipe to keep one.
+- Keep Awake: a computer stays awake while its agents work, and you see which one is busy when you choose where to start. Needs Pteron Beacon 0.12.0.
+- Require Face ID: lock the app, and keep names and messages out of notifications, widgets, the watch and the share sheet. Notifications need Pteron Beacon 0.12.0.

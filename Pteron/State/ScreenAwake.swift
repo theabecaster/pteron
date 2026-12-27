@@ -180,8 +180,11 @@ struct AwakeWatcher: View {
         }
     }
 
+    /// Under the lock's cover the app isn't in use, whatever the system says of it.
+    static func phase(_ phase: ScenePhase, hidden: Bool) -> ScenePhase { hidden && phase == .active ? .inactive : phase }
+
     var body: some View {
-        let key = Key(phase: phase, lowPower: lowPower, working: !drawer && Self.working(model))
+        let key = Key(phase: Self.phase(phase, hidden: model.lock.hides), lowPower: lowPower, working: !drawer && Self.working(model))
         Color.clear
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)

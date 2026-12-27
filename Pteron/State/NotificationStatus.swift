@@ -697,6 +697,8 @@ struct HelperDetails: Equatable, Sendable {
 /// The words of the screen's two confirms and of "How", and of a question's notification
 /// after an action on it typed nothing.
 enum NotificationCopy {
+    /// Require Face ID is on: all that is said of any action.
+    static let actionLocked = "Open \(Brand.appName) to answer."
     /// Enter or Interrupt on a notification, and the agent no longer waits for that.
     static let actionChanged = "The question changed. Open \(Brand.appName) to see it."
     /// The same, and the computer couldn't be reached or didn't answer.
@@ -719,6 +721,7 @@ enum NotificationCopy {
         case .command: "Not sent: the agent would take it as a command or a mention. \(draft)"
         case .answered: "Not sent: the agent just got another message. \(draft)"
         case .tooLong: "Not sent: it's too long for a notification. \(draft)"
+        case .locked: actionLocked
         }
     }
     /// The same, without a draft: this notification is all that holds the text.

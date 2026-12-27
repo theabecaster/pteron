@@ -68,6 +68,9 @@ where an entry says otherwise; `-autoOpen` and `-sizing` also work in the benchm
   other value, Mac); `-guideDemo YES` plays it through by itself (Get Started, Continue,
   Continue, Windows, Linux, Back, Skip, Not Now), for a recording. With `-simulateNetwork
   offPrivate` the Tailscale step shows unticked.
+- `-requireFaceID YES -simulateLock <seconds>`: launch locked ([architecture.md](architecture.md),
+  Require Face ID), with iOS's check played: it passes after that many seconds. `0` refuses, so
+  the locked screen stays. Without `-simulateLock` iOS asks for real.
 - `-simulateScan <payload>`: open "Pair via QR Code" at launch and read this payload as if the
   camera had (the simulator has no camera). `open` only opens the scanner. With `-settings
   addServer` it scans from that page, and `-simulateOffline <kind>` makes the check fail that way.

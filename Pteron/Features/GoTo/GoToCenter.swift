@@ -88,7 +88,12 @@ final class GoToCenter {
     unowned let model: AppModel
     /// The panes' hosts, for the keyboard and for actions on the target pane. Set by `RootView`.
     weak var pool: TerminalHostPool? {
-        didSet { pool?.onOwedSettled = { [weak self] in self?.padHold.release() } }
+        didSet {
+            pool?.onOwedSettled = { [weak self] in self?.padHold.release() }
+            // A launch that starts locked made the cover before the pool.
+            pool?.setLocked(model.lock.state == .locked)
+            pool?.setKeyBarsHidden(model.lock.hides)
+        }
     }
     let padHold = PadHold()
     /// Where the tab's title bar ends on screen (global), while it shows: the panel opens 8 pt
@@ -217,9 +222,7 @@ final class GoToCenter {
                           blockID: Self.activeBlock(cur.window, focused: model.focusedPane))
     }
 
-    static func keyWindow() -> UIWindow? {
-        UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
-    }
+    static func keyWindow() -> UIWindow? { ScreenInspector.keyWindow }
 
     // MARK: Running a row
 

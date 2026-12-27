@@ -55,7 +55,7 @@ final class ComposeSlot {
             guard newValue != draft.text else { return }
             var next = draft
             // Another draft than the one that was emptied by hand.
-            if draft.isEmpty { next = ComposeDraft() }
+            if draft.isEmpty { next = draft.next }
             next.text = newValue
             next.edited = Date()
             if newValue.isEmpty { next.recipient = nil }
@@ -119,10 +119,11 @@ final class ComposeSlot {
 
     /// Not known to be sent, it is a draft again, under its own id, and one that was never typed is
     /// like any other.
-    func replyEnded(_ message: ComposeDraft, _ end: SavedReply.End) {
+    func replyEnded(_ message: ComposeDraft, _ end: SavedReply.End, for agent: FrontProgram? = nil) {
         waiting.removeAll { $0.id == message.id }
         guard end != .sent else { return }
         var back = message
+        back.recipient = agent
         if end == .kept { back.maybeTyped = nil }
         putBack(back)
     }

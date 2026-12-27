@@ -514,6 +514,39 @@ import Testing
         #expect(model.share.machines().map(\.id) == [server.id.uuidString])
     }
 
+    /// Require Face ID: the list has no names, also none kept from before, and an item shared then
+    /// waits under the cover, asks who gets it, and goes there and nowhere else.
+    @Test func whatIsSharedWithoutNamesWaitsForTheLockAndThenForAChoice() async throws {
+        let (intake, compose) = launch { [key] row in .here(.init(server: key.server, session: "s", block: row.block)) }
+        intake.machines = { [key, row] in [.init(id: key.server.uuidString, name: "desk", rows: [row()])] }
+        await intake.write().value
+        #expect(box.targets()?.rows.count == 1)
+        intake.redacts = { true }
+        intake.machines = { [key] in [.init(id: key.server.uuidString, name: "desk", rows: nil)] }
+        await intake.write().value
+        #expect(box.targets()?.rows == [] && box.targets()?.picksInApp == true)
+
+        let id = UUID(), folder = try box.begin(id)
+        try box.commit(SharedItem(id: id, made: Date(), target: nil, text: "see this"), in: folder)
+        var asked: [SharedItem] = [], held: (@MainActor () -> Void)?
+        intake.ask = { asked.append($0) }
+        intake.whenOpen = { held = $0 }
+        intake.machines = { [key, row] in [.init(id: key.server.uuidString, name: "desk", rows: [row()])] }
+        intake.look()
+        intake.check()
+        await done(intake)
+        #expect(said.isEmpty && intake.waiting.isEmpty && compose.slots.count == 0, "nothing under the cover")
+        intake.whenOpen = { $0() }
+        try #require(held)()
+        await done(intake)
+        #expect(said.map(\.text) == ["The text waits: choose where it goes."] && box.items().count == 1)
+        said.first?.action?.run()
+        #expect(asked.map(\.id) == [id])
+        #expect(await intake.pick(row("c"), for: id))
+        await done(intake)
+        #expect(compose.slots.slot(for: .init(server: key.server, session: "s", block: "c")).text == "see this" && box.items().isEmpty)
+    }
+
     @Test func theListIsWrittenAsItWasAtTheCall() async throws {
         let (intake, _) = launch { _ in .unknown }
         var rows: [ShareTargets.Row]? = [row()]

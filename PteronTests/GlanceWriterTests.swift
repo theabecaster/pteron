@@ -328,4 +328,35 @@ import Testing
         #expect(GlanceKind.agents == "dev.abrahamgonzalez.rexduo.widget.agents")
         #expect(GlanceStore.appGroup == "group.dev.abrahamgonzalez.rexduo")
     }
+
+    // MARK: Require Face ID
+
+    /// Names and words stay out of the file, also those of a machine that is only carried over
+    /// from the file before, and turning it on writes and reloads at once.
+    @Test func redactedNothingInTheFileNamesAnything() async throws {
+        let s = try store()
+        let world = World()
+        world.machines = [machine(waiting: [wait("b1")], working: 2)]
+        let before = world.writer(s)
+        await before.flush()
+        #expect(String(decoding: try Data(contentsOf: s.file), as: UTF8.self).contains("Studio"))
+
+        // The next launch, before the machine is reached.
+        let w = world.writer(s)
+        world.machines = [GlanceInput.Machine(id: "m1", name: "Studio", link: .never, known: false, states: [], waiting: [])]
+        var wrote: [Bool] = []
+        var parts = world.parts
+        parts.wrote = { _, _, leaving in wrote.append(leaving) }
+        let next = GlanceWriter(mode: .live(only: nil), store: s, parts: parts)
+        next.source = w.source
+        next.redacts = { true }
+        let reloads = world.reloads
+        await next.redactionChanged()
+        let text = String(decoding: try Data(contentsOf: s.file), as: UTF8.self)
+        for word in ["Studio", "Claude", "claude", "api", "tests", "Run", "b1", "permission"] { #expect(!text.contains(word), "\(word)") }
+        let snap = try #require(s.read().snapshot)
+        #expect(snap.machines[0].counts == .init(waiting: 1, working: 2) && snap.machines[0].name == GlanceSnapshot.anyComputer)
+        #expect(world.reloads == reloads + 1 && wrote == [true])
+        world.clock.release()
+    }
 }

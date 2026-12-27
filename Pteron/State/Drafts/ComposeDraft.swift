@@ -22,6 +22,10 @@ struct ComposeDraft: Codable, Equatable, Sendable {
     var maybeTyped: Bool?
 
     var isEmpty: Bool { text.isEmpty && files.isEmpty }
+
+    /// The draft that takes this one's place once it was emptied by hand: another one, for nobody yet.
+    /// What was shared into this one may still be on disk, and goes with the next that is sent.
+    var next: ComposeDraft { ComposeDraft(joined: joined) }
 }
 
 /// A file in a draft: a copy in the drafts' folder, kept until the message has left.

@@ -1591,6 +1591,30 @@ struct NotificationChoiceTests {
         #expect(s.gateway.seen.count == requests && !s.helpers[other].paused)
     }
 
+    /// Require Face ID names a computer that still sends words, also one whose notifications were
+    /// turned off while it couldn't be reached: its Beacon hasn't heard of that either.
+    @Test func aComputerThatHasNotHeardItIsOffIsStillNamedAsShowingText() async {
+        for master in [false, true] {
+            let s = await signedUp([server])
+            let computer = ServerConnection(config: ServerConfig(id: server, name: "Studio", url: "http://127.0.0.1:1"),
+                                            prefs: s.prefs, notifier: AgentNotifier(), deviceID: "a1b2c3d4")
+            s.push.servers = { [computer] }
+            s.helpers[server].serial = nil
+            computer.recovering = true
+            if master { s.push.setMaster(on: false) } else { s.push.setComputer(server, on: false) }
+            s.prefs.requireFaceID = true
+            s.push.textHidingChanged()
+            await s.world.quiet()
+            #expect(s.push.stillShowingText.away == ["Studio"])
+
+            // The Beacon paused: it sends nothing, and isn't named.
+            s.helpers[server].serial = 2
+            s.push.reconciler.trigger(server)
+            await s.world.eventually { s.helpers[server].paused && s.prefs.helpersToTell.isEmpty }
+            #expect(s.push.stillShowingText.away.isEmpty)
+        }
+    }
+
     #if DEBUG
     @Test func theLaunchArgumentPublishesFixedRowsAndItsControlsDoNothing() async {
         let s = make([server]) { $0.defaults.set("all", forKey: "simulateNotifications") }

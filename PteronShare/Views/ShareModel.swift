@@ -11,8 +11,8 @@ final class ShareModel {
         case loading
         case ready
         case failed(String)
-        /// It goes to this agent, whatever is tapped meanwhile.
-        case adding(ShareTargets.Row), added(ShareTargets.Row)
+        /// It goes to this agent, whatever is tapped meanwhile. Nil: the person picks one in the app.
+        case adding(ShareTargets.Row?), added(ShareTargets.Row?)
     }
 
     /// The item as its row shows it.
@@ -54,14 +54,15 @@ final class ShareModel {
     @ObservationIgnored var add: () -> Void = {}
     @ObservationIgnored var cancel: () -> Void = {}
 
-    var canAdd: Bool { phase == .ready && selected != nil && !messageTooLong }
+    var canAdd: Bool { phase == .ready && (selected != nil || picksInApp) && !messageTooLong }
+    var picksInApp: Bool { targets?.picksInApp == true && hint == nil }
     var isAdding: Bool { if case .adding = phase { true } else { false } }
     var messageTooLong: Bool { message.utf8.count > ShareBox.messageBytes }
     var hint: String? { listRead ? ShareTargets.hint(targets) : nil }
 
     /// How old the list is. It is never live: only the app talks to the computers.
     var age: String? {
-        guard hint == nil, let targets else { return nil }
+        guard hint == nil, !picksInApp, let targets else { return nil }
         return "As \(Brand.appName) last saw them, \(ago(targets.asOf))."
     }
 
@@ -89,6 +90,7 @@ final class ShareModel {
     /// Where it went, once it is there.
     var addedText: String? {
         guard case .added(let row) = phase else { return nil }
+        guard let row else { return "Saved. Open \(Brand.appName) to choose where it goes." }
         return "Added to \(row.name)'s draft\(row.place.isEmpty ? "" : " (\(row.place))"). Open \(Brand.appName) to send it."
     }
 }
