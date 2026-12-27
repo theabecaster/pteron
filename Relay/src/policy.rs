@@ -431,25 +431,18 @@ impl PushPolicy {
         }
     }
 
-    /// The pane of the question `i` was read, and it waits with it in the report `at`: the
-    /// newest one of its wait, unless the record has begun another since.
-    pub fn reread(&mut self, i: &mut PushIntent, at: Option<&str>) {
-        let key = record_key(&i.block, i.record_id.as_deref().unwrap_or(""));
-        match self.asked.get_mut(&key) {
-            Some(a) if a.is(i) => {
-                a.at = at.map(Into::into);
-                i.at = a.at.clone();
-                i.wait = a.wait;
-            }
-            Some(_) => {}
-            None => i.at = at.map(Into::into),
-        }
-    }
-
     /// Whether the agent still waits with the question `i` is about, as its last report said.
     pub fn waits(&self, i: &PushIntent) -> bool {
         let key = record_key(&i.block, i.record_id.as_deref().unwrap_or(""));
-        self.last_state.get(&key).map(String::as_str) == Some("blocked") && self.last_msg.get(&key).map(String::as_str) == Some(i.words())
+        self.last_state.get(&key).map(String::as_str) == Some("blocked") && self.last_msg.get(&key).map(String::as_str) == Some(i.words()) && !self.is_over(i)
+    }
+
+    /// Whether the wait of the question `i` is known to have ended: the agent went on, and may
+    /// have asked the same again since, which is another question with a push of its own.
+    pub fn is_over(&self, i: &PushIntent) -> bool {
+        let key = record_key(&i.block, i.record_id.as_deref().unwrap_or(""));
+        self.last_state.get(&key).is_some_and(|state| state != "blocked")
+            || self.asked.get(&key).is_some_and(|a| i.wait != 0 && a.wait != i.wait && a.fp == i.fp && a.words == i.words())
     }
 
     /// Whether this record has reported anything since Beacon started.
@@ -498,13 +491,6 @@ impl PushPolicy {
         for p in self.pending.values_mut().filter(|p| p.intent.block.server == old) {
             p.intent.block.server = new.into();
             p.record_key = record_key(&p.intent.block, p.intent.record_id.as_deref().unwrap_or(""));
-        }
-    }
-
-    /// The pane is in the session `b` names now: its trailing push goes from there.
-    pub fn moved(&mut self, b: &BlockRef) {
-        if let Some(p) = self.pending.get_mut(&block_key(b)) {
-            p.intent.block.session_id = b.session_id.clone();
         }
     }
 
@@ -647,17 +633,6 @@ mod tests {
         assert_eq!(trailing.len(), 1);
         assert_eq!(trailing[0].text.as_deref(), Some("Q2"));
         assert_eq!(p.next_due(), None);
-    }
-
-    #[test]
-    fn a_trailing_push_goes_from_the_session_its_pane_moved_to() {
-        let mut p = PushPolicy::new(30.0);
-        p.decide(status("blocked", Some("Q1")), T0);
-        p.decide(status("blocked", Some("Q2")), at(5.0));
-        let there = BlockRef { session_id: "session:s2".into(), ..block("block:b1") };
-        p.moved(&BlockRef { block_id: "block:b2".into(), ..there.clone() });
-        p.moved(&there);
-        assert_eq!(p.due(at(30.0))[0].block, there);
     }
 
     #[test]

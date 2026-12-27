@@ -1724,8 +1724,7 @@ key; anything unknown means not at the desk:
 
 A question held for a desk elsewhere is asked about again once a minute per phone and server
 (the push itself, with `hold_if_desk` once more: a **probe**). Held again, it waits on; sent,
-nobody is at that desk now, and the phone's other questions of that server go too. A server
-Beacon can't ask names no desk, so its probe is sent.
+nobody is at that desk now, and the phone's other questions of that server go too.
 
 A held question stops being held when its agent moves on (works, idles, finishes, its record
 is removed, the pane closes), when the phone is paused or unregistered, or when it is sent. One
@@ -1733,19 +1732,25 @@ that could not be sent (rate limit, no network) stays held and is tried again as
 that go later" says; one for a phone whose app is in front then goes once the app has left the
 front.
 
+**Rex has the last word.** Right before a question leaves, whatever sends it (at once, after the
+debounce, at a desk's end, at its 10 minutes, as a probe), `Relay::send_one` asks Rex for the pane's
+status in the session the pane is in now (`still_waits`): one call per question and phone. It goes
+only if that very question still waits, and names that session and Rex's newest report. Answered,
+or asked again since (which has a push of its own), it is dropped. Without an answer (Rex is away,
+the read fails, the pane is between two sessions) it stays held, or is held now, and is tried at
+the next look; so no question is sent unseen, not even at its 10 minutes or before sleep.
+
 **A pane that moves is not one that closed.** Rex tells of a pane that moves to another session as
 of one that closes in the old session (`block_closed`) and one that opens in the new
 (`block_created`), with the same id, and gives the same reason as for a real close. So Beacon
 takes a pane that closed for gone only after 2 s (`relay::MOVE_WAIT`), or at once when its session
-closes. Until then nothing is sent for it and nothing of it is dropped. If it turns up in another
-session, in whichever order the two events come, its held and debounced questions go on from there
-and their push names that session. Every push for a pane goes out through `Relay::send_one`, which
-looks at this last (`where_it_is`). When the connection ends within the 2 s, the question stays
-held and unsent until the next connect tells where the pane is. A session that closes takes the
-questions held for its panes with it, and undoing that does not bring them back.
+closes, and forgets nothing of it until then. If it turns up in another session, in whichever order
+the two events come, its agents are read there once. A session that closes takes the questions held
+for its panes with it, and undoing that does not bring them back. A pane that closed while Beacon
+was not connected is found by the check above: every session was read and none has it.
 
-Questions read back from `parked.json` at start are watched from then on, before Rex is
-reached, so their 10 minutes hold whatever Rex does.
+Questions read back from `parked.json` at start are watched from then on. One whose 10 minutes end
+before Rex is reached goes once Rex says that it still waits.
 
 Holding takes no rate-limit token; only a send does (a push the gateway held gives its token
 back). Only a fresh event and a probe may be held at the gateway (`hold::SendKind::may_hold`).
@@ -1763,9 +1768,8 @@ at the next look, when the claim has ended, the phone's wait is over and nobody 
 shows the server.
 
 - **Only while the agent waits.** It is dropped as any held question is, is replaced by a newer
-  question of its pane, and is dropped an hour after it was asked. Right before it goes, Beacon
-  reads its pane and compares record and fingerprint: only that very question goes, with the
-  report the pane shows now (`at`), and without an answer from Rex it stays held.
+  question of its pane, and is dropped an hour after it was asked. Rex has the last word on it
+  as on any other.
 - **The wait is the phone's**, not the question's (`Holds::failed`): 15 s after the first
   failure, doubled each time up to 5 minutes, each up to half as long again at random, or what
   `Retry-After` asks (and up to half as long again). One question is tried when it is over; if that fails the
@@ -1826,10 +1830,9 @@ Kept in the state folder, written as `devices.json` is (mode 0600, through a ren
 dry run:
 
 - `parked.json`: the held questions, each with the phone, the event, when it was held and
-  whether a desk elsewhere holds it (`remote`). After a restart or a reconnect Beacon asks Rex
-  (`terminal.program_status`) whether each one's agent still waits, in the session its pane is in
-  now, and drops the ones that don't, and those whose pane is in no session once every session was
-  read; one Rex can't answer for stays held. Times are counted on both the wall clock and a
+  whether a desk elsewhere holds it (`remote`). After a restart or a reconnect Beacon reads every
+  pane (`terminal.program_status`) and drops the questions whose agent no longer waits; one Rex
+  can't answer for stays held. Times are counted on both the wall clock and a
   monotonic one, and the longer count wins; a wall clock set back makes a wait over. So no clock
   change or missed sleep lengthens a hold.
 - `questions.json`: per server (by the address Beacon connects to), its last known Tailscale

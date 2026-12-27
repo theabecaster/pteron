@@ -67,6 +67,11 @@ impl RexError {
     pub fn is_local(&self) -> bool {
         self.code == LOCAL
     }
+
+    /// True when the server says that the session or the pane is not there.
+    pub fn is_missing(&self) -> bool {
+        ["not_found", "session_not_found"].contains(&self.code.as_str())
+    }
 }
 
 impl std::fmt::Display for RexError {

@@ -366,18 +366,6 @@ impl Holds {
         gone
     }
 
-    /// The pane is in the session `b` names now, and so is each question held for it.
-    pub fn moved(&mut self, b: &BlockRef) {
-        let mut news = false;
-        for p in self.parked.iter_mut().filter(|p| same_block(&p.intent.block, b) && p.intent.block.session_id != b.session_id) {
-            p.intent.block.session_id = b.session_id.clone();
-            news = true;
-        }
-        if news {
-            self.save_parked();
-        }
-    }
-
     /// The pane closed: nothing of it is held or remembered.
     pub fn closed(&mut self, b: &BlockRef) {
         self.moved_on(b, None);
@@ -987,24 +975,6 @@ mod tests {
         h.sent(OTHER, &blocked("r1", "Q"), None, T0);
         h.closed(&block("block:b1"));
         assert!(h.parked().is_empty() && h.delivered().is_empty());
-    }
-
-    #[test]
-    fn a_question_goes_with_its_pane_to_another_session_and_stays_the_same_question() {
-        let dir = temp("moved");
-        let mut h = Holds::load(Some(&dir));
-        let q = PushIntent { wait: 1, ..blocked("r1", "Q") };
-        h.decide(PHONE, &q, true, at(0.0));
-        let copy = h.parked()[0].clone();
-        let there = BlockRef { session_id: "session:s2".into(), ..block("block:b1") };
-        h.moved(&BlockRef { block_id: "block:b2".into(), ..there.clone() });
-        assert_eq!(h.parked(), std::slice::from_ref(&copy), "another pane");
-        h.moved(&there);
-        assert_eq!(Holds::load(Some(&dir)).parked()[0].intent.block, there, "a restart keeps it");
-        assert_eq!(h.held(&copy).unwrap().intent.block, there);
-        h.sent(PHONE, &q, None, T0 + 1.0);
-        assert!(h.parked().is_empty());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

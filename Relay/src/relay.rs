@@ -174,31 +174,8 @@ struct SessionView {
 /// How long a pane that closed may take to turn up in another session. Rex tells of a pane that
 /// moves as of one that closes in one session and one that opens in another, with the same id.
 const MOVE_WAIT: Duration = Duration::from_secs(2);
-/// How long a closed pane is remembered (seconds), for a push that was under way.
-const GONE_MEMORY: f64 = 300.0;
-
-/// Where a pane is, as Rex's events and views say.
-#[derive(Clone, Debug, PartialEq)]
-enum Place {
-    /// In this session.
-    In(String),
-    /// It closed in session `from` less than `MOVE_WAIT` ago, so it may be moving. `token` names
-    /// this close. `removed`: status records Rex said are gone meanwhile.
-    Closing { from: String, token: u64, removed: Vec<String> },
-    /// It closed in this session, and the connection ended before it was known what for.
-    Unsure(String),
-    /// It closed in session `from`, at this time (`desk::mono`).
-    Gone { from: String, at: f64 },
-}
-
-/// What events said while `catch_up` reads the panes. They are newer than what it reads.
-#[derive(Default)]
-struct Scan {
-    /// The records an event came for, by pane.
-    touched: HashMap<String, HashSet<String>>,
-    /// Panes that opened, or came from another session: they may be in none of the views.
-    arrived: HashSet<String>,
-}
+/// The waits before each try to read a pane that moved.
+const ARRIVAL_READS: [Duration; 4] = [Duration::ZERO, Duration::from_secs(1), Duration::from_secs(5), Duration::from_secs(20)];
 
 #[derive(Default)]
 struct ServerState {
@@ -212,17 +189,19 @@ struct ServerState {
     endpoint: Option<Endpoint>,
     /// Set up and watching events.
     ready: bool,
-    /// Counts the connections, so work begun on an earlier one ends without a trace.
+    /// Counts the connections that ended, so work begun on an earlier one ends without a trace.
     connection: u64,
-    /// The held questions and the waiting agents were compared since the last connect, so what
-    /// is held is known to wait still (as far as Rex answered). False while disconnected.
+    /// Every session was read since the last connect, so a pane without a home is in none.
     checked: bool,
-    /// Set while `catch_up` reads the panes.
-    scan: Option<Scan>,
-    /// Pane -> where it is, for every pane an event or a view told of.
-    places: HashMap<String, Place>,
-    /// Counts the closes, for `Place::Closing`.
-    closes: u64,
+    /// Pane -> the session it is in, as this connection's events and views say.
+    homes: HashMap<String, String>,
+    /// Panes that closed less than `MOVE_WAIT` ago, each with the number of that close.
+    closing: HashMap<String, u64>,
+    /// The panes being read (`read_pane`), by the read's number, each with the records an event
+    /// came for meanwhile: those are newer than what is read.
+    reads: HashMap<u64, (String, HashSet<String>)>,
+    /// The last number given to a close or a read.
+    counter: u64,
     /// Counts the reads of the server's address, so only the newest one's answer is taken.
     name_reads: u64,
     /// The helper's own client id on this server, from the welcome. It goes into what
@@ -246,32 +225,16 @@ pub struct Server {
     /// From the config or `--server`; None means discover the local server each attempt.
     fixed: Option<Endpoint>,
     st: Mutex<ServerState>,
-    /// A pane in `Place::Closing` got another place.
-    settled: tokio::sync::Notify,
+}
+
+impl ServerState {
+    fn number(&mut self) -> u64 {
+        self.counter += 1;
+        self.counter
+    }
 }
 
 impl Server {
-    fn new(fixed: Option<Endpoint>) -> Server {
-        Server { conn: Conn::default(), fixed, st: Mutex::new(ServerState::default()), settled: tokio::sync::Notify::new() }
-    }
-
-    /// Where the pane is, or None when nothing told of it.
-    fn place(&self, block: &str) -> Option<Place> {
-        self.st.lock().unwrap().places.get(block).cloned()
-    }
-
-    /// The same once it is known whether a pane that closed moved: never `Place::Closing`.
-    /// `MOVE_WAIT` at most.
-    async fn settled_place(&self, block: &str) -> Option<Place> {
-        loop {
-            let settled = self.settled.notified();
-            match self.place(block) {
-                Some(Place::Closing { .. }) => settled.await,
-                place => return place,
-            }
-        }
-    }
-
     /// Names this connection among the relay's, for what belongs to one server (port shares).
     fn key(&self) -> String {
         format!("{:p}", self as *const Server)
@@ -393,11 +356,16 @@ pub struct Relay {
     /// The look at the desk every `hold_poll` (`POLL`) runs, while a question is held.
     hold_running: Mutex<bool>,
     hold_poll: Mutex<Duration>,
+    /// Asks for that look now.
+    look: tokio::sync::Notify,
     /// Sleep and wake are watched, from the start.
     power_watched: AtomicBool,
     /// Whether a desk shows a server, as a test has it (no Rex to ask).
     #[cfg(test)]
     shown_in_test: Mutex<Option<bool>>,
+    /// No server has an address, as in a test without a Rex: every question still waits.
+    #[cfg(test)]
+    no_rex_in_test: bool,
     /// The labels of the desktop apps that run here, as a test has them (no Rex to ask).
     #[cfg(test)]
     labels_in_test: Mutex<Option<Vec<String>>>,
@@ -426,9 +394,11 @@ impl Relay {
         let mut policy = PushPolicy::new(o.debounce);
         policy.restore(holds.oldest_first());
         Arc::new(Relay {
+            #[cfg(test)]
+            no_rex_in_test: watch.iter().all(Option::is_none),
             servers: watch
                 .into_iter()
-                .map(|f| Arc::new(Server::new(f)))
+                .map(|f| Arc::new(Server { conn: Conn::default(), fixed: f, st: Mutex::new(ServerState::default()) }))
                 .collect(),
             policy: Mutex::new(policy),
             limiter: Mutex::new(RateLimiter::new(o.burst, o.per_minute)),
@@ -467,6 +437,7 @@ impl Relay {
             away_after: o.away_after,
             hold_running: Mutex::new(false),
             hold_poll: Mutex::new(POLL),
+            look: tokio::sync::Notify::new(),
             power_watched: AtomicBool::new(false),
             #[cfg(test)]
             shown_in_test: Mutex::new(None),
@@ -633,14 +604,6 @@ impl Relay {
                             let connection = {
                                 let mut st = s.st.lock().unwrap();
                                 st.client_id = welcome.client_id.clone();
-                                st.connection += 1;
-                                // Panes may have moved or closed unheard: the views tell anew.
-                                st.places.retain(|_, p| !matches!(p, Place::In(_)));
-                                for p in st.places.values_mut() {
-                                    if let Place::Closing { from, .. } | Place::Gone { from, .. } = p {
-                                        *p = Place::Unsure(std::mem::take(from));
-                                    }
-                                }
                                 st.connection
                             };
                             let attached = s.conn.attach(ws);
@@ -650,12 +613,9 @@ impl Relay {
                                     Ok(()) => {
                                         srv.st.lock().unwrap().ready = true;
                                         relay.write_status();
-                                        let whole = relay.catch_up(&srv, connection).await;
-                                        relay.recheck_held(&srv, connection, whole).await;
-                                        let mut st = srv.st.lock().unwrap();
-                                        if st.connection == connection && srv.conn.is_connected() {
-                                            st.checked = true;
-                                        }
+                                        relay.catch_up(&srv, connection).await;
+                                        // What Rex could not be asked about may go now.
+                                        relay.look.notify_one();
                                     }
                                     Err(e) => {
                                         info!("[{}] setup failed: {e}", srv.host());
@@ -677,13 +637,12 @@ impl Relay {
                     let mut st = s.st.lock().unwrap();
                     st.ready = false;
                     st.checked = false;
-                    for p in st.places.values_mut() {
-                        if let Place::Closing { from, .. } = p {
-                            *p = Place::Unsure(std::mem::take(from));
-                        }
-                    }
+                    // Panes may move or close unheard now: the next connection tells anew.
+                    st.connection += 1;
+                    st.homes.clear();
+                    st.closing.clear();
+                    st.reads.clear();
                 }
-                s.settled.notify_waiters();
                 if !self.stopping.load(Ordering::SeqCst) {
                     self.write_status();
                 }
@@ -794,11 +753,7 @@ impl Relay {
                     if let Some(id) = sess.str("session_id") {
                         let label = sess.str("label").unwrap_or("").to_string();
                         debug!("[{}] session created: {}", s.host(), if label.is_empty() { id } else { &label });
-                        let mut st = s.st.lock().unwrap();
-                        st.sessions.insert(id.into(), label);
-                        // A session that was closed and brought back has its panes again, and no
-                        // event tells of them.
-                        st.places.retain(|_, p| !matches!(p, Place::Gone { from, .. } if from == id));
+                        s.st.lock().unwrap().sessions.insert(id.into(), label);
                     }
                 }
             }
@@ -809,12 +764,11 @@ impl Relay {
                         st.sessions.remove(id);
                         st.views.remove(id);
                         st.latest_revision.remove(id);
-                        st.places.iter().filter(|(_, p)| matches!(p, Place::In(sid) if sid == id)).map(|(b, _)| b.clone()).collect()
+                        st.homes.iter().filter(|(_, home)| *home == id).map(|(b, _)| b.clone()).collect()
                     };
-                    // One that can be brought back sends no `block_closed`. Panes that left it
-                    // before are in another session, or on their way there.
+                    // One that can be brought back sends no `block_closed`.
                     for b in panes {
-                        self.pane_gone(s, id, &b, |p| matches!(p, Place::In(sid) if sid == id));
+                        self.pane_closed(s, id, &b);
                     }
                 }
             }
@@ -890,8 +844,12 @@ impl Relay {
                 match name {
                     "program_status_changed" => {
                         let Some(rep) = StatusReport::from_event(&e) else { return };
-                        // A pane no view told of yet. A move is told by `block_created` alone.
-                        s.st.lock().unwrap().places.entry(b.into()).or_insert_with(|| Place::In(sid.into()));
+                        {
+                            let mut st = s.st.lock().unwrap();
+                            if !st.closing.contains_key(b) {
+                                st.homes.entry(b.into()).or_insert_with(|| sid.into());
+                            }
+                        }
                         // The agent's words, and any other text a program chose, stay out.
                         let line = format!(
                             "[{}] status {} -> {}{}",
@@ -908,7 +866,7 @@ impl Relay {
                         self.heard(s, RelayEvent::Status(r, rep));
                     }
                     "program_status_removed" => {
-                        let ids: Vec<String> = e
+                        let ids = e
                             .get("ids")
                             .and_then(|v| v.as_array())
                             .map(|a| a.iter().filter_map(|i| i.as_str().map(String::from)).collect())
@@ -919,10 +877,9 @@ impl Relay {
                             let now = crate::desk::mono();
                             st.status_removed_at.retain(|_, at| now - *at < NOTICE_MEMORY);
                             st.status_removed_at.insert(b.into(), now);
-                            // It may be the session's word for a pane that leaves it: looked at
-                            // once the pane is somewhere (`pane_arrived`).
-                            if let Some(Place::Closing { removed, .. }) = st.places.get_mut(b) {
-                                removed.extend(ids);
+                            // It may be only a session's word for a pane that leaves it. The pane
+                            // is read where it arrives.
+                            if st.closing.contains_key(b) || st.homes.get(b).is_some_and(|home| home != sid) {
                                 return;
                             }
                         }
@@ -948,72 +905,64 @@ impl Relay {
         BlockRef { server: s.st.lock().unwrap().name.clone(), session_id: sid.into(), block_id: b.into() }
     }
 
-    /// A pane closed in session `sid`. If it doesn't turn up in another within `MOVE_WAIT`, it is
-    /// gone (`pane_gone`); until then nothing is sent for it and nothing of it is forgotten. The
-    /// new session may have told of it first: then it has moved already.
+    /// A pane closed in session `sid`. If it doesn't turn up in another within `MOVE_WAIT`, it
+    /// closed for good. The new session may have told of it first: then it has moved already.
     fn pane_closing(self: &Arc<Self>, s: &Arc<Server>, sid: &str, b: &str) {
-        let token = {
+        let close = {
             let mut st = s.st.lock().unwrap();
-            if matches!(st.places.get(b), Some(Place::In(home)) if home != sid) {
+            if st.homes.get(b).is_some_and(|home| home != sid) {
                 return;
             }
-            st.closes += 1;
-            let token = st.closes;
-            st.places.insert(b.into(), Place::Closing { from: sid.into(), token, removed: vec![] });
-            token
+            st.homes.remove(b);
+            let close = st.number();
+            st.closing.insert(b.into(), close);
+            close
         };
         let (relay, s, sid, b) = (self.clone(), s.clone(), sid.to_string(), b.to_string());
         tokio::spawn(async move {
             tokio::time::sleep(MOVE_WAIT).await;
-            relay.pane_gone(&s, &sid, &b, |p| matches!(p, Place::Closing { token: t, .. } if *t == token));
+            let gone = s.st.lock().unwrap().closing.get(&b) == Some(&close);
+            if gone {
+                relay.pane_closed(&s, &sid, &b);
+            }
         });
     }
 
-    /// A pane closed for good, if its place is `still` as the caller knew it: nothing of it is
-    /// held, sent or remembered.
-    fn pane_gone(self: &Arc<Self>, s: &Server, sid: &str, b: &str, still: impl Fn(&Place) -> bool) {
+    /// A pane closed for good: nothing of it is held or remembered.
+    fn pane_closed(self: &Arc<Self>, s: &Server, sid: &str, b: &str) {
         {
             let mut st = s.st.lock().unwrap();
-            if !st.places.get(b).is_some_and(still) {
-                return;
-            }
-            let now = crate::desk::mono();
-            st.places.retain(|_, p| !matches!(p, Place::Gone { at, .. } if now - *at > GONE_MEMORY));
-            st.places.insert(b.into(), Place::Gone { from: sid.into(), at: now });
+            st.homes.remove(b);
+            st.closing.remove(b);
             st.status_removed_at.remove(b);
         }
         self.shares.block_closed(&s.key(), b);
         let r = self.block_ref(s, sid, b);
         self.heard(s, RelayEvent::BlockClosed(r));
-        s.settled.notify_waiters();
     }
 
-    /// A pane opened in session `sid`: a new one, or one from another session, which goes on
-    /// with all that is known of it.
+    /// A pane opened in session `sid`. One that comes from another session, or that opened while
+    /// the sessions were read and may be in none of the views, is read here.
     fn pane_arrived(self: &Arc<Self>, s: &Arc<Server>, sid: &str, b: &str) {
-        let r = self.block_ref(s, sid, b);
-        let before = {
+        let connection = {
             let mut st = s.st.lock().unwrap();
             st.views.remove(sid);
-            if let Some(scan) = st.scan.as_mut() {
-                // It is read once more, and what it said before is older than that.
-                scan.touched.remove(b);
-                scan.arrived.insert(b.into());
+            let left = st.closing.remove(b).is_some();
+            let moved = st.homes.insert(b.into(), sid.into()).is_some_and(|home| home != sid);
+            if !left && !moved && st.checked {
+                return;
             }
-            st.places.insert(b.into(), Place::In(sid.into()))
+            st.connection
         };
-        self.policy.lock().unwrap().moved(&r);
-        self.holds.lock().unwrap().moved(&r);
-        s.settled.notify_waiters();
-        let Some(Place::Closing { removed, .. }) = before.filter(|p| matches!(p, Place::Closing { removed, .. } if !removed.is_empty())) else { return };
-        let (relay, s) = (self.clone(), s.clone());
+        // A question of it that could not be asked about may go.
+        self.look.notify_one();
+        let (relay, s, sid, b) = (self.clone(), s.clone(), sid.to_string(), b.to_string());
         tokio::spawn(async move {
-            let args = json!({"session_id": r.session_id, "block_id": r.block_id, "args": {}});
-            let Ok(now) = s.conn.call("com.superlogical.terminal.program_status", args).await else { return };
-            let there: HashSet<&str> = now.arr("records").into_iter().map(|rec| rec.str("id").unwrap_or("")).collect();
-            let gone: Vec<String> = removed.into_iter().filter(|id| !there.contains(id.as_str())).collect();
-            if !gone.is_empty() && s.place(&r.block_id) == Some(Place::In(r.session_id.clone())) {
-                relay.heard(&s, RelayEvent::StatusRemoved(r, gone));
+            for wait in ARRIVAL_READS {
+                tokio::time::sleep(wait).await;
+                if relay.read_pane(&s, connection, &sid, &b).await.is_ok() {
+                    break;
+                }
             }
         });
     }
@@ -1023,14 +972,16 @@ impl Relay {
     fn heard(self: &Arc<Self>, s: &Server, e: RelayEvent) {
         let at = {
             let mut st = s.st.lock().unwrap();
-            if let Some(scan) = st.scan.as_mut() {
-                let mut touch = |b: &BlockRef, ids: &[String]| scan.touched.entry(b.block_id.clone()).or_default().extend(ids.iter().cloned());
-                match &e {
-                    RelayEvent::Status(b, rep) => touch(b, std::slice::from_ref(&rep.record_id)),
-                    RelayEvent::StatusRemoved(b, ids) => touch(b, ids),
-                    // `places` has the pane.
-                    RelayEvent::BlockClosed(_) | RelayEvent::Notification(..) => {}
+            let mut touch = |b: &BlockRef, ids: &[String]| {
+                for (_, records) in st.reads.values_mut().filter(|(pane, _)| *pane == b.block_id) {
+                    records.extend(ids.iter().cloned());
                 }
+            };
+            match &e {
+                RelayEvent::Status(b, rep) => touch(b, std::slice::from_ref(&rep.record_id)),
+                RelayEvent::StatusRemoved(b, ids) => touch(b, ids),
+                // `homes` has the pane.
+                RelayEvent::BlockClosed(_) | RelayEvent::Notification(..) => {}
             }
             st.endpoint.as_ref().map(|e| e.to_string()).unwrap_or_default()
         };
@@ -1058,16 +1009,12 @@ impl Relay {
         self.decide(e);
     }
 
-    /// Once after each connect: reads which agents wait, and lets the questions through that
-    /// were asked while Beacon was not watching. One that is noted in `seen` was dealt with
-    /// before and stays silent, and so does everything on a server never read whole before. A
-    /// pane Rex can't answer for, and a record an event came for meanwhile, are left alone. A
-    /// pane that changes its session meanwhile may be in none of the views: it is read where it
-    /// arrives. Returns whether every session was read, so that a pane without a place is in none.
-    async fn catch_up(self: &Arc<Self>, s: &Arc<Server>, connection: u64) -> bool {
+    /// Once after each connect: reads which agents wait (`read_pane`), and lets the questions
+    /// through that were asked while Beacon was not watching. A pane that changes its session
+    /// meanwhile is read where it arrives.
+    async fn catch_up(self: &Arc<Self>, s: &Arc<Server>, connection: u64) {
         let (at, sessions) = {
-            let mut st = s.st.lock().unwrap();
-            st.scan = Some(Scan::default());
+            let st = s.st.lock().unwrap();
             (st.endpoint.as_ref().map(|e| e.to_string()).unwrap_or_default(), st.sessions.keys().cloned().collect::<Vec<_>>())
         };
         // False once a call got no answer: the rest can't be told from what was never read.
@@ -1080,131 +1027,100 @@ impl Relay {
                 Ok(v) => {
                     let mut st = s.st.lock().unwrap();
                     if st.connection != connection {
-                        return false;
+                        return;
                     }
                     for b in parse_view(&v).blocks.into_keys() {
-                        // What an event said on this connection is newer than the view.
-                        let place = st.places.entry(b.clone()).or_insert_with(|| Place::In(sid.clone()));
-                        if matches!(place, Place::Unsure(_)) {
-                            *place = Place::In(sid.clone());
+                        // What an event said is newer than the view.
+                        if !st.closing.contains_key(&b) {
+                            st.homes.entry(b.clone()).or_insert_with(|| sid.clone());
+                            panes.push((sid.clone(), b));
                         }
-                        panes.push((sid.clone(), b));
                     }
                 }
                 Err(e) => {
                     whole &= !e.is_local();
-                    every_session &= ["session_not_found", "not_found"].contains(&e.code.as_str());
+                    every_session &= e.is_missing();
                 }
             }
         }
-        let known = self.seen.lock().unwrap().was_read(&at);
-        let mut news = 0;
-        loop {
-            let Some(asked) = self.read_panes(s, connection, &at, panes, known, &mut whole).await else { return false };
-            news += asked;
-            // A pane between two sessions is read as well, where it arrives.
-            let closing: Vec<String> = s.st.lock().unwrap().places.iter().filter(|(_, p)| matches!(p, Place::Closing { .. })).map(|(b, _)| b.clone()).collect();
-            for b in closing {
-                s.settled_place(&b).await;
-            }
+        let reads = futures_util::stream::iter(panes.into_iter().map(|(sid, b)| async move { self.read_pane(s, connection, &sid, &b).await }));
+        let answers: Vec<_> = reads.buffer_unordered(8).collect().await;
+        whole &= !answers.iter().any(|a| a.as_ref().is_err_and(|e| e.is_local()));
+        let news: usize = answers.into_iter().flatten().sum();
+        {
             // With `seen` held no question of a pane that opens now is noted in between.
             let mut seen = self.seen.lock().unwrap();
             let mut st = s.st.lock().unwrap();
             if st.connection != connection {
-                return false;
+                return;
             }
-            let arrived = st.scan.as_mut().map(|scan| std::mem::take(&mut scan.arrived)).unwrap_or_default();
-            panes = arrived.into_iter().filter_map(|b| if let Some(Place::In(sid)) = st.places.get(&b) { Some((sid.clone(), b)) } else { None }).collect();
-            if !panes.is_empty() {
-                continue;
-            }
-            st.scan = None;
+            st.checked = every_session;
             if whole {
-                let there = st.places.iter().filter(|(_, p)| !matches!(p, Place::Gone { .. })).map(|(b, _)| b.clone()).collect();
-                seen.read_all(&at, &there);
+                seen.read_all(&at, &st.homes.keys().chain(st.closing.keys()).cloned().collect());
             }
-            break;
         }
         if news > 0 {
             info!("[{}] {news} question(s) were asked while Beacon was not connected", s.host());
         }
-        every_session &= whole;
-        if every_session {
-            // Closed before the connection ended, and in no session now.
-            let gone: Vec<(String, String)> =
-                s.st.lock().unwrap().places.iter().filter_map(|(b, p)| if let Place::Unsure(from) = p { Some((from.clone(), b.clone())) } else { None }).collect();
-            for (from, b) in gone {
-                self.pane_gone(s, &from, &b, |p| matches!(p, Place::Unsure(_)));
-            }
-        }
-        every_session
     }
 
-    /// Reads the agents of `panes` (session, pane) for `catch_up`. Returns how many questions
-    /// were new, or None when the connection is not `connection` any more; `whole` turns false
-    /// when a call got no answer.
-    async fn read_panes(self: &Arc<Self>, s: &Arc<Server>, connection: u64, at: &str, panes: Vec<(String, String)>, known: bool, whole: &mut bool) -> Option<usize> {
-        let reads = futures_util::stream::iter(panes.into_iter().map(|(sid, b)| async move {
-            let args = json!({"session_id": sid, "block_id": b, "args": {}});
-            let answer = s.conn.call("com.superlogical.terminal.program_status", args).await;
-            (sid, b, answer)
-        }));
-        let answers: Vec<_> = reads.buffer_unordered(8).collect().await;
-        let mut news = 0;
-        for (sid, block, answer) in answers {
-            let records = match answer {
-                Ok(r) => r,
-                Err(e) => {
-                    *whole &= !e.is_local();
-                    continue;
-                }
-            };
-            let reports: Vec<StatusReport> =
-                records.arr("records").into_iter().filter_map(|rec| StatusReport::from_event(&json!({"id": rec.str("id").unwrap_or(""), "record": rec}))).collect();
-            let r = self.block_ref(s, &sid, &block);
-            let mut ask = vec![];
-            // With `seen` held no event about this pane is decided in between (`heard`).
-            let mut seen = self.seen.lock().unwrap();
-            {
-                let st = s.st.lock().unwrap();
-                if st.connection != connection {
-                    return None;
-                }
-                // It closed or changed its session since it was asked about.
-                let Some(scan) = st.scan.as_ref().filter(|scan| !scan.arrived.contains(&block)) else { continue };
-                if !matches!(st.places.get(&block), Some(Place::In(home)) if *home == sid) {
-                    continue;
-                }
-                let newer = scan.touched.get(&block).cloned().unwrap_or_default();
-                drop(st);
-                let reports: Vec<StatusReport> = reports.into_iter().filter(|rep| !newer.contains(&rep.record_id)).collect();
-                let newer = || newer.iter().map(String::as_str);
-                let mut policy = self.policy.lock().unwrap();
-                policy.keep_records(&r, &reports.iter().map(|rep| rep.record_id.as_str()).chain(newer()).collect::<Vec<_>>());
-                let before: Vec<bool> = reports.iter().map(|rep| rep.fp.as_ref().is_some_and(|fp| seen.has(at, &block, &rep.record_id, fp))).collect();
-                let waiting: Vec<&str> = reports.iter().filter(|rep| rep.fp.is_some()).map(|rep| rep.record_id.as_str()).chain(newer()).collect();
-                seen.keep(at, &block, &waiting);
-                for (rep, dealt_with) in reports.into_iter().zip(before) {
-                    let Some(fp) = &rep.fp else {
-                        policy.note(&r, &rep);
-                        continue;
-                    };
-                    seen.saw(at, &block, &rep.record_id, fp);
-                    if dealt_with || !known {
-                        policy.note(&r, &rep);
-                    } else {
-                        ask.push(rep);
-                    }
-                }
-                self.holds.lock().unwrap().retold(&r, |i| policy.retell(i));
+    /// Reads the agents of a pane in session `sid`. A question that is noted in `seen` was dealt
+    /// with before and stays silent, and so does everything on a server never read whole before;
+    /// any other is let through, and one that is held but waits no more is dropped. A record an
+    /// event came for meanwhile is left alone, and so is a pane that left the session. Returns
+    /// how many questions were new.
+    async fn read_pane(self: &Arc<Self>, s: &Server, connection: u64, sid: &str, block: &str) -> Result<usize, rex::RexError> {
+        let (at, read) = {
+            let mut st = s.st.lock().unwrap();
+            let read = st.number();
+            st.reads.insert(read, (block.into(), HashSet::new()));
+            (st.endpoint.as_ref().map(|e| e.to_string()).unwrap_or_default(), read)
+        };
+        let answer = agents(s, sid, block).await;
+        let r = self.block_ref(s, sid, block);
+        let mut ask = vec![];
+        // With `seen` held no event about this pane is decided in between (`heard`).
+        let mut seen = self.seen.lock().unwrap();
+        let newer = {
+            let mut st = s.st.lock().unwrap();
+            let newer = st.reads.remove(&read);
+            if st.connection != connection || st.homes.get(block).is_none_or(|home| home != sid) {
+                return Ok(0);
             }
-            for rep in ask {
-                news += 1;
-                self.decide(RelayEvent::Status(r.clone(), rep));
+            newer.map(|(_, records)| records).unwrap_or_default()
+        };
+        let reports: Vec<StatusReport> = answer?.into_iter().filter(|rep| !newer.contains(&rep.record_id)).collect();
+        let newer = || newer.iter().map(String::as_str);
+        {
+            let known = seen.was_read(&at);
+            let mut policy = self.policy.lock().unwrap();
+            policy.keep_records(&r, &reports.iter().map(|rep| rep.record_id.as_str()).chain(newer()).collect::<Vec<_>>());
+            let before: Vec<bool> = reports.iter().map(|rep| rep.fp.as_ref().is_some_and(|fp| seen.has(&at, block, &rep.record_id, fp))).collect();
+            let waiting: Vec<&str> = reports.iter().filter(|rep| rep.fp.is_some()).map(|rep| rep.record_id.as_str()).chain(newer()).collect();
+            seen.keep(&at, block, &waiting);
+            let gone = self.holds.lock().unwrap().recheck(&r.server, |p| (p.intent.block.block_id == block).then(|| waiting.contains(&p.record())));
+            if gone > 0 {
+                info!("no longer holding {gone} question(s): the agent no longer waits");
             }
-            drop(seen);
+            for (rep, dealt_with) in reports.into_iter().zip(before) {
+                let Some(fp) = &rep.fp else {
+                    policy.note(&r, &rep);
+                    continue;
+                };
+                seen.saw(&at, block, &rep.record_id, fp);
+                if dealt_with || !known {
+                    policy.note(&r, &rep);
+                } else {
+                    ask.push(rep);
+                }
+            }
+            self.holds.lock().unwrap().retold(&r, |i| policy.retell(i));
         }
-        Some(news)
+        let news = ask.len();
+        for rep in ask {
+            self.decide(RelayEvent::Status(r.clone(), rep));
+        }
+        Ok(news)
     }
 
     fn decide(self: &Arc<Self>, e: RelayEvent) {
@@ -1897,11 +1813,6 @@ impl Relay {
                 continue;
             }
             let intent = &self.retold(intent);
-            // Its pane closed since: nothing is sent, and nothing held that no event would end.
-            if matches!(self.place_of(intent), Some(Place::Gone { .. })) {
-                info!("no {} to {who}: its pane closed", msg.category.as_str());
-                return;
-            }
             let verdict = self.holds.lock().unwrap().decide(&d.device_id, intent, here, at);
             match verdict {
                 Verdict::Send(kind, collapse) => {
@@ -1952,79 +1863,92 @@ impl Relay {
         }
     }
 
-    /// Where the pane of `i` is, as its server's events and views say.
-    fn place_of(&self, i: &PushIntent) -> Option<Place> {
-        self.server_named(&i.block.server)?.place(&i.block.block_id)
-    }
-
-    /// A push for one phone as it may go now, by where its pane is: None when that closed. While
-    /// it is not known whether the pane closed or moved, one that `waits` (it is not held) waits
-    /// for that, and is kept when the connection ends first; one that doesn't stays held and is
-    /// tried at the next look. For a pane that moved it is composed anew, with the names there.
-    async fn where_it_is(self: &Arc<Self>, d: &Device, intent: &PushIntent, m: &PushMessage, waits: bool, at: Moment) -> Option<(PushIntent, PushMessage)> {
-        let mut m = m.clone();
-        let mut waited = false;
+    /// The one check of a question right before it leaves, whatever sends it: Rex is asked for the
+    /// pane's agents in the session the pane is in now. True: this very question waits, and `m`
+    /// names that session and the report Rex has. False: it doesn't, or its pane closed. None:
+    /// that can't be told now (no connection, no answer, a pane between two sessions).
+    async fn still_waits(&self, intent: &PushIntent, m: &mut PushMessage) -> Option<bool> {
+        #[cfg(test)]
+        if self.no_rex_in_test {
+            let asked = self.retold(intent);
+            m.wait = Wait::of(&asked);
+            return Some(!self.policy.lock().unwrap().is_over(&asked));
+        }
+        let s = self.server_named(&intent.block.server)?;
+        // The pane's session, and whether an event or a view of this connection told of it.
+        // Without that the last one known stands only once every session was read.
+        let home = |i: &PushIntent| {
+            let st = s.st.lock().unwrap();
+            let told = st.homes.contains_key(&i.block.block_id);
+            (told || (st.checked && !st.closing.contains_key(&i.block.block_id))).then(|| (i.block.session_id.clone(), told))
+        };
         loop {
-            let intent = self.retold(intent);
-            let Some(s) = self.server_named(&intent.block.server) else { return Some((intent, m)) };
-            match s.place(&intent.block.block_id) {
-                Some(Place::Closing { .. }) if waits => {
-                    s.settled_place(&intent.block.block_id).await;
-                    waited = true;
-                    continue;
-                }
-                Some(Place::Closing { .. }) => {
-                    debug!("still holding a question: its pane closed or is moving");
-                    return None;
-                }
-                Some(Place::Unsure(_)) => {
-                    if waits {
-                        self.keep(d, &intent, false, at);
-                    }
-                    return None;
-                }
-                Some(Place::Gone { .. }) => {
-                    self.holds.lock().unwrap().closed(&intent.block);
-                    info!("no {} to {}: its pane closed", m.category.as_str(), d.who());
-                    return None;
-                }
-                Some(Place::In(_)) | None => {}
+            let before = self.retold(intent);
+            let place = home(&before)?;
+            let b = &before.block;
+            if m.session_id != b.session_id {
+                let there = PushMessage::compose(&before, &context(&s, b).await).stacked();
+                *m = PushMessage { sound: m.sound, collapse_id: m.collapse_id.take(), ..there };
             }
-            // The answer may have come during the wait.
-            if waited && intent.category == PushCategory::Blocked && !self.policy.lock().unwrap().waits(&intent) {
-                debug!("no push: the agent moved on");
-                return None;
+            let answer = agents(&s, &b.session_id, &b.block_id).await;
+            let mut asked = self.retold(intent);
+            if home(&asked).as_ref() != Some(&place) {
+                continue; // It moved or closed meanwhile.
             }
-            if m.session_id == intent.block.session_id {
-                return Some((intent, m));
+            let reports = match answer {
+                Ok(reports) => reports,
+                Err(e) => return (e.is_missing() && !place.1).then_some(false),
+            };
+            // By its fingerprint or its words: a report that changes only one of them may have
+            // been taken for a repeat, and then no other push tells of it.
+            let same = |rep: &StatusReport| rep.fp.is_some() && Some(&rep.record_id) == asked.record_id.as_ref() && (rep.fp == asked.fp || rep.words() == asked.words());
+            let Some(rep) = reports.into_iter().find(same) else { return Some(false) };
+            if self.policy.lock().unwrap().is_over(&asked) {
+                return Some(false);
             }
-            let ctx = context(&s, &intent.block).await;
-            let there = PushMessage::compose(&intent, &ctx).stacked();
-            m = PushMessage { sound: m.sound, collapse_id: m.collapse_id, ..there };
+            // An event that came meanwhile says more than an answer that may be older. Other
+            // words with the same fingerprint (a title) are not what this question shows.
+            if asked.at == before.at && rep.words() == asked.words() {
+                (asked.fp, asked.at) = (rep.fp, rep.at);
+            }
+            m.wait = Wait::of(&asked);
+            return Some(true);
         }
     }
 
     /// One push to one phone at `at`, through the rate limiter. This is the one place a push for
-    /// a pane goes out from, so whether the pane is still there is looked at here
-    /// (`where_it_is`). A fresh question that does not
-    /// get through is kept (`keep`), and the phone's held ones wait (`Holds::failed`). When the gateway takes it, the
+    /// a pane goes out from, so a question is checked with Rex here (`still_waits`): one that
+    /// can't be is held, and one that waits no more is dropped. None then. A fresh question that
+    /// does not get through is kept (`keep`), and the phone's held ones wait (`Holds::failed`). When the gateway takes it, the
     /// phone shows it and a question of that pane is no longer held. When the gateway holds it
     /// for a desk elsewhere (`202`), a question waits (`Holds::park_remote`) and anything else
     /// is dropped, as at a desk here; the rate limit's token is given back, since nothing
     /// reached the phone.
-    async fn send_one(self: &Arc<Self>, d: &Device, intent: &PushIntent, m: &PushMessage, kind: SendKind, on_server: &[ClientSnapshot], at: Moment) -> SendResult {
+    async fn send_one(self: &Arc<Self>, d: &Device, intent: &PushIntent, m: &PushMessage, kind: SendKind, on_server: &[ClientSnapshot], at: Moment) -> Option<SendResult> {
         let who = d.who();
         let t = at.wall;
         let fresh = kind == SendKind::Fresh;
-        // What replaces the phone's question is not held either.
-        let waits = fresh || kind == SendKind::Replace;
-        let Some((intent, m)) = self.where_it_is(d, intent, m, waits, at).await else {
-            return SendResult::Limited("its pane closed or is moving".into(), None);
-        };
-        let intent = &intent;
         if fresh && intent.category == PushCategory::Blocked && self.holds.lock().unwrap().limited(&d.device_id, Moment::now()) {
             self.keep(d, intent, false, at);
-            return SendResult::Limited("an allowance is used up".into(), None);
+            return Some(SendResult::Limited("an allowance is used up".into(), None));
+        }
+        let mut m = m.clone();
+        if intent.category == PushCategory::Blocked {
+            match self.still_waits(intent, &mut m).await {
+                Some(true) => {}
+                Some(false) => {
+                    self.holds.lock().unwrap().refused(&d.device_id, &self.retold(intent));
+                    info!("no blocked to {who}: the agent no longer waits with it");
+                    return None;
+                }
+                None => {
+                    debug!("no blocked to {who} yet: its pane can't be asked about");
+                    if fresh {
+                        self.keep(d, intent, false, at);
+                    }
+                    return None;
+                }
+            }
         }
         if !self.limiter.lock().unwrap().allow(&d.device_id, t) {
             info!("skip {who}: rate limited");
@@ -2033,14 +1957,11 @@ impl Relay {
             if fresh {
                 self.keep(d, intent, false, at);
             }
-            return SendResult::Limited("rate limited here".into(), None);
+            return Some(SendResult::Limited("rate limited here".into(), None));
         }
         if !kind.may_hold() {
             info!("push {} to {who}: {}", m.category.as_str(), kind.as_str());
         }
-        let mut m = m;
-        // The words are the ones it was composed with; the report is the newest of that wait.
-        m.wait = Wait::of(&self.retold(intent));
         m.hold_if_desk = Self::hold_for(d, kind, on_server);
         let mut result = self.sender.send(&m, d).await;
         // Meanwhile the server may have got its name, and the question another report.
@@ -2060,7 +1981,7 @@ impl Relay {
                 } else if maybe {
                     self.holds.lock().unwrap().maybe_sent(&d.device_id, intent);
                 }
-                return result;
+                return Some(result);
             }
             // Nothing more for a phone whose secret the gateway does not know.
             SendResult::Unauthorized | SendResult::Gone(_) => self.holds.lock().unwrap().keep_devices(|id| id != d.device_id),
@@ -2070,11 +1991,7 @@ impl Relay {
             self.limiter.lock().unwrap().refund(&d.device_id);
             if intent.category != PushCategory::Blocked {
                 info!("no {} to {who}: at a desk elsewhere", m.category.as_str());
-                return result;
-            }
-            if matches!(self.place_of(intent), Some(Place::Gone { .. })) {
-                info!("no blocked to {who}: its pane closed");
-                return result;
+                return Some(result);
             }
             if self.holds.lock().unwrap().park_remote(&d.device_id, intent, at) {
                 if kind == SendKind::Probe {
@@ -2083,14 +2000,14 @@ impl Relay {
                     info!("holding blocked for {who}: at a desk elsewhere");
                 }
                 self.hold_watch();
-                return result;
+                return Some(result);
             }
             // No more may be held: it goes now, and nowhere may hold it.
             info!("push blocked to {who}: too many questions held");
-            let Some((now, there)) = self.where_it_is(d, intent, &m, true, at).await else { return result };
-            m = there;
+            if self.still_waits(intent, &mut m).await != Some(true) {
+                return Some(result);
+            }
             m.hold_if_desk = None;
-            m.wait = Wait::of(&now);
             result = self.sender.send(&m, d).await;
             self.settle(d, &result, t);
         }
@@ -2100,7 +2017,7 @@ impl Relay {
             }
             self.holds.lock().unwrap().sent(&d.device_id, &self.renamed(intent.clone()), m.collapse_id.as_deref(), t);
         }
-        result
+        Some(result)
     }
 
     /// Starts the look at the desk every `POLL`, unless it runs. It ends when nothing is held.
@@ -2121,7 +2038,7 @@ impl Relay {
                 let poll = *relay.hold_poll.lock().unwrap();
                 // Sooner when a phone's wait after a failed push ends sooner.
                 let next = relay.holds.lock().unwrap().next_try(Moment::now()).map(|s| Duration::from_secs_f64(s + 0.05));
-                tokio::time::sleep(next.map_or(poll, |n| n.min(poll))).await;
+                let _ = tokio::time::timeout(next.map_or(poll, |n| n.min(poll)), relay.look.notified()).await;
                 if relay.stopping.load(Ordering::SeqCst) {
                     *relay.hold_running.lock().unwrap() = false;
                     break;
@@ -2134,7 +2051,7 @@ impl Relay {
     }
 
     /// At start: questions held before a restart (parked.json) are watched from now, whether
-    /// or not Rex is back, since the cap needs no server.
+    /// or not Rex is back.
     fn watch_restored(self: &Arc<Self>) {
         if !self.holds.lock().unwrap().parked().is_empty() {
             self.hold_watch();
@@ -2195,65 +2112,6 @@ impl Relay {
         !self.holds.lock().unwrap().parked().is_empty()
     }
 
-    /// Whether a held question may go. One that could not go when it was asked is compared with
-    /// what its pane says now, because it may be from long ago: it goes only when Rex says that
-    /// very question waits, and is dropped when it says it doesn't. Without an answer it stays.
-    /// So does any whose pane closed or is moving, as long as it isn't known which.
-    async fn may_go(&self, p: &Parked, server: Option<&Server>) -> bool {
-        let place = self.place_of(&p.intent);
-        match &place {
-            Some(Place::Closing { .. } | Place::Unsure(_)) => {
-                debug!("still holding a question: its pane closed or is moving");
-                return false;
-            }
-            Some(Place::Gone { .. }) => {
-                self.holds.lock().unwrap().closed(&self.renamed(p.intent.clone()).block);
-                return false;
-            }
-            Some(Place::In(_)) | None => {}
-        }
-        if !p.later {
-            return true;
-        }
-        let Some(s) = server.filter(|s| s.st.lock().unwrap().checked) else {
-            debug!("still holding a question: its server can't be asked");
-            return false;
-        };
-        let b = self.renamed(p.intent.clone()).block;
-        let args = json!({"session_id": b.session_id, "block_id": b.block_id, "args": {}});
-        let before = self.retold(&p.intent).at;
-        let Ok(now) = s.conn.call("com.superlogical.terminal.program_status", args).await else {
-            debug!("still holding a question: its pane can't be read");
-            return false;
-        };
-        if self.place_of(&p.intent) != place {
-            debug!("still holding a question: its pane closed or moved while it was read");
-            return false;
-        }
-        let waits = now
-            .arr("records")
-            .into_iter()
-            .filter_map(|rec| StatusReport::from_event(&json!({"id": rec.str("id").unwrap_or(""), "record": rec})))
-            .find(|rep| rep.record_id == p.record() && rep.fp.is_some() && (p.intent.fp.is_none() || rep.fp == p.intent.fp));
-        let Some(rep) = waits else {
-            self.holds.lock().unwrap().refused(&p.device_id, &self.renamed(p.intent.clone()));
-            info!("no longer holding a question: the agent no longer waits with it");
-            return false;
-        };
-        // An event that came meanwhile says more than an answer that may be older.
-        let asked = self.retold(&p.intent);
-        // Other words with the same fingerprint (a title) are not what this question shows.
-        if asked.at == before && rep.words() == asked.words() {
-            let mut policy = self.policy.lock().unwrap();
-            self.holds.lock().unwrap().retold(&asked.block, |i| {
-                if i.same(&asked) {
-                    policy.reread(i, rep.at.as_deref());
-                }
-            });
-        }
-        true
-    }
-
     /// Sends held questions, each composed afresh with its pane's names, so that nowhere may
     /// hold them. A phone whose app is in front now (a live claim among `clients`) shows the
     /// question itself: it stays held, and goes out once the app has left the front, if it
@@ -2272,9 +2130,6 @@ impl Relay {
                 debug!("still holding for {}: {APP} is open", d.who());
                 continue;
             }
-            if !self.may_go(&p, server.as_deref()).await {
-                continue;
-            }
             let (ctx, on_server) = match server {
                 Some(s) if kind.may_hold() => (context(&s, &p.intent.block).await, app_clients(&s).await.unwrap_or_default()),
                 Some(s) => (context(&s, &p.intent.block).await, vec![]),
@@ -2290,8 +2145,7 @@ impl Relay {
     /// Asks the gateway again about the questions it holds for a desk elsewhere: per phone and
     /// server, one each `presence::PROBE_EVERY`, the push itself with `hold_if_desk` once more.
     /// Held again, it waits on (its cap still counts from when it was first held); sent, nobody
-    /// is at that desk now, and the phone's other questions of that server go too. A server
-    /// that can't be asked names no desk, so its question is sent.
+    /// is at that desk now, and the phone's other questions of that server go too.
     async fn probe_held(self: &Arc<Self>, clients: &[ClientSnapshot]) {
         let probes = self.holds.lock().unwrap().probes(Moment::now());
         if probes.is_empty() {
@@ -2311,26 +2165,25 @@ impl Relay {
                 continue;
             }
             let asked_on = self.server_named(&server);
+            let on_server = match &asked_on {
+                Some(s) => app_clients(s).await.unwrap_or_default(),
+                None => vec![],
+            };
             // The oldest that may go asks for all of them: one whose pane can't be read stays
             // held and does not keep the others waiting.
             let others = self.holds.lock().unwrap().remote_of(&p.device_id, &server);
-            let mut asks = None;
             for q in std::iter::once(p.clone()).chain(others.into_iter().filter(|q| !q.intent.same(&p.intent))) {
-                if self.may_go(&q, asked_on.as_deref()).await {
-                    asks = Some(q);
-                    break;
+                let ctx = match &asked_on {
+                    Some(s) => context(s, &q.intent.block).await,
+                    None => BlockContext::default(),
+                };
+                let Some(q) = self.holds.lock().unwrap().held(&q) else { continue };
+                let Some(result) = self.send_one(&d, &q.intent, &again(&q, &ctx), SendKind::Probe, &on_server, at).await else { continue };
+                if let SendResult::Sent(_) = result {
+                    let rest = self.holds.lock().unwrap().remote_of(&p.device_id, &server);
+                    self.send_held(rest.into_iter().map(|q| (q, SendKind::Away)).collect(), clients).await;
                 }
-            }
-            let Some(p) = asks else { continue };
-            let (ctx, on_server) = match asked_on {
-                Some(s) => (context(&s, &p.intent.block).await, app_clients(&s).await.unwrap_or_default()),
-                None => (BlockContext::default(), vec![]),
-            };
-            let Some(p) = self.holds.lock().unwrap().held(&p) else { continue };
-            let m = again(&p, &ctx);
-            if let SendResult::Sent(_) = self.send_one(&d, &p.intent, &m, SendKind::Probe, &on_server, at).await {
-                let rest = self.holds.lock().unwrap().remote_of(&p.device_id, &server);
-                self.send_held(rest.into_iter().map(|q| (q, SendKind::Away)).collect(), clients).await;
+                break;
             }
         }
     }
@@ -2347,7 +2200,6 @@ impl Relay {
         }
         tokio::time::sleep(NOTICE_WAIT).await;
         // A pane that moved is asked about where it is now.
-        s.settled_place(&intent.block.block_id).await;
         let b = self.renamed(intent.clone()).block;
         let recent = s.st.lock().unwrap().status_removed_at.get(&b.block_id).is_some_and(|at| crate::desk::mono() - at < NOTICE_MEMORY);
         let has_status = recent || {
@@ -2373,8 +2225,8 @@ impl Relay {
         if let Some(s) = self.server_named(&i.block.server) {
             let st = s.st.lock().unwrap();
             i.block.server = st.name.clone();
-            if let Some(Place::In(sid)) = st.places.get(&i.block.block_id) {
-                i.block.session_id = sid.clone();
+            if let Some(home) = st.homes.get(&i.block.block_id) {
+                i.block.session_id = home.clone();
             }
         }
         i
@@ -2403,57 +2255,6 @@ impl Relay {
         };
         if gone > 0 {
             info!("no longer holding {gone} question(s): the agent moved on");
-        }
-    }
-
-    /// After a (re)connect, or a restart that read parked.json: a held question of this server
-    /// whose agent no longer waits is dropped (its events may have been missed), asking Rex for
-    /// each pane's status where the pane is now; one Rex can't answer for stays, and the desk is
-    /// watched. `whole`: every session was read (`catch_up`), so a pane that has no place and
-    /// that Rex doesn't know is gone.
-    async fn recheck_held(self: &Arc<Self>, s: &Server, connection: u64, whole: bool) {
-        let name = s.st.lock().unwrap().name.clone();
-        let held: Vec<Parked> = self.holds.lock().unwrap().parked().iter().filter(|p| p.intent.block.server == name).cloned().collect();
-        if held.is_empty() {
-            return;
-        }
-        // Pane -> the records that are blocked, or None when Rex didn't say.
-        let mut blocked: HashMap<String, Option<HashSet<String>>> = HashMap::new();
-        for p in &held {
-            let b = &p.intent.block;
-            if blocked.contains_key(&b.block_id) {
-                continue;
-            }
-            let records = loop {
-                let place = s.settled_place(&b.block_id).await;
-                let sid = if let Some(Place::In(sid)) = &place { sid } else { &b.session_id };
-                let args = json!({"session_id": sid, "block_id": b.block_id, "args": {}});
-                let answer = s.conn.call("com.superlogical.terminal.program_status", args).await;
-                if s.place(&b.block_id) != place {
-                    continue; // It moved or closed meanwhile.
-                }
-                break match answer {
-                    Ok(r) => {
-                        Some(r.arr("records").into_iter().filter(|rec| rec.str("state") == Some("blocked")).map(|rec| rec.str("id").unwrap_or("").to_string()).collect())
-                    }
-                    Err(e) => (whole && place.is_none() && !e.is_local()).then(HashSet::new),
-                };
-            };
-            blocked.insert(b.block_id.clone(), records);
-        }
-        if s.st.lock().unwrap().connection != connection {
-            return;
-        }
-        // One asked since is not what was asked about.
-        let gone = self.holds.lock().unwrap().recheck(&name, |p| {
-            let asked = held.iter().any(|q| q.device_id == p.device_id && q.intent.same(&p.intent));
-            blocked.get(&p.intent.block.block_id).filter(|_| asked)?.as_ref().map(|ids| ids.contains(p.record()))
-        });
-        if gone > 0 {
-            info!("no longer holding {gone} question(s): the agent no longer waits");
-        }
-        if !self.holds.lock().unwrap().parked().is_empty() {
-            self.hold_watch();
         }
     }
 
@@ -2602,6 +2403,12 @@ impl Relay {
 async fn app_clients(s: &Server) -> Result<Vec<ClientSnapshot>, rex::RexError> {
     let r = s.conn.call("client.list", json!({"kinds": ["app"]})).await?;
     Ok(r.arr("clients").into_iter().filter_map(ClientSnapshot::parse).collect())
+}
+
+/// What the agents of a pane in session `sid` report now.
+async fn agents(s: &Server, sid: &str, block: &str) -> Result<Vec<StatusReport>, rex::RexError> {
+    let r = s.conn.call("com.superlogical.terminal.program_status", json!({"session_id": sid, "block_id": block, "args": {}})).await?;
+    Ok(r.arr("records").into_iter().filter_map(|rec| StatusReport::from_event(&json!({"id": rec.str("id").unwrap_or(""), "record": rec}))).collect())
 }
 
 async fn context(s: &Server, r: &BlockRef) -> BlockContext {
@@ -2846,9 +2653,7 @@ mod tests {
 
     /// The server the helper is connected to, where it is `client:helper`.
     fn server() -> Server {
-        let s = Server::new(None);
-        s.st.lock().unwrap().client_id = Some("client:helper".into());
-        s
+        Server { conn: Conn::default(), fixed: None, st: Mutex::new(ServerState { client_id: Some("client:helper".into()), ..Default::default() }) }
     }
 
     /// The phone app on a phone with this device id, as the server reports the caller.
@@ -3127,7 +2932,7 @@ mod tests {
             assert_eq!(r.act(&s, "helper_identity", &bad, &alex).await.0.unwrap_err()["code"], "bad_request", "{bad}");
         }
         // Before the welcome told the helper who it is on this server, it signs nothing.
-        let early = Server::new(None);
+        let early = Server { conn: Conn::default(), fixed: None, st: Mutex::new(ServerState::default()) };
         assert_eq!(r.act(&early, "helper_identity", &args, &alex).await.0.unwrap_err()["code"], "internal");
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -4652,11 +4457,11 @@ mod tests {
         let d = devices(&r)[0].clone();
         let m = PushMessage::compose(&q, &BlockContext::default()).stacked();
         let again = r.send_one(&d, &q, &m, SendKind::Probe, &desk_clients(), Moment::now()).await;
-        assert_eq!(again, SendResult::Held(60));
+        assert_eq!(again, Some(SendResult::Held(60)));
         assert_eq!(bodies(&seen)[1]["hold_if_desk"], json!([mac_tag()]), "a probe names the desk again");
         assert_eq!((held(&r), r.holds.lock().unwrap().parked()[0].parked_at), (1, first.wall));
         // Sent: nobody is at that desk now.
-        assert!(matches!(r.send_one(&d, &q, &m, SendKind::Probe, &desk_clients(), Moment::now()).await, SendResult::Sent(_)));
+        assert!(matches!(r.send_one(&d, &q, &m, SendKind::Probe, &desk_clients(), Moment::now()).await, Some(SendResult::Sent(_))));
         assert_eq!(held(&r), 0);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -5044,19 +4849,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_restart_keeps_what_is_held_and_rex_that_cant_be_asked_keeps_it_held() {
-        let (r, _, seen, dir) = desk_relay("desk-restart", vec![canned(200, "{}")]).await;
-        let base = r.store.lock().unwrap().devices[0].gateway.clone();
-        desk_push(&r, &desk_event(PushCategory::Blocked, ""), true, &[], moment(0.0)).await;
-        drop(r);
-        let r = restarted(&dir, &base);
-        assert_eq!(held(&r), 1);
-        r.recheck_held(&r.servers[0], 0, true).await;
-        assert_eq!((held(&r), seen.lock().unwrap().len()), (1, 0));
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[tokio::test]
     async fn an_agent_that_moves_on_holds_nothing_and_a_paused_phone_is_never_held_for() {
         let (r, _, seen, dir) = desk_relay("desk-moved-on", vec![canned(200, "{}")]).await;
         desk_push(&r, &desk_event(PushCategory::Blocked, "r1"), true, &[], moment(0.0)).await;
@@ -5238,19 +5030,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn questions_held_before_a_restart_are_watched_from_the_start_without_rex() {
-        let (r, _, seen, dir) = desk_relay("desk-restored", vec![canned(200, "{}")]).await;
-        let base = r.store.lock().unwrap().devices[0].gateway.clone();
-        desk_push(&r, &desk_event(PushCategory::Blocked, ""), true, &[], short_of_cap(0.2)).await;
-        drop(r);
-        let r = restarted(&dir, &base);
-        *r.hold_poll.lock().unwrap() = Duration::from_millis(20);
-        *r.shown_in_test.lock().unwrap() = Some(true);
-        // No server is connected or set up: the cap fires all the same.
-        r.watch_restored();
-        assert_eq!(requests(&seen, 1).await, 1);
-        assert!(until(|| held(&r) == 0).await);
-        std::fs::remove_dir_all(dir).unwrap();
+    async fn a_question_held_at_a_desk_before_a_restart_goes_at_its_cap_once_rex_says_it_waits() {
+        for state in ["blocked", "working"] {
+            let dir = temp("desk-restored");
+            let (base, seen) = serve(vec![canned(200, "{}")]).await;
+            let (rex, at) = FakeRex::start().await;
+            hold_at_the_desk(&dir, &at, &base, &["block:1"]).await;
+            rex.set("block:1", state, "Which database?");
+            // Started again, and Rex is not back yet when the question's cap is over.
+            let r = started(&dir, &at, &base);
+            r.release(Some(SendKind::Cap)).await;
+            assert_eq!((held(&r), sent(&seen)), (1, 0), "neither sent unseen nor dropped");
+            connected(&r).await;
+            r.release(Some(SendKind::Cap)).await;
+            assert_eq!((held(&r), sent(&seen)), (0, usize::from(state == "blocked")));
+            stopped(r).await;
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[tokio::test]
@@ -5282,6 +5078,10 @@ mod tests {
         phone: AtomicBool,
         /// Events that go out right before the answer to the next read of a pane.
         on_read: Mutex<Vec<Value>>,
+        /// So many of the next reads of a pane bring an error.
+        failing: std::sync::atomic::AtomicUsize,
+        /// The connection ends at the next read of a pane.
+        cut: AtomicBool,
         out: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Value>>>,
         connections: std::sync::atomic::AtomicUsize,
     }
@@ -5327,6 +5127,15 @@ mod tests {
                                 let first = std::mem::take(&mut *self.on_read.lock().unwrap());
                                 for e in first {
                                     let _ = sink.send(Message::text(json!({"type": "event", "payload": e}).to_string())).await;
+                                }
+                                if self.cut.swap(false, Ordering::SeqCst) {
+                                    return;
+                                }
+                                if self.failing.load(Ordering::SeqCst) > 0 {
+                                    self.failing.fetch_sub(1, Ordering::SeqCst);
+                                    let e = json!({"type": "response", "id": q["id"], "error": {"code": "internal", "message": "not now"}});
+                                    let _ = sink.send(Message::text(e.to_string())).await;
+                                    continue;
                                 }
                             }
                             if method == "session.view" {
@@ -5424,21 +5233,32 @@ mod tests {
         }
 
         fn tell(&self, pane: &str, record: Value) {
-            self.event(json!({"type": "session_event", "payload": {"session_id": self.home(pane), "event": {"type": "block_event",
-                "payload": {"block_id": pane, "name": "program_status_changed", "payload": {"id": "claude", "record": record}}}}}));
+            self.event(self.news(pane, record));
         }
+
+        fn news(&self, pane: &str, record: Value) -> Value {
+            json!({"type": "session_event", "payload": {"session_id": self.home(pane), "event": {"type": "block_event",
+                "payload": {"block_id": pane, "name": "program_status_changed", "payload": {"id": "claude", "record": record}}}}})
+        }
+
+        /// The pane is in `sid` now, without an event.
+        fn put(&self, pane: &str, sid: &str) {
+            self.homes.lock().unwrap().insert(pane.into(), sid.into());
+        }
+    }
+
+    /// The session Beacon knows `pane` to be in.
+    fn home_of(r: &Relay, pane: &str) -> Option<String> {
+        r.servers[0].st.lock().unwrap().homes.get(pane).cloned()
+    }
+
+    fn closing(r: &Relay, pane: &str) -> bool {
+        r.servers[0].st.lock().unwrap().closing.contains_key(pane)
     }
 
     /// The session each push that went out names.
     fn sessions(seen: &SeenLog) -> Vec<String> {
         bodies(seen).iter().map(|b| b["payload"]["session_id"].as_str().unwrap().to_string()).collect()
-    }
-
-    /// The panes held questions are for, with the session each is in, as parked.json has them.
-    fn parked_in(dir: &std::path::Path) -> Vec<(String, String)> {
-        let mut all: Vec<(String, String)> = Holds::load(Some(dir)).parked().iter().map(|p| (p.intent.block.block_id.clone(), p.intent.block.session_id.clone())).collect();
-        all.sort();
-        all
     }
 
     fn at_home(pane: &str, sid: &str) -> (String, String) {
@@ -5462,7 +5282,7 @@ mod tests {
             for (sid, kind) in news {
                 rex.says(sid, kind, "block:1");
             }
-            assert!(until(|| parked_in(&dir) == [at_home("block:1", "session:2")]).await);
+            assert!(until(|| home_of(&r, "block:1").as_deref() == Some("session:2")).await);
             // Nor does the close end it later.
             tokio::time::sleep(MOVE_WAIT + Duration::from_millis(300)).await;
             assert_eq!((held(&r), sent(&seen)), (1, 1));
@@ -5492,21 +5312,27 @@ mod tests {
         // One asked as the other pane closes is not sent either, nor kept.
         rex.says("session:1", "block_closed", "block:2");
         rex.report("block:2", "blocked", "Run it?");
-        assert!(until(|| matches!(r.servers[0].place("block:2"), Some(Place::Closing { .. }))).await);
+        rex.panes.lock().unwrap().clear();
+        assert!(until(|| closing(&r, "block:2")).await);
         r.holds.lock().unwrap().no_wait("a1b2c3d4");
         r.release(Some(SendKind::Cap)).await;
         a_moment().await;
-        assert_eq!((held(&r), sent(&seen)), (1, 1), "it may be moving");
+        assert_eq!((held(&r), sent(&seen)), (2, 1), "they may be moving");
         assert!(until(|| held(&r) == 0).await);
         a_moment().await;
         assert_eq!((held(&r), sent(&seen)), (0, 1));
-        // Composed before the pane closed, delivered after: not sent, not held at a desk.
+        // Composed before the pane closed, delivered after: not sent, and held at a desk only
+        // until it would go.
         for here in [false, true] {
             let mut late = desk_question("claude", "Which database?");
             late.block.block_id = "block:1".into();
             desk_push(&r, &late, here, &[], Moment::now()).await;
         }
-        assert_eq!((held(&r), sent(&seen)), (0, 1));
+        assert!(until(|| held(&r) == 0).await);
+        assert_eq!(sent(&seen), 1);
+        let st = r.servers[0].st.lock().unwrap();
+        assert!(st.homes.is_empty() && st.closing.is_empty() && st.reads.is_empty(), "nothing is remembered");
+        drop(st);
         stopped(r).await;
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -5586,7 +5412,9 @@ mod tests {
         rex.event(json!({"type": "session_destroyed", "payload": {"session_id": "session:1"}}));
         assert!(until(|| held(&r) == 2).await);
         rex.says("session:2", "block_created", "block:3");
-        assert!(until(|| parked_in(&dir) == [at_home("block:2", "session:2"), at_home("block:3", "session:2")]).await);
+        assert!(until(|| home_of(&r, "block:3").as_deref() == Some("session:2")).await);
+        a_moment().await;
+        assert_eq!(held(&r), 2);
         // Brought back: its panes count again.
         rex.event(json!({"type": "session_created", "payload": {"session": {"session_id": "session:1", "label": "work"}}}));
         rex.report("block:1", "blocked", "Which table?");
@@ -5635,19 +5463,18 @@ mod tests {
             for pane in ["block:1", "block:2"] {
                 rex.says("session:1", "block_closed", pane);
             }
-            assert!(until(|| matches!(r.servers[0].place("block:2"), Some(Place::Closing { .. }))).await);
+            assert!(until(|| closing(&r, "block:2")).await);
             // The connection ends before Rex tells what became of them.
             rex.homes.lock().unwrap().insert("block:1".into(), "session:2".into());
             rex.panes.lock().unwrap().remove("block:2");
             if restart {
                 stopped(r).await;
-                assert_eq!(parked_in(&dir).len(), 2, "nothing is decided without Rex");
+                assert_eq!(Holds::load(Some(&dir)).parked().len(), 2, "nothing is decided without Rex");
                 r = beacon(&dir, &at, &base).await;
             } else {
                 r.servers[0].conn.close(CloseCode::Away);
                 assert!(until(|| rex.connections.load(Ordering::SeqCst) == 2 && r.servers[0].st.lock().unwrap().checked).await);
             }
-            assert!(until(|| held(&r) <= 1).await, "the closed one is let go");
             r.holds.lock().unwrap().no_wait("a1b2c3d4");
             assert_eq!(requests(&seen, 3).await, 3);
             assert!(until(|| held(&r) == 0).await);
@@ -5661,24 +5488,178 @@ mod tests {
     #[tokio::test]
     async fn a_record_removed_while_its_pane_moves_is_looked_for_where_the_pane_arrives() {
         let dir = temp("move-removed");
-        let (base, seen) = serve(vec![canned(503, "")]).await;
+        let (base, seen) = serve(vec![canned(503, ""), canned(503, ""), canned(200, "{}")]).await;
         let (rex, at) = FakeRex::start().await;
         let r = beacon(&dir, &at, &base).await;
+        r.policy.lock().unwrap().debounce = 0.0;
         for n in 1..=2 {
             rex.report(&format!("block:{n}"), "blocked", "Which database?");
             assert!(until(|| held(&r) == n).await);
+            r.holds.lock().unwrap().failed("a1b2c3d4", Moment::now(), Some(600.0), false, 0.0);
         }
         rex.panes.lock().unwrap().insert("block:2".into(), vec![]);
+        // The first read of each brings nothing.
+        rex.failing.store(2, Ordering::SeqCst);
         for pane in ["block:1", "block:2"] {
             rex.says("session:1", "block_closed", pane);
             rex.event(json!({"type": "session_event", "payload": {"session_id": "session:1", "event": {"type": "block_event",
                 "payload": {"block_id": pane, "name": "program_status_removed", "payload": {"ids": ["claude"]}}}}}));
-            rex.homes.lock().unwrap().insert(pane.into(), "session:2".into());
+            rex.put(pane, "session:2");
             rex.says("session:2", "block_created", pane);
         }
-        assert!(until(|| parked_in(&dir) == [at_home("block:1", "session:2")]).await);
+        assert!(until(|| held(&r) == 1).await);
+        assert_eq!(r.holds.lock().unwrap().parked()[0].intent.block.block_id, "block:1");
+        let asked = sent(&seen);
+        // The next agent there asks in the same words: that is news.
+        rex.report("block:2", "blocked", "Which database?");
+        assert_eq!(requests(&seen, asked + 1).await, asked + 1);
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_ends_during_the_catch_up_drops_no_question_of_a_pane_that_moves() {
+        let dir = temp("cut-catch-up");
+        let (base, seen) = serve(vec![canned(200, "{}")]).await;
+        let (rex, at) = FakeRex::start().await;
+        hold_at_the_desk(&dir, &at, &base, &["block:1"]).await;
+        rex.set("block:1", "blocked", "Which database?");
+        rex.set("block:2", "working", "");
+        // The pane leaves its session while the panes are read, and the connection ends before
+        // Rex tells where it went.
+        *rex.on_read.lock().unwrap() = vec![FakeRex::in_session("session:1", "block_closed", "block:1")];
+        rex.cut.store(true, Ordering::SeqCst);
+        let r = started(&dir, &at, &base);
+        *r.shown_in_test.lock().unwrap() = Some(true);
+        r.watch_restored();
+        tokio::spawn(r.clone().run_server(r.servers[0].clone()));
+        assert!(until(|| rex.connections.load(Ordering::SeqCst) == 1 && !rex.cut.load(Ordering::SeqCst)).await);
+        rex.put("block:1", "session:2");
+        assert!(until(|| r.servers[0].st.lock().unwrap().checked).await);
+        assert_eq!(rex.connections.load(Ordering::SeqCst), 2);
+        tokio::time::sleep(MOVE_WAIT + Duration::from_millis(300)).await;
+        assert_eq!((held(&r), sent(&seen)), (1, 0), "held at the desk all along");
+        r.release(Some(SendKind::Cap)).await;
+        assert_eq!((held(&r), sessions(&seen)), (0, vec!["session:2".to_string()]));
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_desk_hold_read_back_within_a_move_goes_from_the_new_session_and_not_for_a_closed_pane() {
+        let dir = temp("restart-desk");
+        let (base, seen) = serve(vec![canned(200, "{}")]).await;
+        let (rex, at) = FakeRex::start().await;
+        hold_at_the_desk(&dir, &at, &base, &["block:1", "block:2"]).await;
+        // Meanwhile one pane moved and the other closed.
+        rex.set("block:1", "blocked", "Which database?");
+        rex.put("block:1", "session:2");
+        let r = started(&dir, &at, &base);
+        // The cap is over before Beacon is connected.
+        r.release(Some(SendKind::Cap)).await;
+        assert_eq!((held(&r), sent(&seen)), (2, 0));
+        // And again when it is connected, but has not read the sessions.
+        r.servers[0].st.lock().unwrap().name = DESK_SERVER.into();
+        r.release(Some(SendKind::Cap)).await;
+        assert_eq!((held(&r), sent(&seen)), (2, 0));
+        connected(&r).await;
+        r.release(Some(SendKind::Cap)).await;
+        assert_eq!((held(&r), sessions(&seen)), (0, vec!["session:2".to_string()]));
+        assert_eq!(bodies(&seen)[0]["payload"]["block_id"], "block:1");
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_answer_or_the_same_question_again_right_before_a_push_leaves_ends_that_push() {
+        for again in [false, true] {
+            let dir = temp("answered-late");
+            let (base, seen) = serve(vec![canned(200, "{}")]).await;
+            let (rex, at) = FakeRex::start().await;
+            let r = beacon(&dir, &at, &base).await;
+            r.policy.lock().unwrap().debounce = 1.0;
+            let mut record = rex.set("block:1", "blocked", "Which database?");
+            record["updated_at"] = json!(time(1));
+            let first = record.clone();
+            // Told while Rex is asked, whose answer still has the question.
+            let mut news = vec![rex.news("block:1", json!({"id": "claude", "state": "working", "app": "claude"}))];
+            if again {
+                record["updated_at"] = json!(time(3));
+                news.push(rex.news("block:1", record.clone()));
+            }
+            rex.panes.lock().unwrap().insert("block:1".into(), vec![record]);
+            *rex.on_read.lock().unwrap() = news;
+            rex.tell("block:1", first);
+            assert!(until(|| rex.on_read.lock().unwrap().is_empty()).await);
+            a_moment().await;
+            assert_eq!((held(&r), sent(&seen)), (0, 0));
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            assert_eq!((held(&r), times(&seen)), (0, if again { vec![Some("03".into())] } else { vec![] }));
+            stopped(r).await;
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn the_same_question_asked_again_during_a_send_that_fails_goes_once() {
+        let dir = temp("again-in-flight");
+        let (rex, at) = FakeRex::start().await;
+        let gateway = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let r = beacon(&dir, &at, &format!("http://{}", gateway.local_addr().unwrap())).await;
+        r.policy.lock().unwrap().debounce = 1.0;
+        rex.report_at("block:1", "blocked", "Which database?", 1);
+        let again = async {
+            rex.report_at("block:1", "working", "", 2);
+            rex.report_at("block:1", "blocked", "Which database?", 3);
+            a_moment().await;
+        };
+        answers_after(&gateway, again, "503 No").await;
         a_moment().await;
-        assert_eq!((held(&r), sent(&seen)), (1, 2));
+        assert_eq!(held(&r), 0, "the first is over, and the second has its own push");
+        answers_after(&gateway, async {}, "200 OK").await;
+        assert!(tokio::time::timeout(Duration::from_secs(1), gateway.accept()).await.is_err(), "nothing more goes");
+        assert_eq!(held(&r), 0);
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_question_whose_pane_could_not_be_read_is_held_and_goes_when_it_can() {
+        let dir = temp("unread");
+        let (base, seen) = serve(vec![canned(200, "{}")]).await;
+        let (rex, at) = FakeRex::start().await;
+        let r = beacon(&dir, &at, &base).await;
+        *r.shown_in_test.lock().unwrap() = Some(true);
+        rex.failing.store(2, Ordering::SeqCst);
+        rex.report("block:1", "blocked", "Which database?");
+        assert!(until(|| held(&r) == 1).await);
+        // At a desk now, and its cap comes: still no answer.
+        r.release(Some(SendKind::Cap)).await;
+        assert_eq!((held(&r), sent(&seen), rex.failing.load(Ordering::SeqCst)), (1, 0, 0));
+        r.release(Some(SendKind::Cap)).await;
+        assert_eq!((held(&r), sent(&seen)), (0, 1));
+        assert_eq!(bodies(&seen)[0]["payload"]["aps"]["sound"], "default");
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_same_words_under_another_fingerprint_go_as_rex_has_them() {
+        let dir = temp("other-kind");
+        let (base, seen) = serve(vec![canned(200, "{}")]).await;
+        let (rex, at) = FakeRex::start().await;
+        let r = beacon(&dir, &at, &base).await;
+        let first = rex.set("block:1", "blocked", "Run it?");
+        let mut second = first.clone();
+        second["kind"] = json!("permission");
+        rex.panes.lock().unwrap().insert("block:1".into(), vec![second.clone()]);
+        // A repeat to the policy, so no other push tells of it.
+        *rex.on_read.lock().unwrap() = vec![rex.news("block:1", second)];
+        rex.tell("block:1", first);
+        assert_eq!(requests(&seen, 1).await, 1);
+        a_moment().await;
+        assert_eq!((held(&r), sent(&seen)), (0, 1));
+        assert_eq!(bodies(&seen)[0]["payload"]["fp"], crate::policy::fingerprint("blocked", Some("permission"), Some("Run it?")));
         stopped(r).await;
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -5858,11 +5839,13 @@ mod tests {
         // Its names are still being looked up when the agent reports again.
         assert_eq!(tell("blocked", 2), Decision::Drop("repeat report"));
         desk_push(&r, &q, false, &[], moment(2.0)).await;
-        // Another phone's copy goes after the answer came and the same words were asked again.
+        // Another phone's copy comes after the answer, and after the same words were asked again:
+        // that question has a push of its own.
         tell("working", 3);
+        desk_push(&r, &q, false, &[], moment(3.0)).await;
         tell("blocked", 4);
         desk_push(&r, &q, false, &[], moment(4.0)).await;
-        assert_eq!(times(&seen), [Some("02".into()), Some("01".into())]);
+        assert_eq!((times(&seen), held(&r)), (vec![Some("02".into())], 0));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -5886,17 +5869,40 @@ mod tests {
         }
     }
 
-    /// A Beacon on the state folder `dir` that is connected to `at` and has read what waits.
-    async fn beacon(dir: &std::path::Path, at: &Endpoint, gateway: &str) -> Arc<Relay> {
+    /// A Beacon on the state folder `dir`, for the Rex at `at`, that is not connected yet.
+    fn started(dir: &std::path::Path, at: &Endpoint, gateway: &str) -> Arc<Relay> {
         let r = relay_watching(vec![Some(at.clone())], dir, false, Sender::Gateway, &[gateway]);
         if devices(&r).is_empty() {
             r.store.lock().unwrap().register(phone("a1b2c3d4", gateway)).unwrap();
         }
         *r.hold_poll.lock().unwrap() = Duration::from_millis(20);
-        tokio::spawn(r.clone().run_server(r.servers[0].clone()));
-        r.watch_restored();
-        assert!(until(|| r.servers[0].st.lock().unwrap().checked).await, "connected and read");
         r
+    }
+
+    async fn connected(r: &Arc<Relay>) {
+        tokio::spawn(r.clone().run_server(r.servers[0].clone()));
+        assert!(until(|| r.servers[0].st.lock().unwrap().checked).await, "connected and read");
+    }
+
+    /// `started`, connected, and with what waits read.
+    async fn beacon(dir: &std::path::Path, at: &Endpoint, gateway: &str) -> Arc<Relay> {
+        let r = started(dir, at, gateway);
+        r.watch_restored();
+        connected(&r).await;
+        r
+    }
+
+    /// A Beacon that saw these panes ask while someone was at the desk, and that stopped.
+    async fn hold_at_the_desk(dir: &std::path::Path, at: &Endpoint, gateway: &str, panes: &[&str]) {
+        let r = started(dir, at, gateway);
+        for pane in panes {
+            let mut q = desk_question("claude", "Which database?");
+            q.block.block_id = pane.to_string();
+            r.seen.lock().unwrap().saw(&at.to_string(), pane, "claude", q.fp.as_deref().unwrap());
+            desk_push(&r, &q, true, &[], Moment::now()).await;
+        }
+        assert!(held(&r) == panes.len() && r.holds.lock().unwrap().parked().iter().all(|p| !p.later && !p.remote));
+        r.stop();
     }
 
     async fn stopped(r: Arc<Relay>) {
@@ -6217,6 +6223,7 @@ mod tests {
         };
         *rex.on_read.lock().unwrap() = vec![report("block:1", json!({"id": "one", "state": "working", "app": "claude"})), report("block:9", ask("new"))];
         let r = beacon(&dir, &at, &base).await;
+        rex.panes.lock().unwrap().insert("block:9".into(), vec![ask("new")]);
         assert_eq!(requests(&seen, 2).await, 2);
         a_moment().await;
         let mut words: Vec<String> = bodies(&seen).iter().map(|b| b["payload"]["aps"]["alert"]["body"].as_str().unwrap().to_string()).collect();
