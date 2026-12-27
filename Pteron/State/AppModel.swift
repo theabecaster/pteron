@@ -461,8 +461,12 @@ final class AppModel {
     var runAction: RunActionModel?
     /// A link to an action that waits for the screen to be free.
     @ObservationIgnored var actionHeld: Task<Void, Never>?
-    /// The latest card, for as long as its run goes on.
-    @ObservationIgnored weak var lastAction: RunActionModel?
+    /// The latest card, and every earlier one whose run goes on.
+    @ObservationIgnored var actionCards: [RunActionModel] = []
+    /// How runs without a card ended while the app was not in front, to be said there.
+    @ObservationIgnored var actionNews: [RunActionModel.Outcome] = []
+    /// Whether the app is active. Tests put their own.
+    @ObservationIgnored var appActive: @MainActor () -> Bool = { UIApplication.shared.applicationState == .active }
     /// Whether something is on the screen that the card can't come over. Tests put their own.
     @ObservationIgnored lazy var actionCovered: @MainActor () -> Bool = { [weak self] in self?.screenTaken ?? true }
     /// Writes the list of actions a control can be given.

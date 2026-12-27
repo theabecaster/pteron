@@ -196,6 +196,8 @@ enum Messages {
     static func actionRenamed(_ old: String, computer name: String) -> String { "This was called \(old). It has changed on \(name)." }
     /// Between the card and its Run.
     static func actionChanged(computer name: String) -> String { "Rex's settings on \(name) just changed. Check the action, then run it." }
+    /// Run was tapped, and the app stopped being active before it was sent.
+    static let actionLeft = "It didn't run, because you left the app first."
     static let actionPartly = "Part of it may have run. If it works on a pane, open that pane and run it from the command palette."
     static let actionSkipped = "Some of its steps are for the app and were left out."
     /// Something is open that the card can't put away.

@@ -62,7 +62,16 @@ public struct GlanceStore: Sendable {
         return list
     }
 
+    /// Fails over a list from a newer app, and over one that is there and can't be read: this app
+    /// can't say what it would lose.
     public func write(_ list: ActionList) throws {
+        struct Version: Decodable { var v: Int }
+        if FileManager.default.fileExists(atPath: actionsFile.path) {
+            let old = try Data(contentsOf: actionsFile)
+            if let v = (try? JSONDecoder().decode(Version.self, from: old))?.v, v > ActionList.current {
+                throw CocoaError(.fileWriteFileExists)
+            }
+        }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try JSONEncoder().encode(list).write(to: actionsFile, options: Self.options)
     }

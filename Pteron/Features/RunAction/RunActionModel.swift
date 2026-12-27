@@ -32,11 +32,11 @@ final class RunActionModel: Identifiable {
         var connected: Bool
     }
 
-    /// The action as the computer has it now. `hash`: its configuration file's, which changes also
-    /// when only what the action does was changed.
+    /// The action as the computer has it now. `version`: its configuration file's, which changes
+    /// also when only what the action does was changed (`KeymapStore.readAction`).
     struct Live: Equatable, Sendable {
         var action: LuaAction?
-        var hash: String?
+        var version: String
     }
 
     enum Look: Equatable, Sendable {
@@ -58,6 +58,8 @@ final class RunActionModel: Identifiable {
         /// The card was closed before the run ended.
         var tell: @MainActor (Outcome) -> Void
         var closed: @MainActor () -> Void
+        /// The app is in front.
+        var active: @MainActor () -> Bool
         var clock = OpenWaiting.Clock.system
     }
 
@@ -83,6 +85,8 @@ final class RunActionModel: Identifiable {
     /// The request left, or is leaving, and has no answer yet.
     @ObservationIgnored private(set) var sent = false
     @ObservationIgnored private var isClosed = false
+    /// The run ended while the app was not in front.
+    @ObservationIgnored private var unseen = false
     @ObservationIgnored private let parts: Parts
     @ObservationIgnored private var arming: Task<Void, Never>?
     @ObservationIgnored private(set) var work: Task<Void, Never>?
@@ -141,9 +145,8 @@ final class RunActionModel: Identifiable {
         guard !action.needsArguments else { return over(Messages.actionNeedsDetails(action.title)) }
         if let live, live != now {
             note = Messages.actionChanged(computer: name)
-        } else if live == nil, link.title != String(action.title.prefix(ActionList.titleLimit)), link.title != ActionLink.title(link.name) {
-            // The last: what a control says of an action that wasn't listed for a while.
-            note = Messages.actionRenamed(link.title, computer: name)
+        } else if live == nil, let called = link.called, called != String(action.title.prefix(ActionList.titleLimit)) {
+            note = Messages.actionRenamed(called, computer: name)
         }
         live = now
         step = .ready
@@ -195,7 +198,8 @@ final class RunActionModel: Identifiable {
         guard parts.computer()?.connected == true else { return finish(.notSent) }
         let look = await parts.look()
         // Closed, or the app was left, before anything was sent.
-        guard !isClosed else { return }
+        guard !isClosed, !Task.isCancelled else { return }
+        guard parts.active() else { return resigned() }
         switch look {
         case .found(let now) where now == shown: break
         case .found(let now): return show(now)
@@ -210,6 +214,7 @@ final class RunActionModel: Identifiable {
 
     private func finish(_ end: GoToCenter.RunEnd) {
         let name = computer ?? ""
+        unseen = !parts.active()
         switch end {
         case .ran(let queued):
             // Steps for the app would act on whatever tab happens to be on screen here.
@@ -254,12 +259,24 @@ final class RunActionModel: Identifiable {
         aside = false
     }
 
+    /// The app stops being active: the phone is being locked, or Control Center opens. A Run that
+    /// hasn't left yet counts no more, and the card asks again.
+    func resigned() {
+        guard isRunning, !sent, !isClosed else { return }
+        note = Messages.actionLeft
+        find()
+    }
+
+    /// The app is active again: how a run ended is on screen now.
+    func returned() { unseen = false }
+
     /// The app left the front. A question nobody answered doesn't wait for the next time; what
     /// became of a run does.
     func left() {
         switch step {
         case .running where sent: break
-        case .over(let outcome) where !outcome.ran: break
+        case .over(let outcome) where !outcome.ran || unseen: break
+        case .unreachable where unseen: break
         default: close()
         }
     }

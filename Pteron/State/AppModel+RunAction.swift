@@ -44,18 +44,22 @@ extension AppModel {
     private func showCard(_ link: ActionLink) {
         actionHeld = nil
         // Its run goes on: that card, not one that would run it a second time.
-        if let card = lastAction, card.sent, card.link.id == link.id {
+        actionCards.removeAll { !$0.sent }
+        if let card = actionCards.first(where: { $0.link.id == link.id }) {
             card.reopened()
             runAction = card
             return
         }
         let card = RunActionModel(link: link, parts: actionParts(link))
-        lastAction = card
+        actionCards.append(card)
         runAction = card
     }
 
     private func actionParts(_ link: ActionLink) -> RunActionModel.Parts {
-        let find: @MainActor () -> ServerConnection? = { [weak self] in self?.servers.first { $0.id.uuidString == link.server } }
+        // The sample computer's actions are never listed, so a link to one is nobody's.
+        let find: @MainActor () -> ServerConnection? = { [weak self] in
+            self?.servers.first { $0.id.uuidString == link.server && !$0.isSample }
+        }
         return RunActionModel.Parts(
             computer: { find().map { .init(name: $0.config.name, connected: $0.control.state == .connected) } },
             reach: { [weak self] in
@@ -67,8 +71,8 @@ extension AppModel {
                 guard let server = find() else { return .lost }
                 let answer: RunActionModel.Look? = await Poll.answer(within: .seconds(8)) {
                     do {
-                        let (actions, hash) = try await server.keymap.readActions()
-                        return .found(.init(action: actions.first { $0.name == link.name }, hash: hash))
+                        let (action, version) = try await server.keymap.readAction(link.name)
+                        return .found(.init(action: action, version: version))
                     } catch let e as RexError where !e.neverSent && e.code != "client" {
                         return .refused(Messages.couldNot("run \(link.title)", e, computer: server.config.name))
                     } catch {
@@ -81,11 +85,29 @@ extension AppModel {
                 guard let self, let server = find() else { return .notSent }
                 return await self.palette.runAlone(link.name, title: title, on: server, showing: false)
             },
-            tell: { Notice.shared.show([$0.text, $0.detail].compactMap { $0 }.joined(separator: " "), style: $0.ran ? .neutral : .error) },
+            tell: { [weak self] in
+                guard let self else { return }
+                self.actionNews.append($0)
+                if self.appActive() { self.tellActionNews() }
+            },
             closed: { [weak self] in
                 guard let self, self.runAction?.link == link else { return }
                 self.runAction = nil
-            })
+            },
+            active: { [weak self] in self?.appActive() ?? false })
+    }
+
+    /// The app is active again.
+    func returnedToAction() {
+        runAction?.returned()
+        tellActionNews()
+    }
+
+    private func tellActionNews() {
+        guard !actionNews.isEmpty else { return }
+        Notice.shared.show(actionNews.flatMap { [$0.text, $0.detail] }.compactMap { $0 }.joined(separator: " "),
+                           style: actionNews.allSatisfy(\.ran) ? .neutral : .error)
+        actionNews = []
     }
 
     /// The app left the front: what waited is not asked later, when nobody expects it.

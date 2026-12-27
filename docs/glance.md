@@ -642,15 +642,21 @@ way to turn it off. Run works only
 
 - over a live connection, for the action as the computer has it now: its title and description are
   read when the card opens, and once more on Run. If the configuration changed in between, the card
-  shows the new one and asks again. A title other than the one the control showed is said;
+  shows the new one and asks again (from a server that gives its configuration no hash, all it says
+  of the action is compared). A title other than the one the control showed is said. Rex's
+  `client.action` takes no version, so a configuration that changes between that second read and the
+  call still runs as it is then;
+- while the app is active. Locking the phone or opening Control Center before the call has left
+  cancels it, and the card asks again;
 - 0.6 s after the card or its action came up, so a tap meant for something else doesn't count;
-- once. While it runs the control does nothing new. Try Again shows only where nothing was sent.
+- once. While it runs the control shows that run's card again, also after a card for another action
+  (`AppModel.actionCards`). Try Again shows only where nothing was sent.
   After a lost connection the card says that the action may have run, and offers nothing.
 
 Leaving the app before Run closes the card. A run that left goes on without the card, and a notice
-says how it ended. Settings, Agents, New Task and the ports sheet make room for the card. Pairing, a
-Beacon install and a question in the palette don't: the link waits for them, up to a minute and only
-while the app is in front. The tent board goes. A question the action asks (`rex.ui`) shows in the
+says how it ended, once the app is active if it ended while it wasn't. Settings, Agents, New Task
+and the ports sheet make room for the card. Pairing, a Beacon install and a question in the palette
+don't: the link waits for them, up to a minute and only while the app is in front. The tent board goes. A question the action asks (`rex.ui`) shows in the
 palette: the card steps aside and comes back with the result.
 
 Limits:
@@ -670,8 +676,8 @@ widget. No address, no argument, nothing of what an action does, and nothing of 
 `ActionListWriter` is its only writer: off the main thread, when a computer's keymap was read, when a
 computer was removed and as the app leaves, and only when it says something new; then it reloads the
 widget and the control. An offline computer keeps its rows; a removed one loses them. A test launch
-writes nothing. What was chosen is kept as `<computer id>/<action name>`, so it never turns into
-another action. One that is no longer listed says "Not Available" and works again once it is back.
+writes nothing (`LaunchFiles`), and a list from a newer version of the app is left as it is. What was
+chosen is kept as `<computer id>/<action name>`, so it never turns into another action. One that is no longer listed says "Not Available" and works again once it is back.
 
 ## Links
 
@@ -684,7 +690,7 @@ The app registers the `rexduo` scheme (`CFBundleURLTypes`) and takes links in `o
 | `rexduo://open` | The app comes forward. Nothing else changes: the tab, an open sheet and the agent board stay. |
 | `rexduo://waiting` | `AppModel.openWaiting()`: opens the agent that has waited longest. |
 | `rexduo://pane?server=<id>&session=…&window=…&block=…` | `AppModel.openPane(link:)`: opens that pane, as a tapped push for it would (`PaneLink`). A widget's row. |
-| `rexduo://action?server=<id>&name=…&title=…` | `AppModel.openAction(_:)`: shows the card that asks whether to run that action (`ActionLink`). Runs nothing. |
+| `rexduo://action?server=<id>&name=…&title=…` | `AppModel.openAction(_:)`: shows the card that asks whether to run that action (`ActionLink`). Runs nothing. Without `title` for an action that is not listed. |
 | `rexduo://pair` | Opens "Pair via QR Code", but only onto the bare app: with Settings, the scanner or a Beacon install up, it does nothing. The widget when the app has no servers. |
 | `rexduo://sample` | The sample computer's pairing code, as iOS's Camera opens it. Shows the card that scanning it in the app shows, the first-run guide stepping aside, onto the bare app as `pair` does; adding it is a tap. With the sample already added, it opens the sample's tab (`AppModel.exploreSample`). |
 | any other `rexduo:` URL | As `open`. |

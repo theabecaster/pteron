@@ -79,6 +79,6 @@ public struct ActionList: Codable, Equatable, Sendable {
         if let row = list?.rows.first(where: { $0.link.id == id }) { return Pin(link: row.link, computer: row.computer) }
         let parts = id.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
         guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else { return nil }
-        return Pin(link: ActionLink(server: parts[0], name: parts[1], title: ActionLink.title(parts[1])), computer: nil)
+        return Pin(link: ActionLink(server: parts[0], name: parts[1], title: nil), computer: nil)
     }
 }

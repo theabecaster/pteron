@@ -93,27 +93,35 @@ public struct ActionLink: Equatable, Sendable {
     public var server: String
     /// The action, as Rex names it.
     public var name: String
-    /// What the control called it when it was tapped, so the app can say that it has another name now.
-    public var title: String
+    /// What the control called it when it was tapped, so the app can say that it has another name
+    /// now. Nil for one that wasn't listed then: what it was called isn't known.
+    public var called: String?
 
-    public init(server: String, name: String, title: String) {
+    public init(server: String, name: String, title: String?) {
         self.server = server
         self.name = name
-        self.title = title
+        called = title
     }
 
-    /// Nil unless the URL is exactly `rexduo://action?…` with all three values, each given once
-    /// and not empty, and nothing else in the URL.
+    /// Nil unless the URL is exactly `rexduo://action?…` with these values, each given once and not
+    /// empty, and nothing else in the URL. Only the title may be left out.
     public init?(_ url: URL) {
-        guard let v = DeepLink.values(of: url, host: Self.host, names: ["server", "name", "title"]) else { return nil }
-        self.init(server: v[0], name: v[1], title: v[2])
+        if let v = DeepLink.values(of: url, host: Self.host, names: ["server", "name", "title"]) {
+            self.init(server: v[0], name: v[1], title: v[2])
+        } else if let v = DeepLink.values(of: url, host: Self.host, names: ["server", "name"]) {
+            self.init(server: v[0], name: v[1], title: nil)
+        } else {
+            return nil
+        }
     }
+
+    public var title: String { called ?? Self.title(name) }
 
     /// The same action of the same computer, whatever it is called.
     public var id: String { "\(server)/\(name)" }
 
     public var url: URL {
-        DeepLink.url(host: Self.host, [("server", server), ("name", name), ("title", title)])
+        DeepLink.url(host: Self.host, [("server", server), ("name", name)] + (called.map { [("title", $0)] } ?? []))
     }
 
     /// `dev_layout` as `Dev Layout`, for an action without a title.

@@ -493,15 +493,17 @@ final class KeymapStore {
         resolve(tiers: KeyInput.chordTiers(press))
     }
 
-    /// `keymap_changed`: re-read unless the file is the one we already have.
+    /// `keymap_changed`: re-read unless the file is the one we already have. While a read is out,
+    /// nobody knows which one it brings.
     func configChanged(hash newHash: String?) {
-        guard newHash == nil || newHash != hash else { return }
+        guard loading || newHash == nil || newHash != hash else { return }
         Task { await load() }
     }
 
     /// The last read answered, and no change was announced while it was out.
     @ObservationIgnored private(set) var isCurrent = false
 
+    /// Asked for while a read is out, it is one more read after that one.
     func load() async {
         isCurrent = false
         guard !loading else {
@@ -509,8 +511,14 @@ final class KeymapStore {
             return
         }
         loading = true
-        changedMeanwhile = false
         defer { loading = false }
+        repeat {
+            changedMeanwhile = false
+            await read()
+        } while changedMeanwhile
+    }
+
+    private func read() async {
         do {
             let r = try await ask()
             if let c = r.obj("config") {
@@ -535,11 +543,11 @@ final class KeymapStore {
         ])
     }
 
-    /// The configuration file's actions as the server has them at this moment, with the file's hash.
-    /// Changes nothing here.
-    func readActions() async throws -> (actions: [LuaAction], hash: String?) {
+    /// One of the configuration file's actions as the server has it at this moment, and the version
+    /// it is of. Changes nothing here.
+    func readAction(_ name: String) async throws -> (action: LuaAction?, version: String) {
         let r = try await ask()
-        return (LuaAction.list(in: r), r.obj("config")?.str("hash"))
+        return (LuaAction.list(in: r).first { $0.name == name }, LuaAction.version(of: name, in: r))
     }
 
     /// The single-key bindings in a `client.keymap` response, top of each key's stack first.
@@ -582,6 +590,15 @@ struct LuaAction: Equatable, Sendable {
                              category: a.str("category").flatMap { $0.isEmpty ? nil : $0 } ?? "Actions",
                              keywords: a.str("keywords"), needsArguments: required)
         }
+    }
+
+    /// The configuration file's hash. From a server that gives none, all it says of the action, so
+    /// that two missing hashes are never taken for the same file.
+    static func version(of name: String, in response: JSONObject) -> String {
+        if let hash = response.obj("config")?.str("hash"), !hash.isEmpty { return hash }
+        let entry = response.arr("actions").first { $0.str("kind") == "lua" && $0.str("name") == name }
+        let data = entry.flatMap { try? JSONSerialization.data(withJSONObject: $0, options: .sortedKeys) }
+        return data.map { String(decoding: $0, as: UTF8.self) } ?? ""
     }
 
     /// `dev_layout` as `Dev Layout`, for an action that gives no title.

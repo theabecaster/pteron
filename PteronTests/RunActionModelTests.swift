@@ -11,7 +11,7 @@ import Testing
     @MainActor
     final class Desk {
         var computer: RunActionModel.Computer? = .init(name: "Studio", connected: true)
-        var live = RunActionModel.Live(action: Desk.action("Deploy"), hash: "h1")
+        var live = RunActionModel.Live(action: Desk.action("Deploy"), version: "h1")
         var look: RunActionModel.Look?
         /// The look waits for `letLook`.
         var holdsLook = false
@@ -20,6 +20,7 @@ import Testing
         var reached = 0
         var told: [RunActionModel.Outcome] = []
         var closed = 0
+        var active = true
         let clock = HeldClock()
         private var looking: CheckedContinuation<Void, Never>?
         private var running: CheckedContinuation<Void, Never>?
@@ -29,7 +30,7 @@ import Testing
             LuaAction(name: "deploy", title: title, description: about, category: "Work", keywords: nil, needsArguments: needs)
         }
 
-        func card(title: String = "Deploy") -> RunActionModel {
+        func card(title: String? = "Deploy") -> RunActionModel {
             RunActionModel(link: ActionLink(server: "A", name: "deploy", title: title), parts: .init(
                 computer: { self.computer },
                 reach: { self.reached += 1 },
@@ -45,6 +46,7 @@ import Testing
                 },
                 tell: { self.told.append($0) },
                 closed: { self.closed += 1 },
+                active: { self.active },
                 clock: .init(now: { [clock] in clock.now }, sleep: { [clock] in await clock.sleep($0) })))
         }
 
@@ -61,7 +63,7 @@ import Testing
         }
 
         /// A card on screen whose Run works.
-        func ready(title: String = "Deploy") async -> RunActionModel {
+        func ready(title: String? = "Deploy") async -> RunActionModel {
             let card = card(title: title)
             card.appeared()
             await RunActionModelTests.until { card.step == .ready }
@@ -141,10 +143,12 @@ import Testing
         let desk = Desk()
         let card = await desk.ready()
         // The title is the same; only what it does changed.
-        desk.live.hash = "h2"
+        desk.live.version = "h2"
         card.run()
         await Self.until { card.step == .ready }
         #expect(desk.runs.isEmpty && !card.canRun && card.note != nil)
+        // VoiceOver says what is asked now, and why it is asked again.
+        #expect(RunActionCard(card: card).spoken == "Run Deploy on Studio? \(Messages.actionChanged(computer: "Studio")) Builds it.")
         _ = await desk.clock.fireWhenWaiting(RunActionModel.settles)
         await Self.until { card.canRun }
         // Now it has another name.
@@ -166,8 +170,15 @@ import Testing
         desk.live.action = Desk.action("Wipe")
         let card = await desk.ready(title: "Deploy")
         #expect(card.title == "Wipe" && card.note == Messages.actionRenamed("Deploy", computer: "Studio"))
-        let same = await Desk().ready(title: "Deploy")
-        #expect(same.note == nil)
+        #expect(RunActionCard(card: card).spoken?.contains("This was called Deploy.") == true)
+        // Not for the name made up for one that wasn't listed.
+        for title in ["Deploy", nil] {
+            let same = Desk()
+            if title == nil { same.live.action = Desk.action("Wipe") }
+            let shown = await same.ready(title: title)
+            #expect(shown.note == nil && RunActionCard(card: shown).spoken == nil)
+            same.clock.end()
+        }
         desk.clock.end()
     }
 
@@ -260,6 +271,57 @@ import Testing
         desk.clock.end()
     }
 
+    /// The phone is locked, or Control Center opened, while the computer is asked once more.
+    @Test func aRunThatHasNotLeftWhenTheAppStopsBeingActiveIsAskedAgain() async {
+        // `back`: it is active again by the time the answer comes.
+        for back in [true, false] {
+            let desk = Desk()
+            let card = await desk.ready()
+            desk.holdsLook = true
+            card.run()
+            await Self.until { desk.looks == 2 }
+            desk.active = false
+            if back {
+                desk.holdsLook = false
+                card.resigned()
+                desk.active = true
+            }
+            desk.letLook()
+            await Self.until { card.step == .ready }
+            #expect(desk.runs.isEmpty && !card.canRun && card.note == Messages.actionLeft)
+            #expect(desk.closed == 0)
+            desk.active = true
+            _ = await desk.clock.fireWhenWaiting(RunActionModel.settles)
+            await Self.until { card.canRun }
+            card.run()
+            await Self.until { desk.runs.count == 1 }
+            // One that left is not taken back.
+            card.resigned()
+            #expect(card.isRunning && card.sent)
+            desk.end(.ran([]))
+            await Self.until { outcome(card) != nil }
+            #expect(desk.runs == ["Deploy"])
+            desk.clock.end()
+        }
+    }
+
+    @Test func aResultThatCameWhileTheAppWasAwayWaitsOnTheCard() async {
+        for end in [GoToCenter.RunEnd.ran([]), .notSent] {
+            let desk = Desk()
+            let card = await desk.running()
+            desk.active = false
+            desk.end(end)
+            await Self.until { !card.isRunning }
+            card.left()
+            #expect(desk.closed == 0)
+            desk.active = true
+            card.returned()
+            card.left()
+            #expect(desk.closed == 1, "seen, it goes as any other")
+            desk.clock.end()
+        }
+    }
+
     @Test func leavingOrClosingARunThatLeftKeepsItsResult() async {
         let desk = Desk()
         let card = await desk.running()
@@ -301,6 +363,7 @@ import Testing
         defer { rig.stop() }
         await rig.connect()
         rig.model.actionCovered = { false }
+        rig.model.appActive = { true }
         rig.model.openAction(link(rig))
         let card = try #require(rig.model.runAction)
         await Self.until { card.step == .ready }
@@ -318,11 +381,87 @@ import Testing
         #expect(rig.model.runAction == nil)
     }
 
+    /// Two of one computer's actions: the first runs without its card while the second one asks.
+    @Test func aRunIsShownAgainAfterAnotherActionsCardAndItsEndIsSaidOnceInFront() async throws {
+        var keymap = GoToModelTests.configured
+        keymap["actions"] = ["dev_layout", "wipe"].map { ["name": $0, "kind": "lua"] as JSONObject }
+        let rig = try await GoToModelTests.Rig(revision: 18, keymap: .result(keymap))
+        defer { rig.stop() }
+        await rig.connect()
+        let active = Box(true)
+        rig.model.actionCovered = { false }
+        rig.model.appActive = { active.value }
+        rig.fake.reply("client.action", .none)
+        rig.model.openAction(link(rig))
+        let first = try #require(rig.model.runAction)
+        first.appeared()
+        await Self.until { first.canRun }
+        first.run()
+        await Self.until { rig.fake.count("client.action") == 1 }
+        first.close()
+        rig.model.openAction(ActionLink(server: rig.server.id.uuidString, name: "wipe", title: "Wipe"))
+        let second = try #require(rig.model.runAction)
+        #expect(second !== first)
+        second.close()
+        rig.model.openAction(link(rig))
+        #expect(rig.model.runAction === first && first.isRunning)
+        first.close()
+        // Its answer is lost while the app is away.
+        active.value = false
+        rig.fake.dropAll()
+        await Self.until { !rig.model.actionNews.isEmpty }
+        #expect(rig.model.actionNews.map(\.text) == [Messages.actionUnknown("Dev Layout")])
+        active.value = true
+        let before = Notice.shared.lastPlain
+        rig.model.returnedToAction()
+        #expect(Notice.shared.message == Messages.actionUnknown("Dev Layout") && Notice.shared.lastPlain != before)
+        let told = Notice.shared.lastPlain
+        rig.model.returnedToAction()
+        #expect(Notice.shared.lastPlain == told, "once")
+        #expect(rig.fake.count("client.action") == 1)
+        Notice.shared.dismiss()
+    }
+
+    @Test func withoutAHashWhatTheServerSaysOfTheActionIsCompared() {
+        func version(_ hash: String?, _ about: String) -> String {
+            var r: JSONObject = ["actions": [["name": "deploy", "kind": "lua", "args": ["about": about] as JSONObject] as JSONObject]]
+            if let hash { r["config"] = ["hash": hash] as JSONObject }
+            return LuaAction.version(of: "deploy", in: r)
+        }
+        #expect(version("h", "a") == "h")
+        #expect(version(nil, "a") == version(nil, "a") && version(nil, "a") != version(nil, "b"))
+        #expect(!version(nil, "a").isEmpty && version("", "a") == version(nil, "a"))
+    }
+
+    @Test func aChangeDuringAReadIsOneMoreRead() async throws {
+        let rig = try await GoToModelTests.Rig(revision: 18, keymap: .result(GoToModelTests.configured))
+        defer { rig.stop() }
+        await rig.connect()
+        let keymap = rig.server.keymap, before = rig.fake.count("client.keymap")
+        let published = Box<[[String]]>([])
+        keymap.actionsRead = { published.value.append(keymap.luaActions.map(\.name)) }
+        // The first read waits for its answer; the change comes meanwhile.
+        rig.fake.delay("client.keymap", seconds: 0.5)
+        let first = Task { await keymap.load() }
+        await Self.until { !keymap.isCurrent }
+        var changed = GoToModelTests.configured
+        changed["actions"] = [JSONObject]()
+        rig.fake.reply("client.keymap", .result(changed))
+        // Also for the file it had before: the read on its way may bring another.
+        keymap.configChanged(hash: "h")
+        keymap.configChanged(hash: "h")
+        await first.value
+        await Self.until { keymap.isCurrent }
+        #expect(rig.fake.count("client.keymap") == before + 2)
+        #expect(published.value == [[]] && keymap.luaActions.isEmpty)
+    }
+
     @Test func aQuestionTakesTheCardsPlaceAndTheCardComesBack() async throws {
         let rig = try await GoToModelTests.Rig(revision: 18, keymap: .result(GoToModelTests.configured))
         defer { rig.stop() }
         await rig.connect()
         rig.model.actionCovered = { false }
+        rig.model.appActive = { true }
         rig.fake.reply("client.action", .none)
         rig.model.openAction(link(rig))
         let card = try #require(rig.model.runAction)
@@ -369,12 +508,26 @@ import Testing
     @Test func theSampleComputerAndAnUnknownOneRunNothing() async throws {
         let rig = try await GoToModelTests.Rig(revision: 18, keymap: .result(GoToModelTests.configured))
         defer { rig.stop() }
+        await rig.connect()
+        // One that has the action and is connected, under the sample's id.
+        let sample = ServerConnection(config: ServerConfig(id: SampleComputer.id, name: "Sample", url: rig.server.config.url),
+                                      prefs: rig.model.prefs, notifier: rig.model.notifier, deviceID: "a1b2c3d4")
+        rig.model.servers.append(sample)
+        sample.start()
+        defer { sample.stop() }
+        await Self.until { sample.synced }
         rig.model.actionCovered = { false }
-        rig.model.openAction(ActionLink(server: UUID().uuidString, name: "dev_layout", title: "Dev Layout"))
-        let card = try #require(rig.model.runAction)
-        await Self.until { outcome(card) != nil }
-        #expect(outcome(card)?.text == Messages.actionComputerGone)
-        #expect(rig.fake.count("client.action") == 0)
+        rig.model.appActive = { true }
+        let reads = rig.fake.count("client.keymap")
+        for id in [SampleComputer.id, UUID()] {
+            rig.model.openAction(ActionLink(server: id.uuidString, name: "dev_layout", title: "Dev Layout"))
+            let card = try #require(rig.model.runAction)
+            await Self.until { outcome(card) != nil }
+            #expect(outcome(card)?.text == Messages.actionComputerGone)
+            card.run()
+            card.close()
+        }
+        #expect(rig.fake.count("client.keymap") == reads && rig.fake.count("client.action") == 0)
     }
 
     // MARK: The list a control chooses from

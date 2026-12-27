@@ -14,6 +14,8 @@ struct RunActionSheet: ViewModifier {
             model.runAction?.dismissed()
             model.helperSetup.presentPending()
         }) { RunActionCard(card: $0) }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in model.runAction?.resigned() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in model.returnedToAction() }
         #if DEBUG
         .onAppear { if let state = UserDefaults.standard.string(forKey: "runActionDemo") { model.runAction = .demo(state, in: model) } }
         #endif
@@ -24,7 +26,15 @@ struct RunActionSheet: ViewModifier {
 struct RunActionCard: View {
     let card: RunActionModel
     @Environment(Prefs.self) private var prefs
+    @Environment(\.scenePhase) private var phase
     @State private var height: CGFloat = 220
+    @AccessibilityFocusState private var onHeading: Bool
+
+    /// When "Deploy ran" starts to go: only in front of the person.
+    private struct Lingering: Equatable {
+        var step: RunActionModel.Step
+        var active: Bool
+    }
 
     var body: some View {
         let theme = prefs.theme
@@ -45,18 +55,29 @@ struct RunActionCard: View {
         .preferredColorScheme(theme.isDark ? .dark : .light)
         .presentationDetents([.height(height)])
         .onAppear { card.appeared() }
-        .task(id: card.step) { await card.linger() }
-        .onChange(of: card.step, initial: true) { _, _ in
-            if let spoken { AccessibilityNotification.Announcement(spoken).post() }
+        .task(id: Lingering(step: card.step, active: phase == .active)) {
+            if phase == .active { await card.linger() }
         }
+        .onChange(of: card.step, initial: true) { _, step in
+            guard let spoken else { return }
+            // Away from where Run was tapped, which may be a button for something else now.
+            if step == .ready { onHeading = true }
+            var words = AttributedString(spoken)
+            words.accessibilitySpeechAnnouncementPriority = .high
+            AccessibilityNotification.Announcement(words).post()
+        }
+        // How another run ended, whose card was closed.
+        .noticeHost(theme: theme)
     }
 
     /// What VoiceOver hears without being moved there.
-    private var spoken: String? {
+    var spoken: String? {
         switch card.step {
         case .over(let outcome): [outcome.text, outcome.detail].compactMap { $0 }.joined(separator: " ")
         case .unreachable, .running: heading
-        case .connecting, .ready: nil
+        // It asks about something else than what was tapped or read.
+        case .ready: card.note.map { [heading, $0, card.live?.action?.description].compactMap { $0 }.joined(separator: " ") }
+        case .connecting: nil
         }
     }
 
@@ -74,6 +95,7 @@ struct RunActionCard: View {
         Text(verbatim: heading)
             .font(.title3.weight(.semibold))
             .accessibilityAddTraits(.isHeader)
+            .accessibilityFocused($onHeading)
         if let note = card.note {
             Text(verbatim: note).font(.subheadline.weight(.medium)).foregroundStyle(theme.chrome.blocked)
         }
@@ -143,7 +165,7 @@ extension RunActionModel {
         var parts = Parts(
             computer: { Computer(name: "studio", connected: state != "connecting" && state != "unreachable") },
             reach: {},
-            look: { .found(Live(action: action, hash: nil)) },
+            look: { .found(Live(action: action, version: "demo")) },
             run: { _ in
                 switch state {
                 case "ran": return .ran([])
@@ -154,7 +176,7 @@ extension RunActionModel {
                     return .unknown
                 }
             },
-            tell: { _ in }, closed: { [weak model] in model?.runAction = nil })
+            tell: { _ in }, closed: { [weak model] in model?.runAction = nil }, active: { true })
         // Time stands still for "ran" and "connecting", and has run out for "unreachable".
         parts.clock.now = { state == "unreachable" ? Date().timeIntervalSince1970 * 1000 : 0 }
         parts.clock.sleep = { try? await Task.sleep(for: .seconds($0 == Self.lingers ? 600 : $0)) }
