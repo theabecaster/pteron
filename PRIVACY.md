@@ -1,6 +1,6 @@
 # Pteron Privacy Policy
 
-Effective December 22, 2026.
+Effective December 27, 2026.
 
 Pteron is an iPhone, iPad and Apple Watch app for Rex, a terminal multiplexer, with a companion
 program, Pteron Beacon, that runs on your computers and sends you notifications. Pteron is made
@@ -19,6 +19,10 @@ through any server of ours, and we cannot see them.
 
 Photos and files you send to a pane go only to the computer that pane runs on. Files you save
 from a computer stay on your device or go where you choose to share them.
+
+Text you write for a pane and haven't sent is saved on your device, so that it isn't lost when the
+app closes. It is left out of backups, and is deleted when you send or clear it, when its session is
+gone or its computer is removed, or after 30 days. It never reaches us.
 
 ## Notifications and the push service
 

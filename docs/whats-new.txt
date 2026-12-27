@@ -1,2 +1,10 @@
 - Version 1.0.2.
 - Enter and Interrupt from the watch or an old notification no longer answer a newer question that uses the same words.
+- Compose keeps your drafts: what you haven't sent is still there after you leave the pane or the app closes.
+- Reply: select text in an agent's pane and add it to your draft as a quote.
+- Undo after you close a pane, tab or session.
+- New tabs and splits open in the folder of the pane you're in.
+- Add your own themes from Ghostty and iTerm files, in Settings.
+- The screen stays on while you watch an agent work.
+- Enter and Interrupt on an agent's row answer only what the row showed. Interrupt stops the agent without quitting it.
+- A new tab no longer pulls you back if you've moved on.
