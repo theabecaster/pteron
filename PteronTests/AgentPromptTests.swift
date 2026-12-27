@@ -192,6 +192,17 @@ struct AgentPromptTests {
         #expect(keys(Self.codexDraft(status: "  gpt-5.6 default · ~/work · hi · Main\n  [default]"), .codex) == 2)
     }
 
+    /// After the keys the field may hold less than before, and never more or something else.
+    @Test func whatIsLeftOfTheTextIsToldFromNewText() {
+        func half(_ field: String) -> AgentPrompt.HalfTyped? { AgentPrompt.halfTyped(ScreenRows(drawn: Self.claude("❯\u{A0}" + field)), of: .claude) }
+        for (before, after, less) in [
+            ("one\n  two▮", "one\n  two▮", true), ("one\n  two▮", "one\n  ▮", true), ("one\n  two▮", "one ▮", true), ("one\n  two▮", "one tw▮", true),
+            ("on▮", "one▮", false), ("one▮", "two▮", false), ("one▮", "one ▮", false), ("one▮", "one\n  ▮", false), ("one two▮", "two▮", false),
+        ] {
+            #expect(half(before)?.shrinks(to: half(after)!) == less, "\(before) \(after)")
+        }
+    }
+
     @Test func nothingElseIsCleared() {
         // Another destination, or one that can't be told from it.
         let rule = String(repeating: "─", count: 40)

@@ -1019,12 +1019,17 @@ phone only. What is typed goes to that agent as a message with Return, without o
        16 rows at most. All else stays as it is, and the reply is a draft: a session of Claude Code that the person
        named (a subagent's field looks the same), a message recalled from history, vim's normal mode, Codex's vim
        and plan mode.
-     - A second look 1 s later must find the very same text, and 10 s must be left for the reply. Then Ctrl-U goes, twice
-       for each row, in one write and once: in both agents it deletes to the line's start, then the line end, and in an
-       empty field nothing. (Claude Code ignores 64 presses in one write.) Never Ctrl-C, which can quit, or Escape,
+     - A second look 1 s later must find the very same text, and 10 s must be left for the reply, asked
+       again in the moment the keys leave. Then Ctrl-U goes, twice for each row, in one write and once: in both
+       agents it deletes to the line's start, then the line end, and in an empty field nothing. (Claude Code ignores 64 presses in one write.) Never Ctrl-C, which can quit, or Escape,
        which opens and closes things. The pane is looked at, up to 8 times 0.3 s apart, until the field is empty by
-       the strict rule above, hint included. New text there, or a field that doesn't empty, ends it: the reply is
-       kept, and the field is never cleared a second time.
+       the strict rule above, hint included. Until then it may only hold what the look before found, or a
+       beginning of that (`HalfTyped.shrinks`). More text, other text, a field or a screen that isn't recognized, or a
+       field that doesn't empty in time ends it: the reply is kept, and the field is never cleared a second time.
+       A look that catches the agent in the middle of drawing can't be told from somebody typing, so it may end it
+       too. Then the reply is a draft though nobody typed. Text typed and deleted again between two looks isn't seen.
+     - The person is told that the text was cleared only where the field was seen to be empty. Else the words say
+       that it may have been cleared, and to check the pane.
      - The app keeps no copy of what it deletes. What is typed at the computer after the second look and before
        the keys arrive, about one round trip, is deleted too: Rex has no write that depends on the screen. A person who
        gave Ctrl-U another meaning in the agent's settings gets that. In a side conversation of Codex, in a narrow
@@ -1033,8 +1038,8 @@ phone only. What is typed goes to that agent as a message with Return, without o
   4. The text goes once, as a bracketed paste.
   5. The pane is looked at again, up to 8 times 0.3 s apart, until the field shows the text (`AgentPrompt.holds`):
      all of the text and nothing else, wrapped or not, up to the cursor.
-     The same words elsewhere, or an agent's mark for a long paste, don't count. Each look checks all of
-     step 3 again.
+     The same words elsewhere, or an agent's mark for a long paste, don't count. Each look, here and in step 3, checks
+     all of step 3 again, also that the result's record still names the program in front as its owner.
   6. Return goes once, as a write of its own. Anything typed on the phone in that pane since before
      the look of step 3 holds it back, and the keys of step 3 and the paste of step 4 too, whatever connection or stream it went
      through (`InputActivity.typed`). The focus a terminal reports by itself is not typing.
@@ -1053,6 +1058,7 @@ phone only. What is typed goes to that agent as a message with Return, without o
   |---|---|
   | nothing was typed | a draft in the pane; a tap opens it in Compose (`AGENT_REPLY_KEPT`, which goes once that very draft was seen, sent or emptied) |
   | the field was cleared, and nothing of the reply was typed | the same draft; the words say that the text in the pane was cleared |
+  | the keys that clear the field left, and it wasn't seen to be empty | the same draft; the words say that the text may have been cleared |
   | nothing was typed, and there is no pane or no room on disk to keep it | in the notification |
   | typed, Return held back | in the agent's input as far as is known, and a copy as a draft |
   | nobody knows | a copy as a draft; the notification says to check the pane first |

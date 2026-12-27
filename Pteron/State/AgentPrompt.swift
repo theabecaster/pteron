@@ -101,8 +101,12 @@ struct AgentPrompt: Equatable, Sendable {
         /// end. In an empty field a press does nothing.
         var keys: String
 
-        /// `other` is what is left of this text, or all of it: nobody typed anything new.
-        func begins(with other: HalfTyped) -> Bool { AgentPrompt.plain(text).hasPrefix(AgentPrompt.plain(other.text)) }
+        /// `later` is all of this text or a beginning of it, wrapped anew or not, so nothing shows that
+        /// anybody typed. Where all of it is there, a space or a line end more was typed.
+        func shrinks(to later: HalfTyped) -> Bool {
+            let old = AgentPrompt.plain(text), new = AgentPrompt.plain(later.text)
+            return old == new ? later.text.count <= text.count : old.hasPrefix(new)
+        }
     }
 
     /// The most rows that are cleared. Claude Code ignores 64 presses in one write, as if they were

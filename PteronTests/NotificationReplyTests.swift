@@ -152,6 +152,7 @@ import UserNotifications
     static let half = "❯\u{A0}half\n  typed▮", clear = "\u{15}\u{15}\u{15}\u{15}"
     static let shown = "❯\u{A0}now fix the docs▮"
     static let clearedWords = "Not sent: the text typed in the pane was cleared, but the reply couldn't follow. Your reply is saved in Compose: “now fix the docs”"
+    static let maybeClearedWords = "Not sent: the text typed in the pane may have been cleared. Check the pane. Your reply is saved in Compose: “now fix the docs”"
 
     @Test func textLeftHalfTypedIsClearedAndOnlyTheReplyIsSent() async {
         // Drawn late, too: it goes only once the field is seen to be empty.
@@ -186,6 +187,9 @@ import UserNotifications
             ("a menu", Self.look(screen: "╭───╮\n│ ⌕ ▮ │\n╰───╯"), written),
             ("it works on it", Self.look(Self.half, record: Self.with(["state": "working"])), moved),
             ("a later report", Self.look(Self.half, record: Self.with(["updated_at": "2"])), moved),
+            ("no owner told", Self.look(Self.half, record: Self.with(["owner": NSNull()])), moved),
+            ("another owner", Self.look(Self.half, record: Self.with(["owner": ["pid": 99, "name": "claude"] as JSONObject])), moved),
+            ("another agent's report", Self.look(Self.half, record: Self.with(["app": "codex"])), moved),
             ("a shell", Self.look(Self.half, front: Self.zsh), moved), ("no answer", nil, "Not sent: the computer couldn't be reached."),
         ]
         for (name, second, words) in cases {
@@ -202,6 +206,15 @@ import UserNotifications
         slow.channel?.afterLook = { slow.clock.advance(11) }
         await slow.handle(Self.reply())
         #expect(slow.channel?.written == [] && slow.seen.replaced.first?.body.hasPrefix(written) == true)
+        // The same, once the second look ended, and once the keys waited to leave.
+        for waits in [false, true] {
+            let late = Rig(channel: Self.channel([half, half, Self.look(), Self.look(Self.shown)]))
+            late.channel?.afterLook = { if !waits, late.channel?.calls == ["look", "look"] { late.clock.advance(11) } }
+            late.channel?.beforeWrite = { if waits { late.clock.advance(11) } }
+            await late.handle(Self.reply())
+            #expect(late.channel?.calls == ["look", "look", "close"], "\(waits)")
+            #expect(late.seen.replaced.first?.body.hasPrefix(written) == true && draft(late) == Self.words, "\(waits)")
+        }
         let locked = Rig(channel: Self.channel([half]))
         var on = false
         locked.typing.refuses = { on }
@@ -213,22 +226,32 @@ import UserNotifications
     /// The field is cleared once at most, and the reply goes only into the empty one.
     @Test func afterTheClearTheReplyFollowsIntoAnEmptyFieldOrNotAtAll() async {
         let half = Self.look(Self.half)
-        let cases: [(String, PaneLook?)] = [
-            ("never empties", half), ("typed on", Self.look("❯\u{A0}half\n  typed on▮")), ("something new", Self.look("❯\u{A0}new▮")),
-            ("no answer", nil), ("it works", Self.look(record: Self.with(["state": "working"]))), ("a shell", Self.look(front: Self.zsh)),
-            ("another field", Self.look("❯\u{A0}▯Message @reviewer…")), ("a menu", Self.look(screen: "╭───╮\n│ ⌕ ▮ │\n╰───╯")),
+        var textless = Self.look()
+        textless.screen = nil
+        // What the looks after the clear find, and how many there are.
+        let cases: [(String, [PaneLook?], Int)] = [
+            ("empties too late", Array(repeating: half, count: 8), 8),
+            ("typed on", [Self.look("❯\u{A0}half\n  typed on▮")], 1), ("a space", [Self.look("❯\u{A0}half\n  typed ▮")], 1),
+            ("something new", [Self.look("❯\u{A0}new▮")], 1), ("new, with the cursor inside", [Self.look("❯\u{A0}ne▮w")], 1),
+            ("grows back", [Self.look("❯\u{A0}ha▮"), Self.look("❯\u{A0}half▮")], 2),
+            ("no answer", [nil], 1), ("no text told", [textless], 1),
+            ("it works", [Self.look(record: Self.with(["state": "working"]))], 1), ("a shell", [Self.look(front: Self.zsh)], 1),
+            ("no owner told", [Self.look(record: Self.with(["owner": NSNull()]))], 1),
+            ("another field", [Self.look("❯\u{A0}▯Message @reviewer…")], 1), ("a menu", [Self.look(screen: "╭───╮\n│ ⌕ ▮ │\n╰───╯")], 1),
         ]
-        for (name, after) in cases {
-            let rig = Rig(channel: Self.channel([half, half, after]))
+        for (name, after, looks) in cases {
+            // The field empties right after, and would show the reply: only the look before that stops it.
+            let rig = Rig(channel: Self.channel([half, half] + after + [Self.look(), Self.look(Self.shown)]))
             await rig.handle(Self.reply())
             #expect(rig.channel?.written == [Self.clear], "\(name)")
-            #expect(rig.seen.replaced.map(\.body) == [Self.clearedWords] && rig.seen.replaced.first?.category == "AGENT_REPLY_KEPT", "\(name)")
+            #expect(rig.channel?.calls.filter { $0 == "look" }.count == 2 + looks, "\(name)")
+            #expect(rig.seen.replaced.map(\.body) == [Self.maybeClearedWords] && rig.seen.replaced.first?.category == "AGENT_REPLY_KEPT", "\(name)")
             // No word of the reply left: a draft like any other.
             #expect(draft(rig) == Self.words && rig.compose.slots.slot(for: Self.key).draft.maybeTyped == nil, "\(name)")
         }
         for (deliveries, written, words) in [
-            ([.unknown], [Self.clear], Self.clearedWords), ([.partial], [Self.clear], Self.clearedWords),
-            ([.delivered, .unsent], [Self.clear, Self.typed], NotificationCopy.replyKept(.cleared, text: Self.words)),
+            ([.unknown], [Self.clear], Self.maybeClearedWords), ([.partial], [Self.clear], Self.maybeClearedWords),
+            ([.delivered, .unsent], [Self.clear, Self.typed], Self.clearedWords),
             ([.delivered, .refused], [Self.clear, Self.typed], Self.clearedWords),
             ([.delivered, .unknown], [Self.clear, Self.typed], NotificationCopy.replyUnknown(Self.words)),
         ] as [([TerminalStream.Delivery], [String], String)] {
@@ -246,10 +269,15 @@ import UserNotifications
     @Test func whenTheTimeRunsOutAfterTheClearThePersonIsToldOfIt() async {
         let rig = Rig(channel: Self.channel([Self.look(Self.half), Self.look(Self.half), Self.look()]))
         rig.channel?.afterWrite = { rig.seen.expire?() }
-        await rig.handle(Self.reply())
-        #expect(rig.seen.posted.map(\.body) == [Self.clearedWords])
-        for _ in 0..<100 where draft(rig).isEmpty { await Task.yield() }
-        #expect(rig.channel?.written == [Self.clear] && draft(rig) == Self.words)
+        let seen = Rig(channel: Self.channel([Self.look(Self.half), Self.look(Self.half), Self.look()]))
+        // The field was seen to be empty, and the reply is about to leave.
+        seen.channel?.beforeWrite = { if seen.channel?.written.count == 1 { seen.seen.expire?() } }
+        for (rig, words) in [(rig, Self.maybeClearedWords), (seen, Self.clearedWords)] {
+            await rig.handle(Self.reply())
+            #expect(rig.seen.posted.map(\.body) == [words])
+            for _ in 0..<100 where draft(rig).isEmpty { await Task.yield() }
+            #expect(rig.channel?.written == [Self.clear] && draft(rig) == Self.words)
+        }
     }
 
     @Test func aCommandIsNotTyped() async {
@@ -306,6 +334,7 @@ import UserNotifications
             ("another agent", Self.look(shown, front: ["pid": 99, "name": "claude"])),
             ("a question came", Self.look(shown, record: Self.with(["state": "blocked"]))),
             ("a later report", Self.look(shown, record: Self.with(["updated_at": "2"]))),
+            ("no owner told", Self.look(shown, record: Self.with(["owner": NSNull()]))),
             ("the paste mode went off", Self.look(shown, paste: false)),
             ("no answer", nil),
             ("the agent started another", Self.look(shown, front: ["pid": 72, "name": "codex"])),
