@@ -14,7 +14,8 @@ struct AgentReport: Hashable {
         var missed = 0
     }
 
-    /// The id of the pane's top status record. Never empty.
+    /// The id of the pane's top status record. Empty only for a wait that its report names
+    /// (`WatchAction.Target.isNamed`).
     var record: String
     /// True: it waits for the person. False: it works.
     var waits: Bool
@@ -25,10 +26,11 @@ struct AgentReport: Hashable {
     var at: String?
     var run: Run
 
-    /// Nil when there is nothing to act on: no agent that waits or works, no record id, or a
-    /// program that has exited.
+    /// Nil when there is nothing to act on: no agent that waits or works, a record
+    /// nothing names, or a program that has exited.
     init?(_ meta: BlockMeta?, run: Run) {
-        guard let meta, !meta.exited, let top = GlanceSource.current(meta), !top.record.isEmpty,
+        guard let meta, !meta.exited, let top = GlanceSource.current(meta),
+              WatchAction.Target.isNamed(record: top.record, at: top.at),
               top.state == ActionGuard.waiting || top.state == ActionGuard.working else { return nil }
         record = top.record
         waits = top.state == ActionGuard.waiting

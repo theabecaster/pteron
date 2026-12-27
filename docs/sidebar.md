@@ -124,7 +124,9 @@ Sessions are what people look for, so their names are full contrast and semibold
     pane is by then.
 - **Interrupt** stops what the agent does and keeps it open: Esc, or Ctrl-C for aider and
   programs the app doesn't know (glance.md has why). OpenCode and Amp want Esc twice while they
-  work, so their row offers only Show then. So does a program that reports no record id.
+  work, so their row offers only Show then. So does an agent whose
+  record has no id, while it works. While it waits it offers both keys, if the server says when
+  the report came (`updated_at`): only that names its question.
 - `cmd+.` (`client.sidebar.activity.toggle`) toggles the mode, as on the Mac: it shows the sidebar in Agents mode, or returns to Sessions when Agents is already
   showing. Jump to Waiting has its own action, `client.agents.jump_to_waiting` (`alt+cmd+.` by
   default), besides the waiting pill and the VoiceOver magic tap.

@@ -284,6 +284,10 @@ enum SetupSeal {
 
 /// The arguments of `register_push`.
 enum PushRegistration {
+    /// What this app can take in a push. 2: a question whose status record has no id, named by
+    /// its report (`PushAction.target`). A Beacon before 0.11.0 reads nothing of it.
+    static let version = 2
+
     /// `setup` is where the server's install stands and `code` that install's setup code. The
     /// seal is added only for the helper that showed the install's proof. `presenceKey` is the
     /// phone's presence key, given only for a computer confirmed as the person's own; without
@@ -291,7 +295,7 @@ enum PushRegistration {
     static func arguments(gateway: String, secret: String, environment: String, deviceName: String, deviceID: String,
                           setup: HelperAdmission.Setup = .none, code: String? = nil, presenceKey: PresenceKey? = nil) -> JSONObject {
         var args: JSONObject = ["gateway": gateway, "push_secret": secret, "environment": environment,
-                                "device_name": deviceName, "device_id": deviceID]
+                                "device_name": deviceName, "device_id": deviceID, "push_version": version]
         if let presenceKey { args["presence_key"] = presenceKey.wireValue }
         if setup == .proven(sameKey: true), let code, let seal = SetupSeal.make(code: code, secret: secret, device: deviceID) {
             args["setup_seal"] = seal

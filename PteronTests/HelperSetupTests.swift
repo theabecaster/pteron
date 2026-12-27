@@ -434,7 +434,7 @@ struct HelperSetupTests {
             PushRegistration.arguments(gateway: "https://gateway.example", secret: Self.sealSecret, environment: "sandbox",
                                        deviceName: "iPhone", deviceID: "a1b2c3d4", setup: setup, code: code)
         }
-        let usual: Set<String> = ["gateway", "push_secret", "environment", "device_name", "device_id"]
+        let usual: Set<String> = ["gateway", "push_secret", "environment", "device_name", "device_id", "push_version"]
         let sealed = arguments(.proven(sameKey: true), code: Self.sealCode)
         #expect(Set(sealed.keys) == usual.union(["setup_seal"]))
         #expect(sealed.str("setup_seal") == Self.seal)
@@ -442,7 +442,7 @@ struct HelperSetupTests {
         #expect(sealed.str("environment") == "sandbox" && sealed.str("device_name") == "iPhone" && sealed.str("device_id") == "a1b2c3d4")
 
         // Outside a setup run, before the proof, for another helper than the proven one, or
-        // without the run's code: the usual five.
+        // without the run's code: the usual ones.
         let plain = [arguments(.none, code: nil), arguments(.none, code: Self.sealCode), arguments(.unproven, code: Self.sealCode),
                      arguments(.proven(sameKey: false), code: Self.sealCode), arguments(.proven(sameKey: true), code: nil),
                      arguments(.proven(sameKey: true), code: "0011"),

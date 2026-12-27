@@ -152,13 +152,34 @@ import Testing
     }
 
     @Test func theGuardNeverPassesAWaitItCannotName() {
-        // An empty record id tells no two waits apart.
+        // An empty record id tells no two waits apart, and neither does an empty report.
         var loose = Self.target
         loose.record = ""
-        #expect(!ActionGuard.allows(action(target: loose), current: current(record: "")))
+        for at in [nil, ""] as [String?] {
+            loose.at = at
+            #expect(!ActionGuard.allows(action(target: loose), current: current(record: "")))
+        }
         var blind = Self.target
         blind.fp = ""
         #expect(!ActionGuard.allows(action(target: blind), current: current()))
+    }
+
+    @Test func aRecordWithoutAnIDIsNamedByItsReportAlone() {
+        var root = Self.target
+        root.record = ""
+        root.at = "2026-12-26T10:00:00.123456Z"
+        func now(_ at: String?, record: String = "", state: String = "blocked", _ words: String = "Run it?") -> ActionGuard.Current {
+            ActionGuard.Current(record: record, state: state, kind: "permission", message: words, at: at)
+        }
+        #expect(ActionGuard.allows(action(target: root), current: now(root.at)))
+        // The same words asked again, a server that names no report, other words, another record.
+        #expect(!ActionGuard.allows(action(target: root), current: now("2026-12-26T10:05:00Z")))
+        #expect(!ActionGuard.allows(action(target: root), current: now(nil)))
+        #expect(!ActionGuard.allows(action(target: root), current: now(root.at, "Run that?")))
+        #expect(!ActionGuard.allows(action(target: root), current: now(root.at, record: "claude")))
+        #expect(!ActionGuard.allows(action(target: root), current: now(root.at, state: "working")))
+        // A working agent has no report, so nothing names its root record.
+        #expect(!ActionGuard.allowsWhileWorking(action(.interrupt, target: root), current: now(root.at, state: "working")))
     }
 
     @Test func theFingerprintIsStableAndTellsWaitsApart() {
@@ -192,7 +213,10 @@ import Testing
         #expect(target.fp == ActionGuard.fingerprint(state: "blocked", kind: agent.why, message: agent.msg))
         var loose = agent
         loose.record = ""
+        loose.at = nil
         #expect(WatchAction.Target(server: "s", agent: loose) == nil)
+        loose.at = "2026-12-26T10:00:00Z"
+        #expect(WatchAction.Target(server: "s", agent: loose)?.record == "")
         var old = agent
         old.fp = nil
         #expect(WatchAction.Target(server: "s", agent: old) == nil)

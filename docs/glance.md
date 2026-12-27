@@ -388,8 +388,9 @@ phone:  WCSessionLink ─▶ GlanceBridge ─▶ GlanceActions: read the status 
   answers (`Target`: the server's id, session, pane, the status record's id, the wait's
   fingerprint, and its newest report). The fingerprint (`ActionGuard.fingerprint`, the
   snapshot's optional `fp`) is a hash of the record's state, kind and whole message, written by
-  the phone from the record as the server gave it. A row offers actions only when it is current and has a record id and a
-  fingerprint.
+  the phone from the record as the server gave it. A row offers actions only when it is current and has a
+  fingerprint, and a record id or, for the pane's root record, whose id is empty, a report.
+  An empty id alone tells no two waits apart.
 - **The report** (`at`, optional, in the snapshot and the `Target`) tells the same words asked
   twice apart. It is the record's `updated_at`, the time Rex took the report, as the server wrote
   it. It is a name: it is only compared for being the same text, never read as a time or held
