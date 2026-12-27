@@ -65,7 +65,7 @@ struct DraftStoreTests {
         let second = await relaunched(), review = second.slots.slot(for: key).review
         #expect(review.comments(place) == first.slots.slot(for: key).review.comments(place) && review.comments(place).count == 1)
         #expect(review.unfinished(place, file: "b")?.entry.comment.text == "Half")
-        #expect(review.recipient == .agent(Self.agent))
+        #expect(review.comments(place).first?.agent == Self.agent && review.unfinished(place, file: "b")?.entry.agent == Self.agent)
         // Its lines are found again in the file as it is now.
         review.refresh(place, file: "a", diff: FileDiff(ChangesModelTests.diff("a", ["+new", " a", "+b", " c"], stamp: "2")))
         #expect(review.comments(place).first?.comment.state == .current && review.comments(place).first?.comment.lines.first?.new == 3)
@@ -74,7 +74,7 @@ struct DraftStoreTests {
         review.write(nil, place, file: "b", agent: nil)
         await second.flush()
         let third = await relaunched().slots.slot(for: key)
-        #expect(third.draft.recipient == Self.agent && third.review.comments(place).isEmpty && third.review.recipient == nil)
+        #expect(third.draft.recipient == Self.agent && third.review.comments(place).isEmpty && third.review.saved == nil)
         #expect(try !onDisk().contains("review"))
     }
 
@@ -94,7 +94,7 @@ struct DraftStoreTests {
         #expect(try !onDisk().contains("review"))
     }
 
-    /// Written before the disk was read, for another agent: both stay, and are for nobody.
+    /// Written before the disk was read, for another agent: both stay, each for its own.
     @Test func commentsWrittenBeforeTheReadKeepBoth() async throws {
         defer { clean() }
         let first = await relaunched()
@@ -105,7 +105,8 @@ struct DraftStoreTests {
         second.load()
         await second.flush()
         #expect(review.comments(place).map(\.comment.text).sorted() == ["Half", "Why?", "Why?"])
-        #expect(review.unfinished(place, file: "b") != nil && review.recipient == .nobody)
+        #expect(review.unfinished(place, file: "b")?.entry.agent?.pid == 8)
+        #expect(review.comments(place).compactMap(\.agent?.pid).sorted() == [7, 7, 8])
     }
 
     /// An item handed over during a launch, before the drafts were read, waits for them: it goes

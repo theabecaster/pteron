@@ -181,7 +181,7 @@ final class ChangesModel {
     var reachesAgent: Bool { agentToReach != nil }
 
     private var agentToReach: FrontProgram? {
-        guard let now = facts().agent, review.recipient == .agent(now) else { return nil }
+        guard let now = facts().agent, comments.allSatisfy({ !$0.comment.isSent || $0.agent == now }) else { return nil }
         return now
     }
 
@@ -203,8 +203,17 @@ final class ChangesModel {
     }
 
     /// A change of a comment that isn't saved: neither text of it goes before the person decides.
+    /// Where its file is no longer in the list, nobody can get to it: the change is saved, and the
+    /// comment waits under "Changed Lines", as its lines are gone.
     private func hasOpenEdit() -> Bool {
-        guard let place, let open = review.openEdits(place).first else { return false }
+        guard let place, let list else { return false }
+        let listed = Set(list.files.filter(\.canOpen).map { ChangedFile.key($0.path) })
+        if list.next == nil {
+            for open in review.openEdits(place) where !listed.contains(ChangedFile.key(open.entry.file.path)) && !open.isBlank {
+                review.finish(place, file: open.entry.file.path)
+            }
+        }
+        guard let open = review.openEdits(place).first(where: { listed.contains(ChangedFile.key($0.entry.file.path)) }) else { return false }
         say("Save or cancel your change to the comment on \(ChangesCopy.name(DirPath.name(open.entry.file.path))) first.")
         return true
     }

@@ -23,6 +23,9 @@ final class ChangesReview {
         var comment: ReviewComment
         /// To ask for the file again.
         var file: ChangedFile
+        /// The agent in the pane when its first words were written: it goes to no other. Nil when
+        /// none was there, or it wasn't known: then it can only be copied.
+        var agent: FrontProgram?
         var id: UUID { comment.id }
     }
 
@@ -34,18 +37,6 @@ final class ChangesReview {
         var isBlank: Bool { entry.comment.text.allSatisfy(\.isWhitespace) }
     }
 
-    /// Whom the comments are for: the agent in the pane when the first of them was written. They go
-    /// to no other.
-    enum Recipient: Equatable, Codable, Sendable {
-        case agent(FrontProgram)
-        /// None was there, or it wasn't known: they can only be copied.
-        case nobody
-
-        init(_ agent: FrontProgram?) { self = agent.map(Recipient.agent) ?? .nobody }
-    }
-
-    /// Nil while there is no comment.
-    private(set) var recipient: Recipient?
     private var entries: [Place: [Entry]] = [:]
     private var unfinished: [Place: [Data: Unfinished]] = [:]
     /// When the person last changed a comment.
@@ -79,8 +70,10 @@ final class ChangesReview {
 
     /// `agent`: the one in the pane now, if that is known.
     func write(_ new: Unfinished?, _ place: Place, file path: String, agent: FrontProgram?) {
+        var new = new
+        if new?.isNew == true, unfinished(place, file: path)?.isBlank != false { new?.entry.agent = agent }
         unfinished[place, default: [:]][ChangedFile.key(path)] = new
-        touched(agent)
+        touched()
     }
 
     /// The comment being written joins the others.
@@ -88,7 +81,7 @@ final class ChangesReview {
         guard let done = unfinished(place, file: path), !done.isBlank else { return }
         unfinished[place]?[ChangedFile.key(path)] = nil
         join(done, place)
-        touched(nil)
+        touched()
     }
 
     private func join(_ done: Unfinished, _ place: Place) {
@@ -103,14 +96,14 @@ final class ChangesReview {
     func remove(_ ids: Set<UUID>) {
         for place in entries.keys { entries[place]?.removeAll { ids.contains($0.id) } }
         for place in unfinished.keys { unfinished[place] = unfinished[place]?.filter { !ids.contains($0.value.entry.id) } }
-        touched(nil)
+        touched()
     }
 
     func keep(_ id: UUID) {
         for place in entries.keys {
             if let i = entries[place]?.firstIndex(where: { $0.id == id }) { entries[place]?[i].comment.keep() }
         }
-        touched(nil)
+        touched()
     }
 
     /// A file was read again: its comments move with their lines, or are marked. `diff` nil: it has
@@ -127,17 +120,10 @@ final class ChangesReview {
         changed?()
     }
 
-    /// The person changed something. The first text says whom the comments are for, the last one
-    /// that goes takes that along.
-    private func touched(_ agent: FrontProgram?) {
-        if isEmpty { recipient = nil } else if recipient == nil { recipient = Recipient(agent) }
+    /// The person changed something.
+    private func touched() {
         edited = Date()
         changed?()
-    }
-
-    /// Nothing is written: lines that are only selected are no comment.
-    private var isEmpty: Bool {
-        entries.values.allSatisfy(\.isEmpty) && unfinished.values.allSatisfy { $0.values.allSatisfy { $0.isNew && $0.isBlank } }
     }
 
     // MARK: On disk
@@ -151,24 +137,20 @@ final class ChangesReview {
         }
 
         var parts: [Part]
-        var recipient: Recipient
         var edited: Date
     }
 
-    /// Nil when there is nothing to keep.
+    /// Nil when there is nothing to keep: lines that are only selected are no comment.
     var saved: Saved? {
-        guard !isEmpty, let recipient else { return nil }
         let parts = Set(entries.keys).union(unfinished.keys).map { place in
             Saved.Part(place: place, entries: entries[place] ?? [],
                        unfinished: (unfinished[place] ?? [:]).values.filter { !($0.isNew && $0.isBlank) })
-        }
-        return Saved(parts: parts.filter { !$0.entries.isEmpty || !$0.unfinished.isEmpty }, recipient: recipient, edited: edited)
+        }.filter { !$0.entries.isEmpty || !$0.unfinished.isEmpty }
+        return parts.isEmpty ? nil : Saved(parts: parts, edited: edited)
     }
 
-    /// The review read from disk joins what was written meanwhile. Where they are not for the same
-    /// agent, nobody knows whose they are now.
+    /// The review read from disk joins what was written meanwhile.
     func restore(_ saved: Saved) {
-        recipient = isEmpty || recipient == saved.recipient ? saved.recipient : .nobody
         edited = max(edited, saved.edited)
         for part in saved.parts {
             entries[part.place, default: []] += part.entries

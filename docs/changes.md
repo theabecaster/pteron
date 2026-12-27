@@ -64,7 +64,7 @@ repository's file of the same name. A list page that doesn't follow the one befo
   comparison. They outlive the sheet, the pane's view and the app, a half-written one too: they are
   on disk with the pane's drafts, under the same rules ([architecture.md](architecture.md), Drafts).
 - A saved comment whose text is being changed holds the hand-over back until the change is saved or
-  cancelled. A comment that goes, into Compose or by Delete, takes an open change of it along.
+  cancelled; if its file left the list, the change is saved and the comment marked. A comment that goes, into Compose or by Delete, takes an open change of it along.
 - **After the file changed** a comment moves only when its lines and up to three around them are in
   the new diff once, unchanged, and were there once when it was made (`ReviewComment.refreshed`).
   Anything less marks it changed: it stays out of the message until the user keeps it, under "Lines
@@ -75,10 +75,10 @@ lines turn out to have changed, nothing goes. Then `ReviewMessage` writes the te
 adds it to the end of the pane's draft, and only once the draft holds it do the comments go and does
 Compose open.
 
-**To one agent only.** The comments are for the agent that was in front when the first one was
-written (`ChangesReview.Recipient`; `FrontProgram.agent`: its process, known by its name or by a
-status record with that process and name as its owner). When none was, or it wasn't known, they are
-for nobody and can only be copied. They go into Compose only while that agent is in front. The draft
+**To one agent only.** A comment is for the agent that was in front when its first words were written
+(`ChangesReview.Entry.agent`; `FrontProgram.agent`: its process, known by its name or by a status
+record with that process and name as its owner). When none was, or it wasn't known, it is for nobody
+and can only be copied. Comments go into Compose only when all of them are for the agent in front. The draft
 keeps it (`ComposeDraft.recipient`), and Send checks it before any question, after it, and again in
 the turn each write of the message leaves ([terminal.md](terminal.md), Compose, One program): with
 another program in front, or when that isn't known, nothing is sent and the draft stays. Without the

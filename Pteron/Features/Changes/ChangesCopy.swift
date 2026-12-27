@@ -36,12 +36,11 @@ enum ChangesCopy {
 
     /// Why the comments can't go to the agent in the pane now. Nil when they can, or when there is
     /// no agent and never was one.
-    static func onlyCopied(_ recipient: ChangesReview.Recipient?, now: FrontProgram?) -> String? {
-        switch recipient {
-        case .agent(let agent)?: agent == now ? nil : agentGone
-        case .nobody?: now == nil ? nil : "These comments weren't written for the agent here now, so you can only copy them."
-        case nil: nil
-        }
+    static func onlyCopied(_ comments: [ChangesReview.Entry], now: FrontProgram?) -> String? {
+        let others = comments.filter { $0.agent != now }
+        if others.isEmpty { return nil }
+        if others.count == comments.count, others.allSatisfy({ $0.agent != nil }) { return agentGone }
+        return "Not all of these comments were written for the agent here now, so you can only copy them."
     }
 
     /// "Lines 4–6", by the numbers the message has.

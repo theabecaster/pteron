@@ -342,18 +342,25 @@ struct ChangesModelTests {
         beacon.agent = nil
         comment(m, 2...2, "Why?")
         beacon.agent = agent
-        #expect(!m.reachesAgent && ChangesCopy.onlyCopied(m.review.recipient, now: agent) != nil)
+        #expect(!m.reachesAgent && ChangesCopy.onlyCopied(m.comments, now: agent) != nil && ChangesCopy.onlyCopied(m.comments, now: nil) == nil)
         m.handOver()
         try await beacon.diff(Self.diff("a"))
         #expect(await Hosted.settle { copied == 1 })
-        // The next review is for whoever is there when it starts, not when it is saved.
+        // The next one is for whoever is there when it starts, not when it is saved.
         m.review.remove(Set(m.comments.map(\.id)))
         m.select(2...2)
-        #expect(m.review.recipient == nil, "lines alone are no comment")
+        #expect(m.review.saved == nil, "lines alone are no comment")
         m.write("Again")
-        beacon.agent = FrontProgram(pid: 8, name: "codex")
+        let codex = FrontProgram(pid: 8, name: "codex")
+        beacon.agent = codex
+        m.write("Again.")
         m.finishComment()
-        #expect(m.review.recipient == agent.map(ChangesReview.Recipient.agent) && !m.reachesAgent)
+        #expect(m.comments.map(\.agent) == [agent] && !m.reachesAgent && ChangesCopy.onlyCopied(m.comments, now: codex) == ChangesCopy.agentGone)
+        // One for each of two agents: neither gets the other's.
+        comment(m, 3...3, "For codex.")
+        #expect(!m.reachesAgent && ChangesCopy.onlyCopied(m.comments, now: codex) != nil)
+        beacon.agent = agent
+        #expect(!m.reachesAgent)
     }
 
     /// A saved comment that is being changed: neither text goes before the person decides, and
@@ -400,7 +407,26 @@ struct ChangesModelTests {
         m.write("Fifth.")
         m.review.remove([last])
         m.finishComment()
-        #expect(m.comments.isEmpty && m.unfinished == nil && m.review.recipient == nil)
+        #expect(m.comments.isEmpty && m.unfinished == nil && m.review.saved == nil)
+    }
+
+    /// The file with the open change left the list: nobody can get to that change, so it is kept as
+    /// the comment's text, and the comment is marked.
+    @Test func anOpenChangeInAFileThatIsGoneIsMarked() async throws {
+        let (m, beacon) = try await loaded(["a"])
+        try await open(m, beacon, "a")
+        comment(m, 2...2, "First.")
+        m.edit(try #require(m.comments.first).id)
+        m.write("Second.")
+        m.closeFile()
+        m.load()
+        try await beacon.list(Self.list([]))
+        #expect(await Hosted.settle { m.list?.total == 0 })
+        m.handOver()
+        try await beacon.fail(FileDiff.action, "gone")
+        #expect(await Hosted.settle { m.showsChanged })
+        #expect(m.comments.map(\.comment.text) == ["Second."] && m.comments.first?.comment.isSent == false)
+        try await beacon.list(Self.list([]))
     }
 
     @Test func aFileThatIsGoneAtTheHandOverSaysSo() async throws {

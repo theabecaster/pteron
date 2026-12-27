@@ -61,7 +61,7 @@ struct ReviewBar: View {
                     }
                     .frame(minHeight: 32)
                 }
-                if facts.agentKnown, let why = ChangesCopy.onlyCopied(model.review.recipient, now: facts.agent) {
+                if facts.agentKnown, let why = ChangesCopy.onlyCopied(comments.filter(\.comment.isSent), now: facts.agent) {
                     Text(why).font(.footnote).foregroundStyle(theme.chrome.secondary)
                 }
                 if going > 0 {
