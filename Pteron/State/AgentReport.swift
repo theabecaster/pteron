@@ -63,8 +63,9 @@ enum RowAction {
         guard let sid = server.session(holding: block) else { return .refused }
         if let only, server.sessions.first(where: { $0.id == sid })?.label != only { return .refused }
         guard server.newestReport(block) == report else { return .refused }
-        if onScreen, server.control.stream(block: block) == nil { return .unsent }
-        return nil
+        guard let stream = server.control.stream(block: block) else { return onScreen ? .unsent : nil }
+        // Also when its turn in the queue comes: the fence may have gone up since.
+        return stream.isFenced ? .unsent : nil
     }
 
     /// What to say of how it ended. Nil when it was typed: the row shows what comes of it.
