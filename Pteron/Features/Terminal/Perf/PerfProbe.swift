@@ -15,7 +15,7 @@ struct PerfReplayInfo: Sendable {
     /// The mirror-mode zoom the grid got. 1 means the terminal is drawn 1:1, as in fit mode.
     var zoom: Double
     var fontSize: Double
-    /// The font the panes really had: Meslo where the one asked for wasn't found.
+    /// The font the panes had.
     var font: String
     var delay: Double
 }

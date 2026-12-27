@@ -439,8 +439,9 @@ scripts/bench/run.sh <simulator id> --fresh --runs 3 [--live zz-bench]
   scenarios that ran are checked).
 - `--args "-terminalFont Menlo-Regular"` adds launch arguments to every replay run: the same
   scenarios and budgets in another font. Those results have a folder of their own beside `results`
-  (`scripts/bench/test-run.sh` checks that), and every result names the font the panes really had
-  (`replay.font`). Compared once (2026-12-27, m6desk, load 4 to 6, medians of 3), Menlo beside
+  (`scripts/bench/test-run.sh` checks that), and every result names the font the panes had
+  (`replay.font`). A run whose font isn't there fails; it never measures Meslo for it.
+  Compared once (2026-12-27, m6desk, load 4 to 6, medians of 3), Menlo beside
   Meslo: `unicode` drawn 34 and 47.5 ms, main busy 6.3 and 6.8 ms, idle 28.8 and 28.4 MB; `claude`
   main busy 86.1 ms in both, idle 26.7 and 25.8 MB. Every budget held in both.
 - The app is terminated after each run and when the script ends or is interrupted.

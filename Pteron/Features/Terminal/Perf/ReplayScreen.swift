@@ -39,6 +39,8 @@ struct ReplayConfig {
     var fontSize: Double
     /// The font the panes would have, found before the pane is made: nothing of it is measured.
     var face: TerminalFace?
+    /// The font the run was to use and can't: nothing is replayed, or Meslo would be measured for it.
+    var missingFont: String?
 
     /// The run's replay, or nil without `-replay <file>`.
     @MainActor static let current = ReplayConfig(defaults: .standard, fontSize: Prefs.shared.fontSize, font: Prefs.shared.terminalFont)
@@ -53,7 +55,9 @@ struct ReplayConfig {
         rate = ReplayRate(argument: d.string(forKey: "replayRate")) ?? .recorded
         delay = d.object(forKey: "replayDelay") != nil ? max(0, d.double(forKey: "replayDelay")) : 1
         fontSize = d.double(forKey: "replayFontSize") > 0 ? d.double(forKey: "replayFontSize") : defaultSize
-        if let font, case .ready(let found) = TerminalFace.find(font) { face = found }
+        if let font {
+            if case .ready(let found) = TerminalFace.find(font) { face = found } else { missingFont = font.regular }
+        }
     }
 }
 
@@ -94,6 +98,10 @@ final class ReplayView: UIView {
     }
 
     private func open(in area: CGRect) {
+        if let font = config.missingFont {
+            fail("replay: no fixed-width font named \(font) here")
+            return
+        }
         guard let file = FileManager.default.contents(atPath: config.path) else {
             fail("replay: can't read \(config.path)")
             return

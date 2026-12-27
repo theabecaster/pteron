@@ -331,6 +331,25 @@ final class TerminalFontsTests: XCTestCase {
         }
     }
 
+    /// The benchmark never measures Meslo for the font it was told to use.
+    func testAReplayWithoutItsFontStops() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("replay-\(UUID().uuidString).vt")
+        try Data("hello".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let d = try defaults()
+        d.set(file.path, forKey: "replay")
+        XCTAssertNil(ReplayConfig(defaults: d, fontSize: 11)?.missingFont)
+        XCTAssertNil(ReplayConfig(defaults: d, fontSize: 11, font: menlo)?.missingFont)
+        let none = FontChoice(family: "No Such Font", regular: "NoSuchFont-Regular")
+        let view = ReplayView(config: try XCTUnwrap(ReplayConfig(defaults: d, fontSize: 11, font: none)))
+        view.frame = window.bounds
+        window.addSubview(view)
+        view.layoutIfNeeded()
+        XCTAssertNil(view.host)
+        XCTAssertEqual(view.subviews.compactMap { ($0 as? UILabel)?.text }, ["replay: no fixed-width font named NoSuchFont-Regular here"])
+        view.removeFromSuperview()
+    }
+
     /// Going back to Pteron's font while iOS is asked for the other one stays.
     func testUseOwnWhileAskingStays() async throws {
         let p = try prefs(menlo), fonts = Fonts()
