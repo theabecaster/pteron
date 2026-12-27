@@ -89,7 +89,12 @@ pub struct Welcome {
     pub client_id: Option<String>,
     pub reconnect_token: Option<String>,
     pub resumed: bool,
+    /// The largest message the server takes, in bytes. It closes the connection on a larger one.
+    pub max_message: usize,
 }
+
+/// The least a server's message limit can be, and what is taken for one that names none.
+const LEAST_MESSAGE: usize = 64 * 1024;
 
 /// Connects, upgrades, says hello and waits for the welcome.
 pub async fn open(ep: &Endpoint, me: &Identity, reconnect_token: Option<&str>) -> Result<(Ws, Welcome), String> {
@@ -153,6 +158,7 @@ pub async fn open(ep: &Endpoint, me: &Identity, reconnect_token: Option<&str>) -
                 client_id: c.and_then(|c| c.str("id")).map(String::from),
                 reconnect_token: c.and_then(|c| c.str("reconnect_token")).map(String::from),
                 resumed: c.and_then(|c| c.bool("resumed")).unwrap_or(false),
+                max_message: v.obj("limits").and_then(|l| l.int("max_message_bytes")).and_then(|n| usize::try_from(n).ok()).unwrap_or(LEAST_MESSAGE),
             },
         ));
     }
@@ -164,6 +170,7 @@ struct Live {
     out: mpsc::UnboundedSender<Message>,
     pending: HashMap<String, Reply>,
     next_id: u64,
+    max_message: usize,
 }
 
 /// The call side of one server connection. Survives reconnects; calls fail while it's down.
@@ -175,6 +182,11 @@ pub struct Conn {
 impl Conn {
     pub fn is_connected(&self) -> bool {
         self.live.lock().unwrap().is_some()
+    }
+
+    /// The largest message the connected server takes.
+    pub fn max_message(&self) -> usize {
+        self.live.lock().unwrap().as_ref().map_or(LEAST_MESSAGE, |l| l.max_message)
     }
 
     pub async fn call(&self, method: &str, payload: Value) -> Result<Value, RexError> {
@@ -211,11 +223,12 @@ impl Conn {
         }
     }
 
-    /// Takes over an open connection: calls go out on it from now on.
-    pub fn attach(&self, ws: Ws) -> Attached {
+    /// Takes over an open connection: calls go out on it from now on. `max_message` is the
+    /// welcome's.
+    pub fn attach(&self, ws: Ws, max_message: usize) -> Attached {
         let (mut sink, stream) = ws.split();
         let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
-        *self.live.lock().unwrap() = Some(Live { out: tx, pending: HashMap::new(), next_id: 0 });
+        *self.live.lock().unwrap() = Some(Live { out: tx, pending: HashMap::new(), next_id: 0, max_message });
         let writer = tokio::spawn(async move {
             while let Some(m) = rx.recv().await {
                 let closing = matches!(m, Message::Close(_));

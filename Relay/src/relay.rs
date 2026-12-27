@@ -581,7 +581,7 @@ impl Relay {
                                 st.connection += 1;
                                 st.connection
                             };
-                            let attached = s.conn.attach(ws);
+                            let attached = s.conn.attach(ws, welcome.max_message);
                             let (relay, srv) = (self.clone(), s.clone());
                             tokio::spawn(async move {
                                 match relay.set_up(&srv).await {

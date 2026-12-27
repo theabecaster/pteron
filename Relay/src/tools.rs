@@ -69,6 +69,66 @@ pub async fn printed(mut command: tokio::process::Command, limit: usize, wait: s
     Some(bytes)
 }
 
+/// How a program that ran to its end left (`ran`).
+pub struct Ran {
+    /// It ended with status 0.
+    pub ok: bool,
+    /// The first `ERRORS` bytes of what it wrote to its errors.
+    pub errors: String,
+}
+
+/// How much of a program's errors `ran` keeps. The rest is read and dropped.
+const ERRORS: usize = 4096;
+
+/// Why `ran` has no `Ran`.
+#[derive(Debug)]
+pub enum Fault {
+    /// It could not be started.
+    Start(std::io::Error),
+    /// `take` had enough, or the program could not be read. It is stopped.
+    Stopped,
+}
+
+/// Runs `command` to its end and hands what it prints to `take`, piece by piece, until `take`
+/// returns false. `input` is all it can read; without it its input is closed. There is no time
+/// limit here: a caller that has one drops this future, which stops the program.
+pub async fn ran(mut command: tokio::process::Command, input: Option<&[u8]>, take: &mut (dyn FnMut(&[u8]) -> bool + Send)) -> Result<Ran, Fault> {
+    use std::process::Stdio;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let stdin = if input.is_some() { Stdio::piped() } else { Stdio::null() };
+    let mut child = command.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).spawn().map_err(Fault::Start)?;
+    let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    let (Some(mut stdout), Some(mut stderr)) = (stdout, stderr) else { return Err(Fault::Stopped) };
+    // All three at once: a program waits when one of its pipes is full.
+    let write = async {
+        if let (Some(mut to), Some(input)) = (stdin, input) {
+            // A program that ends without reading it all says so with its status.
+            let _ = to.write_all(input).await;
+        }
+        Ok(())
+    };
+    let read = async {
+        let mut piece = vec![0; 32 * 1024];
+        loop {
+            match stdout.read(&mut piece).await {
+                Ok(0) => return Ok(()),
+                Ok(n) if take(&piece[..n]) => {}
+                _ => return Err(Fault::Stopped),
+            }
+        }
+    };
+    let complain = async {
+        let (mut kept, mut piece) = (vec![], [0; 1024]);
+        while let Ok(n @ 1..) = stderr.read(&mut piece).await {
+            kept.extend_from_slice(&piece[..n.min(ERRORS - kept.len())]);
+        }
+        Ok(kept)
+    };
+    let ((), (), errors) = tokio::try_join!(write, read, complain)?;
+    let status = child.wait().await.map_err(|_| Fault::Stopped)?;
+    Ok(Ran { ok: status.success(), errors: String::from_utf8_lossy(&errors).into_owned() })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,6 +203,26 @@ mod tests {
         assert_eq!(printed(sh("while :; do printf xxxxxxxxxxxxxxxx; done"), 4096, long).await, None);
         assert_eq!(printed(sh("sleep 30"), 64, Duration::from_millis(200)).await, None);
         assert!(began.elapsed() < Duration::from_secs(10));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_program_that_ran_gives_its_status_its_errors_and_all_it_printed() {
+        let sh = |script: &str| {
+            let mut c = async_command("sh").unwrap();
+            c.args(["-c", script]);
+            c
+        };
+        // More than a pipe holds, both ways at once.
+        let input = vec![b'x'; 300_000];
+        let mut out = 0;
+        let r = ran(sh("cat; printf no >&2; exit 3"), Some(&input), &mut |b| { out += b.len(); true }).await.unwrap();
+        assert_eq!((r.ok, r.errors.as_str(), out), (false, "no", input.len()));
+        // More errors than are kept don't hold it up, and without input it reads none.
+        let r = ran(sh("cat; head -c 200000 /dev/zero >&2"), None, &mut |_| true).await.unwrap();
+        assert_eq!((r.ok, r.errors.len()), (true, ERRORS));
+        assert!(matches!(ran(sh("while :; do printf xxxx; done"), None, &mut |_| false).await, Err(Fault::Stopped)));
+        assert!(matches!(ran(async_command("/no/such/program").unwrap(), None, &mut |_| true).await, Err(Fault::Start(_))));
     }
 
     /// Reads the crate's own source: `tools.rs` is the one file that makes a command, so no
