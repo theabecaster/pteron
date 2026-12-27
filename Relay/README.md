@@ -1194,7 +1194,7 @@ anyone else gets `false`. A `token` argument is ignored; alone it removes nothin
  "os": "macOS 15.5", "devices": 2, "other_phones": 1, "last_push_at": 1794950000, "paused": false,
  "share_possible": true, "changes_possible": true, "private": false,
  "keep_awake": {"can": true, "on": true, "holding": true, "why": "working"}, "load": {"busy": false},
- "agents": {"allowed": ["answers"], "answers": ["claude", "codex", "pi"]}}
+ "agents": {"allowed": ["answers"], "answers": ["claude-code", "claude", "codex", "pi"]}}
 ```
 
 `latest_version`, `min_version` and `checked_at` are null until Beacon has checked.
@@ -1239,8 +1239,9 @@ A Beacon that does not send the field can't read changes. Nothing is run to find
 nothing about a pane. It is false on Windows, where the tests of step 10 have not run yet.
 
 `agents` is what the caller's phone was allowed (step 12), and the agents whose answers this
-Beacon can read through this Rex server, by the `app` of their status records. An agent that is not
-listed is not supported. The list follows the server: one below API revision 24 can't say which
+Beacon can read through this Rex server, by every name that the `app` of their status records may
+have: a phone looks the record's own name up in it, whole. An agent that is not listed is not
+supported. The list follows the server: one below API revision 24 can't say which
 session an agent has open, so only an agent that names it itself (Qwen Code, on Linux) is left, or
 none. After Rex is updated the next status has the others. The field is there only for a registered
 phone, through a Rex server of this computer.
@@ -1991,8 +1992,10 @@ its end, `revoke_agents` or another phone's `forget` that comes while Beacon loo
   `working` and `blocked`. Otherwise the turn may have begun long before.
 - The process that Rex names for the record is this user's and runs in that pane on this computer.
 - That process says which session it has open: in its resume record (OSC 7577,
-  `program_resume_records`, API revision 24; one that Rex only worked out does not count), or Qwen
-  Code in the file `<session>.runtime.json`, which has to name the process by its id and its start.
+  `program_resume_records`, API revision 24; one that Rex only worked out does not count), or in a
+  note of its own that names the process by its id and its start: Qwen Code's
+  `<session>.runtime.json`, and on Linux Claude Code's `~/.claude/sessions/<pid>.json` where Rex has
+  no record of that process.
 - The process (its id and its start as the system keeps it), its session and the session's file are
   taken down when the turn begins. They are the same when it ends, and before
   and after the file is read. The file may be missing when the turn begins: an agent makes it with
@@ -2021,13 +2024,25 @@ before its connection to Rex did: the next whole turn has one, once Beacon has h
 
 | Agent | `app` | Its files | Systems |
 |---|---|---|---|
-| Claude Code | `claude` | `~/.claude/projects/*/<session>.jsonl` | all |
+| Claude Code | `claude-code`, `claude` | `~/.claude/projects/*/<session>.jsonl` | all; macOS and Windows only with Rex's hook |
 | Codex | `codex` | `~/.codex/sessions/*/*/*/rollout-*-<session>.jsonl` | macOS, Linux (it tells Rex of no session on Windows) |
 | Pi | `pi` | `~/.pi/agent/sessions/*/*_<session>.jsonl` | all |
 | Qwen Code | `qwen-code` | `~/.qwen/projects/*/chats/<session>.jsonl` | Linux (elsewhere its note leaves out when the process started, so an earlier one with the same id can't be ruled out) |
 
-Codex tells Rex of a new session only once the first message is saved, so the first turn of one has
-no answer. An agent with its folder elsewhere (`CLAUDE_CONFIG_DIR`, `CODEX_HOME` and the like) gets
+Claude Code tells Rex nothing of its session. A hook does, which `rex skill setup` writes into its
+settings. Without it there is only Claude Code's own note, and only Linux's is known to say when the
+process started, so on macOS and Windows there is no answer then.
+
+Codex tells Rex of a new session at the end of its first turn, and Pi once the model's first reply is
+there. So the first turn of a new session has no answer, also after `/new`; that of a resumed one
+has. With full access (`sandbox_mode = "danger-full-access"`, or `--yolo`) Codex 0.180.0 tells Rex
+of no session at all, so it has no answers.
+
+`fixtures/records.json` has what one real release of each agent told Rex and wrote in a turn with a
+tool call, on Linux: all names, fields and rows, no texts. The tests read it. Record it again when an
+agent changes its form.
+
+An agent with its folder elsewhere (`CLAUDE_CONFIG_DIR`, `CODEX_HOME` and the like) gets
 `not_available`. The formats of Codex, Pi and Qwen Code are in their source. Claude Code's is not
 documented, so an update of it may end its answers until Beacon follows. OpenCode tells of a
 finished turn only with an experiment switched on, Crush keeps its sessions in a database, and the

@@ -41,6 +41,9 @@ const CLAUDE_NOTES: [&str; 17] = [
     "cost-state",
     "atis-latch",
 ];
+/// What it notes of its requests to the model: which way they go, what is in one, and the tools it
+/// has used. The conversation has rows of its own beside them.
+const CLAUDE_REQUESTS: [&str; 5] = ["api-request-route", "api-request-shape", "api-request-blob", "api-request", "tools-used"];
 
 /// The end of a session's file, as whole lines.
 pub struct Tail {
@@ -109,9 +112,12 @@ impl Tail {
         for (n, row) in self.rows().enumerate() {
             let row = row?;
             let kind = row.str("type")?;
-            if CLAUDE_NOTES.contains(&kind) {
+            let is_request = CLAUDE_REQUESTS.contains(&kind);
+            if is_request || CLAUDE_NOTES.contains(&kind) {
                 // Rows of the conversation, a helper's, or a session taken back to an earlier turn.
-                if ["uuid", "parentUuid", "message", "agentId", "isSidechain", "explicit", "rewound"].iter().any(|k| row.get(k).is_some()) {
+                let foreign = ["uuid", "parentUuid", "agentId", "isSidechain", "explicit", "rewound"].iter().any(|k| row.get(k).is_some());
+                // A request's row may hold a message that was sent.
+                if foreign || (!is_request && row.get("message").is_some()) {
                     return None;
                 }
                 continue;
@@ -231,11 +237,15 @@ fn finish(answer: Option<(String, f64)>, mut parts: Vec<String>) -> Option<Answe
 }
 
 /// Whether a row of Claude Code's conversation only tells how the turn ended: how long it took,
-/// and what the hooks at its end did.
+/// what the hooks at its end did, and the instructions the model was given.
 fn after_the_end(row: &Value, kind: &str) -> bool {
     match kind {
         "system" => ["turn_duration", "stop_hook_summary"].contains(&row.str("subtype").unwrap_or("")),
-        "attachment" => row.obj("attachment").is_some_and(|a| a.str("type") == Some("hook_success") && a.str("hookEvent") == Some("Stop")),
+        "attachment" => row.obj("attachment").is_some_and(|a| match a.str("type") {
+            // One that failed changes nothing. One that sends the agent on has another type.
+            Some("hook_success" | "hook_non_blocking_error" | "hook_system_message") => a.str("hookEvent") == Some("Stop"),
+            kind => kind == Some("prompt_snapshot"),
+        }),
         _ => false,
     }
 }
@@ -310,10 +320,14 @@ pub mod tests {
                 claude("user", 3.0, json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "secret"}]})),
                 claude_says("m2", 8.9, json!({"type": "thinking", "thinking": "secret thought", "signature": "secret"}), "end_turn"),
                 claude_says("m2", 9.0, text("The answer"), "end_turn"),
+                claude_tells("attachment", 9.02, json!({"attachment": {"type": "prompt_snapshot", "systemPrompt": ["secret"]}})),
                 claude_tells("attachment", 9.05, json!({"attachment": {"type": "hook_success", "hookEvent": "Stop", "stdout": "secret"}})),
+                claude_tells("attachment", 9.05, json!({"attachment": {"type": "hook_non_blocking_error", "hookEvent": "Stop", "stderr": "secret"}})),
+                claude_tells("attachment", 9.05, json!({"attachment": {"type": "hook_system_message", "hookEvent": "Stop", "content": "secret"}})),
                 claude_tells("system", 9.05, json!({"subtype": "stop_hook_summary"})),
                 claude_tells("system", 9.1, json!({"subtype": "turn_duration", "durationMs": 8000})),
                 json!({"type": "last-prompt", "lastPrompt": "secret", "sessionId": "x"}),
+                json!({"type": "api-request-route", "provider": "some-provider", "credential": "key", "sessionId": "x"}),
             ],
             Agent::Codex => vec![
                 event(1.0, json!({"type": "task_started", "turn_id": "t1"})),
@@ -364,6 +378,10 @@ pub mod tests {
                     vec![json!({"type": "last-prompt", "lastPrompt": "x", "sessionId": "x", "rewound": true})],
                     vec![claude_tells("system", 20.0, json!({"subtype": "something_new"}))],
                     vec![claude_tells("attachment", 20.0, json!({"attachment": {"type": "hook_success", "hookEvent": "SessionStart"}}))],
+                    // A hook that sends the agent on.
+                    vec![claude_tells("attachment", 20.0, json!({"attachment": {"type": "hook_blocking_error", "hookEvent": "Stop"}}))],
+                    vec![json!({"type": "api-request", "sessionId": "x", "agentId": "h"})],
+                    vec![json!({"type": "last-prompt", "sessionId": "x", "message": {}})],
                     vec![json!({"type": "user", "message": {"role": "user", "content": "no id"}})],
                 ]
             }
@@ -417,6 +435,23 @@ pub mod tests {
         for agent in Agent::ALL {
             let found = answer(agent, lines(&turn(agent))).unwrap_or_else(|| panic!("{agent:?}"));
             assert_eq!(found, Answer { text: "The answer".into(), at: seconds_of(&time_of(9.0)).unwrap(), began: (agent == Agent::Codex).then_some(1000.0) }, "{agent:?}");
+        }
+    }
+
+    #[test]
+    fn the_rows_of_real_releases_give_their_turns_answer() {
+        for (agent, name) in crate::agents::tests::RECORDED {
+            let real = crate::agents::recorded(name);
+            let rows = real["rows"].as_array().unwrap();
+            let of = |rows: &[Value]| Tail::of(lines(rows), true).and_then(|t| t.answer(agent, "0a1b2c3d-0000-4000-8000-000000000001"));
+            assert_eq!(of(rows).map(|a| a.text).as_deref(), Some("The answer"), "{name}");
+            // While it is being written there is none, and never the text before the tool call.
+            for n in 0..rows.len() {
+                assert!(of(&rows[..n]).is_none_or(|a| a.text == "The answer"), "{name} {n}");
+            }
+            // Nor once the next turn has begun: again as this one did.
+            let next = [rows.clone(), rows[..rows.len() / 2].to_vec()].concat();
+            assert_eq!(of(&next), None, "{name}");
         }
     }
 

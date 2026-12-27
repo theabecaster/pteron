@@ -1,9 +1,11 @@
 //! Which session an agent in a pane has open, and the file its agent keeps of it.
 //!
-//! Two things say it. Most agents tell Rex the command that brings their session back (OSC 7577,
-//! `program_resume_records`), signed with a token only programs started in that terminal have.
+//! Two things say it. For most agents Rex has the command that brings their session back (OSC 7577,
+//! `program_resume_records`), signed with a token only programs started in that terminal have:
+//! Codex and Pi send it, and for Claude Code a hook that `rex skill setup` installs.
 //! Qwen Code writes a small file beside each open session with its process and, on Linux, the
-//! time that process started. In both cases the process has to be the one Rex names for the
+//! time that process started; so does Claude Code, which counts where that hook is missing
+//! (`claimed`). In all cases the process has to be the one Rex names for the
 //! status report, run here as this user, and descend from the pane's own process (`process`).
 //!
 //! The agents' folders are taken at their usual places. A session somewhere else is not found,
@@ -13,7 +15,7 @@
 
 use super::Agent;
 use crate::idle::Sense;
-use crate::platform::Birth;
+use crate::platform::{Birth, Os, OS};
 use crate::util::Json;
 use serde_json::Value;
 use std::fs::File;
@@ -73,6 +75,11 @@ pub fn resumed(agent: Agent, records: &[Value], owner: (i64, &str)) -> Option<St
     let words: Vec<&str> = words.iter().map(Value::as_str).collect::<Option<_>>()?;
     let id = named(agent, &words)?;
     (is_id(id) && (agent == Agent::Pi || is_uuid(id))).then(|| id.to_string())
+}
+
+/// Whether any resume record of a pane is about the process `pid`.
+pub fn is_told_of(records: &[Value], pid: u32) -> bool {
+    records.iter().any(|r| r.obj("owner").and_then(|o| o.int("pid")) == Some(pid.into()))
 }
 
 /// The session a resume command names. Only the exact forms the agents write.
@@ -270,6 +277,17 @@ pub fn agrees(root: &Path, pid: u32, id: &str) -> bool {
     }
 }
 
+/// The session Claude Code's process has open, by its own note alone. Claude Code tells Rex nothing
+/// of its session: a hook does, which `rex skill setup` puts into its settings, so without that no
+/// resume record is there. On Linux the note has the start of its process, as the system counts it.
+/// Elsewhere it isn't known to say for certain whose it is, so there it gives nothing.
+pub fn claimed(root: &Path, process: &Running) -> Option<Session> {
+    let note = small(&below(root, "sessions").ok()??.join(format!("{}.json", process.pid))).ok()??;
+    let start = process.birth.mark.rsplit_once(':')?.1;
+    let id = note.str("sessionId").filter(|id| is_uuid(id))?;
+    (OS == Os::Linux && note.int("pid") == Some(process.pid.into()) && note.str("procStart") == Some(start)).then(|| Session::new(id.into()))
+}
+
 /// The session Qwen Code's process has open, by the file `<id>.runtime.json` it keeps for other
 /// programs beside the session's own. It takes the old one away when it opens another, and
 /// leaves the last one behind when it ends. None unless exactly one names this process, by its
@@ -325,7 +343,7 @@ mod tests {
 
     #[test]
     fn a_resume_command_names_its_session_in_the_agents_own_form_only() {
-        let named = |agent: Agent, words: Value| resume(agent, &[record(agent.app(), words)]).is_some();
+        let named = |agent: Agent, words: Value| resume(agent, &[record(agent.program(), words)]).is_some();
         for (agent, good) in [
             (Agent::Claude, json!(["claude", "--resume", ID])),
             (Agent::Claude, json!(["/opt/bin/claude", "--resume", ID, "--model", "some-model"])),
@@ -352,6 +370,69 @@ mod tests {
         ] {
             assert!(!named(agent, bad.clone()), "{bad}");
         }
+    }
+
+    #[test]
+    fn real_records_and_notes_name_the_session_of_their_file() {
+        use crate::agents::{recorded, tests::RECORDED};
+        for (agent, name) in RECORDED {
+            let real = recorded(name);
+            let (owner, records) = (&real["status"]["owner"], real["resume"].as_array().unwrap());
+            let (pid, called) = (owner.int("pid").unwrap(), owner.str("name").unwrap());
+            // Qwen Code tells Rex nothing.
+            assert_eq!(resumed(agent, records, (pid, called)).as_deref(), (agent != Agent::Qwen).then_some(ID), "{name}");
+            let home = home(name).canonicalize().unwrap();
+            put(&home, real.str("file").unwrap(), "x");
+            let root = root(agent, &home).unwrap();
+            let mark = match agent {
+                Agent::Claude => format!("boot:{}", real["note"].str("procStart").unwrap()),
+                Agent::Qwen => real["note"].str("proc_start").unwrap().into(),
+                _ => String::new(),
+            };
+            let process = Running { pid: pid.try_into().unwrap(), birth: born(&mark) };
+            let session = match agent {
+                Agent::Claude => {
+                    put(&home, &format!(".claude/sessions/{pid}.json"), &real["note"].to_string());
+                    assert!(agrees(&root, process.pid, ID) && !agrees(&root, process.pid, OTHER));
+                    Session::new(ID.into())
+                }
+                Agent::Qwen => {
+                    let file = Path::new(real.str("file").unwrap()).with_extension("runtime.json");
+                    put(&home, file.to_str().unwrap(), &real["note"].to_string());
+                    noted(&root, &process, soon()).unwrap()
+                }
+                _ => Session::new(ID.into()),
+            };
+            assert_eq!(session.id, ID);
+            assert!(file(agent, &root, &session, soon()).unwrap().is_some(), "{name}");
+            std::fs::remove_dir_all(home).unwrap();
+        }
+    }
+
+    #[test]
+    fn claudes_note_alone_names_the_session_of_a_process_with_its_start() {
+        let home = home("claimed");
+        let real = crate::agents::recorded("claude")["note"].clone();
+        let pid: u32 = real.int("pid").unwrap().try_into().unwrap();
+        let mark = format!("boot:{}", real.str("procStart").unwrap());
+        let process = Running { pid, birth: born(&mark) };
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        let of = |process: &Running| claimed(&root(Agent::Claude, &home).unwrap(), process).map(|s| s.id);
+        assert_eq!(of(&process), None, "no note");
+        put(&home, &format!(".claude/sessions/{pid}.json"), &real.to_string());
+        // Elsewhere the note isn't known to say when its process started.
+        assert_eq!(of(&process).as_deref(), (OS == Os::Linux).then_some(ID));
+        assert_eq!(of(&Running { pid, birth: born("boot:1") }), None, "an earlier process with this id");
+        for (field, bad) in [("procStart", json!(null)), ("pid", json!(pid + 1)), ("sessionId", json!("../x")), ("sessionId", json!(null))] {
+            let mut note = real.clone();
+            note[field] = bad;
+            put(&home, &format!(".claude/sessions/{pid}.json"), &note.to_string());
+            assert_eq!(of(&process), None, "{field}");
+        }
+        std::fs::remove_dir_all(home).unwrap();
+        // It counts only while Rex has nothing of that process.
+        let told = [record("claude", json!(["claude", "--continue"]))];
+        assert!(is_told_of(&told, 500) && !is_told_of(&told, 501) && !is_told_of(&[], 500));
     }
 
     #[test]

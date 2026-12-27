@@ -6631,7 +6631,7 @@ mod tests {
 
         fn news(&self, pane: &str, record: Value) -> Value {
             json!({"type": "session_event", "payload": {"session_id": self.home(pane), "event": {"type": "block_event",
-                "payload": {"block_id": pane, "name": "program_status_changed", "payload": {"id": "claude", "record": record}}}}})
+                "payload": {"block_id": pane, "name": "program_status_changed", "payload": {"id": record.str("id").unwrap_or(""), "record": record}}}}})
         }
 
         /// The pane is in `sid` now, without an event.
@@ -8651,12 +8651,21 @@ mod tests {
 
         /// The session the agent tells Rex to resume.
         fn resumes(&self, id: &str) {
-            *self.rex.resumes.lock().unwrap() =
-                vec![json!({"owner": {"pid": 4242, "name": "2.1.0"}, "program": "claude", "reported_at": precisely(now() - 1000.0), "command": ["claude", "--resume", id]})];
+            let mut record = agents::recorded("claude")["resume"][0].clone();
+            record["owner"]["pid"] = json!(4242);
+            record["command"][2] = json!(id);
+            *self.rex.resumes.lock().unwrap() = vec![record];
+        }
+
+        /// Claude Code's status record as a real one was, but for these.
+        fn record(pid: u32, state: &str, at: f64) -> Value {
+            let mut record = agents::recorded("claude")["status"].clone();
+            (record["state"], record["updated_at"], record["owner"]["pid"]) = (json!(state), json!(precisely(at)), json!(pid));
+            record
         }
 
         fn status(&self, state: &str, at: f64) -> Value {
-            let record = json!({"id": "claude", "state": state, "app": "claude", "updated_at": precisely(at), "owner": {"pid": 4242, "name": "2.1.0"}});
+            let record = Self::record(4242, state, at);
             self.rex.panes.lock().unwrap().insert("block:1".into(), vec![record.clone()]);
             record
         }
@@ -8719,7 +8728,7 @@ mod tests {
         }
 
         fn asks(&self, ended: f64, who: &Requester, key: &grants::testing::Phone) -> Value {
-            let ask = json!({"session": "session:1", "block": "block:1", "record": "claude", "at": precisely(ended)});
+            let ask = json!({"session": "session:1", "block": "block:1", "record": "", "at": precisely(ended)});
             let message = grants::answer_message(&agents::Ask::parse(&ask).unwrap(), grants::Ends { helper: "client:helper", requester: &who.client_id }).unwrap();
             let mut ask = ask;
             ask["signature"] = json!(key.sign(&message));
@@ -8825,7 +8834,7 @@ mod tests {
         for older in [23, 14, -1] {
             replaced(older).await;
             assert_eq!(status().await, json!({"allowed": ["answers"], "answers": agents::supported(older)}));
-            assert!(!status().await["answers"].as_array().unwrap().contains(&json!("claude")));
+            assert!(!status().await["answers"].as_array().unwrap().contains(&json!("claude-code")));
             d.says("idle").await;
             let asked = d.rex.asked("com.superlogical.terminal.program_resume_records");
             let t = d.turn("The second").await;
@@ -8908,7 +8917,7 @@ mod tests {
         let key = grants::testing::Phone::kept(&crate::util::base64_decode(&text("phone_key")).unwrap());
         assert_eq!(json!(key.key()), allow["key"]);
         let ask = |at: f64| {
-            let mut args = json!({"session": "session:1", "block": "block:1", "record": "claude", "at": precisely(at)});
+            let mut args = json!({"session": "session:1", "block": "block:1", "record": "", "at": precisely(at)});
             let ends = grants::Ends { helper: &text("helper"), requester: &me.client_id };
             args["signature"] = json!(key.sign(&grants::answer_message(&agents::Ask::parse(&args).unwrap(), ends).unwrap()));
             args
@@ -8924,7 +8933,7 @@ mod tests {
         assert_eq!(act("last_answer", &json!({})).await, Err(refusal("last_answer", "bad_request")));
         assert_eq!(r.act(s, "last_answer", &ask(second), &stranger).await.0, Err(refusal("last_answer", "not_registered")));
         let mut other = d.status("done", second);
-        other["app"] = json!("aider");
+        other["effective_app"] = json!("aider");
         d.rex.panes.lock().unwrap().insert("block:1".into(), vec![other]);
         assert_eq!(act("last_answer", &ask(second)).await, Err(refusal("last_answer", "not_supported")));
         let (code, message) = agents::Refusal::Busy.words();
@@ -8980,7 +8989,7 @@ mod tests {
 
         // An agent whose answers can't be read.
         let mut record = d.status("done", three);
-        record["app"] = json!("another-agent");
+        record["effective_app"] = json!("another-agent");
         d.rex.panes.lock().unwrap().insert("block:1".into(), vec![record]);
         assert_eq!(d.answer(three).await, "not_supported");
         d.status("done", three);
@@ -9086,7 +9095,7 @@ mod tests {
     async fn an_agent_at_work_since_before_a_phone_was_allowed_leaves_the_turns_beside_it_without_an_answer() {
         let d = Desk::new("beside").await;
         let other = async |state: &str| {
-            d.rex.tell("block:2", json!({"id": "claude", "state": state, "app": "claude", "updated_at": precisely(now()), "owner": {"pid": 4300, "name": "2.1.0"}}));
+            d.rex.tell("block:2", Desk::record(4300, state, now()));
             a_moment().await;
         };
         other("working").await;

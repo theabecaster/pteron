@@ -337,6 +337,12 @@ pub fn blocked_text(kind: Option<&str>) -> &'static str {
 
 /// "claude" -> "Claude". Names that already have capitals are left alone.
 pub fn display_name(s: &str) -> String {
+    // What these call themselves in a status record is a package's name.
+    match s {
+        "claude-code" => return "Claude".into(),
+        "qwen-code" => return "Qwen Code".into(),
+        _ => {}
+    }
     let mut chars = s.chars();
     match chars.next() {
         Some(f) if s == s.to_lowercase() => f.to_uppercase().chain(chars).collect(),
@@ -834,7 +840,10 @@ mod tests {
         assert_eq!(collapse_id(&block(), Some("")), "01a1-b1");
         // FNV-1a of "a" is 0xe40c292c.
         assert_eq!(collapse_id(&block(), Some("a")), "01a1-b1-e40c292c");
-        assert_eq!(display_name("claude"), "Claude");
+        assert_eq!((display_name("claude"), display_name("codex")), ("Claude".into(), "Codex".into()));
+        // As the app has it.
+        assert_eq!(display_name("claude-code"), "Claude");
+        assert_eq!(display_name("qwen-code"), "Qwen Code");
         assert_eq!(display_name("OpenAI"), "OpenAI");
     }
 }
