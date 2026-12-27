@@ -28,7 +28,7 @@ fn these_lines_can_be_asked_for() {
         "pacman -S --noconfirm ripgrep", "pacman -S --noconfirm --needed base-devel gtk2+extra", "pacman -Syu --noconfirm", "pacman --noconfirm -Syu ripgrep",
         "pacman -R --noconfirm nginx", "pacman -Rs --noconfirm nginx",
         "systemctl restart nginx.service", "systemctl start docker.socket", "systemctl enable --now fstrim.timer", "systemctl stop a.service b.service",
-        "systemctl disable --now nginx.service", "systemctl restart systemd-resolved.service", "systemctl reload dbus-org.freedesktop.resolve1.service",
+        "systemctl disable --now nginx.service", "systemctl restart systemd-resolved.service", "systemctl reload snapd.apparmor.service",
     ];
     for line in same {
         assert_eq!(ask(line).unwrap_or_else(|why| panic!("{line}: {why}")).arguments(), words(line), "{line}");
@@ -96,7 +96,8 @@ fn these_lines_are_refused() {
         "systemctl start systemd-reboot", "systemctl start systemd-reboot.service", "systemctl start reboot", "systemctl start systemd-poweroff.service", "systemctl start systemd-halt",
         "systemctl start systemd-kexec", "systemctl start systemd-soft-reboot", "systemctl start systemd-suspend", "systemctl start systemd-hibernate", "systemctl start rescue",
         "systemctl start emergency.service", "systemctl enable debug-shell", "systemctl start debug-shell.service", "systemctl enable debug-shell.socket", "systemctl start initrd-switch-root",
-        "systemctl start systemd-factory-reset-request", "systemctl start system-update-cleanup", "systemctl start console-getty", "systemctl start snapd.system-shutdown.service", "systemctl start plymouth", "systemctl start dnf5-offline-transaction-cleanup", "systemctl start systemd-sysinstall",
+        "systemctl start systemd-factory-reset-request", "systemctl start system-update-cleanup", "systemctl start selinux-autorelabel", "systemctl start friendly-recovery.service", "systemctl start kmscon",
+        "systemctl start dbus-org.freedesktop.sysupdate1", "systemctl start console-getty", "systemctl start snapd.system-shutdown.service", "systemctl start plymouth", "systemctl start dnf5-offline-transaction-cleanup", "systemctl start systemd-sysinstall",
         "systemctl start systemd-storagetm", "systemctl start systemd-sysupdate-reboot.timer", "systemctl start systemd-", "systemctl stop pteron-root.socket", "systemctl restart pteron-root", "systemctl restart pteron-root.service.service",
         "systemctl stop pteron-root-command-1",
     ];

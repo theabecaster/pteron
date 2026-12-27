@@ -338,6 +338,10 @@ fn unit(name: &str) -> Result<String, &'static str> {
     if base.starts_with("pteron-root") {
         return Err("it is what asks");
     }
+    // Second names of units, most of them systemd's own, which would get around the next check.
+    if base.starts_with("dbus-org.") {
+        return Err("it is a second name: use the unit's own");
+    }
     // systemd's own units include some that turn the computer off, open it, install a system or
     // reset it, and each version adds more. So these few are named, and no other is taken.
     // Any ending counts: a socket or a timer starts the service of the same name.
@@ -348,13 +352,14 @@ fn unit(name: &str) -> Result<String, &'static str> {
     if base.strip_prefix("systemd-").is_some_and(|name| !OF_SYSTEMD.contains(&name)) {
         return Err("only a few of systemd's own units are on the list");
     }
-    const REFUSED: [&str; 17] = [
+    const REFUSED: [&str; 19] = [
         "poweroff", "reboot", "halt", "kexec", "shutdown", "suspend", "hibernate", "single", "rescue", "emergency", "debug-shell",
         "console-getty", "getty-static", "plymouth", "secureboot-db", "snapd.system-shutdown", "ua-reboot-cmds",
+        "friendly-recovery", "kmscon",
     ];
-    const REFUSED_FRONTS: [&str; 10] = [
+    const REFUSED_FRONTS: [&str; 11] = [
         "breakpoint-", "dnf-system-upgrade", "dnf5-offline-", "dracut-", "factory-reset", "fwupd-offline-", "initrd-", "packagekit-offline-",
-        "plymouth-", "system-update",
+        "plymouth-", "selinux-autorelabel", "system-update",
     ];
     if REFUSED.contains(&base) || REFUSED_FRONTS.iter().any(|front| base.starts_with(front)) {
         return Err("it turns the computer off, restarts it or opens it to anybody");
