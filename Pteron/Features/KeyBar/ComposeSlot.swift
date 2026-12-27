@@ -146,7 +146,7 @@ final class ComposeSlot {
     private func dropDelivered() {
         guard !open, let message = delivered else { return }
         delivered = nil
-        if text == message, files.isEmpty { draft = ComposeDraft() }
+        if text == message, draft.files.isEmpty { draft = ComposeDraft() }
     }
 
     /// What goes to disk, the draft first. A message that waits to leave is still unsent there.
