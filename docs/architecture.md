@@ -97,7 +97,8 @@ doesn't. It moves the screen instead, by one rule (`CloseNext`, `State/CloseNext
 1. A pane of the closed tab is now in another tab of the session (Move Pane to Tab took the
    last one): that tab.
 2. The session still has tabs: the one viewed most recently, else the closed tab's next
-   neighbour, then the previous one (Rex makes the same neighbour active after a close).
+   neighbour, then the previous one. The tab Rex makes active doesn't count: newer servers go
+   back to the tab you were in, which may be another screen's.
 3. The session is empty or gone: the session viewed most recently on the same machine, then on
    another machine that is online, each at the tab viewed last there (else its active tab).
 4. None viewed: the first session with tabs on the same machine, then on another online machine.

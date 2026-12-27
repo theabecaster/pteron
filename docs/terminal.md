@@ -600,8 +600,9 @@ is not a cold start.
   Previous Tab, no wrap.
 - **Two-finger tap**: zoom the pane (phone-only zoom, `PhoneState`).
 - **Long press**: select a word (haptic, loupe), drag to extend; on release copy (copy-on-select,
-  shimmer, confirming haptic), handles, and Copy / Paste / Select All. Double tap selects a word,
-  triple tap a line. Mouse or trackpad drags select directly. [selection.md](selection.md).
+  shimmer, confirming haptic), handles, and the edit menu. Double tap selects a word, triple tap
+  a line. Mouse or trackpad drags select directly. The menu's items and the rest:
+  [selection.md](selection.md).
 - **Pinch** sets the text size in every state (`TerminalPinch`). The text scales under the
   fingers; on release the size is stored (`Prefs.fontSize`) and applied, and fit claims one new
   grid. On a pane resized elsewhere it also fits the pane here, as the chip does. Mirror draws the
@@ -1317,7 +1318,7 @@ and the file browser lists the folders of the pane's computer. Wire rules:
 - **Limits.** Files up to 100 MiB (`too_large`); larger is refused before anything is sent. On an
   expensive network (cellular, a hotspot) a send over 25 MB asks first; a second send meanwhile
   is turned away with a notice. A send keeps running briefly in the background; cut off, its
-  notice offers Retry.
+  notice offers Try Again.
 - **Typing during a send.** The server types the paths itself, outside the input queue, so keys
   typed while a batch is on its way land first. The app never sends keys for the paths; the
   progress notice is the cue to wait.
@@ -1377,7 +1378,7 @@ and the file browser lists the folders of the pane's computer. Wire rules:
     updates the rows on screen in place.
   - One line and at most one button for each state: an empty folder, "Only hidden files here."
     (Show Hidden Files), a folder Rex may not read (on macOS under Desktop, Documents or Downloads,
-    with where to allow it) or that is gone (Go Up), a lost connection (Retry; it relists by
+    with where to allow it) or that is gone (Go Up), a lost connection (Try Again; it relists by
     itself when the connection is back). If a reconnect lands on a server without `list_dir`, or
     the pane closes, the listing stays to read under a line, nothing in it opens or inserts, and
     nothing is sent.
@@ -1417,16 +1418,16 @@ and the file browser lists the folders of the pane's computer. Wire rules:
 
 ## Share
 
-A pane's output goes to the share sheet, as text or as a styled HTML file in the theme's colors
+A pane's output goes to the share sheet, as text or as an HTML file in the theme's colors
 (`Features/Files/ShareOutput.swift`). Nothing new shows on a pane, and nothing runs until a Share
 item is chosen.
 
 - **Where.** "Share…" is last in the selection's edit menu, after Select All, on any non-empty
   selection: the selection as plain text, as Copy takes it. "Share ▸" sits in the pane menu after
-  Find…: one submenu, sections Plain and Styled, each with Screen and All Output. Screen is the
-  viewport as drawn (scrolled rows and rows under the keyboard included), one line per row. All
-  Output is the screen and scrollback as the server holds it (the active screen for a
-  full-screen program).
+  Find…: one submenu with Screen and All Output, then Screen with Colors and All Output with
+  Colors (styled, below). Screen is the viewport as drawn (scrolled rows and rows under the
+  keyboard included), one line per row. All Output is the screen and scrollback as the server
+  holds it (the active screen for a full-screen program).
 - **Sources.** The selection and the screen come from the pane's own terminal through the
   libghostty-vt formatter (`GhosttyCore.format(scope:emit:)`) in one `termLock` section, so only
   that pane's parsing waits. The selection is formatted at the tap, so clearing it a moment later
@@ -1445,8 +1446,8 @@ item is chosen.
 - **Retry and connections.** A `not_found` mid-read (a concurrent `format` evicted the id, or it
   expired) restarts the read once with a new `format`. A second one, a lost connection, or a new
   connection (`connectionSerial`; the id belongs to the old one) ends the read, deletes its folder
-  and shows "Couldn't read the output." with Retry, or "The pane has closed." when it is gone.
-  `method_not_found` ends it without Retry and hides All Output on that connection.
+  and shows "Couldn't read the output." with Try Again, or "The pane has closed." when it is gone.
+  `method_not_found` ends it without Try Again and hides All Output on that connection.
 - **Styled.** The document (`ShareHTML`) puts a Content Security Policy right after
   `<meta charset>` (`default-src 'none'; style-src 'unsafe-inline'; form-action 'none';
   base-uri 'none'`), the theme's 256 colors as `--vt-palette-N` custom properties marked
@@ -1471,9 +1472,9 @@ item is chosen.
   `total - 32 MiB`, drops the U+FFFD the server sends for each byte of a character the offset cut
   through, starts after the first line break (or at the first whole character) and begins with
   `[Earlier output not included: N MB]`. Styled output over 8 MiB is refused from the first
-  reply's `total`, before reading on: "Too much output to share styled." offers Share Plain.
-  Without a `total` in the first reply, the first `blob_read`'s total, else the bytes read so
-  far, decide. On an expensive network a read over 25 MB asks first.
+  reply's `total`, before reading on: "Too much output to share with colors." offers Share as
+  Plain Text. Without a `total` in the first reply, the first `blob_read`'s total, else the bytes
+  read so far, decide. On an expensive network a read over 25 MB asks first.
 - **Progress** (`Notice` job lane). A read of more than one chunk shows "Reading the output · N%"
   with Cancel in the notice's job lane: a plain notice meanwhile shows its full time, then the
   progress and Cancel return, and a transfer's progress (`showProgress`) never replaces a plain

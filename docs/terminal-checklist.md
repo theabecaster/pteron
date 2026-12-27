@@ -195,12 +195,12 @@ In a `zz-find` session with `seq 1 3000; echo error` and a few lines with `error
 In a `zz-share` pane:
 
 1. `printf '\e]8;;javascript:alert(1)\e\\click\e]8;;\e\\ <script>alert(2)</script>\n'`, then
-   Share ▸ Styled › Screen and open the file in Safari (or Quick Look): nothing runs, `click` is
+   Share ▸ Screen with Colors and open the file in Safari (or Quick Look): nothing runs, `click` is
    plain text, `<script>` shows as text.
-2. `ls --color /` and `printf '\e[7m inverse \e[0m\n'`, Styled › All Output: the theme's colors,
+2. `ls --color /` and `printf '\e[7m inverse \e[0m\n'`, All Output with Colors: the theme's colors,
    Menlo, not Courier. Inverse cells: note whether they keep the computer's colors (the known
    risk).
-3. `seq 1 2000000`, then Plain › All Output: progress with Cancel. Type in another pane of the same
+3. `seq 1 2000000`, then All Output: progress with Cancel. Type in another pane of the same
    server meanwhile: each key lands within a chunk (about 100 ms). Open the tab overview during
    the read: it finishes or retries once.
 4. The share sheet on the unfolded Duo and on the iPad with `-simulateDuo`: it points at the pane
