@@ -703,7 +703,11 @@ chosen is kept as `<computer id>/<action name>`, so it never turns into another 
 With Require Face ID on, the list holds no action and no name (`ActionList.redacted`). It is written
 and the widget and the control are reloaded as the setting changes. What was chosen before still opens
 its own card, by its id, and is called "Rex Action" on "Computer", in Shortcuts too; the pickers offer
-nothing meanwhile. A list that can't be written is deleted. Without one no name shows either. The writer
+nothing meanwhile. A control that is already in Control Center can keep the name it showed until it is
+tapped: iOS turns down a reload of a control that isn't on screen ("blocked reload request for
+non-visible control" in `chronod`'s log) and doesn't make it up later, with a value provider
+either. Its label is what a wide control and VoiceOver show; a small one is only the symbol. Seen on
+the iOS 27.2 simulator, unchecked on a device. A list that can't be written is deleted. Without one no name shows either. The writer
 remembers the names while the app runs, so they are all back when the setting is turned off; after a
 new launch an offline computer's come back once it is connected.
 
