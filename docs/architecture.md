@@ -217,6 +217,10 @@ the slots (`ComposeSlots`, one per pane) and is the one way for anything but typ
   at the next return and never written over; one from a newer app, or a damaged one, is moved
   aside and goes after 30 days. Nothing of a draft is logged. Test launches and the sample
   computer save nothing.
+- **Comments on changes** ([changes.md](changes.md)) that aren't in Compose yet are in the same file,
+  one review a pane (`ChangesReview.Saved`): the comments with the lines they were made on, half-written
+  ones, and the agent they are for. All that is said here of a draft goes for them. A review read from
+  disk joins what was written meanwhile; when the two are for different agents, they are for nobody.
 - **A write that fails** (a full disk) is said once and tried again after 2, 10 and 60 s, then at
   the next change or return to the app.
 - **Files** are copies in `Drafts/files/<id>/`, one folder each. `ComposeSlots` knows every copy

@@ -24,7 +24,8 @@ browser does.
 - A row has the file's name and folder, its counts, a word for what isn't a plain change, and how
   many comments it has. A name that is no text, and a repository inside this one, don't open.
 - What the list leaves out is said under it: files over the first 1,000, new files when the ignore
-  rules can't be read, changes inside submodules.
+  rules can't be read, changes inside submodules. Then an empty list doesn't say "No uncommitted
+  changes" but "No changes in what could be read."
 - A file shows its diff in the terminal's font and size (`DiffTable`), or a sentence where it has no
   lines: a changed mode, a rename, a file that is empty, binary, large or stored with Git LFS.
 - Names and lines go through `VisibleText.clean`: what could hide text or turn it around shows as a
@@ -35,9 +36,12 @@ stays at the same line. What was read stays on screen when the connection drops.
 
 ## Asking the computer
 
-`ChangesModel` asks through the computer's `ChangesChannel`: one question at a time, of those that
-wait only the newest, and every question ends within 12 s (`limit`). `busy` is tried again a few
-times. An answer to anything but the last request is dropped. Each reply is read off the main thread
+`ChangesModel` asks through the computer's `ChangesChannel`: one question at a time, the sheets of a
+computer in turn. A model's newer question cancels its older one, and closing the sheet cancels the
+last: a waiting one leaves the line at once, one that is out keeps its turn for up to 0.7 s
+(`grace`), as most are answered by then. Rex can't take a request back, so Beacon may still work on
+it: `busy` is tried again for about 6 s, Beacon's own limit. Every question ends within 12 s
+(`limit`). An answer to anything but the last request is dropped. Each reply is read off the main thread
 into RexKit's `ChangeList` and `FileDiff`.
 
 | Action | Arguments | Answer |
@@ -47,7 +51,8 @@ into RexKit's `ChangeList` and `FileDiff`.
 
 `comparison` stands for the folder, the commits and the scope. When one of them moved on the answer
 is `stale`: the list is read again and the file asked for once more, unless the pane works in another
-repository by then. A list page that doesn't follow the one before starts the list again.
+repository by then: then the file on screen makes way for that sentence, so no comment lands on another
+repository's file of the same name. A list page that doesn't follow the one before starts the list again.
 `ChangesFailure` lists the codes, `ChangesCopy` what the app says for each.
 
 ## Comments
@@ -56,8 +61,10 @@ repository by then. A list page that doesn't follow the one before starts the li
   the diff takes the text. While it holds text the selection can't move, so a stray tap doesn't put
   a comment on another line. Cut lines and lines that aren't exact take no comment.
 - Comments belong to the pane (`ChangesReview`, on its `ComposeSlot`), the folder and the
-  comparison. They outlive the sheet and the pane's view, a half-written one too, move with the
-  pane's tab, and go with its session. They are not saved to disk.
+  comparison. They outlive the sheet, the pane's view and the app, a half-written one too: they are
+  on disk with the pane's drafts, under the same rules ([architecture.md](architecture.md), Drafts).
+- A saved comment whose text is being changed holds the hand-over back until the change is saved or
+  cancelled. A comment that goes, into Compose or by Delete, takes an open change of it along.
 - **After the file changed** a comment moves only when its lines and up to three around them are in
   the new diff once, unchanged, and were there once when it was made (`ReviewComment.refreshed`).
   Anything less marks it changed: it stays out of the message until the user keeps it, under "Lines
@@ -68,12 +75,14 @@ lines turn out to have changed, nothing goes. Then `ReviewMessage` writes the te
 adds it to the end of the pane's draft, and only once the draft holds it do the comments go and does
 Compose open.
 
-**To one agent only.** The comments are for the agent that was in front when the first one was made
-(`AgentInstance`: its process, known by its name or by a status record it wrote). They go into
-Compose only while that one is in front. The draft keeps it (`ComposeDraft.recipient`), and Send
-checks it again, before any question and right before the write: with another program in front, or
-when that isn't known, nothing is sent and the draft stays. Without the agent the button is **Copy 3
-Comments**.
+**To one agent only.** The comments are for the agent that was in front when the first one was
+written (`ChangesReview.Recipient`; `FrontProgram.agent`: its process, known by its name or by a
+status record with that process and name as its owner). When none was, or it wasn't known, they are
+for nobody and can only be copied. They go into Compose only while that agent is in front. The draft
+keeps it (`ComposeDraft.recipient`), and Send checks it before any question, after it, and again in
+the turn each write of the message leaves ([terminal.md](terminal.md), Compose, One program): with
+another program in front, or when that isn't known, nothing is sent and the draft stays. Without the
+agent the button is **Copy 3 Comments**, and a line over it says why.
 
 ## What protects the computer
 
