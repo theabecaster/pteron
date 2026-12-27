@@ -364,7 +364,7 @@ struct DiffStyle {
         let bg = theme.uiBG, selection = theme.uiSelection
         func fill(_ tint: UIColor?) -> Fill {
             let row = tint.map { bg.under($0.withAlphaComponent(0.13)) } ?? bg
-            let gutter = tint.map { row.under($0.withAlphaComponent(0.13)) } ?? bg
+            let gutter = tint.map { row.under($0.withAlphaComponent(0.05)) } ?? bg
             return Fill(tint: tint, row: row, gutter: gutter, selectedRow: row.under(selection), selectedGutter: gutter.under(selection))
         }
         background = bg

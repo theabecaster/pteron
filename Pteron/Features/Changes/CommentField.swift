@@ -27,10 +27,13 @@ struct CommentField: View {
                 .padding(10)
                 .background(theme.chrome.rowSelected, in: RoundedRectangle(cornerRadius: 10))
             HStack {
-                Button("Cancel", role: .cancel) { model.cancelComment() }
+                Button(role: .cancel) { model.cancelComment() } label: { Text("Cancel").frame(minHeight: 44).contentShape(Rectangle()) }
                     .keyboardShortcut(.cancelAction)
                 Spacer()
-                Button { model.finishComment() } label: { Text(comment.isNew ? "Add Comment" : "Save Comment").onAccent(theme) }
+                Button { model.finishComment() } label: {
+                    // With the style's own margins, 44 points.
+                    Text(comment.isNew ? "Add Comment" : "Save Comment").onAccent(theme).frame(minHeight: 30)
+                }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(comment.isBlank)
