@@ -43,7 +43,7 @@ to 47. What each revision added, as the app uses it:
 | 20 | `client.undo_close`; `undoable` on `block.close`, `session.close_window`, `session.destroy` | Undo Close |
 | 21 | two zooms per window: `tiled_zoomed_block_id`, and a layout change no longer ends a zoom | Zoom |
 | 22 | `session.transfer_window` | Move to Session (below) |
-| 24 at the latest | the `com.superlogical.fs` block (tar upload and download), `terminal.program_resume_records` | folders and several items (The fs block); `program_resume_records` not used |
+| 24 at the latest | the `com.superlogical.fs` block (tar upload and download), `terminal.program_resume_records` | folders and several items (The fs block); `program_resume_records` used by Beacon only |
 | 33 | `undoable_for_secs` in place of `undoable`, which is then accepted and ignored | Undo Close |
 | 36 | `creator_name`, `flavor` and `label` on `block_created` and `block_closed`, a `reason` on `block_closed`; `layer_id` in `session.list_blocks` | not used |
 | 42 | `availability` on blocks, `block_availability_changed` | not used |
@@ -203,10 +203,11 @@ Moves a tab with its running programs to another session: Move to Session (docs/
 - `bad_request` for the same session (never sent), `conflict` (the destination is full, or a block
   is starting or moving), `session_not_found`, `not_found`: each a notice, the tab where it was.
 
-## Not used: Program Resume
+## Program Resume (Beacon only)
 
 `com.superlogical.terminal.program_resume_records` lists the commands programs reported with
-OSC 7577 to restart them; a command can hold a secret. Not used.
+OSC 7577 to restart them; a command can hold a secret. The app does not use it. Beacon reads it
+to know which session an agent has open (`Relay/README.md`, step 12), and never logs or sends it.
 
 ## The fs block (`com.superlogical.fs`, revision 24 at the latest)
 
