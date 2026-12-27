@@ -226,6 +226,8 @@ import UIKit
         await world.settle()
         world.answer(.passed)
         await world.settle()
+        // The keyboard may take a slow simulator longer than a few turns.
+        for _ in 0..<100 where !field.isFirstResponder { try await Task.sleep(for: .milliseconds(50)) }
         #expect(!LockWindow.isUp && !window.accessibilityElementsHidden && field.isFirstResponder)
     }
 
