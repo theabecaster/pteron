@@ -29,7 +29,7 @@ def font(path, family, style, box, weight=400):
     fb.save(f"{sys.argv[1]}/{family.replace(' ', '')}-{style}.ttf")
 
 
-font("", "Pteron Box", "Regular", (100, 0, 500, 700))
-font("", "Pteron Box", "Bold", (50, 0, 550, 700), weight=700)
+font("", "Test Box", "Regular", (100, 0, 500, 700))
+font("", "Test Box", "Bold", (50, 0, 550, 700), weight=700)
 # Letters as wide as any, with ink 25 times the text size.
-font("", "Pteron Huge", "Regular", (-12000, -12000, 13000, 13000))
+font("", "Test Huge", "Regular", (-12000, -12000, 13000, 13000))

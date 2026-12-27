@@ -10,8 +10,8 @@ final class TerminalFaceTests: XCTestCase {
     private let menlo = FontChoice(family: "Menlo", regular: "Menlo-Regular")
     /// Two of the fonts scripts/make-test-fonts.py wrote: every ASCII letter is a box, and there is
     /// nothing else in them. The first has a bold too, installed apart.
-    private let box = FontChoice(family: "Pteron Box", regular: "PteronBox-Regular")
-    private let huge = FontChoice(family: "Pteron Huge", regular: "PteronHuge-Regular")
+    private let box = FontChoice(family: "Test Box", regular: "TestBox-Regular")
+    private let huge = FontChoice(family: "Test Huge", regular: "TestHuge-Regular")
     private let px: CGFloat = 36
 
     private func face(_ choice: FontChoice) throws -> TerminalFace {
@@ -177,10 +177,10 @@ final class TerminalFaceTests: XCTestCase {
     /// The regular file stays as it is, and still no atlas with a made-up bold may be used once the
     /// family's own is there, nor the other way round.
     func testAStyleThatComesOrGoesMakesAnotherFace() throws {
-        try install("PteronBox-Regular")
+        try install("TestBox-Regular")
         let alone = try face(box)
         XCTAssertEqual(alone, try face(box), "nothing changed, so no pane changes")
-        let bold = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "PteronBox-Bold", withExtension: "ttf")) as CFURL
+        let bold = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "TestBox-Bold", withExtension: "ttf")) as CFURL
         XCTAssertTrue(CTFontManagerRegisterFontsForURL(bold, .process, nil))
         let both = try face(box)
         XCTAssertTrue(CTFontManagerUnregisterFontsForURL(bold, .process, nil))
@@ -306,7 +306,7 @@ final class TerminalFaceTests: XCTestCase {
     /// Advances say nothing about ink. Letters 25 times the text size would fill the pages before
     /// one screen is built, and no frame would ever be drawn.
     func testAFontWithHugeInkStillDrawsAWholeFrame() throws {
-        try install("PteronHuge-Regular")
+        try install("TestHuge-Regular")
         let huge = try face(huge)
         let atlas = GhosttyGlyphAtlas(face: huge, pointSize: 12, scale: 3)
         let m = atlas.metrics
@@ -352,7 +352,7 @@ final class TerminalFaceTests: XCTestCase {
     /// A letter the font has with a mark it lacks: CoreText takes another font for both, and a
     /// made-up bold still shows.
     func testAClusterTheFontLacksAPartOfKeepsItsStyle() throws {
-        try install("PteronBox-Regular")
+        try install("TestBox-Regular")
         let r = GhosttyGlyphRasterizer(FaceSet(try face(box), px: px, scale: 3))
         for cluster in [[0x78, 0x301], [0x67, 0x333]] as [[UInt32]] {
             XCTAssertNotEqual(r.ownGlyph(cluster[1], style: 0)?.face, 0, "the test font has no marks")
