@@ -1,7 +1,6 @@
 import CoreText
 import Foundation
 import Observation
-import UIKit
 
 /// The font the panes are drawn in: the one the person picked, while iOS has it, else Pteron's own.
 /// A font that is gone is still the choice, so it is back when the font is.
@@ -24,9 +23,13 @@ final class TerminalFonts {
     @ObservationIgnored private let prefs: Prefs
     @ObservationIgnored private let look: Look
     @ObservationIgnored private let ask: Ask
-    /// The launch's look isn't over: only it may ask iOS for the font.
+    /// The launch hasn't found the font yet: only it may ask iOS for it, and once.
     @ObservationIgnored private var mayAsk = false
-    /// iOS is being asked for the font. What it finds is looked at once, after its answer.
+    /// The app has been in front (`appInFront`). Before that iOS can't ask the person.
+    @ObservationIgnored private var inFront = false
+    /// The font isn't there, and asking iOS for it waits for the app to be in front.
+    @ObservationIgnored private var heldBack = false
+    /// iOS is being asked for the font. What it finds is looked at after its answer.
     @ObservationIgnored private var asking = false
     /// Count the person's picks and the looks for the saved choice: only the newest answer of each
     /// is used. Apart, because fonts may come or go while a pick is being looked at.
@@ -59,6 +62,12 @@ final class TerminalFonts {
         }
     }
 
+    /// The app is on its way to the screen: a launch in the background asks iOS only now.
+    func appInFront() {
+        inFront = true
+        if heldBack, let choice = prefs.terminalFont { askForFont(choice) }
+    }
+
     /// Takes a font the person picked. Unless it is ready nothing changes, and the answer says why.
     /// Nil: another choice was made meanwhile.
     func choose(_ choice: FontChoice) async -> TerminalFace.Found? {
@@ -85,7 +94,6 @@ final class TerminalFonts {
     func useOwn() {
         picks += 1
         prefs.terminalFont = nil
-        prefs.terminalFontGone = false
         face = nil
         missing = false
         waiting = false
@@ -101,31 +109,39 @@ final class TerminalFonts {
         }
     }
 
-    /// The launch, or fonts came or went.
+    /// The launch, or fonts came or went, or iOS was asked for the font.
     private func lookAgain() {
         guard !asking, let choice = prefs.terminalFont else { return }
+        heldBack = false
         looks += 1
         let turn = looks
-        Task { [weak self, look, ask] in
-            var found = await look(choice)
+        Task { [weak self, look] in
+            let found = await look(choice)
             // Another font may be the choice by now.
             guard let self, turn == self.looks, self.prefs.terminalFont == choice else { return }
-            let asks = self.mayAsk
-            self.mayAsk = false
-            if asks, found == .missing, !self.prefs.terminalFontGone {
-                self.asking = true
-                await ask(choice)
-                found = await look(choice)
-                self.asking = false
-                guard self.prefs.terminalFont == choice else { return }
-                // In the background iOS can't ask the person, so its no is not the last word.
-                if found == .missing, UIApplication.shared.applicationState != .background { self.prefs.terminalFontGone = true }
-            }
-            self.show(found)
+            guard found == .missing, self.mayAsk, !self.prefs.terminalFontGone else { return self.show(found) }
+            if self.inFront { self.askForFont(choice) } else { self.heldBack = true }
+        }
+    }
+
+    private func askForFont(_ choice: FontChoice) {
+        mayAsk = false
+        heldBack = false
+        asking = true
+        // Before the answer: a launch that ends while iOS shows its dialog has asked too.
+        prefs.terminalFontGone = true
+        Task { [weak self, ask] in
+            await ask(choice)
+            guard let self else { return }
+            self.asking = false
+            // For the choice as it is now, and again if fonts come or go during this look too.
+            self.lookAgain()
         }
     }
 
     private func show(_ found: TerminalFace.Found) {
+        mayAsk = false
+        heldBack = false
         if case .ready(let new) = found {
             if face != new { face = new }
             missing = false

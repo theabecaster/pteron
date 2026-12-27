@@ -97,11 +97,17 @@ final class Prefs {
     /// The font the panes are drawn in; nil for Pteron's own. `TerminalFonts` changes it, and
     /// knows whether iOS has it.
     var terminalFont: FontChoice? {
-        didSet { d.set(terminalFont.flatMap { try? JSONEncoder().encode($0) }, forKey: "terminalFont") }
+        didSet {
+            fontForOneRun = false
+            d.set(terminalFont.flatMap { try? JSONEncoder().encode($0) }, forKey: "terminalFont")
+            terminalFontGone = false
+        }
     }
-    /// iOS said at a launch that it no longer has the chosen font. Then no launch asks for it
-    /// again, because each time iOS would show a dialog about it.
-    var terminalFontGone: Bool { didSet { d.set(terminalFontGone, forKey: "terminalFontGone") } }
+    /// A launch asked iOS for the chosen font and has not found it since. Then no launch asks for it
+    /// again, because each time iOS would show a dialog about it. Another choice starts afresh.
+    var terminalFontGone: Bool { didSet { if !fontForOneRun { d.set(terminalFontGone, forKey: "terminalFontGone") } } }
+    /// `terminalFont` is a launch argument's: what is saved about the saved choice stays as it is.
+    @ObservationIgnored private var fontForOneRun = false
     /// The key bar's middle capsule: its sections, keys and shortcut groups (`KeyBarSetup`).
     var keyBarSetup: KeyBarSetup {
         didSet {
@@ -320,10 +326,11 @@ final class Prefs {
         // `-terminalFont <PostScript name>` for one run. The saved choice is data, never a string.
         if let name = d.string(forKey: "terminalFont"), !name.isEmpty {
             font = FontChoice(family: UIFont(name: name, size: 12)?.familyName ?? name, regular: name)
+            fontForOneRun = true
         }
         #endif
         terminalFont = font
-        terminalFontGone = d.bool(forKey: "terminalFontGone")
+        terminalFontGone = !fontForOneRun && d.bool(forKey: "terminalFontGone")
         keyBarSetup = d.data(forKey: "keyBarSetup").flatMap { try? JSONDecoder().decode(KeyBarSetup.self, from: $0) }?
             .normalized() ?? .standard
         navigation = d.string(forKey: "navigation").flatMap(NavigationStyle.init(rawValue:)) ?? .sidebar

@@ -986,6 +986,7 @@ final class AppModel {
         NSLog("SCENE_VISIBLE servers=%d", servers.count)
         #endif
         startInTurns()
+        fonts.appInFront()
         compose.load()
         messages.load()
         results.load()
