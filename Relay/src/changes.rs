@@ -32,6 +32,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 /// How long one request may take. Rex waits 10 s for an answer.
@@ -160,6 +161,7 @@ impl Scope {
 }
 
 /// Answers the two actions, one request at a time.
+#[derive(Clone)]
 pub struct Changes {
     programs: Vec<PathBuf>,
     /// The user's home folder, whose git config says which repositories are safe to them.
@@ -167,7 +169,11 @@ pub struct Changes {
     /// Holds one private git folder per request, and nothing when none is under way.
     dir: PathBuf,
     wait: Duration,
-    turn: tokio::sync::Mutex<()>,
+    /// Signs every `comparison`. It is another one after a start: the list is read again then.
+    key: ring::hmac::Key,
+    /// Who asks, from which phone and through which server. Empty outside of a request.
+    who: String,
+    turn: Arc<tokio::sync::Mutex<()>>,
     /// Where a test has git write what it does (trace2), the programs it starts among it.
     #[cfg(test)]
     trace: Option<PathBuf>,
@@ -180,7 +186,9 @@ impl Changes {
             home: crate::config::home(),
             dir: state_dir.join("changes"),
             wait: WAIT,
-            turn: tokio::sync::Mutex::new(()),
+            key: ring::hmac::Key::generate(ring::hmac::HMAC_SHA256, &ring::rand::SystemRandom::new()).expect("the system has random numbers"),
+            who: String::new(),
+            turn: Arc::default(),
             #[cfg(test)]
             trace: None,
         }
@@ -201,19 +209,21 @@ impl Changes {
     }
 
     /// The result of `action`. `conn` is the server that asked: it says which folder the pane
-    /// is in, and how large an answer may be.
-    pub async fn answer(&self, action: &str, args: &Value, conn: &Conn, sense: &dyn Sense) -> Answer<Value> {
+    /// is in, and how large an answer may be. `who` names the person, their phone and that
+    /// server: only they can open a file of the list they get.
+    pub async fn answer(&self, action: &str, args: &Value, conn: &Conn, sense: &dyn Sense, who: String) -> Answer<Value> {
         let room = conn.max_message().saturating_sub(ENVELOPE);
-        self.alone(async {
+        let me = Changes { who, ..self.clone() };
+        me.alone(async {
             let scope = Scope::parse(args)?;
             if action == "git_diff" {
-                return self.diff(&File::parse(args)?, scope, room).await;
+                return me.diff(&File::parse(args)?, scope, room).await;
             }
             let (Some(session), Some(block)) = (args.str("session"), args.str("block")) else { return Err(Refusal::BadRequest) };
             let page = Page::parse(args)?;
             let reply = conn.call("com.superlogical.terminal.process", json!({"session_id": session, "block_id": block, "args": {}})).await;
             let folder = folder(&reply.map_err(|_| Refusal::NoFolder)?, sense)?;
-            self.list(&folder, scope, &page, room).await
+            me.list(&folder, scope, &page, room).await
         })
         .await
     }
@@ -694,7 +704,7 @@ impl Private {
         }
         let mut name = [0u8; 16];
         ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut name).map_err(|_| Refusal::Failed)?;
-        let dir = parent.join(name.iter().map(|b| format!("{b:02x}")).collect::<String>());
+        let dir = parent.join(hex(&name));
         crate::platform::create_private_dir(&dir).map_err(failed)?;
         let mut copy = Private { dir, top: repo.top.clone(), rules: true };
         let write = |name: &str, data: &[u8]| std::fs::write(copy.dir.join(name), data).map_err(failed);
@@ -734,6 +744,10 @@ fn config(repo: &Repo) -> String {
         text += "[extensions]\n\tobjectformat = sha256\n";
     }
     text
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Copies the index, and the shared one a split index is based on. Each copy keeps its file's
@@ -935,9 +949,19 @@ fn stamp(data: &[u8]) -> String {
     sha256_hex(data)[..32].to_string()
 }
 
-fn comparison(repo: &Repo, base: Option<&Base>, scope: Scope) -> String {
-    let base = base.filter(|_| scope == Scope::Branch).map_or("", |b| &b.commit);
-    stamp(json!(["changes-v1", repo.git_dir.to_str(), repo.top.to_str(), repo.head, base, scope.name()]).to_string().as_bytes())
+impl Changes {
+    /// What a list was made of, for the one who asked: a tag of them and the folder, which is
+    /// checked before the folder is touched, and one of what is compared there.
+    fn comparison(&self, repo: &Repo, base: Option<&Base>, scope: Scope) -> String {
+        let base = base.filter(|_| scope == Scope::Branch).map_or("", |b| &b.commit);
+        let of = json!(["comparison", repo.git_dir.to_str(), repo.top.to_str(), repo.head, base, scope.name()]).to_string();
+        self.pass(&repo.top) + &hex(ring::hmac::sign(&self.key, of.as_bytes()).as_ref())
+    }
+
+    /// The first half of a `comparison`, as long as the second.
+    fn pass(&self, top: &Path) -> String {
+        hex(ring::hmac::sign(&self.key, json!(["pass", self.who, top.to_str()]).to_string().as_bytes()).as_ref())
+    }
 }
 
 impl Changes {
@@ -1126,7 +1150,7 @@ impl Changes {
             "branch": repo.branch,
             "base": base.as_ref().map(|b| json!({"name": b.name})),
             "scope": scope.name(),
-            "comparison": comparison(&repo, base.as_ref(), scope),
+            "comparison": self.comparison(&repo, base.as_ref(), scope),
             "list": stamp(json!(files).to_string().as_bytes()),
             "files": [],
             "total": files.len(),
@@ -1161,9 +1185,13 @@ impl Changes {
 
     /// `git_diff`.
     async fn diff(&self, file: &File, scope: Scope, room: usize) -> Answer<Value> {
+        // Another's list, or none of ours: nothing in that folder is looked at.
+        if file.comparison.get(..64) != Some(self.pass(&file.root).as_str()) {
+            return Err(Refusal::Stale);
+        }
         let (repo, copy) = self.open(&file.root).await?;
         let base = if scope == Scope::Branch { self.base(&repo, &copy).await? } else { None };
-        if repo.top != file.root || comparison(&repo, base.as_ref(), scope) != file.comparison {
+        if repo.top != file.root || self.comparison(&repo, base.as_ref(), scope) != file.comparison {
             return Err(Refusal::Stale);
         }
         let last = repo.head.as_deref().unwrap_or(empty_tree(repo.sha256));
@@ -1693,6 +1721,33 @@ mod with_git {
         std::fs::create_dir(lab.top.join("sub")).unwrap();
         inner["root"] = json!(lab.top.join("sub"));
         assert_eq!(lab.open(&inner, &row).await, Err(Refusal::Stale));
+        inner["comparison"] = json!(lab.changes.pass(&lab.top.join("sub")) + &"0".repeat(64));
+        assert_eq!(lab.open(&inner, &row).await, Err(Refusal::Stale));
+    }
+
+    #[tokio::test]
+    async fn a_file_is_shown_only_to_the_one_who_got_the_list() {
+        let mut lab = Lab::new("whose");
+        lab.write("f", "1\n");
+        lab.changes.who = "alex".into();
+        let list = lab.list(Scope::Uncommitted).await.unwrap();
+        let row = find(&list, "f");
+        assert!(lab.open(&list, &row).await.is_ok());
+        let trace = lab.dir.join("trace");
+        lab.changes.trace = Some(trace.clone());
+        // Another person, made-up values, another folder, whether or not there is a repository.
+        lab.changes.who = "sam".into();
+        assert_eq!(lab.open(&list, &row).await, Err(Refusal::Stale));
+        lab.changes.who = "alex".into();
+        for (root, comparison) in [(&lab.top, "0".repeat(128)), (&lab.top, "ü".repeat(64)), (&lab.top, String::new()), (&lab.dir, list["comparison"].as_str().unwrap().into()), (&lab.dir.join("gone"), "0".repeat(128))] {
+            let mut other = list.clone();
+            (other["root"], other["comparison"]) = (json!(root), json!(comparison));
+            assert_eq!(lab.open(&other, &row).await, Err(Refusal::Stale));
+        }
+        assert!(!trace.exists(), "no git was started");
+        // Beacon started again: its key is another.
+        lab.changes.key = Changes::new(&lab.dir).key;
+        assert_eq!(lab.open(&list, &row).await, Err(Refusal::Stale));
     }
 
     #[tokio::test]

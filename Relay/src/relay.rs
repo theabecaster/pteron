@@ -229,6 +229,12 @@ impl Server {
         format!("{:p}", self as *const Server)
     }
 
+    /// Whether it is reached through this computer's own socket. One behind an address can be
+    /// on any computer.
+    fn is_here(&self) -> bool {
+        matches!(self.st.lock().unwrap().endpoint, Some(Endpoint::Unix(_) | Endpoint::Pipe(_)))
+    }
+
     fn host(&self) -> String {
         let h = self.st.lock().unwrap().host.clone();
         if h.is_empty() { "rex".into() } else { h }
@@ -1246,7 +1252,7 @@ impl Relay {
                 status["last_push_at"] = json!(self.last_push_at(requester, identity));
                 // Off: no, and the Tailscale client is not asked.
                 status["share_possible"] = json!(self.sharing.load(Ordering::SeqCst) && self.shares.possible().await);
-                status["changes_possible"] = json!(self.changes.possible());
+                status["changes_possible"] = json!(s.is_here() && self.changes.possible());
                 Ok(status)
             }
             "send_test" => self.send_test(s, requester, identity).await,
@@ -1603,7 +1609,13 @@ impl Relay {
             info!("{action} from {who}: refused, no phone of theirs is registered here under that id");
             return Err(error("not_registered", concat!("Only an iPhone registered with this ", crate::beacon_name!(), " can ask that.")));
         }
-        let answer = self.changes.answer(action, args, &s.conn, &*self.sense).await;
+        // A server on another computer tells of its own panes, and says itself who asks.
+        let answer = if s.is_here() {
+            let who = json!([identity, requester.device_id(), s.key()]).to_string();
+            self.changes.answer(action, args, &s.conn, &*self.sense, who).await
+        } else {
+            Err(changes::Refusal::NoFolder)
+        };
         let (code, message) = answer.as_ref().map_or_else(|refusal| refusal.words(), |_| ("answered", ""));
         info!("{action} from {who}: {code}");
         answer.map_err(|_| error(code, message))
@@ -5008,7 +5020,19 @@ mod tests {
             (rex, at)
         }
 
-        async fn serve(self: Arc<Self>, io: tokio::net::TcpStream) {
+        /// The same server behind a socket at `path`.
+        #[cfg(unix)]
+        fn also_at(self: &Arc<Self>, path: &std::path::Path) -> Endpoint {
+            let (me, listener) = (self.clone(), tokio::net::UnixListener::bind(path).unwrap());
+            tokio::spawn(async move {
+                while let Ok((io, _)) = listener.accept().await {
+                    tokio::spawn(me.clone().serve(io));
+                }
+            });
+            Endpoint::Unix(path.into())
+        }
+
+        async fn serve(self: Arc<Self>, io: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static) {
             use futures_util::SinkExt;
             use tokio_tungstenite::tungstenite::{handshake::server, Message};
             #[allow(clippy::result_large_err)]
@@ -6064,13 +6088,18 @@ mod tests {
         let pane = crate::desk::Process { uid: crate::platform::user_id(), ..Default::default() };
         sense.processes.lock().unwrap().insert(4242, pane.clone());
         sense.invocations.lock().unwrap().insert(4242, crate::platform::Invocation { cwd: Some(top.to_str().unwrap().into()), ..Default::default() });
-        let r = relay_sensing(vec![Some(at)], &dir, false, Sender::Gateway, &[GATEWAY], sense.clone());
+        let here = rex.also_at(&dir.join("s"));
+        let r = relay_sensing(vec![Some(here), Some(at)], &dir, false, Sender::Gateway, &[GATEWAY], sense.clone());
         r.store.lock().unwrap().register(phone("a1b2c3d4", GATEWAY)).unwrap();
+        r.store.lock().unwrap().register(phone("b1b2c3d4", GATEWAY)).unwrap();
         capture_log();
-        tokio::spawn(r.clone().run_server(r.servers[0].clone()));
-        assert!(until(|| r.servers[0].st.lock().unwrap().checked).await);
-        let (s, alex) = (&r.servers[0], app("a1b2c3d4", Some(ALEX)));
-        assert_eq!(status(&r, &alex).await["changes_possible"], true);
+        for s in &r.servers {
+            tokio::spawn(r.clone().run_server(s.clone()));
+            assert!(until(|| s.st.lock().unwrap().checked).await);
+        }
+        let (s, away, alex) = (&r.servers[0], &r.servers[1], app("a1b2c3d4", Some(ALEX)));
+        let possible = async |s: &Server| r.act(s, "helper_status", &json!({}), &alex).await.0.unwrap()["changes_possible"].clone();
+        assert_eq!((possible(s).await, possible(away).await), (json!(true), json!(false)));
         assert_eq!(s.conn.max_message(), 100_000);
 
         let ask = json!({"session": "session:1", "block": "block:1", "scope": "uncommitted"});
@@ -6081,6 +6110,11 @@ mod tests {
         assert_eq!((&list["branch"], &list["files"]), (&json!("secret-branch"), &json!([{"path": "secret-file", "kind": "new", "added": 1, "removed": 0}])));
         let file = json!({"root": list["root"], "comparison": list["comparison"], "scope": "uncommitted", "path": "secret-file"});
         assert_eq!(r.act(s, "git_diff", &file, &alex).await.0.unwrap()["patch"], "@@ -0,0 +1 @@\n+secret-line\n");
+        // Through a server that is behind an address, though it says the same; and from
+        // another phone of the same person.
+        assert_eq!(code(&r, away, "git_changes", &alex, &ask).await, "no_folder");
+        assert_eq!(code(&r, away, "git_diff", &alex, &file).await, "no_folder");
+        assert_eq!(code(&r, s, "git_diff", &app("b1b2c3d4", Some(ALEX)), &file).await, "stale");
 
         // A process of another computer, of another folder or of another user; no program in
         // front, whatever the pane started.
