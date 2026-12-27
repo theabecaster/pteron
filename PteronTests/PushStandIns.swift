@@ -237,6 +237,14 @@ final class HelperStandIn: HelperChannel {
         var keepAwake: (@MainActor (Bool) -> Result<JSONObject, HelperFailure>)?
         /// What the helper does when asked to update itself.
         var update = Update.unknown
+        /// The code from this computer that the helper holds, and the phone's key it was given with
+        /// one (`allow_agents`): who may read answers.
+        var allowCode: String?
+        var answerKey: Curve25519.Signing.PublicKey?
+        /// The next `revoke_agents` can't be saved.
+        var revokeFails = false
+        /// Every `last_answer`, as it was asked.
+        var answersAsked: [JSONObject] = []
 
         enum Update {
             /// The helper does not know the action.
@@ -336,6 +344,10 @@ final class HelperStandIn: HelperChannel {
             var status: JSONObject = ["version": c.version, "registered": c.secret != nil, "paused": c.paused]
             if let hides = c.hidesText { status["private"] = hides }
             status.merge(c.statusSays) { $1 }
+            if var agents = status.obj("agents") {
+                agents["allowed"] = c.answerKey == nil ? [String]() : ["answers"]
+                status["agents"] = agents
+            }
             await c.beforeStatus?()
             return .success(status)
         case "update_helper":
@@ -398,6 +410,31 @@ final class HelperStandIn: HelperChannel {
             c.calls.append(action)
             guard c.secret != nil else { return refuse("not_registered") }
             return c.paused ? refuse("paused") : .success(["sent": true])
+        case "allow_agents":
+            c.calls.append(action)
+            // The lines of Relay/README.md, step 12, written out here a second time.
+            guard let code = c.allowCode, let secret = SetupProof.bytes(hex: code), let key = args.str("key"),
+                  let raw = Data(base64Encoded: key), args["allow"] as? [String] == ["answers"] else { return refuse("not_allowed") }
+            c.allowCode = nil
+            let lines = Data("rexduo-agents-allow-v1\nanswers\n\(key)\nabcd1234\n\(relay)\n\(Self.app)".utf8)
+            let mac = Data(HMAC<SHA256>.authenticationCode(for: lines, using: SymmetricKey(data: secret))).base64EncodedString()
+            guard args.str("seal") == mac else { return refuse("not_allowed") }
+            c.answerKey = try? Curve25519.Signing.PublicKey(rawRepresentation: raw)
+            return .success(["allowed": ["answers"]])
+        case "revoke_agents":
+            c.calls.append(action)
+            if c.revokeFails { return refuse("not_saved") }
+            c.answerKey = nil
+            return .success(["allowed": [String]()])
+        case "last_answer":
+            c.calls.append(action)
+            c.answersAsked.append(args)
+            let record = args.str("record") ?? ""
+            let lines = ["rexduo-agents-answer-v1", relay, Self.app, args.str("session") ?? "", args.str("block") ?? "",
+                         record.isEmpty ? "root" : "id:" + record, args.str("at") ?? ""].joined(separator: "\n")
+            guard let signature = args.str("signature").flatMap({ Data(base64Encoded: $0) }),
+                  c.answerKey?.isValidSignature(signature, for: Data(lines.utf8)) == true else { return refuse("not_allowed") }
+            return .success(["text": "Done.", "cut": false])
         default:
             c.calls.append(action)
             return refuse("not_supported")
