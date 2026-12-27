@@ -117,6 +117,7 @@ extension ServerConnection {
             if type == "window_created", let wid = p.str("window_id") { noteArrival(wid, in: sid) }
             // A pane of a tab this iPhone is moving to another session: it goes on there.
             if type == "block_closed", let bid = p.str("block_id"), !transferring.contains(bid) {
+                closedBlockFreed(bid)
                 ownerChanges.forget(block: bid)
                 typingAids.forget(block: bid)
                 forgetBlockAlerts(bid)

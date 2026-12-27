@@ -737,6 +737,9 @@ final class AppModel {
     /// What every computer's connection tells the model, the sample's too.
     private func wire(_ s: ServerConnection) {
         s.agentsKnown = { [weak self] in self?.tidy.request() }
+        s.undoAsked = { [weak self] s, token in
+            Task { await self?.undoClose(on: s, token: token) }
+        }
         s.waitReported = { [weak self] in
             // As `GlanceWatcher`: a launch in the background writes nothing.
             if let self, self.mayConnect { self.glance.changed(newWaiting: false) }
@@ -1165,6 +1168,20 @@ final class AppModel {
     /// session that comes back is attached as a new one: the tab waits for it, 5 s at most.
     func undoClose() async {
         guard let s = undoCloseServer else { return }
+        await undoClose(on: s)
+    }
+
+    /// Undo on the notice of a close: brings that close back, on its own computer, while it is
+    /// still the one the server would undo.
+    private func undoClose(on s: ServerConnection, token: CloseUndo.Token) async {
+        guard s.isNewestClose(token) else {
+            Notice.shared.show("Nothing to undo.")
+            return
+        }
+        await undoClose(on: s)
+    }
+
+    private func undoClose(on s: ServerConnection) async {
         guard let place = await s.undoClose() else { return }
         palette.pool?.dropClosedPanes(server: s.id)
         let end = Date().addingTimeInterval(5)

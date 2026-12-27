@@ -270,6 +270,13 @@ final class ServerConnection: Identifiable {
     @ObservationIgnored let reports = BlockBoxTable<AgentReport>()
     /// How often each pane was seen to change state (`AgentReport.Run`).
     @ObservationIgnored private var stateChanges: [String: Int] = [:]
+    /// Which close the Undo notice may bring back, and the notice while it is up.
+    @ObservationIgnored private var closeUndo = CloseUndo()
+    @ObservationIgnored private var undoNotice: String?
+    /// The notice's button. Set by `AppModel`, which shows what comes back.
+    @ObservationIgnored var undoAsked: (@MainActor (ServerConnection, CloseUndo.Token) -> Void)?
+    /// The connection each session was last attached on.
+    @ObservationIgnored private var attachedOn: [String: Int] = [:]
     /// Counts what makes the agent states stale, so a sync that began before the latest one
     /// doesn't call them current.
     @ObservationIgnored private var agentsStale = 0
@@ -608,6 +615,8 @@ final class ServerConnection: Identifiable {
     /// Turns the socket's state into the phase on screen. Called for every attempt, so it must stay
     /// cheap and must not change `phase` unless the screen should change.
     private func controlChanged(_ st: RexControl.State) {
+        // The closes a server can undo are one connection's.
+        retireUndo()
         // A connection that starts, is made or drops: the states known are from before it.
         statesWentStale()
         switch st {
@@ -1222,7 +1231,9 @@ final class ServerConnection: Identifiable {
     }
 
     private func fetchView(_ sessionID: String) async -> SessionView? {
+        let serial = connectionSerial
         guard let r = try? await control.call("session.attach", ["session_id": sessionID]), let v = r.obj("view") else { return nil }
+        attachedOn[sessionID] = serial
         return SessionView(v)
     }
 
@@ -1548,26 +1559,82 @@ final class ServerConnection: Identifiable {
     }
 
     func closeBlock(_ sid: String, _ bid: String) async {
-        await act("close the pane", session: sid) {
+        let undo = beginClose(sid, [bid])
+        guard await act("close the pane", session: sid, {
             try await self.control.call("block.close", self.personsClose(["session_id": sid, "block_id": bid]))
-        }
+        }) != nil else { return }
+        offerUndo(undo, "Pane closed.")
     }
 
     /// True when the server closed it.
     @discardableResult
     func closeWindow(_ sid: String, _ wid: String) async -> Bool {
+        let undo = beginClose(sid, views[sid]?.window(wid)?.allBlocks.map(\.id) ?? [])
+        guard await sendClose(sid, wid) else { return false }
+        offerUndo(undo, "Tab closed.")
+        return true
+    }
+
+    /// Close Other Tabs. Several closes are several undos, so only a single one offers it.
+    func closeWindows(_ sid: String, _ ids: [String]) async {
+        if ids.count == 1 {
+            await closeWindow(sid, ids[0])
+            return
+        }
+        for wid in ids {
+            _ = beginClose(sid, [])
+            _ = await sendClose(sid, wid)
+        }
+    }
+
+    private func sendClose(_ sid: String, _ wid: String) async -> Bool {
         await act("close the tab", session: sid) {
             try await self.control.call("session.close_window", self.personsClose(["session_id": sid, "window_id": wid]))
         } != nil
     }
 
     func destroySession(_ sid: String) async {
+        let undo = beginClose(sid, views[sid]?.windows.flatMap(\.allBlocks).map(\.id) ?? [])
         // Only drop it locally once the server agrees.
         guard await act("close the session", session: nil, {
             try await self.control.call("session.destroy", self.personsClose(["session_id": sid]))
         }) != nil else { return }
         sessions.removeAll { $0.id == sid }
         views[sid] = nil
+        offerUndo(undo, "Session closed.")
+    }
+
+    /// The person's close of these panes is about to be sent: an Undo notice for an earlier one
+    /// goes now, since the server undoes only the newest. The token offers Undo for this one,
+    /// nil when the server may not keep it (`CloseUndo.keeps`).
+    func beginClose(_ sid: String, _ blocks: [String]) -> CloseUndo.Token? {
+        retireUndo()
+        let token = closeUndo.begin(blocks: Set(blocks), connection: connectionSerial)
+        return CloseUndo.keeps(attached: attachedOn[sid] == connectionSerial, panes: blocks.map(currentMeta)) ? token : nil
+    }
+
+    /// Says what closed, with Undo, while that is still the close the server would undo.
+    func offerUndo(_ token: CloseUndo.Token?, _ text: String) {
+        guard let token, canUndoClose, isNewestClose(token) else { return }
+        undoNotice = text
+        Notice.shared.show(text, style: .neutral, action: Notice.Action(title: "Undo") { [weak self] in
+            if let self { self.undoAsked?(self, token) }
+        })
+    }
+
+    func isNewestClose(_ token: CloseUndo.Token) -> Bool {
+        control.state == .connected && closeUndo.isNewest(token, connection: connectionSerial)
+    }
+
+    /// The server freed a block: a close that held it can't be undone.
+    func closedBlockFreed(_ bid: String) {
+        if closeUndo.freed(bid) { retireUndo() }
+    }
+
+    private func retireUndo() {
+        closeUndo.retire()
+        if let text = undoNotice { Notice.shared.withdraw(text) }
+        undoNotice = nil
     }
 
     /// Whether this server can undo a close (`client.undo_close`, revision 20) now.
@@ -1577,6 +1644,7 @@ final class ServerConnection: Identifiable {
     /// session) and says where it is. Nil, after a notice, when there was nothing to reopen or
     /// the call failed.
     func undoClose() async -> (session: String, window: String?, block: String?)? {
+        retireUndo()
         do {
             let r = try await control.call("client.undo_close")
             guard let sid = r.str("session_id") else { return nil }

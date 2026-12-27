@@ -224,7 +224,17 @@ about a minute, and the app shows it.
   20 (`ServerConnection.personsClose`): Close Pane, Close Other Panes, Close Tab (the menus, the
   swipe, Close Other Tabs), Close Session. The closes the app makes by itself never do: the
   placeholder of Move Pane to New Tab, a port's tunnel, the helper's setup tab.
-- **Which computer.** The tab on screen's, else any online one that can; the row shows only then.
+- **The notice.** Closing one pane, tab or session says "Pane closed.", "Tab closed." or "Session
+  closed." for 6 s, with Undo. The server undoes only the newest close and none by name, so the
+  notice shows only when that is sure to be this one, and goes when it may not be (`CloseUndo`):
+  - Several closes at once (Close Other Tabs, Close Other Panes) say nothing: one Undo brings
+    back one of them.
+  - Nor does a close the server may not keep: a session this connection isn't attached to, or
+    panes of which none is known to run a program.
+  - It goes when the next close leaves, when Undo Close runs, when the connection drops, and when
+    the server frees a pane of that close (`block_closed`).
+  - The button asks the computer that closed it, also with another one's tab on screen.
+- **Which computer.** For the command, the tab on screen's, else any online one that can; the row shows only then.
   With nothing left the server answers `not_found`: "Nothing to undo." Any other failure says
   why, as any other call does.
 - **Showing it.** The answer names the session, tab and pane, which open as Go to Anything opens a

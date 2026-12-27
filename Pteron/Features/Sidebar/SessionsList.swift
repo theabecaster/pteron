@@ -478,7 +478,7 @@ struct SidebarDialogs: ViewModifier {
                                 titleVisibility: .visible, presenting: actions.closingOthers) { c in
                 Button(c.tabs.count == 1 ? "Close Other Tab" : "Close Other Tabs", role: .destructive) {
                     let server = c.target.server, sid = c.target.sessionID
-                    Task { for tab in c.tabs { await server.closeWindow(sid, tab) } }
+                    Task { await server.closeWindows(sid, c.tabs) }
                     actions.closingOthers = nil
                 }
                 Button("Cancel", role: .cancel) { actions.closingOthers = nil }
