@@ -85,14 +85,15 @@ const ERRORS: usize = 4096;
 pub enum Fault {
     /// It could not be started.
     Start(std::io::Error),
-    /// `take` had enough, or the program could not be read. It is stopped.
+    /// `take` had enough, `stop` was done, or the program could not be read. It is stopped.
     Stopped,
 }
 
 /// Runs `command` to its end and hands what it prints to `take`, piece by piece, until `take`
-/// returns false. `input` is all it can read; without it its input is closed. There is no time
-/// limit here: a caller that has one drops this future, which stops the program.
-pub async fn ran(mut command: tokio::process::Command, input: Option<&[u8]>, take: &mut (dyn FnMut(&[u8]) -> bool + Send)) -> Result<Ran, Fault> {
+/// returns false or `stop` is done. `input` is all it can read; without it its input is closed.
+/// A program that is stopped has ended when this returns. Dropping this future ends it too, a
+/// moment later.
+pub async fn ran(mut command: tokio::process::Command, input: Option<&[u8]>, take: &mut (dyn FnMut(&[u8]) -> bool + Send), stop: impl std::future::Future<Output = ()>) -> Result<Ran, Fault> {
     use std::process::Stdio;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let stdin = if input.is_some() { Stdio::piped() } else { Stdio::null() };
@@ -124,8 +125,21 @@ pub async fn ran(mut command: tokio::process::Command, input: Option<&[u8]>, tak
         }
         Ok(kept)
     };
-    let ((), (), errors) = tokio::try_join!(write, read, complain)?;
-    let status = child.wait().await.map_err(|_| Fault::Stopped)?;
+    let all = async {
+        let ((), (), errors) = tokio::try_join!(write, read, complain)?;
+        Ok((errors, child.wait().await.map_err(|_| Fault::Stopped)?))
+    };
+    let ended = tokio::select! {
+        ended = all => ended,
+        () = stop => Err(Fault::Stopped),
+    };
+    let (errors, status) = match ended {
+        Ok(ended) => ended,
+        Err(fault) => {
+            let _ = child.kill().await;
+            return Err(fault);
+        }
+    };
     Ok(Ran { ok: status.success(), errors: String::from_utf8_lossy(&errors).into_owned() })
 }
 
@@ -208,6 +222,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_program_that_ran_gives_its_status_its_errors_and_all_it_printed() {
+        use std::future::pending;
         let sh = |script: &str| {
             let mut c = async_command("sh").unwrap();
             c.args(["-c", script]);
@@ -216,13 +231,13 @@ mod tests {
         // More than a pipe holds, both ways at once.
         let input = vec![b'x'; 300_000];
         let mut out = 0;
-        let r = ran(sh("cat; printf no >&2; exit 3"), Some(&input), &mut |b| { out += b.len(); true }).await.unwrap();
+        let r = ran(sh("cat; printf no >&2; exit 3"), Some(&input), &mut |b| { out += b.len(); true }, pending()).await.unwrap();
         assert_eq!((r.ok, r.errors.as_str(), out), (false, "no", input.len()));
         // More errors than are kept don't hold it up, and without input it reads none.
-        let r = ran(sh("cat; head -c 200000 /dev/zero >&2"), None, &mut |_| true).await.unwrap();
+        let r = ran(sh("cat; head -c 200000 /dev/zero >&2"), None, &mut |_| true, pending()).await.unwrap();
         assert_eq!((r.ok, r.errors.len()), (true, ERRORS));
-        assert!(matches!(ran(sh("while :; do printf xxxx; done"), None, &mut |_| false).await, Err(Fault::Stopped)));
-        assert!(matches!(ran(async_command("/no/such/program").unwrap(), None, &mut |_| true).await, Err(Fault::Start(_))));
+        assert!(matches!(ran(sh("while :; do printf xxxx; done"), None, &mut |_| false, pending()).await, Err(Fault::Stopped)));
+        assert!(matches!(ran(async_command("/no/such/program").unwrap(), None, &mut |_| true, pending()).await, Err(Fault::Start(_))));
     }
 
     /// Reads the crate's own source: `tools.rs` is the one file that makes a command, so no

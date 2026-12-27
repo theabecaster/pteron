@@ -23,6 +23,9 @@
 //! rights, so a fault in git's own parsing is not contained; the user's git in the same folder
 //! has the same exposure. README, step 10, says the same.
 //!
+//! All of it happens on a thread of its own (`Changes::apart`): a large repository or a slow
+//! disk holds up nothing else here. The next request is taken when that thread has ended.
+//!
 //! Paths, branches and lines leave this module only in an action's result. None is logged.
 
 use crate::idle::Sense;
@@ -30,12 +33,13 @@ use crate::platform::GIT;
 use crate::rex::Conn;
 use crate::tools::{self, Fault, Ran};
 use crate::util::{sha256_hex, Json};
-use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashSet};
-use std::io::Read;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
+use tokio::sync::{watch, Mutex, OwnedMutexGuard};
 
 /// How long one request may take. Rex waits 10 s for an answer.
 const WAIT: Duration = Duration::from_secs(6);
@@ -46,6 +50,8 @@ const FILES: usize = 1000;
 /// The most new files that are marked in the copied index, which is what counts their lines
 /// and finds a rename made with plain `mv`.
 const NEW_FILES: usize = 2000;
+/// How much of a file is copied at a time, before a look at whether anyone still waits.
+const PIECE: u64 = 1 << 20;
 /// The most submodules named.
 const SUBMODULES: usize = 20;
 /// The most lines and bytes of one file's patch.
@@ -57,7 +63,7 @@ const INDEX: u64 = 64 << 20;
 const RULES: u64 = 1 << 20;
 /// How much one git command may print.
 const PRINT: usize = 16 << 20;
-/// A file over this size is compared but not shown (`core.bigFileThreshold`).
+/// A file over this size, before or after, is compared but not shown.
 const LARGE: u64 = 2 << 20;
 /// The most config files that others include.
 const INCLUDES: usize = 10;
@@ -174,6 +180,8 @@ pub struct Changes {
     programs: Vec<PathBuf>,
     /// The user's home folder, whose git config says which repositories are safe to them.
     home: PathBuf,
+    /// The folder of their configs, `XDG_CONFIG_HOME` or `.config`.
+    configs: PathBuf,
     /// Holds one private git folder per request, and nothing when none is under way.
     dir: PathBuf,
     wait: Duration,
@@ -181,7 +189,9 @@ pub struct Changes {
     key: ring::hmac::Key,
     /// Who asks, from which phone and through which server. Empty outside of a request.
     who: String,
-    turn: Arc<tokio::sync::Mutex<()>>,
+    turn: Arc<Mutex<()>>,
+    /// Closed when no one waits for the answer any more. None outside of a request.
+    waited_for: Option<watch::Receiver<()>>,
     /// Where a test has git write what it does (trace2), the programs it starts among it.
     #[cfg(test)]
     trace: Option<PathBuf>,
@@ -189,14 +199,17 @@ pub struct Changes {
 
 impl Changes {
     pub fn new(state_dir: &Path) -> Changes {
+        let home = crate::config::home();
         Changes {
             programs: GIT.iter().map(PathBuf::from).collect(),
-            home: crate::config::home(),
+            configs: configs(std::env::var_os("XDG_CONFIG_HOME"), &home),
+            home,
             dir: state_dir.join("changes"),
             wait: WAIT,
             key: ring::hmac::Key::generate(ring::hmac::HMAC_SHA256, &ring::rand::SystemRandom::new()).expect("the system has random numbers"),
             who: String::new(),
             turn: Arc::default(),
+            waited_for: None,
             #[cfg(test)]
             trace: None,
         }
@@ -222,26 +235,49 @@ impl Changes {
     pub async fn answer(&self, action: &str, args: &Value, conn: &Conn, sense: &dyn Sense, who: String) -> Answer<Value> {
         let room = conn.max_message().saturating_sub(ENVELOPE);
         let me = Changes { who, ..self.clone() };
-        me.alone(async {
+        me.alone(async |turn| {
             let scope = Scope::parse(args)?;
             if action == "git_diff" {
-                return me.diff(&File::parse(args)?, scope, room).await;
+                let file = File::parse(args)?;
+                return me.apart(turn, async move |c| c.diff(&file, scope, room).await).await;
             }
             let (Some(session), Some(block)) = (args.str("session"), args.str("block")) else { return Err(Refusal::BadRequest) };
             let page = Page::parse(args)?;
             let reply = conn.call("com.superlogical.terminal.process", json!({"session_id": session, "block_id": block, "args": {}})).await;
             let folder = folder(&reply.map_err(|_| Refusal::NoFolder)?, sense)?;
-            me.list(&folder, scope, &page, room).await
+            me.apart(turn, async move |c| c.list(&folder, scope, &page, room).await).await
         })
         .await
     }
 
-    /// Does `work` unless another request is under way, for as long as one may take. Dropping
-    /// it then stops the git that runs and removes the private folder.
-    async fn alone<T>(&self, work: impl std::future::Future<Output = Answer<T>>) -> Answer<T> {
-        let _turn = self.turn.try_lock().map_err(|_| Refusal::Busy)?;
-        tokio::time::timeout(self.wait, work).await.unwrap_or(Err(Refusal::TimedOut))
+    /// Does `work` unless another request is under way, for as long as one may take.
+    async fn alone<T>(&self, work: impl AsyncFnOnce(OwnedMutexGuard<()>) -> Answer<T>) -> Answer<T> {
+        let turn = self.turn.clone().try_lock_owned().map_err(|_| Refusal::Busy)?;
+        tokio::time::timeout(self.wait, work(turn)).await.unwrap_or(Err(Refusal::TimedOut))
     }
+
+    /// Does `work` on a thread of its own. When this is dropped the work stops at its next
+    /// step, and the git it runs is ended. The turn is over only then.
+    async fn apart<T: Send + 'static>(&self, turn: OwnedMutexGuard<()>, work: impl AsyncFnOnce(Changes) -> Answer<T> + Send + 'static) -> Answer<T> {
+        let (_waiting, waited_for) = watch::channel(());
+        let there = Changes { waited_for: Some(waited_for), ..self.clone() };
+        let thread = tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| Refusal::Failed)?;
+            runtime.block_on(work(there))
+        });
+        thread.await.unwrap_or(Err(Refusal::Failed))
+    }
+
+    /// An error once no one waits for the answer.
+    fn go_on(&self) -> Answer<()> {
+        if self.waited_for.as_ref().is_some_and(|w| w.has_changed().is_err()) { Err(Refusal::TimedOut) } else { Ok(()) }
+    }
+}
+
+/// Where the user's programs keep their configs, by the rule git follows.
+fn configs(xdg: Option<std::ffi::OsString>, home: &Path) -> PathBuf {
+    xdg.map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(".config"))
 }
 
 /// The folder of the program in front of a pane, from Rex's `terminal.process`. The process has
@@ -324,10 +360,14 @@ impl Changes {
             .env("GIT_ATTR_NOSYSTEM", "1");
         let cwd = match place {
             Place::Real(cwd) => {
-                git.env("HOME", &self.home);
+                git.env("HOME", &self.home).env("XDG_CONFIG_HOME", &self.configs);
                 // The repository of this very folder or none: not one further up, of which
-                // nothing was checked. Without a `:`, which `root_of` refuses.
-                git.env("GIT_CEILING_DIRECTORIES", cwd.parent().unwrap_or(cwd));
+                // nothing was checked. git takes a list of folders apart at each `:`.
+                let above = cwd.parent().unwrap_or(cwd);
+                if above.to_str().is_none_or(|a| a.contains(if cfg!(windows) { ';' } else { ':' })) {
+                    return Err(Refusal::Failed);
+                }
+                git.env("GIT_CEILING_DIRECTORIES", above);
                 *cwd
             }
             Place::Copy(copy) => {
@@ -344,8 +384,17 @@ impl Changes {
         if let Some(trace) = &self.trace {
             git.env("GIT_TRACE2_EVENT", trace);
         }
-        match tools::ran(git, input, take).await {
+        self.go_on()?;
+        let mut waited_for = self.waited_for.clone();
+        let stop = async {
+            match &mut waited_for {
+                Some(w) => drop(w.changed().await),
+                None => std::future::pending().await,
+            }
+        };
+        match tools::ran(git, input, take, stop).await {
             Ok(ran) => Ok(ran),
+            Err(Fault::Stopped) if self.go_on().is_err() => Err(Refusal::TimedOut),
             Err(Fault::Stopped) => Err(Refusal::TooLarge),
             Err(Fault::Start(e)) => Err(match e.kind() {
                 std::io::ErrorKind::PermissionDenied => Refusal::Denied,
@@ -371,6 +420,25 @@ impl Changes {
     async fn sure(&self, copy: &Private, args: &[&str], input: Option<&[u8]>) -> Answer<Vec<u8>> {
         let (ran, out) = self.git(&Place::Copy(copy), args, input).await?;
         if ran.ok { Ok(out) } else { Err(Refusal::Failed) }
+    }
+
+    /// Runs git on a private folder and hands on each piece of its output that ends in NUL.
+    async fn each(&self, copy: &Private, args: &[&str], input: Option<&[u8]>, take: &mut (dyn FnMut(&[u8]) -> Answer<()> + Send)) -> Answer<Ran> {
+        let (mut tail, mut taken) = (vec![], Ok(()));
+        let ran = self
+            .stream(&Place::Copy(copy), args, input, &mut |piece| {
+                tail.extend_from_slice(piece);
+                let mut from = 0;
+                while let (Ok(()), Some(length)) = (taken, tail[from..].iter().position(|b| *b == 0)) {
+                    taken = take(&tail[from..from + length]);
+                    from += length + 1;
+                }
+                tail.drain(..from);
+                taken.is_ok() && tail.len() <= PRINT
+            })
+            .await;
+        taken?;
+        if tail.is_empty() { ran } else { ran.and(Err(Refusal::Failed)) }
     }
 
     /// The commit that the ref `name` of the real repository leads to, or with `as_name` the
@@ -466,8 +534,8 @@ impl Entry {
 /// What the entries mean together: the last one of a key counts. Of those under a condition,
 /// none may matter to a diff, but for where the ignore rules are. `ours` are the folders in
 /// which the repository itself may name files.
-fn settings(entries: &[Entry], home: &Path, ours: &[PathBuf]) -> Answer<Settings> {
-    let mut s = Settings { core: BTreeMap::new(), ignore: Some(home.join(".config/git/ignore")), attributes: home.join(".config/git/attributes") };
+fn settings(entries: &[Entry], home: &Path, configs: &Path, ours: &[PathBuf]) -> Answer<Settings> {
+    let mut s = Settings { core: BTreeMap::new(), ignore: Some(configs.join("git/ignore")), attributes: configs.join("git/attributes") };
     let foreign = |e: &Entry, path: &Path| e.local && path.symlink_metadata().is_ok() && !within(path, ours);
     let mut unknown = false;
     for e in entries {
@@ -488,7 +556,7 @@ fn settings(entries: &[Entry], home: &Path, ours: &[PathBuf]) -> Answer<Settings
             "core.repositoryformatversion" => continue,
             "core.excludesfile" => {
                 // An empty value names no file, so no rules.
-                s.ignore = if e.value.as_deref() == Some("") { Some(home.join(".config/git/none/none")) } else { e.path(home).filter(|p| !foreign(e, p)) };
+                s.ignore = if e.value.as_deref() == Some("") { Some(configs.join("git/none/none")) } else { e.path(home).filter(|p| !foreign(e, p)) };
                 unknown |= e.conditional;
                 continue;
             }
@@ -591,8 +659,6 @@ fn root_of(folder: &Path) -> Answer<PathBuf> {
     let folder = folder.canonicalize().map_err(|e| refusal(e, Refusal::NoFolder))?;
     for top in folder.ancestors() {
         match std::fs::symlink_metadata(top.join(".git")) {
-            // git takes a list of folders apart at each `:`.
-            Ok(_) if top.to_str().is_none_or(|t| t.contains(if cfg!(windows) { ';' } else { ':' })) => return Err(Refusal::Failed),
             Ok(_) => return Ok(top.into()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(refusal(e, Refusal::Failed)),
@@ -668,7 +734,7 @@ impl Changes {
             Some(_) => self.rev(&top, true, "HEAD").await?.ok_or(Refusal::Failed)?,
             None => unborn(&path(head_file), &common)?,
         };
-        let settings = settings(&entries, &self.home, &ours)?;
+        let settings = settings(&entries, &self.home, &self.configs, &ours)?;
         Ok(Repo {
             index: path(index),
             objects: path(objects),
@@ -761,22 +827,19 @@ struct Private {
     top: PathBuf,
     /// Every ignore rule was read. Without that, files the user hides could show as new.
     rules: bool,
+    /// What `info/attributes` holds of the repository's own.
+    attributes: Vec<u8>,
 }
 
 impl Drop for Private {
     fn drop(&mut self) {
-        // A git that was just stopped may still finish making a file.
-        for _ in 0..20 {
-            match std::fs::remove_dir_all(&self.dir) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => std::thread::sleep(Duration::from_millis(5)),
-                _ => return,
-            }
-        }
+        // No git works in it any more: `tools::ran` waits for the end of one it stops.
+        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
 impl Private {
-    fn make(parent: &Path, repo: &Repo) -> Answer<Private> {
+    fn make(parent: &Path, repo: &Repo, go_on: &dyn Fn() -> Answer<()>) -> Answer<Private> {
         let failed = |_: std::io::Error| Refusal::Failed;
         if !parent.is_dir() {
             crate::platform::create_private_dir(parent).map_err(failed)?;
@@ -785,7 +848,7 @@ impl Private {
         ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut name).map_err(|_| Refusal::Failed)?;
         let dir = parent.join(hex(&name));
         crate::platform::create_private_dir(&dir).map_err(failed)?;
-        let mut copy = Private { dir, top: repo.top.clone(), rules: true };
+        let mut copy = Private { dir, top: repo.top.clone(), rules: true, attributes: small(&repo.attributes, RULES)?.unwrap_or_default() };
         let write = |name: &str, data: &[u8]| std::fs::write(copy.dir.join(name), data).map_err(failed);
         for folder in ["objects/info", "refs", "info", "home/.config/git"] {
             std::fs::create_dir_all(copy.dir.join(folder)).map_err(failed)?;
@@ -794,11 +857,12 @@ impl Private {
         write("config", config(repo).as_bytes())?;
         // Absolute, and without a line break: `rev-parse` gave it on one line.
         write("objects/info/alternates", format!("{}\n", repo.objects.to_str().ok_or(Refusal::Failed)?).as_bytes())?;
-        for (from, to) in [(&repo.shallow, "shallow"), (&repo.attributes, "info/attributes"), (&repo.settings.attributes, "home/.config/git/attributes")] {
+        for (from, to) in [(&repo.shallow, "shallow"), (&repo.settings.attributes, "home/.config/git/attributes")] {
             if let Some(data) = small(from, RULES)? {
                 write(to, &data)?;
             }
         }
+        write("info/attributes", &copy.attributes)?;
         let mut rules = true;
         for (from, to) in [(Some(&repo.exclude), "info/exclude"), (repo.settings.ignore.as_ref(), "home/.config/git/ignore")] {
             match from.map(|f| small(f, RULES)) {
@@ -807,9 +871,31 @@ impl Private {
                 _ => rules = false,
             }
         }
-        copy_index(&repo.index, &copy.dir)?;
+        copy_index(&repo.index, &copy.dir, repo.sha256, go_on)?;
         copy.rules = rules;
         Ok(copy)
+    }
+
+    /// Has git take these files as binary, whatever the attributes in the repository say: it
+    /// makes no lines of them then. The last line that fits a path counts, and this file comes
+    /// after every other.
+    fn leave_out(&self, paths: &HashSet<Vec<u8>>) -> Answer<()> {
+        let mut text = self.attributes.clone();
+        for path in paths {
+            text.extend(b"\n\"/");
+            for b in path {
+                match b {
+                    // For the pattern, and once more for the quotes around it.
+                    b'\\' => text.extend(br"\\\\"),
+                    b'*' | b'?' | b'[' => text.extend([b'\\', b'\\', *b]),
+                    b'"' => text.extend(br#"\""#),
+                    0..=31 | 127 => text.extend(format!("\\{b:03o}").bytes()),
+                    _ => text.push(*b),
+                }
+            }
+            text.extend(b"\" -diff\n");
+        }
+        std::fs::write(self.dir.join("info/attributes"), text).map_err(|_| Refusal::Failed)
     }
 }
 
@@ -825,63 +911,94 @@ fn config(repo: &Repo) -> String {
     text
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 /// Copies the index, and the shared one a split index is based on. Each copy keeps its file's
 /// time: git takes a file on disk as unchanged by its time only when that is older than the
 /// index, so a newer time would hide a change.
-fn copy_index(from: &Path, to: &Path) -> Answer<()> {
+fn copy_index(from: &Path, to: &Path, sha256: bool, go_on: &dyn Fn() -> Answer<()>) -> Answer<()> {
+    let failed = |_: std::io::Error| Refusal::Failed;
     let mut left = INDEX;
     let mut copy = |from: &Path, to: PathBuf| -> Answer<Option<Vec<u8>>> {
         let time: SystemTime = match std::fs::metadata(from) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Ok(m) if m.is_file() => m.modified().map_err(|_| Refusal::Failed)?,
+            Ok(m) if m.is_file() => m.modified().map_err(failed)?,
             _ => return Err(Refusal::Failed),
         };
-        let mut file = std::fs::File::open(from).map_err(|_| Refusal::Failed)?;
+        let mut file = std::fs::File::open(from).map_err(failed)?;
         // git puts a new index in place whole. One that was replaced since then would be read
         // with the time of the one before.
         if file.metadata().and_then(|m| m.modified()).ok() != Some(time) {
             return Err(Refusal::Failed);
         }
-        let mut data = vec![];
-        file.by_ref().take(left + 1).read_to_end(&mut data).map_err(|_| Refusal::Failed)?;
-        left = left.checked_sub(data.len() as u64).ok_or(Refusal::TooLarge)?;
+        let (mut data, mut out) = (vec![], std::fs::File::create(&to).map_err(failed)?);
+        loop {
+            go_on()?;
+            let had = data.len();
+            if Read::by_ref(&mut file).take(PIECE).read_to_end(&mut data).map_err(failed)? == 0 {
+                break;
+            }
+            left = left.checked_sub((data.len() - had) as u64).ok_or(Refusal::TooLarge)?;
+            out.write_all(&data[had..]).map_err(failed)?;
+        }
         if !data.starts_with(b"DIRC\0\0\0") || !matches!(data.get(7), Some(2..=4)) {
             return Err(Refusal::Failed);
         }
-        std::fs::write(&to, &data).and_then(|()| std::fs::File::options().write(true).open(&to)?.set_modified(time)).map_err(|_| Refusal::Failed)?;
+        out.set_modified(time).map_err(failed)?;
         Ok(Some(data))
     };
     let Some(index) = copy(from, to.join("index"))? else { return Ok(()) };
-    for entry in std::fs::read_dir(from.parent().ok_or(Refusal::Failed)?).map_err(|_| Refusal::Failed)?.flatten() {
-        let name = entry.file_name();
-        let Some(oid) = name.to_str().and_then(|n| n.strip_prefix("sharedindex.")) else { continue };
-        // Older shared indexes stay about for weeks. The one in use is named, as bytes, in the
-        // index's `link` part.
-        let bytes: Vec<u8> = (0..oid.len() / 2).filter_map(|i| u8::from_str_radix(oid.get(i * 2..i * 2 + 2)?, 16).ok()).collect();
-        if bytes.len() >= 20 && index.windows(8 + bytes.len()).any(|w| w.starts_with(b"link") && w[8..] == bytes[..]) {
-            copy(&entry.path(), to.join(&name))?;
-        }
+    if let Some(oid) = shared_index(&index, if sha256 { 32 } else { 20 }).ok_or(Refusal::Failed)? {
+        let name = format!("sharedindex.{oid}");
+        copy(&from.with_file_name(&name), to.join(&name))?;
     }
     Ok(())
+}
+
+/// The shared index that a split one is based on, as its `link` part names it, by the format
+/// in git's `gitformat-index`. `hash` is the length of an object's name. None: not an index.
+fn shared_index(index: &[u8], hash: usize) -> Option<Option<String>> {
+    let number = |at: usize| Some(u32::from_be_bytes(index.get(at..at + 4)?.try_into().ok()?) as usize);
+    let (version, entries) = (number(4)?, number(8)?);
+    let mut at = 12;
+    for _ in 0..entries {
+        // Ten numbers and the object's name, then flags, of which one says that more follow.
+        let flags = at + 40 + hash;
+        let mut name = flags + if index.get(flags)? & 0x40 != 0 { 4 } else { 2 };
+        if version == 4 {
+            // How much of the name before it shares, as a number of any length.
+            name += index.get(name..)?.iter().position(|b| b & 0x80 == 0)? + 1;
+        }
+        let end = name + index.get(name..)?.iter().position(|b| *b == 0)?;
+        at = if version == 4 { end + 1 } else { at + ((end - at + 8) & !7) };
+    }
+    // The parts behind the entries, up to the checksum.
+    while at + 8 <= index.len().checked_sub(hash)? {
+        if index[at..].starts_with(b"link") {
+            let oid = index.get(at + 8..at + 8 + hash)?;
+            return Some(oid.iter().any(|b| *b != 0).then(|| hex(oid)));
+        }
+        at += 8 + number(at + 4)?;
+    }
+    Some(None)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 // MARK: What git prints
 
 /// One changed file, as `diff --raw --numstat -z` lists it.
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Change {
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Change<'a> {
     /// As in the raw list: `000000` where there is no file.
-    old_mode: String,
-    new_mode: String,
+    modes: [&'a str; 2],
+    /// The names of the two contents, all zeros for one that git has not worked out.
+    oids: [&'a str; 2],
     status: u8,
-    path: Vec<u8>,
-    old_path: Option<Vec<u8>>,
-    added: Option<u64>,
-    removed: Option<u64>,
+    path: &'a [u8],
+    old_path: Option<&'a [u8]>,
+    /// The lines added and removed.
+    counts: [Option<u64>; 2],
     /// git has no line counts for it.
     binary: bool,
 }
@@ -894,22 +1011,22 @@ fn field<'a>(rest: &mut &'a [u8]) -> Answer<&'a [u8]> {
     Ok(piece)
 }
 
-/// Reads the raw list, the counts, and gives the patch behind them, if there is one.
-fn changes(out: &[u8]) -> Answer<(Vec<Change>, &[u8])> {
-    let (mut rest, mut found, mut at) = (out, Vec::<Change>::new(), std::collections::HashMap::new());
+/// Reads the raw list, the counts, and gives the patch behind them, if there is one. An
+/// unmerged file has a line of its own beside the one with what changed; it is left out.
+fn changes(out: &[u8]) -> Answer<(Vec<Change<'_>>, &[u8])> {
+    let (mut rest, mut found, mut at) = (out, Vec::<Change>::new(), HashMap::new());
     while rest.first() == Some(&b':') {
         let head = std::str::from_utf8(field(&mut rest)?).map_err(|_| Refusal::Failed)?;
-        let [old_mode, new_mode, _, _, status] = head[1..].split(' ').collect::<Vec<_>>()[..] else { return Err(Refusal::Failed) };
+        let [old_mode, new_mode, old, new, status] = head[1..].split(' ').collect::<Vec<_>>()[..] else { return Err(Refusal::Failed) };
         let status = *status.as_bytes().first().ok_or(Refusal::Failed)?;
-        let mut c = Change { old_mode: old_mode.into(), new_mode: new_mode.into(), status, path: field(&mut rest)?.to_vec(), ..Change::default() };
+        let mut c = Change { modes: [old_mode, new_mode], oids: [old, new], status, path: field(&mut rest)?, ..Change::default() };
         if matches!(status, b'R' | b'C') {
-            c.old_path = Some(std::mem::replace(&mut c.path, field(&mut rest)?.to_vec()));
+            c.old_path = Some(std::mem::replace(&mut c.path, field(&mut rest)?));
         }
-        // An unmerged file has a line of its own beside the one with what changed.
         if status != b'U' {
-            at.insert(c.path.clone(), found.len());
+            at.insert(c.path, found.len());
+            found.push(c);
         }
-        found.push(c);
     }
     while rest.first().is_some_and(|b| *b != 0) {
         let line = field(&mut rest)?;
@@ -920,23 +1037,22 @@ fn changes(out: &[u8]) -> Answer<(Vec<Change>, &[u8])> {
             path = field(&mut rest)?;
         }
         let Some(c) = at.get(path).map(|i| &mut found[*i]) else { continue };
-        let number = |b: &[u8]| std::str::from_utf8(b).ok().and_then(|t| t.parse().ok());
         c.binary = added == b"-";
-        (c.added, c.removed) = (number(added), number(removed));
+        c.counts = [added, removed].map(|b| std::str::from_utf8(b).ok().and_then(|t| t.parse().ok()));
     }
     Ok((found, rest.strip_prefix(b"\0").unwrap_or(rest)))
 }
 
-impl Change {
+const LINK: &str = "120000";
+const SUBMODULE: &str = "160000";
+
+impl Change<'_> {
     fn kind(&self) -> &'static str {
-        const LINK: &str = "120000";
-        const SUBMODULE: &str = "160000";
-        let either = |mode: &str| self.old_mode == mode || self.new_mode == mode;
         match self.status {
-            _ if either(SUBMODULE) => "submodule",
+            _ if self.modes.contains(&SUBMODULE) => "submodule",
             b'T' => "type",
             b'R' => "renamed",
-            _ if either(LINK) => "link",
+            _ if self.modes.contains(&LINK) => "link",
             b'A' => "new",
             b'D' => "deleted",
             _ => "modified",
@@ -945,7 +1061,7 @@ impl Change {
 
     /// The modes, None on the side without a file.
     fn modes(&self) -> [Option<&str>; 2] {
-        [&self.old_mode, &self.new_mode].map(|m| Some(m.as_str()).filter(|m| !m.is_empty() && *m != "000000"))
+        self.modes.map(|m| Some(m).filter(|m| !m.is_empty() && *m != "000000"))
     }
 }
 
@@ -1019,13 +1135,33 @@ fn empty_tree(sha256: bool) -> &'static str {
     if sha256 { "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321" } else { "4b825dc642cb6eb9a060e54bf8d69288fbee4904" }
 }
 
-/// What every diff is made with. The submodules' own files are not looked at: git would run
+/// The options of every diff. The submodules' own files are not looked at: git would run
 /// `status` in each, under its own config.
-const DIFF: [&str; 7] = ["--raw", "--numstat", "-z", "--abbrev=64", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty"];
+const DIFF: [&str; 6] = ["--raw", "-z", "--abbrev=64", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty"];
+/// And of one that gives a file's patch.
+const PATCHED: [&str; 4] = ["--numstat", "-p", "-U3", "--no-color"];
 
 /// The first 32 hex digits of a SHA-256.
 fn stamp(data: &[u8]) -> String {
     sha256_hex(data)[..32].to_string()
+}
+
+/// The stamp of many parts, without holding them.
+struct Digest(ring::digest::Context);
+
+impl Digest {
+    fn new() -> Digest {
+        Digest(ring::digest::Context::new(&ring::digest::SHA256))
+    }
+
+    fn add(&mut self, part: &[u8]) {
+        self.0.update(&(part.len() as u64).to_le_bytes());
+        self.0.update(part);
+    }
+
+    fn stamp(self) -> String {
+        hex(&self.0.finish().as_ref()[..16])
+    }
 }
 
 impl Changes {
@@ -1043,14 +1179,98 @@ impl Changes {
     }
 }
 
+/// The first `NEW_FILES` of any number of paths.
+#[derive(Default)]
+struct First {
+    all: usize,
+    paths: BTreeSet<Vec<u8>>,
+}
+
+impl First {
+    fn add(&mut self, path: &[u8]) {
+        self.all += 1;
+        if self.paths.len() < NEW_FILES {
+            self.paths.insert(path.to_vec());
+        } else if self.paths.last().is_some_and(|last| path < last.as_slice()) {
+            self.paths.insert(path.to_vec());
+            self.paths.pop_last();
+        }
+    }
+
+    fn left_out(&self) -> usize {
+        self.all - self.paths.len()
+    }
+}
+
+/// What git said of the changes, from which both answers are made (`Changes::compare`).
+struct Compared {
+    /// The files on disk against the commit.
+    diff: Vec<u8>,
+    /// What is staged against the commit; with the patch when it is about one file.
+    staged: Vec<u8>,
+    conflicts: BTreeSet<Vec<u8>>,
+    submodules: Vec<String>,
+    /// The new files that are not in `diff`, too many to be marked.
+    new: First,
+    /// The file that was asked for is one of those.
+    asked: Option<Vec<u8>>,
+    /// Other repositories that git does not track.
+    inner: First,
+    /// Every new file there is. None when not every ignore rule could be read.
+    others: Option<String>,
+    /// The files with a side over `LARGE`, in `diff` and in `staged`.
+    large: HashSet<Vec<u8>>,
+    staged_large: HashSet<Vec<u8>>,
+}
+
+/// One file of the list.
+struct Row<'a> {
+    kind: &'static str,
+    change: Change<'a>,
+    large: bool,
+}
+
+impl Row<'_> {
+    /// The lines added and removed, where they say something of the file. A submodule's one
+    /// line is the name of its commit, and a filter that is not run may change every line.
+    fn counts(&self, filter: Option<&String>) -> [Option<u64>; 2] {
+        if filter.is_some() || self.large || self.kind == "submodule" { [None; 2] } else { self.change.counts }
+    }
+}
+
+impl Compared {
+    /// The rows of the list in path order, without those `new` and `inner` left out.
+    fn rows(&self, top: &Path) -> Answer<BTreeMap<&[u8], Row<'_>>> {
+        let (mut rows, mut before) = (BTreeMap::new(), HashSet::new());
+        for change in changes(&self.diff)?.0 {
+            before.extend(change.old_path);
+            let large = [Some(change.path), change.old_path].into_iter().flatten().any(|p| self.large.contains(p));
+            rows.insert(change.path, Row { kind: change.kind(), change, large });
+        }
+        for path in &self.conflicts {
+            let row = rows.entry(path.as_slice()).or_insert_with(|| Row { kind: "", change: Change { path, ..Change::default() }, large: false });
+            row.kind = "conflict";
+        }
+        for change in changes(&self.staged)?.0.into_iter().filter(|c| !before.contains(c.path)) {
+            rows.entry(change.path).or_insert_with(|| Row { kind: "staged_only", change, large: self.staged_large.contains(change.path) });
+        }
+        for path in self.new.paths.iter().chain(&self.asked) {
+            let link = std::str::from_utf8(path).is_ok_and(|p| std::fs::symlink_metadata(top.join(p)).is_ok_and(|m| m.is_symlink()));
+            let change = Change { modes: ["", if link { LINK } else { "" }], status: b'A', path, ..Change::default() };
+            rows.insert(path, Row { kind: change.kind(), change, large: self.large.contains(path) });
+        }
+        for path in &self.inner.paths {
+            rows.insert(path, Row { kind: "repository", change: Change { path, ..Change::default() }, large: false });
+        }
+        Ok(rows)
+    }
+}
+
 impl Changes {
     /// The repository around `folder` and its private copy.
     async fn open(&self, folder: &Path) -> Answer<(Repo, Private)> {
         let repo = self.repo(folder).await?;
-        let (parent, of) = (self.dir.clone(), repo.clone());
-        // On a thread of its own, since an index can be large. When this request is dropped the
-        // thread still ends, and drops the folder it made.
-        let copy = tokio::task::spawn_blocking(move || Private::make(&parent, &of)).await.map_err(|_| Refusal::Failed)??;
+        let copy = Private::make(&self.dir, &repo, &|| self.go_on())?;
         Ok((repo, copy))
     }
 
@@ -1093,47 +1313,154 @@ impl Changes {
         Ok(None)
     }
 
-    /// The new files among `paths` (all without any), as the ignore rules leave them. None when
-    /// not every rule could be read.
-    async fn new_files(&self, copy: &Private, paths: &[&str]) -> Answer<Option<Vec<Vec<u8>>>> {
-        if !copy.rules {
-            return Ok(None);
-        }
-        let (ran, out) = self.git(&Place::Copy(copy), &[&["ls-files", "--others", "--exclude-standard", "-z", "--"], paths].concat(), None).await?;
-        if !ran.ok {
-            return Err(Refusal::Failed);
-        }
-        // What git says of a `.gitignore` it couldn't read.
-        if ran.errors.contains("unable to access") {
-            return Ok(None);
-        }
-        Ok(Some(out.split(|b| *b == 0).filter(|p| !p.is_empty()).map(<[u8]>::to_vec).collect()))
-    }
-
     /// Marks new files in the copied index, so that they are compared like any other. False
-    /// when that failed, as when one of them is gone again; none is marked then.
+    /// when that failed.
     async fn mark(&self, copy: &Private, paths: &[&[u8]]) -> Answer<bool> {
         if paths.is_empty() {
             return Ok(true);
         }
         let args = ["add", "--intent-to-add", "--pathspec-from-file=-", "--pathspec-file-nul"];
-        Ok(self.git(&Place::Copy(copy), &args, Some(&paths.join(&0))).await?.0.ok)
+        if self.git(&Place::Copy(copy), &args, Some(&paths.join(&0))).await?.0.ok {
+            return Ok(true);
+        }
+        // One of them is gone again, or is outside of what a sparse checkout has.
+        let there = |p: &&&[u8]| std::str::from_utf8(p).map_or(true, |p| std::fs::symlink_metadata(copy.top.join(p)).is_ok());
+        let left: Vec<&[u8]> = paths.iter().filter(there).copied().collect();
+        Ok(self.git(&Place::Copy(copy), &[&args[..], &["--sparse"]].concat(), Some(&left.join(&0))).await?.0.ok)
     }
 
     /// The filter of each path that has one. `.gitattributes` names it; it is not run.
-    async fn filters(&self, copy: &Private, paths: &[&[u8]]) -> Answer<BTreeMap<Vec<u8>, String>> {
+    async fn filters(&self, copy: &Private, paths: &[&[u8]]) -> Answer<HashMap<Vec<u8>, String>> {
         let mut input = paths.join(&0);
         input.push(0);
-        let out = self.sure(copy, &["check-attr", "-z", "--stdin", "filter"], Some(&input)).await?;
-        let mut rest = &out[..];
-        let mut found = BTreeMap::new();
-        while !rest.is_empty() && !paths.is_empty() {
-            let (path, _, value) = (field(&mut rest)?, field(&mut rest)?, field(&mut rest)?);
-            if !matches!(value, b"unspecified" | b"unset" | b"set") {
-                found.insert(path.to_vec(), String::from_utf8_lossy(value).chars().take(64).collect());
+        let (mut found, mut path, mut n) = (HashMap::new(), vec![], 0);
+        let ran = self
+            .each(copy, &["check-attr", "-z", "--stdin", "filter"], Some(&input), &mut |piece| {
+                // The path, the word `filter`, the value.
+                match n % 3 {
+                    0 => path = piece.to_vec(),
+                    2 if !matches!(piece, b"unspecified" | b"unset" | b"set") => {
+                        found.insert(std::mem::take(&mut path), String::from_utf8_lossy(piece).chars().take(64).collect());
+                    }
+                    _ => {}
+                }
+                n += 1;
+                Ok(())
+            })
+            .await?;
+        if ran.ok { Ok(found) } else { Err(Refusal::Failed) }
+    }
+
+    /// Which files have more than `LARGE` bytes on either side of `changes`, or on disk for
+    /// those of `on_disk`. git goes by the attributes in the repository, which can call a file
+    /// of any size text.
+    async fn large(&self, copy: &Private, changes: &[Change<'_>], on_disk: &[&[u8]]) -> Answer<HashSet<Vec<u8>>> {
+        let mut large = HashSet::new();
+        for path in on_disk {
+            self.go_on()?;
+            let size = std::str::from_utf8(path).ok().and_then(|p| std::fs::symlink_metadata(copy.top.join(p)).ok());
+            if size.is_some_and(|m| m.is_file() && m.len() > LARGE) {
+                large.insert(path.to_vec());
             }
         }
-        Ok(found)
+        let sides = changes.iter().flat_map(|c| [0, 1].map(|i| (c.modes[i], c.oids[i], c.path)));
+        let blobs: Vec<(&str, &[u8])> = sides.filter(|(mode, oid, _)| *mode != SUBMODULE && oid.bytes().any(|b| b != b'0')).map(|(_, oid, path)| (oid, path)).collect();
+        if blobs.is_empty() {
+            return Ok(large);
+        }
+        let input: String = blobs.iter().map(|(oid, _)| format!("{oid}\n")).collect();
+        let sizes = self.sure(copy, &["cat-file", "--batch-check=%(objectsize)", "--buffer"], Some(input.as_bytes())).await?;
+        // One line for each. A missing object has no number; the diff that needs it says so.
+        for ((_, path), size) in blobs.iter().zip(sizes.split(|b| *b == b'\n')) {
+            if std::str::from_utf8(size).ok().and_then(|s| s.parse::<u64>().ok()).is_some_and(|s| s > LARGE) {
+                large.insert(path.to_vec());
+            }
+        }
+        Ok(large)
+    }
+
+    /// Compares the commit `against` with the files on disk: all of them with their counts, or
+    /// for the one that `paths` names (its path, then its old one). Which files changed, and
+    /// into what, is found the same way for both. New files are marked last, since a mark
+    /// hides that a file was staged as deleted.
+    async fn compare(&self, copy: &Private, scope: Scope, against: &str, paths: &[&str]) -> Answer<Compared> {
+        let (mut conflicts, mut submodules) = (BTreeSet::new(), vec![]);
+        let ran = self
+            .each(copy, &["ls-files", "--stage", "-z"], None, &mut |line| {
+                let tab = line.iter().position(|b| *b == b'\t').ok_or(Refusal::Failed)?;
+                let (head, path) = (&line[..tab], &line[tab + 1..]);
+                if !head.ends_with(b" 0") {
+                    conflicts.insert(path.to_vec());
+                }
+                if head.starts_with(SUBMODULE.as_bytes()) && submodules.len() < SUBMODULES {
+                    submodules.push(String::from_utf8_lossy(path).into_owned());
+                }
+                Ok(())
+            })
+            .await?;
+        if !ran.ok {
+            return Err(Refusal::Failed);
+        }
+        let cached = self.sure(copy, &[&["diff", "--cached", "--no-renames"], &DIFF[..], &[against, "--"]].concat(), None).await?;
+        let cached = changes(&cached)?.0;
+
+        // Files that only the index lost are compared like the ones it has.
+        let lost: HashSet<&[u8]> = cached.iter().filter(|c| c.status == b'D').map(|c| c.path).collect();
+        let (mut new, mut inner, mut both, mut asked, mut seen) = (First::default(), First::default(), vec![], None, Digest::new());
+        let mut untracked = copy.rules;
+        if untracked {
+            let ran = self
+                .each(copy, &["ls-files", "--others", "--exclude-standard", "-z"], None, &mut |path| {
+                    seen.add(path);
+                    if let Some(folder) = path.strip_suffix(b"/") {
+                        inner.add(folder);
+                    } else if lost.contains(path) {
+                        both.push(path.to_vec());
+                    } else {
+                        new.add(path);
+                        if paths.first().is_some_and(|p| p.as_bytes() == path) {
+                            asked = Some(path.to_vec());
+                        }
+                    }
+                    Ok(())
+                })
+                .await?;
+            if !ran.ok {
+                return Err(Refusal::Failed);
+            }
+            // What git says of a `.gitignore` it couldn't read.
+            if ran.errors.contains("unable to access") {
+                (untracked, new, inner, both, asked) = (false, First::default(), First::default(), vec![], None);
+            }
+        }
+
+        // What is too large is known before git makes lines of it.
+        let named: Vec<Change> = cached.iter().filter(|c| paths.is_empty() || paths.iter().any(|p| p.as_bytes() == c.path)).copied().collect();
+        let (mut staged, mut staged_large) = (vec![], HashSet::new());
+        if scope == Scope::Uncommitted && !named.is_empty() {
+            staged_large = self.large(copy, &named, &[]).await?;
+            copy.leave_out(&staged_large)?;
+            let (show, path) = if paths.is_empty() { (&PATCHED[..1], paths) } else { (&PATCHED[..], &paths[..1]) };
+            staged = self.sure(copy, &[&["diff", "--cached", "--no-renames"], show, &DIFF[..], &[against, "--"], path].concat(), None).await?;
+        }
+        let raw = self.sure(copy, &[&["diff", "--no-renames"], &DIFF[..], &[against, "--"], paths].concat(), None).await?;
+        let raw = changes(&raw)?.0;
+        let on_disk: Vec<&[u8]> = raw.iter().map(|c| c.path).chain(new.paths.iter().filter(|_| paths.is_empty()).map(Vec::as_slice)).chain(paths.iter().map(|p| p.as_bytes())).collect();
+        let large = self.large(copy, &raw, &on_disk).await?;
+        copy.leave_out(&large)?;
+
+        let few = new.all <= NEW_FILES;
+        let marks: Vec<&[u8]> = both.iter().chain(new.paths.iter().filter(|_| few)).map(Vec::as_slice).collect();
+        let marked = self.mark(copy, &marks).await?;
+        if !marked && !both.is_empty() {
+            return Err(Refusal::Failed);
+        }
+        if marked && few {
+            (new, asked) = (First::default(), None);
+        }
+        let show = if paths.is_empty() { &PATCHED[..1] } else { &[] };
+        let diff = self.sure(copy, &[&["diff", "-M"], show, &DIFF[..], &[against, "--"]].concat(), None).await?;
+        Ok(Compared { diff, staged, conflicts, submodules, new, asked, inner, others: untracked.then(|| seen.stamp()), large, staged_large })
     }
 
     /// `git_changes`.
@@ -1144,109 +1471,50 @@ impl Changes {
             // Only its name is told here, so a slow search costs the name and not the list.
             Scope::Uncommitted => tokio::time::timeout(BASE_WAIT, self.base(&repo, &copy)).await.ok().and_then(Result::ok).flatten(),
         };
-        let last = repo.head.as_deref().unwrap_or(empty_tree(repo.sha256));
-        let against = base.as_ref().filter(|_| scope == Scope::Branch).map_or(last, |b| &b.commit);
+        let found = self.compare(&copy, scope, against(&repo, base.as_ref(), scope), &[]).await?;
+        let rows = found.rows(&repo.top)?;
+        let filters = self.filters(&copy, &rows.keys().copied().collect::<Vec<_>>()).await?;
 
-        let (mut conflicts, mut submodules) = (HashSet::new(), vec![]);
-        let (mut tail, mut whole) = (vec![], true);
-        let ran = self
-            .stream(&Place::Copy(&copy), &["ls-files", "--stage", "-z"], None, &mut |piece| {
-                tail.extend_from_slice(piece);
-                let mut from = 0;
-                while let Some(end) = tail[from..].iter().position(|b| *b == 0).map(|n| from + n) {
-                    match Staged::read(&tail[from..end]) {
-                        Some(s) => {
-                            if s.conflict {
-                                conflicts.insert(s.path.to_vec());
-                            }
-                            if s.submodule && submodules.len() < SUBMODULES {
-                                submodules.push(String::from_utf8_lossy(s.path).into_owned());
-                            }
-                        }
-                        None => whole = false,
-                    }
-                    from = end + 1;
-                }
-                tail.drain(..from);
-                true
-            })
-            .await?;
-        if !ran.ok || !whole || !tail.is_empty() {
-            return Err(Refusal::Failed);
-        }
-
-        let new = self.new_files(&copy, &[]).await?;
-        let untracked = new.is_some();
-        // A folder is another repository that git does not track.
-        let (inner, new): (Vec<_>, Vec<_>) = new.unwrap_or_default().into_iter().partition(|p| p.ends_with(b"/"));
-        // Before the new files are marked, since a mark hides that a file was staged as deleted.
-        let staged = match scope {
-            Scope::Uncommitted => changes(&self.sure(&copy, &[&["diff", "--cached", "--no-renames"], &DIFF[..], &[last, "--"]].concat(), None).await?)?.0,
-            Scope::Branch => vec![],
-        };
-        let marked = new.len() <= NEW_FILES && self.mark(&copy, &new.iter().map(Vec::as_slice).collect::<Vec<_>>()).await?;
-        let out = self.sure(&copy, &[&["diff", "-M"], &DIFF[..], &[against, "--"]].concat(), None).await?;
-
-        let mut rows: BTreeMap<Vec<u8>, (&str, Change)> = BTreeMap::new();
-        let mut before = HashSet::new();
-        for c in changes(&out)?.0 {
-            if c.status != b'U' {
-                before.extend(c.old_path.clone());
-                rows.insert(c.path.clone(), (c.kind(), c));
+        let comparison = self.comparison(&repo, base.as_ref(), scope);
+        // Not the name of a base that is only offered: finding it may take too long once.
+        let mut list = Digest::new();
+        list.add(json!([comparison, repo.branch, found.others, found.submodules]).to_string().as_bytes());
+        let mut sums = [0, 0];
+        for row in rows.values() {
+            let (c, filter) = (&row.change, filters.get(row.change.path));
+            let counts = row.counts(filter);
+            for i in [0, 1] {
+                sums[i] += counts[i].unwrap_or(0);
             }
+            list.add(c.path);
+            list.add(c.old_path.unwrap_or_default());
+            list.add(format!("{} {:?} {counts:?} {} {} {filter:?}", row.kind, c.modes, c.binary, row.large).as_bytes());
         }
-        for path in conflicts {
-            let row = rows.entry(path.clone()).or_insert_with(|| ("", Change { path, ..Change::default() }));
-            row.0 = "conflict";
+        let list = list.stamp();
+        if page.list.as_ref().is_some_and(|l| *l != list) {
+            return Err(Refusal::Stale);
         }
-        for c in staged {
-            if c.status != b'U' && !before.contains(&c.path) {
-                rows.entry(c.path.clone()).or_insert(("staged_only", c));
-            }
-        }
-        for path in new.into_iter().filter(|_| !marked) {
-            // Still in the last commit, and so listed as deleted: taken out of the index only.
-            let kind = if rows.contains_key(&path) { "modified" } else { "new" };
-            rows.insert(path.clone(), (kind, Change { path, ..Change::default() }));
-        }
-        for mut path in inner {
-            path.pop();
-            rows.insert(path.clone(), ("repository", Change { path, ..Change::default() }));
-        }
-
-        let filters = self.filters(&copy, &rows.keys().map(Vec::as_slice).collect::<Vec<_>>()).await?;
-        let (mut added, mut removed, mut files) = (0, 0, vec![]);
-        for (path, (kind, c)) in &rows {
-            let filter = filters.get(path);
-            if filter.is_none() && *kind != "submodule" {
-                added += c.added.unwrap_or(0);
-                removed += c.removed.unwrap_or(0);
-            }
-            files.push(row(kind, c, filter, &repo.top));
-        }
+        let total = rows.len() + found.new.left_out() + found.inner.left_out();
         let mut reply = json!({
             "root": repo.top.to_str(),
             "branch": repo.branch,
             "base": base.as_ref().map(|b| json!({"name": b.name})),
             "scope": scope.name(),
-            "comparison": self.comparison(&repo, base.as_ref(), scope),
-            "list": stamp(json!(files).to_string().as_bytes()),
+            "comparison": comparison,
+            "list": list,
             "files": [],
-            "total": files.len(),
-            "added": added,
-            "removed": removed,
+            "total": total,
+            "added": sums[0],
+            "removed": sums[1],
             "next": null,
-            "truncated": files.len() > FILES,
-            "untracked": untracked,
-            "submodules": submodules,
+            "truncated": total > FILES,
+            "untracked": found.others.is_some(),
+            "submodules": found.submodules,
         });
-        if page.list.as_deref().is_some_and(|l| Some(l) != reply.str("list")) {
-            return Err(Refusal::Stale);
-        }
-        files.truncate(FILES);
         let mut size = reply.to_string().len();
         let mut taken: Vec<Value> = vec![];
-        for (i, file) in files.into_iter().enumerate().skip(page.offset) {
+        for (i, row) in rows.values().enumerate().take(FILES).skip(page.offset) {
+            let file = listed(row, filters.get(row.change.path));
             size += file.to_string().len() + 1;
             if size > room {
                 // A file that fits no page at all is not a list anyone can read.
@@ -1273,115 +1541,89 @@ impl Changes {
         if repo.top != file.root || self.comparison(&repo, base.as_ref(), scope) != file.comparison {
             return Err(Refusal::Stale);
         }
-        let last = repo.head.as_deref().unwrap_or(empty_tree(repo.sha256));
-        let against = base.as_ref().map_or(last, |b| &b.commit);
-        let path = file.path.as_str();
-        let paths: Vec<&str> = std::iter::once(path).chain(file.old_path.as_deref()).collect();
+        let against = against(&repo, base.as_ref(), scope);
+        let (path, old_path) = (file.path.as_bytes(), file.old_path.as_deref().map(str::as_bytes));
+        let paths: Vec<&str> = std::iter::once(file.path.as_str()).chain(file.old_path.as_deref()).collect();
 
-        let entries = self.sure(&copy, &["ls-files", "--stage", "-z", "--", path], None).await?;
-        let conflict = entries.split(|b| *b == 0).filter_map(Staged::read).any(|s| s.conflict && s.path == path.as_bytes());
-        let shown = |out: &[u8]| -> Answer<Option<(Change, Vec<u8>)>> {
-            let (found, patch) = changes(out)?;
-            let mut found = found.into_iter().filter(|c| c.status != b'U');
-            let (Some(c), None) = (found.next(), found.next()) else { return Ok(None) };
-            let asked = c.path == path.as_bytes() && c.old_path.as_deref() == file.old_path.as_deref().map(str::as_bytes);
-            Ok(asked.then(|| (c, patch.to_vec())))
+        let found = self.compare(&copy, scope, against, &paths).await?;
+        let row = found.rows(&repo.top)?.remove(path).filter(|r| r.change.old_path == old_path && r.kind != "repository");
+        let mut row = row.ok_or(Refusal::Gone)?;
+        let shown;
+        let (now, patch) = if row.kind == "staged_only" {
+            changes(&found.staged)?
+        } else {
+            if found.asked.is_some() && !self.mark(&copy, &[path]).await? {
+                return Err(Refusal::Gone);
+            }
+            shown = self.sure(&copy, &[&["diff", "-M"], &PATCHED[..], &DIFF[..], &[against, "--"], &paths[..]].concat(), None).await?;
+            changes(&shown)?
         };
-        // Before the file is marked, as in the list.
-        let cached = [&["diff", "--cached", "--no-renames", "-p", "-U3", "--no-color"], &DIFF[..], &[last, "--", path]].concat();
-        let staged = if scope == Scope::Uncommitted && !conflict { shown(&self.sure(&copy, &cached, None).await?)? } else { None };
-        let new = self.new_files(&copy, &[path]).await?.unwrap_or_default();
-        if new.iter().any(|p| p == path.as_bytes()) && !self.mark(&copy, &[path.as_bytes()]).await? {
-            return Err(Refusal::Gone);
-        }
-        let args = [&["diff", "-M", "-p", "-U3", "--no-color"], &DIFF[..], &[against, "--"], &paths[..]].concat();
-        let out = self.sure(&copy, &args, None).await?;
-        let nothing = changes(&out)?.0.iter().all(|c| c.status == b'U');
-        let (kind, (c, patch)) = match shown(&out)? {
-            Some(found) => (if conflict { "conflict" } else { found.0.kind() }, found),
-            None if conflict && nothing => ("conflict", Default::default()),
-            None => ("staged_only", staged.filter(|_| nothing).ok_or(Refusal::Gone)?),
+        // The file as its row has it, unless it changed in this moment.
+        row.change = match now[..] {
+            [c] if c.path == path && c.old_path == old_path && c.kind() == row.change.kind() => c,
+            [] if row.kind == "conflict" => Change::default(),
+            _ => return Err(Refusal::Gone),
         };
 
-        let filter = self.filters(&copy, &[path.as_bytes()]).await?.remove(path.as_bytes());
-        let large = c.binary && is_large(&repo.top, path);
-        let [old_mode, new_mode] = c.modes();
-        let counted = |n: Option<u64>| n.filter(|_| filter.is_none());
+        let filter = self.filters(&copy, &[path]).await?.remove(path);
+        let [old_mode, new_mode] = row.change.modes();
+        let [added, removed] = row.counts(filter.as_ref());
         let mut reply = json!({
-            "path": path,
+            "path": file.path,
             "old_path": file.old_path,
-            "kind": kind,
+            "kind": row.kind,
             "old_mode": old_mode,
             "new_mode": new_mode,
-            "added": counted(c.added),
-            "removed": counted(c.removed),
-            "binary": c.binary && !large && filter.is_none(),
-            "large": large && filter.is_none(),
+            "added": added,
+            "removed": removed,
+            "binary": row.change.binary && !row.large && filter.is_none(),
+            "large": row.large && filter.is_none(),
             "filter": filter,
             "patch": "",
             "truncated": false,
             "inexact": false,
-            "stamp": stamp(&[json!([kind, old_mode, new_mode, path, file.old_path]).to_string().as_bytes(), &patch].concat()),
+            "stamp": stamp(&[json!([row.kind, old_mode, new_mode, file.path, file.old_path]).to_string().as_bytes(), patch].concat()),
         });
-        if filter.is_none() {
-            let h = hunks(&patch, PATCH.min(room.saturating_sub(reply.to_string().len())))?;
+        if filter.is_none() && !row.large {
+            let h = hunks(patch, PATCH.min(room.saturating_sub(reply.to_string().len())))?;
             (reply["patch"], reply["truncated"], reply["inexact"]) = (json!(h.text), json!(h.truncated), json!(h.inexact));
         }
         Ok(reply)
     }
 }
 
-/// One line of `ls-files --stage`.
-struct Staged<'a> {
-    submodule: bool,
-    conflict: bool,
-    path: &'a [u8],
-}
-
-impl Staged<'_> {
-    fn read(line: &[u8]) -> Option<Staged<'_>> {
-        let tab = line.iter().position(|b| *b == b'\t')?;
-        let mut words = std::str::from_utf8(&line[..tab]).ok()?.split(' ');
-        let (mode, _, stage) = (words.next()?, words.next()?, words.next()?);
-        Some(Staged { submodule: mode == "160000", conflict: stage != "0", path: &line[tab + 1..] })
+/// The commit that the files on disk are compared with.
+fn against<'a>(repo: &'a Repo, base: Option<&'a Base>, scope: Scope) -> &'a str {
+    match base {
+        Some(base) if scope == Scope::Branch => &base.commit,
+        _ => repo.head.as_deref().unwrap_or(empty_tree(repo.sha256)),
     }
 }
 
-fn is_large(top: &Path, path: &str) -> bool {
-    std::fs::symlink_metadata(top.join(path)).is_ok_and(|m| m.len() > LARGE)
-}
-
-/// A file of the list.
-fn row(kind: &str, c: &Change, filter: Option<&String>, top: &Path) -> Value {
+/// A row as the list gives it.
+fn listed(row: &Row, filter: Option<&String>) -> Value {
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     let exact = |bytes: &[u8]| std::str::from_utf8(bytes).is_ok_and(is_plain);
-    let mut row = Map::new();
-    let mut put = |key: &str, value: Value| row.insert(key.into(), value);
-    put("path", json!(text(&c.path)));
-    if let Some(old) = &c.old_path {
-        put("old_path", json!(text(old)));
+    let c = &row.change;
+    let [added, removed] = row.counts(filter);
+    let mut file = json!({"path": text(c.path), "kind": row.kind, "added": added, "removed": removed});
+    if let Some(old) = c.old_path {
+        file["old_path"] = json!(text(old));
     }
-    if !std::iter::once(&c.path).chain(&c.old_path).all(|p| exact(p)) {
-        put("path_exact", json!(false));
+    if !std::iter::once(c.path).chain(c.old_path).all(exact) {
+        file["path_exact"] = json!(false);
     }
-    put("kind", json!(kind));
-    // A submodule's one line is the name of its commit, which is no line of a file.
-    let counted = |n: Option<u64>| json!(n.filter(|_| filter.is_none() && kind != "submodule"));
-    put("added", counted(c.added));
-    put("removed", counted(c.removed));
     if let Some(filter) = filter {
-        put("filter", json!(filter));
-    } else if c.binary {
-        let large = std::str::from_utf8(&c.path).is_ok_and(|p| is_large(top, p));
-        put(if large { "large" } else { "binary" }, json!(true));
+        file["filter"] = json!(filter);
+    } else if row.large || c.binary {
+        file[if row.large { "large" } else { "binary" }] = json!(true);
     }
     if let [Some(old), Some(new)] = c.modes() {
         if old != new {
-            put("old_mode", json!(old));
-            put("new_mode", json!(new));
+            (file["old_mode"], file["new_mode"]) = (json!(old), json!(new));
         }
     }
-    Value::Object(row)
+    file
 }
 
 #[cfg(test)]
@@ -1441,6 +1683,7 @@ mod with_git {
             std::fs::create_dir_all(&top).unwrap();
             let mut changes = Changes::new(&dir);
             changes.home = dir.join("home");
+            changes.configs = dir.join("home/.config");
             // A busy machine is not what these are about.
             changes.wait = Duration::from_secs(120);
             Lab { dir, top, changes }
@@ -1741,13 +1984,15 @@ mod with_git {
             assert_eq!((&d["patch"], &d["kind"], &d["old_mode"], &d["new_mode"]), (&json!(""), &json!(kind), &old, &new), "{path}");
         }
         assert_eq!((open("large").await.unwrap()["large"].clone(), open("bin").await.unwrap()["binary"].clone()), (json!(true), json!(true)));
-        // Not opened: a name that can't be sent back, another repository, a folder, an ignored
-        // file, and a renamed file asked for as if it had been one.
+        // Not opened: a name that can't be sent back, another repository, an ignored file, one
+        // without a change, and a renamed file asked for without its old name or with another.
         assert_eq!(open("line\nbreak").await, Err(Refusal::BadRequest));
         for path in ["other", "ignored", "touched", "nothing"] {
             assert_eq!(lab.open(&list, &json!({"path": path})).await, Err(Refusal::Gone), "{path}");
         }
         assert_eq!(lab.open(&list, &json!({"path": "mod.txt", "old_path": "gone.txt"})).await, Err(Refusal::Gone));
+        assert_eq!(lab.open(&list, &json!({"path": "sp ü.txt"})).await, Err(Refusal::Gone));
+        assert_eq!(lab.open(&list, &json!({"path": "old.txt"})).await, Err(Refusal::Gone));
         assert!(lab.is_clean());
     }
 
@@ -1862,7 +2107,10 @@ mod with_git {
         assert_eq!(rows(&list)[1], "c conflict null null");
         assert_eq!(lab.open(&list, &find(&list, "c")).await.unwrap()["kind"], "conflict");
         lab.git_in(&lab.top.join("sub"), &["commit", "-q", "--allow-empty", "-m", "y"]);
-        assert_eq!(rows(&lab.list(Scope::Uncommitted).await.unwrap())[2], "sub submodule null null");
+        let list = lab.list(Scope::Uncommitted).await.unwrap();
+        assert_eq!(rows(&list)[2], "sub submodule null null");
+        let d = lab.open(&list, &find(&list, "sub")).await.unwrap();
+        assert_eq!((&d["kind"], &d["added"], &d["removed"]), (&json!("submodule"), &Value::Null, &Value::Null));
     }
 
     // MARK: Layouts
@@ -1903,11 +2151,39 @@ mod with_git {
             }
             if tag == "split" {
                 lab.write(".git/sharedindex.0000000000000000000000000000000000000000", "old");
+                // A file's name that looks like the part of the index that names a shared one.
+                lab.write("linkAAAAaaaaaaaaaaaaaaaaaaaa", "1\n");
+                lab.commit();
+                lab.write(&format!(".git/sharedindex.{}", "61".repeat(20)), "old");
+                let index = std::fs::read(lab.top.join(".git/index")).unwrap();
+                let named = shared_index(&index, 20).unwrap().unwrap();
+                assert!(lab.top.join(".git").join(format!("sharedindex.{named}")).exists() && named != "61".repeat(20));
             }
             lab.write("a/x", "2\n");
             lab.write("a/z", "3\n");
             assert_eq!(rows(&lab.list(Scope::Uncommitted).await.unwrap()), ["a/x modified 1 1", "a/z new 1 0"], "{tag}");
             assert_eq!(lab.patch("a/x").await, "@@ -1 +1 @@\n-1\n+2\n", "{tag}");
+        }
+    }
+
+    #[test]
+    fn the_shared_index_is_found_in_every_version() {
+        for version in ["2", "3", "4"] {
+            let lab = Lab::new(&format!("version{version}"));
+            for f in ["a/x", "a/xy", &"n".repeat(200), "z"] {
+                lab.write(f, "1\n");
+            }
+            lab.commit();
+            // The mark needs the longer entries of version 3.
+            lab.write("later", "1\n");
+            lab.git(&["add", "-N", "later"]);
+            lab.git(&["update-index", "--index-version", version]);
+            let index = || std::fs::read(lab.top.join(".git/index")).unwrap();
+            assert_eq!((index()[7].to_string(), shared_index(&index(), 20)), (if version == "4" { "4" } else { "3" }.to_string(), Some(None)));
+            lab.git(&["update-index", "--split-index"]);
+            let named = shared_index(&index(), 20).unwrap().unwrap();
+            assert!(lab.top.join(format!(".git/sharedindex.{named}")).exists());
+            assert_eq!(shared_index(&index()[..80], 20), None);
         }
     }
 
@@ -2069,6 +2345,19 @@ mod with_git {
         assert_eq!(names().await, (String::new(), false));
         home("name", "[core]\n\tautocrlf = true\n");
         assert_eq!(lab.list(Scope::Uncommitted).await, Err(Refusal::Failed));
+        // The folder of configs is another one, for git's own config there too.
+        home(".gitconfig", "");
+        home("xdg/git/ignore", "*.new");
+        home("xdg/git/config", "[core]\n\tautocrlf = maybe\n");
+        let mut moved = lab.changes.clone();
+        moved.configs = configs(Some(lab.dir.join("home/xdg").into()), &moved.home);
+        assert_eq!(moved.list(&lab.top, Scope::Uncommitted, &Page::default(), ROOM).await, Err(Refusal::Failed));
+        home("xdg/git/config", "");
+        let list = moved.list(&lab.top, Scope::Uncommitted, &Page::default(), ROOM).await.unwrap();
+        assert_eq!(rows(&list), ["a.own new 1 0", "c.user new 1 0"]);
+        for unset in [None, Some("".into()), Some("relative".into())] {
+            assert_eq!(configs(unset, Path::new("/home/a")), Path::new("/home/a/.config"));
+        }
         // A file of rules that is too large, and one that is no file.
         home(".gitconfig", "");
         home(".config/git/ignore", &"#\n".repeat(RULES as usize));
@@ -2135,6 +2424,98 @@ mod with_git {
     }
 
     #[tokio::test]
+    async fn the_pages_of_a_list_are_of_one_comparison() {
+        let lab = Lab::new("turn");
+        lab.commit();
+        lab.write("a", "1\n");
+        lab.write("b", "1\n");
+        let list = lab.list(Scope::Uncommitted).await.unwrap();
+        let next = Page { offset: 1, list: list["list"].as_str().map(String::from) };
+        assert_eq!(rows(&lab.changes.list(&lab.top, Scope::Uncommitted, &next, ROOM).await.unwrap()), ["b new 1 0"]);
+        lab.git(&["commit", "-q", "--allow-empty", "-m", "y"]);
+        assert_eq!(rows(&lab.list(Scope::Uncommitted).await.unwrap()), rows(&list));
+        assert_eq!(lab.changes.list(&lab.top, Scope::Uncommitted, &next, ROOM).await, Err(Refusal::Stale));
+    }
+
+    /// The index lost them, the disk did not, and there are more new files than are marked.
+    #[tokio::test]
+    async fn a_file_that_only_the_index_lost_is_the_same_in_the_list_and_open() {
+        let lab = Lab::new("lost");
+        for f in ["same", "edited", "moved"] {
+            lab.write(f, format!("{f}\n2\n3\n"));
+        }
+        lab.commit();
+        lab.git(&["rm", "-q", "--cached", "same", "edited"]);
+        lab.write("edited", "edited\n2\nthree\n");
+        std::fs::rename(lab.top.join("moved"), lab.top.join("new")).unwrap();
+        symlink("same", lab.top.join("link")).unwrap();
+        for many in [false, true] {
+            for i in 0..if many { NEW_FILES } else { 0 } {
+                lab.write(&format!("z/{i}"), "x\n");
+            }
+            let list = lab.list(Scope::Uncommitted).await.unwrap();
+            let (moved, counts) = if many { (vec!["link link null null", "moved deleted 0 3", "new new null null"], json!([null, null])) } else { (vec!["link link 1 0", "new renamed 0 0"], json!([0, 0])) };
+            assert_eq!(rows(&list)[..moved.len() + 2], [vec!["edited modified 1 1"], moved, vec!["same staged_only 0 3"]].concat());
+            assert_eq!(json!([find(&list, "new")["added"], find(&list, "new")["removed"]]), counts);
+            for path in ["edited", "link", "new", "same"] {
+                let (row, d) = (find(&list, path), lab.open(&list, &find(&list, path)).await.unwrap());
+                assert_eq!(d["kind"], row["kind"], "{path}");
+                assert!(row["added"].is_null() || (&d["added"], &d["removed"]) == (&row["added"], &row["removed"]), "{path}: {d}");
+            }
+        }
+    }
+
+    /// `.gitattributes` calls them text, so git would count and print their lines.
+    #[tokio::test]
+    async fn a_file_with_a_large_side_has_no_lines() {
+        let lab = Lab::new("sides");
+        lab.write(".gitattributes", "* diff\n");
+        lab.write(".git/info/attributes", "* diff");
+        let large = vec![b'\n'; LARGE as usize + 1];
+        let odd = "d/a*[b]? \\\"q";
+        for f in ["shrunk", "from", odd] {
+            lab.write(f, &large);
+        }
+        lab.write("gone", vec![b'g'; LARGE as usize + 1]);
+        for f in ["grown", "staged", "fine", "d/ab q"] {
+            lab.write(f, "1\n");
+        }
+        lab.commit();
+        std::fs::remove_file(lab.top.join("gone")).unwrap();
+        std::fs::rename(lab.top.join("from"), lab.top.join("to")).unwrap();
+        for f in ["shrunk", "fine", "d/ab q"] {
+            lab.write(f, "2\n");
+        }
+        for f in ["grown", "staged", "fine", odd] {
+            let index = f == "staged" || f == "fine";
+            lab.write(f, [&large[..], b"x"].concat());
+            if index {
+                lab.git(&["add", f]);
+                lab.write(f, if f == "fine" { "2\n" } else { "1\n" });
+            }
+        }
+        lab.write("new", (0..LARGE / 4).map(|i| format!("{i}\n")).collect::<String>());
+
+        let (repo, copy) = lab.changes.open(&lab.top).await.unwrap();
+        let found = lab.changes.compare(&copy, Scope::Uncommitted, repo.head.as_deref().unwrap(), &[]).await.unwrap();
+        let lines = |out: &[u8]| changes(out).unwrap().0.iter().filter(|c| !c.binary).map(|c| String::from_utf8_lossy(c.path).into_owned()).collect::<Vec<_>>();
+        assert_eq!((lines(&found.diff), lines(&found.staged)), (vec!["d/ab q".to_string(), "fine".into()], vec![]));
+        drop(copy);
+
+        let list = lab.list(Scope::Uncommitted).await.unwrap();
+        assert_eq!(
+            rows(&list),
+            [&format!("{odd} modified null null"), "d/ab q modified 1 1", "fine modified 1 1", "gone deleted null null", "grown modified null null", "new new null null", "shrunk modified null null", "staged staged_only null null", "to renamed null null"]
+        );
+        assert_eq!((&list["added"], &list["removed"]), (&json!(2), &json!(2)));
+        for row in list["files"].as_array().unwrap() {
+            let d = lab.open(&list, row).await.unwrap();
+            let large = row["added"].is_null();
+            assert_eq!((&row["large"] == true, &d["large"] == true, d["patch"] == "", &d["added"], &d["binary"]), (large, large, large, &row["added"], &json!(false)), "{row}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_long_diff_is_cut_to_the_room_there_is() {
         let lab = Lab::new("long");
         lab.commit();
@@ -2149,28 +2530,105 @@ mod with_git {
         assert_eq!((&whole["truncated"], &whole["stamp"]), (&json!(false), &d["stamp"]));
     }
 
+    /// Waits until no request is under way.
+    async fn ended(changes: &Changes) {
+        drop(tokio::time::timeout(Duration::from_secs(20), changes.turn.lock()).await.expect("the request has ended"));
+    }
+
     #[tokio::test]
-    async fn one_request_at_a_time_and_none_without_end() {
-        let mut lab = Lab::new("slow");
-        let slow = lab.dir.join("slow");
-        std::fs::write(&slow, "#!/bin/sh\nexec sleep 60\n").unwrap();
-        std::fs::set_permissions(&slow, PermissionsExt::from_mode(0o755)).unwrap();
-        let real = std::mem::replace(&mut lab.changes.programs, vec![slow]);
-        lab.changes.wait = Duration::from_millis(300);
-        let ask = || lab.changes.alone(lab.changes.list(&lab.top, Scope::Uncommitted, &TOP, ROOM));
-        const TOP: Page = Page { offset: 0, list: None };
-        assert_eq!(tokio::join!(ask(), ask()), (Err(Refusal::TimedOut), Err(Refusal::Busy)));
-        // Stopped while the private folder is in use: the folder goes too.
-        lab.changes.programs = real;
+    async fn a_slow_request_holds_up_nothing_and_keeps_its_turn() {
+        let mut lab = Lab::new("turns");
+        lab.changes.wait = Duration::from_millis(200);
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        // As when a disk doesn't answer: the thread can't be stopped.
+        let stuck = lab.changes.alone(async |turn| {
+            lab.changes.apart(turn, async move |c| {
+                wait.recv_timeout(Duration::from_secs(20)).expect("the runtime went on");
+                c.go_on()
+            }).await
+        });
+        assert_eq!(stuck.await, Err(Refusal::TimedOut));
+        let list = async || lab.changes.alone(async |turn| {
+            let top = lab.top.clone();
+            lab.changes.apart(turn, async move |c| c.list(&top, Scope::Uncommitted, &Page::default(), ROOM).await.map(|_| std::thread::current().id())).await
+        }).await;
+        assert_eq!(list().await, Err(Refusal::Busy));
+        go.send(()).unwrap();
+        ended(&lab.changes).await;
+        let mut lab = lab;
         lab.changes.wait = Duration::from_secs(120);
-        let (_, copy) = lab.changes.open(&lab.top).await.unwrap();
-        assert!(!lab.is_clean());
-        assert_eq!(std::fs::metadata(&copy.dir).unwrap().mode() & 0o777, 0o700);
-        drop(copy);
+        let top = lab.top.clone();
+        let thread = lab.changes.alone(async |turn| lab.changes.apart(turn, async move |c| c.list(&top, Scope::Uncommitted, &Page::default(), ROOM).await.map(|_| std::thread::current().id())).await).await;
+        assert_ne!(thread.unwrap(), std::thread::current().id());
         assert!(lab.is_clean());
+    }
+
+    #[tokio::test]
+    async fn a_request_without_end_is_stopped_with_its_git_and_its_folder() {
+        let mut lab = Lab::new("slow");
+        let (slow, pid) = (lab.dir.join("slow"), lab.dir.join("pid"));
+        // The user's git until the private folder is in use, then one that never ends.
+        let script = format!("#!/bin/sh\ncase \"$*\" in *ls-files*) echo $$ > '{0}.new'; mv '{0}.new' '{0}'; exec sleep 60;; esac\nexec '{1}' \"$@\"\n", pid.display(), lab.changes.program().unwrap().display());
+        std::fs::write(&slow, script).unwrap();
+        std::fs::set_permissions(&slow, PermissionsExt::from_mode(0o755)).unwrap();
+        lab.changes.programs = vec![slow];
+        for late in [false, true] {
+            lab.changes.wait = Duration::from_secs(if late { 3 } else { 120 });
+            let top = lab.top.clone();
+            let ask = lab.changes.alone(async |turn| lab.changes.apart(turn, async move |c| c.list(&top, Scope::Uncommitted, &Page::default(), ROOM).await).await);
+            let started = async {
+                while !pid.exists() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                let folder = std::fs::read_dir(lab.dir.join("changes")).unwrap().next().unwrap().unwrap();
+                assert_eq!(folder.metadata().unwrap().mode() & 0o777, 0o700);
+                std::fs::read_to_string(&pid).unwrap().trim().to_string()
+            };
+            let id = if late {
+                let (answer, id) = tokio::join!(ask, started);
+                assert_eq!(answer, Err(Refusal::TimedOut));
+                id
+            } else {
+                // Given up by the one who asked.
+                tokio::select! {
+                    _ = ask => panic!("it has no end"),
+                    id = started => id,
+                }
+            };
+            ended(&lab.changes).await;
+            assert!(!tools::command("kill").unwrap().args(["-0", &id]).stderr(std::process::Stdio::null()).status().unwrap().success(), "{id} still runs");
+            assert!(lab.is_clean());
+            std::fs::remove_file(&pid).unwrap();
+        }
         // What a Beacon that was killed left.
         std::fs::create_dir_all(lab.dir.join("changes/left/objects")).unwrap();
         lab.changes.sweep();
         assert!(lab.is_clean());
+    }
+
+    /// Not run with the others: `cargo test --release -- --ignored --nocapture two_hundred`.
+    #[tokio::test]
+    #[ignore = "a measurement"]
+    async fn two_hundred_thousand_new_files() {
+        let mut lab = Lab::new("many");
+        lab.commit();
+        for i in 0..200_000 {
+            lab.write(&format!("folder-{:03}/some-generated-file-{i:06}.txt", i % 200), "x\n");
+        }
+        lab.changes.wait = WAIT;
+        for _ in 0..3 {
+            let top = lab.top.clone();
+            let began = std::time::Instant::now();
+            let ask = lab.changes.alone(async |turn| lab.changes.apart(turn, async move |c| c.list(&top, Scope::Uncommitted, &Page::default(), ROOM).await).await);
+            let (mut longest, mut last, mut ticks) = (Duration::ZERO, std::time::Instant::now(), 0);
+            let other = async {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    (longest, last, ticks) = (longest.max(last.elapsed()), std::time::Instant::now(), ticks + 1);
+                }
+            };
+            let answer = tokio::select! { a = ask => a, () = other => unreachable!() };
+            println!("{:?}: {:?} in {:?}; {ticks} other turns, the longest wait {longest:?}", answer.as_ref().map(|l| l["total"].clone()), answer.as_ref().map(|l| l["files"].as_array().unwrap().len()), began.elapsed());
+        }
     }
 }
