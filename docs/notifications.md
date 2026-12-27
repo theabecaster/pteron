@@ -301,7 +301,7 @@ wire contract, and how to verify by hand.
 | Event | Category | Level |
 |---|---|---|
 | Agent becomes `blocked` | `AGENT_BLOCKED_ACT`; `AGENT_BLOCKED` when the push can't name the wait | time-sensitive, sound |
-| Agent reports `done` or `error` | `AGENT_DONE` | passive |
+| Agent reports `done` or `error` | `AGENT_DONE`; `AGENT_DONE_ACT` for an app that registered with `push_version` 3 | passive |
 | Desktop notification (OSC 9 / 777) | `NOTICE` | active, sound |
 
 - The helper doesn't push notices from panes with an OSC 7501 status (now, or until 10 s after
@@ -692,7 +692,8 @@ Pushes carry `server` (the Tailscale URL as entered in the app), `session_id`, `
 also carries `record` (the id of the status record that reports the wait, left out when the
 record has none), `fp` (the wait's
 fingerprint, 16 hex characters) and, from Beacon 0.10.0, `at` (the time of its newest report, as
-Rex wrote it), so an action can answer it and no other. The gateway sets the APNs topic, the
+Rex wrote it), so an action can answer it and no other. From Beacon 0.11.0 a finish carries them too,
+with the category `AGENT_DONE_ACT`, but only for an app that registers with `push_version` 3. The gateway sets the APNs topic, the
 bundle id `dev.abrahamgonzalez.rexduo`. The full payload is in Relay/README.md, step 7.
 
 ## The app's side

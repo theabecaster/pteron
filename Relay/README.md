@@ -7,7 +7,7 @@ which is what the iOS app looks for), watches every session, and sends a push wh
 | Event | Category | Interruption level |
 | --- | --- | --- |
 | An agent becomes `blocked` (OSC 7501: question, permission, sign-in) | `AGENT_BLOCKED_ACT`, or `AGENT_BLOCKED` when the push can't name the wait (step 7) | `time-sensitive`, sound |
-| An agent reports `done` or `error` | `AGENT_DONE` | `passive`, no sound |
+| An agent reports `done` or `error` | `AGENT_DONE`, or `AGENT_DONE_ACT` when the push names the report for an app that can answer it (step 7) | `passive`, no sound |
 | A terminal raises a desktop notification (OSC 9 / OSC 777) | `NOTICE` | `active`, sound |
 
 It skips a phone while Pteron is open on it, since the app shows its own toasts then.
@@ -18,6 +18,9 @@ Since 0.7.0 Beacon also does two things for the app's Ports list, both only when
 phone asks: it lets that phone's browsers open a dev server of this computer over Tailscale
 (`port_share`, the one case in which it listens on a port, step 8), and it says which processes
 are behind a listening port (`port_owner`, step 9).
+
+It also reads the git changes of a pane's folder for a registered phone (`git_changes`,
+`git_diff`, step 10). That runs git, and nothing the repository names.
 
 Beacon holds no Apple key and never sees a phone's APNs token. Each phone registers with
 the push gateway (`Gateway/`), mints one secret per Beacon there, and hands that secret to the
@@ -427,6 +430,11 @@ whois` and `lsof` or `ss` once each; a `port_owner` that names no `pid` runs `ls
 once. Each has 5 s and a cap on what it may print (256 KB, 64 KB for `lsof` and `ss`); none
 runs otherwise.
 
+A `git_changes` or `git_diff` (step 10) runs about fifteen to thirty short git commands one after
+another, on a thread of its own, 0.1 to 0.3 s in all for a repository of a thousand files on a
+Mac. It has 6 s, then the git that runs is stopped. One request runs at a time: the next one is
+`busy` until that thread has ended, and nothing is kept between two.
+
 ## Updates
 
 Beacon updates itself from the releases of this repository
@@ -825,7 +833,7 @@ set `ZIG=/path/to/zig` if zig isn't on PATH). The script:
 | Command | Meaning |
 | --- | --- |
 | `install` / `status` / `uninstall` | Run in the background, report, or stop and remove it. |
-| `install --server <addr>` | Also adds that Rex server to `config.json`'s `servers` (Config). It takes the `unix://` address of a socket that is there and belongs to this user, or an `https://` address; anything else is refused before anything changes, with exit status 2. |
+| `install --server <addr>` | Also adds that Rex server to `config.json`'s `servers` (Config). It takes the `unix:///path` address of a socket that is there and belongs to this user (or its short form `unix:/path`, stored as the long one so that an older Beacon reads it too), or an `https://` address; anything else is refused before anything changes, with exit status 2. |
 | `install --setup-nonce-file <path>` | For Pteron's setup: reads the setup code from that file, removes the file, and keeps the code for 30 minutes to answer `setup_challenge` ("What the app must do", 2). The file is a regular file of this user that no one else can open (no group or other permissions), at most 128 bytes: 64 lowercase hex digits, with or without one newline after them. Any other file is removed too, and the command is refused with exit status 2 before anything else changes. The code is never an argument. |
 | `install --setup-nonce-console` | Windows, for Pteron's setup, in place of `--setup-nonce-file`: prints `Setup code: ` to the error stream and reads the code typed into the console (`CONIN$`, even when the input is redirected) with the console's echo, line editing and Ctrl-C handling off, so nothing typed is shown. Enter ends it; Backspace takes a character back; Ctrl-C or Ctrl-Z cancels. Anything but 64 lowercase hex digits is refused with exit status 2 before anything changes, and the console's mode is put back however it ends (Ctrl-Break and closing the console too). Rex for Windows can't report a console's echo (`input_mode` is unsupported there), so the app types the code only while Rex reports `rex-duo-helper.exe` as the pane's foreground program. The code is kept as from a file. |
 | `install --dry-run [--session ID]…` | Windows: the background run is a dry run (`run --dry-run`), watching only those Rex sessions when `--session` is given. For trying the task on a computer: it sends nothing. |
@@ -838,7 +846,7 @@ set `ZIG=/path/to/zig` if zig isn't on PATH). The script:
 
 `run` takes `--dry-run` (log each push, priority, collapse id and payload, instead of sending
 it: no request goes to the gateway, and a dry run never updates; `REX_DUO_DRY_RUN=1` works too), `--verbose` (also log working/idle reports and every "no push"
-decision), `--server ADDR` (repeatable, `unix:///…` or `https://…`), `--state-dir`, `--config`,
+decision), `--server ADDR` (repeatable, `unix:///…`, `unix:/…` or `https://…`), `--state-dir`, `--config`,
 and `--log-file`. Only with `--dry-run`, to try desk presence (Desk presence) without the real
 helper noticing:
 
@@ -872,6 +880,8 @@ Every field is optional.
 }
 ```
 
+An address in `servers`, in `REX_SERVER` and for `--server` is `unix:///path` (percent-encoded) or
+its short form `unix:/path`, `https://host`, or on Windows `npipe:////./pipe/<name>`.
 `servers` replaces discovery, unless the list has the word `"discover"`: then Beacon
 watches the server it finds and the ones the list names, each once. `install --server` adds an
 address to the list and never a second time. Where there was no list it writes `["discover",
@@ -1051,7 +1061,8 @@ secret for this Beacon (`POST /v1/devices/{id}/secrets`). Then it gives that sec
   presence across computers and is pushed to as before. Kept in devices.json, never logged;
   each registration sets it anew, so leaving it out takes it away.
 - `push_version`: optional, a number (from 0.11.0). What the phone's app can take in a push. 2: a
-  question whose record has no id (step 7). Left out, or not a number, it is 0. Each registration
+  question whose record has no id (step 7). 3: also a finish that names its report, category
+  `AGENT_DONE_ACT` (step 7). Left out, or not a number, it is 0. Each registration
   sets it anew.
 - `device_id`: the id from step 1, 8 lowercase hex digits. The caller's label must end with
   ` #<device_id>`. Registrations are kept by it: a new secret for the same id replaces the old
@@ -1142,7 +1153,7 @@ anyone else gets `false`. A `token` argument is ignored; alone it removes nothin
  "can_update": true, "last_error": null, "failing_since": null, "registered": true,
  "manifest_expires_at": "2027-05-16T12:00:00Z", "notices": "allowed", "linger": null,
  "os": "macOS 15.5", "devices": 2, "other_phones": 1, "last_push_at": 1794950000, "paused": false,
- "share_possible": true}
+ "share_possible": true, "changes_possible": true}
 ```
 
 `latest_version`, `min_version` and `checked_at` are null until Beacon has checked.
@@ -1181,6 +1192,10 @@ for the command (no answer in that time is `false`, also kept 60 seconds). Witho
 command line nothing is started at all. It says nothing about the caller's phone: whether
 that phone is a device of this computer's Tailscale user is checked by `port_share` itself.
 It is not in `status.json`.
+
+`changes_possible` is whether this computer has a git that Beacon knows the place of (step 10).
+A Beacon that does not send the field can't read changes. Nothing is run to find out, and it says
+nothing about a pane. It is false on Windows, where the tests of step 10 have not run yet.
 
 `action: "update_helper"`, no args. Only an identity that has a phone registered on this
 Beacon may call it; anyone else gets `refused`. Beacon checks now. Result `{"started":
@@ -1262,7 +1277,7 @@ every push. It has no `session_id`, `window_id` or `block_id`, and no collapse i
     The notification then names an earlier report than the pane shows, and the app refuses a
     tap on it as changed, though it is the same wait: open the pane to answer.
   - It is never logged, in a dry run either.
-- Only a question carries the three, with the category `AGENT_BLOCKED_ACT`, and only when it
+- A question carries the three with the category `AGENT_BLOCKED_ACT`, and only when it
   can name its wait: the record's state is exactly `blocked`, and its id is at
   most 128 bytes and written as an identifier (ASCII letters, digits and `. _ : -`). The id
   is the reporting program's own and goes into the push as it is, so one that could be text
@@ -1274,8 +1289,19 @@ every push. It has no `session_id`, `window_id` or `block_id`, and no collapse i
 - A pane's root record has an empty id, which alone tells no two questions apart. Its question
   goes with `fp` and `at` and without `record`, and only to a phone that registered with
   `push_version` 2 or more (step 3). Without an `at`, or to an older app, it is `AGENT_BLOCKED`.
-- A gateway refuses a push with a field it doesn't know (`400`). Beacon then sends the question
-  once more without `at`, which keeps the actions but leaves it checked by its words alone (a
+- A finish (`done` or `error`) carries them with the category `AGENT_DONE_ACT` (from 0.11.0), so the
+  app can offer Reply: `fp` and `at` always, `record` unless the record has no id. The same rules
+  hold for the id, and `at` is a must: agents finish with the same words again and again. Only a
+  phone that registered with `push_version` 3 or more gets it. Any other phone gets `AGENT_DONE`
+  with none of the three, at the same moments as before 0.11.0.
+  - Right before it leaves, Rex is asked for the pane's status, as for a question (Desk presence,
+    "Rex has the last word"), for 3 s at most. The phones below 3
+    are sent to first, so none of them waits for that. An agent that went on, or a question the
+    same pane asked since: nothing is sent. The same finish told again with other words or another
+    time: `AGENT_DONE`, since the push would name what it does not show. No answer, or the record is gone: `AGENT_DONE` too. A finish is never held or tried again.
+- A gateway refuses a push with a field it doesn't know (`400`). A finish then goes once more as
+  `AGENT_DONE`, without the three, unless Rex, asked again, says that the agent went on. A question
+  goes once more without `at`, which keeps the actions but leaves it checked by its words alone (a
   record without an id loses its actions then, and this is its last request). If
   that is refused too, or there was no `at`, it goes once more as `AGENT_BLOCKED` without
   `record` and `fp`, so the phone still gets the question, with no actions. Each of the two is
@@ -1286,7 +1312,8 @@ every push. It has no `session_id`, `window_id` or `block_id`, and no collapse i
   the body to 1000; a body that would still take the payload over the limit (wide
   characters, or ones JSON escapes) is cut further, and no other field is.
 - The app registers the categories `AGENT_BLOCKED`, `AGENT_BLOCKED_ACT`, `AGENT_DONE` and
-  `NOTICE`; only `AGENT_BLOCKED_ACT` has actions.
+  `NOTICE`; only `AGENT_BLOCKED_ACT` has actions. One that sends `push_version` 3 registers
+  `AGENT_DONE_ACT` too.
 
 ### 8. Open a port in the phone's browsers (`port_share`, from 0.7.0)
 
@@ -1458,8 +1485,8 @@ When a share ends. Its listener and all its connections close:
 - When Beacon stops. A restarted Beacon has no shares.
 
 **The waiting page.** A share whose dev server stopped does not go at once. Beacon learns
-that the port went from Rex (`ports_changed` without the port on a whole list, `block_closed`
-of the pane) or from a connection that finds nothing there; it learns that it is back the
+that the port went from Rex (`ports_changed` without the port on a whole list, the pane
+closed) or from a connection that finds nothing there; it learns that it is back the
 same two ways. Meanwhile every request is answered by the share itself, and the connection
 closed:
 
@@ -1676,6 +1703,115 @@ On a Mac the processes are read from the kernel (`proc_pidinfo`, `proc_pidpath`,
 `proc_listpgrppids`, `sysctl kern.procargs2`); on Linux from `/proc/<pid>/stat`, `status`, `cmdline` and the `exe`
 and `cwd` links.
 
+### 10. What changed in a pane's git repository (`git_changes`, `git_diff`)
+
+For the app's Changes screen. Both only for a phone registered here, asked by the identity that
+registered it, through a Rex server on this computer's own socket: one behind an address says
+itself which pane is where, so it gets `no_folder`, and `changes_possible: false`. Beacon reads; it never stages, commits or changes a file.
+
+`git_changes` takes `{"session": …, "block": …, "scope": "uncommitted"}` and lists the files:
+
+```json
+{"root": "/Users/a/app", "branch": "fix", "base": {"name": "main"}, "scope": "uncommitted",
+ "comparison": "2670ee19e418…", "list": "1e1893b1d193d5b82d95d544e7ba6a10",
+ "files": [
+   {"path": "logo.png", "kind": "modified", "binary": true, "added": null, "removed": null},
+   {"path": "notes.txt", "kind": "new", "added": 2, "removed": 0},
+   {"path": "run.sh", "kind": "modified", "added": 0, "removed": 0, "old_mode": "100644", "new_mode": "100755"},
+   {"path": "src/b.ts", "old_path": "src/a.ts", "kind": "renamed", "added": 1, "removed": 1},
+   {"path": "todo.txt", "kind": "staged_only", "added": 1, "removed": 1}],
+ "total": 5, "added": 4, "removed": 2, "next": null, "truncated": false,
+ "untracked": true, "submodules": []}
+```
+
+`git_diff` takes `root`, `comparison` and `scope` as the list gave them and the `path` (and
+`old_path`) of a row:
+
+```json
+{"path": "src/b.ts", "old_path": "src/a.ts", "kind": "renamed",
+ "old_mode": "100644", "new_mode": "100644", "added": 1, "removed": 1,
+ "binary": false, "large": false, "filter": null,
+ "patch": "@@ -1,5 +1,5 @@\n const a = 1\n-const b = 2\n+const b = load()\n const c = 3\n const d = 4\n export { a, b, c, d }\n",
+ "truncated": false, "inexact": false, "stamp": "50d70d80c87f9c5f12df7f98b5270e62"}
+```
+
+The folder is the `cwd` of the pane's foreground process, from Rex's `terminal.process`. Beacon
+checks with the system that this process is there, is this user's and is in that folder, since
+the Rex server may run on another computer. No other folder is tried: `no_folder`.
+
+The scope `uncommitted` compares the last commit with the files on disk; `branch` compares the
+commit where the branch left its base with them. The base is, of `origin/HEAD`, `main`,
+`master`, `dev` and `develop` (at `origin` and here, without the current branch), the one with
+the fewest commits since. Without commits of its own the branch has no base.
+
+- `comparison` stands for the folder, the last commit, the base and the scope, and for the
+  person, the phone and the server that asked. It is signed with a key that each start of Beacon
+  makes anew. When one of them is another by the time a file is asked for, the answer is `stale`;
+  whose it is and the folder are checked before anything in that folder is touched.
+- A list is cut into pages so that a reply fits the server's `limits.max_message_bytes`: `next`
+  is the `offset` of the next page, asked for with the same `list`. At most 1,000 files are
+  given (`truncated`); `total`, `added` and `removed` count all.
+- `kind` is `modified`, `new`, `deleted`, `renamed`, `conflict`, `submodule`, `link`, `type`,
+  `staged_only` (staged, while the file on disk is as in the last commit) or `repository`
+  (another repository inside this one that git doesn't track, or that is where it tracks a file).
+- `added` and `removed` are null when nothing was counted: `binary`, `large` (over 2 MB before or after), a
+  `filter` (`lfs` for Git LFS), or more than 2,000 new files. A file with a filter may turn out
+  to be unchanged, since the filter is not run. `path_exact: false` marks a name that is not
+  UTF-8 or has a control character; it can't be opened.
+- `untracked: false`: the rules of what to ignore could not all be read, so new files are left
+  out rather than show one the user hides. `submodules` names up to 20 submodules: changes
+  inside them are not looked at, nor which commit is checked out there. A submodule has a row
+  when another commit of it is staged, or committed on the branch.
+- `patch` holds the hunks alone, at most 5,000 lines and 256 KB (`truncated`). Bytes that are
+  not UTF-8 become U+FFFD (`inexact`). `stamp` covers the whole diff as git gave it.
+
+Errors: `not_registered`, `bad_request`, `no_folder`, `not_repository`, `not_yours` (another
+user's, by git's `safe.directory` rule), `denied` (the system doesn't let Beacon read the
+folder), `no_base`, `stale`, `gone` (the file has no such change now), `too_large` (an index over
+64 MB, or a list over 16 MB), `busy` (one request at a time), `timed_out` (6 s), `failed`
+(its `message` says when files outside the repository or a partial clone are the reason).
+
+**What can run.** A repository can name programs for git to run. None does. In the real
+repository Beacon runs only `git config --no-includes` and then `git rev-parse`, which don't read
+the index and start no program. `rev-parse` does follow the includes of the config, so Beacon
+checks first that those of the repository's own config lead to files inside it. A name that the
+repository chose, such as where `origin/HEAD` leads, is given to git only in a fixed form and
+where it can't be an option. All else runs on a private git folder in Beacon's state folder
+(`changes/`, mode 0700, removed with the request and at every start): a copy of the index, the
+ignore rules and attributes, the real objects by reference, and a config that Beacon wrote.
+
+| Could run a program | Stopped by |
+| --- | --- |
+| `filter.*`, `diff.external`, `diff.*.command`, `diff.*.textconv` | No config of the repository, the user or the system is read; `--no-ext-diff --no-textconv` |
+| `core.fsmonitor`, `core.hooksPath`, `.git/hooks` | The private folder has none, and the real index is never read in place |
+| `core.pager`, `alias.*` | `--no-pager`; git's own commands can't be aliased |
+| Fetching a missing object, `core.sshCommand`, `ext::` addresses, credential helpers | No remote in the config, no lazy fetch, no protocol allowed |
+| A submodule's own config | No diff gets to see it. Before the first one, every entry of the copied index that has a folder with a `.git` in its place, be it a submodule's or a file's and whoever owns it, is marked as unchanged on disk, so git doesn't look there |
+
+git itself is one of a few fixed paths (`GIT` in `src/platform`), never found through `PATH`, and
+starts with an environment of its own. The test
+`a_hostile_repository_runs_nothing_and_is_left_as_it_was` sets all of these traps, checks with
+git's own trace that it started no program at all, compares every file of the repository before
+and after, and then shows that the user's own git does fall into them.
+
+What this does not protect against: it is not a sandbox. git parses the repository's files with
+this user's rights, so a fault in git itself is not contained. And files outside the repository
+can be read as rules: the user's own ignore and attributes files, and what `.git/info` links to.
+Of borrowed objects Beacon checks the folders, not what a single file in them links to.
+
+A repository that a copy can't stand in for is refused with `failed`: an extension or index
+version Beacon doesn't know, replaced objects or grafts, a config value it doesn't know, a
+working tree that is not the folder's own (`core.worktree`), objects borrowed from outside both
+the repository and the home folder or through a link in a folder of objects, an index that names
+a file outside the working tree or is out of order, an attributes file the repository names outside of it, a missing
+object, a partial clone when git is too old to be told not to fetch (before 2.45 and the fixes of
+May 2024), and an `includeIf` whose file sets a value that matters to a diff. An ignore file that
+the repository names outside of it is not read: new files are left out then. The user's unconditional includes count; one the repository's own config
+names counts only when its file is inside the repository.
+
+What is kept: nothing. The log says which action was asked and how it ended, never a path, a
+branch or a line. The answer goes to the phone over the Rex connection, not through the gateway.
+
 ## Desk presence
 
 While the person sits at a computer whose Rex app shows the agent's server, the pushes they
@@ -1729,16 +1865,39 @@ key; anything unknown means not at the desk:
 
 A question held for a desk elsewhere is asked about again once a minute per phone and server
 (the push itself, with `hold_if_desk` once more: a **probe**). Held again, it waits on; sent,
-nobody is at that desk now, and the phone's other questions of that server go too. A server
-Beacon can't ask names no desk, so its probe is sent.
+nobody is at that desk now, and the phone's other questions of that server go too.
 
 A held question stops being held when its agent moves on (works, idles, finishes, its record
 is removed, the pane closes), when the phone is paused or unregistered, or when it is sent. One
 that could not be sent (rate limit, no network) stays held and is tried again as "Questions
 that go later" says; one for a phone whose app is in front then goes once the app has left the
 front.
-Questions read back from `parked.json` at start are watched from then on, before Rex is
-reached, so their 10 minutes hold whatever Rex does.
+
+**Rex has the last word.** Right before a question leaves, whatever sends it (at once, after the
+debounce, at a desk's end, at its 10 minutes, as a probe), `Relay::send_one` asks Rex for the pane's
+status in the session the pane is in now (`still_waits`): one call per question and phone. It goes
+only if that very question still waits, and names that session and Rex's newest report. Answered,
+removed, or followed by another (which has a push of its own, also when it has the same words), it
+is dropped. The policy numbers the waits, and that number decides (`PushPolicy::waits`). Without an
+answer (Rex is away, the read fails, the pane is between two sessions) it stays held, or is held
+now, and is tried at the next look; so no question is sent unseen, not even at its 10 minutes or
+before sleep. With 256 held already, Rex is asked again until it answers, after a second at first
+and a minute at most, for an hour. One question goes to one phone by one way at a time (`Going`).
+
+**A pane that moves is not one that closed.** Rex tells of a pane that moves to another session as
+of one that closes in the old session (`block_closed`) and one that opens in the new
+(`block_created`), with the same id, and gives the same reason as for a real close. So Beacon
+takes a pane that closed for gone only after 2 s (`relay::MOVE_WAIT`), or at once when its session
+closes, and forgets nothing of it until then. When a question of it waits, only Rex can say that the
+pane is gone: every session is read and none has it (`Relay::find`). If one can't be read, the
+question stays and the sessions are read again before it goes. If the pane turns up in another
+session, in whichever order the two events come, its agents are read there, again and again while a
+question of it waits, until Rex answers. A session that closes takes the questions held
+for its panes with it, and undoing that does not bring them back. A pane that closed while Beacon
+was not connected is found the same way.
+
+Questions read back from `parked.json` at start are watched from then on. One whose 10 minutes end
+before Rex is reached goes once Rex says that it still waits.
 
 Holding takes no rate-limit token; only a send does (a push the gateway held gives its token
 back). Only a fresh event and a probe may be held at the gateway (`hold::SendKind::may_hold`).
@@ -1756,9 +1915,8 @@ at the next look, when the claim has ended, the phone's wait is over and nobody 
 shows the server.
 
 - **Only while the agent waits.** It is dropped as any held question is, is replaced by a newer
-  question of its pane, and is dropped an hour after it was asked. Right before it goes, Beacon
-  reads its pane and compares record and fingerprint: only that very question goes, with the
-  report the pane shows now (`at`), and without an answer from Rex it stays held.
+  question of its pane, and is dropped an hour after it was asked. Rex has the last word on it
+  as on any other.
 - **The wait is the phone's**, not the question's (`Holds::failed`): 15 s after the first
   failure, doubled each time up to 5 minutes, each up to half as long again at random, or what
   `Retry-After` asks (and up to half as long again). One question is tried when it is over; if that fails the
@@ -1774,8 +1932,9 @@ shows the server.
 - **Not for** a paused or unregistered phone, or one whose secret the gateway refuses.
 
 **Asked while Beacon was away.** After each connect Beacon reads every pane's status once
-(`Relay::catch_up`) and sends the questions it has never seen. `questions.json` notes every
-question that came to it, by pane, record and fingerprint, whatever became of it, so a restart or
+(`Relay::catch_up`) and sends the questions it has never seen. A pane that changes its session
+meanwhile is read where it arrives. `questions.json` notes every
+question that came to it, by pane, record, fingerprint and a digest of its words, whatever became of it, so a restart or
 an update repeats none. The first time it reads a server (that file is new, lost or damaged, or
 the computer is), it can't tell and stays silent. Nothing is sent for an agent that finished
 meanwhile.
@@ -1818,14 +1977,14 @@ Kept in the state folder, written as `devices.json` is (mode 0600, through a ren
 dry run:
 
 - `parked.json`: the held questions, each with the phone, the event, when it was held and
-  whether a desk elsewhere holds it (`remote`). After a restart or a reconnect Beacon asks Rex
-  (`terminal.program_status`) whether each one's agent still waits and drops the ones that
-  don't; one Rex can't answer for stays held. Times are counted on both the wall clock and a
+  whether a desk elsewhere holds it (`remote`). After a restart or a reconnect Beacon reads every
+  pane (`terminal.program_status`) and drops the questions whose agent no longer waits; one Rex
+  can't answer for stays held. Times are counted on both the wall clock and a
   monotonic one, and the longer count wins; a wall clock set back makes a wait over. So no clock
   change or missed sleep lengthens a hold.
 - `questions.json`: per server (by the address Beacon connects to), its last known Tailscale
-  address and the questions that came to Beacon and still wait: pane, record id, fingerprint. No
-  words.
+  address and the questions that came to Beacon and still wait: pane, record id, fingerprint,
+  and a digest of the words it shows, since a fingerprint knows no title. No words.
 - `delivered.json`: per phone and pane, what was last sent (category, record id, collapse id),
   at most 512 entries, the oldest out. An entry changes when something new is sent for the pane
   (a `done` replaces its question), and goes when its record is removed or the pane closes. An
@@ -1837,7 +1996,7 @@ and read for what it can be; Beacon carries on.
 Fixed choices (`src/desk.rs`, `src/hold.rs`, `src/presence.rs`): away after 5 minutes without
 input; a hold lasts 10 minutes at most; the desk is read every 30 s while it matters; a claim
 lasts 3 minutes; sleep waits 3 s at most; at most 256 questions are held (past that one is
-sent); a notification waits 1 s, and a pane that lost a record counts as having one for 10 s;
+sent); a pane that closed has 2 s to turn up in another session; a notification waits 1 s, and a pane that lost a record counts as having one for 10 s;
 a lease lasts 10 minutes and is renewed every 5; a question held elsewhere is asked about once
 a minute; a push names at most 8 desks; a gateway without presence is asked again after a day.
 

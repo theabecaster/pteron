@@ -36,14 +36,24 @@ fn pipe_name(path: &str) -> Option<String> {
     (word.eq_ignore_ascii_case("pipe") && !name.is_empty() && !name.contains('\\')).then(|| name.to_string())
 }
 
+/// The short form `unix:/path` written as `unix:///path`, which every Beacon reads. None for
+/// any other address.
+pub fn long_unix(s: &str) -> Option<String> {
+    let (scheme, path) = s.split_once(':')?;
+    (scheme.eq_ignore_ascii_case("unix") && path.starts_with('/') && !path.starts_with("//")).then(|| format!("unix://{path}"))
+}
+
 impl Endpoint {
-    /// Parses `unix:///path/to/server.sock` (percent-encoded, as Rex prints it), Rex for
-    /// Windows's `npipe:////./pipe/<name>` or a bare `\\.\pipe\<name>`, or an `http(s)://` /
-    /// `ws(s)://` address.
+    /// Parses `unix:///path/to/server.sock` (percent-encoded, as Rex prints it) or its short
+    /// form `unix:/path/to/server.sock`, Rex for Windows's `npipe:////./pipe/<name>` or a bare
+    /// `\\.\pipe\<name>`, or an `http(s)://` / `ws(s)://` address.
     pub fn parse(s: &str) -> Option<Endpoint> {
         let s = s.trim();
         if s.starts_with("\\\\") {
             return pipe_name(s).map(Endpoint::Pipe);
+        }
+        if let Some(long) = long_unix(s) {
+            return Endpoint::parse(&long);
         }
         let (scheme, rest) = s.split_once("://")?;
         match scheme.to_ascii_lowercase().as_str() {
@@ -256,6 +266,25 @@ mod tests {
         assert_eq!(Endpoint::parse("login-server:///run/x.sock"), None);
         assert_eq!(Endpoint::parse("unix://"), None);
         assert_eq!(Endpoint::parse("nonsense"), None);
+    }
+
+    #[test]
+    fn the_short_form_of_a_socket_is_its_long_form() {
+        for (short, long) in [
+            ("unix:/run/user/1000/rex/server.sock", "unix:///run/user/1000/rex/server.sock"),
+            ("UNIX:/Users/me/Application%20Support/a%25b.sock", "unix:///Users/me/Application%20Support/a%25b.sock"),
+            ("unix:/run/a://b.sock", "unix:///run/a://b.sock"),
+        ] {
+            let e = Endpoint::parse(short).unwrap();
+            assert_eq!(Some(&e), Endpoint::parse(long).as_ref());
+            assert!(e.same(&Endpoint::parse(long).unwrap()));
+        }
+        // What the log prints reads back.
+        let e = Endpoint::parse("unix:///run/user/1000/rex/server.sock").unwrap();
+        assert_eq!(Endpoint::parse(&e.to_string()), Some(e));
+        for none in ["unix:", "unix:/", "unix:x", "unix://x", "unix:x/server.sock", "login-server:/run/x.sock"] {
+            assert_eq!(Endpoint::parse(none), None, "{none:?}");
+        }
     }
 
     #[test]

@@ -4,6 +4,7 @@
 
 mod auth;
 mod brand;
+mod changes;
 mod config;
 mod desk;
 mod devices;

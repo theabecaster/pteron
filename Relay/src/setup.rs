@@ -131,8 +131,9 @@ pub fn is_nonce(s: &str) -> bool {
 
 // MARK: --server
 
-/// The address to store for `--server`, when it is one `install` takes: the `unix://` address
-/// of a socket that is there and belongs to the user `uid`, or an `https://` address.
+/// The address to store for `--server`, when it is one `install` takes: the `unix:` address
+/// of a socket that is there and belongs to the user `uid`, or an `https://` address. The short
+/// form `unix:/path` is stored as `unix:///path`, which an older Beacon reads too.
 pub fn check_server(addr: &str, uid: UserId) -> Result<String, String> {
     let addr = addr.trim();
     let refuse = |why: &str| Err(format!("--server: {why}. Nothing was changed."));
@@ -141,11 +142,11 @@ pub fn check_server(addr: &str, uid: UserId) -> Result<String, String> {
     }
     let scheme = addr.split_once("://").map(|(s, _)| s.to_ascii_lowercase());
     match (scheme.as_deref(), Endpoint::parse(addr)) {
-        (Some("unix"), Some(Endpoint::Unix(path))) => match crate::platform::check_socket(&path, uid) {
+        (_, Some(Endpoint::Unix(path))) => match crate::platform::check_socket(&path, uid) {
             SocketCheck::Missing => refuse("there is no socket at that path"),
             SocketCheck::NotSocket => refuse("that path is not a socket"),
             SocketCheck::OtherUser => refuse("that socket belongs to another user"),
-            SocketCheck::Ours => Ok(addr.to_string()),
+            SocketCheck::Ours => Ok(crate::discovery::long_unix(addr).unwrap_or_else(|| addr.to_string())),
         },
         (Some("https"), Some(Endpoint::Url { .. })) if !addr.contains('@') => Ok(addr.to_string()),
         _ => refuse("it takes unix:///path/to/server.sock or https://host"),
@@ -652,6 +653,9 @@ mod tests {
         let addr = format!("unix://{}", sock.display());
         assert_eq!(check_server(&addr, uid).as_deref(), Ok(addr.as_str()));
         assert_eq!(check_server(&format!(" {addr}\n"), uid).as_deref(), Ok(addr.as_str()));
+        for short in [format!("unix:{}", sock.display()), format!("Unix:{}", sock.display())] {
+            assert_eq!(check_server(&short, uid).as_deref(), Ok(addr.as_str()), "stored as an older Beacon reads it");
+        }
         assert_eq!(check_server("https://rex-box.example.ts.net", uid).as_deref(), Ok("https://rex-box.example.ts.net"));
         assert_eq!(check_server("HTTPS://rex-box.example.ts.net:8443/", uid).as_deref(), Ok("HTTPS://rex-box.example.ts.net:8443/"));
 
@@ -664,6 +668,8 @@ mod tests {
             format!("unix://{}", dir.join("missing.sock").display()),
             "unix://".into(),
             "unix://relative/server.sock".into(),
+            "unix:relative/server.sock".into(),
+            format!("unix:{}", file.display()),
             sock.display().to_string(),
             "http://rex-box.example.ts.net".into(),
             "ws://rex-box.example.ts.net".into(),
