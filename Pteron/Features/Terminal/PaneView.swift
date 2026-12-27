@@ -408,10 +408,6 @@ final class TerminalHostPool {
         evictParked { key in
             ParkPolicy.isStale(server: key.server, session: key.session, selected: selected, servers: servers, sessions: sessions)
         }
-        // A draft goes with its computer or its session; leaving one for another keeps it.
-        composeSlots.drop { key in
-            ParkPolicy.isStale(server: key.server, session: key.session, selected: nil, servers: servers, sessions: sessions)
-        }
     }
 
     private func didPark(_ key: Key) {
@@ -595,18 +591,23 @@ struct ParkWatcher: View {
         var servers: Set<UUID>
         /// The sessions of each server that is online.
         var sessions: [UUID: Set<String>]
+        /// The servers whose sessions and tabs were read on this connection: a session missing
+        /// there is gone, and its drafts go (`ComposeIntake.prune`).
+        var synced: Set<UUID>
     }
 
     var body: some View {
         let facts = Facts(selected: model.selection?.serverID, servers: Set(model.servers.map(\.id)),
                           sessions: Dictionary(model.servers.filter { $0.phase == .online }.map { ($0.id, Set($0.sessions.map(\.id))) },
-                                               uniquingKeysWith: { a, _ in a }))
+                                               uniquingKeysWith: { a, _ in a }),
+                          synced: Set(model.servers.filter(\.synced).map(\.id)))
         Color.clear
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
             .onChange(of: facts) { _, now in
                 pool.keep(selected: now.selected, servers: now.servers, sessions: now.sessions)
+                model.compose.prune()
             }
             // On a cellular network or a hotspot one pane less stays warm.
             .onChange(of: model.network?.snapshot.expensive ?? false, initial: true) { _, expensive in

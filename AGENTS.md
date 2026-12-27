@@ -59,7 +59,8 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   `WindowsSetup` (installing Beacon on Windows: which installer a computer takes, the bootstrap's
   command, when the setup code may be typed there), `ConnectionDiagnostics` (the connection log's file and the file Send Diagnostics shares;
   docs/architecture.md, The connection log), `DiagnosticReports` (the system's crash and hang
-  reports, the newest 20), `StartStagger` (which computer a launch starts first), `SessionState` (a session's top agent
+  reports, the newest 20), `Drafts/` (what waits in the panes' Compose, on disk, and
+  `ComposeIntake`, the one way to add to it; docs/architecture.md, Drafts), `StartStagger` (which computer a launch starts first), `SessionState` (a session's top agent
   state, for the session pickers' rows),
   `TunnelProbe` (asks Tailscale's own service on the phone, for that log only),
   `GlanceWriter` (the snapshot's one writer), `GlanceBridge` (sends each written snapshot to the

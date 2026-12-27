@@ -217,6 +217,9 @@ final class Prefs {
     // become JPEG; a screenshot or a PNG stays PNG at full size up to 3,000 px, a photo becomes
     // JPEG at 0.85 with its long side at most 2,048 px, and a prepared image weighs at most about
     // 5 MB (`ImagePrep`). Videos and files picked in Files go as they are.
+    // Drafts have no settings: they are kept on this device until sent, saved 0.5 s after a
+    // change and as the app leaves the front (`ComposeIntake.saveDelay`), and go with their
+    // computer or session, or 30 days after the last change (`DraftStore.life`).
     // The tab strip has no settings beyond `navigation`: what it shows follows its width
     // (`StripLayout`). Parts a finger taps are 44 pt wide or more and chips sit 6 pt apart; the
     // strip is compact where its full form would leave the chips under 144 pt; a chip that

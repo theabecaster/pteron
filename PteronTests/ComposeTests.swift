@@ -261,8 +261,8 @@ struct ComposeTests {
         #expect(!next.keyBar.composeOpen)
         #expect(next.keyBar.compose.field.text.isEmpty)
         // A pane whose session closed lets its draft go.
-        slots.drop { $0.block == "a" }
-        #expect(slots.slot(for: a).text.isEmpty)
+        slots.keep(servers: [a.server]) { _ in .init(sessions: ["another"], whole: true) { _ in nil } }
+        #expect(slots.count == 0 && slots.slot(for: a).text.isEmpty)
     }
 
     /// Compose's text follows the text size; at the default size and below, the card is the one

@@ -951,8 +951,12 @@ and paths stay as typed. Only a tap on ✎ opens it.
   first. Emoji, CJK and long text (10,000 characters) go as one write of their UTF-8 bytes. The
   text is sent as typed, whatever the program shows (a permission prompt, a menu).
 - **The catch-up fence** applies as to any key: the message and its Return are held together and
-  go as one write only over an exact screen. If the fence drops them, the message returns to the
-  field (if empty) and compose reopens with it, so it is never lost (`composeInputDropped`).
+  go as one write only over an exact screen. The stream says once what became of every message
+  (`TerminalStream.send(_:thenAlone:ended:)`). One that never left, dropped by the fence, by a
+  lost connection or refused, is the pane's draft again and compose reopens with it, never sent
+  by itself. Where something newer is in the field by then, the message waits behind it
+  (`ComposeSlot.unsent`) and comes back once the field is empty. A Return whose message was
+  refused doesn't go either.
 - **After a send** the field is empty and compose closes exactly as ✎ closes it: the terminal
   takes the keyboard back in the same key bar, no flicker, and the panes get one resize back to
   the keyboard-up grid. A send waiting for a paste confirmation closes compose only once it goes;
@@ -983,9 +987,17 @@ and paths stay as typed. Only a tap on ✎ opens it.
   arrive before the message that follows them.
 - **Open until closed.** Compose stays open for its pane across tab and pane switches until a
   send, ✎ or the handle closes it. Each pane has its own (`ComposeSlot`), open or not, with its
-  draft, kept in memory while the app runs in `TerminalHostPool`, so a parked or evicted pane
-  keeps it. A draft stays with its pane's session or computer; a pane closing or a connection
-  dropping does nothing to it.
+  draft, kept outside the pane's view and on disk, so a parked or evicted pane keeps it and so
+  does an app that was closed (docs/architecture.md, Drafts). After a launch compose is closed. A
+  draft goes with its pane's session or computer; a pane closing or a connection dropping does
+  nothing to it.
+- **A draft waiting in a closed compose** shows as ✎ in the accent color (VoiceOver: "Draft").
+  Nothing is drawn on the pane.
+- **Adding to a draft.** Whatever isn't the person's own typing goes through `ComposeIntake.add`,
+  which only ever adds at the end, after a blank line (`DraftInsert`), and never sends. The field
+  on screen is edited in place, so undo and what an input method is composing stay
+  (`composeAppend`). It can open compose with the keyboard (`showCompose`); for a pane that isn't
+  on screen, compose is open and the keyboard is owed when the pane is.
 - **Closing.** A send, ✎ again, or the handle dragged down. The handle is a 30 pt strip across the
   card's top (the compact card too), under the field's top edge but not under + or ↑
   (`ComposeDrag`). A drag starting there that goes down more than sideways is the handle's,

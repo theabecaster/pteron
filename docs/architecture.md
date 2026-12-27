@@ -181,6 +181,27 @@ The agents widget can't reach Rex, so the app tells it what it knows through one
 - **Off** in the test host and in every test launch (`GlanceWriter.Mode`), so made-up or
   throwaway state never replaces what the widgets know.
 
+## Drafts
+
+`State/Drafts` keeps what waits in the panes' Compose. `ComposeIntake`, owned by `AppModel`, holds
+the slots (`ComposeSlots`, one per pane) and is the one way for anything but typing to add to one
+(docs/terminal.md, Compose).
+
+- **On disk** (`DraftStore`): `Application Support/Drafts/drafts.json`, written whole, 0.5 s after
+  a change and as the app leaves the front, protected until the phone's first unlock and left out
+  of backups. It is read once, off the main thread, when the app first shows. A file that can't be
+  read yet is tried again at the next return and never written over; one from a newer app, or a
+  damaged one, is moved aside. Nothing of a draft is logged. Test launches and the sample
+  computer save nothing.
+- **Nothing is replaced.** Where two drafts meet (one read from disk and one typed before that, a
+  tab moved onto another draft's place, a message that never left), the second waits behind the
+  first and comes back once that is sent. A message on its way counts as waiting until its
+  delivery is known, so an app that ends meanwhile shows it again.
+- **A draft goes** when it was sent, when its computer is removed, when its session is gone, or 30
+  days after its last change. A session counts as gone only when the computer's sessions and all
+  their panes were read on this connection and there is at least one session: an empty or partial
+  list deletes nothing (`ComposeSlots.keep`). A pane found in another session takes its draft along.
+
 ## Offline
 
 - `RexControl` owns retries and reports each failure as a `ConnectionFailure` (error domain and

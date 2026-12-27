@@ -52,6 +52,7 @@ extension TerminalHost {
     /// The draft as the slot has it. While the person types, the field has it already.
     private func showDraft() {
         keyBar.compose.show(text: composeSlot.text)
+        keyBar.hasDraft = composeSlot.hasDraft
     }
 
     /// Adds to the end of the message (`ComposeIntake`), in place: undo goes on, and what an
@@ -173,11 +174,11 @@ extension TerminalHost {
             // Cleared as it goes: a message still waiting for its confirmation stays. Before the
             // write, which may say at once that it dropped it.
             let slot = self.composeSlot
-            slot.draft = ComposeDraft()
+            let message = slot.startSend()
             self.closeCompose()
             self.composeWrite(bytes, [0x0d]) { [weak self] delivery in
                 // The slot outlives the pane's view: the message is in it either way.
-                let back = slot.sendEnded(draft, delivery)
+                let back = slot.sendEnded(message, delivery)
                 if back { self?.composeCameBack(in: slot) }
             }
             slot.takeUnsent()
