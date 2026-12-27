@@ -224,8 +224,6 @@ private struct TentDriver: View {
 
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var phase
-    /// This code turned the idle timer off, and turns it back on.
-    @State private var keepsAwake = false
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
 
     var body: some View {
@@ -271,10 +269,7 @@ private struct TentDriver: View {
             .onDisappear {
                 pool.onKeyPress = nil
                 // The screen may sleep again, whatever happens to this view.
-                if keepsAwake {
-                    keepsAwake = false
-                    UIApplication.shared.isIdleTimerDisabled = false
-                }
+                model.awake.want(.board, false)
             }
             #if DEBUG
             .task {
@@ -319,12 +314,9 @@ private struct TentDriver: View {
     }
 
     /// The screen stays awake while the board shows, except in Low Power Mode or when the app
-    /// isn't active. Turned back on only by the code that turned it off.
+    /// isn't active.
     private func updateAwake() {
-        let want = BoardAwake.keepsAwake(shown: tent.presence.shown, lowPower: lowPower, active: phase == .active)
-        guard want != keepsAwake else { return }
-        keepsAwake = want
-        UIApplication.shared.isIdleTimerDisabled = want
+        model.awake.want(.board, BoardAwake.keepsAwake(shown: tent.presence.shown, lowPower: lowPower, active: phase == .active))
     }
 }
 

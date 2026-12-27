@@ -39,7 +39,7 @@ struct CommandListener: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
             .onChange(of: model.lastCommand) { _, r in
-                if let r { handle(r) }
+                if let r { ActOrigin.$byPerson.withValue(r.byPerson) { handle(r) } }
             }
     }
 }

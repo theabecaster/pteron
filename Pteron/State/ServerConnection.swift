@@ -50,7 +50,7 @@ struct MetaTable {
             server.typingAids.metaChanged(id, from: old, to: newValue)
             // A reason alone counts too: a permission that becomes a question reaches the pickers.
             if old?.agentKind != newValue?.agentKind || old?.topStatus?.state != newValue?.topStatus?.state
-                || old?.waitingWhy != newValue?.waitingWhy {
+                || old?.waitingWhy != newValue?.waitingWhy || old?.exited != newValue?.exited {
                 server.agentsMayHaveChanged()
             }
         }
@@ -73,6 +73,8 @@ struct AgentKey: Equatable, Identifiable {
     var state: String?
     /// What it waits for while blocked (`BlockMeta.waitingWhy`): "permission", "question", "auth".
     var why: String? = nil
+    /// The pane's program has exited (`BlockMeta.exited`); the agent's last state may still stand.
+    var exited = false
 }
 
 /// A computer from a server's host list that isn't saved in the app, for the sidebar.
@@ -238,7 +240,7 @@ final class ServerConnection: Identifiable {
     /// such a pane asks for that read (`rereadStatuses`). Emptied when a connection starts, is
     /// made or drops; a sync drops the panes that are gone. A read that fails later, while the
     /// states are loaded, adds nothing: the pane was read on this connection and events keep
-    /// it. Observed; only the pickers read it.
+    /// it. Observed; only the pickers and `AwakeWatcher` read it.
     private(set) var unreadStates: Set<String> = []
     /// Panes of `unreadStates` whose statuses were read, taken out of it together with the
     /// `agentKeys` that holds them, so a picker never shows a pane's old key as new.
@@ -517,7 +519,7 @@ final class ServerConnection: Identifiable {
                     let m = metaBoxes[b.id]?.value ?? BlockMeta()
                     guard m.agentKind != nil || m.topStatus != nil else { continue }
                     keys.append(AgentKey(sessionID: s.id, windowID: w.id, blockID: b.id, kind: m.agentKind,
-                                         state: m.topStatus?.state, why: m.waitingWhy))
+                                         state: m.topStatus?.state, why: m.waitingWhy, exited: m.exited))
                 }
             }
         }
@@ -1391,11 +1393,12 @@ final class ServerConnection: Identifiable {
         }
     }
 
-    private func readProcess(_ sid: String, _ bid: String, creator: String) async -> (name: String?, pid: Int?)? {
-        guard BlockCall.isShell(creator: creator) else { return (nil, nil) }
+    private func readProcess(_ sid: String, _ bid: String, creator: String) async -> (name: String?, pid: Int?, exited: Bool)? {
+        guard BlockCall.isShell(creator: creator) else { return (nil, nil, false) }
         guard let r = try? await control.blockCall("com.superlogical.terminal.process", session: sid, block: bid) else { return nil }
         let fg = r.obj("foreground")
-        return (fg.map(ProcessNames.label), fg?.int("pid"))
+        // Null while the program runs.
+        return (fg.map(ProcessNames.label), fg?.int("pid"), r.obj("last_exit") != nil)
     }
 
     /// One of a block's three reads.
@@ -1411,7 +1414,7 @@ final class ServerConnection: Identifiable {
     private struct MetaAnswer {
         var statuses: BlockMeta?
         var title: String??
-        var process: (name: String?, pid: Int?)?
+        var process: (name: String?, pid: Int?, exited: Bool)?
         var left = 3
     }
 
@@ -1506,6 +1509,8 @@ final class ServerConnection: Identifiable {
             cur.foreground = fg.name
             cur.foregroundPID = fg.pid
         }
+        // It exited while no connection was there to say so (`child_exited`).
+        if a.process?.exited == true { cur.exited = true }
         guard !touchedBlocks.contains(bid) else {
             // An event during the sync: the statuses of this answer are not applied. What the
             // event left on its way to the screen stays on its way (`flush`).

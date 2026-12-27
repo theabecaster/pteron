@@ -80,6 +80,7 @@ struct RootView: View {
             .background(CommandListener { handle($0) })
             .background(WaitingWatcher())
             .background(GlanceWatcher())
+            .background(AwakeWatcher(drawer: drawerShown))
             .background(VerticalBarObserver { e, column in
                 if barEdge != e { barEdge = e }
                 if barColumn != column { barColumn = column }
@@ -117,7 +118,9 @@ struct RootView: View {
             .onChange(of: model.autoSelectInputs) { _, _ in
                 model.autoSelect()
             }
-            .onChange(of: model.openRequest) { _, r in if let r { show(r.selection) } }
+            .onChange(of: model.openRequest) { _, r in
+                if let r { ActOrigin.$byPerson.withValue(r.byPerson) { show(r.selection) } }
+            }
             // The mode the sidebar had last time, and saved when it changes.
             .onChange(of: sidebar.mode) { _, m in if prefs.sidebarMode != m { prefs.sidebarMode = m } }
             // `open`, not what shows: book mode concerns only the inline sidebar, which shows `open`.
