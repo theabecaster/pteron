@@ -478,23 +478,26 @@ final class PreviewBrowserTests: XCTestCase {
     }
 
     func testMarkUpPageHandsOverThePictureWithTheComputersAddress() async throws {
-        var sent: [MarkedPage] = []
-        var agents = false
-        let b = try await open("/", markup: .init(offered: { agents }, send: { page, _, _ in sent.append(page) }))
+        @MainActor final class Seen {
+            var sent: [MarkedPage] = []
+            var agents = false
+        }
+        let seen = Seen()
+        let b = try await open("/", markup: .init(offered: { seen.agents }, send: { page, _, _ in seen.sent.append(page) }))
         _ = await until(b) { b.shownTitle == "Fixture page" && b.topButtons.last?.menu != nil }
         XCTAssertFalse(b.offersMarkup, "no agent runs there")
         b.markUp()
         XCTAssertNil(b.presentedViewController)
-        agents = true
+        seen.agents = true
         XCTAssertTrue(b.offersMarkup)
         b.markUp()
         let up = await drawing(on: b)
         let screen = try XCTUnwrap(up)
         XCTAssertEqual(screen.canvas.bounds.size, try XCTUnwrap(b.webView?.bounds.size), "what is on screen, no more")
         screen.makePicture()
-        for _ in 0..<200 where sent.isEmpty { try? await Task.sleep(for: .milliseconds(50)) }
-        XCTAssertEqual(sent.map(\.address), ["http://localhost:3000/"])
-        XCTAssertNotNil(sent.first.flatMap { UIImage(data: $0.png) })
+        for _ in 0..<200 where seen.sent.isEmpty { try? await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertEqual(seen.sent.map(\.address), ["http://localhost:3000/"])
+        XCTAssertNotNil(seen.sent.first.flatMap { UIImage(data: $0.png) })
         b.close()
     }
 

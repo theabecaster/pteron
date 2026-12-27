@@ -135,6 +135,15 @@ final class PageMarkupTests: XCTestCase {
         slot.draft = ComposeDraft()
     }
 
+    /// The app offers an agent it doesn't know by name wherever it lists agents: here too.
+    func testAnAgentOfAnUnknownKindIsOffered() throws {
+        let (model, server) = try model()
+        var meta = BlockMeta()
+        meta.statuses = ["agent": ProgramStatus(["id": "agent", "app": "Agent", "state": "working"])]
+        server.meta["far"] = meta
+        XCTAssertTrue(model.ports.draftTargets(server, port: "dev").contains { $0.blockID == "far" && $0.kind == nil })
+    }
+
     func testAnAgentThatEndedGetsNothingAndNoCopyIsLeft() throws {
         let (model, server) = try model()
         let near = try XCTUnwrap(model.ports.draftTargets(server, port: "dev").first)

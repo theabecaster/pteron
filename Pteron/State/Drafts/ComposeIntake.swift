@@ -87,7 +87,8 @@ final class ComposeIntake {
                 draft.edited = Date()
                 slot.draft = draft
             }
-            changed()
+            // Not for the sample computer: nothing of it is written, not even that it was used.
+            if slot.kept { changed() }
         }
         FileStaging.discard(item.files)
         guard show == .open else { return true }

@@ -20,7 +20,7 @@ extension PortActions {
 
     /// The computer's agents, the likeliest one for a page of `port`'s pane first (`AgentGuess`).
     func draftTargets(_ server: ServerConnection, port: String) -> [AgentKey] {
-        let keys = server.agentKeys.filter { $0.kind != nil && !$0.exited }
+        let keys = server.currentAgentKeys().filter { !$0.exited }
         func place(_ block: String, _ session: String, _ tab: String) -> AgentGuess.Place {
             // Another computer's folder of the same name is another folder.
             let local = server.blockInfo(session: session, block: block).map(server.isLocal) ?? false
