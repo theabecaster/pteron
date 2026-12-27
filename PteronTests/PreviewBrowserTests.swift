@@ -576,6 +576,9 @@ final class PreviewBrowserTests: XCTestCase {
             ("link", { web.evaluateJavaScript("location.href = '/second'; 0") }),
             ("back", { web.goBack() }),
         ]
+        // The title shows before the load has ended, and a reload during it may never commit.
+        let loaded = await settled(from: -1)
+        XCTAssertTrue(loaded, "the first page")
         for (index, (name, change)) in changes.enumerated() {
             hand = nil
             b.markUp()
