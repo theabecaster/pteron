@@ -1,16 +1,18 @@
 //! Pairing: a computer and a phone learn each other's keys through carriers neither trusts,
-//! and a person compares eight digits.
+//! and a person types eight digits.
 //!
 //! 1. The computer sends the commitment to its offer.
 //! 2. The phone replies with its keys and a random number.
 //! 3. The computer reveals the offer, and the phone checks it against the commitment.
-//! 4. Both show the code of everything that was exchanged.
+//! 4. After Face ID the phone signs everything that was exchanged, and shows its code.
+//! 5. The person types the code at the computer, which doesn't show it.
+//! 6. The computer stores the pairing and says `Paired`, sealed.
 //!
 //! The computer is fixed before it sees the phone's number, and the phone gives its own before
 //! it sees the computer's. So nobody in between can choose values that make two different
 //! exchanges show the same digits: one try succeeds with a chance of 1 in 100 million.
 
-use crate::format::{put, Account, Bad, Reader};
+use crate::format::{is_visible, put, Account, Bad, Reader, MAX_NAME};
 use crate::{approve::verify, hash, PROTOCOL};
 use ring::rand::{SecureRandom, SystemRandom};
 
@@ -70,11 +72,11 @@ impl Offer {
             random: r.array()?,
         };
         r.end()?;
-        let bad = |t: &str| t.is_empty() || t.len() > 255 || t.contains('\0');
-        if bad(&offer.computer_name) || bad(&offer.account.name) {
-            return Err(Bad::Text);
+        if is_visible(&offer.computer_name, MAX_NAME) && is_visible(&offer.account.name, MAX_NAME) {
+            Ok(offer)
+        } else {
+            Err(Bad::Text)
         }
-        Ok(offer)
     }
 
     /// What the computer sends first. The offer's random number keeps it from being guessed.
@@ -103,7 +105,7 @@ impl Reply {
 
 /// Everything both sides exchanged, as one hash.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Exchange([u8; 32]);
+pub struct Exchange(pub(crate) [u8; 32]);
 
 impl Exchange {
     pub fn new(offer: &Offer, reply: &Reply) -> Exchange {
@@ -113,14 +115,14 @@ impl Exchange {
         Exchange(hash("pteron-root-pair-v1\n", &[&w]))
     }
 
-    /// The digits both sides show, such as `4821 7730`.
+    /// The digits the phone shows, such as `4821 7730`.
     pub fn code(&self) -> String {
         let front = u64::from_be_bytes(self.0[..8].try_into().expect("eight bytes"));
         let digits = front % 100_000_000;
         format!("{:04} {:04}", digits / 10_000, digits % 10_000)
     }
 
-    /// What the phone signs when the person says that the codes match.
+    /// What the phone signs after Face ID, before it shows the code.
     pub fn signed_bytes(&self) -> Vec<u8> {
         [b"pteron-root-paired-v1\n".as_slice(), &self.0].concat()
     }

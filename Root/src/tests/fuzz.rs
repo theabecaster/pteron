@@ -1,0 +1,74 @@
+//! Every reader gets changed and random bytes, a fixed number of them from a fixed start, so a
+//! failure can be repeated. None may panic, and what one accepts must be the only way to write
+//! that message: else two different texts could have one meaning, or one identity two texts.
+
+use super::*;
+use crate::format::{Asked, Bad, Word};
+use crate::pairing::{Offer, Reply};
+use crate::phone::FromPhone;
+
+const ROUNDS: usize = 1_000_000;
+
+struct Dice(u64);
+
+impl Dice {
+    /// xorshift64*
+    fn roll(&mut self, below: usize) -> usize {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        (self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) as usize % below
+    }
+
+    fn change(&mut self, bytes: &mut Vec<u8>) {
+        const ODD: [u8; 10] = [0, 1, 2, 4, 127, 128, 255, b'/', b'.', b' '];
+        let at = self.roll(bytes.len() + 1);
+        match self.roll(7) {
+            0 => bytes.truncate(at),
+            1 => bytes.insert(at, self.roll(256) as u8),
+            2 if at < bytes.len() => bytes[at] ^= 1 << self.roll(8),
+            3 if at < bytes.len() => bytes[at] = ODD[self.roll(ODD.len())],
+            4 if at < bytes.len() => drop(bytes.remove(at)),
+            5 => {
+                // A piece again, or somewhere else: lengths and texts that don't belong together.
+                let from = self.roll(bytes.len() + 1);
+                let piece = bytes[from..(from + self.roll(40)).min(bytes.len())].to_vec();
+                bytes.splice(at..at, piece);
+            }
+            _ => bytes.extend((0..self.roll(9)).map(|_| 0)),
+        }
+    }
+}
+
+fn throw<T>(good: &[Vec<u8>], read: impl Fn(&[u8]) -> Result<T, Bad>, write: impl Fn(&T) -> Vec<u8>) {
+    let mut dice = Dice(0x5eed_0000_0000_0001);
+    let mut accepted = 0;
+    for _ in 0..ROUNDS {
+        let mut bytes = good[dice.roll(good.len())].clone();
+        for _ in 0..=dice.roll(4) {
+            dice.change(&mut bytes);
+        }
+        if let Ok(message) = read(&bytes) {
+            accepted += 1;
+            assert_eq!(write(&message), bytes);
+        }
+    }
+    // The changes are small enough that some stay valid; else this would test little.
+    assert!(accepted > ROUNDS / 1000, "only {accepted} were accepted");
+}
+
+#[test]
+fn no_reader_panics_or_takes_two_forms_of_one_message() {
+    let (_, one) = phone();
+    let (_, two) = phone();
+    let account = Account { uid: 1000, name: "sam".into() };
+    let offer = Offer { computer: count(0), computer_name: "studio".into(), account, key: one, random: [7; 32] };
+    let reply = Reply { approve_key: one, read_key: two, random: [9; 32] };
+    let about = request().identity().unwrap();
+    throw(&[Asked { seconds: 75, request: request() }.encode().unwrap()], Asked::decode, |a| a.encode().unwrap());
+    throw(&[offer.encode()], Offer::decode, Offer::encode);
+    throw(&[reply.encode()], Reply::decode, Reply::encode);
+    throw(&[Word::Started.encode().to_vec(), Word::Paired.encode().to_vec()], Word::decode, |w| w.encode().to_vec());
+    let from_phone = [FromPhone::Ask([1; 16]), FromPhone::Approve { about, signature: [5; 64] }, FromPhone::Deny(about), FromPhone::Pair, FromPhone::Reply(reply)];
+    throw(&from_phone.map(|m| m.encode()), FromPhone::decode, FromPhone::encode);
+}

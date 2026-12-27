@@ -1,16 +1,18 @@
 //! What a computer and its paired phone say to each other so that a person can approve one
-//! root command: the bytes of each message (`format`), what a sealed message is bound to
-//! (`seal`), the phone's signature (`approve`) and the pairing's code (`pairing`).
+//! root command: the bytes of each message (`format`, `phone`), how they are sealed for the
+//! phone (`seal`), the phone's signature (`approve`) and the pairing (`pairing`).
 //!
-//! Nothing here runs a command, opens a file or a socket, or needs any privilege.
+//! Nothing here runs a command, changes a file, opens a socket or needs any privilege.
 //!
-//! `fixtures/root.json` holds the same messages as bytes. `fixtures/fixtures.swift` writes and
-//! checks them with CryptoKit and a reader of its own, and the tests here read them, so the
-//! two languages can't drift apart.
+//! `fixtures/` holds the same messages as bytes. `fixtures/fixtures.swift` writes one half with
+//! CryptoKit and a writer of its own, the tests here write the other, and each language checks
+//! both, so the two can't drift apart.
+#![forbid(unsafe_code)]
 
 pub mod approve;
 pub mod format;
 pub mod pairing;
+pub mod phone;
 pub mod seal;
 #[cfg(test)]
 mod tests;

@@ -19,9 +19,9 @@ impl Approved {
     }
 }
 
-/// Checks the answer to `request`: 64 bytes, r and s, by the phone's approve key. A wrong
+/// Checks the answer to `request`: r and s, by the phone's approve key. A wrong
 /// answer gives the request back, since anyone could have sent it and the right one may follow.
-pub fn approve(request: Request, key: &PublicKey, signature: &[u8]) -> Result<Approved, Request> {
+pub fn approve(request: Request, key: &PublicKey, signature: &[u8; 64]) -> Result<Approved, Request> {
     match request.identity() {
         Ok(identity) if verify(key, &signed_bytes(identity), signature).is_ok() => Ok(Approved(request)),
         _ => Err(request),

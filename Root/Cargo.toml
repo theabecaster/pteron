@@ -9,6 +9,8 @@ description = "The formats and checks for approving one root command from the pa
 [dependencies]
 # SHA-256, random bytes and P-256 signatures. Relay pins the same version.
 ring = "0.17"
+# HPKE (RFC 9180) as CryptoKit speaks it. It had no paid audit, so the version is exact.
+hpke = { version = "=0.15.3", default-features = false, features = ["alloc", "getrandom", "nistp", "aes"] }
 
 [dev-dependencies]
 serde_json = "1"
