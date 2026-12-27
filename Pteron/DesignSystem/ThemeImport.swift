@@ -184,8 +184,8 @@ extension TermTheme.Interface {
         let base = GlanceColors(GlancePalette(appearance: theme.appearance, bg: theme.background, fg: theme.foreground,
                                               accent: theme.cursor, ansi: []))
         let sidebar = rgb(base.sidebar), canvas = rgb(base.canvas), plain = [bg, sidebar, canvas]
-        // The watch draws dark themes only: on black, a row's platter and the top of its ground.
-        let watch: [RGB] = dark ? [near, TextContrast.over(sidebar, near, 0.9), GlancePalette.rgb(GlanceGlide.deepHex)] : []
+        // The watch draws dark themes only.
+        let watch = dark ? base.watchGrounds : []
 
         func reads(_ c: RGB, _ least: Double, on grounds: [RGB]) -> Bool {
             grounds.allSatisfy { TextContrast.ratio(c, $0) >= least }

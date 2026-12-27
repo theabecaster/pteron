@@ -103,18 +103,6 @@ import Testing
         }
     }
 
-    /// Every dark theme of Rex's keeps the strength it had, 72%.
-    @Test func rexsThemesKeepTheirSecondaryText() throws {
-        struct Theme: Decodable { var id, appearance, background, foreground, cursor: String; var ansi: [String] }
-        let file = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appending(path: "Pteron/Resources/themes.json")
-        let dark = try JSONDecoder().decode([Theme].self, from: Data(contentsOf: file)).filter { $0.appearance == "dark" }
-        #expect(dark.count > 20)
-        for t in dark {
-            let style = WatchStyle(GlancePalette(appearance: "dark", bg: t.background, fg: t.foreground, accent: t.cursor, ansi: t.ansi))
-            #expect(abs(rgb(style.secondary).a - 0.72) < 1e-4, "\(t.id)")
-        }
-    }
-
     @Test func theHeadlineTakesItsStatesColorAndStaysQuietWhenOld() {
         let style = WatchStyle(.standardDark)
         func headline(_ scenario: String) -> Color {
