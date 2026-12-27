@@ -166,7 +166,7 @@ final class PageMarkupTests: XCTestCase {
         XCTAssertTrue(again, "the list is back")
         XCTAssertEqual(Notice.shared.message, Messages.agentPaneClosed)
         XCTAssertTrue(model.compose.slots.slot(for: .init(server: server.id, session: "s1", block: "near")).draft.isEmpty)
-        weak var shown = list(over: root)
+        weak let shown = list(over: root)
         shown?.pickFirst?()
         let slot = model.compose.slots.slot(for: .init(server: server.id, session: "s1", block: "far"))
         let landed = await eventually { slot.draft.files.count == 1 }
@@ -182,7 +182,7 @@ final class PageMarkupTests: XCTestCase {
         let (model, server) = try model(), window = try window(), root = try XCTUnwrap(window.rootViewController)
         let browser = PreviewBrowser(page: PreviewPage(load: try XCTUnwrap(URL(string: "http://127.0.0.1:9/")), shown: "localhost:3000"), onClose: {})
         model.ports.markup(server, block: "dev").send(MarkedPage(address: "http://localhost:3000/", png: Data([1])), root, browser)
-        weak var shown = root.presentedViewController as? DraftTargetScreen
+        weak let shown = root.presentedViewController as? DraftTargetScreen
         XCTAssertNotNil(shown)
         let up = await eventually { shown?.isBeingPresented == false }
         XCTAssertTrue(up)
