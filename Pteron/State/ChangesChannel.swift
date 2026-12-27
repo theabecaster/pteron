@@ -35,8 +35,8 @@ enum ChangesProblem: Error, Equatable {
     }
 }
 
-/// A computer's answers about changes, one question at a time: its Beacon takes no more. Of the
-/// questions that wait only the newest is asked. Every question ends, answered or not.
+/// A computer's answers about changes, one question at a time: its Beacon takes no more. The panes
+/// that ask take turns. Every question ends: answered, at its limit, or when its task is cancelled.
 @MainActor
 final class ChangesChannel {
     /// Asks the computer's Beacon (`PushRegistrar.ask`). Tests put their own here.
@@ -44,73 +44,145 @@ final class ChangesChannel {
     /// Beacon answers within 6 s and Rex gives up after 10.
     var limit: Duration = .seconds(12)
     /// Beacon is still busy with a question whose answer nobody waits for: how long until the next
-    /// try, and how many there are.
+    /// try, and how many there are. Together longer than the 6 s.
     var pause: Duration = .milliseconds(700)
-    static let tries = 6
+    static let tries = 10
+    /// How long a question nobody waits for any more keeps its turn: most are answered by then, and
+    /// the next one would only be told that Beacon is busy.
+    var grace: Duration = .milliseconds(700)
 
-    private var asking = false
-    private var waiting: CheckedContinuation<Bool, Never>?
+    private var isTaken = false
+    private var waiting: [(id: Int, turn: CheckedContinuation<Bool, Never>)] = []
+    private var serial = 0
 
     init(send: @escaping @MainActor (_ action: String, _ args: JSONObject) async -> Result<JSONObject, HelperFailure>?) {
         self.send = send
     }
 
-    /// Nil when a newer question took this one's place, or its task was cancelled.
+    /// Nil only when its task was cancelled, and then at once.
     func ask(_ action: String, _ args: JSONObject) async -> Result<JSONObject, ChangesProblem>? {
-        if asking {
-            waiting?.resume(returning: false)
-            guard await withCheckedContinuation({ waiting = $0 }) else { return nil }
-        }
-        asking = true
-        defer {
-            if let next = waiting {
-                waiting = nil
-                next.resume(returning: true)
-            } else {
-                asking = false
-            }
-        }
+        guard await takeTurn() else { return nil }
         var tries = 0
         while !Task.isCancelled {
             tries += 1
-            switch await answer(action, args) {
-            case .success(let o)?:
+            let question = Question(send: send, action: action, args: args, limit: limit)
+            switch await question.end() {
+            case .answered(.success(let o)):
+                endTurn()
                 return .success(o)
-            case .failure(let f)?:
-                guard f.code == ChangesFailure.busy.rawValue, tries < Self.tries else { return .failure(ChangesProblem(f)) }
+            case .answered(.failure(let f)):
+                guard f.code == ChangesFailure.busy.rawValue, tries < Self.tries else {
+                    endTurn()
+                    return .failure(ChangesProblem(f))
+                }
                 try? await Task.sleep(for: pause)
-            case nil:
+            case .unanswered:
+                endTurn()
                 return .failure(ChangesProblem(nil))
+            case .abandoned:
+                question.settle(within: grace) { [weak self] in self?.endTurn() }
+                return nil
             }
         }
+        endTurn()
         return nil
     }
 
-    /// The answer, or nil at the limit: an answer after that goes nowhere.
-    private func answer(_ action: String, _ args: JSONObject) async -> Result<JSONObject, HelperFailure>? {
-        let once = Once(), question = Boxed(value: args)
-        return await withCheckedContinuation { c in
-            once.waiting = c
-            Task { once.end(Boxed(value: await send(action, question.value))) }
-            Task {
-                try? await Task.sleep(for: limit)
-                once.end(Boxed(value: nil))
-            }
-        }.value
+    // MARK: Turns
+
+    /// False when the task was cancelled before its turn came.
+    private func takeTurn() async -> Bool {
+        guard isTaken else {
+            isTaken = true
+            return true
+        }
+        serial += 1
+        let id = serial
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { waiting.append((id, $0)) }
+        } onCancel: {
+            Task { @MainActor in self.leave(id) }
+        }
     }
 
-    /// JSON on its way between two tasks of the main actor.
-    // `@unchecked`: it is an immutable JSON value (see `DecodedJSON`).
-    private struct Boxed<Value>: @unchecked Sendable {
-        let value: Value
+    private func leave(_ id: Int) {
+        guard let i = waiting.firstIndex(where: { $0.id == id }) else { return }
+        waiting.remove(at: i).turn.resume(returning: false)
     }
 
+    private func endTurn() {
+        if waiting.isEmpty { isTaken = false } else { waiting.removeFirst().turn.resume(returning: true) }
+    }
+
+    /// One question on its way. Its two tasks end with it.
     @MainActor
-    private final class Once {
-        var waiting: CheckedContinuation<Boxed<Result<JSONObject, HelperFailure>?>, Never>?
-        func end(_ result: Boxed<Result<JSONObject, HelperFailure>?>) {
-            waiting?.resume(returning: result)
-            waiting = nil
+    private final class Question {
+        enum End {
+            case answered(Result<JSONObject, HelperFailure>)
+            /// No answer: at the limit, or no Beacon holds this phone.
+            case unanswered
+            /// The one who asked is gone.
+            case abandoned
+        }
+
+        private var result: End?
+        private var asker: CheckedContinuation<Void, Never>?
+        private var sending: Task<Void, Never>?
+        private var clock: Task<Void, Never>?
+        /// The answer came after the question was abandoned, or isn't waited for any longer.
+        private var settled: (() -> Void)?
+        private var isAnswered = false
+
+        init(send: @escaping @MainActor (String, JSONObject) async -> Result<JSONObject, HelperFailure>?, action: String, args: JSONObject, limit: Duration) {
+            sending = Task {
+                let answer = await send(action, args)
+                self.isAnswered = true
+                self.finish(answer.map(End.answered) ?? .unanswered)
+                self.settle()
+            }
+            clock = Task {
+                try? await Task.sleep(for: limit)
+                guard !Task.isCancelled else { return }
+                self.finish(.unanswered)
+                self.sending?.cancel()
+            }
+        }
+
+        func end() async -> End {
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { c in
+                    if result == nil { asker = c } else { c.resume() }
+                }
+            } onCancel: {
+                Task { @MainActor in self.finish(.abandoned) }
+            }
+            return result ?? .abandoned
+        }
+
+        private func finish(_ end: End) {
+            guard result == nil else { return }
+            result = end
+            clock?.cancel()
+            asker?.resume()
+            asker = nil
+        }
+
+        /// Calls `done` once: when the answer comes, or at `grace`, when the request is given up.
+        func settle(within grace: Duration, _ done: @escaping () -> Void) {
+            guard !isAnswered else { return done() }
+            settled = done
+            clock = Task {
+                try? await Task.sleep(for: grace)
+                guard !Task.isCancelled else { return }
+                self.sending?.cancel()
+                self.settle()
+            }
+        }
+
+        private func settle() {
+            clock?.cancel()
+            settled?()
+            settled = nil
         }
     }
 }
