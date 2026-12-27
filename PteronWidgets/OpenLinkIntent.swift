@@ -1,4 +1,5 @@
 import AppIntents
+import Foundation
 import GlanceModel
 
 /// What a control runs: it opens the app and hands it a link. This file is compiled into the
@@ -6,7 +7,7 @@ import GlanceModel
 /// declares the controls, and runs it in the app, which `openAppWhenRun` brings forward first
 /// (after the unlock, on a locked phone).
 ///
-/// Each target supplies `open(_:)`. The app's opens the link's URL, so a control takes the same
+/// Each target supplies `open(_:)`. The app's opens the URL, so a control takes the same
 /// one path into the app as any other `rexduo:` link, `onOpenURL`. The extension's does nothing
 /// and never runs.
 ///
@@ -19,18 +20,22 @@ struct OpenLinkIntent: AppIntent {
     static let isDiscoverable = false
     static let openAppWhenRun = true
 
-    /// A `DeepLink` raw value. Anything else is `open`: the app comes forward, nothing more.
+    /// A `DeepLink` raw value, or the URL of an `ActionLink`. Anything else is `open`: the app comes
+    /// forward, nothing more.
     @Parameter(title: "Link") var link: String
 
     init() { link = DeepLink.open.rawValue }
     init(link: DeepLink) { self.link = link.rawValue }
+    init(action: ActionLink) { link = action.url.absoluteString }
 
     /// The link the intent carries.
     var target: DeepLink { DeepLink(rawValue: link) ?? .open }
+    /// What the app opens for it.
+    var url: URL { URL(string: link).flatMap(ActionLink.init)?.url ?? target.url }
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        await open(target)
+        await open(url)
         return .result()
     }
 }

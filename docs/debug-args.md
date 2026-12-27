@@ -207,6 +207,9 @@ where an entry says otherwise; `-autoOpen` and `-sizing` also work in the benchm
 - `-showNewTask <message>`: open New Task with that message once the tab on screen has loaded, with
   two agents listed. The sample computer offers it in such a run: use it with `-sample`. It lists no
   folders, so Start works there with Home Folder only, and opens a plain shell.
+- `-runActionDemo <state>`: the card that asks about a Rex action (docs/glance.md, Run Rex Action)
+  with a made-up action and computer; nothing runs. States: `ready`, `renamed`, `connecting`,
+  `unreachable`, `running`, `ran`, `failed`, `unknown`.
 - `-showPorts YES`: the first machine's ports button in the sidebar opens its popover as soon as
   it shows, once (`PortsList`). In tab mode the first computer that connects has its ports sheet
   opened instead (`PortsSheet`).

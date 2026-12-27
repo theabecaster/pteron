@@ -170,7 +170,8 @@ The agents widget can't reach Rex, so the app tells it what it knows through one
   `GlanceWriter` (owned by `AppModel`) builds it on the main actor and `SnapshotFileWriter`, an
   actor, writes it. Every write carries a number, and one that arrives after a newer one has
   landed is dropped. The extension only reads. A later writer (a watch, a notification
-  extension) gets a file of its own.
+  extension) gets a file of its own. So has the list of Rex actions a control can be given,
+  `glance/actions.json`, whose writer is `ActionListWriter` (glance.md, Run Rex Action).
 - **When.** `GlanceWatcher`, a zero-size view beside `WaitingWatcher`, reads only what is
   already coalesced (`waitingAgentIDs`, each server's `agentKeys`, its link, the two themes) and
   tells the writer that something changed. `WriteThrottle` turns that into writes and into

@@ -594,7 +594,7 @@ xcrun simctl launch <watch-sim-id> dev.abrahamgonzalez.rexduo.watchkitapp -glanc
 
 ## Controls
 
-The extension `PteronWidgets` (bundle id `dev.abrahamgonzalez.rexduo.widgets`) declares two
+The extension `PteronWidgets` (bundle id `dev.abrahamgonzalez.rexduo.widgets`) declares three
 controls for Control Center, the Lock Screen's bottom slots and the Action button
 (`PteronWidgets/Controls.swift`):
 
@@ -602,6 +602,7 @@ controls for Control Center, the Lock Screen's bottom slots and the Action butto
 |---|---|---|
 | Open Pteron | `dev.abrahamgonzalez.rexduo.control.open` | `rexduo://open` |
 | Jump to Waiting | `dev.abrahamgonzalez.rexduo.control.waiting` | `rexduo://waiting` |
+| Run Rex Action ("Deploy · studio") | `dev.abrahamgonzalez.rexduo.control.action` | `rexduo://action?…` (Run Rex Action) |
 
 - Each is a `ControlWidgetButton` whose action is `OpenLinkIntent`
   (`PteronWidgets/OpenLinkIntent.swift`), an intent of our own with `openAppWhenRun`. The file
@@ -627,6 +628,51 @@ controls for Control Center, the Lock Screen's bottom slots and the Action butto
   `onOpenURL`. Only the shipped form, an intent in both targets with `openAppWhenRun` that opens
   the URL itself, takes the link, from a cold launch too.
 
+## Run Rex Action
+
+One of a computer's Rex actions (`rex.action` in its configuration) from outside the app: the
+control above, the small Home Screen widget "Rex Action" (kind
+`dev.abrahamgonzalez.rexduo.widget.action`, `PteronWidgets/ActionWidget.swift`) and the shortcut
+"Run Rex Action" (`RunActionIntent`), which Siri and the Action button take too. All three open the
+app with the same link, and none runs anything.
+
+**The card asks every time** (`RunActionCard`, `RunActionModel`). Rex doesn't say which actions do
+harm, and any app can open a `rexduo:` link, so the card's Run is the protection, and there is no
+way to turn it off. Run works only
+
+- over a live connection, for the action as the computer has it now: its title and description are
+  read when the card opens, and once more on Run. If the configuration changed in between, the card
+  shows the new one and asks again. A title other than the one the control showed is said;
+- 0.6 s after the card or its action came up, so a tap meant for something else doesn't count;
+- once. While it runs the control does nothing new. Try Again shows only where nothing was sent.
+  After a lost connection the card says that the action may have run, and offers nothing.
+
+Leaving the app before Run closes the card. A run that left goes on without the card, and a notice
+says how it ended. Settings, Agents, New Task and the ports sheet make room for the card. Pairing, a
+Beacon install and a question in the palette don't: the link waits for them, up to a minute and only
+while the app is in front. The tent board goes. A question the action asks (`rex.ui`) shows in the
+palette: the card steps aside and comes back with the result.
+
+Limits:
+
+- It runs with **no pane** (`client.action` without a session). An action that works on the current
+  pane fails, and the card says to run it from the palette. For one that should work from here,
+  give the action its session by name.
+- Client actions it queues ("open Settings", "close this tab") are left out and the card says so:
+  they would act on whatever tab happens to be on screen.
+- An action that needs arguments isn't listed.
+- An action whose body changed under the same title since it was chosen looks the same. The card
+  shows what the computer calls it now, not what it does.
+
+**The list** (`ActionList`, `glance/actions.json` in the App Group) is what the pickers offer: the
+computer's id and name, the action's name and title, at most 100, and the app's colors for the
+widget. No address, no argument, nothing of what an action does, and nothing of the sample computer.
+`ActionListWriter` is its only writer: off the main thread, when a computer's keymap was read, when a
+computer was removed and as the app leaves, and only when it says something new; then it reloads the
+widget and the control. An offline computer keeps its rows; a removed one loses them. A test launch
+writes nothing. What was chosen is kept as `<computer id>/<action name>`, so it never turns into
+another action. One that is no longer listed says "Not Available" and works again once it is back.
+
 ## Links
 
 `DeepLink` (`Packages/RexGlance`, `GlanceModel`) is the one list of links, and the one parser.
@@ -638,6 +684,7 @@ The app registers the `rexduo` scheme (`CFBundleURLTypes`) and takes links in `o
 | `rexduo://open` | The app comes forward. Nothing else changes: the tab, an open sheet and the agent board stay. |
 | `rexduo://waiting` | `AppModel.openWaiting()`: opens the agent that has waited longest. |
 | `rexduo://pane?server=<id>&session=…&window=…&block=…` | `AppModel.openPane(link:)`: opens that pane, as a tapped push for it would (`PaneLink`). A widget's row. |
+| `rexduo://action?server=<id>&name=…&title=…` | `AppModel.openAction(_:)`: shows the card that asks whether to run that action (`ActionLink`). Runs nothing. |
 | `rexduo://pair` | Opens "Pair via QR Code", but only onto the bare app: with Settings, the scanner or a Beacon install up, it does nothing. The widget when the app has no servers. |
 | `rexduo://sample` | The sample computer's pairing code, as iOS's Camera opens it. Shows the card that scanning it in the app shows, the first-run guide stepping aside, onto the bare app as `pair` does; adding it is a tap. With the sample already added, it opens the sample's tab (`AppModel.exploreSample`). |
 | any other `rexduo:` URL | As `open`. |
