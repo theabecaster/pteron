@@ -60,7 +60,7 @@ final class RunActionModel: Identifiable {
         /// The card was closed before the run ended.
         var tell: @MainActor (Outcome) -> Void
         var closed: @MainActor () -> Void
-        /// The app is in front.
+        /// The app is in front, and the lock's cover isn't over it.
         var active: @MainActor () -> Bool
         var clock = OpenWaiting.Clock.system
     }
@@ -86,7 +86,7 @@ final class RunActionModel: Identifiable {
     @ObservationIgnored private var onScreen = false
     /// The request left, or is leaving, and has no answer yet.
     @ObservationIgnored private(set) var sent = false
-    @ObservationIgnored private var isClosed = false
+    @ObservationIgnored private(set) var isClosed = false
     /// The run ended while the app was not in front.
     @ObservationIgnored private var unseen = false
     @ObservationIgnored private let parts: Parts
@@ -106,6 +106,14 @@ final class RunActionModel: Identifiable {
     var canRun: Bool { step == .ready && armed }
     /// Run was tapped, and there is no word yet of how it ended.
     var isRunning: Bool { step == .running }
+    /// Nothing was sent, and it may still be.
+    var asks: Bool {
+        switch step {
+        case .connecting, .ready, .unreachable: true
+        case .running: !sent
+        case .over: false
+        }
+    }
 
     // MARK: Finding it
 
@@ -187,8 +195,9 @@ final class RunActionModel: Identifiable {
     // MARK: Running it
 
     /// Run was tapped. The computer is asked once more: what was read on the card is what runs.
+    /// Never while the app isn't in front or the lock's cover hides the card, whatever asks for it.
     func run() {
-        guard canRun, !isClosed, let shown = live else { return }
+        guard canRun, !isClosed, parts.active(), let shown = live else { return }
         step = .running
         armed = false
         note = nil

@@ -14,7 +14,7 @@ struct ActionEntity: AppEntity {
     var id: String { pin.id }
 
     var displayRepresentation: DisplayRepresentation {
-        DisplayRepresentation(title: "\(pin.link.title)", subtitle: "\(pin.computer ?? ActionList.Pin.gone)")
+        DisplayRepresentation(title: "\(pin.title)", subtitle: "\(pin.computer ?? ActionList.Pin.gone)")
     }
 
     /// Looked up now: the system may hold one from when it was picked.

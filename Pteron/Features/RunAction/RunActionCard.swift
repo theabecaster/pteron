@@ -25,6 +25,9 @@ struct RunActionSheet: ViewModifier {
 /// The card: what would run and where, Run and Cancel, then what came of it.
 struct RunActionCard: View {
     let card: RunActionModel
+    /// Says it aloud with VoiceOver.
+    var say: @MainActor (String) -> Void = Self.announce
+    @Environment(AppModel.self) private var model
     @Environment(Prefs.self) private var prefs
     @Environment(\.scenePhase) private var phase
     @State private var height: CGFloat = 220
@@ -37,7 +40,7 @@ struct RunActionCard: View {
     }
 
     var body: some View {
-        let theme = prefs.theme
+        let theme = prefs.theme, seen = phase == .active && !model.lock.hides
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 VStack(alignment: .leading, spacing: 8) { words(theme) }
@@ -56,19 +59,26 @@ struct RunActionCard: View {
         .preferredColorScheme(theme.isDark ? .dark : .light)
         .presentationDetents([.height(height)])
         .onAppear { card.appeared() }
-        .task(id: Lingering(step: card.step, active: phase == .active)) {
-            if phase == .active { await card.linger() }
+        .task(id: Lingering(step: card.step, active: seen)) {
+            if seen { await card.linger() }
         }
-        .onChange(of: card.step, initial: true) { _, step in
-            guard let spoken else { return }
-            // Away from where Run was tapped, which may be a button for something else now.
-            if step == .ready { onHeading = true }
-            var words = AttributedString(spoken)
-            words.accessibilitySpeechAnnouncementPriority = .high
-            AccessibilityNotification.Announcement(words).post()
+        .onChange(of: card.step, initial: true) { _, _ in
+            // Aloud it would tell what the lock's cover hides.
+            model.lock.whenOpen(.spoken) {
+                guard !card.isClosed, let spoken else { return }
+                // Away from where Run was tapped, which may be a button for something else now.
+                if card.step == .ready { onHeading = true }
+                say(spoken)
+            }
         }
         // How another run ended, whose card was closed.
         .noticeHost(theme: theme)
+    }
+
+    private static func announce(_ text: String) {
+        var words = AttributedString(text)
+        words.accessibilitySpeechAnnouncementPriority = .high
+        AccessibilityNotification.Announcement(words).post()
     }
 
     /// What VoiceOver hears without being moved there.

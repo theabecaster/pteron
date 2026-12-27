@@ -1,6 +1,7 @@
 import Foundation
 import GlanceModel
 import RexKit
+import SwiftUI
 import Testing
 @testable import Pteron
 
@@ -529,6 +530,201 @@ import Testing
             card.close()
         }
         #expect(rig.fake.count("client.keymap") == reads && rig.fake.count("client.action") == 0)
+    }
+
+    // MARK: Require Face ID
+
+    /// A model whose lock the test moves, without the cover's window.
+    private func locked(on: Bool = true) async throws -> (GoToModelTests.Rig, AppLockTests.World) {
+        let world = AppLockTests.World()
+        let rig = try await GoToModelTests.Rig(revision: 18, keymap: .result(GoToModelTests.configured), lock: AppLock(on: on, parts: world.parts))
+        rig.model.lock.changed = {}
+        rig.model.actionCovered = { false }
+        rig.model.appActive = { true }
+        await rig.connect()
+        return (rig, world)
+    }
+
+    private func unlock(_ rig: GoToModelTests.Rig, _ world: AppLockTests.World) async {
+        rig.model.lock.unlock()
+        await world.settle()
+        world.answer(.passed)
+        await world.settle()
+        #expect(rig.model.lock.state == .open)
+    }
+
+    /// Out of the app for longer than the lock lets pass, and back in front of the cover.
+    private func away(_ rig: GoToModelTests.Rig, _ world: AppLockTests.World) {
+        rig.model.lock.resigned()
+        rig.model.runAction?.resigned()
+        rig.model.lock.enteredBackground()
+        rig.model.leftAction()
+        world.now += .seconds(3600)
+        rig.model.lock.willEnterForeground()
+        rig.model.returnedToAction()
+        #expect(rig.model.lock.state == .locked)
+    }
+
+    /// A card on screen whose Run works.
+    private func asking(_ rig: GoToModelTests.Rig) async throws -> RunActionModel {
+        rig.model.openAction(link(rig))
+        let card = try #require(rig.model.runAction)
+        card.appeared()
+        await Self.until { card.canRun }
+        return card
+    }
+
+    @Test func aLinkAsksOnlyOnceTheAppIsUnlocked() async throws {
+        let (rig, world) = try await locked()
+        defer { rig.stop() }
+        rig.model.releaseLinks()
+        rig.model.openLink(link(rig).url)
+        #expect(rig.model.runAction == nil && rig.model.actionHeld == nil)
+        await unlock(rig, world)
+        #expect(rig.model.runAction?.link == link(rig))
+        #expect(rig.fake.count("client.action") == 0)
+    }
+
+    @Test func nothingRunsUnderTheCoverAndTheCardAsksAnewAfterTheUnlock() async throws {
+        let (rig, world) = try await locked()
+        defer { rig.stop() }
+        await unlock(rig, world)
+        rig.fake.reply("client.action", [:])
+        let card = try await asking(rig)
+        // Whatever presses Run: the button, a key and VoiceOver all come here.
+        rig.model.lock.resigned()
+        card.run()
+        #expect(card.step == .ready)
+        away(rig, world)
+        card.run()
+        #expect(rig.model.runAction == nil)
+        await unlock(rig, world)
+        let anew = try #require(rig.model.runAction)
+        #expect(anew !== card && anew.link == card.link && !anew.canRun)
+        #expect(rig.fake.count("client.action") == 0)
+        anew.appeared()
+        await Self.until { anew.canRun }
+        // Something else was opened meanwhile, as by a tapped notification.
+        away(rig, world)
+        rig.model.openRequest = OpenRequest(selection: Selection(serverID: rig.server.id, sessionID: "session:1", windowID: "w"))
+        await unlock(rig, world)
+        #expect(rig.model.runAction == nil)
+    }
+
+    @Test func aRunThatWasSentShowsItsEndOnceAfterTheUnlock() async throws {
+        let (rig, world) = try await locked()
+        defer { rig.stop() }
+        await unlock(rig, world)
+        rig.fake.reply("client.action", [:])
+        rig.fake.delay("client.action", seconds: 0.5)
+        // On its card.
+        let card = try await asking(rig)
+        card.run()
+        await Self.until { rig.fake.count("client.action") == 1 }
+        away(rig, world)
+        await Self.until { outcome(card)?.ran == true }
+        // Left once more without the unlock: nobody has seen it.
+        away(rig, world)
+        #expect(rig.model.runAction === card)
+        await unlock(rig, world)
+        #expect(rig.model.runAction === card && outcome(card)?.ran == true)
+        card.close()
+        // In a notice, when its card was closed.
+        let other = try await asking(rig)
+        other.run()
+        await Self.until { rig.fake.count("client.action") == 2 }
+        other.close()
+        away(rig, world)
+        let words = Messages.actionRan("Dev Layout", computer: "Desk")
+        await Self.until { !rig.model.actionNews.isEmpty }
+        #expect(rig.model.actionNews.map(\.text) == [words] && Notice.shared.message != words)
+        await unlock(rig, world)
+        #expect(rig.model.actionNews.isEmpty && Notice.shared.message == words)
+        let told = Notice.shared.lastPlain
+        rig.model.returnedToAction()
+        #expect(Notice.shared.lastPlain == told, "once")
+        #expect(rig.fake.count("client.action") == 2)
+        Notice.shared.dismiss()
+    }
+
+    @Test func underTheCoverTheCardSaysNothingAloudAndDoesNotGoByItself() async throws {
+        let world = AppLockTests.World()
+        let prefs = Prefs(defaults: UserDefaults(suiteName: "PteronTests.\(UUID().uuidString)")!)
+        let model = AppModel(prefs: prefs, connect: false, lock: AppLock(on: true, parts: world.parts))
+        model.lock.changed = {}
+        let desk = Desk()
+        defer { desk.clock.end() }
+        let card = await desk.running()
+        desk.end(.ran([]))
+        await Self.until { outcome(card)?.ran == true }
+        let said = Box<[String]>([])
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: RunActionCard(card: card) { said.value.append($0) }
+            .environment(model).environment(prefs).environment(\.scenePhase, .active))
+        window.isHidden = false
+        defer { window.isHidden = true }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(said.value.isEmpty && desk.clock.waiting(RunActionModel.lingers) == 0)
+        model.lock.unlock()
+        await world.settle()
+        world.answer(.passed)
+        await Self.until { desk.clock.waiting(RunActionModel.lingers) == 1 }
+        #expect(said.value == ["Deploy ran on Studio."])
+    }
+
+    /// Turned on, the names go from the file, the control, the widget and Shortcuts at once, and
+    /// turned off they are back, an offline computer's too.
+    @Test func theSettingTakesTheNamesOutOfTheListAndBringsThemBack() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("list-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = GlanceStore(directory: dir), world = AppLockTests.World()
+        func suite() throws -> UserDefaults { try #require(UserDefaults(suiteName: "PteronTests.\(UUID().uuidString)")) }
+        let model = AppModel(prefs: Prefs(defaults: try suite()), connect: true,
+                             files: LaunchFiles(defaults: try suite(), testHost: false, drafts: dir, results: dir.appendingPathComponent("results.json"), actions: { store }),
+                             lock: AppLock(on: false, parts: world.parts))
+        model.lock.changed = {}
+        model.actionList.computers = { [.init(id: "A", name: "Studio", actions: [("deploy", "Ship It")]), .init(id: "B", name: "Attic", actions: [("wipe", "Wipe")])] }
+        await model.actionList.flush()
+        model.actionList.computers = { [.init(id: "A", name: "Studio", actions: [("deploy", "Ship It")]), .init(id: "B", name: "Attic", actions: nil)] }
+        func turn(_ on: Bool) async {
+            async let done = model.requireFaceID(on)
+            await world.settle()
+            world.answer(.passed)
+            #expect(await done)
+        }
+        func entity(_ id: String) -> ActionEntity? { ActionList.pin(id, in: store.actions()).map(ActionEntity.init) }
+        await turn(true)
+        #expect(store.actions()?.rows.isEmpty == true)
+        for id in ["A/deploy", "B/wipe"] {
+            let hidden = try #require(entity(id))
+            #expect(hidden.id == id && hidden.pin.label == "Rex Action · Computer")
+            #expect(String(localized: hidden.displayRepresentation.title) == "Rex Action")
+            #expect(!OpenLinkIntent(action: hidden.pin.link).link.contains("title"))
+        }
+        await turn(false)
+        #expect(entity("A/deploy")?.pin.label == "Ship It · Studio" && entity("B/wipe")?.pin.label == "Wipe · Attic")
+    }
+
+    @Test func aChangeOfTheSettingReloadsAndNoNameStaysInAListThatCannotBeWritten() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("list-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = GlanceStore(directory: dir), file = dir.appendingPathComponent("glance/actions.json")
+        let reloads = Box(0), on = Box(false)
+        let writer = ActionListWriter(store: { store }) { reloads.value += 1 }
+        writer.computers = { [.init(id: "A", name: "Studio", actions: [("deploy", "Deploy")])] }
+        writer.redacts = { on.value }
+        await writer.flush()
+        on.value = true
+        await writer.flush()
+        #expect(reloads.value == 2 && store.actions()?.hidden == true)
+        on.value = false
+        await writer.flush()
+        #expect(reloads.value == 3 && store.actions()?.rows.map(\.title) == ["Deploy"])
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+        on.value = true
+        await writer.flush()
+        #expect(reloads.value == 4 && !FileManager.default.fileExists(atPath: file.path))
     }
 
     // MARK: The list a control chooses from

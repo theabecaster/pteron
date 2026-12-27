@@ -1729,7 +1729,8 @@ final class AppModel {
             showPairing = true
             guide = nil
         case .action(let action):
-            openAction(action)
+            // The card names a computer and an action, and has a button that runs it.
+            lock.whenOpen(.link) { [weak self] in self?.openAction(action) }
         case .pane(let pane):
             // One link at a time; a new one replaces it.
             jump?.cancel()

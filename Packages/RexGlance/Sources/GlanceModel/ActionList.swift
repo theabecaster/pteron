@@ -47,15 +47,20 @@ public struct ActionList: Codable, Equatable, Sendable {
     public struct Pin: Equatable, Sendable {
         public var link: ActionLink
         public var computer: String?
+        /// Its name may not be shown (`ActionList.redacted`), or there is no list to say that it may.
+        public var hidden: Bool
 
-        public init(link: ActionLink, computer: String?) {
+        public init(link: ActionLink, computer: String?, hidden: Bool = false) {
             self.link = link
             self.computer = computer
+            self.hidden = hidden
         }
 
         public var id: String { link.id }
+        /// What it is called on the control, the widget and in Shortcuts.
+        public var title: String { hidden ? ActionList.anyAction : link.title }
         /// "Deploy · Studio".
-        public var label: String { "\(link.title) · \(computer ?? Self.gone)" }
+        public var label: String { "\(title) · \(computer ?? Self.gone)" }
         public static let gone = "Not Available"
     }
 
@@ -63,6 +68,8 @@ public struct ActionList: Codable, Equatable, Sendable {
     /// The app's colors, for the widget.
     public var palette: GlanceSnapshot.Palette
     public var rows: [Row]
+    /// Require Face ID is on: no row, and what was chosen is shown without its name. Nil is false.
+    public var hidden: Bool?
 
     /// The list now. A computer whose actions aren't known keeps the rows it had, under its name
     /// now; one that is gone from the app loses them.
@@ -79,11 +86,24 @@ public struct ActionList: Codable, Equatable, Sendable {
         rows = Array(all.filter { ActionLink($0.link.url) != nil }.prefix(Self.limit))
     }
 
+    /// The name of every action in a list that names none.
+    public static let anyAction = "Rex Action"
+
+    /// The same list without a name. The rows go, since each is one: a control that was given an
+    /// action has its id, and still opens it.
+    public func redacted() -> ActionList {
+        var l = self
+        l.rows = []
+        l.hidden = true
+        return l
+    }
+
     /// What an id stands for now. Nil for a text that is no id.
     public static func pin(_ id: String, in list: ActionList?) -> Pin? {
         if let row = list?.rows.first(where: { $0.link.id == id }) { return Pin(link: row.link, computer: row.computer) }
         let parts = id.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
         guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else { return nil }
-        return Pin(link: ActionLink(server: parts[0], name: parts[1], title: nil), computer: nil)
+        let link = ActionLink(server: parts[0], name: parts[1], title: nil), hidden = list?.hidden == true
+        return Pin(link: link, computer: hidden ? GlanceSnapshot.anyComputer : nil, hidden: hidden || list == nil)
     }
 }

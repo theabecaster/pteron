@@ -211,7 +211,8 @@ Require Face ID) works too, but it leaves the widgets, the watch and the notific
   clipboard write, VoiceOver's announcements (`UIAccessibility.announce`), toasts, and every
   hold on the idle timer.
 - **Links.** A tapped notification or pane link goes to its place under the cover. What asks or
-  adds something (a pairing link, the sample computer) waits in `AppLock.whenOpen`, and so does the draft of
+  adds something (a pairing link, the sample computer, a Rex action's card; [glance.md](glance.md),
+  Run Rex Action) waits in `AppLock.whenOpen`, and so does the draft of
   a reply that wasn't sent, which opens in Compose.
 - **Outside the app** `AppModel+Lock.swift` connects the setting to the snapshot
   ([glance.md](glance.md), Privacy) and to the notifications ([notifications.md](notifications.md),

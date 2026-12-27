@@ -88,19 +88,21 @@ extension AppModel {
             tell: { [weak self] in
                 guard let self else { return }
                 self.actionNews.append($0)
-                if self.appActive() { self.tellActionNews() }
+                if self.appActive() { self.returnedToAction() }
             },
             closed: { [weak self] in
                 guard let self, self.runAction?.link == link else { return }
                 self.runAction = nil
             },
-            active: { [weak self] in self?.appActive() ?? false })
+            active: { [weak self] in self.map { $0.appActive() && !$0.lock.hides } ?? false })
     }
 
-    /// The app is active again.
+    /// The app is active again. Under the lock's cover nothing was seen, so it waits for the unlock.
     func returnedToAction() {
-        runAction?.returned()
-        tellActionNews()
+        lock.whenOpen(.outcome) { [weak self] in
+            self?.runAction?.returned()
+            self?.tellActionNews()
+        }
     }
 
     private func tellActionNews() {
@@ -110,11 +112,19 @@ extension AppModel {
         actionNews = []
     }
 
-    /// The app left the front: what waited is not asked later, when nobody expects it.
+    /// The app left the front: what waited is not asked later, when nobody expects it. With Require
+    /// Face ID on, a card that was up asks anew once the app is open, unless something else was
+    /// opened meanwhile.
     func leftAction() {
         actionHeld?.cancel()
         actionHeld = nil
-        runAction?.left()
+        guard let card = runAction else { return }
+        let asked = card.asks, opened = openRequest
+        card.left()
+        guard asked, runAction == nil, lock.hides else { return }
+        lock.whenOpen(.link) { [weak self] in
+            if let self, self.openRequest == opened { self.openAction(card.link) }
+        }
     }
 
     /// A sheet, a cover, an alert or a question is up, or still on its way off the screen.

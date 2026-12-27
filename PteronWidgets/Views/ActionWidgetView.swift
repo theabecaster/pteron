@@ -18,7 +18,7 @@ struct ActionWidgetView: View {
                 .accessibilityHidden(true)
             Spacer(minLength: 4)
             if let pin {
-                Text(pin.link.title)
+                Text(pin.title)
                     .font(GlanceType.headline(small: false))
                     .foregroundStyle(style.fg)
                     .lineLimit(3)

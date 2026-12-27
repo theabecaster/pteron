@@ -17,4 +17,5 @@
 - Reply to a finished agent from its notification. Needs Pteron Beacon 0.11.0.
 - Recent Messages: use a message you sent to an agent again, from + in Compose. Swipe to keep one.
 - Keep Awake: a computer stays awake while its agents work, and you see which one is busy when you choose where to start. Needs Pteron Beacon 0.12.0.
+- Rex actions from outside the app: run one from a control, a widget or a shortcut. Pteron asks before it runs.
 - Require Face ID: lock the app, and keep names and messages out of notifications, widgets, the watch and the share sheet. Notifications need Pteron Beacon 0.12.0.

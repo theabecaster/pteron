@@ -1072,14 +1072,14 @@ final class GoToModelTests: XCTestCase {
         let server: ServerConnection
         let model: AppModel
 
-        init(revision: Int?, keymap: FakeRexServer.Reply) async throws {
+        init(revision: Int?, keymap: FakeRexServer.Reply, lock: AppLock? = nil) async throws {
             fake = try FakeRexServer(revision: revision, serverRevision: revision)
             let address = await fake.start()
             let name = "GoToRig-\(UUID().uuidString)"
             let d = UserDefaults(suiteName: name)!
             d.removePersistentDomain(forName: name)
             let prefs = Prefs(defaults: d)
-            model = AppModel(prefs: prefs, connect: false)
+            model = AppModel(prefs: prefs, connect: false, lock: lock)
             server = ServerConnection(config: ServerConfig(name: "Desk", url: address), prefs: prefs,
                                       notifier: model.notifier, deviceID: "a1b2c3d4")
             model.servers = [server]

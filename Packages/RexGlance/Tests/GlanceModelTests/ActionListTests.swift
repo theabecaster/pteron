@@ -57,10 +57,23 @@ import Testing
         // Gone, or no list: never another one in its place, and its link still names it.
         for list in [l, nil] {
             let gone = try #require(ActionList.pin("C/dev_layout", in: list))
-            #expect(gone.computer == nil && gone.label == "Dev Layout · Not Available")
+            // Without a list nothing says that names may show.
+            #expect(gone.computer == nil && gone.label == (list == nil ? "Rex Action · Not Available" : "Dev Layout · Not Available"))
             #expect(gone.link.called == nil && gone.link.server == "C" && gone.link.name == "dev_layout" && gone.id == "C/dev_layout")
         }
         for bad in ["", "A", "/deploy", "A/"] { #expect(ActionList.pin(bad, in: l) == nil, "\(bad)") }
+    }
+
+    /// Require Face ID: no name in what is written or shown, and the same action behind it.
+    @Test func withoutNamesAnActionKeepsItsIdAndItsLink() throws {
+        let l = list([.init(id: "A", name: "Studio", actions: [("deploy", "Ship It")])]), hidden = l.redacted()
+        let text = String(decoding: try JSONEncoder().encode(hidden), as: UTF8.self)
+        for name in ["Studio", "deploy", "Ship It"] { #expect(!text.contains(name), "\(name)") }
+        let shown = try #require(ActionList.pin("A/deploy", in: l)), pin = try #require(ActionList.pin("A/deploy", in: hidden))
+        #expect(shown.label == "Ship It · Studio" && pin.label == "Rex Action · Computer")
+        #expect(pin.id == shown.id && pin.link.id == shown.link.id && pin.link.called == nil)
+        #expect(ActionLink(pin.link.url) == pin.link)
+        #expect(hidden.palette == l.palette)
     }
 
     @Test func itHasALimitAndLeavesOutWhatNoLinkCanCarry() {

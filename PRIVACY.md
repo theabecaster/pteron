@@ -109,8 +109,8 @@ and Apple, which delivers the notifications.
 ## Require Face ID
 
 If you turn on **Require Face ID**, iOS checks your face, fingerprint or passcode and tells the
-app only whether the check passed. Pteron never gets any of them. While it is on, the widgets, the watch
-and the share sheet get no names and no messages from the app, and a reply from a notification is kept as an
+app only whether the check passed. Pteron never gets any of them. While it is on, the widgets, the
+controls, Shortcuts, the watch and the share sheet get no names and no messages from the app, and a reply from a notification is kept as an
 unsent message instead of being sent.
 
 ## Installing Beacon

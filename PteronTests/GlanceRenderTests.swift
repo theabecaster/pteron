@@ -302,6 +302,7 @@ import WidgetKit
         let pins: [(String, ActionList.Pin?)] = [
             ("pin", .init(link: link, computer: "studio")), ("long", .init(link: long, computer: "Studio in the attic")),
             ("gone", .init(link: link, computer: nil)), ("unset", nil),
+            ("hidden", .init(link: link, computer: GlanceSnapshot.anyComputer, hidden: true)),
         ]
         let sheet = VStack(spacing: 12) {
             ForEach([ColorScheme.dark, .light], id: \.self) { system in

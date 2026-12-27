@@ -669,6 +669,11 @@ way to turn it off. Run works only
   (`AppModel.actionCards`). Try Again shows only where nothing was sent.
   After a lost connection the card says that the action may have run, and offers nothing.
 
+With Require Face ID on ([architecture.md](architecture.md), Require Face ID) the link waits for the
+unlock, and Run does nothing while the cover is up. A card that was up when the app was left asks
+anew once the app is open, unless something else was opened meanwhile. How a run ended is told only
+after the unlock: on its card, or in the notice.
+
 Leaving the app before Run closes the card. A run that left goes on without the card, and a notice
 says how it ended, once the app is active if it ended while it wasn't. Settings, Agents, New Task
 and the ports sheet make room for the card. Pairing, a Beacon install and a question in the palette
@@ -694,6 +699,13 @@ computer was removed and as the app leaves, and only when it says something new;
 widget and the control. An offline computer keeps its rows; a removed one loses them. A test launch
 writes nothing (`LaunchFiles`), and a list from a newer version of the app is left as it is. What was
 chosen is kept as `<computer id>/<action name>`, so it never turns into another action. One that is no longer listed says "Not Available" and works again once it is back.
+
+With Require Face ID on, the list holds no action and no name (`ActionList.redacted`). It is written
+and the widget and the control are reloaded as the setting changes. What was chosen before still opens
+its own card, by its id, and is called "Rex Action" on "Computer", in Shortcuts too; the pickers offer
+nothing meanwhile. A list that can't be written is deleted. Without one no name shows either. The writer
+remembers the names while the app runs, so they are all back when the setting is turned off; after a
+new launch an offline computer's come back once it is connected.
 
 ## Links
 

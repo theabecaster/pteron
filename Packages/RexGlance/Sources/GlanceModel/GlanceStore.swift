@@ -76,6 +76,10 @@ public struct GlanceStore: Sendable {
         try JSONEncoder().encode(list).write(to: actionsFile, options: Self.options)
     }
 
+    public func removeActions() throws {
+        try FileManager.default.removeItem(at: actionsFile)
+    }
+
     private static var options: Data.WritingOptions {
         #if os(macOS)
         [.atomic]
