@@ -40,6 +40,12 @@ import UserNotifications
         var replaced: [NotificationActions.Replacement] = []
         /// Put back without being waited for, in the moment the system's time ran out.
         var posted: [NotificationActions.Replacement] = []
+        /// Due by themselves, should the app end first.
+        var scheduled: [NotificationActions.Replacement] = []
+        /// Whether Notification Center takes those.
+        var takesScheduled = true
+        /// The results the person answered.
+        var answered: [ResultRef] = []
         /// How often iOS was told the response was handled.
         var handled = 0
         /// Plays the moment the system's time for the background runs out.
@@ -70,9 +76,12 @@ import UserNotifications
             reading = nil
         }
 
+        func look(session: String, block: String) async -> PaneLook? { nil }
+
         func write(_ text: String, session: String, block: String, within limit: TimeInterval,
-                   mayWrite: @escaping @MainActor () -> Bool) async -> TerminalStream.Delivery {
+                   mayWrite: @escaping @MainActor () -> Bool, leaving: @escaping @MainActor () -> Void) async -> TerminalStream.Delivery {
             guard mayWrite() else { return .unsent }
+            leaving()
             calls.append("write")
             written.append(text)
             return .delivered
@@ -114,13 +123,17 @@ import UserNotifications
         let channel: FakeChannel?
         let typing: GlanceActions
         let actions: NotificationActions
+        let compose: ComposeIntake
+        let replies: ReplySender
 
         /// `attached`: whether the app's model is there from the start. `gated`: a connection
         /// used in place of `channel`. `held`: limits that end when the test releases them, in
         /// place of ones that pass at once.
         init(channel: FakeChannel? = FakeChannel(), servers: [PushAction.Server] = NotificationActionsTests.servers,
-             enabled: Bool = true, attached: Bool = true, gated: GatedChannel? = nil, held: HeldLimits? = nil) {
+             enabled: Bool = true, attached: Bool = true, gated: GatedChannel? = nil, held: HeldLimits? = nil,
+             compose: ComposeIntake = ComposeIntake(), locked: Bool = false) {
             self.channel = channel
+            self.compose = compose
             // Limits that pass at once, so a call that never answers ends the test quickly.
             let pass: @Sendable () async -> Void = {
                 if let held { await held.sleep() } else { try? await Task.sleep(nanoseconds: 50_000_000) }
@@ -129,11 +142,14 @@ import UserNotifications
             typingParts.now = { [clock] in clock.now }
             let typing = GlanceActions(parts: typingParts)
             typing.enabled = { enabled }
-            typing.channel = { [seen] action in
-                seen.log.append("channel \(action.target.server)")
+            typing.refuses = { locked }
+            typing.channel = { [seen] target in
+                seen.log.append("channel \(target.server)")
                 return gated ?? channel
             }
             self.typing = typing
+            replies = ReplySender(compose: compose, actions: typing, holding: { _, _ in nil },
+                                  answered: { [seen] _, _, result in seen.answered.append(result) }, now: { [clock] in clock.now })
             let center = NotificationActions.Center(
                 remove: { [seen] ids in
                     seen.log.append("remove")
@@ -146,13 +162,18 @@ import UserNotifications
                 post: { [seen] replacement in
                     seen.log.append("post")
                     seen.posted.append(replacement)
+                },
+                schedule: { [seen] replacement, seconds in
+                    seen.log.append("schedule \(Int(seconds))")
+                    seen.scheduled.append(replacement)
+                    return seen.takesScheduled
                 })
             var parts = NotificationActions.Parts()
             parts.sleep = { [limits] limit in
                 await limits.add(limit)
                 await pass()
             }
-            actions = NotificationActions(center: center, parts: parts, background: { [seen] expired in
+            actions = NotificationActions(center: center, parts: parts, hidesText: { locked }, background: { [seen] expired in
                 seen.log.append("begin")
                 seen.expire = expired
                 return { seen.log.append("end") }
@@ -173,7 +194,8 @@ import UserNotifications
         }
 
         func model(_ servers: [PushAction.Server]) -> NotificationActions.Model {
-            NotificationActions.Model(servers: { servers }, handle: { [typing] in await typing.take($0, mayWrite: $1) })
+            NotificationActions.Model(servers: { servers }, handle: { [typing] in await typing.take($0, mayWrite: $1) },
+                                      reply: { [replies] in await replies.send($0, tap: $1, to: $2, progress: $3, mayWrite: $4) })
         }
     }
 
@@ -181,9 +203,10 @@ import UserNotifications
 
     @Test func onlyAQuestionThatNamesItsWaitHasTheTwoActions() throws {
         let categories = AppDelegate.notificationCategories
-        #expect(Set(categories.map(\.identifier)) == ["AGENT_BLOCKED", "AGENT_BLOCKED_ACT", "AGENT_DONE", "NOTICE"])
-        // A push from an earlier Beacon is AGENT_BLOCKED: no button that could only fail.
-        for plain in categories where plain.identifier != "AGENT_BLOCKED_ACT" {
+        #expect(Set(categories.map(\.identifier)) == ["AGENT_BLOCKED", "AGENT_BLOCKED_ACT", "AGENT_DONE", "AGENT_DONE_ACT",
+                                                                 "NOTICE", "AGENT_REPLY_KEPT"])
+        // A push from an earlier Beacon is AGENT_BLOCKED or AGENT_DONE: no button that could only fail.
+        for plain in categories where !["AGENT_BLOCKED_ACT", "AGENT_DONE_ACT"].contains(plain.identifier) {
             #expect(plain.actions.isEmpty, "\(plain.identifier)")
         }
         let act = try #require(categories.first { $0.identifier == "AGENT_BLOCKED_ACT" })
@@ -196,12 +219,18 @@ import UserNotifications
         #expect(act.actions.allSatisfy { !$0.options.contains(.foreground) })
         #expect(act.options == [] && act.intentIdentifiers.isEmpty)
         #expect(PushAction.category == "AGENT_BLOCKED_ACT" && PushAction.plain == "AGENT_BLOCKED")
+        let done = try #require(categories.first { $0.identifier == "AGENT_DONE_ACT" })
+        let reply = try #require(done.actions.first as? UNTextInputNotificationAction)
+        #expect(done.actions.count == 1 && reply.identifier == "REPLY" && reply.title == "Reply")
+        // Only on the unlocked phone, and without opening the app.
+        #expect(reply.options == [.authenticationRequired])
+        #expect(reply.textInputButtonTitle == "Send" && reply.textInputPlaceholder == "Message")
     }
 
     @Test func theIdentifiersNameTheTwoKindsAndNothingElse() {
         #expect(PushAction.kind("ENTER") == .enter)
         #expect(PushAction.kind("INTERRUPT") == .interrupt)
-        for other in [UNNotificationDefaultActionIdentifier, UNNotificationDismissActionIdentifier, "enter", "", "OPEN"] {
+        for other in [UNNotificationDefaultActionIdentifier, UNNotificationDismissActionIdentifier, "enter", "", "OPEN", "REPLY"] {
             #expect(PushAction.kind(other) == nil, "\(other)")
         }
     }
@@ -333,7 +362,7 @@ import UserNotifications
         #expect(PushAction.target(PushAction.fields(new), servers: Self.servers)?.record == "claude")
         // The earlier app's categories, which are this app's without the new one.
         #expect(!AppDelegate.categories.contains("AGENT_BLOCKED_ACT"))
-        #expect(Set(AppDelegate.categories) == ["AGENT_BLOCKED", "AGENT_DONE", "NOTICE"])
+        #expect(Set(AppDelegate.categories) == ["AGENT_BLOCKED", "AGENT_DONE", "NOTICE", "AGENT_REPLY_KEPT"])
     }
 
     // MARK: Typed: the notification goes
@@ -665,7 +694,7 @@ import UserNotifications
         let rig = Rig()
         rig.channel?.records = [:]
         let stuck = NotificationActions(
-            center: .init(remove: { _ in }, replace: { _ in await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in } }, post: { _ in }),
+            center: .init(remove: { _ in }, replace: { _ in await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in } }, post: { _ in }, schedule: { _, _ in true }),
             parts: .init(sleep: { _ in try? await Task.sleep(nanoseconds: 50_000_000) }),
             background: { [seen = rig.seen] _ in
                 seen.log.append("begin")
@@ -717,7 +746,8 @@ import UserNotifications
         parts.sleep = { _ in await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in } }
         let seen = Seen()
         let actions = NotificationActions(
-            center: .init(remove: { _ in seen.log.append("remove") }, replace: { seen.replaced.append($0) }, post: { seen.posted.append($0) }),
+            center: .init(remove: { _ in seen.log.append("remove") }, replace: { seen.replaced.append($0) }, post: { seen.posted.append($0) },
+                          schedule: { _, _ in true }),
             parts: parts,
             background: { expired in
                 seen.expire = expired
@@ -761,7 +791,8 @@ import UserNotifications
             center: .init(remove: { _ in }, replace: { replacement in
                 seen.replaced.append(replacement)
                 await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in }
-            }, post: { seen.posted.append($0) }),
+            }, post: { seen.posted.append($0) },
+                          schedule: { _, _ in true }),
             parts: .init(sleep: { _ in await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in } }),
             background: { expired in
                 seen.expire = expired
@@ -935,5 +966,19 @@ import UserNotifications
         #expect(PushPresentation.options(test: true, local: false) == [.banner, .list, .sound])
         // The replacement: into the list, with no banner and no sound.
         #expect(PushPresentation.options(test: false, local: true) == [.list])
+    }
+
+    // MARK: Require Face ID
+
+    /// Enter on a question from before the setting types nothing, and what takes its place names
+    /// neither the agent nor the question, and still opens the pane.
+    @Test func withRequireFaceIDOnAnActionTypesNothingAndItsReplacementNamesNothing() async throws {
+        let rig = Rig(locked: true)
+        await rig.actions.handle(Self.response())
+        #expect(rig.channel?.written == [])
+        let r = try #require(rig.seen.replaced.first ?? rig.seen.posted.first)
+        #expect((r.title, r.subtitle, r.body) == (Brand.appName, "", NotificationCopy.actionLocked))
+        #expect(Set(r.info.keys) == ["server", "session_id", "window_id", "block_id"])
+        #expect(NotificationTidy.namesNothing(title: r.title, subtitle: r.subtitle, body: r.body))
     }
 }

@@ -40,12 +40,24 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     var capsule: DraftCapsule? { didSet { if capsule != oldValue { showCapsule() } } }
     var onFilesTap: ((DraftCapsule.Tap) -> Void)?
     var onFileRemove: ((UUID) -> Void)?
-    var attachAvailable = false { didSet { attachButton.isHidden = !attachAvailable } }
+    /// The attach key's reason to show +, which the key bar sets, and Compose's own: Recent Messages.
+    var attachAvailable = false { didSet { if attachAvailable != oldValue { showAttach() } } }
+    var hasMessages = false { didSet { if hasMessages != oldValue { showAttach() } } }
     /// "Message Claude Code ~/pteron" (`ComposePlaceholder`).
     var placeholder = ComposePlaceholder.plain {
         didSet {
             placeholderLabel.text = placeholder
             field.accessibilityLabel = placeholder
+        }
+    }
+    /// Over the text of a reply that may be in the pane already (`ComposeDraft.maybeTyped`).
+    private let note = UILabel()
+    var maybeTyped = false {
+        didSet {
+            guard maybeTyped != oldValue else { return }
+            note.isHidden = !maybeTyped
+            field.textContainerInset.top = maybeTyped ? 3 : 8
+            showCapsule()
         }
     }
     /// Under a short window the card is one row: + , the field, ↑.
@@ -94,6 +106,7 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             showCapsule()
         }
         let font = Self.font(compact: compact, category: category)
+        note.font = .systemFont(ofSize: compact ? 10 : 12)
         if field.font != font {
             field.font = font
             placeholderLabel.font = font
@@ -131,6 +144,12 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         placeholderLabel.isAccessibilityElement = false
         placeholderLabel.text = placeholder
         field.addSubview(placeholderLabel)
+        note.text = Messages.maybeInPane
+        note.font = .systemFont(ofSize: 12)
+        note.adjustsFontSizeToFitWidth = true
+        note.minimumScaleFactor = 0.7
+        note.isHidden = true
+        addSubview(note)
 
         let symbol = UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
         attachButton.setImage(UIImage(systemName: "plus", withConfiguration: symbol), for: .normal)
@@ -139,8 +158,6 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             done(self?.attachMenu?().children ?? [])
         }])
         attachButton.accessibilityLabel = "Attach"
-        attachButton.accessibilityHint = "Send photos or files, or browse the computer's files"
-        attachButton.isHidden = true
         addSubview(attachButton)
         sendButton.setImage(UIImage(systemName: "arrow.up", withConfiguration: symbol), for: .normal)
         sendButton.addAction(UIAction { [weak self] _ in self?.send() }, for: .touchUpInside)
@@ -164,6 +181,7 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         pan.delegate = self
         addGestureRecognizer(pan)
         showCapsule()
+        showAttach()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -176,6 +194,7 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         field.tintColor = theme.uiCursor
         field.keyboardAppearance = theme.isDark ? .dark : .light
         placeholderLabel.textColor = theme.chrome.uiTertiary
+        note.textColor = theme.uiFG.withAlphaComponent(0.7)
         handle.backgroundColor = theme.uiFG.withAlphaComponent(0.3)
         attachButton.tintColor = theme.uiFG
         attachButton.backgroundColor = theme.uiFG.withAlphaComponent(theme.isDark ? 0.14 : 0.1)
@@ -183,11 +202,22 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         showCapsule()
     }
 
+    private func showAttach() {
+        attachButton.isHidden = !attachAvailable && !hasMessages
+        attachButton.accessibilityHint = attachAvailable ? "Send photos or files, or browse the computer's files" : "Use a recent message again"
+        setNeedsLayout()
+    }
+
+    #if DEBUG
+    /// `-filesTest composeMenu`: opens +'s menu as a tap does.
+    func openAttachMenu() { if attachButton.window != nil, !attachButton.isHidden { attachButton.performPrimaryAction() } }
+    #endif
+
     /// The capsule as the draft's files are now.
     private func showCapsule() {
         filesButton.isHidden = capsule == nil
         removeButton.isHidden = capsule == nil || compact
-        accessibilityElements = [grab, field, attachButton] + (capsule == nil ? [] : compact ? [filesButton] : [filesButton, removeButton])
+        accessibilityElements = [grab] + (maybeTyped ? [note] : []) + [field, attachButton] + (capsule == nil ? [] : compact ? [filesButton] : [filesButton, removeButton])
             + [sendButton]
         defer {
             refreshSend()
@@ -283,6 +313,13 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         }
         let inset = field.textContainerInset
         let pad = field.textContainer.lineFragmentPadding
+        if maybeTyped {
+            // The card keeps its height: the text gives up what the line takes.
+            let text = field.frame, line: CGFloat = compact ? 12 : 14, above: CGFloat = compact ? 1 : 2
+            note.frame = CGRect(x: text.minX + inset.left + pad, y: text.minY - above,
+                                width: max(0, text.width - 2 * (inset.left + pad)), height: line)
+            field.frame = text.inset(by: UIEdgeInsets(top: line - above, left: 0, bottom: 0, right: 0))
+        }
         placeholderLabel.frame = CGRect(x: inset.left + pad, y: inset.top,
                                         width: max(0, field.bounds.width - inset.left - inset.right - 2 * pad),
                                         height: field.font?.lineHeight ?? 20)

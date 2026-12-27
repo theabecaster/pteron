@@ -351,6 +351,32 @@ A question that can't be sent (no network, a fault at the gateway) waits in Beac
 for an hour at most and only while the agent still waits. Beacon's log says that a push was sent or
 failed, never what an agent or a notification said, and only your own account can read it.
 
+A phone can ask for notifications without names and words. Beacon then sends the gateway only that an
+agent needs you or finished, and which pane to open.
+
+## Reading an agent's last answer
+
+A phone can ask Beacon for the answer an agent finished with, once it was allowed on that computer. Allow in
+the app opens a tab there, in which the app runs `rex-duo-helper allow-agents` and hands Beacon a code from
+the phone. From then on Beacon notes which session file an agent uses when its turn begins and ends. It reads
+the file only when that phone asks, sends the final answer to that phone through Rex, and keeps and logs none
+of it. The gateway has no part in it. It works for Claude Code, Codex (not on Windows), Pi and Qwen Code (on
+Linux only). When it is not certain which answer belongs to the turn, it gives none.
+
+To take it back: Settings → Notifications, the computer's menu, **Agent Access…**. Removing Beacon, or the
+computer from the app, ends it too. How Beacon does it: `Relay/README.md`, step 12. How the app does it:
+[last-answer.md](last-answer.md).
+
+## Keeping the computer awake
+
+From 0.12.0 Beacon can keep its computer from going to sleep by itself while an agent works. It is
+off until someone with a phone registered there switches it on. It holds only on mains power, for 10
+minutes more after the last agent stopped, and ends at once when it is switched off, when that
+person's last phone goes or when Beacon stops. The switch is in the app: Settings → Computers, hold
+the computer, Keep Awake While Agents Work. Closing a laptop's lid still puts it to sleep. The
+same phones can ask whether the computer is busy: yes or no, no figures. Rules, systems and what is
+not tried yet: Relay/README.md, steps 6 and 11.
+
 ## Removing Beacon
 
 From the phone: Settings → Notifications, the computer's menu, **Remove Beacon**. Pteron opens a

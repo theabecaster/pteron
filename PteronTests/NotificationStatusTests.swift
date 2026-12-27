@@ -781,7 +781,7 @@ struct NotificationStatusTests {
     // MARK: Screenshots
 
     @Test func everySimulatedStateHasAName() throws {
-        #expect(NotificationSimulation.names.count == 6 + 24 + 2 + 4)
+        #expect(NotificationSimulation.names.count == 6 + 25 + 2 + 5)
         #expect(Set(NotificationSimulation.names).count == NotificationSimulation.names.count)
         for name in NotificationSimulation.names {
             let s = try #require(NotificationSimulation(name: name))
@@ -1125,6 +1125,8 @@ struct NotificationChoiceTests {
         var addressReleases = 0
         /// How long the person takes to answer iOS's question, in seconds.
         var answersAfter: TimeInterval = 0
+        /// The app is not in the background.
+        var front = true
 
         var system: PushRegistrar.System {
             PushRegistrar.System(permission: { self.permission },
@@ -1136,7 +1138,8 @@ struct NotificationChoiceTests {
                                  registerForNotifications: { self.addressRequests += 1 },
                                  unregisterForNotifications: { self.addressReleases += 1 },
                                  openSettings: { self.openedSettings += 1 },
-                                 deviceName: { "Test iPhone" })
+                                 deviceName: { "Test iPhone" },
+                                 inFront: { self.front })
         }
     }
 
@@ -1586,6 +1589,32 @@ struct NotificationChoiceTests {
         await s.world.quiet()
         #expect(s.prefs.helpersToTell.isEmpty && s.helpers[server].pauseCalls == ["set_push_paused true"])
         #expect(s.gateway.seen.count == requests && !s.helpers[other].paused)
+    }
+
+    /// Require Face ID names a computer that still sends words, also one whose notifications were
+    /// turned off while it couldn't be reached: its Beacon hasn't heard of that either.
+    @Test func aComputerThatHasNotHeardItIsOffIsStillNamedAsShowingText() async {
+        for master in [false, true] {
+            let s = await signedUp([server])
+            let computer = ServerConnection(config: ServerConfig(id: server, name: "Studio", url: "http://127.0.0.1:1"),
+                                            prefs: s.prefs, notifier: AgentNotifier(), deviceID: "a1b2c3d4")
+            s.push.servers = { [computer] }
+            s.helpers[server].hidesText = false
+            s.push.reconciler.helperSays(server, hidesText: false)
+            s.helpers[server].serial = nil
+            computer.recovering = true
+            if master { s.push.setMaster(on: false) } else { s.push.setComputer(server, on: false) }
+            s.prefs.requireFaceID = true
+            s.push.textHidingChanged()
+            await s.world.quiet()
+            #expect(s.push.stillShowingText.away == ["Studio"])
+
+            // The Beacon paused: it sends nothing, and isn't named.
+            s.helpers[server].serial = 2
+            s.push.reconciler.trigger(server)
+            await s.world.eventually { s.helpers[server].paused && s.prefs.helpersToTell.isEmpty }
+            #expect(s.push.stillShowingText.away.isEmpty)
+        }
     }
 
     #if DEBUG

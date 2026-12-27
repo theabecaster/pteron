@@ -204,6 +204,11 @@ final class HelperStandIn: HelperChannel {
         var paused = false
         /// The helper knows `set_push_paused`.
         var pauses = true
+        /// Whether names and words are left out for the phone. Nil: a helper from before
+        /// `set_push_private`, which ignores the field and refuses the action.
+        var hidesText: Bool?
+        /// How many of the next `set_push_private` can't be saved.
+        var savesFail = 0
         /// Secrets the helper has seen the gateway refuse. It never takes one again.
         var dropped: Set<String> = []
         /// Every action asked for, in order; `set_push_paused` with the value it carried.
@@ -224,8 +229,23 @@ final class HelperStandIn: HelperChannel {
         /// More of what the helper's status says: `can_update`, `updating`, and its own view of
         /// which version is the latest.
         var statusSays: JSONObject = [:]
+        /// Runs between a status being made and its answer: it holds the answer on its way.
+        var beforeStatus: (@MainActor () async -> Void)?
+        /// How often the computer's client list was read.
+        var lists = 0
+        /// How the helper answers `set_keep_awake`. Nil: it doesn't know the action.
+        var keepAwake: (@MainActor (Bool) -> Result<JSONObject, HelperFailure>)?
         /// What the helper does when asked to update itself.
         var update = Update.unknown
+        /// The code from this computer that the helper holds, and the phone's key it was given with
+        /// one (`allow_agents`): who may read answers.
+        var allowCode: String?
+        var answerKey: Curve25519.Signing.PublicKey?
+        /// The next `revoke_agents` can't be saved.
+        var revokeFails = false
+        /// Every `allow_agents` and `last_answer`, as it was asked.
+        var allowsAsked: [JSONObject] = []
+        var answersAsked: [JSONObject] = []
 
         enum Update {
             /// The helper does not know the action.
@@ -294,6 +314,7 @@ final class HelperStandIn: HelperChannel {
 
     func clients(_ computer: UUID) async -> [JSONObject]? {
         guard let c = all[computer], c.serial != nil else { return nil }
+        c.lists += 1
         guard c.installed else { return [] }
         return [["client_id": c.relay, "connection_state": "connected", "info": ["name": RelayLookup.clientName],
                  "principal": ["kind": "peer"]]]
@@ -322,7 +343,13 @@ final class HelperStandIn: HelperChannel {
             c.calls.append(action)
             guard c.answersStatus else { return refuse("timeout") }
             var status: JSONObject = ["version": c.version, "registered": c.secret != nil, "paused": c.paused]
+            if let hides = c.hidesText { status["private"] = hides }
             status.merge(c.statusSays) { $1 }
+            if var agents = status.obj("agents") {
+                agents["allowed"] = c.answerKey == nil ? [String]() : ["answers"]
+                status["agents"] = agents
+            }
+            await c.beforeStatus?()
             return .success(status)
         case "update_helper":
             c.calls.append(action)
@@ -341,6 +368,7 @@ final class HelperStandIn: HelperChannel {
             // Left out, a registration with the secret the helper holds keeps its pause.
             c.paused = args.bool("paused") ?? (c.paused && c.secret == secret)
             c.secret = secret
+            if c.hidesText != nil, let hides = args.bool("private") { c.hidesText = hides }
             // A registration without the key takes away one the helper held.
             c.presenceKey = args.str("presence_key")
             c.presenceKeys.append(c.presenceKey)
@@ -354,6 +382,22 @@ final class HelperStandIn: HelperChannel {
             guard c.secret != nil else { return refuse("not_registered") }
             c.paused = value
             return .success(["paused": value, "registered": true])
+        case "set_keep_awake":
+            let on = args.bool("on") ?? false
+            c.calls.append("set_keep_awake \(on)")
+            return c.keepAwake?(on) ?? refuse("not_supported")
+        case "set_push_private":
+            let value = args.bool("private") ?? false
+            c.calls.append("set_push_private \(value)")
+            guard c.hidesText != nil else { return refuse("not_supported") }
+            guard c.secret != nil else { return refuse("not_registered") }
+            if c.savesFail > 0 {
+                c.savesFail -= 1
+                c.hidesText = true
+                return refuse("not_saved")
+            }
+            c.hidesText = value
+            return .success(["private": value, "registered": true])
         case "unregister_push":
             c.calls.append(action)
             c.secret = nil
@@ -367,6 +411,35 @@ final class HelperStandIn: HelperChannel {
             c.calls.append(action)
             guard c.secret != nil else { return refuse("not_registered") }
             return c.paused ? refuse("paused") : .success(["sent": true])
+        case "allow_agents":
+            c.calls.append(action)
+            // The lines of Relay/README.md, step 12, written out here a second time.
+            c.allowsAsked.append(args)
+            guard c.secret != nil else { return refuse("not_registered") }
+            guard let code = c.allowCode, let secret = SetupProof.bytes(hex: code), let key = args.str("key"),
+                  let raw = Data(base64Encoded: key), args["allow"] as? [String] == ["answers"] else { return refuse("not_allowed") }
+            c.allowCode = nil
+            let lines = Data("rexduo-agents-allow-v1\nanswers\n\(key)\nabcd1234\n\(relay)\n\(Self.app)".utf8)
+            let mac = Data(HMAC<SHA256>.authenticationCode(for: lines, using: SymmetricKey(data: secret))).base64EncodedString()
+            guard args.str("seal") == mac else { return refuse("not_allowed") }
+            c.answerKey = try? Curve25519.Signing.PublicKey(rawRepresentation: raw)
+            return .success(["allowed": ["answers"]])
+        case "revoke_agents":
+            c.calls.append(action)
+            guard c.secret != nil else { return refuse("not_registered") }
+            if c.revokeFails { return refuse("not_saved") }
+            c.answerKey = nil
+            return .success(["allowed": [String]()])
+        case "last_answer":
+            c.calls.append(action)
+            c.answersAsked.append(args)
+            guard c.secret != nil else { return refuse("not_registered") }
+            let record = args.str("record") ?? ""
+            let lines = ["rexduo-agents-answer-v1", relay, Self.app, args.str("session") ?? "", args.str("block") ?? "",
+                         record.isEmpty ? "root" : "id:" + record, args.str("at") ?? ""].joined(separator: "\n")
+            guard let signature = args.str("signature").flatMap({ Data(base64Encoded: $0) }),
+                  c.answerKey?.isValidSignature(signature, for: Data(lines.utf8)) == true else { return refuse("not_allowed") }
+            return .success(["text": "Done.", "cut": false])
         default:
             c.calls.append(action)
             return refuse("not_supported")
@@ -416,11 +489,13 @@ final class CountingStore: RegistrationStore {
     struct Refused: Error {}
     var value: GatewayRegistration?
     var saves = 0
+    var loads = 0
     var failsLoad = false, failsSave = false
 
     init(_ value: GatewayRegistration? = nil) { self.value = value }
 
     func load() throws -> GatewayRegistration? {
+        loads += 1
         if failsLoad { throw Refused() }
         return value
     }
@@ -468,10 +543,10 @@ final class PushWorld {
 
     /// A reconciler over this world's store, gateway and helpers. A second one is the app
     /// started again.
-    func reconciler() -> PushReconciler {
+    func reconciler(deviceID: String = "abcd1234") -> PushReconciler {
         let parts = parts
         let r = PushReconciler(gateway: parts.gateway, store: store, channel: helpers, prefs: prefs,
-                               phone: PushReconciler.Phone(deviceID: "abcd1234", environment: "sandbox", deviceName: { "Test iPhone" }),
+                               phone: PushReconciler.Phone(deviceID: deviceID, environment: "sandbox", deviceName: { "Test iPhone" }),
                                now: parts.now, sleep: parts.sleep, random: parts.random)
         r.intent = { [unowned self] in self.intents[$0] ?? .on(token: self.token) }
         return r

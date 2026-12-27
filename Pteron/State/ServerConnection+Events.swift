@@ -118,6 +118,7 @@ extension ServerConnection {
             // A pane of a tab this iPhone is moving to another session: it goes on there.
             if type == "block_closed", let bid = p.str("block_id"), !transferring.contains(bid) {
                 closedBlockFreed(bid)
+                saidAgain[bid] = nil
                 ownerChanges.forget(block: bid)
                 typingAids.forget(block: bid)
                 forgetBlockAlerts(bid)
@@ -159,6 +160,7 @@ extension ServerConnection {
                 if let shown = m.statuses[id], agentsCurrent, !unreadStates.contains(bid), st.repeats(shown),
                    let was = shown.reportedAt, let now = st.reportedAt {
                     st.reportedAt = was
+                    if now != was { saidAgain[bid, default: [:]][id] = (was, now) }
                     if now != was { resultRepeated?(bid, ResultRef(record: id, at: was), ResultRef(record: id, at: now)) }
                 }
                 m.statuses[id] = st
@@ -188,12 +190,17 @@ extension ServerConnection {
         default:
             return
         }
+        if m.foregroundPID != before.foregroundPID || (m.title != before.title && WindowTitle.still(m.title) != WindowTitle.still(before.title)) {
+            paneRenamed?()
+        }
         if syncing { touchedBlocks.insert(bid) }
         // Newer than the answer of any metadata read that is out now.
         let fields = MetaFields.set(byBlockEvent: name)
         if !fields.isEmpty {
             for read in metaReads.keys { metaReads[read]?[bid, default: []].formUnion(fields) }
         }
+        if fields.contains(.foreground) { knownMeta[bid, default: []].insert(.foreground) }
+        if FrontProgram(m) != FrontProgram(before) || MessageRule.mayAskForSecret(m) { frontDoubts.changed(bid) }
         if fields.contains(.statuses) { statusesChanged(bid, from: before, to: m) }
         pendingMeta[bid] = m
         scheduleFlush(after: Self.coalesce)
@@ -273,6 +280,8 @@ extension ServerConnection {
         switch d.recovery {
         case .block(let session, let bid, let name):
             stateMayHaveChanged(bid)
+            knownMeta[bid] = nil
+            frontDoubts.missed(bid)
             // Statuses, title and foreground: a dropped event is most often a large status.
             let sid = session ?? views.first { $0.value.windowContaining(block: bid) != nil }?.key
             if let sid, !hiddenSessions().contains(sid) { readDroppedBlock(sid, bid) }
@@ -311,7 +320,14 @@ extension ServerConnection {
             self.droppedBlocks = [:]
             self.droppedBlocksTask = nil
             await self.loadMeta(blocks)
+            // The agent may be the one it was: whoever waited for this read hears it all the same.
+            if self.agentsCurrent { self.agentsKnown?() }
         }
+    }
+
+    /// The pane's metadata is being read, or is about to be for a dropped event.
+    func isReadingMeta(_ bid: String) -> Bool {
+        droppedBlocks[bid] != nil || metaReads.values.contains { $0[bid] != nil }
     }
 
     /// Reads which sessions exist and in what order (`session.list`), for `session_moved` and for

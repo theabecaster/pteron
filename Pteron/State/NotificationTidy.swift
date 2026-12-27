@@ -1,4 +1,5 @@
 import Foundation
+import GlanceModel
 import UserNotifications
 
 /// Which delivered notifications no longer say anything true. A helper's push about an agent
@@ -17,6 +18,27 @@ enum NotificationTidy {
         /// `server` and `block_id` of the payload, which name the pane whatever the identifier is.
         var server: String?
         var blockID: String?
+        /// Its words name nothing (`namesNothing`).
+        var namesNothing = false
+    }
+
+    /// The words a Beacon sends in place of names and messages while Require Face ID is on
+    /// (Relay/src/push.rs), and the app's own (`NotificationCopy.actionLocked`).
+    static let plainBodies: Set<String> = ["An agent needs you.", "An agent finished.", "A program sent a notification.",
+                                           "Test notification.", NotificationCopy.actionLocked]
+
+    static func namesNothing(title: String, subtitle: String, body: String) -> Bool {
+        title == Brand.appName && subtitle.isEmpty && plainBodies.contains(body)
+    }
+
+    /// The notifications with names or words in them, of any kind: all of them, or those that
+    /// came from `server`.
+    static func wordy(_ delivered: [Delivered], from server: Server? = nil) -> [String] {
+        delivered.filter { n in
+            guard !n.namesNothing else { return false }
+            guard let server else { return true }
+            return n.server.map { PushRoute(server: $0, sessionID: "").matches(serverURL: server.url, hostName: server.hostName) } ?? false
+        }.map(\.identifier)
     }
 
     /// One of the app's servers, as far as the rule reads it.
@@ -26,10 +48,14 @@ enum NotificationTidy {
         /// The panes whose agent waits for the person now. Nil while that is not known: the
         /// server is not connected, or its agents' states have not all been read since.
         var waiting: Set<String>?
+        /// Its drafts that the person hasn't seen in Compose. Nil until they were read.
+        var drafts: Set<UUID>?
+        /// The panes it has now. Nil while they aren't all known.
+        var panes: Set<String>?
     }
 
     /// The categories of a push about an agent's state (docs/notifications.md).
-    static let agentCategories: Set<String> = [PushAction.plain, PushAction.category, "AGENT_DONE"]
+    static let agentCategories: Set<String> = [PushAction.plain, PushAction.category, PushAction.finishedPlain, PushAction.finished]
 
     /// The identifiers to remove, in the order given:
     ///
@@ -38,6 +64,11 @@ enum NotificationTidy {
     /// - for a server that is not in the app, both kinds, but only while every server of the
     ///   app is known, since a server that has not yet said its name can't be ruled out.
     ///
+    /// A notification that says a reply waits as a draft (`PushAction.replyKept`) goes once that very
+    /// draft was seen in Compose, sent or emptied, whatever the agent does and whatever else is written there.
+    /// Where the pane is gone the draft may have gone with it, unseen: the notification stays, as it
+    /// is the last that holds the person's words.
+    ///
     /// Anything that can't be told stays: no server or pane in the payload, a server whose
     /// states are not known.
     static func stale(_ delivered: [Delivered], servers: [Server]) -> [String] {
@@ -45,11 +76,16 @@ enum NotificationTidy {
     }
 
     private static func isStale(_ n: Delivered, servers: [Server]) -> Bool {
-        guard agentCategories.contains(n.category), !PushTest.isTest(threadID: n.threadID),
+        let kept = n.category == PushAction.replyKept
+        guard kept || agentCategories.contains(n.category), !PushTest.isTest(threadID: n.threadID),
               let server = n.server, PushRoute.host(server) != nil else { return false }
         let route = PushRoute(server: server, sessionID: "")
         let from = servers.filter { route.matches(serverURL: $0.url, hostName: $0.hostName) }
         guard !from.isEmpty else { return servers.allSatisfy { $0.waiting != nil } }
+        if kept {
+            guard let id = PushAction.replyID(n.identifier), let block = n.blockID else { return false }
+            return from.allSatisfy { $0.drafts?.contains(id) == false && $0.panes?.contains(block) == true }
+        }
         guard let block = n.blockID, !block.isEmpty else { return false }
         return from.allSatisfy { $0.waiting.map { !$0.contains(block) } ?? false }
     }
@@ -76,6 +112,8 @@ final class NotificationTidier {
     struct Center {
         var delivered: @MainActor () async -> [NotificationTidy.Delivered]
         var remove: @MainActor ([String]) -> Void
+        /// Removes what is due later: the word about a reply that is under way (`NotificationActions`).
+        var removeDue: @MainActor () -> Void = {}
 
         static let live = Center(
             delivered: {
@@ -86,12 +124,15 @@ final class NotificationTidier {
                             return NotificationTidy.Delivered(identifier: n.request.identifier, category: content.categoryIdentifier,
                                                               threadID: content.threadIdentifier,
                                                               server: content.userInfo["server"] as? String,
-                                                              blockID: content.userInfo["block_id"] as? String)
+                                                              blockID: content.userInfo["block_id"] as? String,
+                                                              namesNothing: NotificationTidy.namesNothing(
+                                                                  title: content.title, subtitle: content.subtitle, body: content.body))
                         })
                     }
                 }
             },
-            remove: { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: $0) })
+            remove: { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: $0) },
+            removeDue: { UNUserNotificationCenter.current().removeAllPendingNotificationRequests() })
     }
 
     /// The app's servers now. AppModel sets it.
@@ -122,6 +163,15 @@ final class NotificationTidier {
     func enteredBackground() {
         inFront = false
         again = false
+    }
+
+    /// Require Face ID was turned on, or a server's Beacon follows it from now on: the delivered
+    /// notifications with names or words in them go. Also while the app is not in front.
+    func clearWords(from server: NotificationTidy.Server? = nil) async {
+        // It quotes the reply, and its draft is in the pane.
+        if server == nil { center.removeDue() }
+        let wordy = NotificationTidy.wordy(await center.delivered(), from: server)
+        if !wordy.isEmpty { center.remove(wordy) }
     }
 
     /// Something the rule reads may have changed. Does nothing while the app is not in front.

@@ -222,6 +222,23 @@ pub mod testing {
     pub fn captured_log() -> String {
         CAPTURED.with(|c| c.borrow().clone().unwrap_or_default().join("\n"))
     }
+
+    /// Writes a script that the test then runs. A child process writes it: this one never has the
+    /// file open for writing, so no program that a test beside this one starts at that moment
+    /// can hold a copy of the open file, with which Linux refuses to run it (it is busy).
+    #[cfg(unix)]
+    pub fn write_program(path: &std::path::Path, text: &str) {
+        use std::io::Write;
+        let mut child = crate::tools::command("/bin/sh")
+            .unwrap()
+            .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+            .arg(path)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+        assert!(child.wait().unwrap().success(), "{}", path.display());
+    }
 }
 
 pub fn emit(line: &str) {

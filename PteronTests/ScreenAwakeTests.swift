@@ -156,7 +156,7 @@ struct ScreenAwakeTests {
     // MARK: Which agents count
 
     /// A computer whose tab w1 holds b1 (idle) and b2 (working), with w1 on screen.
-    private func fixture() throws -> (AppModel, ServerConnection) {
+    private func fixture() async throws -> (AppModel, ServerConnection) {
         let name = "PteronTests.\(UUID().uuidString)"
         let d = try #require(UserDefaults(suiteName: name))
         d.removePersistentDomain(forName: name)
@@ -181,26 +181,29 @@ struct ScreenAwakeTests {
         m.selection = tab
         m.awake.panes = .init(tab: tab, blocks: ["b1", "b2"])
         for b in ["b1", "b2"] { m.awake.pane(.init(server: s.id, block: b), inView: true) }
+        await mainTurn()
         return (m, s)
     }
 
-    @Test func onlyAnAgentInViewCounts() throws {
-        let (m, s) = try fixture()
+    @Test func onlyAnAgentInViewCounts() async throws {
+        let (m, s) = try await fixture()
         let tab = try #require(m.selection)
         #expect(AwakeWatcher.working(m))
         m.awake.panes = .init(tab: tab, blocks: ["b1"])
         #expect(!AwakeWatcher.working(m), "a hidden split or a minimized float")
         m.awake.panes = .init(tab: tab, blocks: ["b1", "b2"])
         m.awake.pane(.init(server: s.id, block: "b2"), inView: false)
+        await mainTurn()
         #expect(!AwakeWatcher.working(m), "covered")
         m.awake.pane(.init(server: s.id, block: "b2"), inView: true)
+        await mainTurn()
         #expect(AwakeWatcher.working(m))
         m.selection = Selection(serverID: tab.serverID, sessionID: "s1", windowID: "w2")
         #expect(!AwakeWatcher.working(m), "the tab left")
     }
 
-    @Test func aStateThatMayBeOldDoesNotCount() throws {
-        let (m, s) = try fixture()
+    @Test func aStateThatMayBeOldDoesNotCount() async throws {
+        let (m, s) = try await fixture()
         s.waking = true
         #expect(!AwakeWatcher.working(m), "the connection is being made again, while the phase stays online")
         s.waking = false
@@ -212,8 +215,8 @@ struct ScreenAwakeTests {
         #expect(!AwakeWatcher.working(m))
     }
 
-    @Test func aPaneNotReadSinceTheConnectDoesNotCount() throws {
-        let (m, s) = try fixture()
+    @Test func aPaneNotReadSinceTheConnectDoesNotCount() async throws {
+        let (m, s) = try await fixture()
         s.control.onStateChange?(.connecting)
         s.statusesNotApplied("s1", "b2", failed: true)
         s.phase = .online
@@ -225,17 +228,92 @@ struct ScreenAwakeTests {
     }
 
     @Test func aPaneWhoseProgramExitedDoesNotCount() async throws {
-        let (m, s) = try fixture()
+        let (m, s) = try await fixture()
         s.handleBlockEvent(sessionID: "s1", ["block_id": "b2", "name": "child_exited", "payload": ["exit_code": 0] as JSONObject])
         for _ in 0..<100 where AwakeWatcher.working(m) { try await Task.sleep(for: .milliseconds(20)) }
         #expect(s.agentKeys.first { $0.blockID == "b2" }?.state == "working", "its record still says so")
         #expect(!AwakeWatcher.working(m))
     }
 
+    // MARK: When the views hear of a pane
+
+    private static let pane = ScreenAwake.Pane(server: UUID(), block: "b1")
+
+    /// Counts the writes to `inView` its readers hear of.
+    @MainActor private final class Heard {
+        private(set) var count = 0
+        private let awake: ScreenAwake
+
+        init(_ awake: ScreenAwake) {
+            self.awake = awake
+            watch()
+        }
+
+        private func watch() {
+            withObservationTracking { _ = awake.inView } onChange: { [weak self] in
+                // The write is on the main actor, as `ScreenAwake` is.
+                MainActor.assumeIsolated {
+                    self?.count += 1
+                    DispatchQueue.main.async { self?.watch() }
+                }
+            }
+        }
+    }
+
+    /// A pane speaks inside SwiftUI's update of its view: nothing observed is written there.
+    @Test func aPanesWordIsWrittenOutsideTheCall() async {
+        let awake = ScreenAwake(write: { _ in }), heard = Heard(awake)
+        awake.pane(Self.pane, inView: true)
+        #expect(heard.count == 0)
+        #expect(awake.inView.isEmpty)
+        #expect(awake.inViewNow == [Self.pane])
+        await mainTurn()
+        #expect(heard.count == 1)
+        #expect(awake.inView == [Self.pane])
+    }
+
+    /// Nor read: the pane's view would be drawn again for every pane that comes or goes.
+    @Test func aPanesWordReadsNothingObserved() async {
+        let awake = ScreenAwake(write: { _ in })
+        @MainActor final class Flag { var up = false }
+        let again = Flag()
+        withObservationTracking { awake.pane(Self.pane, inView: true) } onChange: { MainActor.assumeIsolated { again.up = true } }
+        await mainTurn()
+        #expect(awake.inView == [Self.pane])
+        #expect(!again.up)
+    }
+
+    /// Covered, or gone, before the turn runs: it never counts as seen.
+    @Test func aPaneCoveredOrGoneBeforeTheTurnWasNeverInView() async {
+        let awake = ScreenAwake(write: { _ in }), heard = Heard(awake)
+        awake.pane(Self.pane, inView: true)
+        awake.pane(Self.pane, inView: false)
+        #expect(awake.inViewNow.isEmpty)
+        await mainTurn()
+        #expect(heard.count == 0)
+        #expect(awake.inView.isEmpty)
+    }
+
+    @Test func aPaneCoveredAndShownAgainInOneTurnStaysInView() async {
+        let awake = ScreenAwake(write: { _ in })
+        awake.pane(Self.pane, inView: true)
+        await mainTurn()
+        let heard = Heard(awake)
+        awake.pane(Self.pane, inView: false)
+        awake.pane(Self.pane, inView: true)
+        await mainTurn()
+        #expect(heard.count == 0)
+        #expect(awake.inView == [Self.pane])
+        // And the next word is heard.
+        awake.pane(Self.pane, inView: false)
+        await mainTurn()
+        #expect(awake.inView.isEmpty)
+    }
+
     // MARK: What a person did
 
-    @Test func aTabTheAppOpenedByItselfRenewsNothing() throws {
-        let (m, s) = try fixture()
+    @Test func aTabTheAppOpenedByItselfRenewsNothing() async throws {
+        let (m, s) = try await fixture()
         let rig = Rig()
         let awake = owner(rig)
         m.awake = awake
@@ -264,7 +342,7 @@ struct ScreenAwakeTests {
     /// A key ran an action of the configuration file, and its answer, which asks the app for
     /// actions of its own, comes ten minutes later: the end stays 15 minutes after the key.
     @Test func aLateAnswerRenewsNothing() async throws {
-        let (m, s) = try fixture()
+        let (m, s) = try await fixture()
         let rig = Rig()
         let awake = owner(rig)
         m.awake = awake
@@ -302,4 +380,16 @@ struct ScreenAwakeTests {
         #expect(rig.writes == [true, false, true], "the next key is the person's")
         awake.update(phase: .background, lowPower: false, working: false)
     }
+
+    /// Under the lock's cover a working agent keeps nothing on, and no tail runs there.
+    @Test func theLockLetsTheScreenSleep() {
+        #expect(AwakeWatcher.phase(.active, hidden: true) == .inactive && AwakeWatcher.phase(.active, hidden: false) == .active)
+        #expect(AwakeWatcher.phase(.background, hidden: true) == .background)
+    }
+}
+
+/// Lets what waits for the next main turn run (`ScreenAwake.pane`).
+@MainActor
+func mainTurn() async {
+    await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
 }

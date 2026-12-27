@@ -5,9 +5,28 @@ import RexKit
 /// a draft outlives a parked or evicted host and goes with the pane's session or computer.
 @MainActor
 final class ComposeSlot {
-    var open = false { didSet { dropDelivered() } }
+    var open = false {
+        didSet {
+            dropDelivered()
+            noteSeen()
+        }
+    }
+    /// The pane is the one in front, with nothing over it. Set by its host. `open` alone may be for the
+    /// next visit.
+    var onScreen = false {
+        didSet { noteSeen() }
+    }
+    private func noteSeen() { if open, onScreen { opened = draft.id } }
+    /// The draft Compose last showed on screen: the person has seen that one.
+    private var opened: UUID? {
+        didSet { if opened != oldValue { table?.opened?() } }
+    }
     var draft = ComposeDraft() {
-        didSet { if draft != oldValue { changed() } }
+        didSet {
+            guard draft != oldValue else { return }
+            noteSeen()
+            changed()
+        }
     }
     /// Messages that never left, oldest first, while the draft holds something newer: each comes
     /// back into it once it is empty (`takeUnsent`), so none replaces another.
@@ -25,6 +44,11 @@ final class ComposeSlot {
     }
     /// The comments on the changes in the pane's folder: with the slot, so they go where it goes.
     let review = ChangesReview()
+    /// What was shared from another app, on its way into the draft: not shown and not to be sent
+    /// until it is on disk (`ComposeIntake.addShared`). There it is a draft of its own.
+    private var arriving: [ComposeDraft] = [] {
+        didSet { if arriving != oldValue { table?.changed(self) } }
+    }
     /// Shows the draft where the pane is on screen. Set by its host.
     var shown: (() -> Void)?
     fileprivate weak var table: ComposeSlots?
@@ -40,6 +64,8 @@ final class ComposeSlot {
         set {
             guard newValue != draft.text else { return }
             var next = draft
+            // Another draft than the one that was emptied by hand.
+            if draft.isEmpty { next = draft.next }
             next.text = newValue
             next.edited = Date()
             if newValue.isEmpty { next.recipient = nil }
@@ -65,7 +91,13 @@ final class ComposeSlot {
     func remove(file id: UUID) { draft.files.removeAll { $0.id == id } }
 
     /// Every file it still needs, those of messages on their way too.
-    var files: [DraftFile] { draft.files + (unsent + waiting + left).flatMap(\.files) }
+    var files: [DraftFile] { draft.files + (unsent + waiting + left + arriving).flatMap(\.files) }
+
+    /// Something shared is to be written to disk, and then `arrived`.
+    func arrive(_ shared: ComposeDraft) { arriving.append(shared) }
+
+    /// It is part of the draft now, or goes nowhere.
+    func arrived(_ shared: ComposeDraft) { arriving.removeAll { $0.id == shared.id } }
 
     /// Something waits to be sent.
     var hasDraft: Bool { !draft.isEmpty || !unsent.isEmpty }
@@ -89,6 +121,21 @@ final class ComposeSlot {
         waiting.append(message)
         draft = ComposeDraft()
         return message
+    }
+
+    /// A reply from a notification goes out beside the draft. It stays on disk as unsent until it
+    /// is known to be sent: until then nothing else holds the person's words.
+    func startReply(_ message: ComposeDraft) { waiting.append(message) }
+
+    /// Not known to be sent, it is a draft again, under its own id, and one that was never typed is
+    /// like any other.
+    func replyEnded(_ message: ComposeDraft, _ end: SavedReply.End, for agent: FrontProgram? = nil) {
+        waiting.removeAll { $0.id == message.id }
+        guard end != .sent else { return }
+        var back = message
+        back.recipient = agent
+        if end == .kept { back.maybeTyped = nil }
+        putBack(back)
     }
 
     /// One of the draft's files goes by itself (`PaneFiles.insert`), as a message of its own with
@@ -153,7 +200,23 @@ final class ComposeSlot {
     }
 
     /// What goes to disk, the draft first. A message that waits to leave is still unsent there.
-    fileprivate var saved: [ComposeDraft] { ([draft] + unsent + waiting).filter { !$0.isEmpty } }
+    fileprivate var saved: [ComposeDraft] { ([draft] + unsent + waiting + arriving).filter { !$0.isEmpty } }
+
+    /// Those of them the person hasn't seen in Compose.
+    fileprivate var unopened: Set<UUID> { Set(saved.map(\.id).filter { $0 != opened }) }
+
+    /// Those of `replies` the person hasn't seen, and whether one is still on its way.
+    fileprivate func unseen(_ replies: Set<UUID>) -> (ended: [ComposeDraft], onItsWay: Bool) {
+        (([draft] + unsent).filter { !$0.isEmpty && replies.contains($0.id) && $0.id != opened },
+         waiting.contains { replies.contains($0.id) })
+    }
+
+    fileprivate func remove(_ gone: Set<UUID>) {
+        unsent.removeAll { gone.contains($0.id) }
+        guard gone.contains(draft.id) else { return }
+        draft = draft.next
+        takeUnsent()
+    }
 
     private func changed() {
         shown?()
@@ -178,6 +241,9 @@ final class ComposeSlots {
 
     /// Every file a draft or a message on its way still needs.
     var files: [DraftFile] { slots.values.flatMap(\.files) }
+
+    /// Those of the drafts that are kept on disk, or of the others.
+    func files(kept: Bool) -> [DraftFile] { slots.values.filter { $0.kept == kept }.flatMap(\.files) }
 
     /// The copies made for drafts that haven't been removed, from the moment a draft names them.
     private var copies: Set<UUID> = []
@@ -213,6 +279,8 @@ final class ComposeSlots {
     /// A message of a kept draft is about to leave, and what became of it is known.
     var leaves: ((ComposeDraft) -> Void)?
     var ended: ((UUID) -> Void)?
+    /// Compose showed a draft on screen.
+    var opened: (() -> Void)?
 
     var count: Int { slots.count }
 
@@ -246,7 +314,11 @@ final class ComposeSlots {
     /// Lets the drafts go whose computer was removed or whose session closed, and moves those
     /// whose tab changed sessions. `place` is nil for a computer that isn't connected and read:
     /// what it holds is not known, so nothing of it goes. An empty list says no more than none.
-    func keep(servers: Set<UUID>, place: (UUID) -> Place?) {
+    /// `replies`: drafts from notifications. Those the person hasn't seen outlast their pane, and are
+    /// returned once it is gone (`remove`).
+    @discardableResult
+    func keep(servers: Set<UUID>, replies: Set<UUID> = [], place: (UUID) -> Place?) -> [ComposeDraft] {
+        var lost: [ComposeDraft] = []
         for key in Array(slots.keys) {
             guard servers.contains(key.server) else {
                 drop(key)
@@ -257,10 +329,17 @@ final class ComposeSlots {
                 var new = key
                 new.session = session
                 rekey(key, to: new)
-            } else if now.whole, !now.sessions.contains(key.session) {
-                drop(key)
+            } else if now.whole {
+                let unseen = slots[key]?.unseen(replies) ?? (ended: [], onItsWay: false)
+                lost += unseen.ended
+                if unseen.ended.isEmpty, !unseen.onItsWay, !now.sessions.contains(key.session) { drop(key) }
             }
         }
+        return lost
+    }
+
+    func remove(_ drafts: Set<UUID>) {
+        for slot in slots.values { slot.remove(drafts) }
     }
 
     private func drop(_ key: TerminalHostPool.Key) {
@@ -275,6 +354,13 @@ final class ComposeSlots {
         slots[new] = s
         changed?()
     }
+
+    /// The drafts of a computer's panes that Compose hasn't shown on screen.
+    func unopened(server: UUID) -> Set<UUID> {
+        slots.reduce(into: []) { if $1.key.server == server { $0.formUnion($1.value.unopened) } }
+    }
+
+    var ids: Set<UUID> { Set(slots.values.flatMap(\.saved).map(\.id)) }
 
     /// The drafts and the comments to keep on disk. The sample computer's never are.
     var saved: [SavedDrafts.Entry] {

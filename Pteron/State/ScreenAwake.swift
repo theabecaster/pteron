@@ -82,8 +82,12 @@ final class ScreenAwake {
     /// The tab's layout. Written by `WindowScreen`, read by `AwakeWatcher`.
     var panes: Panes?
     /// The panes on screen with nothing of the app over them, as each pane says it itself
-    /// (`TerminalHost.inView`).
+    /// (`TerminalHost.inView`). What the views read: it follows `inViewNow` one main turn later.
     private(set) var inView: Set<Pane> = []
+    /// The same without the wait, for a decision that must not count a pane covered this moment.
+    @ObservationIgnored private(set) var inViewNow: Set<Pane> = []
+    /// `inView` catches up at the next main turn.
+    @ObservationIgnored private var catchesUp = false
 
     @ObservationIgnored private var reasons: Set<Reason> = []
     @ObservationIgnored private var agent = AgentAwake()
@@ -104,9 +108,21 @@ final class ScreenAwake {
     }
 
     /// A pane came into view or left it: it went off screen, or something came over it.
+    ///
+    /// A pane says so inside SwiftUI's update of its view (`PaneHostView.updateUIView`). Reading
+    /// `inView` there ties that view to it, and writing it there starts a second update within the
+    /// first, which can hang the app. So this touches neither, and `inView` is written at the next
+    /// main turn, with what the panes have said by then.
     func pane(_ pane: Pane, inView on: Bool) {
-        guard inView.contains(pane) != on else { return }
-        if on { inView.insert(pane) } else { inView.remove(pane) }
+        guard inViewNow.contains(pane) != on else { return }
+        if on { inViewNow.insert(pane) } else { inViewNow.remove(pane) }
+        guard !catchesUp else { return }
+        catchesUp = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.catchesUp = false
+            if self.inView != self.inViewNow { self.inView = self.inViewNow }
+        }
     }
 
     func want(_ reason: Reason, _ on: Bool) {
@@ -180,8 +196,11 @@ struct AwakeWatcher: View {
         }
     }
 
+    /// Under the lock's cover the app isn't in use, whatever the system says of it.
+    static func phase(_ phase: ScenePhase, hidden: Bool) -> ScenePhase { hidden && phase == .active ? .inactive : phase }
+
     var body: some View {
-        let key = Key(phase: phase, lowPower: lowPower, working: !drawer && Self.working(model))
+        let key = Key(phase: Self.phase(phase, hidden: model.lock.hides), lowPower: lowPower, working: !drawer && Self.working(model))
         Color.clear
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)

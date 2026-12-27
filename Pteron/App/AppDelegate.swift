@@ -2,7 +2,7 @@ import GlanceModel
 import UIKit
 import UserNotifications
 
-/// APNs token callbacks, push taps and the actions of a question's push. SwiftUI creates it
+/// APNs token callbacks, push taps and the actions of an agent's push. SwiftUI creates it
 /// before the app's first view, so it sets the notification delegate early enough to receive
 /// the tap that cold-launched the app; that tap waits here until the app hands over its model,
 /// and an action waits for it in `NotificationActions`, for a limited time.
@@ -10,11 +10,12 @@ import UserNotifications
 final class AppDelegate: UIResponder, UIApplicationDelegate {
     /// The helper's push categories without actions (docs/notifications.md): a tap opens the
     /// pane. A question from a Beacon that names no wait is one of them.
-    static let categories = [PushAction.plain, "AGENT_DONE", "NOTICE"]
+    static let categories = [PushAction.plain, PushAction.finishedPlain, PushAction.notice, PushAction.replyKept]
 
-    /// Every category the app registers: the ones above, and a question that names its wait,
-    /// with Enter and Interrupt in the watch's words. Both ask for the unlocked phone, since
-    /// they type into a terminal. iOS shows them when the notification is expanded.
+    /// Every category the app registers: the ones above, a finish that names its report, with Reply,
+    /// and a question that names its wait, with Enter and Interrupt in the watch's words. All ask
+    /// for the unlocked phone, since they type into a terminal. iOS shows them when the
+    /// notification is expanded.
     static var notificationCategories: Set<UNNotificationCategory> {
         let actions = WatchAction.Kind.allCases.map { kind in
             UNNotificationAction(identifier: PushAction.identifier(kind), title: WatchText.title(kind),
@@ -22,6 +23,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         }
         var all = Set(categories.map { UNNotificationCategory(identifier: $0, actions: [], intentIdentifiers: [], options: []) })
         all.insert(UNNotificationCategory(identifier: PushAction.category, actions: actions, intentIdentifiers: [], options: []))
+        let reply = UNTextInputNotificationAction(identifier: PushAction.reply, title: "Reply", options: [.authenticationRequired],
+                                                  textInputButtonTitle: "Send", textInputPlaceholder: "Message")
+        all.insert(UNNotificationCategory(identifier: PushAction.finished, actions: [reply], intentIdentifiers: [], options: []))
         return all
     }
 
@@ -63,6 +67,10 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
                 // No model any more: nothing was typed.
                 guard let model else { return .fresh(.unreachable) }
                 return await model.actions.take(action, mayWrite: mayWrite)
+            },
+            reply: { [weak model] text, tap, target, progress, mayWrite in
+                guard let model else { return .lost }
+                return await model.replies.send(text, tap: tap, to: target, progress: progress, mayWrite: mayWrite)
             }))
     }
 
@@ -142,8 +150,8 @@ enum PushPresentation {
     /// Nothing: agents that need the person get a toast instead. Two exceptions. The one
     /// "Send Test Notification" asks for is there to be seen. And a notification the app made
     /// itself, which is only ever the one that takes the place of a question whose action
-    /// typed nothing (`NotificationActions`), goes into the list without a banner or a sound,
-    /// or it would be lost.
+    /// typed nothing, or tells of a reply that wasn't sent (`NotificationActions`), goes into the
+    /// list without a banner or a sound, or it would be lost.
     static func options(test: Bool, local: Bool) -> UNNotificationPresentationOptions {
         if test { return [.banner, .list, .sound] }
         return local ? [.list] : []
@@ -187,13 +195,14 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate, Se
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
-        if PushAction.kind(response.actionIdentifier) != nil {
+        if PushAction.kind(response.actionIdentifier) != nil || response.actionIdentifier == PushAction.reply {
             // Handled only once the action has ended: until then iOS keeps the app running.
             onAction(PushActionResponse(response), ResponseHandled(completionHandler))
             return
         }
         if response.actionIdentifier == UNNotificationDefaultActionIdentifier,
-           let route = PushRoute(userInfo: response.notification.request.content.userInfo) {
+           var route = PushRoute(userInfo: response.notification.request.content.userInfo) {
+            route.compose = response.notification.request.content.categoryIdentifier == PushAction.replyKept
             onOpen(route)
         }
         completionHandler()

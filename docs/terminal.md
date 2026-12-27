@@ -999,7 +999,35 @@ and paths stay as typed. Only a tap on ✎ opens it.
   keyboard key typed with the bar's ctrl, option or cmd on goes to the pane too (ctrl then c
   interrupts).
 - **+** opens the attach menu (Files). The server types the files' paths into the pane, so they
-  arrive before the message that follows them.
+  arrive before the message that follows them. Its last row is **Recent Messages…** while there are
+  any; + then shows also where the pane takes no files. The key bar's attach key never has the row.
+- **Recent Messages** is a sheet: **Kept**, then **Recent**, two lines a row. A tap closes it and adds
+  the message at the end of the draft of the pane whose + was tapped (Adding to a draft): nothing
+  written is replaced, and nothing is sent. A swipe has Keep or Don't Keep, and Delete; Clear Recent
+  asks first and leaves the kept ones.
+  - **What is listed** (`MessageLog`): the text of a message from Compose, without its files, once all
+    of it arrived (`Delivery.delivered`): never one that came back, may not have run, or went in
+    part. The last 20 for 7 days, and 30 kept ones without an end; the same text again moves its row
+    up. Over 16 KB is left out.
+  - **Only to an agent** (`MessageRule`, `ServerConnection.agentInFront`): the program in front is
+    an agent by its own name, and it and the pane's statuses were read or heard on this connection
+    with nothing missed since. A title or a status alone never counts: an earlier agent may have
+    left it. An agent that waits must say for what, and not for a sign-in. The program must have
+    asked for bracketed paste, which no password prompt does.
+  - **Asked at Send and before every write** (`SentNote`), one that is tried again too: all of that
+    holds, for the same process and record (`FrontAgent`). One that was excluded once stays so.
+  - **Asked of the server once it arrived** (`isStillInFront`): the pane may show a shell before the
+    events say that the agent ended, so `terminal.process` is read, after the delivery. It must name
+    the same process, and between Send and its answer nothing may have cast doubt (`FrontDoubts`): a
+    dropped event, a gap, a new connection, a trip to the background, another program in front, a
+    question for a sign-in. The statuses are those the events brought by then. This is the one call
+    a sent message costs, only for one that passed so far, and nothing waits for it. In doubt, or
+    without an answer, the message isn't listed.
+  - **A new pane** is read when its view arrives, whatever events came first, and its statuses once
+    more when an event came during that read (`loadNewMeta`): what isn't known isn't listed.
+- **A reply from a finished agent's notification** that isn't known to be sent is a draft here, behind one
+  that is there already, and ✎ shows it as any draft. A tap on the notification that says so opens the
+  pane with Compose. One that may have arrived has a line over it that says so ([notifications.md](notifications.md), Replying from a notification).
 - **Open until closed.** Compose stays open for its pane across tab and pane switches until a
   send, ✎ or the handle closes it. Each pane has its own (`ComposeSlot`), open or not, with its
   draft, kept outside the pane's view and on disk, so a parked or evicted pane keeps it and so
@@ -1032,8 +1060,10 @@ and paths stay as typed. Only a tap on ✎ opens it.
   which only ever adds at the end, after a blank line (`DraftInsert`), and never sends. The field
   on screen is edited in place, so undo and what an input method is composing stay
   (`composeAppend`). It can open compose with the keyboard (`showCompose`); for a pane that isn't
-  on screen, compose is open and the keyboard is owed when the pane is.
-- **A draft for one agent.** Comments from Changes ([changes.md](changes.md)) are for the agent they
+  on screen, compose is open and the keyboard is owed when the pane is. What is shared from another
+  app comes in this way too ([architecture.md](architecture.md), Share to Pteron).
+- **A draft for one agent.** Comments from Changes ([changes.md](changes.md)), and a reply from a
+  notification that wasn't sent, are for the agent they
   were made for (`ComposeDraft.recipient`) until the field is empty. Send checks that it is in front,
   before a paste is asked about, after it, and in the turn each write leaves (One program). If it
   isn't, or that isn't known, nothing is sent, the draft stays, and the notice offers Copy.
@@ -1340,8 +1370,9 @@ and the file browser lists the folders of the pane's computer. Wire rules:
 - **Where files land**: the server's uploads folder, readable by the shell and any agent in the
   pane, deleted when the pane closes (rex-protocol.md, Files, Landing folder).
 - **Names** (`UploadName`). One path component, NFC, at most 200 bytes with the extension kept,
-  without control characters, bidi embeddings, overrides and isolates (U+202A–202E,
-  U+2066–2069) or the zero-width space. The zero-width joiner and non-joiner stay (emoji,
+  without control characters, line separators, or characters that show nothing or turn the reading
+  order (bidi marks, embeddings, overrides and isolates, the zero-width space). The share sheet
+  shows and keeps the same names. The zero-width joiner and non-joiner stay (emoji,
   Persian). A nameless photo gets `Photo 2026-11-17 17.31.jpg`, a pasted image `Pasted Image …`.
 - **Photos** (`ImagePrep`): fixed values for the agents that read them (Claude Code, Codex: JPEG,
   PNG, GIF, WebP, no HEIC) and for the tunnel. Photos, camera, pastes and drops are prepared

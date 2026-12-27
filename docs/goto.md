@@ -297,7 +297,8 @@ Mac Actions page; the user's init.lua wins). With no tab on screen they work too
 
 A question shows in the palette only for a Lua or block action this phone ran (a key or the
 palette), on the same server and connection, while that run's `client.action` still waits, and
-within 10 s of the start (or of an answer from here). Input: a field with the action's
+within 10 s of the start (or of an answer from here), or 30 s for a run from the card of an action
+chosen for a control ([glance.md](glance.md), Run Rex Action), which makes room for it. Input: a field with the action's
 placeholder and value. Pick: the items as rows, filtered by the field; several with checks and
 a confirm button; "Use “…”" for typed text where allowed. Cancel, Esc or a tap outside sends
 `{"cancelled": true}`. It closes when another app answers, its timeout passes, or the connection

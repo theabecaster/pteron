@@ -62,7 +62,8 @@ struct ServerConfig: Codable, Identifiable, Hashable {
 /// User preferences. Stored in UserDefaults.
 ///
 /// Settings shows only what a user would want to change and would understand: servers, a theme for
-/// Light and for Dark Mode, text size, the navigation style, the key bar layout and notifications. Everything else is
+/// Light and for Dark Mode, text size, the navigation style, the key bar layout, notifications and
+/// Require Face ID. Everything else is
 /// decided under "Fixed choices" and isn't saved.
 ///
 /// SwiftUI views read the app's instance from the environment (`@Environment(Prefs.self)`) and
@@ -106,6 +107,12 @@ final class Prefs {
     /// The master switch: push notifications through Beacon. Off until the user turns
     /// them on, and kept as chosen while iOS has notifications turned off.
     var pushEnabled: Bool { didSet { d.set(pushEnabled, forKey: "pushEnabled") } }
+    /// Face ID, Touch ID or the passcode before the app shows anything (`AppLock`). Changed only
+    /// by `AppModel.requireFaceID(_:)`, after the person passed that check.
+    var requireFaceID: Bool { didSet { d.set(requireFaceID, forKey: "requireFaceID") } }
+    /// Computers whose Beacon has not confirmed yet that it follows `requireFaceID` in what this
+    /// phone's notifications say.
+    var helpersToHide: Set<UUID> { didSet { d.set(helpersToHide.map(\.uuidString).sorted(), forKey: "helpersToHide") } }
     var servers: [ServerConfig] {
         didSet {
             if let data = try? JSONEncoder().encode(servers) { d.set(data, forKey: "servers") }
@@ -183,6 +190,8 @@ final class Prefs {
     /// Panes always fit the phone. `-sizing mirror` (launch argument) keeps the Mac's size for one
     /// run, for checks that must not resize real panes.
     let sizing: SizingMode
+    // Require Face ID asks again after 60 s away, and takes names and words out of notifications,
+    // widgets and the watch with it (`LockRules.grace`, `AppModel+Lock`).
     // The agent board has no switch: it always shows while the phone stands as a tent, after the
     // hinge has held for a second (`TentDetector`), comes back 60 s after the last touch
     // (`BoardPresence`), and keeps the screen awake except in Low Power Mode (`BoardAwake`).
@@ -244,6 +253,11 @@ final class Prefs {
     // computer or session, or 30 days after the last change (`DraftStore.life`). A draft holds at
     // most 10 files and all drafts 200 MB (`ComposeDraft`); an upload older than 12 hours is made
     // again (`DraftFile.uploadLife`).
+    // Recent Messages has no settings: the last 20 messages sent to an agent, for 7 days, and up to
+    // 30 kept ones without an end; a text over 16 KB isn't listed (`MessageLog`).
+    // Sharing to the app has no settings: the share sheet lists at most 24 agents, those of the tabs
+    // shown last first (`ShareTargets`); a share holds at most 10 files of 100 MB, 100 shares or
+    // 200 MB wait at once, and one that no draft could take goes after 7 days (`ShareBox`).
     // The tab strip has no settings beyond `navigation`: what it shows follows its width
     // (`StripLayout`). Parts a finger taps are 44 pt wide or more and chips sit 6 pt apart; the
     // strip is compact where its full form would leave the chips under 144 pt; a chip that
@@ -294,11 +308,13 @@ final class Prefs {
             .normalized() ?? .standard
         navigation = d.string(forKey: "navigation").flatMap(NavigationStyle.init(rawValue:)) ?? .sidebar
         pushEnabled = d.bool(forKey: "pushEnabled")
+        requireFaceID = d.bool(forKey: "requireFaceID")
         helperOfferSkipped = Set((d.stringArray(forKey: "helperOfferSkipped") ?? []).compactMap(UUID.init(uuidString:)))
         func ids(_ key: String) -> Set<UUID> { Set((d.stringArray(forKey: key) ?? []).compactMap(UUID.init(uuidString:))) }
         notificationsOff = ids("notificationsOff")
         helperSeen = ids("helperSeen")
         helpersToTell = ids("helpersToTell")
+        helpersToHide = ids("helpersToHide")
         sidebarWidths = d.dictionary(forKey: "sidebarWidths") as? [String: Double] ?? [:]
         sidebarCollapsed = Set(d.stringArray(forKey: "sidebarCollapsed") ?? [])
         pathRecents = d.dictionary(forKey: "pathRecents") as? [String: [String]] ?? [:]

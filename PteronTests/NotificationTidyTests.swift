@@ -1,4 +1,5 @@
 import Foundation
+import GlanceModel
 import Testing
 @testable import Pteron
 
@@ -33,7 +34,25 @@ struct NotificationTidyTests {
         #expect(NotificationTidy.stale(delivered, servers: [studio(waiting: ["block:a", "block:b"])]).isEmpty)
         #expect(NotificationTidy.stale(delivered, servers: [studio(waiting: ["block:a"])]) == ["b"])
         #expect(NotificationTidy.stale(delivered, servers: [studio(waiting: nil)]).isEmpty)
-        #expect(NotificationTidy.agentCategories == ["AGENT_BLOCKED", "AGENT_BLOCKED_ACT", "AGENT_DONE"])
+        #expect(NotificationTidy.agentCategories == ["AGENT_BLOCKED", "AGENT_BLOCKED_ACT", "AGENT_DONE", "AGENT_DONE_ACT"])
+    }
+
+    /// A reply that waits as a draft: its notification stays while that very draft does, whatever
+    /// the agent does, and while the drafts aren't read. A finish with Reply goes as any other.
+    @Test func aReplysNotificationGoesWithItsDraft() {
+        let id = UUID(), a = PushAction.replyIdentifier(id)
+        let delivered = [note(a, "AGENT_REPLY_KEPT", block: "block:a"), note("b", "AGENT_DONE_ACT", block: "block:a")]
+        for (drafts, gone) in [([id], ["b"]), ([UUID()], [a, "b"]), (nil, ["b"])] as [(Set<UUID>?, [String])] {
+            var server = studio(waiting: [])
+            server.drafts = drafts
+            server.panes = ["block:a", "block:b"]
+            #expect(NotificationTidy.stale(delivered, servers: [server]) == gone)
+            // The pane is gone, and maybe its draft with it: the words are here only.
+            for panes in [["block:b"], nil] as [Set<String>?] {
+                server.panes = panes
+                #expect(NotificationTidy.stale(delivered, servers: [server]) == ["b"])
+            }
+        }
     }
 
     @Test func aFinishedGoesWhenItsAgentIsNotWaiting() {
@@ -127,6 +146,7 @@ struct NotificationTidyTests {
         var delivered: [Delivered] = []
         var reads = 0
         var removed: [[String]] = []
+        var dueRemoved = 0
 
         var center: NotificationTidier.Center {
             NotificationTidier.Center(delivered: {
@@ -136,7 +156,7 @@ struct NotificationTidyTests {
             }, remove: { ids in
                 self.removed.append(ids)
                 self.delivered.removeAll { ids.contains($0.identifier) }
-            })
+            }, removeDue: { self.dueRemoved += 1 })
         }
     }
 
@@ -246,5 +266,29 @@ struct NotificationTidyTests {
         r.tidier.becameActive()
         await r.until { !r.center.removed.isEmpty }
         #expect(r.center.removed == [["a"]])
+    }
+
+    // MARK: Require Face ID
+
+    @Test func onlyWhatNamesNothingStaysWhenWordsMustGo() async {
+        #expect(NotificationTidy.namesNothing(title: Brand.appName, subtitle: "", body: "An agent needs you."))
+        #expect(NotificationTidy.namesNothing(title: Brand.appName, subtitle: "", body: NotificationCopy.actionLocked))
+        #expect(!NotificationTidy.namesNothing(title: Brand.appName, subtitle: "", body: "Run the tests?"))
+        #expect(!NotificationTidy.namesNothing(title: "Claude", subtitle: "", body: "An agent needs you."))
+        #expect(!NotificationTidy.namesNothing(title: Brand.appName, subtitle: "api", body: "An agent needs you."))
+
+        var plain = note("plain")
+        plain.namesNothing = true
+        let r = rig()
+        r.center.delivered = [note("asks"), note("notice", "NOTICE", block: nil), note("other", server: "https://laptop.example.ts.net"), plain]
+        await r.tidier.clearWords(from: studio(waiting: nil))
+        #expect(r.center.removed == [["asks", "notice"]] && r.center.dueRemoved == 0)
+        r.center.delivered = [note("other", server: "https://laptop.example.ts.net"), plain]
+        await r.tidier.clearWords()
+        // What is due about a reply quotes it.
+        #expect(r.center.removed == [["asks", "notice"], ["other"]] && r.center.dueRemoved == 1)
+        r.center.delivered = [plain]
+        await r.tidier.clearWords()
+        #expect(r.center.removed.count == 2)
     }
 }

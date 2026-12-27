@@ -26,6 +26,49 @@ when you send or clear it, when its session is gone or its computer is removed, 
 Its text never reaches us, and its files go only to the pane's computer, while you have the
 message open.
 
+From version 1.0.2, the text of a message you send to an agent from Compose is saved on your device
+too, exactly as you sent it, so that you can use it again: the last 20 messages, and up to 30 that
+you choose to keep. Text over 16 KB is not saved, nor are a message's files. A message is saved only
+if the app knows, both when you tap Send and as the message leaves, that an agent it recognizes is
+the program in front and takes pasted text as a message box does. Once the message has arrived, the
+app asks your computer which program is in front. It saves the message only if that is still the same
+running agent, and nothing it heard in between, or missed, puts that in doubt. So what you send to a
+shell or another program is not saved, nor what you send while the agent reports that it waits for a
+password or a sign-in. If the app isn't sure, it doesn't save the message. The app can't tell whether
+a message you send to an agent holds a secret, nor that an agent asks for one without reporting it:
+delete such a message from the list.
+
+A recent message is deleted after 7 days, and when you remove the computer it was sent to. The app
+does this while it is open, so a message can stay longer on your device if you don't open the app.
+Messages you keep stay until you delete them. You can delete each message, or clear the recent ones,
+at any time. If the saved list is damaged, the app sets that file aside and deletes it the first
+time it starts after 7 days. If the file was saved by a newer version of the app, an older version
+leaves it as it is. The messages are left out of backups and never reach us.
+
+From version 1.0.2, a reply you type in a finished agent's notification is saved on your device in the same
+way before it is sent. Once it is known to be sent, that copy is deleted. If it isn't, the copy stays as an
+unsent message, and a notification on your device can show your words until you open the message or clear the
+notification. If its pane is closed by then, the app tells you once, offers to copy it, and deletes it. A reply
+sent directly from a notification is not added to the recent messages. One that was kept and that you then
+send from the app is treated like any other message there. The app also keeps a random-looking number for each of
+the last 64 replies, with the time and which result it answered, so that none is sent twice.
+
+What you share to Pteron from another app is saved on your device, left out of backups, until the app
+can put it in the message for the agent you picked. From then on it is part of that message, as above.
+One that can't be added waits. It is deleted when you delete it, when the app opens and the agent's
+computer has been removed from it, or, once it has waited 7 days, the next time you open Pteron or
+share to it. What a share that was cut short left behind goes the same way after an hour.
+
+To list your agents in the share sheet, the app saves the names of the agents, their sessions, tabs and
+computers, the titles of their tabs and panes, and the name and process number of each agent's program.
+This list stays on your device and is left out of backups. With **Require Face ID** on, it holds no names,
+and you choose the agent in the app.
+
+From version 1.0.2, you can read an agent's last answer as text. The first time, the app asks you to allow it for
+that computer. Beacon there reads the answer only when you ask for it, and sends it straight to your
+device over your own connection. Neither Beacon nor the app saves or logs it, and it never reaches us. The app lets go of it
+when you close it. You can take the permission back in Settings → Notifications.
+
 ## Notifications and the push service
 
 Notifications are optional. When you turn them on, Beacon on your computer sends each
@@ -55,6 +98,9 @@ The push service never stores or logs what a notification says. Its log holds on
 of request it was, the result, and Apple's answer. It keeps fingerprints of keys and secrets,
 never the keys and secrets themselves.
 
+With **Require Face ID** on in the app, a computer whose Beacon is version 0.12.0 or later leaves
+the names and words out of the notifications it sends to your phone.
+
 Turning notifications off stops your computers from sending them and keeps your phone's entry
 for when you turn them on again. **Remove Beacon**, or removing a computer from the app, deletes
 that computer's entry. Entries unused for 180 days are deleted, and so are entries whose
@@ -64,6 +110,14 @@ We use this data only to deliver your notifications. It is kept with this iPhone
 Store Connect lists it as linked to your device, but it holds no name, email or account. It is
 not used for tracking, and not shared with anyone other than Cloudflare, which runs the service,
 and Apple, which delivers the notifications.
+
+## Require Face ID
+
+If you turn on **Require Face ID**, iOS checks your face, fingerprint or passcode and tells the
+app only whether the check passed. Pteron never gets any of them. While it is on, the widgets, the
+controls, Shortcuts, the watch and the share sheet get no names and no messages from the app, and a reply from a notification is kept as an
+unsent message instead of being sent. A control that is already
+in Control Center can keep the name of its action until you tap it.
 
 ## Installing Beacon
 

@@ -284,11 +284,11 @@ import UIKit
         let action = WatchAction(id: UUID().uuidString, kind: .enter, target: target)
         let actions = GlanceActions()
         actions.enabled = { true }
-        actions.channel = { [weak m] in m?.actionChannel($0) }
+        actions.channel = { [weak m] in m?.actionChannel(to: $0) }
         #expect(await actions.handle(action) == .sent)
 
         m.removeSample()
-        #expect(m.actionChannel(action) == nil, "a removed sample is no computer of the app's")
+        #expect(m.actionChannel(to: action.target) == nil, "a removed sample is no computer of the app's")
         let late = WatchAction(id: UUID().uuidString, kind: .enter, target: target)
         #expect(await actions.handle(late) != .sent)
         #expect(m.sampleRex == nil)

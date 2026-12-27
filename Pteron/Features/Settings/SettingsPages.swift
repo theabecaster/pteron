@@ -10,6 +10,8 @@ import SwiftUI
 struct ServersPage: View {
     @Environment(AppModel.self) private var model
     @Environment(Prefs.self) private var prefs
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.dynamicTypeSize) private var typeSize
     let theme: TermTheme
 
     static let footer = "Each computer runs Rex. " + PairingCopy.showCode + " Then scan the code."
@@ -40,6 +42,36 @@ struct ServersPage: View {
         .navigationTitle("Computers")
         .navigationBarTitleDisplayMode(.inline)
         .settingsBar(theme)
+        .noticeHost(theme: theme)
+        // How each computer's Keep Awake stands is asked when the page opens or is back in front,
+        // and when a computer or its Beacon is new.
+        .onChange(of: looks, initial: true) { before, now in
+            model.push.readComputers(now.filter { $0.value != before[$0.key] || before == now }.map(\.key))
+        }
+    }
+
+    /// The connected computers, each with the count of what is new there. Empty while the app is
+    /// not in front.
+    private var looks: [UUID: Int] {
+        guard phase == .active else { return [:] }
+        let online = model.servers.filter { $0.phase == .online && !$0.isSample }
+        return Dictionary(online.map { ($0.id, model.push.readings.looks[$0.id] ?? 0) }) { a, _ in a }
+    }
+
+    /// A connected computer's switch. Nil where its Beacon can't do it, or there is none.
+    private func keepAwake(_ s: ServerConnection) -> KeepAwake? {
+        s.phase == .online ? model.push.readings.keepAwake(s.id) : nil
+    }
+
+    private func setKeepAwake(_ s: ServerConnection, _ on: Bool) {
+        let name = s.config.name, readings = model.push.readings
+        Task {
+            guard let change = await readings.setKeepAwake(s.id, on: on),
+                  let text = Messages.keepAwake(change, on: on, computer: name) else { return }
+            // With a button it stays long enough to read.
+            Notice.shared.show(text, style: change == .done ? .neutral : .error, action: Notice.Action(title: "OK") {})
+            AccessibilityNotification.Announcement(text).post()
+        }
     }
 
     private func serverRow(_ s: ServerConnection) -> some View {
@@ -53,6 +85,7 @@ struct ServersPage: View {
             prefs.servers.removeAll { $0.id == s.config.id }
             model.rebuildServers()
         }
+        let awake = keepAwake(s), changing = model.push.readings.changing.contains(s.id)
         return HStack(spacing: 10) {
             ServerDot(server: s, theme: theme)
             VStack(alignment: .leading, spacing: 2) {
@@ -62,18 +95,27 @@ struct ServersPage: View {
                     .foregroundStyle(theme.chrome.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                if let line = awake?.line {
+                    Text(line)
+                        .font(.caption)
+                        .foregroundStyle(theme.chrome.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                // Beside the rest, the largest text would leave it a letter's width.
+                if typeSize.isAccessibilitySize { status(s) }
             }
             Spacer(minLength: 8)
             // One line; the name and address truncate first.
-            Text(Self.status(s.phase))
-                .font(.caption)
-                .foregroundStyle(theme.chrome.secondary)
-                .lineLimit(1)
-                .fixedSize()
-                .layoutPriority(1)
+            if !typeSize.isAccessibilitySize { status(s).fixedSize().layoutPriority(1) }
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
+        .accessibilityValue("Changing Keep Awake…", isEnabled: changing)
+        .accessibilityActions {
+            if let awake, !changing {
+                Button("Turn \(awake.on ? "Off" : "On") \(Self.keepAwakeTitle)") { setKeepAwake(s, !awake.on) }
+            }
+        }
         .swipeActions {
             if saved {
                 Button(role: .destructive, action: remove) { Label("Remove", systemImage: "trash") }
@@ -83,10 +125,26 @@ struct ServersPage: View {
             if s.offersReconnect {
                 Button { s.reconnect() } label: { Label("Reconnect", systemImage: "arrow.clockwise") }
             }
+            if let awake {
+                // The check mark is Beacon's word, so a tap alone never moves it.
+                Toggle(isOn: Binding(get: { awake.on }, set: { setKeepAwake(s, $0) })) {
+                    Label(Self.keepAwakeTitle, systemImage: "cup.and.saucer")
+                }
+                .disabled(changing)
+            }
             if saved {
                 Button(role: .destructive, action: remove) { Label("Remove Computer", systemImage: "trash") }
             }
         }
+    }
+
+    static let keepAwakeTitle = "Keep Awake While Agents Work"
+
+    private func status(_ s: ServerConnection) -> some View {
+        Text(Self.status(s.phase))
+            .font(.caption)
+            .foregroundStyle(theme.chrome.secondary)
+            .lineLimit(1)
     }
 
     private static func status(_ p: ServerConnection.Phase) -> String {

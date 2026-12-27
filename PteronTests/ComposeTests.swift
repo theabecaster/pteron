@@ -50,7 +50,7 @@ struct ComposeTests {
         host.keyBar.compose.textViewDidChange(host.keyBar.compose.field)
     }
 
-    private static let bracketed = "\u{1b}[?2004h"
+    private nonisolated static let bracketed = "\u{1b}[?2004h"
 
     @Test func aLineToAShellIsItsTextThenReturnAlone() {
         let (host, writes, _) = makeHost()
@@ -461,6 +461,199 @@ struct ComposeTests {
         }
     }
 
+    // MARK: Recent Messages
+
+    private nonisolated static func front(_ pid: Int) -> FrontAgent {
+        var meta = BlockMeta()
+        meta.foreground = "claude"
+        meta.foregroundPID = pid
+        return FrontAgent(program: FrontProgram(meta), record: nil, records: [], doubt: 0)
+    }
+
+    private func messages(agent: @escaping @MainActor () -> FrontAgent? = { ComposeTests.front(1) },
+                          isStill: @escaping @MainActor (FrontAgent) async -> Bool = { _ in true },
+                          sent: @escaping @MainActor (String) -> Void = { _ in }) -> PaneMessages {
+        PaneMessages(list: RecentMessages(), agent: agent, isStill: isStill, sent: sent, add: { _ in })
+    }
+
+    /// Lets the work a delivery started run to its end: here none of it waits for anything.
+    private func settle() async { for _ in 0..<20 { await Task.yield() } }
+
+    /// Only what arrived whole at an agent is listed, as it was typed, and only then the server is
+    /// asked, once.
+    @Test func onlyAMessageThatArrivedAtAnAgentIsListed() async {
+        defer { Notice.shared.dismiss() }
+        for (setup, agent, end, listed) in [
+            (Self.bracketed, true, TerminalStream.Delivery.delivered, true),
+            (Self.bracketed, true, .unsent, false), (Self.bracketed, true, .refused, false),
+            (Self.bracketed, true, .partial, false), (Self.bracketed, true, .unknown, false),
+            (Self.bracketed, false, .delivered, false),
+            // A password prompt never asks for bracketed paste, whatever the pane is said to hold.
+            ("", true, .delivered, false),
+        ] {
+            let (host, writes, _) = makeHost(setup)
+            var sent: [String] = [], reads = 0
+            host.messages = messages(agent: { agent ? Self.front(1) : nil }, isStill: { _ in reads += 1; return true }, sent: { sent.append($0) })
+            type(host, "  fix it\n")
+            host.confirmPaste = { _, answer in answer(true) }
+            host.sendCompose()
+            #expect(writes.still?() == true)
+            writes.leave?()
+            await settle()
+            #expect(sent.isEmpty && reads == 0, "not before it arrived")
+            writes.end?(end)
+            await settle()
+            #expect(sent == (listed ? ["  fix it\n"] : []) && reads == (listed ? 1 : 0), "\(agent) \(end)")
+        }
+    }
+
+    /// A prompt that didn't ask for bracketed paste at Send may be one for a password, also when
+    /// the program asks for it again before the message leaves. And the server has the last word.
+    @Test(arguments: [("", true, false), (bracketed, false, false), (bracketed, true, true)])
+    func aMessageThatMayBeAPasswordIsNotListed(_ atSend: String, _ still: Bool, _ listed: Bool) async {
+        let (host, writes, _) = makeHost(atSend)
+        var sent: [String] = []
+        host.messages = messages(isStill: { _ in still }, sent: { sent.append($0) })
+        type(host, "secret")
+        host.sendCompose()
+        host.term.feed(text: Self.bracketed)
+        host.term.core.sync()
+        #expect(writes.still?() == true, "it is sent all the same")
+        writes.leave?()
+        writes.end?(.delivered)
+        await settle()
+        #expect(sent == (listed ? ["secret"] : []))
+    }
+
+    /// The agent in front, which a test changes under a message on its way.
+    @MainActor private final class Front { var pid: Int? }
+
+    /// The same agent has to be there at Send and at every write, a write tried again among them.
+    /// Nil is an agent that waits for a sign-in, or one that isn't known now.
+    @Test(arguments: [([nil, 1, 1], false), ([1, nil, 1], false), ([1, 1, nil], false), ([1, 2, 2], false), ([1, 1, 2], false), ([1, 1, 1], true)] as [([Int?], Bool)])
+    func aMessageOnceExcludedStaysExcluded(_ seen: [Int?], _ listed: Bool) async {
+        let (host, writes, _) = makeHost(Self.bracketed)
+        let front = Front()
+        var sent: [String] = []
+        front.pid = seen[0]
+        host.messages = messages(agent: { front.pid.map(Self.front) }, sent: { sent.append($0) })
+        type(host, "secret")
+        host.sendCompose()
+        front.pid = seen[1]
+        #expect(writes.still?() == true, "it is sent all the same")
+        writes.leave?()
+        // The write never left, and is tried again; `leave` isn't said twice.
+        front.pid = seen[2]
+        #expect(writes.still?() == true)
+        front.pid = 1
+        writes.end?(.delivered)
+        await settle()
+        #expect(sent == (listed ? ["secret"] : []))
+    }
+
+    /// + has two reasons to show, and neither takes the other's away.
+    @Test func attachShowsForFilesOrForMessages() throws {
+        let (host, _, _) = makeHost()
+        let card = host.keyBar.compose
+        let button = try #require(card.subviews.compactMap { $0 as? UIButton }.first { $0.accessibilityLabel == "Attach" })
+        let shown = messages()
+        host.messages = shown
+        #expect(button.isHidden && host.composeMenu().children.isEmpty, "nothing to show")
+        host.openCompose()
+        shown.list.change { $0.add("again", server: UUID(), now: Date()) }
+        #expect(!button.isHidden && host.composeMenu().children.count == 1)
+        host.refreshFiles()
+        #expect(!button.isHidden, "the pane takes no files")
+        #expect(!host.keyBar.attachAvailable, "and the key bar has no attach key")
+        shown.list.change { $0.clearRecent() }
+        #expect(button.isHidden)
+        host.keyBar.attachAvailable = true
+        #expect(!button.isHidden)
+        host.showDraft()
+        #expect(!button.isHidden)
+    }
+
+    /// What happens while the list is up, or to it.
+    enum Meanwhile: CaseIterable { case nothing, paneSwitch, tabMoved, paneClosed, notPicked }
+
+    /// The list as + opens it and a tap on a row of it: the message goes behind what is being
+    /// written in the pane whose + was tapped, once the list is gone, and nothing is sent.
+    @Test(arguments: Meanwhile.allCases) func aPickedMessageGoesToItsPaneAndIsNotSent(_ meanwhile: Meanwhile) async throws {
+        defer { Notice.shared.dismiss() }
+        Notice.shared.dismiss()
+        let name = "ComposeTests-\(UUID().uuidString)", d = try #require(UserDefaults(suiteName: name))
+        d.removePersistentDomain(forName: name)
+        let model = AppModel(prefs: Prefs(defaults: d), connect: false)
+        let server = ServerConnection(config: ServerConfig(name: "desk", url: "https://desk-rex.tail1234.ts.net"),
+                                      prefs: model.prefs, notifier: model.notifier, deviceID: "a1b2c3d4")
+        func view(_ session: String, _ blocks: [String]) -> SessionView {
+            let tiled: JSONObject = ["kind": "tiled", "blocks": blocks.map { ["block_id": $0, "creator_name": "com.superlogical.terminal"] as JSONObject }]
+            return SessionView(["revision": 1, "session_id": session, "active_window_id": "w\(session)",
+                                "windows": [["window_id": "w\(session)", "layers": [tiled]] as JSONObject]])
+        }
+        model.servers = [server]
+        server.sessions = [SessionEntry(id: "s1", label: "s1"), SessionEntry(id: "s2", label: "s2")]
+        server.views = ["s1": view("s1", ["b1", "b2"]), "s2": view("s2", ["b3"])]
+        server.phase = .online
+        server.synced = true
+        let pool = TerminalHostPool(composeSlots: model.compose.slots)
+        model.compose.pool = pool
+        func key(_ session: String, _ block: String) -> TerminalHostPool.Key { .init(server: server.id, session: session, block: block) }
+        func text(_ session: String, _ block: String) -> String { model.compose.slots.slot(for: key(session, block)).text }
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 800))
+        if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first { window.windowScene = scene }
+        let root = UIViewController()
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let (host, writes, _) = makeHost(Self.bracketed), (other, otherWrites, _) = makeHost(Self.bracketed)
+        for (h, block) in [(host, "b1"), (other, "b2")] {
+            h.composeSlot = model.compose.slots.slot(for: key("s1", block))
+            pool.add(h, for: key("s1", block))
+            h.frame = root.view.bounds
+            root.view.addSubview(h)
+        }
+        host.isActive = true
+        host.messages = PaneMessages(model: model, server: server, sessionID: "s1", blockID: "b1")
+        type(host, "half a thought")
+        type(other, "another")
+        model.messages.change { $0.add("  one\ntwo", server: server.id, now: Date()) }
+
+        let row = try #require(host.composeMenu().children.last as? UIMenu).children.first as? UIAction
+        #expect(row?.title == "Recent Messages…")
+        host.showRecentMessages()
+        let screen = try #require(root.presentedViewController as? RecentMessagesScreen)
+        _ = await Poll.until { screen.viewIfLoaded?.window != nil && !screen.isBeingPresented ? true : nil }
+        let list = screen.rootView
+        switch meanwhile {
+        case .nothing, .notPicked: break
+        case .paneSwitch:
+            host.isActive = false
+            other.isActive = true
+        case .tabMoved: server.views = ["s1": view("s1", ["b2"]), "s2": view("s2", ["b3", "b1"])]
+        case .paneClosed: server.views["s1"] = view("s1", ["b2"])
+        }
+        if meanwhile == .notPicked { list.done() } else { list.pick(try #require(list.messages.log.recent.first).text) }
+        #expect(text("s1", "b1") == "half a thought", "not while the list is up")
+        #expect(await Poll.until(timeout: 5) { root.presentedViewController == nil && screen.onGone == nil ? true : nil } == true)
+
+        let added = "half a thought\n\n  one\ntwo"
+        switch meanwhile {
+        case .nothing, .paneSwitch:
+            #expect(text("s1", "b1") == added && host.keyBar.compose.field.text == added)
+        case .tabMoved:
+            #expect(text("s2", "b1") == added && host.keyBar.compose.field.text == added, "where its tab is now")
+            #expect(model.compose.slots.slot(for: key("s2", "b1")) === host.composeSlot, "the draft it had goes along")
+        case .paneClosed:
+            #expect(text("s1", "b1") == "half a thought" && Notice.shared.message == Messages.paneClosed)
+        case .notPicked:
+            #expect(text("s1", "b1") == "half a thought")
+        }
+        #expect(text("s1", "b2") == "another")
+        #expect(writes.all.isEmpty && otherWrites.all.isEmpty)
+    }
+
     // MARK: Adding to a draft
 
     @Test func anItemIsAddedAtTheEndInPlaceAndOnce() {
@@ -601,6 +794,12 @@ struct ComposeTests {
                 card.layoutIfNeeded()
                 let line = card.field.font?.lineHeight ?? 0
                 #expect(card.field.bounds.height >= line + 16, "a whole line shows at \(category.rawValue)")
+                // Also under the line over a reply that may be in the pane already.
+                card.maybeTyped = true
+                card.layoutIfNeeded()
+                let note = card.subviews.compactMap { $0 as? UILabel }.first { $0.text == Messages.maybeInPane }
+                #expect(note?.isHidden == false && note?.frame.maxY == card.field.frame.minY)
+                #expect(card.field.bounds.height >= line + card.field.textContainerInset.top, "\(category.rawValue)")
             }
         }
         #expect(ComposeCard.height(compact: false, category: .accessibilityExtraExtraExtraLarge) < 170)

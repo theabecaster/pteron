@@ -181,4 +181,30 @@ import Testing
         let off = try digest("offline").accessory(private: false)
         #expect(!off.hand && off.count == nil && off.detail == nil && off.dimmed)
     }
+
+    // MARK: Without names (Require Face ID)
+
+    /// Counts, links and times stay; no name, place, message or id of an agent is left, in any
+    /// scenario, and what is read from it still says how many wait and opens the app there.
+    @Test func aRedactedSnapshotSaysHowManyAndNeverWho() throws {
+        for name in GlanceDemo.scenarios {
+            guard let s = GlanceDemo.snapshot(name, now: now) else { continue }
+            let r = s.redacted()
+            #expect(r.machines.allSatisfy { $0.name == GlanceSnapshot.anyComputer && $0.waiting.isEmpty && $0.busy == nil }, "\(name)")
+            #expect(r.machines.map(\.counts) == s.machines.map(\.counts) && r.machines.map(\.link) == s.machines.map(\.link))
+            #expect(r.machines.map(\.seen) == s.machines.map(\.seen) && r.asOf == s.asOf && r.palette == s.palette)
+            #expect(r.redacted() == r)
+            let text = String(decoding: try r.encoded(), as: UTF8.self)
+            let words = s.machines.map(\.name) + s.machines.flatMap(\.waiting).flatMap { [$0.name, $0.place, $0.block, $0.msg ?? "", $0.record ?? ""] }
+            for w in words where !w.isEmpty && w != GlanceSnapshot.anyComputer { #expect(!text.contains("\"\(w)\""), "\(name): \(w)") }
+            let d = GlanceDigest(r, now: now), full = GlanceDigest(s, now: now)
+            #expect(d.headline == full.headline && d.counts == full.counts && d.rows.isEmpty && d.unlisted == 0, "\(name)")
+            if full.counts.waiting > 0 { #expect(d.tap == .waiting, "\(name)") }
+        }
+        // Two computers with one name between them are counted, not listed.
+        var two = try #require(GlanceDemo.snapshot("machines", now: now))
+        two.machines.removeLast()
+        #expect(GlanceDigest(two, now: now).machineLine != GlanceDigest(two.redacted(), now: now).machineLine)
+        #expect(GlanceDigest(two.redacted(), now: now).machineLine == "2 of 2 computers connected")
+    }
 }

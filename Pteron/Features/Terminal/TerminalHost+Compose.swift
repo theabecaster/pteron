@@ -19,7 +19,7 @@ extension TerminalHost {
         card.takesModifiedKey = { [weak self] text in self?.keyBar.typedInCompose(text) ?? false }
         card.onFilesTap = { [weak self] tap in self?.tapFiles(tap) }
         card.onFileRemove = { [weak self] id in self?.composeSlot.remove(file: id) }
-        card.attachMenu = { [weak self] in self?.files?.menu() ?? UIMenu() }
+        card.attachMenu = { [weak self] in self?.composeMenu() ?? UIMenu() }
         keyBar.onCompose = { [weak self] in self?.toggleCompose() }
         // The keyboard takes the bar's new height (compose's card) from a reload of its responder.
         keyBar.onHeightChange = { [weak self] in
@@ -56,6 +56,8 @@ extension TerminalHost {
     func showDraft() {
         keyBar.compose.capsule = files?.drafts.capsule(for: composeSlot.draft.files)
         keyBar.compose.show(text: composeSlot.text)
+        showsMessages()
+        keyBar.compose.maybeTyped = composeSlot.draft.maybeTyped == true
         keyBar.hasDraft = composeSlot.hasDraft
         files?.drafts.poke()
     }
@@ -221,6 +223,7 @@ extension TerminalHost {
         guard draft.files.isEmpty || files?.drafts.isReady(draft.files) == true else { return showDraft() }
         // What the person sees in front as they tap.
         let seen = files?.programShown
+        let note = SentNote(draft.text, messages, bracketedPaste: term.core.input.modes.bracketedPaste)
         guard let text = files?.message(draft) ?? (draft.files.isEmpty ? draft.text : nil) else { return }
         let decision = draft.files.isEmpty ? nil : files?.insertDecision
         // Why it can't go to what is in front now; nil while it can.
@@ -252,10 +255,13 @@ extension TerminalHost {
             self.closeCompose()
             // It may wait behind other input, a connection or the fence: asked again as it leaves.
             let turned = TurnedDown()
-            self.composeWrite(bytes, [0x0d], {
+            self.composeWrite(bytes, [0x0d], { [weak self] in
                 turned.why = refusal()
-                return turned.why == nil
+                guard turned.why == nil else { return false }
+                note.leaves(bracketedPaste: self?.term.core.input.modes.bracketedPaste == true)
+                return true
             }, { slot.sendLeaves(message) }, { [weak self] delivery in
+                note.ended(delivery)
                 // The slot outlives the pane's view, and so does what has to be said.
                 if slot.sendEnded(message, delivery) { self?.composeCameBack(in: slot) }
                 switch delivery {
@@ -286,8 +292,7 @@ extension TerminalHost {
     /// Says why a draft didn't go. It is still in the field; text for an agent that is gone can be
     /// copied from the notice too.
     private static func refused(_ draft: ComposeDraft, _ why: String) {
-        let copy = Notice.Action(title: "Copy") { UIPasteboard.general.string = draft.text }
-        Notice.shared.show(why, style: .neutral, action: draft.recipient == nil ? nil : copy)
+        Notice.shared.show(why, style: .neutral, action: draft.recipient == nil ? nil : .copy(draft.text))
     }
 
     /// A message that never left is the slot's draft again: compose opens with it (the send

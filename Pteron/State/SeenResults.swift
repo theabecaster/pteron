@@ -263,6 +263,15 @@ final class SeenResults {
         }
     }
 
+    /// The person answered this result without opening the app: it is seen, also when that is all
+    /// this launch was for. On disk when it returns.
+    func answered(_ result: ResultRef, in pane: Pane) async {
+        load()
+        await loading?.value
+        see(Look(pane: pane, result: result))
+        await flush()
+    }
+
     // MARK: On disk
 
     /// Reads what was seen, once, when the app first shows. Until then nothing is new.

@@ -1,4 +1,5 @@
 import Foundation
+import GlanceModel
 import ImageIO
 import UniformTypeIdentifiers
 

@@ -1745,6 +1745,7 @@ mod tests {
 #[cfg(all(test, unix))]
 mod with_git {
     use super::*;
+    use crate::util::testing::write_program;
     use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 
     const ROOM: usize = 1 << 20;
@@ -1872,8 +1873,7 @@ mod with_git {
     fn hostile(tag: &str) -> (Lab, PathBuf) {
         let lab = Lab::new(tag);
         let (log, program) = (lab.dir.join("log"), lab.dir.join("program"));
-        std::fs::write(&program, format!("#!/bin/sh\necho \"$1\" >> '{}'\ncase $1 in *clean|*smudge) cat;; *textconv) cat \"$2\";; esac\nexit 0\n", log.display())).unwrap();
-        std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755)).unwrap();
+        write_program(&program, &format!("#!/bin/sh\necho \"$1\" >> '{}'\ncase $1 in *clean|*smudge) cat;; *textconv) cat \"$2\";; esac\nexit 0\n", log.display()));
         let run = |name: &str| format!("'{}' {name}", program.display());
 
         let inner = lab.dir.join("home/inner");
@@ -1932,8 +1932,7 @@ mod with_git {
         for folder in [".git/hooks", ".git/modules/sub/hooks"] {
             std::fs::create_dir_all(lab.top.join(folder)).unwrap();
             for hook in ["post-index-change", "pre-commit", "post-checkout", "reference-transaction", "fsmonitor-watchman", "pre-auto-gc", "post-merge", "post-rewrite", "update"] {
-                lab.write(&format!("{folder}/{hook}"), format!("#!/bin/sh\necho hook >> '{}'\n", log.display()));
-                std::fs::set_permissions(lab.top.join(folder).join(hook), PermissionsExt::from_mode(0o755)).unwrap();
+                write_program(&lab.top.join(folder).join(hook), &format!("#!/bin/sh\necho hook >> '{}'\n", log.display()));
             }
         }
         // The default branch of the remote is called as an option of `rev-parse` that reads the
@@ -2446,8 +2445,7 @@ mod with_git {
         trapped(&lab, "sub");
         let git = lab.changes.program().unwrap().clone();
         let program = lab.dir.join("git");
-        std::fs::write(&program, format!("#!/bin/sh\nGIT_TEST_ASSUME_DIFFERENT_OWNER=1 exec '{}' \"$@\"\n", git.display())).unwrap();
-        std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755)).unwrap();
+        write_program(&program, &format!("#!/bin/sh\nGIT_TEST_ASSUME_DIFFERENT_OWNER=1 exec '{}' \"$@\"\n", git.display()));
         for (programs, safe) in [(vec![program.clone()], lab.top.to_str().unwrap()), (vec![program], ""), (vec![git], "")] {
             std::fs::write(lab.dir.join("home/.gitconfig"), format!("[safe]\n\tdirectory = \"{safe}\"\n")).unwrap();
             let theirs = programs[0].starts_with(&lab.dir) && safe.is_empty();
@@ -2514,8 +2512,7 @@ mod with_git {
         lab.write("f", "1\n");
         lab.commit();
         let (old, asked) = (lab.dir.join("old"), lab.dir.join("asked"));
-        std::fs::write(&old, format!("#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$*\" in *version) echo git version 2.34.1;; *) exec '{}' \"$@\";; esac\n", asked.display(), lab.changes.program().unwrap().display())).unwrap();
-        std::fs::set_permissions(&old, PermissionsExt::from_mode(0o755)).unwrap();
+        write_program(&old, &format!("#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$*\" in *version) echo git version 2.34.1;; *) exec '{}' \"$@\";; esac\n", asked.display(), lab.changes.program().unwrap().display()));
         let real = std::mem::replace(&mut lab.changes.programs, vec![old]);
         assert!(lab.list(Scope::Uncommitted).await.is_ok());
         std::fs::remove_file(&asked).unwrap();
@@ -2781,8 +2778,7 @@ mod with_git {
         let (slow, pid) = (lab.dir.join("slow"), lab.dir.join("pid"));
         // The user's git until the private folder is in use, then one that never ends.
         let script = format!("#!/bin/sh\ncase \"$*\" in *ls-files*) echo $$ > '{0}.new'; mv '{0}.new' '{0}'; exec sleep 60;; esac\nexec '{1}' \"$@\"\n", pid.display(), lab.changes.program().unwrap().display());
-        std::fs::write(&slow, script).unwrap();
-        std::fs::set_permissions(&slow, PermissionsExt::from_mode(0o755)).unwrap();
+        write_program(&slow, &script);
         lab.changes.programs = vec![slow];
         for late in [false, true] {
             lab.changes.wait = Duration::from_secs(if late { 3 } else { 120 });

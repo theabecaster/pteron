@@ -137,6 +137,9 @@ sources and fails on a line that breaks one of these:
   its own grounds, the widgets' and the watch's; only the terminal keeps the file's.
 - Every date is a whole second.
 
+Beside `glance/` the App Group holds `share/`, which the widgets don't read: what other apps share
+to an agent ([architecture.md](architecture.md), Share to Pteron).
+
 ### When the app writes, and when the widgets redraw
 
 `GlanceWatcher` tells the writer that something changed, and `WriteThrottle` decides:
@@ -189,6 +192,14 @@ shown, and never reloads by itself (`GlanceTimeline`, `GlanceFreshness`):
   (`GlanceDigest.accessory`), and the large widget's is private.
 - **Locked, the accessories carry counts only.** When the system asks for redaction, the
   accessory is built without any name or place, instead of leaving grey bars. Counts always show.
+- **With Require Face ID on** ([architecture.md](architecture.md), Require Face ID) names and
+  words never reach the file: `GlanceWriter` writes `GlanceSnapshot.redacted()`, with every
+  computer called "Computer", no waiting agents and no tiles, also for what it carries over from
+  the file before. The counts, the links and the times stay, so the widgets, the complications
+  and the watch say how many wait and open the app. The switch writes, reloads the widgets and
+  sends to the watch at once; `WatchDelivery` counts who waits, since nobody is listed.
+  `-glanceDemo private` shows it. The share sheet's list has a file of its own, redacted the same way
+  ([architecture.md](architecture.md), Share to Pteron).
 - **To check on a device** (a simulator has no passcode, so it never locks this way): with
   Complete, the widgets must still draw after the first unlock and while unlocked, and redact
   while locked. If they don't draw, drop the entitlement and keep the Lock Screen to counts.
@@ -395,6 +406,9 @@ phone:  WCSessionLink ─▶ GlanceBridge ─▶ GlanceActions: read the status 
   twice apart. It is the record's `updated_at`, the time Rex took the report, as the server wrote
   it. It is a name: it is only compared for being the same text, never read as a time or held
   against the phone's or the watch's clock.
+- **Reply** is not an action of the watch app. The iPhone's notification of a finished agent shows on
+  the watch with its Reply, and the iPhone does the sending
+  ([notifications.md](notifications.md), Replying from a notification).
 - **On the phone, `GlanceActions`** (`Pteron/State/GlanceActions.swift`) does three things, in
   order:
   1. reads the pane's status records from the server, now;
@@ -500,6 +514,8 @@ phone:  WCSessionLink ─▶ GlanceBridge ─▶ GlanceActions: read the status 
   place (`GlanceDigest.accessory(private:)`), and no complication ever carries a message.
 - **The file** holds what the phone's does, protected until the first unlock after a restart.
   It holds no server address, token or secret, and it stays on the watch.
+- **With Require Face ID on** the phone sends counts only (The agents widget, Privacy), so there
+  is no row to open and no action to take.
 - Unchecked on a device: how the system redacts on a real watch (wrist down with Always On,
   locked).
 
@@ -594,7 +610,7 @@ xcrun simctl launch <watch-sim-id> dev.abrahamgonzalez.rexduo.watchkitapp -glanc
 
 ## Controls
 
-The extension `PteronWidgets` (bundle id `dev.abrahamgonzalez.rexduo.widgets`) declares two
+The extension `PteronWidgets` (bundle id `dev.abrahamgonzalez.rexduo.widgets`) declares three
 controls for Control Center, the Lock Screen's bottom slots and the Action button
 (`PteronWidgets/Controls.swift`):
 
@@ -602,6 +618,7 @@ controls for Control Center, the Lock Screen's bottom slots and the Action butto
 |---|---|---|
 | Open Pteron | `dev.abrahamgonzalez.rexduo.control.open` | `rexduo://open` |
 | Jump to Waiting | `dev.abrahamgonzalez.rexduo.control.waiting` | `rexduo://waiting` |
+| Run Rex Action ("Deploy · studio") | `dev.abrahamgonzalez.rexduo.control.action` | `rexduo://action?…` (Run Rex Action) |
 
 - Each is a `ControlWidgetButton` whose action is `OpenLinkIntent`
   (`PteronWidgets/OpenLinkIntent.swift`), an intent of our own with `openAppWhenRun`. The file
@@ -627,6 +644,73 @@ controls for Control Center, the Lock Screen's bottom slots and the Action butto
   `onOpenURL`. Only the shipped form, an intent in both targets with `openAppWhenRun` that opens
   the URL itself, takes the link, from a cold launch too.
 
+## Run Rex Action
+
+One of a computer's Rex actions (`rex.action` in its configuration) from outside the app: the
+control above, the small Home Screen widget "Rex Action" (kind
+`dev.abrahamgonzalez.rexduo.widget.action`, `PteronWidgets/ActionWidget.swift`) and the shortcut
+"Run Rex Action" (`RunActionIntent`), which Siri and the Action button take too. All three open the
+app with the same link, and none runs anything.
+
+**The card asks every time** (`RunActionCard`, `RunActionModel`). Rex doesn't say which actions do
+harm, and any app can open a `rexduo:` link, so the card's Run is the protection, and there is no
+way to turn it off. Run works only
+
+- over a live connection, for the action as the computer has it now: its title and description are
+  read when the card opens, and once more on Run. If the configuration changed in between, the card
+  shows the new one and asks again (from a server that gives its configuration no hash, all it says
+  of the action is compared). A title other than the one the control showed is said. Rex's
+  `client.action` takes no version, so a configuration that changes between that second read and the
+  call still runs as it is then;
+- while the app is active. Locking the phone or opening Control Center before the call has left
+  cancels it, and the card asks again;
+- 0.6 s after the card or its action came up, so a tap meant for something else doesn't count;
+- once. While it runs the control shows that run's card again, also after a card for another action
+  (`AppModel.actionCards`). Try Again shows only where nothing was sent.
+  After a lost connection the card says that the action may have run, and offers nothing.
+
+With Require Face ID on ([architecture.md](architecture.md), Require Face ID) the link waits for the
+unlock, and Run does nothing while the cover is up. A card that was up when the app was left asks
+anew once the app is open, unless something else was opened meanwhile. How a run ended is told only
+after the unlock: on its card, or in the notice.
+
+Leaving the app before Run closes the card. A run that left goes on without the card, and a notice
+says how it ended, once the app is active if it ended while it wasn't. Settings, Agents, New Task
+and the ports sheet make room for the card. Pairing, a Beacon install and a question in the palette
+don't: the link waits for them, up to a minute and only while the app is in front. The tent board goes. A question the action asks (`rex.ui`) shows in the
+palette: the card steps aside and comes back with the result.
+
+Limits:
+
+- It runs with **no pane** (`client.action` without a session). An action that works on the current
+  pane fails, and the card says to run it from the palette. For one that should work from here,
+  give the action its session by name.
+- Client actions it queues ("open Settings", "close this tab") are left out and the card says so:
+  they would act on whatever tab happens to be on screen.
+- An action that needs arguments isn't listed.
+- An action whose body changed under the same title since it was chosen looks the same. The card
+  shows what the computer calls it now, not what it does.
+
+**The list** (`ActionList`, `glance/actions.json` in the App Group) is what the pickers offer: the
+computer's id and name, the action's name and title, at most 100, and the app's colors for the
+widget. No address, no argument, nothing of what an action does, and nothing of the sample computer.
+`ActionListWriter` is its only writer: off the main thread, when a computer's keymap was read, when a
+computer was removed and as the app leaves, and only when it says something new; then it reloads the
+widget and the control. An offline computer keeps its rows; a removed one loses them. A test launch
+writes nothing (`LaunchFiles`), and a list from a newer version of the app is left as it is. What was
+chosen is kept as `<computer id>/<action name>`, so it never turns into another action. One that is no longer listed says "Not Available" and works again once it is back.
+
+With Require Face ID on, the list holds no action and no name (`ActionList.redacted`). It is written
+and the widget and the control are reloaded as the setting changes. What was chosen before still opens
+its own card, by its id, and is called "Rex Action" on "Computer", in Shortcuts too; the pickers offer
+nothing meanwhile. A control that is already in Control Center can keep the name it showed until it is
+tapped: iOS turns down a reload of a control that isn't on screen ("blocked reload request for
+non-visible control" in `chronod`'s log) and doesn't make it up later, with a value provider
+either. Its label is what a wide control and VoiceOver show; a small one is only the symbol. Seen on
+the iOS 27.2 simulator, unchecked on a device. A list that can't be written is deleted. Without one no name shows either. The writer
+remembers the names while the app runs, so they are all back when the setting is turned off; after a
+new launch an offline computer's come back once it is connected.
+
 ## Links
 
 `DeepLink` (`Packages/RexGlance`, `GlanceModel`) is the one list of links, and the one parser.
@@ -638,6 +722,7 @@ The app registers the `rexduo` scheme (`CFBundleURLTypes`) and takes links in `o
 | `rexduo://open` | The app comes forward. Nothing else changes: the tab, an open sheet and the agent board stay. |
 | `rexduo://waiting` | `AppModel.openWaiting()`: opens the agent that has waited longest. |
 | `rexduo://pane?server=<id>&session=…&window=…&block=…` | `AppModel.openPane(link:)`: opens that pane, as a tapped push for it would (`PaneLink`). A widget's row. |
+| `rexduo://action?server=<id>&name=…&title=…` | `AppModel.openAction(_:)`: shows the card that asks whether to run that action (`ActionLink`). Runs nothing. Without `title` for an action that is not listed. |
 | `rexduo://pair` | Opens "Pair via QR Code", but only onto the bare app: with Settings, the scanner or a Beacon install up, it does nothing. The widget when the app has no servers. |
 | `rexduo://sample` | The sample computer's pairing code, as iOS's Camera opens it. Shows the card that scanning it in the app shows, the first-run guide stepping aside, onto the bare app as `pair` does; adding it is a tap. With the sample already added, it opens the sample's tab (`AppModel.exploreSample`). |
 | any other `rexduo:` URL | As `open`. |

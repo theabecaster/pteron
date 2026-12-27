@@ -45,12 +45,13 @@ enum NotificationFix: Equatable, Sendable {
 
 /// An entry of a row's menu. A row lists only the ones that can work in its state.
 enum NotificationMenuItem: Equatable, Sendable {
-    case sendTest, showDetails, reinstall, remove, cancel
+    case sendTest, showDetails, agentAccess, reinstall, remove, cancel
 
     var title: String {
         switch self {
         case .sendTest: "Send Test Notification"
         case .showDetails: "Show Details"
+        case .agentAccess: "Agent Access…"
         case .reinstall: "Reinstall Beacon"
         case .remove: "Remove Beacon…"
         case .cancel: "Stop Install"
@@ -254,6 +255,8 @@ struct ComputerFacts: Equatable, Sendable {
     /// The app's release list names a newer version than this helper's, and this one may still
     /// run (`LatestRelease.standing`). One that may not is `tooOld`.
     var updateAvailable = false
+    /// This phone may read agents' answers there.
+    var readsAnswers = false
 }
 
 extension ComputerFacts {
@@ -313,7 +316,11 @@ struct ComputerStatus: Equatable, Sendable {
     /// stop Beacon), Repair, Update (whose fallback is the installer) and a Retry of an install
     /// or a removal.
     static func make(_ f: ComputerFacts) -> ComputerStatus {
-        let status = rowState(f)
+        var status = rowState(f)
+        // In any state in which something can be done there: it has nothing to do with notifications.
+        if f.readsAnswers, !status.menu.isEmpty {
+            status.menu.insert(.agentAccess, at: (status.menu.firstIndex(of: .showDetails) ?? -1) + 1)
+        }
         guard !f.installable else { return status }
         return status.withoutInstaller(retriesInstaller: f.removal == .failed || f.setup?.isFailure == true)
     }
@@ -421,7 +428,8 @@ struct ComputerStatus: Equatable, Sendable {
                 return connecting
             }
         }
-        return ComputerStatus(switchOn: true, line: line, fix: fix, menu: [.sendTest, .showDetails] + standard)
+        return ComputerStatus(switchOn: true, line: line, fix: fix,
+                              menu: [.sendTest, .showDetails] + standard)
     }
 }
 
@@ -697,12 +705,48 @@ struct HelperDetails: Equatable, Sendable {
 /// The words of the screen's two confirms and of "How", and of a question's notification
 /// after an action on it typed nothing.
 enum NotificationCopy {
+    /// Require Face ID is on: all that is said of any action.
+    static let actionLocked = "Open \(Brand.appName) to answer."
     /// Enter or Interrupt on a notification, and the agent no longer waits for that.
     static let actionChanged = "The question changed. Open \(Brand.appName) to see it."
     /// The same, and the computer couldn't be reached or didn't answer.
     static let actionFailed = "The connection to the computer dropped. Open \(Brand.appName) to check."
     /// The same, and another action answered this wait a moment ago, so nothing was typed.
     static let actionAnswered = "Already answered a moment ago. Open \(Brand.appName) if it's still waiting."
+
+    /// A reply to a finished agent that wasn't sent, and why. The text is a draft in the pane. It is
+    /// here too, as the draft goes with its session.
+    static func replyKept(_ why: ReplySender.Kept, text: String) -> String {
+        let draft = "Your reply is a draft in its pane: “\(text)”"
+        return switch why {
+        case .movedOn: "Not sent: the agent has moved on. \(draft)"
+        // The pane may be closed, and its draft with it.
+        case .gone: "Not sent: the agent is gone. Your reply: “\(text)”"
+        case .unreachable: "Not sent: the computer couldn't be reached. \(draft)"
+        case .unsure: "Not sent: couldn't check that the agent is still there. \(draft)"
+        case .noPrompt: "Not sent: couldn't find where this agent takes a message. \(draft)"
+        case .written: "Not sent: something else is already typed in the pane. \(draft)"
+        case .command: "Not sent: the agent would take it as a command or a mention. \(draft)"
+        case .answered: "Not sent: the agent just got another message. \(draft)"
+        case .tooLong: "Not sent: it's too long for a notification. \(draft)"
+        case .locked: actionLocked
+        }
+    }
+    /// The same, without a draft: this notification is all that holds the text.
+    static func replyLost(_ text: String) -> String { "Not sent. Your reply: “\(text)”" }
+    static let replyEmpty = "Not sent: the reply was empty."
+    /// The text arrived, and Return was held back.
+    static func replyTyped(_ text: String) -> String {
+        "Your reply was typed but not sent. Check the pane. A copy is a draft there: “\(text)”"
+    }
+    /// It left, and nobody knows whether it arrived.
+    static func replyUnknown(_ text: String) -> String {
+        "Your reply may not have been sent. Check the pane before sending it again. A copy is a draft there: “\(text)”"
+    }
+    /// The app ended before any of this was known, maybe before there was a draft.
+    static func replyCutOff(_ text: String) -> String {
+        "Your reply may not have been sent. Check the pane before sending it again. Your reply: “\(text)”"
+    }
 
     struct Confirm: Equatable, Sendable {
         var title: String
@@ -732,6 +776,17 @@ enum NotificationCopy {
         Confirm(title: "Trust Beacon on \(name)?",
                 message: "Did you reinstall or remove Beacon on \(name)? If you did, trust it. If you didn't, don't: something else is answering for it. Cancel, then choose Reinstall Beacon.",
                 confirm: "Trust")
+    }
+
+    static let agentAccessTitle = "Agent Access"
+    static let agentAccessFooter = "This \(DeviceWord.current) can read agents' last answers on these computers. Tap a computer to remove access."
+
+    /// "Agent Access…": what this phone is allowed there, and the way to take it back. `failed`: the
+    /// last try changed nothing.
+    static func agentAccess(name: String, failed: Bool = false) -> Confirm {
+        Confirm(title: failed ? "Couldn't Remove Access" : agentAccessTitle,
+                message: "This \(DeviceWord.current) can \(failed ? "still " : "")read agents' last answers on \(name).",
+                confirm: failed ? "Try Again" : "Remove Access")
     }
 
     /// The title over the steps of "How", the button beside "Install Beacon by hand".

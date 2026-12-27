@@ -768,6 +768,187 @@ final class ServerEventsTests: XCTestCase {
         XCTAssertTrue(s.unreadStates.isEmpty, "session 2 is gone")
     }
 
+    /// Which agent is in front is known only from a read, or an event, of this connection: what
+    /// `meta` holds from before may be an agent that ended (`agentInFront`).
+    func testTheAgentInFrontIsUnknownUntilItIsReadOnThisConnection() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        let s = rig.server
+        func process(_ name: String) -> JSONObject { ["foreground": ["name": name, "pid": 7] as JSONObject] }
+        func event(_ name: String, _ payload: JSONObject) {
+            s.handleBlockEvent(sessionID: "session:1", ["block_id": "block:1a", "name": name, "payload": payload])
+        }
+        rig.fake.reply("\(Self.terminal).process", process("claude"))
+        await rig.connect()
+        XCTAssertEqual(s.agentInFront("block:1a")?.program.pid, 7, snapshot(s))
+
+        // Away, it may have ended: its program can't be read now.
+        rig.fake.reply("\(Self.terminal).process", .error(code: "internal", status: 500))
+        rig.fake.dropAll()
+        _ = await eventually { s.connectionSerial == 2 }
+        XCTAssertNil(s.agentInFront("block:1a"), "before the read")
+        await rig.settle(keymapLoads: 2)
+        _ = await eventually { s.agentsCurrent }
+        XCTAssertTrue(s.programsKnown && s.agentsCurrent, snapshot(s))
+        XCTAssertEqual(s.meta["block:1a"]?.foreground, "claude", "meta keeps it")
+        XCTAssertNil(s.agentInFront("block:1a"))
+        event("process_changed", process("claude"))
+        XCTAssertNotNil(s.agentInFront("block:1a"), "heard")
+        XCTAssertNil(s.agentInFront("block:1b"))
+
+        // A read of the same connection that fails takes it away again, for that pane.
+        rig.fake.reply("\(Self.terminal).process", process("claude"))
+        rig.failStatus(["block:1a"])
+        s.scheduleResync(after: 0)
+        XCTAssertNil(s.agentInFront("block:1a"), "something may have been missed")
+        await rig.settle(keymapLoads: 3)
+        _ = await eventually { s.agentsCurrent }
+        XCTAssertNil(s.agentInFront("block:1a"))
+        XCTAssertNotNil(s.agentInFront("block:1b"))
+        rig.failStatus([])
+        s.scheduleResync(after: 0)
+        await rig.settle(keymapLoads: 4)
+        _ = await eventually { s.agentsCurrent }
+        XCTAssertNotNil(s.agentInFront("block:1a"))
+
+        // The newest word counts, before the screen shows it.
+        event("program_status_changed", ["id": "claude", "record": ["id": "claude", "app": "claude", "state": "blocked", "kind": "auth"] as JSONObject])
+        XCTAssertNil(s.agentInFront("block:1a"))
+        event("program_status_changed", ["id": "claude", "record": ["id": "claude", "app": "claude", "state": "working"] as JSONObject])
+        XCTAssertNotNil(s.agentInFront("block:1a"))
+        event("process_changed", process("zsh"))
+        XCTAssertNil(s.agentInFront("block:1a"))
+    }
+
+    private static let claude: JSONObject = ["foreground": ["name": "claude", "pid": 7] as JSONObject]
+
+    private func blockEvent(_ rig: Rig, _ block: String, _ name: String, _ payload: JSONObject) {
+        rig.server.handleBlockEvent(sessionID: "session:1", ["block_id": block, "name": name, "payload": payload])
+    }
+
+    /// Sends a message to `block` as Compose does, up to its delivery. What is listed goes to `sent`.
+    private func deliver(_ text: String, _ rig: Rig, _ block: String, sent: @escaping @MainActor (String) -> Void) {
+        let s = rig.server
+        let note = SentNote(text, PaneMessages(list: RecentMessages(), agent: { s.agentInFront(block) },
+                                               isStill: { await s.isStillInFront($0, block) }, sent: sent, add: { _ in }), bracketedPaste: true)
+        note.leaves(bracketedPaste: true)
+        note.leaves(bracketedPaste: true)
+        note.ended(.delivered)
+    }
+
+    /// An ordinary message to an ordinary agent is listed, for one call: in a pane that was there,
+    /// and in new ones, whose events come before their view, or during their first read.
+    func testAMessageToAnAgentIsListedInANewPaneToo() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        let s = rig.server
+        rig.fake.reply("\(Self.terminal).process", Self.claude)
+        await rig.connect()
+        for (block, during) in [("block:1a", false), ("block:1c", false), ("block:1d", true)] {
+            if block != "block:1a" {
+                if during { rig.fake.delay("\(Self.terminal).program_status", seconds: 0.5) }
+                rig.setViewExtra(block)
+                rig.fake.send(session: "session:1", event: "block_created", ["block_id": block])
+                rig.fake.send(session: "session:1", event: "block_event", ["block_id": block, "name": "title_changed", "payload": ["title": "zsh"] as JSONObject])
+                rig.fake.send(session: "session:1", event: "block_event", ["block_id": block, "name": "process_changed", "payload": Self.claude])
+                if during {
+                    let out = await eventually { self.statusReads(rig, block) == 1 }
+                    XCTAssertTrue(out)
+                    blockEvent(rig, block, "program_status_changed", ["id": "claude", "record": ["id": "claude", "app": "claude", "state": "idle"] as JSONObject])
+                }
+            }
+            let known = await eventually { s.agentInFront(block) != nil }
+            XCTAssertTrue(known, "\(block) \(snapshot(s))")
+            rig.fake.forget()
+            var sent: [String] = []
+            deliver("fix it", rig, block) { sent.append($0) }
+            let listed = await eventually { !sent.isEmpty }
+            XCTAssertTrue(listed, block)
+            XCTAssertEqual(sent, ["fix it"])
+            XCTAssertEqual(rig.fake.calls("\(Self.terminal).process").map { $0.str("block_id") }, [block])
+            XCTAssertEqual(statusReads(rig), 0, "one call")
+        }
+    }
+
+    /// The pane may take a message in a shell or at a password prompt before the events say so.
+    /// The read after the delivery decides, and anything in between that casts doubt.
+    func testAMessageIsNotListedWhenItsAgentMayHaveGone() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        let s = rig.server, block = "block:1a"
+        let process = "\(Self.terminal).process"
+        func status(_ state: String, _ kind: String? = nil) {
+            var record: JSONObject = ["id": "claude", "app": "claude", "state": state]
+            record["kind"] = kind
+            blockEvent(rig, block, "program_status_changed", ["id": "claude", "record": record])
+        }
+        rig.fake.reply(process, Self.claude)
+        await rig.connect()
+        let zsh: JSONObject = ["foreground": ["name": "zsh", "pid": 3] as JSONObject]
+        var exited = Self.claude
+        exited["last_exit"] = ["code": 0] as JSONObject
+        let cases: [(String, FakeRexServer.Reply, Bool, @MainActor () -> Void)] = [
+            ("nothing", .result(Self.claude), true, {}),
+            ("it works on it", .result(Self.claude), true, { status("working") }),
+            ("a shell", .result(zsh), false, {}),
+            ("another claude", .result(["foreground": ["name": "claude", "pid": 8] as JSONObject]), false, {}),
+            ("it ended", .result(exited), false, {}),
+            ("no answer", .error(code: "internal", status: 500), false, {}),
+            ("another program for a moment", .result(Self.claude), false, {
+                self.blockEvent(rig, block, "process_changed", zsh)
+                self.blockEvent(rig, block, "process_changed", Self.claude)
+            }),
+            ("a sign-in for a moment", .result(Self.claude), false, { status("blocked", "auth"); status("working") }),
+            ("its record went", .result(Self.claude), false, { self.blockEvent(rig, block, "program_status_removed", ["ids": ["claude"]]) }),
+            ("a dropped event", .result(Self.claude), false, { self.drop(rig, "block_event", session: "session:1", block: block, name: "bell") }),
+            ("a gap", .result(Self.claude), false, { s.scheduleResync(after: 0) }),
+            ("a new connection", .result(Self.claude), false, { rig.fake.dropAll() }),
+        ]
+        for (what, answer, listed, meanwhile) in cases {
+            let ready = await eventually { s.agentInFront(block) != nil && !s.syncing }
+            XCTAssertTrue(ready, "before \(what): \(snapshot(s))")
+            rig.fake.forget()
+            rig.fake.reply(process, answer)
+            rig.fake.delay(process, seconds: 0.3)
+            var sent: [String] = []
+            deliver("secret", rig, block) { sent.append($0) }
+            let asked = await eventually { rig.fake.count(process) == 1 }
+            XCTAssertTrue(asked, what)
+            meanwhile()
+            try? await Task.sleep(for: .milliseconds(700))
+            XCTAssertEqual(sent, listed ? ["secret"] : [], what)
+            rig.fake.delay(process, seconds: 0)
+            rig.fake.reply(process, Self.claude)
+            status("idle")
+        }
+    }
+
+    /// A read's answer may be older than an event that was dropped after the read was asked for:
+    /// it doesn't make the agent known again.
+    func testAnAnswerFromBeforeADroppedEventLeavesTheAgentUnknown() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        let s = rig.server, title = "\(Self.terminal).title", status = "\(Self.terminal).program_status"
+        rig.fake.reply("\(Self.terminal).process", Self.claude)
+        await rig.connect()
+        XCTAssertNotNil(s.agentInFront("block:1a"))
+        rig.fake.forget()
+        rig.fake.delay(status, seconds: 1)
+        rig.fake.reply(title, ["title": "older"])
+        drop(rig, "block_event", session: "session:1", block: "block:1a", name: "program_status_changed")
+        let first = await eventually { rig.fake.count(status) == 1 && rig.fake.count(title) == 1 }
+        XCTAssertTrue(first)
+        rig.fake.delay(status, seconds: 3)
+        rig.fake.reply(title, ["title": "newer"])
+        drop(rig, "block_event", session: "session:1", block: "block:1a", name: "program_status_changed")
+        let answered = await eventually { s.meta["block:1a"]?.title == "older" }
+        XCTAssertTrue(answered)
+        XCTAssertNil(s.agentInFront("block:1a"))
+        let known = await eventually { s.agentInFront("block:1a") != nil }
+        XCTAssertTrue(known)
+        XCTAssertEqual(s.meta["block:1a"]?.title, "newer")
+    }
+
     /// From the moment the server says that a session's layout changed until it is read again,
     /// where its panes are isn't known (`NextAgent`). A change while it is read asks once more.
     func testAChangedLayoutIsUnknownUntilItIsRead() async throws {
@@ -1185,6 +1366,22 @@ final class ServerEventsTests: XCTestCase {
 
     /// Long enough for a resync (0.25 s) or a view read (0.08 s) that shouldn't happen to happen.
     private func quiet() async { try? await Task.sleep(for: .milliseconds(600)) }
+
+    /// Whoever waits to know the program in front hears it when the read ends, also when nothing changed.
+    func testTheEndOfADroppedEventsReadIsToldWhenNothingChanged() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        await rig.connect()
+        var told: [Bool] = []
+        rig.server.agentsKnown = { [server = rig.server] in
+            told.append(server.isReadingMeta("block:1a") || server.knownMeta["block:1a"]?.contains(.foreground) != true)
+        }
+        drop(rig, "block_event", session: "session:1", block: "block:1a", name: "program_status_changed")
+        let reading = await eventually { rig.server.isReadingMeta("block:1a") }
+        XCTAssertTrue(reading)
+        let ended = await eventually { told.last == false }
+        XCTAssertTrue(ended, "told once it is read")
+    }
 
     func testADroppedBlockEventReadsThatBlocksMetadataAndDoesNotBootstrap() async throws {
         let rig = try await Rig(revision: 18)

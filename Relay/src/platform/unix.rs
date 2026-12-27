@@ -1,6 +1,6 @@
 //! macOS and Linux.
 
-use super::{Invocation, Os, Process, SocketCheck};
+use super::{Birth, Invocation, Os, Process, SocketCheck};
 use std::fs::File;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -134,14 +134,25 @@ pub fn create_private_dir(path: &Path) -> std::io::Result<()> {
 /// belongs to `user` and that no one else can open. It comes with what the system says about
 /// the open file, which is the file that was looked at by name.
 pub fn open_owned_private(path: &Path, user: UserId) -> Option<(File, std::fs::Metadata)> {
+    let file = open_owned(path)?;
+    let m = file.metadata().ok()?;
+    (m.uid() == user && m.mode() & 0o077 == 0).then_some((file, m))
+}
+
+/// The file at `path`, open for reading, when it is a regular file (not a link to one) that
+/// belongs to this user. Others may be able to read it: it is another program's.
+pub fn open_owned(path: &Path) -> Option<File> {
     let named = std::fs::symlink_metadata(path).ok().filter(|m| m.file_type().is_file())?;
-    let file = File::open(path).ok()?;
+    // O_NONBLOCK: a pipe that took the file's place since is not waited for.
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(if cfg!(target_os = "linux") { 0o4000 } else { 0x4 }).open(path).ok()?;
     // What was opened is the file that was looked at by name.
-    let m = file.metadata().ok().filter(|m| m.dev() == named.dev() && m.ino() == named.ino())?;
-    if !m.is_file() || m.uid() != user || m.mode() & 0o077 != 0 {
-        return None;
-    }
-    Some((file, m))
+    let m = file.metadata().ok()?;
+    (m.is_file() && (m.dev(), m.ino()) == (named.dev(), named.ino()) && m.uid() == user_id()).then_some(file)
+}
+
+/// Which file is open, whatever its name is now: its device and inode.
+pub fn file_id(file: &File) -> Option<(u64, u64)> {
+    file.metadata().ok().map(|m| (m.dev(), m.ino()))
 }
 
 /// The state file at `path` that holds a secret, open for reading. On macOS and Linux this is
@@ -218,6 +229,36 @@ pub fn process(pid: u32) -> Option<Process> {
     // Only the process's own user (and root) can read the link.
     let exe = std::fs::read_link(dir.join("exe")).ok();
     proc_fs::process(pid, &stat, &status, exe.as_deref().and_then(Path::to_str))
+}
+
+#[cfg(target_os = "macos")]
+pub fn birth(pid: u32) -> Option<Birth> {
+    mac::birth(pid)
+}
+
+#[cfg(target_os = "linux")]
+pub fn birth(pid: u32) -> Option<Birth> {
+    let stat = proc_fs::text(&std::fs::read(format!("/proc/{pid}/stat")).ok()?);
+    proc_fs::birth(&stat, &std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?)
+}
+
+/// Seconds on a clock that nobody sets and that goes on while the computer sleeps, from about
+/// the start of the system. Every process reads the same one.
+pub fn since_boot() -> f64 {
+    #[repr(C)]
+    struct Time {
+        seconds: i64,
+        nanos: i64,
+    }
+    extern "C" {
+        fn clock_gettime(clock: i32, time: *mut Time) -> i32;
+    }
+    // CLOCK_BOOTTIME on Linux, CLOCK_MONOTONIC on macOS, which counts sleep there.
+    let clock = if cfg!(target_os = "linux") { 7 } else { 6 };
+    let mut time = Time { seconds: 0, nanos: 0 };
+    // Safe: the struct is the system's `timespec` on a 64-bit system, and is ours to write to.
+    unsafe { clock_gettime(clock, &mut time) };
+    time.seconds as f64 + time.nanos as f64 / 1e9
 }
 
 /// The most processes of one group that are listed, and (Linux) the most processes looked
@@ -340,7 +381,7 @@ fn program_name(path: &str) -> &str {
 /// every system.
 #[cfg(any(target_os = "linux", test))]
 mod proc_fs {
-    use super::Process;
+    use super::{Birth, Process};
 
     /// A process from its `stat` and `status` files and what its `exe` link names, if that
     /// could be read. None when either file is not what the kernel writes, or is another
@@ -376,6 +417,13 @@ mod proc_fs {
     /// bytes) becomes U+FFFD, and the rest reads as it is.
     pub fn text(bytes: &[u8]) -> String {
         String::from_utf8_lossy(bytes).into_owned()
+    }
+
+    /// When the process of a `stat` file started: the id of this start of the system, and the
+    /// ticks from there to the process's start (field 22), of which a second has 100.
+    pub fn birth(stat: &str, boot_id: &str) -> Option<Birth> {
+        let ticks: u64 = stat[stat.rfind(')')? + 1..].split_ascii_whitespace().nth(19)?.parse().ok()?;
+        Some(boot_id.trim()).filter(|b| !b.is_empty()).map(|boot| Birth { mark: format!("{boot}:{ticks}"), by: (ticks + 1) as f64 / 100.0 })
     }
 
     /// The process group in a `stat` file.
@@ -433,6 +481,14 @@ mod proc_fs {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn a_process_is_told_by_the_systems_start_and_its_own() {
+            let stat = format!("42 (a (b) c) S 1 42 42 0 -1 {}250 9 9", "0 ".repeat(13));
+            assert_eq!(birth(&stat, "0a1b-2c\n"), Some(Birth { mark: "0a1b-2c:250".into(), by: 2.51 }));
+            assert_eq!(birth(&stat, "\n"), None);
+            assert_eq!(birth("42 (a) S 1 42", "0a1b-2c\n"), None);
+        }
 
         #[test]
         fn arguments_with_a_variable_among_them_are_not_used() {
@@ -562,7 +618,7 @@ mod proc_fs {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::Process;
+    use super::{Birth, Process};
     use std::ffi::c_void;
 
     const PROC_PIDTBSDINFO: i32 = 3;
@@ -665,6 +721,19 @@ mod mac {
         start_tvusec: u64,
     }
 
+    fn info(pid: i32) -> Option<BsdInfo> {
+        // Safe: an all-zero BsdInfo is valid (integers only); the kernel fills at most `size`.
+        let mut info: BsdInfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<BsdInfo>() as i32;
+        let got = unsafe { proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, (&mut info as *mut BsdInfo).cast(), size) };
+        (got == size && info.pid == pid as u32).then_some(info)
+    }
+
+    pub fn birth(pid: u32) -> Option<Birth> {
+        let info = info(i32::try_from(pid).ok()?)?;
+        Some(Birth { mark: format!("{}.{:06}", info.start_tvsec, info.start_tvusec), by: info.start_tvsec as f64 + (info.start_tvusec + 1) as f64 / 1e6 })
+    }
+
     pub fn process(pid: u32) -> Option<Process> {
         let pid = i32::try_from(pid).ok()?;
         let mut path = vec![0u8; 4096];
@@ -674,13 +743,7 @@ mod mac {
             return None;
         }
         path.truncate(n as usize);
-        // Safe: an all-zero BsdInfo is valid (integers only); the kernel fills at most `size`.
-        let mut info: BsdInfo = unsafe { std::mem::zeroed() };
-        let size = std::mem::size_of::<BsdInfo>() as i32;
-        let got = unsafe { proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, (&mut info as *mut BsdInfo).cast(), size) };
-        if got != size || info.pid != pid as u32 {
-            return None;
-        }
+        let info = info(pid)?;
         let path = String::from_utf8_lossy(&path).into_owned();
         Some(Process {
             name: super::program_name(&path).to_string(),
@@ -713,6 +776,10 @@ mod mac {
             assert!(!me.name.is_empty() && me.path.ends_with(&format!("/{}", me.name)), "{me:?}");
             assert!(me.ppid > 0 && me.pgid > 0, "{me:?}");
             assert!(process(0x7fff_fff0).is_none());
+            // This test began a moment ago.
+            let (mine, now) = (birth(std::process::id()).unwrap().by, crate::util::now());
+            assert!(mine <= now && now - mine < 3600.0, "{mine} {now}");
+            assert!(birth(0x7fff_fff0).is_none());
         }
 
         #[test]
@@ -1362,6 +1429,118 @@ mod listeners {
     }
 }
 
+// MARK: Sleep and load
+
+/// What the computer runs on, from all that `/sys/class/power_supply` lists. Batteries of a mouse
+/// or a phone (`scope` is `Device`) don't count. Without a battery it is mains, a computer that
+/// lists nothing too. With one, only a source that is online makes it so, and not while a battery
+/// drains all the same. A UPS counts as a battery whatever else there is, and an entry that can't
+/// be read leaves it unknown.
+#[cfg(target_os = "linux")]
+pub fn supply() -> crate::idle::Supply {
+    supply_in(Path::new("/sys/class/power_supply"))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn supply_in(dir: &Path) -> crate::idle::Supply {
+    use crate::idle::Supply;
+    let listed = match std::fs::read_dir(dir) {
+        Ok(listed) => listed,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Supply::Mains,
+        Err(_) => return Supply::Unknown,
+    };
+    // None: it has no such file.
+    let read = |p: &Path, name: &str| match std::fs::read_to_string(p.join(name)) {
+        Ok(text) => Ok(Some(text.trim().to_string())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    };
+    let (mut battery, mut drains, mut mains) = (false, false, false);
+    let mut look = |p: &Path| -> std::io::Result<()> {
+        if read(p, "scope")?.as_deref() == Some("Device") {
+            return Ok(());
+        }
+        match read(p, "type")?.as_deref() {
+            // An empty slot is none.
+            Some("Battery") if read(p, "present")?.as_deref() == Some("0") => {}
+            Some("Battery") => {
+                battery = true;
+                drains |= read(p, "status")?.as_deref() == Some("Discharging");
+            }
+            Some("UPS") => drains = true,
+            Some(kind) if kind == "Mains" || kind.starts_with("USB") => mains |= matches!(read(p, "online")?.as_deref(), Some("1" | "2")),
+            Some(_) => {}
+            None => return Err(std::io::ErrorKind::NotFound.into()),
+        }
+        Ok(())
+    };
+    for entry in listed {
+        if entry.and_then(|e| look(&e.path())).is_err() {
+            return Supply::Unknown;
+        }
+    }
+    if drains || (battery && !mains) { Supply::Battery } else { Supply::Mains }
+}
+
+/// Programs that hold off sleep for as long as they run. Each runs a `cat` that reads from
+/// Beacon: it ends when Beacon does, however that ends, and `timeout` ends it when Beacon hangs.
+#[cfg(any(target_os = "linux", test))]
+struct Inhibitors(Vec<tokio::process::Child>);
+
+#[cfg(any(target_os = "linux", test))]
+impl crate::idle::Held for Inhibitors {
+    /// One is enough: which of them this computer listens to depends on its desktop.
+    fn holds(&mut self) -> bool {
+        self.0.iter_mut().any(|c| matches!(c.try_wait(), Ok(None)))
+    }
+}
+
+/// The ways to hold off sleep that this computer has: systemd's, and GNOME's own.
+#[cfg(target_os = "linux")]
+fn inhibitors() -> Vec<tokio::process::Command> {
+    const WHY: &str = "An agent is working";
+    let mut found = vec![];
+    if Path::new("/run/systemd/system").is_dir() {
+        found.extend(crate::tools::async_command("systemd-inhibit").map(|mut c| {
+            c.args(["--what=idle", "--mode=block", concat!("--who=", crate::beacon_name!())]).arg(format!("--why={WHY}"));
+            c
+        }));
+    }
+    found.extend(crate::tools::async_command("gnome-session-inhibit").map(|mut c| {
+        c.args(["--inhibit", "suspend", "--reason", WHY]);
+        c
+    }));
+    found
+}
+
+#[cfg(target_os = "linux")]
+pub fn can_hold_awake() -> bool {
+    !inhibitors().is_empty()
+}
+
+#[cfg(target_os = "linux")]
+pub fn hold_awake() -> Option<Box<dyn crate::idle::Held>> {
+    let (timeout, cat) = (crate::tools::program(Path::new("timeout"))?, crate::tools::program(Path::new("cat"))?);
+    let lease = crate::awake::LEASE.as_secs().to_string();
+    inhibit(inhibitors(), &[&timeout, Path::new(&lease), &cat])
+}
+
+/// Starts each of `programs` around the command `held`. Needs the runtime, also from a thread for
+/// what blocks. It takes care of the ones that ended.
+#[cfg(any(target_os = "linux", test))]
+fn inhibit(programs: Vec<tokio::process::Command>, held: &[&Path]) -> Option<Box<dyn crate::idle::Held>> {
+    use std::process::Stdio;
+    let start = |mut c: tokio::process::Command| c.args(held).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).spawn().ok();
+    let started: Vec<_> = programs.into_iter().filter_map(start).collect();
+    (!started.is_empty()).then(|| Box::new(Inhibitors(started)) as Box<dyn crate::idle::Held>)
+}
+
+#[cfg(target_os = "linux")]
+pub fn load() -> crate::load::Sample {
+    let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
+    crate::load::linux(&read("/proc/loadavg"), &read("/proc/meminfo"), crate::load::processors())
+}
+
 // MARK: Stopping
 
 /// The signals that ask this program to stop: SIGINT and SIGTERM.
@@ -1394,6 +1573,92 @@ impl StopSignal {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn a_computer_without_a_battery_runs_on_mains_and_one_in_doubt_on_its_battery() {
+        use crate::idle::Supply::{Battery, Mains, Unknown};
+        let dir = std::env::temp_dir().join(format!("relay-supply-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(supply_in(&dir), Mains, "no such list");
+        let put = |name: &str, files: &[(&str, &str)]| {
+            std::fs::create_dir_all(dir.join(name)).unwrap();
+            files.iter().for_each(|(file, text)| std::fs::write(dir.join(name).join(file), format!("{text}\n")).unwrap());
+        };
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(supply_in(&dir), Mains);
+        put("hidpp_battery_0", &[("type", "Battery"), ("scope", "Device")]);
+        put("BAT1", &[("type", "Battery"), ("present", "0")]);
+        assert_eq!(supply_in(&dir), Mains, "a mouse and an empty slot");
+        put("BAT0", &[("type", "Battery"), ("present", "1")]);
+        assert_eq!(supply_in(&dir), Battery);
+        put("AC", &[("type", "Mains"), ("online", "0")]);
+        assert_eq!(supply_in(&dir), Battery);
+        put("ucsi-source-psy-1", &[("type", "USB"), ("online", "1")]);
+        assert_eq!(supply_in(&dir), Mains);
+        // Whatever is listed first, a source that is online never hides these.
+        put("BAT0", &[("status", "Discharging")]);
+        assert_eq!(supply_in(&dir), Battery, "the source gives too little");
+        put("BAT0", &[("status", "Charging")]);
+        assert_eq!(supply_in(&dir), Mains);
+        put("ups", &[("type", "UPS")]);
+        assert_eq!(supply_in(&dir), Battery);
+        std::fs::remove_dir_all(dir.join("ups")).unwrap();
+        put("odd", &[]);
+        assert_eq!(supply_in(&dir), Unknown, "of no type");
+        // A folder can't be read as a file.
+        for file in ["scope", "type", "online"] {
+            std::fs::remove_dir_all(dir.join("odd")).unwrap();
+            put("odd", &[("type", "Mains")]);
+            let _ = std::fs::remove_file(dir.join("odd").join(file));
+            std::fs::create_dir(dir.join("odd").join(file)).unwrap();
+            assert_eq!(supply_in(&dir), Unknown, "{file}");
+        }
+        std::fs::remove_dir_all(dir.join("BAT0")).unwrap();
+        assert_eq!(supply_in(&dir), Unknown, "without a battery too");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A stand-in for `systemd-inhibit` that notes when it and what it runs come and go.
+    #[tokio::test]
+    async fn an_inhibitor_ends_when_it_is_let_go_and_when_beacon_is_gone() {
+        use crate::{idle::Held, util::testing::write_program};
+        let dir = std::env::temp_dir().join(format!("relay-inhibit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (stand_in, held_open, log) = (dir.join("inhibit"), dir.join("cat"), dir.join("log"));
+        write_program(&stand_in, "#!/bin/sh\n\"$@\"\nexit 0\n");
+        // What it runs ends by its input alone, also when the inhibitor itself is killed.
+        write_program(&held_open, &format!("#!/bin/sh\necho start >> '{0}'\n/bin/cat\necho end >> '{0}'\n", log.display()));
+        let said = |what: &str| std::fs::read_to_string(&log).unwrap_or_default().matches(what).count();
+        let until = async |what: &str, n: usize| {
+            for _ in 0..500 {
+                if said(what) == n {
+                    return true;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            false
+        };
+        let command = || crate::tools::async_command(&stand_in).unwrap();
+        let (first, runs) = (command(), held_open.clone());
+        // As the relay does: not on Beacon's thread.
+        let mut held = tokio::task::spawn_blocking(move || inhibit(vec![first], &[&runs])).await.unwrap().unwrap();
+        assert!(until("start", 1).await);
+        assert!(held.holds() && said("end") == 0);
+        drop(held);
+        assert!(until("end", 1).await, "let go");
+        // Beacon is gone without a word: only its end of the pipe closes.
+        let mut children = Inhibitors(vec![{
+            let mut c = command();
+            c.arg(&held_open).stdin(std::process::Stdio::piped()).spawn().unwrap()
+        }]);
+        assert!(until("start", 2).await && children.holds());
+        drop(children.0[0].stdin.take());
+        assert!(until("end", 2).await);
+        children.0[0].wait().await.unwrap();
+        assert!(!children.holds());
+        assert!(inhibit(vec![crate::tools::async_command(dir.join("missing")).unwrap()], &[]).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// What the macOS kernel gives for a process: the count, the path, NULs up to a multiple
     /// of 8 bytes, the arguments, then the environment.

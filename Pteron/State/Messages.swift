@@ -1,4 +1,5 @@
 import Foundation
+import GlanceModel
 import RexKit
 
 /// The messages the app says in more than one place, each worded once. A computer is named by
@@ -36,6 +37,9 @@ enum Messages {
     /// It left, and the connection dropped before the answer: it may have run.
     static let sentUnknown = "The connection dropped while sending. Check the pane before trying again."
 
+    /// Compose's line over a reply from a notification of which nobody knows whether it arrived.
+    static let maybeInPane = "This may already be in the pane. Check before sending."
+
     /// A long message's first part arrived and the rest was dropped or refused, its Return with it.
     static let sentPartly = "Only part of the message was sent. Check the pane before trying again."
 
@@ -60,6 +64,13 @@ enum Messages {
     /// Jump to Waiting or Next Agent with nowhere to go.
     static let noNextAgent = "No agent is waiting, and nothing new has finished."
 
+    /// Replies from notifications whose pane is gone.
+    static func replyPaneClosed(_ count: Int, unsure: Bool) -> String {
+        let what = count == 1 ? "Your reply" : "Your replies"
+        return "\(what) \(unsure ? "may not have been" : count == 1 ? "wasn't" : "weren't") sent. \(count == 1 ? "Its pane is" : "Their panes are") closed."
+    }
+    /// Text meant for one agent, and Compose holds a message for another in that pane.
+    static let composeForAnother = "Compose holds a message for another agent. Send it or clear it first."
     /// Enter or Interrupt from an agent's row: the row's report is no longer the pane's.
     static let agentMovedOn = "Not sent. The agent has moved on."
     /// The same, right after another one for the same wait or turn.
@@ -67,6 +78,21 @@ enum Messages {
     static func notReached(_ name: String) -> String { "Not sent. Can't reach \(name)." }
     /// It left and no answer came.
     static let unconfirmed = "Couldn't confirm. Check the pane."
+
+    // MARK: Keep Awake
+
+    static func keepAwakeOn(_ name: String) -> String {
+        "\(capitalized(name)) stays awake while an agent works and it is plugged in. Closing a laptop's lid still puts it to sleep."
+    }
+    /// How the switch was turned: what to say, if anything.
+    static func keepAwake(_ change: ComputerReadings.Change, on: Bool, computer name: String) -> String? {
+        switch change {
+        case .done: on ? keepAwakeOn(name) : nil
+        case .failed: "Couldn't change Keep Awake on \(name). Try again."
+        case .unavailable: "Keep Awake isn't available on \(name) now."
+        case .unknown: "Couldn't confirm the change on \(name). Check Keep Awake there again."
+        }
+    }
 
     // MARK: Files
 
@@ -76,6 +102,8 @@ enum Messages {
     static let diagnosticsNotWritten = "Couldn't write the diagnostics file. Free up some space on this \(DeviceWord.current), then try again."
     /// The drafts in Compose couldn't be written: this device is out of room.
     static let draftsNotSaved = "Couldn't save your drafts. Free up some space on this \(DeviceWord.current)."
+    /// The same for the list of messages sent before.
+    static let messagesNotSaved = "Couldn't save your recent messages. Free up some space on this \(DeviceWord.current)."
     static let downloadFailed = "Couldn't download that file. Try again."
 
     /// Mark Up Page: the page loaded, or went on to another address, as its picture was taken.
@@ -164,6 +192,26 @@ enum Messages {
 
     /// A palette pick that couldn't leave this iPhone.
     static func didNotRun(_ title: String, computer name: String) -> String { "Didn't run \(title). \(notSent(name))" }
+
+    // MARK: An action from a control, a widget or a shortcut (`RunActionModel`)
+
+    /// Nothing was sent.
+    static func actionUnreached(_ title: String, computer name: String) -> String { "\(title) didn't run. \(capitalized(name)) can't be reached." }
+    static func actionRan(_ title: String, computer name: String) -> String { "\(title) ran on \(name)." }
+    static func actionUnknown(_ title: String) -> String { "The connection dropped. \(title) may have run." }
+    static func actionGone(_ title: String, computer name: String) -> String { "\(title) isn't on \(name) any more." }
+    static let actionComputerGone = "That computer isn't in \(Brand.appName) any more."
+    static func actionNeedsDetails(_ title: String) -> String { "\(title) needs details this \(DeviceWord.current) can't fill in." }
+    /// The control still has the name the action had before.
+    static func actionRenamed(_ old: String, computer name: String) -> String { "This was called \(old). It has changed on \(name)." }
+    /// Between the card and its Run.
+    static func actionChanged(computer name: String) -> String { "Rex's settings on \(name) just changed. Check the action, then run it." }
+    /// Run was tapped, and the app stopped being active before it was sent.
+    static let actionLeft = "It didn't run, because you left the app first."
+    static let actionPartly = "Part of it may have run. If it works on a pane, open that pane and run it from the command palette."
+    static let actionSkipped = "Some of its steps are for the app and were left out."
+    /// Something is open that the card can't put away.
+    static func actionWaits(_ title: String) -> String { "Close this to run \(title)." }
 
     // Why an agent waits is worded once, for the app, the widgets and the watch alike:
     // `WatchScreen.words(why:)` and `WatchScreen.sentence(_:why:)` in GlanceModel.

@@ -148,6 +148,11 @@ final class GhosttyTerminalView: UIView {
     var covered = false {
         didSet { if covered != oldValue { updateVisibility() } }
     }
+    /// The app is locked (`AppLock`): no key, text or paste is taken. Drawing goes on, so the
+    /// pane is there at once when the lock's cover goes.
+    var locked = false
+    /// Nothing typed or pasted is this pane's.
+    var takesNothing: Bool { covered || locked }
 
     /// Drawables per pane's layer. Benchmark builds take `-drawables 2` to compare.
     nonisolated static let drawableCount: Int = {
@@ -223,6 +228,11 @@ final class GhosttyTerminalView: UIView {
                                                name: UIAccessibility.darkerSystemColorsStatusDidChangeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(inputModeChanged),
                                                name: UITextInputMode.currentInputModeDidChangeNotification, object: nil)
+        // The window moved to a display of another scale: the view stays in it, so
+        // `didMoveToWindow` doesn't run.
+        registerForTraitChanges([UITraitDisplayScale.self]) { (view: GhosttyTerminalView, _) in
+            if view.window != nil { view.follow(scale: view.traitCollection.displayScale) }
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -456,13 +466,20 @@ final class GhosttyTerminalView: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if let scale = window?.screen.scale, scale != displayScale {
-            displayScale = scale
-            metalView.metalLayer.contentsScale = scale
-            reloadAtlas()
-            updateDrawable()
-        }
+        if let scale = window?.screen.scale { follow(scale: scale) }
         updateVisibility()
+    }
+
+    /// Draws at the pixels of the display it is on now: the glyphs, the layer and its drawables.
+    /// A cell is whole pixels, so its size in points can change, and the host fits the grid again.
+    private func follow(scale: CGFloat) {
+        guard scale > 0, scale != displayScale else { return }
+        let cell = cellSize
+        displayScale = scale
+        metalView.metalLayer.contentsScale = scale
+        reloadAtlas()
+        updateDrawable()
+        if cellSize != cell { engineDelegate?.engineCellSizeChanged() }
     }
 
     @objc private func appDidBackground() {

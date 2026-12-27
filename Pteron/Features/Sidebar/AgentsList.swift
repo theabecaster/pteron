@@ -129,6 +129,13 @@ struct AgentRow: View, Equatable {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            if key.state == "done" {
+                LastAnswerMenuItem(server: server, sessionID: key.sessionID, block: key.blockID) {
+                    model.answers.open(server, session: key.sessionID, block: key.blockID)
+                }
+            }
+        }
         .onKeyPress(.return) {
             Self.open(server, key, model, actions)
             return .handled

@@ -228,6 +228,19 @@ public enum ActionGuard {
     }
 }
 
+/// Decides whether a reply from a finished agent's notification may be typed. Its own rule, so
+/// that neither it nor `ActionGuard` loosens the other. Pure.
+public enum ReplyGuard {
+    /// True only while the pane's top record is the result the notification showed: finished or
+    /// failed, the same record and words, in the very same report. A target that names no report
+    /// is refused: an agent can finish with the same words twice.
+    public static func allows(_ target: WatchAction.Target, current: ActionGuard.Current?) -> Bool {
+        guard let current, current.state == "done" || current.state == "error" else { return false }
+        guard let at = target.at, !at.isEmpty, current.at == at, current.record == target.record else { return false }
+        return !target.fp.isEmpty && current.fingerprint == target.fp
+    }
+}
+
 /// What the watch holds for one agent's actions: nothing, an action on its way, or how the last
 /// one ended. Pure; `WatchActions` keeps one per agent.
 public struct WatchActionState: Equatable, Sendable {

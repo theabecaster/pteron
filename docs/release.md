@@ -155,15 +155,17 @@ What the archive holds:
   public `os_sync_wait_on_address` calls (iOS 17.4). `check-symbols.sh` guards it.
 - Third-party licence notices ship in the bundle as `Acknowledgements.txt`.
 
-The app embeds one extension, `PteronWidgets.appex` (the widgets and the controls;
-[glance.md](glance.md)), with its own App ID, `dev.abrahamgonzalez.rexduo.widgets`. The build
-number given on the command line applies to the extension too, which App Store Connect requires
-to match the app's.
+The app embeds two extensions, each with its own App ID: `PteronWidgets.appex` (the widgets and the
+controls; [glance.md](glance.md)), `dev.abrahamgonzalez.rexduo.widgets`, and `PteronShare.appex`
+(the share sheet; [architecture.md](architecture.md), Share to Pteron),
+`dev.abrahamgonzalez.rexduo.share`. The build number given on the command line applies to the
+extensions too, which App Store Connect requires to match the app's.
 
-Both App IDs carry the App Group `group.dev.abrahamgonzalez.rexduo`, where the app writes the
-snapshot the widgets read, and the extension's also carries Data Protection (Complete), which
+The three App IDs carry the App Group `group.dev.abrahamgonzalez.rexduo`, where the app writes the
+snapshot the widgets read and the share sheet leaves its items, and the widgets' also carries Data Protection (Complete), which
 hides what the widgets mark as private while the phone is locked. The entitlements files ask for
-them (`Pteron/Pteron.entitlements`, `PteronWidgets/PteronWidgets.entitlements`). With automatic
+them (`Pteron/Pteron.entitlements`, `PteronWidgets/PteronWidgets.entitlements`,
+`PteronShare/PteronShare.entitlements`). With automatic
 signing and `-allowProvisioningUpdates`, Xcode registers the App IDs and the group, turns the
 capabilities on and makes new profiles at the next device build or archive, if the signing
 account may edit identifiers. Otherwise register the identifiers in the developer portal first.
@@ -212,10 +214,11 @@ https://testflight.apple.com/join/zf8heFAX. A store release needs, beyond a Test
 
 - **Privacy manifests.** Each target carries its own `PrivacyInfo.xcprivacy`, picked up from its
   folder by project.yml and copied to its bundle's root: `Pteron/Resources/`, `PteronWidgets/`,
+  `PteronShare/` (file facts only, as it reads the size of what is shared),
   `PteronWatch/` and `PteronWatchWidgets/`. The app's declares the required-reason APIs it uses
   (user defaults, file timestamps, system boot time, disk space) and the data the push gateway
   keeps (a device id and the computers' names, for app functionality, linked (the gateway keeps them under the
-  phone's device id), not tracking; the App Privacy answers in App Store Connect match). The extensions and the watch app declare none: their Release code uses none of
+  phone's device id), not tracking; the App Privacy answers in App Store Connect match). The widgets and the watch app declare none: their Release code uses none of
   those APIs (the watch's `UserDefaults` reads are Debug only) and collects nothing.
   - Code that starts using an API on Apple's required-reason list (in any target, RexKit,
     RexGlance or the Ghostty framework) adds its category and reason to that target's manifest.

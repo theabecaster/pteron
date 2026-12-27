@@ -114,6 +114,24 @@ final class FitTenureHostTests: XCTestCase {
         p.host.controlCameBack()
     }
 
+    // MARK: A display of another scale
+
+    /// A cell is whole pixels, so it has another size in points there: the pane claims the grid
+    /// that fits it, once.
+    func testADisplayOfAnotherScaleFitsTheGridAgain() throws {
+        let p = try pane()
+        let cell = p.host.term.cellSize, before = resizes(p)
+        window.traitOverrides.displayScale = p.host.term.displayScale == 2 ? 3 : 2
+        XCTAssertTrue(eventually { p.host.term.cellSize != cell })
+        XCTAssertTrue(eventually { self.resizes(p) == before + 1 }, "one resize")
+        let wanted = try XCTUnwrap(p.host.claimWanted)
+        let fits = TerminalLayout.fitGrid(in: p.host.bounds.size, cell: p.host.term.cellSize)
+        XCTAssertEqual(wanted.cols, fits.cols)
+        XCTAssertEqual(wanted.rows, fits.rows)
+        pause(0.3)
+        XCTAssertEqual(resizes(p), before + 1)
+    }
+
     // MARK: The owner's report
 
     func testAPaneThatPassedToTheMacWhenThePhonesClientEndedIsTakenBackWithNoChip() throws {

@@ -11,8 +11,9 @@ import UIKit
 /// report from the hand-back, before the key bar was back above the keys.
 @MainActor
 final class PadHold {
-    /// The root's keyboard pad, and under `-simulateDuo` the simulated keyboard's height.
-    enum Channel: Hashable { case pad, sim }
+    /// The root's keyboard pad, the part of it Compose's card takes, and under `-simulateDuo` the
+    /// simulated keyboard's height.
+    enum Channel: Hashable { case pad, card, sim }
 
     /// The hold ended: views that kept a value read the live one again.
     static let ended = Notification.Name("GoToPadHold.ended")
@@ -88,7 +89,12 @@ final class GoToCenter {
     unowned let model: AppModel
     /// The panes' hosts, for the keyboard and for actions on the target pane. Set by `RootView`.
     weak var pool: TerminalHostPool? {
-        didSet { pool?.onOwedSettled = { [weak self] in self?.padHold.release() } }
+        didSet {
+            pool?.onOwedSettled = { [weak self] in self?.padHold.release() }
+            // A launch that starts locked made the cover before the pool.
+            pool?.setLocked(model.lock.state == .locked)
+            pool?.setKeyBarsHidden(model.lock.hides)
+        }
     }
     let padHold = PadHold()
     /// Where the tab's title bar ends on screen (global), while it shows: the panel opens 8 pt
@@ -188,6 +194,7 @@ final class GoToCenter {
         if let owed { pool?.owe(owed.key, quiet: owed.quiet) }
         record = nil
         model.goTo = nil
+        returnCard()
         // After the hand-back: a find field that has the keyboard again keeps its hold.
         FitHoldDeferral.set(false, in: window)
         // An owed keyboard ends the hold once a pane takes it, or it runs out.
@@ -217,9 +224,7 @@ final class GoToCenter {
                           blockID: Self.activeBlock(cur.window, focused: model.focusedPane))
     }
 
-    static func keyWindow() -> UIWindow? {
-        UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
-    }
+    static func keyWindow() -> UIWindow? { ScreenInspector.keyWindow }
 
     // MARK: Running a row
 
@@ -343,24 +348,45 @@ final class GoToCenter {
                                 skipped: { n in if n > 0 { Notice.shared.show("Ran \(title). Some steps run only in the Rex app.", style: .neutral) } })
             return
         }
-        guard server.control.state == .connected else {
-            Notice.shared.show(Messages.didNotRun(title, computer: server.config.name))
-            return
-        }
-        let id = origins.started(server: serverID, serial: server.connectionSerial, action: name, title: title, at: Date())
-        showRunning(id, title: title)
-        Task { [weak self] in
-            do {
-                let queued = try await server.runAction(name: name, args: args)
-                self?.performQueued(queued, title: title)
-            } catch let e as RexError where e.neverSent {
-                Notice.shared.show(Messages.didNotRun(title, computer: server.config.name))
-            } catch let e as RexError where e.code != "client" {
-                Notice.shared.show(Messages.couldNot("run \(title)", e, computer: server.config.name))
-            } catch {
-                // Sent, and the answer was lost: nobody knows whether it ran.
+        Task {
+            switch await runAlone(name, args: args, title: title, on: server, showing: true) {
+            case .ran(let queued): performQueued(queued, title: title)
+            case .notSent: Notice.shared.show(Messages.didNotRun(title, computer: server.config.name))
+            case .failed(let why): Notice.shared.show(why)
+            // Nobody knows whether it ran.
+            case .unknown: break
             }
-            self?.runEnded(id)
+        }
+    }
+
+    /// How a run with no pane ended.
+    enum RunEnd {
+        /// With the client actions it asked for.
+        case ran([JSONObject])
+        /// It never left this phone.
+        case notSent
+        /// The computer answered with an error, in the app's words. Part of it may have run.
+        case failed(String)
+        /// It left, and its answer was lost.
+        case unknown
+    }
+
+    /// Runs a configuration file's action on `server` alone, once. A question it asks shows in the
+    /// palette. `showing`: with the running notice; without, a card of its own shows the run.
+    func runAlone(_ name: String, args: JSONObject? = nil, title: String, on server: ServerConnection, showing: Bool) async -> RunEnd {
+        guard server.control.state == .connected else { return .notSent }
+        let id = origins.started(server: server.id, serial: server.connectionSerial, action: name, title: title, at: Date(),
+                                 window: showing ? PaletteOrigins.window : PaletteOrigins.cardWindow)
+        if showing { showRunning(id, title: title) }
+        defer { runEnded(id) }
+        do {
+            return .ran(try await server.runAction(name: name, args: args))
+        } catch let e as RexError where e.neverSent {
+            return .notSent
+        } catch let e as RexError where e.code != "client" {
+            return .failed(Messages.couldNot("run \(title)", e, computer: server.config.name))
+        } catch {
+            return .unknown
         }
     }
 
@@ -447,9 +473,22 @@ final class GoToCenter {
     }
 
     private func show(_ p: PalettePrompt) {
+        // The palette's field needs the keyboard, which a card over it would keep.
+        if let card = model.runAction, !card.aside {
+            card.stepAside { [weak self] in
+                guard let self, self.queue.shown?.callID == p.callID else { return }
+                self.show(p)
+            }
+            return
+        }
         // The question replaces the running notice.
         pauseRunning()
         open(.anything, target: model.goTo?.target ?? currentTarget(), prompt: p)
+    }
+
+    /// The card that made room for a question comes back.
+    private func returnCard() {
+        if model.runAction?.aside == true { model.runAction?.aside = false }
     }
 
     /// The prompt on screen was answered or ended: the next one waiting shows, else the
@@ -464,6 +503,9 @@ final class GoToCenter {
         } else if model.goTo?.prompt?.callID == callID {
             close()
             resumeRunning()
+        } else if model.goTo?.prompt == nil {
+            // It ended before the palette was up.
+            returnCard()
         }
     }
 
@@ -494,6 +536,8 @@ final class GoToCenter {
         guard !gone.isEmpty else { return }
         if let shown = model.goTo?.prompt, gone.contains(where: { $0.callID == shown.callID }) {
             if let next = queue.advance(now: Date()) { show(next) } else { close() }
+        } else if queue.shown == nil {
+            returnCard()
         }
         armPromptTimer()
     }

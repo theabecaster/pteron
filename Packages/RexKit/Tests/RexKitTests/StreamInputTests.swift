@@ -525,6 +525,24 @@ final class StreamInputTests: XCTestCase {
         link.release()
     }
 
+    /// A reply waits for what was typed in its pane, a limited time, and not for another pane's.
+    func testSettleWaitsForThePanesInputUpToItsLimit() async {
+        let link = FakeLink()
+        let (s, _) = stream(link)
+        let activity = s.control.inputActivity
+        link.held = [Self.write]
+        s.send(text: "a")
+        XCTAssertTrue(activity.busy(in: s.blockID) && !activity.busy(in: "another"))
+        await activity.settle("another", within: .seconds(60))
+        await activity.settle(s.blockID, within: .milliseconds(20))
+        XCTAssertTrue(activity.busy(in: s.blockID), "the limit ends the wait")
+        let waiter = Task { @MainActor in await activity.settle(s.blockID, within: .seconds(60)) }
+        _ = await eventually { link.waitingCount == 1 }
+        link.release()
+        await waiter.value
+        XCTAssertFalse(activity.busy(in: s.blockID))
+    }
+
     func testStopDropsQueuedInputFromPending() async {
         let link = FakeLink(connected: false)
         let (s, _) = stream(link)
@@ -808,6 +826,26 @@ final class StreamInputTests: XCTestCase {
         XCTAssertEqual(link.inputTrace, ["w:a", "w:b", "w:\u{1b}[I", "w:\u{1b}[<0;1;1Mc"])
         XCTAssertEqual(left, 1)
         XCTAssertEqual(notices, [])
+    }
+
+    /// Every key, click and one-off text counts as typed in the pane; the focus the terminal
+    /// reports by itself does not.
+    func testAFocusReportIsNotTyping() async {
+        let (s, _) = stream(FakeLink())
+        let activity = s.control.inputActivity
+        func count(_ send: () -> Void) -> Int {
+            let before = activity.typed(in: s.blockID)
+            send()
+            return activity.typed(in: s.blockID) - before
+        }
+        for focus in ["\u{1b}[I", "\u{1b}[O"] {
+            XCTAssertEqual(count { s.send(report: Array(focus.utf8)) }, 0)
+            XCTAssertEqual(count { s.send(report: Array(focus.utf8), left: {}) }, 0)
+        }
+        XCTAssertEqual(count { s.send(report: Array("\u{1b}[<0;1;1M".utf8)) }, 1)
+        XCTAssertEqual(count { s.send(report: Array("\u{1b}[<0;1;1M".utf8), left: {}) }, 1)
+        XCTAssertEqual(count { s.send(text: "x") }, 1)
+        XCTAssertEqual(count { s.sendOnce(text: "x") { _ in } }, 1)
     }
 
     func testAReportOfItsOwnIsDroppedBehindTheFence() async {
