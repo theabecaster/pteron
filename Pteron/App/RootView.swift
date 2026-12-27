@@ -39,7 +39,7 @@ struct RootView: View {
     /// Whether the tab on screen would be in book mode with the sidebar collapsed. Nil with no tab.
     @State private var bookFits: Bool?
     /// Keeps each pane's terminal alive while a fold or unfold rebuilds the layout.
-    @State private var hostPool = TerminalHostPool()
+    @State private var hostPool: TerminalHostPool
     /// Where the resize handles reach over the panes (`HandleStrips`).
     @State private var handleStrips = HandleStrips()
     /// Tab mode's rename alert and close confirmations, which the sidebar's list shows itself.
@@ -61,7 +61,9 @@ struct RootView: View {
 
     /// `launchHold`: a cold launch's first window, with a tab to show (`AppModel.launchHold`). A
     /// narrow window's drawer starts closed, decided here so the first frame already has it.
-    init(launchHold: Bool = false) {
+    /// `composeSlots`: the panes' drafts, which `AppModel` keeps.
+    init(launchHold: Bool = false, composeSlots: ComposeSlots = ComposeSlots()) {
+        _hostPool = State(initialValue: TerminalHostPool(composeSlots: composeSlots))
         _sidebar = State(initialValue: SidebarState(launchHold: launchHold))
     }
 
@@ -413,6 +415,7 @@ struct RootView: View {
     private func connectPalette() {
         let center = model.palette
         center.pool = hostPool
+        model.compose.pool = hostPool
         center.padHold.apply[.pad] = { pad in if keyboardPad != pad { keyboardPad = pad } }
         #if DEBUG
         center.padHold.apply[.sim] = { h in if simKeyboard != h { simKeyboard = h } }

@@ -15,6 +15,7 @@ extension TerminalHost {
         card.onSend = { [weak self] in self?.sendCompose() }
         card.onClose = { [weak self] in self?.closeCompose() }
         card.onChange = { [weak self] text in self?.composeSlot.text = text }
+        composeSlot.shown = { [weak self] in self?.showDraft() }
         card.takesModifiedKey = { [weak self] text in self?.keyBar.typedInCompose(text) ?? false }
         card.attachMenu = { [weak self] in self?.files?.menu() ?? UIMenu() }
         keyBar.onCompose = { [weak self] in self?.toggleCompose() }
@@ -35,14 +36,6 @@ extension TerminalHost {
         // What was typed and dropped is not on the program's line: the keyboard's shadow of that
         // line must not delete for it.
         stream.onInputDropped = { [weak self] in self?.term.sentInputDropped() }
-        // A message dropped by the fence soon after it was sent comes back into an empty field.
-        // A stream with no notice of its own for the fence says it as any other (`onActionFailed`).
-        let say = stream.onFenceNotice
-        stream.onFenceNotice = { [weak self] notice in
-            guard let self else { return }
-            self.composeInputDropped()
-            if let say { say(notice) } else { self.stream.onActionFailed?(notice) }
-        }
     }
 
     /// Compose's field has the keyboard.
@@ -50,10 +43,45 @@ extension TerminalHost {
 
     /// The slot changed (a new host takes a pane's slot): the bar shows it as it is.
     func applyComposeSlot() {
-        keyBar.compose.show(text: composeSlot.text)
+        showDraft()
         if composeSlot.open { keyBar.compose.placeholder = composePlaceholder() }
         keyBar.composeOpen = composeSlot.open
         term.composeOpen = composeSlot.open
+    }
+
+    /// The draft as the slot has it. While the person types, the field has it already.
+    private func showDraft() {
+        keyBar.compose.show(text: composeSlot.text)
+    }
+
+    /// Adds to the end of the message (`ComposeIntake`), in place: undo goes on, and what an
+    /// input method was composing is kept as it stands. The cursor goes to the end.
+    func composeAppend(_ suffix: String) {
+        guard !suffix.isEmpty else { return }
+        let field = keyBar.compose.field
+        if field.markedTextRange != nil { field.unmarkText() }
+        let whole = field.text + suffix
+        if let end = field.textRange(from: field.endOfDocument, to: field.endOfDocument) { field.replace(end, withText: suffix) }
+        // The text is what counts, should the field have made something else of it.
+        if field.text != whole { field.text = whole }
+        field.selectedRange = NSRange(location: (whole as NSString).length, length: 0)
+        field.scrollRangeToVisible(field.selectedRange)
+        keyBar.compose.textViewDidChange(field)
+    }
+
+    /// Compose is open with its field in the keyboard, whether or not the keyboard was up. False
+    /// where the pane can't take the keyboard now: compose is open all the same, and its field
+    /// has the keyboard when the pane does.
+    func showCompose() -> Bool {
+        onFocus?()
+        if !composeSlot.open {
+            composeSlot.open = true
+            applyComposeSlot()
+            keyBar.layoutIfNeeded()
+        }
+        guard window != nil, isActive, !covered else { return false }
+        showKeyboard()
+        return true
     }
 
     /// ✎.
@@ -64,6 +92,7 @@ extension TerminalHost {
     /// Opens compose for this pane and gives its field the keyboard.
     func openCompose() {
         guard !covered, !composeSlot.open else { return }
+        composeSlot.takeUnsent()
         composeSlot.open = true
         applyComposeSlot()
         keyBar.layoutIfNeeded()
@@ -132,23 +161,26 @@ extension TerminalHost {
         let field = keyBar.compose.field
         // An input method's composition is part of the message as it stands.
         if field.markedTextRange != nil { field.unmarkText() }
-        let text: String = field.text
-        guard !text.isEmpty, !covered else { return }
+        composeSlot.text = field.text
+        let draft = composeSlot.draft, text = draft.text
+        guard !draft.isEmpty, !covered else { return }
         let deliver: @MainActor () -> Void = { [weak self] in
-            guard let self else { return }
+            // What was added while the question was up was not part of the answer.
+            guard let self, self.composeSlot.draft == draft else { return }
             let bytes = self.term.messageBytes(text)
             guard !bytes.isEmpty else { return }
-            // Behind the fence the message is held; if the fence drops it, it comes back.
-            if self.stream.isFenced {
-                self.lastComposeSend = (text, CACurrentMediaTime())
-                self.stream.whenCurrent { [weak self] in self?.lastComposeSend = nil }
-            }
-            self.composeWrite(bytes, [0x0d])
             self.keyBar.consumedModifiers()
-            // Cleared once it went: a message still waiting for its confirmation stays.
-            self.composeSlot.text = ""
-            self.keyBar.compose.show(text: "")
+            // Cleared as it goes: a message still waiting for its confirmation stays. Before the
+            // write, which may say at once that it dropped it.
+            let slot = self.composeSlot
+            slot.draft = ComposeDraft()
             self.closeCompose()
+            self.composeWrite(bytes, [0x0d]) { [weak self] delivery in
+                // The slot outlives the pane's view: the message is in it either way.
+                let back = slot.sendEnded(draft, delivery)
+                if back { self?.composeCameBack(in: slot) }
+            }
+            slot.takeUnsent()
         }
         guard term.pasteNeedsConfirmation(text) else { return deliver() }
         let answer: @MainActor (Bool) -> Void = { yes in if yes { deliver() } }
@@ -160,22 +192,13 @@ extension TerminalHost {
         }
     }
 
-    /// How soon after a send a dropped input puts the message back.
-    static let composeRestoreWindow: CFTimeInterval = 10
-
-    /// The stream dropped input (the fence's notice): a message sent behind the fence, which
-    /// hasn't come down since, never left. It comes back into compose's field if that is empty,
-    /// and compose opens again with it (the send closed it), so it is not lost.
-    func composeInputDropped() {
-        guard let last = lastComposeSend, CACurrentMediaTime() - last.at < Self.composeRestoreWindow else { return }
-        lastComposeSend = nil
-        guard composeSlot.text.isEmpty else { return }
-        composeSlot.text = last.text
-        keyBar.compose.show(text: last.text)
-        guard !composeSlot.open else { return }
+    /// A message that never left is the slot's draft again: compose opens with it (the send
+    /// closed it).
+    private func composeCameBack(in slot: ComposeSlot) {
+        guard slot === composeSlot, !slot.open else { return }
         if covered {
             // Open under the cover; the field takes the keyboard when the terminal next does.
-            composeSlot.open = true
+            slot.open = true
             applyComposeSlot()
         } else {
             openCompose()

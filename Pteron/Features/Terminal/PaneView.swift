@@ -265,9 +265,9 @@ final class TerminalHostPool {
     }
 
     @ObservationIgnored private var hosts: [Key: TerminalHost] = [:]
-    /// Each pane's compose, open or not, and its draft: kept while the app runs, whether or not
-    /// the pane's host is (`ComposeSlot`).
-    @ObservationIgnored let composeSlots = ComposeSlots()
+    /// Each pane's compose, open or not, and its draft, whether or not the pane has a host
+    /// (`ComposeIntake`'s).
+    @ObservationIgnored let composeSlots: ComposeSlots
     @ObservationIgnored private var containers: [Key: [Weak]] = [:]
     /// The parked panes, oldest first.
     @ObservationIgnored private(set) var parked: [Key] = []
@@ -294,7 +294,8 @@ final class TerminalHostPool {
     @ObservationIgnored private var backgroundedAt: CFTimeInterval?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
-    init() {
+    init(composeSlots: ComposeSlots = ComposeSlots()) {
+        self.composeSlots = composeSlots
         let center = NotificationCenter.default
         func observe(_ name: Notification.Name, _ body: @escaping @MainActor (TerminalHostPool) -> Void) {
             // Never removed: the pool lives as long as the app's root, and the closure holds it weakly.

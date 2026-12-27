@@ -518,6 +518,8 @@ final class AppModel {
     @ObservationIgnored let forward = PortForward()
     /// The fs blocks folder transfers make, one per transfer (`TreeBlocks`).
     @ObservationIgnored let treeBlocks = TreeBlocks()
+    /// The panes' drafts, and the one way for anything but typing to add to them.
+    @ObservationIgnored let compose = ComposeIntake()
     /// What a row of each machine's ports list does: open, copy its link, show its pane, stop.
     @ObservationIgnored private(set) lazy var ports = PortActions(model: self)
     /// Links that programs in a pane ask to open, each a short notice with Open.
