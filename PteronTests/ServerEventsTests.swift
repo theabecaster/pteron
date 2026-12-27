@@ -250,7 +250,7 @@ final class ServerEventsTests: XCTestCase {
     /// knows (`undoable_for_secs` from 33, where `undoable` is ignored without an error), and Undo Close asks the
     /// server for the newest one; below 20 neither is sent.
     func testClosesAreUndoableFromRevision20() async throws {
-        for revision in [13, 18, 19, 20, 24, 31, 32, 33, 46, 47] {
+        for revision in [13, 18, 19, 20, 24, 31, 32, 33, 46, 47, 69] {
             let rig = try await Rig(revision: revision)
             await rig.connect()
             for m in ["block.close", "session.close_window", "session.destroy"] { rig.fake.reply(m, [:]) }
@@ -359,7 +359,7 @@ final class ServerEventsTests: XCTestCase {
         var baseline: String?
         var baselineMethods: Set<String>?
         let cases: [(String, Int?, FakeRexServer.Reply?)] = [
-            ("13", 13, nil), ("0", nil, nil), ("16", 16, nil), ("18", 18, nil), ("19", 19, nil), ("24", 24, nil), ("31", 31, nil), ("40", 40, nil), ("47", 47, nil),
+            ("13", 13, nil), ("0", nil, nil), ("16", 16, nil), ("18", 18, nil), ("19", 19, nil), ("24", 24, nil), ("31", 31, nil), ("40", 40, nil), ("47", 47, nil), ("69", 69, nil),
             ("18 without the creator list", 18, .error(code: "method_not_found", status: 404)),
             ("0 answering not_found", nil, .error(code: "not_found", status: 404)),
         ]
@@ -410,7 +410,7 @@ final class ServerEventsTests: XCTestCase {
     /// Rex's file viewer is drawn as a terminal at every revision, by `ui` from 47 and by its
     /// flavor below, and no call to it names a terminal method in full, which it refuses.
     func testAFileViewerIsDrawnAndCalledByShortNames() async throws {
-        for (revision, ui) in [(24, nil), (31, nil), (40, nil), (47, ["terminal"])] as [(Int, [String]?)] {
+        for (revision, ui) in [(24, nil), (31, nil), (40, nil), (47, ["terminal"]), (69, ["terminal"])] as [(Int, [String]?)] {
             let rig = try await Rig(revision: revision)
             rig.setOther(Self.viewer(ui: ui))
             rig.setOther(["block_id": "block:o", "creator_name": "com.superlogical.onboarding",
@@ -1331,6 +1331,28 @@ final class ServerEventsTests: XCTestCase {
         _ = await eventually { rig.server.connectionSerial == 2 && rig.fake.count("block_creator.list") == 4 }
         XCTAssertEqual(rig.fake.count("block_creator.list"), 4)
         XCTAssertEqual(rig.server.capabilities.method("list_dir", creator: Self.terminal, host: "host-a"), .present)
+    }
+
+    /// From revision 43 one change comes as two events. The second also reaches a client with no
+    /// session, alone.
+    func testOneChangeOfTheCreatorsIsReadOnce() async throws {
+        let rig = try await Rig(revision: 69)
+        defer { rig.stop() }
+        await rig.connect()
+        rig.fake.forget()
+        rig.fake.send(session: "session:1", event: "creator_changed")
+        rig.fake.send(event: "plugins_changed", ["generation": 2])
+        rig.fake.send(event: "block_creators_changed", ["generation": 2])
+        let read = await eventually { rig.fake.count("block_creator.list") == 1 }
+        XCTAssertTrue(read)
+        await quiet()
+        XCTAssertEqual(rig.fake.count("block_creator.list"), 1)
+
+        rig.fake.send(event: "block_creators_changed", ["generation": 3])
+        let again = await eventually { rig.fake.count("block_creator.list") == 2 }
+        XCTAssertTrue(again)
+        await quiet()
+        XCTAssertEqual(Set(rig.fake.requests.map(\.method)), ["block_creator.list"], "nothing else is read")
     }
 
     func testCreatorsAreReadAgainWhenTheServerSaysTheyChanged() async throws {

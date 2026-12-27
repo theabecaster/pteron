@@ -1094,7 +1094,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             out.append(cmd)
         }
         var decided = Set<KeyChord>()
-        for b in keymap.bindings where b.chord.mods.contains(.cmd) && !decided.contains(b.chord) {
+        for b in keymap.bindings(in: stream.creator) where b.chord.mods.contains(.cmd) && !decided.contains(b.chord) {
             // The first binding on a key that the app can perform runs; one it can't falls through.
             guard let action = keymap.action(b) else { continue }
             decided.insert(b.chord)
@@ -1123,7 +1123,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         case "edit:paste": perform(.paste, press: nil)
         case "edit:selectAll": perform(.selectAll, press: nil)
         default:
-            guard let chord = KeyChord(spelling: payload), let (_, action) = keymap?.resolve([chord]) else { return }
+            guard let chord = KeyChord(spelling: payload), let (_, action) = keymap?.resolve([chord], in: stream.creator) else { return }
             perform(action, press: nil)
         }
     }
@@ -1141,7 +1141,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         }
         guard let keymap, !KeyInput.isModifierKey(key.keyCode) else { return false }
         let press = KeyInput.Press(key)
-        guard let (binding, action) = keymap.resolve(press: press) else { return false }
+        guard let (binding, action) = keymap.resolve(press: press, in: stream.creator) else { return false }
         perform(action, press: press)
         if KeyActions.repeats(binding.action) {
             keyRepeat.start(usage: key.keyCode.rawValue, timing: .command, while: { [weak self] in self?.mayRepeatKeys ?? false }) {
@@ -1157,7 +1157,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func keyBarShortcut(_ press: KeyInput.Press, isRepeat: Bool) -> Bool {
         // Under the board and the lock no shortcut is this pane's.
         guard !term.takesNothing else { return false }
-        guard let keymap, let (binding, action) = keymap.resolve(press: press) else { return false }
+        guard let keymap, let (binding, action) = keymap.resolve(press: press, in: stream.creator) else { return false }
         if !isRepeat || KeyActions.repeats(binding.action) { perform(action, press: press) }
         return true
     }

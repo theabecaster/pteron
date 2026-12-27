@@ -181,6 +181,7 @@ struct DroppedEventTests {
         #expect(recovery("keymap_changed") == .keymap)
         #expect(recovery("creator_changed", session: "s") == .creators)
         #expect(recovery("creator_changed") == .creators)
+        #expect(recovery("block_creators_changed") == .creators)
         for type in ["client_joined", "client_left", "client_changed"] { #expect(recovery(type) == .clients, "\(type)") }
     }
 

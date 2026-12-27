@@ -78,6 +78,21 @@ struct KeyBinding {
     let chord: KeyChord
     let action: String
     let args: JSONObject?
+    /// The creator whose panes the key is for (`block_type`); nil for every pane.
+    var blockType: String?
+
+    /// Whether a pane made by `creator` has this key. A pane with no creator named is a shell.
+    func applies(in creator: String) -> Bool {
+        guard let blockType else { return true }
+        return blockType == (creator.isEmpty ? BlockCall.terminalCreator : creator)
+    }
+
+    /// The creator in `creators` that an action is a method of (`com.superlogical.fs.rename`).
+    static func owner(of action: String, in creators: Set<String>) -> String? {
+        guard let dot = action.lastIndex(of: ".") else { return nil }
+        let name = String(action[..<dot])
+        return creators.contains(name) ? name : nil
+    }
 }
 
 /// What the app does for a Rex action name.
@@ -442,6 +457,14 @@ final class KeymapStore {
         didSet { if panes != oldValue { generation += 1 } }
     }
 
+    /// The creators the server lists (`ServerConnection.loadCreators`). Below revision 69 a binding
+    /// for one type of block isn't marked: its action's creator says whose it is.
+    @ObservationIgnored var creators: Set<String> = [] {
+        didSet { if creators != oldValue { apply(unmarked) } }
+    }
+    /// The bindings as last read, before `creators` marked them.
+    @ObservationIgnored private var unmarked: [KeyBinding] = []
+
     /// The configuration file's actions (`rex.action`), for the palette's rows. Read at open,
     /// never observed: a reload while the palette is open shows on its next rebuild.
     @ObservationIgnored private(set) var luaActions: [LuaAction] = []
@@ -461,36 +484,43 @@ final class KeymapStore {
         return name
     }
 
-    /// Bindings for a pressed key (its logical and physical spellings), in the order to try them.
-    func bindings(for chords: [KeyChord]) -> [KeyBinding] {
+    /// The bindings a pane made by `creator` has. A key bound for one type of block is another
+    /// pane's: there it goes to the next binding, or to the pane. With no pane, a shell's.
+    func bindings(in creator: String = BlockCall.terminalCreator) -> [KeyBinding] {
+        bindings.filter { $0.applies(in: creator) }
+    }
+
+    /// Bindings for a pressed key (its logical and physical spellings) in a pane made by
+    /// `creator`, in the order to try them.
+    func bindings(for chords: [KeyChord], in creator: String) -> [KeyBinding] {
         var idx: [Int] = []
         for c in chords { idx += byChord[c] ?? [] }
-        return idx.sorted().map { bindings[$0] }
+        return idx.sorted().map { bindings[$0] }.filter { $0.applies(in: creator) }
     }
 
     /// What a binding does on this server; nil when the app can't perform it here.
     func action(_ b: KeyBinding) -> AppAction? { AppAction.resolve(b.action, b.args, panes: panes) }
 
     /// The binding a key runs: the first one the app can perform.
-    func resolve(_ chords: [KeyChord]) -> (KeyBinding, AppAction)? {
-        for b in bindings(for: chords) {
+    func resolve(_ chords: [KeyChord], in creator: String = BlockCall.terminalCreator) -> (KeyBinding, AppAction)? {
+        for b in bindings(for: chords, in: creator) {
             if let a = action(b) { return (b, a) }
         }
         return nil
     }
 
     /// The binding a press runs (`KeyInput.chordTiers`): the first tier that has one.
-    func resolve(tiers: [[KeyChord]]) -> (KeyBinding, AppAction)? {
+    func resolve(tiers: [[KeyChord]], in creator: String = BlockCall.terminalCreator) -> (KeyBinding, AppAction)? {
         for chords in tiers {
-            if let hit = resolve(chords) { return hit }
+            if let hit = resolve(chords, in: creator) { return hit }
         }
         return nil
     }
 
     /// The binding a key press runs, from a hardware keyboard (`TerminalHost.handleKey`) or the key
     /// bar's ⌘ (`KeyInput.press(barKey:mods:)`, `press(typing:mods:)`): one lookup for both.
-    func resolve(press: KeyInput.Press) -> (KeyBinding, AppAction)? {
-        resolve(tiers: KeyInput.chordTiers(press))
+    func resolve(press: KeyInput.Press, in creator: String = BlockCall.terminalCreator) -> (KeyBinding, AppAction)? {
+        resolve(tiers: KeyInput.chordTiers(press), in: creator)
     }
 
     /// `keymap_changed`: re-read unless the file is the one we already have. While a read is out,
@@ -554,17 +584,22 @@ final class KeymapStore {
     static func bindings(in response: JSONObject) -> [KeyBinding] {
         response.arr("bindings").compactMap { b in
             // Key sequences and modes aren't supported yet; their keys go to the terminal.
-            // So does a key bound for one type of block: here it would be taken in every pane.
-            guard b.str("mode") == nil, (b.str("block_type") ?? "").isEmpty, let keys = b["keys"] as? [String], keys.count == 1,
+            guard b.str("mode") == nil, let keys = b["keys"] as? [String], keys.count == 1,
                   let action = b.str("action"), let chord = KeyChord(spelling: keys[0]) else { return nil }
-            return KeyBinding(chord: chord, action: action, args: b.obj("args"))
+            return KeyBinding(chord: chord, action: action, args: b.obj("args"),
+                              blockType: b.str("block_type").flatMap { $0.isEmpty ? nil : $0 })
         }
     }
 
     func apply(_ list: [KeyBinding]) {
-        bindings = list
+        unmarked = list
+        bindings = list.map { b in
+            var b = b
+            b.blockType = b.blockType ?? KeyBinding.owner(of: b.action, in: creators)
+            return b
+        }
         byChord = [:]
-        for (i, b) in list.enumerated() { byChord[b.chord, default: []].append(i) }
+        for (i, b) in bindings.enumerated() { byChord[b.chord, default: []].append(i) }
         generation += 1
     }
 }

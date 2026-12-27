@@ -7,7 +7,7 @@ app relies on; update it when you use a new method or event.
 
 - `wss://<server>/api/control`, subprotocol `rex.control.v1`. Only servers with Rex's Tailscale on
   are reachable (`rex server tailscale on`), and the phone must be on the same tailnet and user.
-- The client sends `hello` with `api_revision` (`RexControl.apiRevision`, 47), `client`
+- The client sends `hello` with `api_revision` (`RexControl.apiRevision`, 69), `client`
   (`kind`, `platform`, `name` "Pteron", `version`, `label` = device name) and
   `reconnect_token` when resuming, and no `api_min_revision` (see API revisions). The server
   answers `welcome` with `client.id`, `client.reconnect_token`, `limits.max_message_bytes` and
@@ -31,9 +31,9 @@ app relies on; update it when you use a new method or event.
 ## API revisions
 
 Every server speaks revisions 0 up to its own newest, and translates each connection to the
-revision its welcome names. The app says 47 and no minimum, so the server picks the newest
+revision its welcome names. The app says 69 and no minimum, so the server picks the newest
 revision both have: an older server connects at its own revision, a newer one translates down
-to 47. What each revision added, as the app uses it:
+to 69. What each revision added, as the app uses it:
 
 | Revision | Added | The app |
 | --- | --- | --- |
@@ -47,10 +47,13 @@ to 47. What each revision added, as the app uses it:
 | 33 | `undoable_for_secs` in place of `undoable`, which is then accepted and ignored | Undo Close |
 | 36 | `creator_name`, `flavor` and `label` on `block_created` and `block_closed`, a `reason` on `block_closed`; `layer_id` in `session.list_blocks` | not used |
 | 42 | `availability` on blocks, `block_availability_changed` | not used |
-| 43, 44 | `block_creators_changed`; `plugins_changed`, `plugins` in `server.status` | not used; `creator_changed` still comes |
+| 43, 44 | `block_creators_changed`; `plugins_changed`, `plugins` in `server.status` | `block_creators_changed` reads the creators, as `creator_changed` does, which still comes in the same moment: one read for both. The rest isn't used |
 | 47 | `ui` on blocks and flavors | Blocks of other creators |
+| 57 at the latest | `drop` (what can be dropped on it) and `drag` on blocks, in `session.view`, `session.list_blocks` and `block_created`, and on flavors | not used |
+| 64 at the latest | `open` on flavors | not used |
+| 69 | `action` and `keys` in the creator list; `block_type` on the bindings of `client.keymap`, where such a key says `super` for `cmd` | Actions of a pane; Keymap |
 
-47 is the lowest revision that says what draws a block, and the newest thing the app needs. Of 25
+69 is the lowest revision that says which panes a key is for, and the newest thing the app needs. Of 25
 to 47, the revisions not in the table (25 to 32, 34, 35, 37 to 41, 45, 46) changed nothing the app
 calls or reads. The server documents no changes per revision, so this was found on 2026-12-23 by
 making the app's calls and collecting its events at each revision against Rex 1.0.1 (revision 31)
@@ -58,7 +61,15 @@ and 1.1.0-preview.3 (revision 65), and by comparing the two servers' API listing
 later were in previews only at that time: a server that lacks one of them loses that feature and
 nothing else.
 
-The oldest revision the app serves stays 13: servers at 13, 18, 19, 24, 31, 40 and 47 connect and work
+47 and 69 were compared on 2026-12-27, side by side on servers at 57, 64, 65, 69 (1.1.0-preview.4)
+and 75 (a snapshot): every call the app makes, with its arguments, on two sessions of one server (a call
+that needs a wrong argument to be tried safely was refused alike), the terminal's data stream with its
+snapshot, and the events of sessions, tabs, panes, programs, ports, notices, prompts, actions, plugins and
+the configuration. Only what the table names differs, and all of it is added. Servers reached over
+Tailscale weren't tried: `server.status` and `server.whoami` only gained fields between the server pages of
+1.0.1 and preview.4.
+
+The oldest revision the app serves stays 13: servers at 13, 18, 19, 24, 31, 40, 47 and 69 connect and work
 (`RevisionTests`, `ServerEventsTests`).
 
 Beacon says 24, for `program_resume_records`, and no minimum (`API_REVISION` in `Relay/src/rex.rs`).
@@ -87,9 +98,9 @@ and 19 connect at their own revision and have no `program_resume_records` at all
 - The creator list has three states: unknown, known and failed. Unknown and failed both mean no
   answer. A creator that sends no `api.methods` (or no `api.events`) is unknown for methods (or
   events), never "missing".
-- The list is about 70 KB, so it is read once per server process (`server_status.instance_id`)
-  and revision, on the first sync that meets them, and after that only on `creator_changed` and
-  `hosts_changed`. A resync and a reconnect to the same process at the same revision read
+- The list is 70 to 180 KB, so it is read once per server process (`server_status.instance_id`)
+  and revision, on the first sync that meets them, and after that only on `creator_changed`,
+  `block_creators_changed` and `hosts_changed`. A resync and a reconnect to the same process at the same revision read
   nothing. A server that names no process is read once per connection. Across a reconnect at the
   same revision the last list stays in use. A read that fails never replaces a known list: the
   list stays, and the next sync reads again. A server's error for the first read is `failed`,
@@ -472,7 +483,7 @@ showed, and `BytesStream` in RexKit records it.
 ## Events handled
 
 - Top level: `session_created`, `session_destroyed`, `session_moved` (`session.list`, read as for
-  a dropped one below), `hosts_changed` (hosts, then creators), `keymap_changed`, `client_joined`,
+  a dropped one below), `hosts_changed` (hosts, then creators), `block_creators_changed`, `keymap_changed`, `client_joined`,
   `client_left`, `client_prompt_requested`, `client_prompt_ended`, `client_perform_requested`,
   `event_dropped`, `session_event`.
 - Inside `session_event`: `session_view_changed` (re-read if the revision is newer),
@@ -512,7 +523,7 @@ features hang work on it.
 | Dropped `event_type` | Read again |
 | --- | --- |
 | `block_event` (with `block_id`) | that block's status, title and process, once per block for a burst, then the handlers registered for its `block_event_name` (`router.on(blockEvent:)`). The session comes from the event, or from the view that holds the block. Never a full sync. |
-| `creator_changed` | `block_creator.list` |
+| `creator_changed`, `block_creators_changed` | `block_creator.list` |
 | `session_created`, `session_destroyed`, `session_moved` | `session.list`, once for a burst and one at a time: gone sessions leave, new ones are attached, the order is the server's. An event while it is out asks for one more read; a read an event or a full sync came after is dropped |
 | `hosts_changed` | `hosts.list` and `block_creator.list` |
 | `keymap_changed` | `client.keymap` |
@@ -597,8 +608,14 @@ ones, to tell a new result from one already seen ([sidebar.md](sidebar.md), New 
 can perform (`KeyActions`) and its default layer (`KeyDefaults`), keeps single-key bindings, and
 re-reads on `keymap_changed`. Bindings to actions the app lacks fall through to the next binding
 or the terminal; config-file and block actions run on the server with `client.action`; keys bound
-to Lua functions go to `client.key`. Rex 1.1 can bind a key for one type of block, marked with
-`block_type`; the app skips those (`KeymapStore.bindings(in:)`), so the key goes to the pane.
+to Lua functions go to `client.key`.
+
+A key bound to a block's action is for the panes of that creator only: in any other pane it runs the next
+binding, or goes to the pane (`KeymapStore.bindings(in:)`). From revision 69 the binding says so in
+`block_type`, the terminal's own actions included (a ⌘K bound to Clear Terminal is a shell's key). Below
+69 it says nothing, and the server refuses the action in another pane (`conflict`), with the key lost. There
+the app reads it off the action's name: a method of a creator in the creator list. Until that list is
+read, or for a name no creator has, the key is taken in every pane, as the server lists it.
 
 The request asks `server_actions: "configured"` (about 2 KB instead of about 20 KB for `all`),
 and the app keeps the reply's `actions` with `kind: "lua"` for the palette's rows

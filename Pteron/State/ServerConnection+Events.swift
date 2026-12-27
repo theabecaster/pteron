@@ -43,6 +43,9 @@ extension ServerConnection {
             Task { await loadHosts() }
             // A host that came, went or was updated brings other creators.
             loadCreators()
+        case "block_creators_changed":
+            // Also sent to a client with no session, and when a plugin stops or is back.
+            creatorsChanged()
         case "keymap_changed":
             keymap.configChanged(hash: p.str("hash"))
         case "client_joined":
@@ -76,7 +79,7 @@ extension ServerConnection {
         // About the server, whichever session carried them.
         switch type {
         case "creator_changed":
-            loadCreators()
+            creatorsChanged()
             return
         case "event_dropped":
             recover(dropped: DroppedEvent(p, session: sid))

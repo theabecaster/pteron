@@ -157,7 +157,9 @@ enum GoToCommands {
         let view = target.flatMap { t in targetServer?.views[t.sessionID] }
         let window = target.flatMap { view?.window($0.windowID) }
         let block = target?.blockID.flatMap { window?.block($0) }
-        let live = live(keymap?.bindings ?? KeyDefaults.resolved, panes: keymap?.panes ?? support)
+        // The keys of the target pane: one bound for another type of block isn't among them.
+        let creator = block?.creator ?? BlockCall.terminalCreator
+        let live = live(keymap?.bindings(in: creator) ?? KeyDefaults.resolved, panes: keymap?.panes ?? support)
         var commands: [RexCommand] = []
         var paneRows: [PaneKeyAction] = []
 
@@ -277,7 +279,7 @@ enum GoToCommands {
                 if let d = a.description { fields.append(.init(text: d, weight: 0.5)) }
                 add(GoToItem(id: .command(key), kind: .command, title: a.title, subtitle: sub.joined(separator: " · "),
                              fields: fields, order: order, dimmed: a.needsArguments ? argumentsNote : nil, symbol: "command",
-                             keyLabel: KeyLabel.for(action: a.name, in: s.keymap), category: a.category),
+                             keyLabel: KeyLabel.for(action: a.name, in: s.keymap, creator: creator), category: a.category),
                     a.needsArguments ? .none
                         : .server(serverID: s.id, name: a.name, args: nil, title: a.title, onTarget: targetServer != nil))
                 // A binding with fixed arguments is a row of its own, with that binding's key.
@@ -304,7 +306,7 @@ enum GoToCommands {
                 else { continue }
                 add(GoToItem(id: .command("block:" + name), kind: .command, title: title, subtitle: "Pane", order: macOrder(name),
                              destructive: destructive.contains(name), symbol: "eraser",
-                             keyLabel: KeyLabel.for(action: name, in: s.keymap), category: "Pane"),
+                             keyLabel: KeyLabel.for(action: name, in: s.keymap, creator: creator), category: "Pane"),
                     .server(serverID: s.id, name: name, args: nil, title: title, onTarget: true))
             }
         }

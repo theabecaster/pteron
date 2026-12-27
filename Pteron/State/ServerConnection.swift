@@ -406,6 +406,8 @@ final class ServerConnection: Identifiable {
     @ObservationIgnored var creatorsTask: Task<Void, Never>?
     /// Counts creator reads, so only the newest one's answer is used.
     @ObservationIgnored private var creatorsRead = 0
+    /// A read for `creatorsChanged` is about to start.
+    @ObservationIgnored private var creatorsDue = false
     /// Blocks whose dropped event waits for one metadata read (`recover(dropped:)`), with their session.
     @ObservationIgnored var droppedBlocks: [String: String] = [:]
     @ObservationIgnored var droppedBlocksTask: Task<Void, Never>?
@@ -1338,6 +1340,19 @@ final class ServerConnection: Identifiable {
         return SessionView(v)
     }
 
+    /// The server says its creators changed, from revision 43 with two events at once
+    /// (`creator_changed` to a session, `block_creators_changed` to everyone): one read for both.
+    func creatorsChanged() {
+        guard !creatorsDue else { return }
+        creatorsDue = true
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(80))
+            guard let self else { return }
+            self.creatorsDue = false
+            self.loadCreators()
+        }
+    }
+
     /// Reads `block_creator.list` into `capabilities`: on the first sync with a server process at
     /// a revision, and when the server says the creators or the hosts changed. Of a burst of
     /// calls only the newest one's answer is used.
@@ -1358,6 +1373,7 @@ final class ServerConnection: Identifiable {
                 return
             }
             self.capabilities.creatorsLoaded(r, serial: serial)
+            if let catalog = self.capabilities.catalog { self.keymap.creators = Set(catalog.creators.map(\.name)) }
             // The panes' ports are read once the server is known to list them.
             self.refreshPortRows()
             self.fillAllPorts()
