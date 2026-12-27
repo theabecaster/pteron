@@ -167,7 +167,8 @@ import Testing
     }
 
     @Test func noTargetDeclaresLiveActivities() throws {
-        let lists = ["Pteron/Info.plist", "PteronWidgets/Info.plist", "PteronWatch/Info.plist", "PteronWatchWidgets/Info.plist", "project.yml"]
+        let lists = ["Pteron/Info.plist", "PteronWidgets/Info.plist", "PteronWatch/Info.plist", "PteronWatchWidgets/Info.plist",
+                     "PteronShare/Info.plist", "project.yml"]
         for f in try Self.sources(lists, ext: ["plist", "yml"]) {
             #expect(!f.text.contains("NSSupportsLiveActivities"), "\(f.name)")
             // Nor a background mode: nothing of ours runs unless the system starts it for a delivery.
