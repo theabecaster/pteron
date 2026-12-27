@@ -26,6 +26,9 @@ when you send or clear it, when its session is gone or its computer is removed, 
 Its text never reaches us, and its files go only to the pane's computer, while you have the
 message open.
 
+What you share to Pteron from another app waits on your device in the same way. It joins the message
+for the agent you picked, or is deleted after 7 days if it never could.
+
 ## Notifications and the push service
 
 Notifications are optional. When you turn them on, Beacon on your computer sends each

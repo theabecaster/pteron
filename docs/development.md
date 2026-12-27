@@ -6,7 +6,8 @@ coding agents and just as useful to people. This page is the short way in.
 
 The repository holds three programs:
 
-- `Pteron/`, `Packages/`, `PteronWidgets/` and `PteronWatch/`: the iOS app, its widgets and its
+- `Pteron/`, `Packages/`, `PteronWidgets/`, `PteronShare/` and `PteronWatch/`: the iOS app, its
+  widgets, its place in other apps' share sheets and its
   watch app (Swift, SwiftUI and UIKit).
 - `Relay/`: Pteron Beacon, which sends push notifications from a Mac, Linux or Windows computer
   (Rust).
