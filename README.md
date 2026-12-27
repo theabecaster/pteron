@@ -176,6 +176,9 @@ Settings → Appearance sets the text size (7 to 20 pt) and picks one theme for 
 for Dark Mode from Rex's themes. The app follows the system's appearance. Pinching a pane also
 changes the text size.
 
+Font there draws every pane in another fixed-width font: one of iOS's own, or one that a font app
+from the App Store installed. While that font isn't installed, panes use Pteron's own.
+
 To use a theme of your own, open Dark Theme or Light Theme there and tap **+**: choose a Ghostty
 theme file or an iTerm `.itermcolors` file, or paste the text of a Ghostty theme. It shows under
 Yours; touch and hold it to rename or delete it.

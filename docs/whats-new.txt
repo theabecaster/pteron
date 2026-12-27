@@ -18,3 +18,4 @@
 - Recent Messages: use a message you sent to an agent again, from + in Compose. Swipe to keep one.
 - Rex actions from outside the app: run one from a control, a widget or a shortcut. Pteron asks before it runs.
 - Require Face ID: lock the app, and keep names and messages out of widgets, the watch and the share sheet. Notifications still show them until the next Pteron Beacon.
+- Use your own fixed-width font in every pane: Settings, Appearance, Font.
