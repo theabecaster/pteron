@@ -185,4 +185,20 @@ import UIKit
         }
         #expect(sidebar, "it follows the setting")
     }
+
+    /// One row for the font, and a second only while another font than Pteron's is chosen.
+    @Test func theFontRowSaysTheFontAndTheWayBackShowsOnlyThen() async throws {
+        try #require(Hosted.setAccessibility(on: true), "the simulator's accessibility runtime")
+        defer { _ = Hosted.setAccessibility(on: false) }
+        let m = try model()
+        let window = Hosted.window(NavigationStack { AppearancePage(theme: m.prefs.theme) }.environment(m).environment(m.prefs))
+        defer { window.isHidden = true }
+        func labels() -> [String] { Hosted.accessibilityElements(in: window).compactMap(\.accessibilityLabel) }
+        #expect(await Hosted.settle { labels().contains("Font, Meslo") })
+        #expect(!labels().contains(FontRows.useOwn))
+        _ = await m.fonts.choose(FontChoice(family: "Menlo", regular: "Menlo-Regular"))
+        #expect(await Hosted.settle { labels().contains("Font, Menlo") && labels().contains(FontRows.useOwn) })
+        m.fonts.useOwn()
+        #expect(await Hosted.settle { labels().contains("Font, Meslo") && !labels().contains(FontRows.useOwn) })
+    }
 }
