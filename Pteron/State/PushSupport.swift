@@ -127,6 +127,8 @@ struct HelperVersion: Equatable, Sendable {
     var sharePossible = false
     /// The computer can read a folder's Git changes (`changes_possible`): Changes goes by it.
     var changesPossible = false
+    /// What it says of reading agents' answers. Nil from a helper that doesn't: no Last Answer.
+    var agents: AgentAccess?
 
     init?(_ result: JSONObject) {
         guard let version = result.str("version"), !version.isEmpty else { return nil }
@@ -141,6 +143,7 @@ struct HelperVersion: Equatable, Sendable {
         manifestExpiresAt = result.str("manifest_expires_at").flatMap(HelperRelease.timestamp)
         sharePossible = result.bool("share_possible") ?? false
         changesPossible = result.bool("changes_possible") ?? false
+        agents = AgentAccess(result)
     }
 
     /// A helper from before the gateway refuses a registration that has no APNs token with this.

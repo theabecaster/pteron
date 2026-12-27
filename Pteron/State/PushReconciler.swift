@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import GlanceModel
 import RexKit
@@ -1142,6 +1143,19 @@ final class PushReconciler {
         if let key = record?.presenceKey { return key }
         guard let made = PresenceKey.make(random) else { return nil }
         return (try? edit { if $0.presenceKey == nil { $0.presenceKey = made } })?.presenceKey
+    }
+
+    /// The key with which this phone asks the computer's Beacon for agents' answers. It is kept with
+    /// that Beacon's pin and goes with it. `making`: a new one when there is none, written before it
+    /// is handed to anyone.
+    func answerKey(_ id: UUID, making: Bool = false) -> Curve25519.Signing.PrivateKey? {
+        let name = id.uuidString
+        if let key = record?.servers[name]?.answerKey.flatMap({ Data(base64Encoded: $0) })
+            .flatMap({ try? Curve25519.Signing.PrivateKey(rawRepresentation: $0) }) { return key }
+        guard making else { return nil }
+        let made = Curve25519.Signing.PrivateKey(), text = made.rawRepresentation.base64EncodedString()
+        guard let saved = try? edit(nil, { $0.servers[name]?.answerKey = text }), saved.servers[name]?.answerKey == text else { return nil }
+        return made
     }
 
     /// `key` becomes the pin of a computer's helper. The secret the helper before it held is

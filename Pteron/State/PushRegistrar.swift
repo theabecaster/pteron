@@ -315,7 +315,8 @@ final class PushRegistrar {
                              pauseWaits: prefs.helpersToTell.contains(id),
                              full: reconciler.full.contains(id),
                              removal: removals[id], test: tests[id], version: shownVersion(id),
-                             updating: updating.contains(id) || versions[id]?.updating == true)
+                             updating: updating.contains(id) || versions[id]?.updating == true,
+                             readsAnswers: agentAccess(id)?.allowed == true)
             // The app's word on the version, the same release for every computer.
             .judged(against: release?.latest)
     }
@@ -565,6 +566,53 @@ final class PushRegistrar {
 
     /// The Beacon there now doesn't know the question after all: Changes is away until its next status.
     func changesRefused(_ id: UUID) { versions[id]?.changesPossible = false }
+
+    // MARK: Agents' answers
+
+    /// What the computer's Beacon says of reading agents' answers for this phone. Nil where it can't,
+    /// and while no Beacon on the computer's connection holds this phone.
+    func agentAccess(_ id: UUID) -> AgentAccess? { reconciler.relay(id) != nil ? versions[id]?.agents : nil }
+
+    /// Asks the computer's Beacon for the answer that ended this turn, signed for this one request.
+    /// Nil when no Beacon there holds this phone, or it was never allowed.
+    func lastAnswer(_ id: UUID, _ place: AnswerPlace) async -> Result<JSONObject, HelperFailure>? {
+        guard !simulated, let relay = reconciler.relay(id), let me = channel.clientID(id) else { return nil }
+        guard let key = reconciler.answerKey(id),
+              let signature = try? key.signature(for: AgentProof.question(place, helper: relay, requester: me)) else {
+            versions[id]?.agents?.allowed = false
+            return .failure(HelperFailure(code: "not_allowed", message: ""))
+        }
+        let args: JSONObject = ["session": place.session, "block": place.block, "record": place.record, "at": place.at,
+                                "signature": signature.base64EncodedString()]
+        let answer = await channel.perform(id, relay: relay, action: "last_answer", args: args, timeout: 10_000)
+        if case .failure(let f) = answer, f.code == "not_allowed" { versions[id]?.agents?.allowed = false }
+        return answer
+    }
+
+    /// Lets this phone read agents' answers there, with a code that computer's Beacon was given.
+    func allowAnswers(_ id: UUID, code: String) async -> Bool {
+        guard !simulated, let relay = reconciler.relay(id), let me = channel.clientID(id),
+              let key = reconciler.answerKey(id, making: true)?.publicKey.rawRepresentation.base64EncodedString(),
+              let seal = AgentProof.seal(code: code, key: key, device: deviceID, helper: relay, requester: me) else { return false }
+        return await changeAccess(id, relay: relay, "allow_agents", ["allow": [AgentAccess.answers], "key": key, "seal": seal]) == true
+    }
+
+    /// Takes that back. False when nothing changed there: this phone is still allowed.
+    func revokeAnswers(_ id: UUID) async -> Bool {
+        guard !simulated, let relay = reconciler.relay(id) else { return false }
+        return await changeAccess(id, relay: relay, "revoke_agents", [:]) == false
+    }
+
+    /// What this phone is allowed after the change; nil when it was refused or no answer came.
+    private func changeAccess(_ id: UUID, relay: String, _ action: String, _ args: JSONObject) async -> Bool? {
+        let answer = await channel.perform(id, relay: relay, action: action, args: args, timeout: 10_000)
+        // A status read meanwhile may still say what was before.
+        defer { Task { await readVersion(id, afterChange: true) } }
+        guard case .success(let o) = answer, reconciler.relay(id) == relay else { return nil }
+        let allowed = AgentAccess.isAllowed(o)
+        versions[id]?.agents?.allowed = allowed
+        return allowed
+    }
 
     /// Require Face ID was turned on or off: what notifications say follows it.
     func textHidingChanged() {
