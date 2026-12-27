@@ -322,8 +322,8 @@ final class GlanceActions {
         let latest = parts.now().addingTimeInterval(parts.replyLimit)
         func rest(_ limit: TimeInterval) -> TimeInterval { min(limit, latest.timeIntervalSince(parts.now())) }
         // Set once this run no longer waits for a write: one that is still queued never leaves.
-        var over = false
-        let may: @MainActor () -> Bool = { [parts] in !over && parts.now() < latest && mayWrite() }
+        let end = Race()
+        let may: @MainActor () -> Bool = { [parts] in !end.over && parts.now() < latest && mayWrite() }
         func look() async -> PaneLook? { await within(rest(parts.lookLimit)) { await channel.look(session: session, block: block) } }
 
         if let label = only() {
@@ -354,7 +354,7 @@ final class GlanceActions {
         case .unsent: return .unreachable
         case .unknown, .partial: return .unknown
         case nil:
-            over = true
+            end.over = true
             return out ? .unknown : .unreachable
         }
 
@@ -371,7 +371,7 @@ final class GlanceActions {
         let entered = await within(rest(parts.answerLimit)) {
             await channel.write("\r", session: session, block: block, within: leave, mayWrite: may)
         }
-        over = true
+        end.over = true
         switch entered {
         case .delivered: return .sent
         case .unsent, .refused: return .typed

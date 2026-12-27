@@ -261,7 +261,7 @@ import Testing
     @Test func anActionFromTheWatchStartsItsComputerInTheSameTurn() throws {
         let (m, mini, started) = try waiting()
         let target = WatchAction.Target(server: mini.id.uuidString, session: "s", block: "b", record: "r", fp: "f")
-        _ = m.actionChannel(WatchAction(id: "tap-1", kind: .enter, target: target))
+        _ = m.actionChannel(to: target)
         #expect(started() == ["laptop", "mini"], "Enter or Interrupt from the watch, or on a notification")
     }
 

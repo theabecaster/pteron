@@ -217,7 +217,7 @@ import UserNotifications
         #expect(done.actions.count == 1 && reply.identifier == "REPLY" && reply.title == "Reply")
         // Only on the unlocked phone, and without opening the app.
         #expect(reply.options == [.authenticationRequired])
-        #expect((reply.textInputButtonTitle, reply.textInputPlaceholder) == ("Send", "Message"))
+        #expect(reply.textInputButtonTitle == "Send" && reply.textInputPlaceholder == "Message")
     }
 
     @Test func theIdentifiersNameTheTwoKindsAndNothingElse() {

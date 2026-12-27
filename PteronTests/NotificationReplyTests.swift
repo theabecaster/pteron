@@ -28,7 +28,7 @@ import UserNotifications
     }
     static let typed = "\u{1b}[200~now fix the docs\u{1b}[201~"
 
-    static func look(_ text: String = "│ >  │", record: JSONObject = record, front: JSONObject = claude, parents: [JSONObject] = [zsh],
+    static func look(_ text: String = "│ >  │", record: JSONObject = Self.record, front: JSONObject = Self.claude, parents: [JSONObject] = [Self.zsh],
                      paste: Bool? = true) -> PaneLook {
         PaneLook(statuses: ["": ProgramStatus(record)], programs: PaneLook.Programs(["foreground": front, "ancestors": parents]),
                  takesPaste: paste, text: text)
@@ -42,7 +42,7 @@ import UserNotifications
     }
 
     /// A pane that shows the text once it was pasted.
-    static func channel(_ looks: [PaneLook?] = [look(), look("│ > now fix the │\n│ docs │")]) -> FakeChannel {
+    static func channel(_ looks: [PaneLook?] = [Self.look(), Self.look("│ > now fix the │\n│ docs │")]) -> FakeChannel {
         let c = FakeChannel()
         c.looks = looks
         return c

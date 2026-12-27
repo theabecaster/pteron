@@ -568,6 +568,8 @@ import Testing
             parts.readLimit = 60
             parts.leaveLimit = 60
             parts.answerLimit = 120
+            parts.lookLimit = 60
+            parts.replyLimit = 600
             let a = GlanceActions(parts: parts)
             a.enabled = { true }
             a.only = { only }
