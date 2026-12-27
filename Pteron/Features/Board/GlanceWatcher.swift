@@ -108,11 +108,11 @@ enum GlanceSource {
     }
 
     /// The status record the app's rows show (`BlockMeta.topRecord`), with its id.
-    static func topRecord(_ meta: BlockMeta?) -> (id: String, status: ProgramStatus)? { meta?.topRecord }
+    nonisolated static func topRecord(_ meta: BlockMeta?) -> (id: String, status: ProgramStatus)? { meta?.topRecord }
 
     /// The same record as `ActionGuard` compares it: what the snapshot's fingerprint is made
     /// from, and what an action from the watch is checked against.
-    static func current(_ meta: BlockMeta?) -> ActionGuard.Current? {
+    nonisolated static func current(_ meta: BlockMeta?) -> ActionGuard.Current? {
         topRecord(meta).map {
             ActionGuard.Current(record: $0.id, state: $0.status.state, kind: $0.status.waitingFor, message: $0.status.text,
                                 at: $0.status.reportedAt)
