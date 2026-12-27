@@ -62,3 +62,16 @@ extension ServerConnection {
         views[sid]?.activeWindow.flatMap { ActivePane.of($0, phone: nil) }
     }
 }
+
+extension AppModel {
+    /// Makes a tab in `pane`'s folder (default: the session's current pane) and returns it once the
+    /// session's view holds it, for the caller to show. Nil when it wasn't made, and when the
+    /// person went to another tab meanwhile: the new one then waits in the session, not focused if
+    /// they left before the request.
+    func newTab(_ server: ServerConnection, session sid: String, from pane: String? = nil) async -> Selection? {
+        let shown = selection
+        guard let wid = await server.newWindow(sid, from: pane, focus: { selection == shown }),
+              await Poll.until({ server.views[sid]?.window(wid) }) != nil, selection == shown else { return nil }
+        return Selection(serverID: server.id, sessionID: sid, windowID: wid)
+    }
+}

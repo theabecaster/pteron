@@ -116,7 +116,7 @@ final class SampleControlTests: XCTestCase {
 
         let split = try await c.call("session.new_split", ["session_id": sid, "anchor_id": first, "direction": "vertical",
                                                           "side": "after", "ratio": 0.5, "focus": true, "layout": "auto"])
-        let second = try XCTUnwrap(split.str("block_id"))
+        let second = try XCTUnwrap((split["block_ids"] as? [String])?.first)
         v = try await changed("new_split")
         XCTAssertEqual(v.window(win)?.orderedBlockIDs, [first, second])
         XCTAssertEqual(v.window(win)?.layout?.splits.first?.direction, "vertical")

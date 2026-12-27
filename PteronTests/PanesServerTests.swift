@@ -79,7 +79,7 @@ final class PanesServerTests: XCTestCase {
         let server: ServerConnection
         let store = Store()
         let hooks = Hooks()
-        private let model: AppModel
+        let model: AppModel
 
         init(revision: Int? = 18) async throws {
             fake = try FakeRexServer(revision: revision, serverRevision: revision)
@@ -159,7 +159,7 @@ final class PanesServerTests: XCTestCase {
         let rig = try await Rig()
         rig.fake.reply("block_creator.list", Self.takesFolder)
         rig.fake.reply("session.new_window", ["window_id": "window:9"])
-        rig.fake.reply("session.new_split", ["block_id": "block:p"])
+        rig.fake.reply("session.new_split", ["block_ids": ["block:p"]])
         rig.fake.reply("\(Self.terminal).process", ["foreground": ["name": "zsh", "cwd": "/work/app"] as JSONObject])
         return rig
     }
@@ -169,14 +169,17 @@ final class PanesServerTests: XCTestCase {
         defer { rig.stop() }
         await rig.connect()
 
-        await rig.server.newWindow("session:1")
+        let tab = await rig.server.newWindow("session:1")
+        XCTAssertEqual(tab, "window:9")
         await rig.server.newWindow("session:1", from: "b")
-        await rig.server.split("session:1", anchor: "x", vertical: true)
+        let pane = await rig.server.split("session:1", anchor: "x", vertical: true)
+        XCTAssertEqual(pane, "block:p")
 
         let asked = rig.fake.calls("\(Self.terminal).process").compactMap { $0.str("block_id") }
         XCTAssertEqual(Array(asked.prefix(3)), ["a", "b", "x"], "the active tab's focused pane, the named one, the anchor")
         for call in rig.fake.calls("session.new_window") + rig.fake.calls("session.new_split") {
             XCTAssertEqual(block(call)?.obj("options")?.str("cwd"), "/work/app")
+            XCTAssertEqual(call.bool("focus"), true)
         }
         XCTAssertEqual(rig.fake.count("session.new_window"), 2)
         XCTAssertEqual(rig.fake.count("session.new_split"), 1)
@@ -200,6 +203,32 @@ final class PanesServerTests: XCTestCase {
         await done.value
 
         XCTAssertEqual(block(rig.fake.calls("session.new_window").first)?.obj("options")?.str("cwd"), "/work/a")
+    }
+
+    /// The tab shown is the one Rex names, not one another device opened during the wait, and it is
+    /// neither shown nor focused once the person went to another tab.
+    func testTheNewTabIsRexsAndNeverPullsThePersonBack() async throws {
+        let rig = try await rigWithFolders()
+        defer { rig.stop() }
+        await rig.connect()
+        rig.model.selection = Selection(serverID: rig.server.id, sessionID: "session:1", windowID: "window:1")
+        var view = rig.store.view("session:1")
+        view["revision"] = 4
+        view["windows"] = view.arr("windows") + [Store.window("window:8", focused: "m", single: "m"), Store.window("window:9", focused: "p", single: "p")]
+        rig.store.setView("session:1", view)
+
+        let made = await rig.model.newTab(rig.server, session: "session:1", from: "a")
+        XCTAssertEqual(made?.windowID, "window:9")
+
+        rig.fake.forget()
+        rig.fake.delay("\(Self.terminal).process", seconds: 0.3)
+        let late = Task { await rig.model.newTab(rig.server, session: "session:1", from: "b") }
+        let asked = await eventually { rig.fake.calls("\(Self.terminal).process").contains { $0.str("block_id") == "b" } }
+        XCTAssertTrue(asked)
+        rig.model.selection = Selection(serverID: rig.server.id, sessionID: "session:1", windowID: "window:2")
+        let dropped = await late.value
+        XCTAssertNil(dropped)
+        XCTAssertEqual(rig.fake.calls("session.new_window").first?.bool("focus"), false)
     }
 
     /// A folder that never comes holds the tab back for a moment only, then it opens as before.

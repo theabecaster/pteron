@@ -627,7 +627,10 @@ struct TabRow: View, Equatable {
         }
         .contextMenu {
             Button(action: rename) { Label("Rename Tab…", systemImage: "pencil") }
-            Button { Task { await server.newWindow(sid) } } label: { Label("New Tab", systemImage: "plus.square") }
+            Button {
+                let pane = ActivePane.of(w, phone: model.focusedPane[w.id])
+                Task { await server.newWindow(sid, from: pane) }
+            } label: { Label("New Tab", systemImage: "plus.square") }
             TabRowMoveMenu(server: server, sessionID: sid, windowID: w.id)
             Button(role: .destructive, action: close) { Label("Close Tab", systemImage: "xmark") }
         }

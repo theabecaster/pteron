@@ -1500,25 +1500,34 @@ final class ServerConnection: Identifiable {
     }
 
     /// The new tab starts in the folder of `pane`, by default the session's current one. The pane
-    /// is settled before the wait for its folder, so moving on meanwhile changes nothing.
-    func newWindow(_ sid: String, label: String? = nil, from pane: String? = nil) async {
+    /// is settled before the wait for its folder, so moving on meanwhile changes nothing. `focus`
+    /// is asked after that wait: false makes the tab without making it the active one. Returns
+    /// the new tab's id.
+    @discardableResult
+    func newWindow(_ sid: String, label: String? = nil, from pane: String? = nil,
+                   focus: @MainActor () -> Bool = { true }) async -> String? {
         var folder: String?
         if let pane = pane ?? currentPane(in: sid) { folder = await self.folder(of: pane, in: sid) }
-        var p: JSONObject = ["session_id": sid, "layout": PaneFolder.shell(in: folder), "focus": true]
+        var p: JSONObject = ["session_id": sid, "layout": PaneFolder.shell(in: folder), "focus": focus()]
         if let label, !label.isEmpty { p["window_label"] = label }
-        await act("open a tab", session: sid) { try await self.control.call("session.new_window", p) }
+        let made = await act("open a tab", session: sid) { try await self.control.call("session.new_window", p) }
+        return made?.str("window_id")
     }
 
     /// The new pane starts in the anchor's folder. `before`: it goes left of or above the anchor
-    /// (Split Pane Left and Up).
-    func split(_ sid: String, anchor: String, vertical: Bool, before: Bool = false) async {
+    /// (Split Pane Left and Up). `focus` as in `newWindow`. Returns the new pane's id.
+    @discardableResult
+    func split(_ sid: String, anchor: String, vertical: Bool, before: Bool = false,
+               focus: @MainActor () -> Bool = { true }) async -> String? {
         let layout = PaneFolder.shell(in: await folder(of: anchor, in: sid))
-        await act("split the pane", session: sid) {
+        let focused = focus()
+        let made = await act("split the pane", session: sid) {
             try await self.control.call("session.new_split", [
                 "session_id": sid, "anchor_id": anchor, "direction": vertical ? "vertical" : "horizontal",
-                "side": before ? "before" : "after", "ratio": 0.5, "focus": true, "layout": layout,
+                "side": before ? "before" : "after", "ratio": 0.5, "focus": focused, "layout": layout,
             ])
         }
+        return (made?["block_ids"] as? [Any])?.first as? String
     }
 
     /// A close the person asked for, as the server takes it: from revision 20 with the field that

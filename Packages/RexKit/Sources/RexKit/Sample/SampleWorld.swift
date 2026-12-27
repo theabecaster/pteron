@@ -560,7 +560,7 @@ final class SampleWorld {
             w.zoomed = nil
             if p.bool("focus") ?? true { w.focused = block }
             changed(s, [("block_created", ["block_id": block])])
-            return ["block_id": block, "window_id": w.id, "revision": s.revision]
+            return ["anchor_id": anchor, "block_ids": [block], "revision": s.revision]
 
         case "block.close":
             let s = try session(p)
