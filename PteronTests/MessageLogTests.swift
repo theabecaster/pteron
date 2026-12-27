@@ -16,10 +16,13 @@ struct MessageLogTests {
         return log
     }
 
+    private func keep(_ log: inout MessageLog, _ row: Int) -> Bool { log.keep(log.recent[row].id) }
+
     @Test func theSameTextMovesUpAndMakesNoSecondRow() {
         var log = log(["a", "b", "a"])
         #expect(log.recent.map(\.text) == ["a", "b"])
-        #expect(log.keep(log.recent[1].id) && log.keep(log.recent[0].id))
+        let both = [keep(&log, 1), keep(&log, 0)]
+        #expect(both == [true, true])
         log.add("b", server: server, now: now)
         #expect(log.kept.map(\.text) == ["b", "a"] && log.recent.isEmpty)
     }
@@ -29,10 +32,12 @@ struct MessageLogTests {
         #expect(log.recent.map(\.text) == (5..<25).reversed().map { "\($0)" })
         for i in 0..<MessageLog.keptLimit {
             log.add("k\(i)", server: server, now: now)
-            #expect(log.keep(log.recent[0].id))
+            let fits = keep(&log, 0)
+            #expect(fits)
         }
         let kept = log.kept
-        #expect(!log.keep(log.recent[0].id))
+        let more = keep(&log, 0)
+        #expect(!more)
         #expect(log.kept == kept)
         log.clearRecent()
         #expect(log.kept == kept && log.recent.isEmpty)
@@ -53,7 +58,8 @@ struct MessageLogTests {
 
     @Test func recentOnesGoAfterSevenDaysAndWithTheirComputer() {
         var log = log(["kept", "old", "removed", "fresh"])
-        #expect(log.keep(log.recent[3].id))
+        let fits = keep(&log, 3)
+        #expect(fits)
         log.delete(log.recent[1].id)
         let other = UUID()
         log.add("removed", server: other, now: now)
@@ -226,7 +232,7 @@ struct MessageLogTests {
         // The control character JSON writes as six bytes.
         for i in 0..<(MessageLog.keptLimit + MessageLog.recentLimit) {
             list.sent("\(i)".padding(toLength: MessageLog.sizeLimit, withPad: "\u{1}", startingAt: 0), to: server)
-            if i < MessageLog.keptLimit { #expect(list.change { $0.keep($0.recent[0].id) }) }
+            if i < MessageLog.keptLimit { list.change { _ = keep(&$0, 0) } }
         }
         await list.flush()
         #expect(await relaunched().log == list.log && list.log.kept.count == MessageLog.keptLimit && list.log.recent.count == MessageLog.recentLimit)

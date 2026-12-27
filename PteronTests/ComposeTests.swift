@@ -432,22 +432,27 @@ struct ComposeTests {
         }
     }
 
+    /// The agent in front, which a test changes under a message on its way.
+    @MainActor private final class Front { var pid: Int? }
+
     /// The same agent has to be there at Send and at every write, a write tried again among them.
     /// Nil is an agent that waits for a sign-in, or one that isn't known now.
     @Test(arguments: [([nil, 1, 1], false), ([1, nil, 1], false), ([1, 1, nil], false), ([1, 2, 2], false), ([1, 1, 2], false), ([1, 1, 1], true)] as [([Int?], Bool)])
     func aMessageOnceExcludedStaysExcluded(_ seen: [Int?], _ listed: Bool) {
         let (host, writes, _) = makeHost(Self.bracketed)
-        var now = seen[0], sent: [String] = []
-        host.messages = messages(agent: { now.map(Self.front) }, sent: { sent.append($0) })
+        let front = Front()
+        var sent: [String] = []
+        front.pid = seen[0]
+        host.messages = messages(agent: { front.pid.map(Self.front) }, sent: { sent.append($0) })
         type(host, "secret")
         host.sendCompose()
-        now = seen[1]
+        front.pid = seen[1]
         #expect(writes.still?() == true, "it is sent all the same")
         writes.leave?()
         // The write never left, and is tried again; `leave` isn't said twice.
-        now = seen[2]
+        front.pid = seen[2]
         #expect(writes.still?() == true)
-        now = 1
+        front.pid = 1
         writes.end?(.delivered)
         #expect(sent == (listed ? ["secret"] : []))
     }
