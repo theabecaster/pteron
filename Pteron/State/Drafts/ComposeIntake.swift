@@ -54,7 +54,7 @@ final class ComposeIntake {
         slots = ComposeSlots(keptIn: store?.files)
         slots.changed = { [weak self] in self?.changed() }
         slots.leaves = { [weak self] message in
-            // Where the mark couldn't be made the drafts are gone from disk: written again soon.
+            // Without a mark the drafts on disk still offer it: written again soon.
             if self?.store?.leaves(message.id, files: message.files.flatMap { [$0.id, $0.original].compactMap(\.self) }) == false { self?.changed() }
         }
         slots.ended = { [weak self] id in

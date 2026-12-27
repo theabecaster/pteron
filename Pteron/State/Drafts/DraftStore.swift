@@ -164,16 +164,15 @@ actor DraftStore {
     /// Marks a message as sent, in the turn its first byte leaves and before it does. The one
     /// thing done on the caller's thread: it makes one small file, and a wait here would let the
     /// screen change between the check for it and the write. Where even that fails (a full
-    /// disk), the drafts file goes instead, so nothing sent is offered again, and this returns
-    /// false: the drafts that are left have to be written again.
+    /// disk) the message goes all the same and this returns false: the drafts have to be written
+    /// again without it. Should the app end before that, it is offered once more. The file stays,
+    /// as it holds the other drafts, and replies that must not be typed twice.
     nonisolated func leaves(_ id: UUID, files: [UUID] = []) -> Bool {
         let path = mark(id).path, names = Data(files.map(\.uuidString).joined(separator: "\n").utf8)
         if FileManager.default.createFile(atPath: path, contents: names) { return true }
         // The first message ever sent: no folder yet.
         try? Self.make(folder)
-        if FileManager.default.createFile(atPath: path, contents: names) { return true }
-        try? FileManager.default.removeItem(at: file)
-        return false
+        return FileManager.default.createFile(atPath: path, contents: names)
     }
 
     /// Returns once the calls before it are done.

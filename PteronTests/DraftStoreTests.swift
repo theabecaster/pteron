@@ -125,10 +125,13 @@ struct DraftStoreTests {
         }
     }
 
-    /// The mark can't be made: the drafts on disk go, so none of them is what was sent.
-    @Test func aMessageThatCantBeMarkedTakesTheFileAlong() async throws {
+    /// The mark can't be made: the drafts on disk stay, the other panes' too, until they are written
+    /// without the message. After a crash before that it is a draft again.
+    @Test func aMessageThatCantBeMarkedLeavesTheDraftsThere() async throws {
         defer { clean() }
         let app = await relaunched(), slot = app.slots.slot(for: key)
+        let other = TerminalHostPool.Key(server: key.server, session: "s", block: "other")
+        app.slots.slot(for: other).text = "half written"
         slot.text = "message"
         await app.flush()
         let message = slot.startSend()
@@ -136,7 +139,9 @@ struct DraftStoreTests {
         try FileManager.default.createDirectory(at: folder.appendingPathComponent("sent-\(message.id.uuidString)"),
                                                 withIntermediateDirectories: false)
         slot.sendLeaves(message)
-        #expect(try !files().contains("drafts.json"))
+        #expect(try onDisk().contains("half written") && onDisk().contains("message"))
+        await app.flush()
+        #expect(try onDisk().contains("half written") && !onDisk().contains("message"))
     }
 
     /// A full disk: the person hears of it once, and the drafts are written as soon as they can be.
