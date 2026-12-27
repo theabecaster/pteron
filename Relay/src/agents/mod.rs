@@ -9,7 +9,8 @@
 //!    time of its report (turns.rs). The record still says so, before and after the file is read.
 //! 2. The agent's process is known, runs in that pane on this computer, and has the session open
 //!    (session.rs). All of that is taken down when the turn begins (`Seen`), and is the same
-//!    when it ends, and before and after the file is read.
+//!    when it ends, and before and after the file is read. The process is older than the turn, and
+//!    no other pane had the session open since the turn began.
 //! 3. The newest turn in the file ended well, with an answer that was not in the file when the
 //!    turn began, and that was written between those two times and right before the second
 //!    (`fits`, read.rs). A turn whose rows have not reached the file has none.
@@ -29,9 +30,8 @@ use crate::platform::{Os, OS};
 use crate::rex::Conn;
 use crate::util::Json;
 use read::Tail;
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use session::{Kept, Running, Session};
+use session::{Kept, Running, Search, Session};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -97,7 +97,7 @@ impl Agent {
         }
     }
 
-    /// Whether a program's name or path is this agent's.
+    /// Whether the name or path of a program in a resume record is this agent's.
     fn is_called(self, program: &str) -> bool {
         let name = program.rsplit(['/', '\\']).next().unwrap_or(program).to_ascii_lowercase();
         let name = name.strip_suffix(".exe").unwrap_or(&name);
@@ -112,8 +112,8 @@ pub fn supported() -> Vec<&'static str> {
 }
 
 /// A moment on two clocks: the wall clock, which anyone may set, and one that nobody can and
-/// that goes on while the computer sleeps. All of Beacon's processes read the same two.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+/// that goes on while the computer sleeps.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Clock {
     pub wall: f64,
     pub boot: f64,
@@ -124,11 +124,19 @@ impl Clock {
         Clock { wall: crate::util::now(), boot: crate::platform::since_boot() }
     }
 
-    /// The seconds since `earlier`. None when the wall clock was set or the computer started
-    /// again in between.
-    pub fn since(&self, earlier: &Clock) -> Option<f64> {
-        let (wall, boot) = (self.wall - earlier.wall, self.boot - earlier.boot);
-        (boot >= 0.0 && (wall - boot).abs() <= SET).then_some(boot)
+    /// The moment when the wall clock said `wall`, a little before or after this one.
+    fn at(&self, wall: f64) -> Clock {
+        Clock { wall, boot: self.boot + wall - self.wall }
+    }
+
+    /// Whether the wall clock was not set since `earlier`.
+    fn ran_since(&self, earlier: &Clock) -> bool {
+        ((self.wall - earlier.wall) - (self.boot - earlier.boot)).abs() <= SET
+    }
+
+    /// This moment by the clock of `Birth::by`.
+    fn of_births(&self) -> f64 {
+        if OS == Os::Linux { self.boot } else { self.wall }
     }
 }
 
@@ -208,7 +216,8 @@ pub fn declared() -> [Value; 3] {
 /// What Beacon knows of the agents' sessions.
 pub struct Agents {
     pub turns: Mutex<turns::Turns>,
-    pub grants: Mutex<grants::Grants>,
+    /// When this Beacon started (`platform::since_boot`). A code from before that is refused.
+    pub started: f64,
     /// The user's home folder, where the agents keep their own.
     home: PathBuf,
     /// Held while an answer is read: one at a time.
@@ -216,12 +225,12 @@ pub struct Agents {
 }
 
 impl Agents {
-    pub fn new(grants: grants::Grants, home: PathBuf) -> Agents {
-        Agents { turns: Mutex::default(), grants: Mutex::new(grants), home, reading: Arc::default() }
+    pub fn new(home: PathBuf) -> Agents {
+        Agents { turns: Mutex::default(), started: crate::platform::since_boot(), home, reading: Arc::default() }
     }
 
-    /// Takes down what there is of the agent in a pane as its turn `number` begins, or, with
-    /// `at`, as the report of that time ends it.
+    /// Takes down what there is of the agent in a pane at `number` (`Turns::heard`): at work, or,
+    /// with `at`, done since the report of that time.
     pub async fn look(&self, conn: &Conn, sense: Arc<dyn Sense>, server: &str, ask: &Ask, number: u64) {
         let until = Instant::now() + LOOK;
         let seen = async {
@@ -311,6 +320,12 @@ impl Seen {
         file && (self.agent, &self.owner, self.child, &self.process, &self.session) == (later.agent, &later.owner, later.child, &later.process, &later.session)
     }
 
+    /// Whether the process had started before `moment`: one with its id that started since may be
+    /// all that Beacon ever saw.
+    fn is_older_than(&self, moment: &Clock) -> bool {
+        self.process.birth.by < moment.of_births()
+    }
+
     /// Whether `other` is another process with the same session open.
     fn shares_session(&self, other: &Seen) -> bool {
         (self.agent, &self.session.id) == (other.agent, &other.session.id) && self.process != other.process
@@ -369,13 +384,13 @@ impl Pane {
         let process = session::process(sense, self.pid, self.child)?;
         let root = session::root(self.agent, home)?;
         let session = match self.agent {
-            Agent::Qwen => session::noted(&root, &process, until)?,
+            Agent::Qwen => session::noted(&root, &process, Search::new(until))?,
             _ => Session::new(self.resumed()?),
         };
         if self.agent == Agent::Claude && !session::agrees(&root, self.pid, &session.id) {
             return None;
         }
-        let file = session::file(self.agent, &root, &session, until).ok()?;
+        let file = session::file(self.agent, &root, &session, Search::new(until)).ok()?;
         let same = session::process(sense, self.pid, self.child).as_ref() == Some(&process);
         same.then(|| Seen { agent: self.agent, owner: self.owner.clone(), child: self.child, process, session, file })
     }
@@ -417,7 +432,7 @@ pub mod tests {
 
     /// An agent with the process `pid` and the session `id`, which has no file yet.
     pub fn seen(id: &str, pid: u32) -> Seen {
-        let process = Running { pid, birth: "10".into(), program: "/claude".into() };
+        let process = Running { pid, birth: crate::platform::Birth { mark: "10".into(), by: 10.0 } };
         Seen { agent: Agent::Claude, owner: "agent".into(), child: 100, process, session: Session::new(id.into()), file: None }
     }
 
@@ -435,15 +450,15 @@ pub mod tests {
     }
 
     #[test]
-    fn the_time_between_two_moments_is_known_unless_the_clock_was_set() {
+    fn a_clock_that_was_set_is_noticed() {
         let first = Clock { wall: 1000.0, boot: 50.0 };
-        let since = |wall: f64, boot: f64| Clock { wall, boot }.since(&first);
-        assert_eq!((since(1010.0, 60.0), since(1011.5, 60.0), since(1000.0, 50.0)), (Some(10.0), Some(10.0), Some(0.0)));
-        // Set forward, set back, and the start of the system in between.
-        assert_eq!((since(1013.0, 60.0), since(1007.0, 60.0), since(1010.0, 5.0)), (None, None, None));
+        let ran = |wall: f64, boot: f64| Clock { wall, boot }.ran_since(&first);
+        assert!(ran(1010.0, 60.0) && ran(1011.5, 60.0) && ran(1000.0, 50.0));
+        assert!(!ran(1013.0, 60.0) && !ran(1007.0, 60.0), "forward and back");
+        assert_eq!(first.at(998.5), Clock { wall: 998.5, boot: 48.5 });
         let (a, began) = (Clock::now(), Instant::now());
         std::thread::sleep(Duration::from_millis(60));
-        let passed = Clock::now().since(&a).unwrap();
+        let passed = Clock::now().boot - a.boot;
         assert!((0.03..=began.elapsed().as_secs_f64() + 0.03).contains(&passed), "{passed}");
     }
 

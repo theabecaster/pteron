@@ -1,6 +1,6 @@
 //! macOS and Linux.
 
-use super::{Invocation, Os, Process, SocketCheck};
+use super::{Birth, Invocation, Os, Process, SocketCheck};
 use std::fs::File;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -231,16 +231,13 @@ pub fn process(pid: u32) -> Option<Process> {
     proc_fs::process(pid, &stat, &status, exe.as_deref().and_then(Path::to_str))
 }
 
-/// When the process `pid` started, as the system keeps it: only good to tell two processes
-/// apart that had the same id one after the other.
 #[cfg(target_os = "macos")]
-pub fn birth(pid: u32) -> Option<String> {
+pub fn birth(pid: u32) -> Option<Birth> {
     mac::birth(pid)
 }
 
-/// The same. It is written as Qwen Code writes it for others to compare (`proc_start`).
 #[cfg(target_os = "linux")]
-pub fn birth(pid: u32) -> Option<String> {
+pub fn birth(pid: u32) -> Option<Birth> {
     let stat = proc_fs::text(&std::fs::read(format!("/proc/{pid}/stat")).ok()?);
     proc_fs::birth(&stat, &std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?)
 }
@@ -384,7 +381,7 @@ fn program_name(path: &str) -> &str {
 /// every system.
 #[cfg(any(target_os = "linux", test))]
 mod proc_fs {
-    use super::Process;
+    use super::{Birth, Process};
 
     /// A process from its `stat` and `status` files and what its `exe` link names, if that
     /// could be read. None when either file is not what the kernel writes, or is another
@@ -423,10 +420,10 @@ mod proc_fs {
     }
 
     /// When the process of a `stat` file started: the id of this start of the system, and the
-    /// ticks from there to the process's start (field 22).
-    pub fn birth(stat: &str, boot_id: &str) -> Option<String> {
+    /// ticks from there to the process's start (field 22), of which a second has 100.
+    pub fn birth(stat: &str, boot_id: &str) -> Option<Birth> {
         let ticks: u64 = stat[stat.rfind(')')? + 1..].split_ascii_whitespace().nth(19)?.parse().ok()?;
-        Some(boot_id.trim()).filter(|b| !b.is_empty()).map(|boot| format!("{boot}:{ticks}"))
+        Some(boot_id.trim()).filter(|b| !b.is_empty()).map(|boot| Birth { mark: format!("{boot}:{ticks}"), by: (ticks + 1) as f64 / 100.0 })
     }
 
     /// The process group in a `stat` file.
@@ -488,7 +485,7 @@ mod proc_fs {
         #[test]
         fn a_process_is_told_by_the_systems_start_and_its_own() {
             let stat = format!("42 (a (b) c) S 1 42 42 0 -1 {}250 9 9", "0 ".repeat(13));
-            assert_eq!(birth(&stat, "0a1b-2c\n").as_deref(), Some("0a1b-2c:250"));
+            assert_eq!(birth(&stat, "0a1b-2c\n"), Some(Birth { mark: "0a1b-2c:250".into(), by: 2.51 }));
             assert_eq!(birth(&stat, "\n"), None);
             assert_eq!(birth("42 (a) S 1 42", "0a1b-2c\n"), None);
         }
@@ -621,7 +618,7 @@ mod proc_fs {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::Process;
+    use super::{Birth, Process};
     use std::ffi::c_void;
 
     const PROC_PIDTBSDINFO: i32 = 3;
@@ -732,9 +729,9 @@ mod mac {
         (got == size && info.pid == pid as u32).then_some(info)
     }
 
-    pub fn birth(pid: u32) -> Option<String> {
+    pub fn birth(pid: u32) -> Option<Birth> {
         let info = info(i32::try_from(pid).ok()?)?;
-        Some(format!("{}.{:06}", info.start_tvsec, info.start_tvusec))
+        Some(Birth { mark: format!("{}.{:06}", info.start_tvsec, info.start_tvusec), by: info.start_tvsec as f64 + (info.start_tvusec + 1) as f64 / 1e6 })
     }
 
     pub fn process(pid: u32) -> Option<Process> {
@@ -780,7 +777,7 @@ mod mac {
             assert!(me.ppid > 0 && me.pgid > 0, "{me:?}");
             assert!(process(0x7fff_fff0).is_none());
             // This test began a moment ago.
-            let (mine, now) = (birth(std::process::id()).unwrap().parse::<f64>().unwrap(), crate::util::now());
+            let (mine, now) = (birth(std::process::id()).unwrap().by, crate::util::now());
             assert!(mine <= now && now - mine < 3600.0, "{mine} {now}");
             assert!(birth(0x7fff_fff0).is_none());
         }

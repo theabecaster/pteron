@@ -947,9 +947,9 @@ What the gateway's answer to a push does:
 notifications (`private`, step 5), with who had registered it, for at most 256 phones. It is apart
 from `devices.json`, so it outlives a registration however that goes. A phone that is not listed
 gets them, unless the file could not be read once (`lost`): then it gets none until it asks for
-them. `awake.json` holds who switched on step 11 (`{"by": null}`: it is off). `agents.json` holds
-which phones may read agents' answers (step 12): for each its device id, who registered it, its
-public key and what it was allowed. An entry goes with the registration.
+them. `awake.json` holds who switched on step 11 (`{"by": null}`: it is off). A phone that may
+read agents' answers (step 12) has a `grant` in its entry of `devices.json`: its public key and what
+it was allowed. A Beacon from before that ignores it.
 
 A phone whose registration was removed is not left without pushes in silence: its next
 `push_presence` or `helper_status` answers `"registered": false`, and registering the refused
@@ -1945,7 +1945,8 @@ key of its own that it is the one (`agents/grants.rs`):
 
 1. The app makes 32 random bytes, the code, and runs `rex-duo-helper allow-agents` in a pane, with
    the code in a private file as for `install` (step 2). The code lasts 10 minutes and is used once
-   (`agents_code.json`, mode 0600). It ends early when Beacon starts again or the clock is set.
+   (`agents_code.json`, mode 0600), by a clock that nobody can set. It ends early when Beacon starts
+   again.
 2. The app makes an Ed25519 key pair, whose private half never leaves the phone, and calls
    `allow_agents` with `{"allow": ["answers"], "key", "seal"}`. `key` is the public half (base64 of
    32 bytes). `seal` is the base64 of HMAC-SHA256, keyed with the code's 32 bytes, over these
@@ -1960,49 +1961,54 @@ key of its own that it is the one (`agents/grants.rs`):
    at most 64 KiB, and fits in one message of the Rex server.
 
 Both client ids are the Rex server's (`client.list`), so a request that another client saw is of no
-use to it. `revoke_agents` (no arguments) takes back everything the calling phone was allowed. So
-does the end of its registration, however it ends, and a registration by another identity. A new
-push secret of the same phone does not: the key is what was allowed. A tagged device of the
-tailnet can't be allowed. Taking it back is done once `agents.json` is written. Until then nobody is
-served, Beacon tries again each minute, and `revoke_agents`, `unregister_push` and `register_push`
-answer `not_saved`.
+use to it. `revoke_agents` (no arguments) takes back everything the calling phone was allowed. What
+it was allowed is a part of its registration: it ends with that, however it ends, and when the
+phone registers with a new push secret. The same registration sent again keeps it. A registration,
+its end or `revoke_agents` that comes while Beacon looks at the code of an `allow_agents` ends that
+with `not_allowed`. A tagged device of the tailnet can't be allowed.
 
 | Code | Meaning |
 |---|---|
 | `bad_request` | An argument is missing or wrong. |
 | `not_registered` | The caller is no iPhone registered with this Beacon by this identity. |
-| `not_allowed` | `allow_agents`: the seal was not made with a code from this computer that is still good. `last_answer`: this phone was not allowed, or the signature is not its key's. Both: a tagged device. |
+| `not_allowed` | `allow_agents`: the seal was not made with a code from this computer that is still good, or the registration changed meanwhile. `last_answer`: this phone was not allowed, or the signature is not its key's. Both: a tagged device. |
 | `not_supported` | Beacon can't read this agent's answers. |
 | `not_available` | There is no answer that is certain to be this turn's: open the pane. Also for a Rex server behind an address. |
 | `busy` | Another answer is being read. |
-| `not_saved` | `agents.json` could not be written. |
+| `not_saved` | `devices.json` could not be written: what the phone was allowed is as it was. |
 
 **When there is an answer.** Never on a guess (`agents/mod.rs`). All of this has to hold:
 
 - Beacon itself heard Rex tell of the turn's start (`working`) and of its end (`done` at `at`),
   each within 2 seconds, without a lost connection in between, and the record still says the same.
+  Before the start it had heard, on this connection, that the agent was at rest: any state but
+  `working` and `blocked`. Otherwise the turn may have begun long before.
 - The process that Rex names for the record is this user's and runs in that pane on this computer.
 - That process says which session it has open: in its resume record (OSC 7577,
   `program_resume_records`; one that Rex only worked out does not count), or Qwen Code in the file
   `<session>.runtime.json`, which has to name the process by its id and its start.
-- The process (its id, its start as the system keeps it, its program), its session and the
-  session's file are taken down when the turn begins. They are the same when it ends, and before
+- The process (its id and its start as the system keeps it), its session and the session's file are
+  taken down when the turn begins. They are the same when it ends, and before
   and after the file is read. The file may be missing when the turn begins: an agent makes it with
   the first message.
-- No other agent that Beacon saw at work has the same session open.
+- The process started before the turn began, by more than the system's resolution of such times.
+- No other agent that Beacon saw at work had the same session open at any time since the turn
+  began, also when it is gone.
 - The session has exactly one file, in the agent's usual folder (Qwen Code: beside its note). It is
   a regular file of this user, and neither it nor a folder on the way is a link. (The agent's own
-  folder may be one.) A folder that can't be read, or a search that takes too long, ends it.
+  folder may be one.) A folder that can't be read, or a search that takes too long, ends it. The
+  time is looked at before each folder, name and file.
 - The newest turn in the file ended well. Its answer was written after the file was measured at the
   turn's start, in the turn, and at most 5 seconds before its end. A row Beacon doesn't know,
   damaged, half written, of a helper agent or of another session ends the search. Only the last
   2 MiB are read.
 - The computer's clock was not set by more than 2 seconds since the turn began. Beacon compares it
-  with the clock that counts from the system's start.
+  with the clock that counts from the system's start. After it was set back by any time, no turn
+  counts until it is where it was.
 - After the file is read, the record, the registration and what the phone was allowed are as before.
 
 So there is no answer for a turn that began before the phone was allowed, before Beacon started or
-before its connection to Rex did: the next whole turn has one.
+before its connection to Rex did: the next whole turn has one, once Beacon has heard an agent end.
 
 | Agent | `app` | Its files | Systems |
 |---|---|---|---|

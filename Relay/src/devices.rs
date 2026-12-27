@@ -1,5 +1,6 @@
 //! Registered phones (devices.json) and whether the phone app is open on a phone right now.
 
+use crate::agents::grants::Grant;
 use crate::auth::is_device_id;
 use crate::debug;
 use crate::desk::{Moment, CLAIM_LIFE};
@@ -44,6 +45,13 @@ pub struct Device {
     /// nothing, from before this field.
     #[serde(default)]
     pub push_version: u64,
+    /// What someone at this computer allowed the phone (agents/grants.rs). It lasts as long as
+    /// this registration: its owner and its secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<Grant>,
+    /// Another number after each registration and each change of `grant`, in memory only.
+    #[serde(skip)]
+    pub change: u64,
     #[serde(default)]
     pub registered_at: String,
     #[serde(default)]
@@ -120,6 +128,8 @@ impl Device {
             paused: false,
             presence_key: None,
             push_version: 0,
+            grant: None,
+            change: 0,
             registered_at: now.clone(),
             updated_at: now,
         }
@@ -135,6 +145,10 @@ impl Device {
     /// APNs token and no secret) is not, and neither is one that doesn't say who registered it.
     fn usable(&self) -> bool {
         is_device_id(&self.device_id) && Device::is_valid_secret(&self.push_secret) && gateway_usable(&self.gateway) && !self.owner.is_empty()
+    }
+
+    pub fn allows(&self, what: &str) -> bool {
+        self.grant.as_ref().is_some_and(|g| g.allows.iter().any(|a| a == what))
     }
 
     /// The name for log lines.
@@ -159,6 +173,8 @@ pub struct DeviceStore {
     /// What devices.json looked like when this process last read or wrote it, to notice when
     /// `rex-duo-helper forget` changed it.
     stamp: Option<Stamp>,
+    /// The last `Device::change` given.
+    changes: u64,
 }
 
 /// What tells one version of a file from the next. Every write goes through a rename, which
@@ -304,7 +320,7 @@ impl DeviceStore {
             seen.observe_keeping(id, |s| is_registered(&devices, s));
         }
         let wishes = Wishes::read(&path.with_file_name(PRIVATE_FILE));
-        let mut store = DeviceStore { stamp: stamp(&path), path, devices, seen, dropped, wishes, dry_run };
+        let mut store = DeviceStore { stamp: stamp(&path), path, devices, seen, dropped, wishes, dry_run, changes: 0 };
         if store.seen != on_disk {
             store.save_seen();
         }
@@ -409,12 +425,16 @@ impl DeviceStore {
     }
 
     /// Adds a phone, or replaces the registration its device id already has (the phone rotated
-    /// its secret, or the app was installed again). An error when the file could not be
-    /// written: the registrations are then as they were.
+    /// its secret, or the app was installed again). Only the same registration sent again keeps
+    /// what the phone was allowed. An error when the file could not be written: the
+    /// registrations are then as they were.
     pub fn register(&mut self, mut d: Device) -> Result<Device, String> {
         if let Some(old) = self.devices.iter().find(|o| o.device_id == d.device_id) {
             d.registered_at = old.registered_at.clone();
+            d.grant = old.grant.clone().filter(|_| (&old.owner, &old.push_secret) == (&d.owner, &d.push_secret));
         }
+        self.changes += 1;
+        d.change = self.changes;
         self.devices.retain(|o| o.device_id != d.device_id);
         self.devices.push(d.clone());
         self.save()?;
@@ -455,6 +475,17 @@ impl DeviceStore {
         self.set(device_id, |d| std::mem::replace(&mut d.paused, paused) != paused)
     }
 
+    /// Notes what a registered phone is allowed; None takes all of it back. As `set_paused` in
+    /// all else.
+    pub fn allow(&mut self, device_id: &str, grant: Option<Grant>) -> Result<bool, String> {
+        self.changes += 1;
+        let change = self.changes;
+        self.set(device_id, |d| {
+            d.change = change;
+            std::mem::replace(&mut d.grant, grant.clone()) != grant
+        })
+    }
+
     /// `change` says whether it changed anything.
     fn set(&mut self, device_id: &str, change: impl FnOnce(&mut Device) -> bool) -> Result<bool, String> {
         let Some(d) = self.devices.iter_mut().find(|d| d.device_id == device_id) else { return Ok(false) };
@@ -490,7 +521,7 @@ pub fn forget(path: &Path, device_id: &str) -> Result<bool, String> {
         return Ok(false);
     }
     devices.retain(|d| d.device_id != device_id);
-    write_json(path, &devices);
+    try_write_json(path, &devices)?;
     Ok(true)
 }
 
@@ -665,7 +696,7 @@ mod tests {
         assert!(!s.remove("00000000").unwrap());
         assert!(!s.remove("A1B2C3D4").unwrap(), "ids are lowercase");
         assert!(s.remove("a1b2c3d4").unwrap());
-        assert_eq!(DeviceStore::open(path.clone()).devices, vec![s.devices[0].clone()]);
+        assert_eq!(on_disk(&path), [serde_json::to_value(&s.devices[0]).unwrap()]);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
@@ -801,7 +832,7 @@ mod tests {
         let mut again = DeviceStore::open(path.clone());
         let paused: Vec<bool> = again.devices.iter().map(|d| d.paused).collect();
         assert_eq!(paused, [true, false]);
-        assert_eq!(again.devices, s.devices);
+        assert_eq!(serde_json::to_value(&again.devices).unwrap(), serde_json::to_value(&s.devices).unwrap());
         assert_eq!(again.get("a1b2c3d4").unwrap().push_secret, secret('a'));
         // Setting the value it already has writes nothing.
         let before = stamp(&path);
@@ -809,6 +840,99 @@ mod tests {
         assert_eq!(stamp(&path), before);
         assert!(again.set_paused("a1b2c3d4", false).unwrap());
         assert!(DeviceStore::open(path.clone()).devices.iter().all(|d| !d.paused));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    fn grant() -> Option<Grant> {
+        Some(Grant { key: "k".into(), allows: vec!["answers".into()] })
+    }
+
+    #[test]
+    fn what_a_phone_was_allowed_goes_with_its_registration() {
+        let path = temp_store("grant");
+        let mut s = DeviceStore::open(path.clone());
+        let allowed = |s: &DeviceStore| {
+            let of = |s: &DeviceStore| s.get("a1b2c3d4").is_some_and(|d| d.allows("answers"));
+            assert_eq!(of(s), of(&DeviceStore::open(path.clone())), "it is on disk as it is here");
+            of(s)
+        };
+        assert!(!s.allow("a1b2c3d4", grant()).unwrap(), "no such phone");
+        type Way<'a> = &'a dyn Fn(&mut DeviceStore);
+        let ends: [Way; 7] = [
+            &|s| assert!(s.allow("a1b2c3d4", None).unwrap()),
+            &|s| assert!(s.remove("a1b2c3d4").unwrap()),
+            &|s| assert!(s.drop_secret("a1b2c3d4", &secret('a'))),
+            &|s| assert_eq!(s.keep_gateways(|_| false), 1),
+            &|s| assert!(forget(&path, "a1b2c3d4").unwrap() && s.sync()),
+            &|s| drop(s.register(phone("a1b2c3d4", 'c')).unwrap()),
+            &|s| drop(s.register(Device { owner: "tailscale:777".into(), ..phone("a1b2c3d4", 'b') }).unwrap()),
+        ];
+        for (n, end) in ends.iter().enumerate() {
+            let own = if n < 3 { 'a' } else { 'b' };
+            s.register(phone("a1b2c3d4", own)).unwrap();
+            assert!(s.allow("a1b2c3d4", grant()).unwrap() && allowed(&s));
+            // The app sends the same registration with each connection.
+            s.register(phone("a1b2c3d4", own)).unwrap();
+            s.set_paused("a1b2c3d4", true).unwrap();
+            assert!(allowed(&s) && !s.get("a1b2c3d4").unwrap().allows("choices"), "{n}");
+            end(&mut s);
+            assert!(!allowed(&s), "{n}");
+            s.register(phone("a1b2c3d4", 'd')).unwrap();
+            assert!(!allowed(&s), "{n}: nor does it come back");
+        }
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn what_a_phone_was_allowed_is_taken_back_once_that_is_on_disk() {
+        let path = temp_store("grant-unsaved");
+        let mut s = DeviceStore::open(path.clone());
+        s.register(phone("a1b2c3d4", 'a')).unwrap();
+        s.register(phone("ffff0000", 'b')).unwrap();
+        s.allow("a1b2c3d4", grant()).unwrap();
+        // Nothing can be written while a folder has the name of the temporary file.
+        let shut = path.with_extension("json.tmp");
+        std::fs::create_dir_all(shut.join("in the way")).unwrap();
+        for _ in 0..2 {
+            assert!(s.allow("a1b2c3d4", None).is_err() && s.remove("a1b2c3d4").is_err());
+            assert!(forget(&path, "a1b2c3d4").is_err());
+            assert!(s.get("a1b2c3d4").unwrap().allows("answers"), "it is as the answers say");
+        }
+        std::fs::remove_dir_all(&shut).unwrap();
+        s.allow("a1b2c3d4", None).unwrap();
+        assert!(!DeviceStore::open(path.clone()).get("a1b2c3d4").unwrap().allows("answers"));
+        // A file that can't be read has no phone in it, and so none that is allowed.
+        s.allow("a1b2c3d4", grant()).unwrap();
+        std::fs::write(&path, "[{").unwrap();
+        let mut s = DeviceStore::open(path.clone());
+        assert!(!s.allow("a1b2c3d4", None).unwrap());
+        s.register(phone("a1b2c3d4", 'a')).unwrap();
+        assert!(!DeviceStore::open(path.clone()).get("a1b2c3d4").unwrap().allows("answers"));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn beacons_before_and_after_grants_read_each_others_file() {
+        /// A registration as a Beacon before them has it.
+        #[derive(Deserialize)]
+        struct Before {
+            device_id: String,
+            push_secret: String,
+        }
+        let path = temp_store("grant-versions");
+        let mut s = DeviceStore::open(path.clone());
+        s.register(phone("a1b2c3d4", 'a')).unwrap();
+        assert!(on_disk(&path)[0].get("grant").is_none(), "one that was allowed nothing is as it was");
+        s.allow("a1b2c3d4", grant()).unwrap();
+        let read: Vec<Before> = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!((read[0].device_id.as_str(), &read[0].push_secret), ("a1b2c3d4", &secret('a')));
+        assert_eq!(on_disk(&path)[0]["grant"], json!({"key": "k", "allows": ["answers"]}));
+        // What that one writes has no such field.
+        let mut entry = on_disk(&path)[0].clone();
+        entry.as_object_mut().unwrap().remove("grant");
+        std::fs::write(&path, json!([entry]).to_string()).unwrap();
+        let s = DeviceStore::open(path.clone());
+        assert!(s.devices.len() == 1 && !s.devices[0].allows("answers"));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

@@ -13,7 +13,7 @@
 //! to sleep by itself (`awake.rs`), and how busy it is (`load.rs`).
 
 use crate::desk::{Process, Reading};
-use crate::platform::Invocation;
+use crate::platform::{Birth, Invocation};
 
 /// The readings Beacon takes, so tests can stand in for the computer.
 pub trait Sense: Send + Sync {
@@ -24,7 +24,7 @@ pub trait Sense: Send + Sync {
         None
     }
     /// When a process started, as the system keeps it (`agents`). None: it can't be told.
-    fn birth(&self, _pid: u32) -> Option<String> {
+    fn birth(&self, _pid: u32) -> Option<Birth> {
         None
     }
     /// The processes of a process group (`port_owner`). None: it can't be listed.
@@ -95,7 +95,7 @@ impl Sense for System {
         crate::platform::invocation(pid)
     }
 
-    fn birth(&self, pid: u32) -> Option<String> {
+    fn birth(&self, pid: u32) -> Option<Birth> {
         crate::platform::birth(pid)
     }
 
@@ -160,7 +160,7 @@ impl Sense for DeskFile {
         self.inner.invocation(pid)
     }
 
-    fn birth(&self, pid: u32) -> Option<String> {
+    fn birth(&self, pid: u32) -> Option<Birth> {
         self.inner.birth(pid)
     }
 

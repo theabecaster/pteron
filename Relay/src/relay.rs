@@ -391,7 +391,7 @@ pub struct Relay {
     share_allowed: bool,
     /// The git changes of a pane's folder (changes.rs).
     changes: Changes,
-    /// The agents' last answers (agents/). Its two locks are taken last, and one at a time.
+    /// The agents' last answers (agents/). Nothing else is locked while its turns are.
     agents: Agents,
     /// Keep Awake While Agents Work (awake.rs). Nothing else is locked while this is.
     awake: Mutex<Awake>,
@@ -476,9 +476,6 @@ impl Relay {
         }
         let mut policy = PushPolicy::new(o.debounce);
         policy.restore(holds.oldest_first());
-        // A phone may have been forgotten while no Beacon ran.
-        let mut grants = grants::Grants::load((!o.dry_run).then_some(o.state_dir.as_path()));
-        let _ = grants.keep(&store.devices);
         Arc::new(Relay {
             #[cfg(test)]
             no_rex_in_test: watch.iter().all(Option::is_none),
@@ -514,7 +511,7 @@ impl Relay {
             #[cfg(test)]
             shares: Shares::new(share::Net::testing()),
             changes: Changes::new(&o.state_dir),
-            agents: Agents::new(grants, o.home),
+            agents: Agents::new(o.home),
             awake: Mutex::new(Awake::load((!o.dry_run).then_some(o.state_dir.as_path()))),
             awake_look: tokio::sync::Notify::new(),
             awake_can: tokio::sync::OnceCell::new(),
@@ -546,17 +543,10 @@ impl Relay {
         // A phone that left the file since has no share any more.
         if store.sync() {
             self.shares.keep_devices(|id| store.get(id).is_some());
-            let _ = self.agents.grants.lock().unwrap().keep(&store.devices);
             // It may have been the last one of who keeps the computer awake.
             self.awake_look.notify_one();
         }
         store
-    }
-
-    /// Drops what phones that are not registered any more were allowed.
-    fn keep_grants(&self) {
-        let store = self.store();
-        let _ = self.agents.grants.lock().unwrap().keep(&store.devices);
     }
 
     /// From now on a share asks, before it takes a connection, whether its phone is still
@@ -608,22 +598,19 @@ impl Relay {
         self.lease_watch();
         tokio::spawn(self.clone().awake_watch());
         tokio::spawn(self.updater.clone().run_timer());
-        if !self.dry_run {
-            grants::forget_code(&self.state_dir);
-        }
-        // A setup code is gone 30 minutes after `install` stored it, asked for or not. A grant
-        // that could not be taken off the disk is tried again.
-        let relay = Arc::downgrade(self);
+        // A setup code is gone 30 minutes after `install` stored it, asked for or not, and one of
+        // `allow-agents` after 10, or once another Beacon started. A dry run leaves that one.
+        let (state_dir, started, dry_run) = (self.state_dir.clone(), self.agents.started, self.dry_run);
         tokio::spawn(async move {
-            while let Some(relay) = relay.upgrade() {
-                let state_dir = relay.state_dir.clone();
+            loop {
+                let state_dir = state_dir.clone();
                 let _ = tokio::task::spawn_blocking(move || {
                     crate::setup::sweep(&state_dir, now() as i64);
-                    grants::sweep(&state_dir, agents::Clock::now());
+                    if !dry_run {
+                        grants::sweep(&state_dir, started, crate::platform::since_boot());
+                    }
                 })
                 .await;
-                relay.keep_grants();
-                drop(relay);
                 tokio::time::sleep(Duration::from_secs(60)).await;
             }
         });
@@ -1172,15 +1159,16 @@ impl Relay {
                 RelayEvent::BlockClosed(b) => a.closed(&key, &b.block_id, at),
                 RelayEvent::Notification(..) => false,
             });
-            let mut turns = self.agents.turns.lock().unwrap();
+            let turns = || self.agents.turns.lock().unwrap();
             match &e {
                 RelayEvent::Status(b, rep) => {
-                    if let Some(number) = turns.heard(&key, &b.block_id, rep, agents::Clock::now()) {
-                        self.look_at_turn(s, b, rep, number);
+                    let look = turns().heard(&key, &b.block_id, rep, agents::Clock::now());
+                    if let Some(number) = look {
+                        self.look_at_agent(s, b, rep, number);
                     }
                 }
-                RelayEvent::StatusRemoved(b, ids) => turns.removed(&key, &b.block_id, ids),
-                RelayEvent::BlockClosed(b) => turns.closed(&key, &b.block_id),
+                RelayEvent::StatusRemoved(b, ids) => turns().removed(&key, &b.block_id, ids),
+                RelayEvent::BlockClosed(b) => turns().closed(&key, &b.block_id),
                 RelayEvent::Notification(..) => {}
             }
         }
@@ -1223,10 +1211,10 @@ impl Relay {
         self.decide(e);
     }
 
-    /// Has what there is of an agent taken down as its turn `number` begins or ends, while a phone
-    /// may ask for its answer.
-    fn look_at_turn(self: &Arc<Self>, s: &Arc<Server>, b: &BlockRef, rep: &StatusReport, number: u64) {
-        if !self.agents.grants.lock().unwrap().any(grants::ANSWERS) {
+    /// Has what there is of an agent taken down (`Turns::heard`), while a phone may ask for its
+    /// answer.
+    fn look_at_agent(self: &Arc<Self>, s: &Arc<Server>, b: &BlockRef, rep: &StatusReport, number: u64) {
+        if !self.store().devices.iter().any(|d| d.allows(grants::ANSWERS)) {
             return;
         }
         let at = rep.at.clone().filter(|_| rep.state == "done").unwrap_or_default();
@@ -1479,14 +1467,14 @@ impl Relay {
             SendResult::Gone(why) => {
                 info!("the gateway no longer has {who} ({why}); unregistering it until the phone registers again");
                 self.strikes.lock().unwrap().clear(&hash);
-                self.drop_secret(d);
+                self.store().drop_secret(&d.device_id, &d.push_secret);
                 self.shares.device_gone(&d.device_id);
                 self.awake_check();
             }
             SendResult::Unauthorized => {
                 if self.strikes.lock().unwrap().refused(&hash, t) {
                     info!("the gateway refused {who}'s secret again; unregistering it until the phone registers again");
-                    self.drop_secret(d);
+                    self.store().drop_secret(&d.device_id, &d.push_secret);
                     self.shares.device_gone(&d.device_id);
                     self.awake_check();
                 } else {
@@ -1497,13 +1485,6 @@ impl Relay {
             SendResult::Unregistered => info!("nothing sent to {who}: it is not registered with that secret any more"),
             SendResult::Limited(why, _) | SendResult::Failed(why) | SendResult::Lost(Loss { why, .. }) => info!("push to {who} failed: {why}"),
         }
-    }
-
-    /// Unregisters a phone whose secret the gateway refused. What it was allowed ends with that.
-    fn drop_secret(&self, d: &Device) {
-        let mut store = self.store();
-        store.drop_secret(&d.device_id, &d.push_secret);
-        let _ = self.agents.grants.lock().unwrap().keep(&store.devices);
     }
 
     /// Asks every connected server who's connected right now. Pushes are rare, so this stays exact.
@@ -1598,7 +1579,7 @@ impl Relay {
                 let mut status = self.updater.status();
                 let own = self.own_device(requester, identity);
                 if let Some(d) = own.as_ref().filter(|_| s.is_here()) {
-                    let allowed = self.agents.grants.lock().unwrap().allowed(&d.device_id, &d.owner);
+                    let allowed = d.grant.as_ref().map_or(&[][..], |g| &g.allows);
                     status["agents"] = json!({"allowed": allowed, "answers": agents::supported()});
                 }
                 status["registered"] = json!(own.is_some());
@@ -1871,12 +1852,6 @@ impl Relay {
                     "That phone is registered to someone else on this computer. To clear it, run there: rex-duo-helper forget <device id>",
                 ));
             }
-            // The phone may have been forgotten, and what it was allowed still be on the disk: that
-            // must not count for this registration after a restart.
-            if self.agents.grants.lock().unwrap().keep(&store.devices).is_err() {
-                info!("no registration for {who}: what an earlier one was allowed could not be removed");
-                return Err(not_saved());
-            }
             d.paused = paused.unwrap_or_else(|| store.get(dev_id).is_some_and(|old| old.paused && old.push_secret == secret));
             // Left out, what the phone said last stands, also after its registration was gone.
             if private.is_some_and(|private| store.set_private(dev_id, identity, private).is_err()) {
@@ -1916,8 +1891,6 @@ impl Relay {
         let removed = args.str("device_id").map_or(Ok(false), |id| {
             let mut store = self.store();
             let Some(secret) = store.get(id).filter(|d| d.owner == identity).map(|d| d.push_secret.clone()) else { return Ok(false) };
-            // First, so that a registration that is gone never leaves it on the disk.
-            self.agents.grants.lock().unwrap().revoke(id, identity)?;
             let removed = store.remove(id);
             if removed.is_ok() {
                 self.strikes.lock().unwrap().clear(&secret_hash(&secret));
@@ -2078,17 +2051,15 @@ impl Relay {
         let Some(key) = args.str("key").filter(|k| grants::is_key(k)) else { return bad("key must be the base64 of 32 bytes") };
         let ends = grants::Ends { helper: &helper, requester: &requester.client_id };
         let sealed = grants::seal_message(&allows, key, &device.device_id, ends);
-        let (state_dir, seal) = (self.state_dir.clone(), args.str("seal").unwrap_or("").to_string());
-        let opened = tokio::task::spawn_blocking(move || sealed.is_some_and(|m| grants::unseal(&state_dir, &m, &seal, agents::Clock::now())));
-        if !opened.await.unwrap_or(false) {
-            info!("allow_agents from {who}: refused, not with a code from this computer");
+        let (state_dir, seal, started) = (self.state_dir.clone(), args.str("seal").unwrap_or("").to_string(), self.agents.started);
+        let opened = tokio::task::spawn_blocking(move || sealed.is_some_and(|m| grants::unseal(&state_dir, &m, &seal, started, crate::platform::since_boot()))).await;
+        let mut store = self.store();
+        // Not for a phone that was registered, unregistered or taken its grant meanwhile.
+        if !opened.unwrap_or(false) || store.get(&device.device_id).is_none_or(|d| d.change != device.change) {
+            info!("allow_agents from {who}: not_allowed");
             return Err(error("not_allowed", "The code from this computer didn't match, or it is too old. Try again."));
         }
-        // It may have been forgotten since.
-        let store = self.store();
-        if store.get(&device.device_id).is_none_or(|d| d.owner != identity) || self.agents.grants.lock().unwrap().add(&device.device_id, identity, key, &allows).is_err() {
-            return Err(not_saved());
-        }
+        store.allow(&device.device_id, Some(grants::Grant { key: key.into(), allows: allows.clone() })).map_err(|_| not_saved())?;
         info!("{who} may now ask for: {}", allows.join(", "));
         Ok(json!({"allowed": allows}))
     }
@@ -2099,7 +2070,7 @@ impl Relay {
         let Some(device) = self.own_device(requester, identity) else {
             return Err(error("not_registered", concat!("Only an iPhone registered with this ", crate::beacon_name!(), " can ask that.")));
         };
-        self.agents.grants.lock().unwrap().revoke(&device.device_id, identity).map_err(|_| not_saved())?;
+        self.store().allow(&device.device_id, None).map_err(|_| not_saved())?;
         info!("{} may not ask about the agents any more", requester.who());
         Ok(json!({"allowed": []}))
     }
@@ -2115,12 +2086,14 @@ impl Relay {
             error("not_allowed", "This iPhone isn't allowed to read answers on this computer.")
         };
         let message = grants::answer_message(&ask, grants::Ends { helper: &helper, requester: &requester.client_id });
-        let key = message.and_then(|m| self.agents.grants.lock().unwrap().check(&device.device_id, identity, grants::ANSWERS, &m, args.str("signature").unwrap_or("")));
-        let Some(key) = key else { return Err(not_allowed()) };
+        let signed = |m: String| device.grant.as_ref().is_some_and(|g| g.signed(&m, args.str("signature").unwrap_or("")));
+        if !device.allows(grants::ANSWERS) || !message.is_some_and(signed) {
+            return Err(not_allowed());
+        }
         let connection = s.st.lock().unwrap().connection;
         let mut answer = self.agents.answer(&s.conn, self.sense.clone(), &s.key(), &ask).await;
         // What was allowed, and what Beacon saw, may have ended while the file was read.
-        if self.own_device(requester, identity).is_none() || !self.agents.grants.lock().unwrap().stands(&device.device_id, identity, grants::ANSWERS, &key) {
+        if self.own_device(requester, identity).is_none_or(|d| d.grant != device.grant) {
             return Err(not_allowed());
         }
         if answer.is_ok() && s.st.lock().unwrap().connection != connection {
@@ -3361,7 +3334,7 @@ mod tests {
         /// How those processes were started.
         invocations: Mutex<HashMap<u32, crate::platform::Invocation>>,
         /// When they did, as the system keeps it.
-        births: Mutex<HashMap<u32, String>>,
+        births: Mutex<HashMap<u32, crate::platform::Birth>>,
         /// The sleep and wake events the test sends, taken by the first watcher.
         power: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<Power>>>,
         /// None: mains.
@@ -3409,7 +3382,7 @@ mod tests {
             self.invocations.lock().unwrap().get(&pid).cloned()
         }
 
-        fn birth(&self, pid: u32) -> Option<String> {
+        fn birth(&self, pid: u32) -> Option<crate::platform::Birth> {
             self.may_block();
             self.births.lock().unwrap().get(&pid).cloned()
         }
@@ -8564,7 +8537,6 @@ mod tests {
             *sense.beacon.lock().unwrap() = Some(std::thread::current().id());
             for (pid, ppid) in [(4200, 1), (4242, 4200)] {
                 sense.processes.lock().unwrap().insert(pid, crate::desk::Process { uid: crate::platform::user_id(), ppid, path: "/claude".into(), ..Default::default() });
-                sense.births.lock().unwrap().insert(pid, "10.5".into());
             }
             *rex.process.lock().unwrap() = json!({"child": {"pid": 4200}});
             let here = rex.also_at(&dir.join("s"));
@@ -8581,7 +8553,13 @@ mod tests {
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             let desk = Desk { dir, rex, sense, r, file, key: grants::testing::Phone::new(1) };
             desk.resumes(Self::SESSION);
+            [4200, 4242].iter().for_each(|pid| desk.born(*pid, "10.5"));
+            desk.says("idle").await;
             desk
+        }
+
+        fn born(&self, pid: u32, mark: &str) {
+            self.sense.births.lock().unwrap().insert(pid, crate::platform::Birth { mark: mark.into(), by: 1.0 });
         }
 
         /// The file of another session, beside the first one's.
@@ -8606,7 +8584,7 @@ mod tests {
             let at = now();
             self.rex.tell("block:1", self.status(state, at));
             a_moment().await;
-            if self.r.agents.grants.lock().unwrap().any(grants::ANSWERS) {
+            if self.r.store().devices.iter().any(|d| d.allows(grants::ANSWERS)) {
                 until(|| self.r.agents.turns.lock().unwrap().settled()).await;
             }
             at
@@ -8649,7 +8627,7 @@ mod tests {
         }
 
         async fn allowed(&self) -> &Desk {
-            grants::store_code(&self.dir, grants::testing::CODE, agents::Clock::now()).unwrap();
+            grants::store_code(&self.dir, grants::testing::CODE, crate::platform::since_boot()).unwrap();
             let alex = app("a1b2c3d4", Some(ALEX));
             let reply = self.r.act(&self.r.servers[0], "allow_agents", &self.allow(&alex, &self.key, grants::testing::CODE), &alex).await.0;
             assert_eq!(reply, Ok(json!({"allowed": ["answers"]})));
@@ -8775,9 +8753,9 @@ mod tests {
         std::fs::copy(&copy, &d.file).unwrap();
         assert_eq!(d.answer(three).await, "not_available");
         std::fs::rename(&copy, &d.file).unwrap();
-        d.sense.births.lock().unwrap().insert(4242, "11.0".into());
+        d.born(4242, "11.0");
         assert_eq!(d.answer(three).await, "not_available");
-        d.sense.births.lock().unwrap().insert(4242, "10.5".into());
+        d.born(4242, "10.5");
         d.sense.processes.lock().unwrap().get_mut(&4242).unwrap().ppid = 1;
         assert_eq!(d.answer(three).await, "not_available", "it is not in this pane");
         d.sense.processes.lock().unwrap().get_mut(&4242).unwrap().ppid = 4200;
@@ -8813,13 +8791,8 @@ mod tests {
         let switched = switched.await;
         assert_eq!(d.answer(switched).await, "not_available");
         d.resumes(Desk::SESSION);
-        let restarted = d.turn_with(|| {
-            d.sense.births.lock().unwrap().insert(4242, "10.6".into());
-        });
-        let restarted = restarted.await;
+        let restarted = d.turn_with(|| d.born(4242, "10.6")).await;
         assert_eq!(d.answer(restarted).await, "not_available");
-        let became = d.turn_with(|| d.sense.processes.lock().unwrap().get_mut(&4242).unwrap().path = "/another".into()).await;
-        assert_eq!(d.answer(became).await, "not_available");
         let replaced = d.turn_with(|| {
             let all = std::fs::read(&d.file).unwrap();
             std::fs::rename(&d.file, d.dir.join("rotated")).unwrap();
@@ -8852,6 +8825,7 @@ mod tests {
         d.resumes(Desk::SESSION);
         assert_eq!(during(&|| d.rex.tell("block:1", d.status("working", now()))).await, "not_available");
         assert_eq!(during(&|| d.r.agents.turns.lock().unwrap().lost(&d.r.servers[0].key())).await, "not_available");
+        d.says("idle").await;
         // `forget` at the computer, then the same phone again: it is not allowed any more.
         let gone = || {
             let mut store = DeviceStore::open(d.dir.join("devices.json"));
@@ -8861,30 +8835,36 @@ mod tests {
         d.r.store().register(phone("a1b2c3d4", GATEWAY)).unwrap();
         assert_eq!(d.answer(now()).await, "not_allowed");
         d.allowed().await;
-        assert_eq!(during(&|| d.r.agents.grants.lock().unwrap().revoke("a1b2c3d4", ALEX).unwrap()).await, "not_allowed");
+        assert_eq!(during(&|| assert!(d.r.store().allow("a1b2c3d4", None).unwrap())).await, "not_allowed");
         d.end().await;
     }
 
+    /// `what` happens while the code that a phone sent is looked at.
     #[cfg(unix)]
     #[tokio::test]
-    async fn what_a_phone_was_allowed_never_outlives_its_registration_on_the_disk() {
-        let d = Desk::new("outlive").await;
-        d.allowed().await;
+    async fn a_phone_is_not_allowed_by_what_it_asked_before_its_registration_changed() {
+        let d = Desk::new("meanwhile").await;
         let (alex, r, s) = (app("a1b2c3d4", Some(ALEX)), &d.r, &d.r.servers[0]);
-        let on_disk = || grants::Grants::load(Some(&d.dir)).any(grants::ANSWERS);
-        // Nothing can be written over agents.json.
-        let shut = d.dir.join("agents.json.tmp");
-        std::fs::create_dir_all(shut.join("in the way")).unwrap();
-        for action in ["revoke_agents", "revoke_agents", "unregister_push"] {
-            assert_eq!(code(r, s, action, &alex, &json!({"device_id": "a1b2c3d4"})).await, "not_saved", "{action}");
-        }
-        assert!(r.store().get("a1b2c3d4").is_some() && on_disk());
-        // Forgotten at the computer: it can't register again while the disk has it.
-        DeviceStore::open(d.dir.join("devices.json")).remove("a1b2c3d4").unwrap();
-        assert_eq!(code(r, s, "register_push", &alex, &register_args()).await, "not_saved");
-        std::fs::remove_dir_all(&shut).unwrap();
-        assert!(r.act(s, "register_push", &register_args(), &alex).await.0.is_ok());
-        assert!(!on_disk() && r.store().get("a1b2c3d4").is_some());
+        let during = async |what: &dyn Fn()| {
+            grants::store_code(&d.dir, grants::testing::CODE, crate::platform::since_boot()).unwrap();
+            let lock = crate::setup::lock(&d.dir).unwrap();
+            let args = d.allow(&alex, &d.key, grants::testing::CODE);
+            let (reply, _) = tokio::join!(r.act(s, "allow_agents", &args, &alex), async {
+                a_moment().await;
+                what();
+                drop(lock);
+            });
+            assert_eq!(r.store().get("a1b2c3d4").is_some_and(|d| d.allows(grants::ANSWERS)), reply.0.is_ok());
+            reply.0.is_ok()
+        };
+        let unregister = || r.unregister(&json!({"device_id": "a1b2c3d4"}), &alex, ALEX).unwrap();
+        let register = || r.register(&register_args(), &alex, ALEX).unwrap();
+        assert!(during(&|| r.store().allow("b1b2c3d4", None).map(drop).unwrap()).await, "another phone's");
+        assert!(r.revoke_agents(&alex, ALEX).is_ok());
+        assert!(!during(&|| drop(r.revoke_agents(&alex, ALEX).unwrap())).await);
+        assert!(!during(&|| drop((unregister(), register()))).await);
+        assert!(!during(&|| drop(register())).await);
+        assert!(!during(&|| drop(unregister())).await);
         d.end().await;
     }
 
@@ -8894,7 +8874,7 @@ mod tests {
         let dir = temp("code-restart");
         let kept = dir.join("agents_code.json");
         let start = async |dry_run: bool| {
-            grants::store_code(&dir, grants::testing::CODE, agents::Clock::now()).unwrap();
+            grants::store_code(&dir, grants::testing::CODE, crate::platform::since_boot()).unwrap();
             let r = relay_watching(vec![], &dir, dry_run, Sender::Gateway, &[GATEWAY]);
             r.start();
             a_moment().await;

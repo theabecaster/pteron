@@ -123,21 +123,30 @@ impl Tail {
             if answer.is_none() && after_the_end(&row, kind) {
                 continue;
             }
-            let message = row.obj("message").filter(|_| kind == "assistant");
-            let id = message.and_then(|m| m.str("id"));
-            match &answer {
-                Some((of, _)) if id != Some(of) => return finish(answer, parts),
-                Some(_) => {}
-                None => {
-                    let ended = message?.str("role") == Some("assistant") && message?.str("stop_reason") == Some("end_turn");
-                    let real = row.get("isApiErrorMessage").is_none_or(|e| e == &Value::Bool(false)) && message?.str("model").is_some_and(|m| m != "<synthetic>");
-                    answer = Some((id.filter(|_| ended && real)?.to_string(), time(&row)?));
-                }
+            if kind != "assistant" {
+                return finish(answer, parts);
+            }
+            let message = row.obj("message")?;
+            let id = message.str("id")?;
+            if answer.as_ref().is_some_and(|(of, _)| id != of) {
+                return finish(answer, parts);
             }
             if n >= PARTS {
                 return None;
             }
-            parts.extend(texts(message?.get("content")?, &["thinking", "redacted_thinking"])?.into_iter().rev());
+            let texts = texts(message.get("content")?, &["thinking", "redacted_thinking"])?;
+            // Every row that gives some of the answer, and the last one, which ends the turn.
+            if answer.is_none() || !texts.is_empty() {
+                let ended = message.str("role") == Some("assistant") && message.str("stop_reason") == Some("end_turn");
+                let real = row.get("isApiErrorMessage").is_none_or(|e| e == &Value::Bool(false)) && message.str("model").is_some_and(|m| m != "<synthetic>");
+                if !(ended && real) {
+                    return None;
+                }
+            }
+            if answer.is_none() {
+                answer = Some((id.to_string(), time(&row)?));
+            }
+            parts.extend(texts.into_iter().rev());
         }
         // The message may have begun before what was read.
         finish(answer.filter(|_| self.whole), parts)
@@ -449,6 +458,20 @@ pub mod tests {
         rows.insert(5, claude_says("m2", 8.95, text("First part"), "end_turn"));
         let all = answer(Agent::Claude, lines(&rows)).unwrap();
         assert_eq!(all.text, "First part\n\nThe answer");
+        // Each of its rows has to be as good as the last one.
+        let damages: [&dyn Fn(&mut Value); 6] = [
+            &|r| r["message"]["role"] = json!("user"),
+            &|r| r["message"]["model"] = json!("<synthetic>"),
+            &|r| r["message"]["stop_reason"] = json!("max_tokens"),
+            &|r| r["message"]["id"] = json!(null),
+            &|r| r["message"] = json!(null),
+            &|r| r["isApiErrorMessage"] = json!(true),
+        ];
+        for (n, damage) in damages.iter().enumerate() {
+            let mut bad = rows.clone();
+            damage(&mut bad[5]);
+            assert_eq!(answer(Agent::Claude, lines(&bad)), None, "{n}");
+        }
         // What was read starts inside the message: there may be more of it before.
         let cut = Tail::of([b"half a row\n".to_vec(), lines(&rows[5..])].concat(), false).unwrap();
         assert_eq!(cut.answer(Agent::Claude, "x"), None);

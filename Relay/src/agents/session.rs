@@ -13,6 +13,7 @@
 
 use super::Agent;
 use crate::idle::Sense;
+use crate::platform::Birth;
 use crate::util::Json;
 use serde_json::Value;
 use std::fs::File;
@@ -22,7 +23,7 @@ use std::time::Instant;
 
 /// How far up from an agent its pane's own process is looked for.
 const PARENTS: usize = 32;
-/// The most names read in a search for one session.
+/// The most folders, names and small files looked at in a search for one session.
 const NAMES: usize = 100_000;
 /// The largest file beside a session that is read.
 const SIDECAR: u64 = 64 * 1024;
@@ -33,25 +34,21 @@ pub struct Unsure;
 
 type Sure<T> = Result<T, Unsure>;
 
-/// A process, told from a later one with the same id and from another program it became.
+/// A process, told from a later one with the same id.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Running {
     pub pid: u32,
-    /// When it started, as the system keeps it.
-    pub birth: String,
-    /// The program's path.
-    pub program: String,
+    pub birth: Birth,
 }
 
 /// The agent's process `pid`, when it is this user's and runs in the pane whose own process is
 /// `pane`. A process id from another computer or a container does not pass.
 pub fn process(sense: &dyn Sense, pid: u32, pane: u32) -> Option<Running> {
     let birth = sense.birth(pid)?;
-    let agent = sense.process(pid).filter(|p| p.uid == crate::platform::user_id() && !p.path.is_empty())?;
-    let (mut at, mut parent) = (pid, agent.ppid);
+    let (mut at, mut parent) = (pid, sense.process(pid).filter(|p| p.uid == crate::platform::user_id())?.ppid);
     for _ in 0..PARENTS {
         if at == pane {
-            return (sense.birth(pid).as_ref() == Some(&birth)).then_some(Running { pid, birth, program: agent.path });
+            return (sense.birth(pid).as_ref() == Some(&birth)).then_some(Running { pid, birth });
         }
         at = parent;
         // The pane's own process is not read: it may be another user's, `login` on a Mac.
@@ -174,21 +171,28 @@ fn below(folder: &Path, name: &str) -> Sure<Option<PathBuf>> {
     }
 }
 
-/// The names in the folders under one place, with a limit on them all together and on the time.
-struct Search {
+/// A search under one place, with a limit on all it looks at and on the time.
+pub struct Search {
     left: usize,
     until: Instant,
 }
 
 impl Search {
-    fn new(until: Instant) -> Search {
+    pub fn new(until: Instant) -> Search {
         Search { left: NAMES, until }
     }
 
+    /// Asked before each folder, name and file.
+    fn goes_on(&mut self) -> Sure<()> {
+        self.left = self.left.checked_sub(1).filter(|_| Instant::now() < self.until).ok_or(Unsure)?;
+        Ok(())
+    }
+
     fn names(&mut self, folder: &Path) -> Sure<Vec<std::fs::DirEntry>> {
+        self.goes_on()?;
         let mut found = vec![];
         for entry in std::fs::read_dir(folder).map_err(|_| Unsure)? {
-            self.left = self.left.checked_sub(1).filter(|_| Instant::now() < self.until).ok_or(Unsure)?;
+            self.goes_on()?;
             found.push(entry.map_err(|_| Unsure)?);
         }
         Ok(found)
@@ -227,7 +231,7 @@ impl Search {
 
 /// The file the agent keeps of `session` under its own folder `root`. None while there is none:
 /// an agent makes it with the first message.
-pub fn file(agent: Agent, root: &Path, session: &Session, until: Instant) -> Sure<Option<Kept>> {
+pub fn file(agent: Agent, root: &Path, session: &Session, mut search: Search) -> Sure<Option<Kept>> {
     let id = &session.id;
     let (folder, depth) = match agent {
         Agent::Claude => ("projects", 1),
@@ -249,7 +253,7 @@ pub fn file(agent: Agent, root: &Path, session: &Session, until: Instant) -> Sur
         Agent::Pi => (format!("_{id}.jsonl"), None),
         _ => (format!("{id}.jsonl"), None),
     };
-    Search::new(until).one_file(&folder, depth, |n| match &part {
+    search.one_file(&folder, depth, |n| match &part {
         _ if agent == Agent::Claude => n == whole,
         Some(part) => n.starts_with("rollout-") && (n.ends_with(&whole) || (n.contains(part) && n.ends_with(".jsonl"))),
         None => n.ends_with(&whole),
@@ -270,17 +274,18 @@ pub fn agrees(root: &Path, pid: u32, id: &str) -> bool {
 /// programs beside the session's own. It takes the old one away when it opens another, and
 /// leaves the last one behind when it ends. None unless exactly one names this process, by its
 /// id and its start.
-pub fn noted(root: &Path, process: &Running, until: Instant) -> Option<Session> {
-    let mut search = Search::new(until);
+pub fn noted(root: &Path, process: &Running, mut search: Search) -> Option<Session> {
     let mut found = vec![];
     for project in search.folders(&below(root, "projects").ok()??, 1).ok()? {
+        search.goes_on().ok()?;
         // A project without a session has no such folder.
         let Some(folder) = below(&project, "chats").ok()? else { continue };
         for entry in search.names(&folder).ok()? {
             let Some(id) = entry.file_name().to_str().and_then(|n| n.strip_suffix(".runtime.json")).map(String::from) else { continue };
+            search.goes_on().ok()?;
             let Some(note) = small(&entry.path()).ok()? else { continue };
             // One without the start may be an earlier process's as well as this one's.
-            if note.int("pid") == Some(process.pid.into()) && note.str("proc_start").is_none_or(|start| start == process.birth) {
+            if note.int("pid") == Some(process.pid.into()) && note.str("proc_start").is_none_or(|start| start == process.birth.mark) {
                 let known = note.int("schema_version") == Some(1) && note.str("proc_start").is_some() && note.str("session_id") == Some(&id) && is_uuid(&id);
                 found.push(known.then(|| Session { id, folder: Some(folder.clone()) })?);
             }
@@ -373,8 +378,8 @@ mod tests {
         }
     }
 
-    /// A process's parent, start, program and whether it is this user's.
-    type Told = (u32, &'static str, &'static str, bool);
+    /// A process's parent, start and whether it is this user's.
+    type Told = (u32, &'static str, bool);
 
     #[derive(Default)]
     struct Computer {
@@ -386,27 +391,30 @@ mod tests {
             Default::default()
         }
         fn process(&self, pid: u32) -> Option<Process> {
-            self.processes.get(&pid).map(|(ppid, _, path, mine)| Process { ppid: *ppid, path: path.to_string(), uid: crate::platform::user_id().wrapping_add((!mine).into()), ..Default::default() })
+            self.processes.get(&pid).map(|(ppid, _, mine)| Process { ppid: *ppid, uid: crate::platform::user_id().wrapping_add((!mine).into()), ..Default::default() })
         }
-        fn birth(&self, pid: u32) -> Option<String> {
-            self.processes.get(&pid).map(|p| p.1.into())
+        fn birth(&self, pid: u32) -> Option<Birth> {
+            self.processes.get(&pid).map(|p| born(p.1))
         }
+    }
+
+    fn born(mark: &str) -> Birth {
+        Birth { mark: mark.into(), by: 10.0 }
     }
 
     #[test]
     fn the_agent_is_this_users_and_in_the_pane() {
         // login 100 (root's) started zsh 200, that the agent 500. 600 has another pane.
-        let told: [(u32, Told); 10] = [
-            (100, (50, "1", "", false)),
-            (200, (100, "2", "/zsh", true)),
-            (500, (200, "10", "/claude", true)),
-            (600, (300, "10", "/claude", true)),
-            (300, (50, "1", "/zsh", true)),
-            (50, (1, "0", "/rex", true)),
-            (700, (200, "10", "/claude", false)),
-            (800, (801, "1", "/claude", true)),
-            (801, (800, "1", "/claude", true)),
-            (900, (200, "10", "", true)),
+        let told: [(u32, Told); 9] = [
+            (100, (50, "1", false)),
+            (200, (100, "2", true)),
+            (500, (200, "10", true)),
+            (600, (300, "10", true)),
+            (300, (50, "1", true)),
+            (50, (1, "0", true)),
+            (700, (200, "10", false)),
+            (800, (801, "1", true)),
+            (801, (800, "1", true)),
         ];
         let c = Computer { processes: HashMap::from(told) };
         let agent = Some(agent());
@@ -417,16 +425,13 @@ mod tests {
         assert!(process(&c, 700, 100).is_none(), "another user's");
         assert!(process(&c, 999, 100).is_none(), "no such process here");
         assert!(process(&c, 800, 100).is_none(), "a circle ends");
-        assert!(process(&c, 900, 100).is_none(), "its program can't be told");
-        // The id was given to a new process a moment later, or the process became another program.
-        for later in [(200, "10.5", "/claude", true), (200, "10", "/vim", true)] {
-            let c = Computer { processes: HashMap::from([(500, later), (200, (100, "2", "/zsh", true))]) };
-            assert!(process(&c, 500, 100).is_some_and(|p| Some(p) != agent), "{later:?}");
-        }
+        // The id was given to a new process a moment later.
+        let c = Computer { processes: HashMap::from([(500, (200, "10.5", true)), (200, (100, "2", true))]) };
+        assert!(process(&c, 500, 100).is_some_and(|p| Some(p) != agent));
     }
 
     fn agent() -> Running {
-        Running { pid: 500, birth: "10".into(), program: "/claude".into() }
+        Running { pid: 500, birth: born("10") }
     }
 
     fn home(tag: &str) -> PathBuf {
@@ -442,8 +447,8 @@ mod tests {
         path
     }
 
-    fn soon() -> Instant {
-        Instant::now() + std::time::Duration::from_secs(20)
+    fn soon() -> Search {
+        Search::new(Instant::now() + std::time::Duration::from_secs(20))
     }
 
     fn find(agent: Agent, home: &Path, id: &str) -> Sure<Option<Kept>> {
@@ -468,7 +473,7 @@ mod tests {
             put(&home, &at, "x");
             assert!(opens(agent, &home, id), "{agent:?}");
             // Out of time before all of it was looked through.
-            assert_eq!(file(agent, &root(agent, &home).unwrap(), &Session::new(id.into()), Instant::now()), Err(Unsure));
+            assert_eq!(file(agent, &root(agent, &home).unwrap(), &Session::new(id.into()), Search::new(Instant::now())), Err(Unsure));
             assert_eq!(find(agent, &home, OTHER), Ok(None), "{agent:?}: another session");
             put(&home, &again, "x");
             assert_eq!(find(agent, &home, id), Err(Unsure), "{agent:?}: two files");
@@ -602,7 +607,7 @@ mod tests {
         let first = put(&home, &at(ID), &qwen(ID, 500, json!("10")));
         assert_eq!(of(&agent()).as_deref(), Some(ID));
         assert_eq!(of(&Running { pid: 501, ..agent() }), None);
-        assert_eq!(of(&Running { birth: "11".into(), ..agent() }), None, "a later process with the same id");
+        assert_eq!(of(&Running { birth: born("11"), ..agent() }), None, "a later process with the same id");
         // Left behind by an earlier process with this id; then a second one of this process, or
         // one that doesn't say whose it is, or that can't be read.
         put(&home, &at(OTHER), &qwen(OTHER, 500, json!("9")));
@@ -619,6 +624,22 @@ mod tests {
             put(&home, &at(OTHER), &bad);
             assert_eq!(of(&agent()), None, "{bad}");
         }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_search_asks_for_each_folder_name_and_file_whether_to_go_on() {
+        let home = home("limit");
+        let empty = home.join(".qwen/projects/-empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        for (id, pid) in [(ID, 500), (OTHER, 501)] {
+            put(&home, &format!(".qwen/projects/-app/chats/{id}.runtime.json"), &qwen(id, pid, json!("10")));
+        }
+        let root = root(Agent::Qwen, &home).unwrap();
+        let sees = |left: usize| noted(&root, &agent(), Search { left, ..soon() }).is_some();
+        // `projects` and its two names, each of these, `chats` and its two names, and each of those.
+        assert!(sees(3 + 2 + 3 + 2) && !sees(3 + 2 + 3 + 1));
+        assert!(Search::new(Instant::now()).names(&empty).is_err());
         std::fs::remove_dir_all(home).unwrap();
     }
 

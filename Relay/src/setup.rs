@@ -42,6 +42,8 @@ pub const MAX_PROOFS: usize = 3;
 pub const MAX_PROOFS_TOTAL: usize = 10;
 /// The most a file given to `--setup-nonce-file` may hold: the code and a newline fit twice.
 const MAX_NONCE_FILE: u64 = 128;
+/// The most a code's file in the state folder may hold.
+const MAX_KEPT: u64 = 64 * 1024;
 const USAGE: &str = "usage: rex-duo-helper install [--server unix:///path/server.sock | https://host] [--setup-nonce-file <path>]";
 const WINDOWS_USAGE: &str = "usage: rex-duo-helper install [--server https://host] [--setup-nonce-file <path> | --setup-nonce-console] [--dry-run [--session ID]...]";
 /// The most characters a typed code may have before what is typed is no code at all.
@@ -346,18 +348,25 @@ impl Record {
         Some(Record { nonce, expires_at: v["expires_at"].as_i64()?, proofs })
     }
 
-    fn write(&self, state_dir: &Path) -> std::io::Result<()> {
-        let record = json!({"nonce": self.nonce, "expires_at": self.expires_at, "proofs": self.proofs});
-        crate::platform::write_private(&state_dir.join(NONCE_FILE), record.to_string().as_bytes())
+    fn json(&self) -> Value {
+        json!({"nonce": self.nonce, "expires_at": self.expires_at, "proofs": self.proofs})
     }
 }
 
-/// Held while the code's file is read and written, by `install` and by the running helper:
-/// each sees what the other wrote, whole, and neither writes over it.
-fn lock(state_dir: &Path) -> std::io::Result<std::fs::File> {
+/// Held while a code's file is read, written and removed, by `install`, `allow-agents` and the
+/// running helper: each sees what the other wrote, whole, and neither writes over it.
+pub fn lock(state_dir: &Path) -> std::io::Result<std::fs::File> {
     let file = crate::platform::open_private(&state_dir.join(LOCK_FILE))?;
     file.lock()?;
     Ok(file)
+}
+
+/// Keeps a code's `record` in the file `name` of the state folder, in the place of the one there.
+pub fn keep(state_dir: &Path, name: &str, record: &Value) -> Result<(), String> {
+    crate::platform::create_state_dir(state_dir)
+        .and_then(|()| lock(state_dir))
+        .and_then(|_lock| crate::platform::write_private(&state_dir.join(name), record.to_string().as_bytes()))
+        .map_err(|e| format!("could not keep the code: {e}"))
 }
 
 /// Keeps `nonce` in the state folder until `now + NONCE_LIFETIME` (seconds since 1970). A
@@ -366,27 +375,28 @@ pub fn store_nonce(state_dir: &Path, nonce: &str, now: i64) -> Result<(), String
     if !is_nonce(nonce) {
         return Err("the setup code is not 64 lowercase hex digits".into());
     }
-    let record = Record { nonce: nonce.to_string(), expires_at: now + NONCE_LIFETIME, proofs: vec![] };
-    crate::platform::create_state_dir(state_dir)
-        .and_then(|()| lock(state_dir))
-        .and_then(|_lock| record.write(state_dir))
-        .map_err(|e| format!("could not keep the setup code: {e}"))
+    keep(state_dir, NONCE_FILE, &Record { nonce: nonce.to_string(), expires_at: now + NONCE_LIFETIME, proofs: vec![] }.json())
 }
 
-/// The code the state folder holds at `now`, read from its file on every call, so a code
-/// that `install` stored a moment ago is there for a helper that was already running. It
-/// comes with the lock, to hold until the caller is done with the file. A code past its 30
-/// minutes, or a file that can't be read as one, is removed.
-fn held(state_dir: &Path, now: i64) -> Option<(std::fs::File, Record)> {
-    let path = state_dir.join(NONCE_FILE);
+/// The code in the file `name` of the state folder, read on every call, so a code that was
+/// stored a moment ago is there for a helper that was already running. It comes with the lock,
+/// to hold until the caller is done with the file. One that `good` doesn't take, or that is no
+/// small private file, is removed.
+pub fn held<T>(state_dir: &Path, name: &str, good: impl FnOnce(&[u8]) -> Option<T>) -> Option<(std::fs::File, T)> {
+    let path = state_dir.join(name);
     // Most calls find no code, and they leave the folder as it is.
     std::fs::symlink_metadata(&path).ok()?;
     let lock = lock(state_dir).ok()?;
-    let record = crate::platform::read_secret(&path).ok().and_then(|data| Record::parse(&data)).filter(|r| now < r.expires_at);
-    if record.is_none() {
+    let code = crate::platform::read_private(&path, MAX_KEPT).and_then(|data| good(&data));
+    if code.is_none() {
         let _ = std::fs::remove_file(&path);
     }
-    record.map(|r| (lock, r))
+    code.map(|c| (lock, c))
+}
+
+/// The setup code at `now`, until its 30 minutes are over.
+fn held_nonce(state_dir: &Path, now: i64) -> Option<(std::fs::File, Record)> {
+    held(state_dir, NONCE_FILE, |data| Record::parse(data).filter(|r| now < r.expires_at))
 }
 
 pub fn unhex(s: &str) -> Option<Vec<u8>> {
@@ -418,13 +428,13 @@ pub fn take_proof(state_dir: &Path, setup_challenge: &str, helper_client: &str, 
     if !is_challenge(setup_challenge) || identity.is_empty() {
         return None;
     }
-    let (_lock, mut record) = held(state_dir, now)?;
+    let (_lock, mut record) = held_nonce(state_dir, now)?;
     if record.proofs.len() >= MAX_PROOFS_TOTAL || record.proofs.iter().filter(|p| *p == identity).count() >= MAX_PROOFS {
         return None;
     }
     let made = proof(&record.nonce, setup_challenge, helper_client, requester_client)?;
     record.proofs.push(identity.to_string());
-    record.write(state_dir).ok()?;
+    crate::platform::write_private(&state_dir.join(NONCE_FILE), record.json().to_string().as_bytes()).ok()?;
     Some(made)
 }
 
@@ -447,7 +457,7 @@ pub fn seal(nonce: &str, push_secret: &str, device_id: &str) -> Option<String> {
 /// registration. Any other registration leaves the code as it is. True when it was removed.
 pub fn registered(state_dir: &Path, identity: &str, push_secret: &str, device_id: &str, seal: Option<&str>, now: i64) -> bool {
     let Some(tag) = seal.and_then(crate::util::base64_decode) else { return false };
-    let Some((_lock, record)) = held(state_dir, now) else { return false };
+    let Some((_lock, record)) = held_nonce(state_dir, now) else { return false };
     let Some(key) = unhex(&record.nonce).map(|k| ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &k)) else { return false };
     record.proofs.iter().any(|p| p == identity)
         && ring::hmac::verify(&key, seal_message(push_secret, device_id).as_bytes(), &tag).is_ok()
@@ -457,7 +467,7 @@ pub fn registered(state_dir: &Path, identity: &str, push_secret: &str, device_id
 /// Removes a stored code that is past its 30 minutes. The running helper calls this every
 /// minute, so the code is gone on time whether or not anyone asks for a proof.
 pub fn sweep(state_dir: &Path, now: i64) {
-    let _ = held(state_dir, now);
+    let _ = held_nonce(state_dir, now);
 }
 
 #[cfg(test)]

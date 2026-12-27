@@ -4,7 +4,7 @@
 //! token: files only this user can read carry a security descriptor that names that SID alone
 //! from the moment they exist, and the Rex server is trusted only when its process runs as it.
 
-use super::{Invocation, Os, Process, SocketCheck};
+use super::{Birth, Invocation, Os, Process, SocketCheck};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -761,9 +761,7 @@ pub fn process(pid: u32) -> Option<Process> {
     Some(Process { path, name, uid, ppid, pgid: 0, sid: 0, tty_pgid: None })
 }
 
-/// When the process `pid` started, as the system keeps it: only good to tell two processes
-/// apart that had the same id one after the other.
-pub fn birth(pid: u32) -> Option<String> {
+pub fn birth(pid: u32) -> Option<Birth> {
     // Safe: a plain call; the handle is closed by the OwnedHandle.
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if handle.is_null() {
@@ -771,7 +769,8 @@ pub fn birth(pid: u32) -> Option<String> {
     }
     // Safe: OpenProcess gave a handle that nothing else owns.
     let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
-    creation_time(handle.as_raw_handle()).map(|ticks| ticks.to_string())
+    // In units of 100 ns since 1601, by a clock that goes on each 1/64 s.
+    creation_time(handle.as_raw_handle()).map(|ticks| Birth { mark: ticks.to_string(), by: ticks as f64 / 1e7 - 11_644_473_600.0 + 1.0 / 64.0 })
 }
 
 /// Seconds on a clock that nobody sets and that goes on while the computer sleeps, from the
