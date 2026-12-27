@@ -486,6 +486,15 @@ pub fn open_owned(path: &Path) -> Option<File> {
     refusal(m.file_attributes(), owner.as_deref(), own_sid()?, false).is_none().then_some(file)
 }
 
+/// Which file is open, whatever its name is now: its volume and its number there.
+pub fn file_id(file: &File) -> Option<(u64, u64)> {
+    // Safe: all zeros is a valid value of this plain struct.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // Safe: the handle is open and the struct is ours to write.
+    let read = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } != 0;
+    read.then(|| (info.dwVolumeSerialNumber.into(), (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow)))
+}
+
 /// The state file at `path` that holds a secret, open for reading, once it is this user's
 /// alone. The folder's list (`create_state_dir`) does not reach a file that carries entries
 /// of its own, and anyone may open a file by its path when its own list lets them, whatever
@@ -752,9 +761,9 @@ pub fn process(pid: u32) -> Option<Process> {
     Some(Process { path, name, uid, ppid, pgid: 0, sid: 0, tty_pgid: None })
 }
 
-/// When the process `pid` started, in seconds since 1970. Two processes that had the same id
-/// one after the other started at different times.
-pub fn started(pid: u32) -> Option<f64> {
+/// When the process `pid` started, as the system keeps it: only good to tell two processes
+/// apart that had the same id one after the other.
+pub fn birth(pid: u32) -> Option<String> {
     // Safe: a plain call; the handle is closed by the OwnedHandle.
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if handle.is_null() {
@@ -762,8 +771,14 @@ pub fn started(pid: u32) -> Option<f64> {
     }
     // Safe: OpenProcess gave a handle that nothing else owns.
     let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
-    // From 1601 to 1970, in seconds.
-    creation_time(handle.as_raw_handle()).map(|ticks| ticks as f64 / 1e7 - 11_644_473_600.0)
+    creation_time(handle.as_raw_handle()).map(|ticks| ticks.to_string())
+}
+
+/// Seconds on a clock that nobody sets and that goes on while the computer sleeps, from the
+/// start of the system. Every process reads the same one.
+pub fn since_boot() -> f64 {
+    // Safe: it takes nothing and can't fail.
+    unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() as f64 / 1e3 }
 }
 
 /// Windows has no process groups of the Unix kind: there is no group to list.

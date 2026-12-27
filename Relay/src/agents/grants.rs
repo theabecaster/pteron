@@ -12,9 +12,11 @@
 //!    both clients are in what is signed, so another client can't use a request it saw.
 //!
 //! A grant lasts as long as the phone's registration by the same person. It names what it allows,
-//! so that a later feature is one more name and not another way to ask. Codes, seals, keys and
-//! signatures are never logged.
+//! so that a later feature is one more name and not another way to ask. Taking one away is done
+//! once it is on disk: until then it is tried again, and no phone is told so or registered.
+//! Codes, seals, keys and signatures are never logged.
 
+use super::Clock;
 use crate::devices::{read_json, try_write_json, Device};
 use crate::setup::{is_nonce, unhex};
 use crate::util::{base64_decode, now_iso, Json};
@@ -33,8 +35,10 @@ const SEAL_DOMAIN: &str = "rexduo-agents-allow-v1";
 const ANSWER_DOMAIN: &str = "rexduo-agents-answer-v1";
 const FILE: &str = "agents.json";
 const CODE_FILE: &str = "agents_code.json";
+/// The most bytes such a file has.
+const CODE_FILE_LIMIT: u64 = 4096;
 /// How long a code can be used, in seconds.
-pub const CODE_LIFETIME: i64 = 10 * 60;
+pub const CODE_LIFETIME: f64 = 600.0;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Grant {
@@ -59,26 +63,39 @@ pub struct Grants {
     /// None: kept in memory only (a dry run).
     path: Option<PathBuf>,
     grants: Vec<Grant>,
+    /// The file may still have what is not in `grants`.
+    unsaved: bool,
 }
 
 impl Grants {
     pub fn load(state_dir: Option<&Path>) -> Grants {
         let path = state_dir.map(|d| d.join(FILE));
-        Grants { grants: path.as_deref().map(read_json).unwrap_or_default(), path }
+        Grants { grants: path.as_deref().map(read_json).unwrap_or_default(), path, unsaved: false }
     }
 
-    fn save(&self) -> Result<(), String> {
-        self.path.as_ref().map_or(Ok(()), |path| try_write_json(path, &self.grants))
+    fn save(&mut self) -> Result<(), String> {
+        let saved = self.path.as_ref().map_or(Ok(()), |path| try_write_json(path, &self.grants));
+        self.unsaved = saved.is_err();
+        saved
     }
 
-    /// Drops the grant of every phone that is not registered by the same person any more.
-    pub fn keep(&mut self, devices: &[Device]) {
+    /// Drops the grants that `keep` says no to, and those that could not be taken off the disk
+    /// before. An error when they are not off it now.
+    fn retain(&mut self, keep: impl Fn(&Grant) -> bool) -> Result<(), String> {
         let before = self.grants.len();
-        self.grants.retain(|g| devices.iter().any(|d| (&d.device_id, &d.owner) == (&g.device_id, &g.owner)));
-        if self.grants.len() != before {
-            // Written or not, it is gone here, and at the next start this is asked again.
-            let _ = self.save();
-        }
+        self.grants.retain(keep);
+        if self.unsaved || self.grants.len() != before { self.save() } else { Ok(()) }
+    }
+
+    /// Drops the grant of every phone that is not registered by the same person any more. An
+    /// error while the disk still has one that was dropped.
+    pub fn keep(&mut self, devices: &[Device]) -> Result<(), String> {
+        self.retain(|g| devices.iter().any(|d| (&d.device_id, &d.owner) == (&g.device_id, &g.owner)))
+    }
+
+    /// Whether any phone is allowed `what`.
+    pub fn any(&self, what: &str) -> bool {
+        self.grants.iter().any(|g| g.allows.iter().any(|a| a == what))
     }
 
     /// What this phone, registered by `owner`, is allowed.
@@ -98,12 +115,9 @@ impl Grants {
         self.save().inspect_err(|_| self.grants = before)
     }
 
-    /// Takes the phone's grant away. An error when that could not be saved: it is gone until
-    /// Beacon starts again.
+    /// Takes the phone's grant away. An error while the disk still has it.
     pub fn revoke(&mut self, device_id: &str, owner: &str) -> Result<(), String> {
-        let before = self.grants.len();
-        self.grants.retain(|g| g.device_id != device_id || g.owner != owner);
-        if self.grants.len() == before { Ok(()) } else { self.save() }
+        self.retain(|g| g.device_id != device_id || g.owner != owner)
     }
 
     /// The key of the phone's grant when it allows `what` and made `signature` over `message`.
@@ -143,39 +157,46 @@ pub fn is_key(key: &str) -> bool {
     key.len() <= 44 && base64_decode(key).is_some_and(|k| k.len() == 32) && !key.chars().any(char::is_whitespace)
 }
 
-/// Keeps `code` in the state folder until `now + CODE_LIFETIME`, in the place of an earlier one.
-pub fn store_code(state_dir: &Path, code: &str, now: i64) -> Result<(), String> {
+/// Keeps `code`, given at `now`, in the state folder, in the place of an earlier one.
+pub fn store_code(state_dir: &Path, code: &str, now: Clock) -> Result<(), String> {
     if !is_nonce(code) {
         return Err("the code is not 64 lowercase hex digits".into());
     }
-    let kept = json!({"code": code, "expires_at": now + CODE_LIFETIME});
+    let kept = json!({"code": code, "given": now});
     crate::platform::create_state_dir(state_dir)
         .and_then(|()| crate::platform::write_private(&state_dir.join(CODE_FILE), kept.to_string().as_bytes()))
         .map_err(|e| format!("could not keep the code: {e}"))
 }
 
-/// The code kept at `now`. One past its time, or a file that is none, is removed.
-fn code(state_dir: &Path, now: i64) -> Option<String> {
+/// The code kept at `now`. One past its time, one from before the clock was set, or a file that
+/// is none, is removed. It blocks.
+fn code(state_dir: &Path, now: Clock) -> Option<String> {
     let path = state_dir.join(CODE_FILE);
     std::fs::symlink_metadata(&path).ok()?;
-    let kept = crate::platform::read_secret(&path).ok().and_then(|data| serde_json::from_slice::<Value>(&data).ok());
-    let code = kept.filter(|k| k.int("expires_at").is_some_and(|at| now < at && at <= now + CODE_LIFETIME)).and_then(|k| k.str("code").filter(|c| is_nonce(c)).map(String::from));
+    let kept = crate::platform::read_private(&path, CODE_FILE_LIMIT).and_then(|data| serde_json::from_slice::<Value>(&data).ok());
+    let fresh = |k: &Value| k.get("given").and_then(|g| Clock::deserialize(g).ok()).and_then(|g| now.since(&g)).is_some_and(|age| age < CODE_LIFETIME);
+    let code = kept.filter(fresh).and_then(|k| k.str("code").filter(|c| is_nonce(c)).map(String::from));
     if code.is_none() {
-        let _ = std::fs::remove_file(&path);
+        forget_code(state_dir);
     }
     code
 }
 
 /// Whether `seal` was made with the code kept here, over `message`. The code is used up then:
-/// one that can't be removed is not taken.
-pub fn unseal(state_dir: &Path, message: &str, seal: &str, now: i64) -> bool {
+/// one that can't be removed is not taken. It blocks.
+pub fn unseal(state_dir: &Path, message: &str, seal: &str, now: Clock) -> bool {
     let Some((code, seal)) = code(state_dir, now).and_then(|c| unhex(&c)).zip(base64_decode(seal)) else { return false };
     hmac::verify(&hmac::Key::new(hmac::HMAC_SHA256, &code), message.as_bytes(), &seal).is_ok() && std::fs::remove_file(state_dir.join(CODE_FILE)).is_ok()
 }
 
-/// Removes a code past its time.
-pub fn sweep(state_dir: &Path, now: i64) {
+/// Removes a code past its time. It blocks.
+pub fn sweep(state_dir: &Path, now: Clock) {
     let _ = code(state_dir, now);
+}
+
+/// Removes any code: one lasts no longer than the Beacon it was given to.
+pub fn forget_code(state_dir: &Path) {
+    let _ = std::fs::remove_file(state_dir.join(CODE_FILE));
 }
 
 #[cfg(test)]
@@ -231,22 +252,64 @@ mod tests {
         let allows = vec![ANSWERS.to_string()];
         let message = seal_message(&allows, &Phone::new(1).key(), "a1b2c3d4", ENDS).unwrap();
         assert_eq!(message, format!("rexduo-agents-allow-v1\nanswers\n{}\na1b2c3d4\nclient:helper\nclient:phone", Phone::new(1).key()));
-        assert!(!unseal(&dir, &message, &seal(CODE, &message), 1000), "no code was given here");
-        store_code(&dir, CODE, 1000).unwrap();
+        let at = |s: f64| Clock { wall: 1_000_000.0 + s, boot: 50.0 + s };
+        assert!(!unseal(&dir, &message, &seal(CODE, &message), at(0.0)), "no code was given here");
+        store_code(&dir, CODE, at(0.0)).unwrap();
         let other = seal_message(&allows, &Phone::new(2).key(), "a1b2c3d4", ENDS).unwrap();
         for bad in [seal(CODE, &other), seal(&CODE.replace('0', "1"), &message), String::new(), "?".into()] {
-            assert!(!unseal(&dir, &message, &bad, 1001), "{bad}");
+            assert!(!unseal(&dir, &message, &bad, at(1.0)), "{bad}");
         }
-        assert!(unseal(&dir, &message, &seal(CODE, &message), 1001 + CODE_LIFETIME - 2));
-        assert!(!unseal(&dir, &message, &seal(CODE, &message), 1002), "it is used up");
+        assert!(unseal(&dir, &message, &seal(CODE, &message), at(CODE_LIFETIME - 1.0)));
+        assert!(!unseal(&dir, &message, &seal(CODE, &message), at(CODE_LIFETIME - 0.5)), "it is used up");
         assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
-        // Past its time it is gone, asked for or not, and so is one from a clock that was ahead.
-        for now in [1000 + CODE_LIFETIME, 999 - CODE_LIFETIME] {
-            store_code(&dir, CODE, 1000).unwrap();
+        // Past its time it is gone, asked for or not, however the clock was set meanwhile, and so
+        // is one from before the clock was set or the computer started again.
+        let set = |s: f64, by: f64| Clock { wall: at(s).wall + by, ..at(s) };
+        for now in [at(CODE_LIFETIME), set(CODE_LIFETIME + 60.0, -120.0), set(5.0, -4.0), set(5.0, 60.0), Clock { boot: 3.0, ..at(1.0) }] {
+            store_code(&dir, CODE, at(0.0)).unwrap();
             sweep(&dir, now);
-            assert!(std::fs::read_dir(&dir).unwrap().next().is_none(), "{now}");
+            assert!(std::fs::read_dir(&dir).unwrap().next().is_none(), "{now:?}");
         }
-        assert!(store_code(&dir, "short", 1).is_err_and(|e| !e.contains("short")));
+        store_code(&dir, CODE, at(0.0)).unwrap();
+        sweep(&dir, set(5.0, 1.0));
+        assert!(dir.join(CODE_FILE).exists(), "a clock that is a little off");
+        assert!(store_code(&dir, "short", at(0.0)).is_err_and(|e| !e.contains("short")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_is_no_private_file_is_no_code_and_keeps_nobody_waiting() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = temp("odd");
+        let (kept, now) = (dir.join(CODE_FILE), Clock::now());
+        store_code(&dir, CODE, now).unwrap();
+        let good = std::fs::read(&kept).unwrap();
+        let elsewhere = dir.join("elsewhere");
+        let odd: [&dyn Fn(); 4] = [
+            &|| assert!(std::process::Command::new("mkfifo").args(["-m", "600"]).arg(&kept).status().unwrap().success()),
+            &|| std::fs::write(&kept, [good.clone(), vec![b' '; CODE_FILE_LIMIT as usize]].concat()).unwrap(),
+            &|| symlink(&elsewhere, &kept).unwrap(),
+            &|| {
+                std::fs::write(&kept, &good).unwrap();
+                std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o644)).unwrap();
+            },
+        ];
+        std::fs::rename(&kept, &elsewhere).unwrap();
+        for (n, make) in odd.iter().enumerate() {
+            make();
+            if n == 1 {
+                std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            let (done, waits) = std::sync::mpsc::channel();
+            let dir = dir.clone();
+            std::thread::spawn(move || done.send(code(&dir, now)));
+            assert_eq!(waits.recv_timeout(std::time::Duration::from_secs(10)), Ok(None), "{n}");
+            assert!(std::fs::symlink_metadata(&kept).is_err(), "{n}: it is gone");
+        }
+        assert!(elsewhere.exists());
+        std::fs::rename(&elsewhere, &kept).unwrap();
+        assert_eq!(code(&dir, now).as_deref(), Some(CODE));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -275,16 +338,42 @@ mod tests {
         let mut grants = Grants::load(Some(&dir));
         let allow = |g: &mut Grants| g.add("a1b2c3d4", "tailscale:1", &key, &[ANSWERS.into()]).unwrap();
         allow(&mut grants);
-        grants.keep(&[phone("a1b2c3d4", "tailscale:1")]);
+        grants.keep(&[phone("a1b2c3d4", "tailscale:1")]).unwrap();
         assert!(grants.stands("a1b2c3d4", "tailscale:1", ANSWERS, &key) && !grants.stands("a1b2c3d4", "tailscale:1", ANSWERS, "another"));
         // The same phone, registered by someone else.
-        grants.keep(&[phone("a1b2c3d4", "tailscale:2")]);
+        grants.keep(&[phone("a1b2c3d4", "tailscale:2")]).unwrap();
         assert!(grants.allowed("a1b2c3d4", "tailscale:1").is_empty() && Grants::load(Some(&dir)).grants.is_empty());
         allow(&mut grants);
         grants.revoke("a1b2c3d4", "tailscale:2").unwrap();
         assert_eq!(grants.allowed("a1b2c3d4", "tailscale:1"), [ANSWERS]);
         grants.revoke("a1b2c3d4", "tailscale:1").unwrap();
         assert!(Grants::load(Some(&dir)).grants.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What is on disk can't be written while a folder has the name of the temporary file.
+    #[test]
+    fn a_removal_is_done_once_it_is_on_disk() {
+        let dir = temp("removal");
+        let key = Phone::new(1).key();
+        let shut = dir.join(FILE).with_extension("json.tmp");
+        let on_disk = || Grants::load(Some(&dir)).any(ANSWERS);
+        let mut grants = Grants::load(Some(&dir));
+        let mine = [phone("a1b2c3d4", "tailscale:1")];
+        let removals: [&dyn Fn(&mut Grants) -> Result<(), String>; 2] = [&|g| g.revoke("a1b2c3d4", "tailscale:1"), &|g| g.keep(&[])];
+        for remove in removals {
+            for retry in removals {
+                grants.add("a1b2c3d4", "tailscale:1", &key, &[ANSWERS.into()]).unwrap();
+                std::fs::create_dir_all(shut.join("in the way")).unwrap();
+                assert!(remove(&mut grants).is_err() && remove(&mut grants).is_err(), "asked again, it is still not done");
+                assert!(!grants.any(ANSWERS) && on_disk(), "but nobody is served");
+                assert!(grants.keep(&mine).is_err(), "nor is the phone's next registration");
+                assert!(grants.add("a1b2c3d4", "tailscale:1", &key, &[ANSWERS.into()]).is_err() && !grants.any(ANSWERS));
+                std::fs::remove_dir_all(&shut).unwrap();
+                retry(&mut grants).unwrap();
+                assert!(!on_disk());
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1,10 +1,11 @@
 //! The final answer of the last turn, out of the end of a session's file.
 //!
-//! Each agent's rows are read from the last one back. A row that is known to say nothing of the
-//! conversation is passed over; the first other one has to be the end of a turn that ended well,
-//! or there is no answer. So a turn that has begun since, that failed, or whose rows have a form
-//! this doesn't know (an agent changes them in an update) gives nothing, and never an older
-//! answer. Of the answer only its text is taken: thoughts, tool calls and their output stay.
+//! Only what was written since the turn began is read, from the last row back. A row that is
+//! known to say nothing of the conversation is passed over; the first other one has to be the
+//! end of a turn that ended well, or there is no answer. So a turn that has begun since, that
+//! failed, that has a helper agent's rows at its end, or whose rows have a form this doesn't
+//! know (an agent changes them in an update) gives nothing, and never an older answer. Of the
+//! answer only its text is taken: thoughts, tool calls and their output stay.
 //!
 //! Where the forms come from: Codex, Pi and Qwen Code are open source. Claude Code's files are
 //! not documented; only the names and types of their fields were looked at.
@@ -18,11 +19,33 @@ use std::io::{Read, Seek, SeekFrom};
 
 /// How much of the end of a file is read.
 pub const WINDOW: u64 = 2 << 20;
+/// The most rows of one message. One with more is not read.
+const PARTS: usize = 1000;
+/// Rows of Claude Code beside the conversation. They have no id of their own.
+const CLAUDE_NOTES: [&str; 17] = [
+    "last-prompt",
+    "ai-title",
+    "custom-title",
+    "tag",
+    "agent-name",
+    "agent-color",
+    "agent-setting",
+    "pr-link",
+    "bridge-session",
+    "file-history-snapshot",
+    "file-history-delta",
+    "attribution-snapshot",
+    "mode",
+    "permission-mode",
+    "worktree-state",
+    "cost-state",
+    "atis-latch",
+];
 
 /// The end of a session's file, as whole lines.
 pub struct Tail {
     data: Vec<u8>,
-    /// It starts with the file's first line.
+    /// It starts where it was to start, and not later because that was too much.
     whole: bool,
 }
 
@@ -31,21 +54,24 @@ pub struct Answer {
     pub text: String,
     /// When the agent wrote it, in seconds since 1970.
     pub at: f64,
+    /// When the agent says that the turn began, if it does.
+    pub began: Option<f64>,
 }
 
 impl Tail {
-    /// None while the file is being written to, or when its last line has no end yet.
-    pub fn read(mut file: File) -> Option<Tail> {
-        let before = file.metadata().ok()?;
-        let from = before.len().saturating_sub(WINDOW);
+    /// What was written after the first `start` bytes. None while the file is being written to,
+    /// when its last line has no end yet, or when it is shorter than that.
+    pub fn read(mut file: &File, start: u64) -> Option<Tail> {
+        let before = file.metadata().ok().filter(|m| m.len() >= start)?;
+        let from = before.len().saturating_sub(WINDOW).max(start);
         file.seek(SeekFrom::Start(from)).ok()?;
         let mut data = vec![];
-        (&mut file).take(WINDOW).read_to_end(&mut data).ok()?;
+        file.take(WINDOW).read_to_end(&mut data).ok()?;
         let after = file.metadata().ok()?;
         if data.len() as u64 != before.len() - from || after.len() != before.len() || after.modified().ok()? != before.modified().ok()? {
             return None;
         }
-        Tail::of(data, from == 0)
+        Tail::of(data, from == start)
     }
 
     fn of(mut data: Vec<u8>, whole: bool) -> Option<Tail> {
@@ -64,29 +90,37 @@ impl Tail {
         self.data.rsplit(|b| *b == b'\n').map(|line| serde_json::from_slice::<Value>(line).ok().filter(Value::is_object))
     }
 
-    /// The answer the last turn ended with.
-    pub fn answer(&self, agent: Agent) -> Option<Answer> {
+    /// The answer the last turn of `session` ended with.
+    pub fn answer(&self, agent: Agent, session: &str) -> Option<Answer> {
         let answer = match agent {
-            Agent::Claude => self.claude(),
+            Agent::Claude => self.claude(session),
             Agent::Codex => self.codex(),
             Agent::Pi => self.pi(),
-            Agent::Qwen => self.qwen(),
+            Agent::Qwen => self.qwen(session),
         }?;
         (!answer.text.trim().is_empty()).then_some(answer)
     }
 
-    /// Claude Code writes one row for each part of a message, all with the message's id. The rows
-    /// of the conversation have an id of their own (`uuid`); its other notes, of which each
-    /// version has more, have none.
-    fn claude(&self) -> Option<Answer> {
+    /// Claude Code writes one row for each part of a message, all with the message's id.
+    fn claude(&self, session: &str) -> Option<Answer> {
+        // The message's id and time, and its texts from the last one back.
         let mut answer: Option<(String, f64)> = None;
         let mut parts = vec![];
-        for row in self.rows() {
+        for (n, row) in self.rows().enumerate() {
             let row = row?;
             let kind = row.str("type")?;
-            let talk = ["user", "assistant", "system", "attachment"].contains(&kind) || ["uuid", "parentUuid"].iter().any(|k| row.get(k).is_some());
-            // A helper agent's rows are another conversation's.
-            if !talk || row.bool("isSidechain") == Some(true) || (kind == "system" && row.str("subtype") == Some("turn_duration")) {
+            if CLAUDE_NOTES.contains(&kind) {
+                // Rows of the conversation, a helper's, or a session taken back to an earlier turn.
+                if ["uuid", "parentUuid", "message", "agentId", "isSidechain", "explicit", "rewound"].iter().any(|k| row.get(k).is_some()) {
+                    return None;
+                }
+                continue;
+            }
+            let own = row.bool("isSidechain") == Some(false) && row.str("sessionId") == Some(session) && row.str("uuid").is_some() && row.get("agentId").is_none_or(Value::is_null);
+            if !own || !["user", "assistant", "system", "attachment"].contains(&kind) {
+                return None;
+            }
+            if answer.is_none() && after_the_end(&row, kind) {
                 continue;
             }
             let message = row.obj("message").filter(|_| kind == "assistant");
@@ -95,19 +129,23 @@ impl Tail {
                 Some((of, _)) if id != Some(of) => return finish(answer, parts),
                 Some(_) => {}
                 None => {
-                    let ended = message?.str("stop_reason") == Some("end_turn") && row.bool("isApiErrorMessage") != Some(true) && message?.str("model") != Some("<synthetic>");
-                    answer = Some((id.filter(|_| ended)?.to_string(), time(&row)?));
+                    let ended = message?.str("role") == Some("assistant") && message?.str("stop_reason") == Some("end_turn");
+                    let real = row.get("isApiErrorMessage").is_none_or(|e| e == &Value::Bool(false)) && message?.str("model").is_some_and(|m| m != "<synthetic>");
+                    answer = Some((id.filter(|_| ended && real)?.to_string(), time(&row)?));
                 }
             }
-            let mut texts = texts(message?.get("content")?, &["thinking", "redacted_thinking"])?;
-            texts.append(&mut parts);
-            parts = texts;
+            if n >= PARTS {
+                return None;
+            }
+            parts.extend(texts(message?.get("content")?, &["thinking", "redacted_thinking"])?.into_iter().rev());
         }
         // The message may have begun before what was read.
         finish(answer.filter(|_| self.whole), parts)
     }
 
-    /// Codex ends each turn with a row that has its last message.
+    /// Codex ends each turn with a row that has its last message, and when the turn began. A
+    /// version that leaves that out has no answer: Rex may have told of a side chat's turn, while
+    /// this one is the conversation's.
     fn codex(&self) -> Option<Answer> {
         for row in self.rows() {
             let row = row?;
@@ -115,7 +153,7 @@ impl Tail {
             match event.str("type")? {
                 "token_count" | "thread_goal_updated" | "thread_settings_applied" => {}
                 "task_complete" | "turn_complete" if event.get("error").is_none_or(Value::is_null) && event.text("turn_id").is_some() => {
-                    return Some(Answer { text: event.str("last_agent_message")?.into(), at: time(&row)? });
+                    return Some(Answer { text: event.str("last_agent_message")?.into(), at: time(&row)?, began: Some(event.int("started_at")? as f64) });
                 }
                 _ => return None,
             }
@@ -131,7 +169,7 @@ impl Tail {
                 "message" => {
                     let message = row.obj("message").filter(|m| m.str("role") == Some("assistant") && m.str("stopReason") == Some("stop"))?;
                     let text = texts(message.get("content")?, &["thinking"])?.join("\n\n");
-                    return Some(Answer { text, at: time(&row)? });
+                    return Some(Answer { text, at: time(&row)?, began: None });
                 }
                 _ => return None,
             }
@@ -141,13 +179,17 @@ impl Tail {
 
     /// Qwen Code writes one row for each reply of the model, and none that says that a turn
     /// ended: a reply that calls a tool is not the last.
-    fn qwen(&self) -> Option<Answer> {
+    fn qwen(&self, session: &str) -> Option<Answer> {
         const NOTES: [&str; 8] =
             ["ui_telemetry", "custom_title", "attribution_snapshot", "file_history_snapshot", "session_artifact_event", "session_artifact_snapshot", "branch_checkpoint", "memory_catalog_snapshot"];
         let mut answer = None;
         for row in self.rows() {
             let row = row?;
             let kind = row.str("type")?;
+            let helpers = !row.get("isSidechain").is_none_or(|s| s == &Value::Bool(false)) || ["agentId", "backgroundTurn"].iter().any(|k| !row.get(k).is_none_or(Value::is_null));
+            if helpers || row.str("sessionId") != Some(session) {
+                return None;
+            }
             if kind == "system" && row.str("subtype").is_some_and(|s| NOTES.contains(&s)) {
                 continue;
             }
@@ -155,7 +197,7 @@ impl Tail {
                 // A reply that goes on in a second row: which part is the answer can't be told.
                 return answer.filter(|_| kind != "assistant");
             }
-            let plain = kind == "assistant" && row.bool("isSidechain") != Some(true) && ["subtype", "agentId"].iter().all(|k| row.get(k).is_none_or(Value::is_null));
+            let plain = kind == "assistant" && row.get("subtype").is_none_or(Value::is_null);
             let mut text = String::new();
             for part in row.obj("message").filter(|_| plain)?.get("parts")?.as_array()? {
                 let fields = part.as_object()?;
@@ -167,14 +209,26 @@ impl Tail {
                     Some(_) => {}
                 }
             }
-            answer = Some(Answer { text, at: time(&row)? });
+            answer = Some(Answer { text, at: time(&row)?, began: None });
         }
         None
     }
 }
 
-fn finish(answer: Option<(String, f64)>, parts: Vec<String>) -> Option<Answer> {
-    answer.map(|(_, at)| Answer { text: parts.join("\n\n"), at })
+/// `parts` from the last one back.
+fn finish(answer: Option<(String, f64)>, mut parts: Vec<String>) -> Option<Answer> {
+    parts.reverse();
+    answer.map(|(_, at)| Answer { text: parts.join("\n\n"), at, began: None })
+}
+
+/// Whether a row of Claude Code's conversation only tells how the turn ended: how long it took,
+/// and what the hooks at its end did.
+fn after_the_end(row: &Value, kind: &str) -> bool {
+    match kind {
+        "system" => ["turn_duration", "stop_hook_summary"].contains(&row.str("subtype").unwrap_or("")),
+        "attachment" => row.obj("attachment").is_some_and(|a| a.str("type") == Some("hook_success") && a.str("hookEvent") == Some("Stop")),
+        _ => false,
+    }
 }
 
 fn time(row: &Value) -> Option<f64> {
@@ -205,7 +259,15 @@ pub mod tests {
         format!("2026-12-26T10:00:{s:06.3}Z")
     }
 
-    pub fn claude(kind: &str, s: f64, message: Value) -> Value {
+    /// A row of Claude Code's conversation `x` beside its messages.
+    fn claude_tells(kind: &str, s: f64, more: Value) -> Value {
+        let mut row = claude(kind, s, Value::Null);
+        row.as_object_mut().unwrap().remove("message");
+        row.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        row
+    }
+
+    fn claude(kind: &str, s: f64, message: Value) -> Value {
         json!({"type": kind, "uuid": format!("row-{s}"), "parentUuid": null, "isSidechain": false, "sessionId": "x", "timestamp": time_of(s), "message": message})
     }
 
@@ -239,15 +301,16 @@ pub mod tests {
                 claude("user", 3.0, json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "secret"}]})),
                 claude_says("m2", 8.9, json!({"type": "thinking", "thinking": "secret thought", "signature": "secret"}), "end_turn"),
                 claude_says("m2", 9.0, text("The answer"), "end_turn"),
-                json!({"type": "system", "subtype": "turn_duration", "uuid": "d", "timestamp": time_of(9.1), "durationMs": 8000}),
+                claude_tells("attachment", 9.05, json!({"attachment": {"type": "hook_success", "hookEvent": "Stop", "stdout": "secret"}})),
+                claude_tells("system", 9.05, json!({"subtype": "stop_hook_summary"})),
+                claude_tells("system", 9.1, json!({"subtype": "turn_duration", "durationMs": 8000})),
                 json!({"type": "last-prompt", "lastPrompt": "secret", "sessionId": "x"}),
-                json!({"type": "a-note-of-tomorrow", "sessionId": "x"}),
             ],
             Agent::Codex => vec![
                 event(1.0, json!({"type": "task_started", "turn_id": "t1"})),
                 json!({"type": "response_item", "timestamp": time_of(5.0), "payload": {"type": "function_call_output", "output": "secret"}}),
                 event(8.9, json!({"type": "agent_message", "message": "The answer"})),
-                event(9.0, json!({"type": "task_complete", "turn_id": "t1", "last_agent_message": "The answer"})),
+                event(9.0, json!({"type": "task_complete", "turn_id": "t1", "last_agent_message": "The answer", "started_at": 1000})),
                 event(9.1, json!({"type": "token_count", "info": null})),
             ],
             Agent::Pi => vec![
@@ -263,7 +326,7 @@ pub mod tests {
                 qwen("assistant", 2.0, json!([{"text": "Let me look"}, {"functionCall": {"name": "shell", "args": {"command": "cat secret"}}}])),
                 qwen("tool_result", 3.0, json!([{"functionResponse": {"response": "secret"}}])),
                 qwen("assistant", 9.0, json!([{"text": "secret thought", "thought": true}, {"text": "The "}, {"text": "answer"}])),
-                json!({"uuid": "u", "type": "system", "subtype": "ui_telemetry", "timestamp": time_of(9.1)}),
+                json!({"uuid": "u", "sessionId": "x", "type": "system", "subtype": "ui_telemetry", "timestamp": time_of(9.1)}),
             ],
         }
     }
@@ -287,6 +350,11 @@ pub mod tests {
                     vec![asked.clone(), made_up],
                     vec![asked, claude("user", 21.0, json!({"role": "user", "content": [text("[Request interrupted by user]")]}))],
                     vec![claude("a-row-of-tomorrow", 20.0, json!({}))],
+                    vec![json!({"type": "a-note-of-tomorrow", "sessionId": "x"})],
+                    vec![json!({"type": "queue-operation", "operation": "enqueue", "sessionId": "x"})],
+                    vec![json!({"type": "last-prompt", "lastPrompt": "x", "sessionId": "x", "rewound": true})],
+                    vec![claude_tells("system", 20.0, json!({"subtype": "something_new"}))],
+                    vec![claude_tells("attachment", 20.0, json!({"attachment": {"type": "hook_success", "hookEvent": "SessionStart"}}))],
                     vec![json!({"type": "user", "message": {"role": "user", "content": "no id"}})],
                 ]
             }
@@ -296,9 +364,10 @@ pub mod tests {
                     vec![began.clone()],
                     vec![began.clone(), event(21.0, json!({"type": "agent_message", "message": "Half of"}))],
                     vec![began.clone(), event(21.0, json!({"type": "turn_aborted", "turn_id": "t2"}))],
-                    vec![began.clone(), event(21.0, json!({"type": "task_complete", "turn_id": "t2", "last_agent_message": null}))],
-                    vec![began.clone(), event(21.0, json!({"type": "task_complete", "turn_id": "t2", "last_agent_message": "Half", "error": {"message": "x"}}))],
-                    vec![began, event(21.0, json!({"type": "task_complete", "last_agent_message": "Whose?"}))],
+                    vec![began.clone(), event(21.0, json!({"type": "task_complete", "turn_id": "t2", "started_at": 1000, "last_agent_message": null}))],
+                    vec![began.clone(), event(21.0, json!({"type": "task_complete", "turn_id": "t2", "started_at": 1000, "last_agent_message": "Half", "error": {"message": "x"}}))],
+                    vec![began, event(21.0, json!({"type": "task_complete", "started_at": 1000, "last_agent_message": "Whose?"}))],
+                    vec![event(21.0, json!({"type": "task_complete", "turn_id": "t2", "last_agent_message": "Since when?"}))],
                     vec![json!({"type": "response_item", "timestamp": time_of(20.0), "payload": {"type": "message", "role": "user"}})],
                     vec![event(20.0, json!({"type": "something_new"}))],
                 ]
@@ -313,15 +382,12 @@ pub mod tests {
             }
             Agent::Qwen => {
                 let asked = qwen("user", 20.0, json!([{"text": "Another"}]));
-                let mut helper = qwen("assistant", 21.0, json!([{"text": "A helper's"}]));
-                helper["agentId"] = json!("h");
                 vec![
                     vec![asked.clone()],
                     vec![asked.clone(), qwen("assistant", 21.0, json!([{"text": "Half of"}, {"functionCall": {"name": "shell"}}]))],
                     vec![asked.clone(), qwen("assistant", 21.0, json!([{"text": "Half of"}])), qwen("assistant", 22.0, json!([{"text": "it"}]))],
                     vec![asked.clone(), qwen("assistant", 21.0, json!([{"text": "x", "something_new": 1}]))],
                     vec![asked.clone(), qwen("assistant", 21.0, json!([{"text": "only thought", "thought": true}]))],
-                    vec![asked.clone(), helper],
                     vec![asked, qwen("tool_result", 21.0, json!([]))],
                     vec![json!({"type": "system", "subtype": "something_new"})],
                 ]
@@ -334,14 +400,14 @@ pub mod tests {
     }
 
     fn answer(agent: Agent, data: Vec<u8>) -> Option<Answer> {
-        Tail::of(data, true)?.answer(agent)
+        Tail::of(data, true)?.answer(agent, "x")
     }
 
     #[test]
     fn the_final_answer_and_nothing_else_of_the_turn() {
         for agent in Agent::ALL {
             let found = answer(agent, lines(&turn(agent))).unwrap_or_else(|| panic!("{agent:?}"));
-            assert_eq!(found, Answer { text: "The answer".into(), at: seconds_of(&time_of(9.0)).unwrap() }, "{agent:?}");
+            assert_eq!(found, Answer { text: "The answer".into(), at: seconds_of(&time_of(9.0)).unwrap(), began: (agent == Agent::Codex).then_some(1000.0) }, "{agent:?}");
         }
     }
 
@@ -383,15 +449,62 @@ pub mod tests {
         rows.insert(5, claude_says("m2", 8.95, text("First part"), "end_turn"));
         let all = answer(Agent::Claude, lines(&rows)).unwrap();
         assert_eq!(all.text, "First part\n\nThe answer");
-        // A helper's rows in between belong to another conversation.
-        let mut helper = claude_says("h1", 8.97, text("A helper's"), "end_turn");
-        helper["isSidechain"] = json!(true);
-        rows.insert(6, helper);
-        assert_eq!(answer(Agent::Claude, lines(&rows)).unwrap().text, all.text);
         // What was read starts inside the message: there may be more of it before.
         let cut = Tail::of([b"half a row\n".to_vec(), lines(&rows[5..])].concat(), false).unwrap();
-        assert_eq!(cut.answer(Agent::Claude), None);
-        assert!(Tail::of([b"half a row\n".to_vec(), lines(&rows[3..])].concat(), false).unwrap().answer(Agent::Claude).is_some());
+        assert_eq!(cut.answer(Agent::Claude, "x"), None);
+        assert!(Tail::of([b"half a row\n".to_vec(), lines(&rows[3..])].concat(), false).unwrap().answer(Agent::Claude, "x").is_some());
+    }
+
+    #[test]
+    fn a_row_that_may_be_a_helpers_or_another_sessions_ends_the_reading() {
+        for agent in [Agent::Claude, Agent::Qwen] {
+            let rows = turn(agent);
+            let last = rows.iter().rposition(|r| r.str("type") == Some("assistant")).unwrap();
+            // Right before the answer, the answer itself, and right after it.
+            for at in [last - 1, last, last + 1] {
+                for (field, marks) in [("isSidechain", vec![json!(true), json!("true"), json!(1)]), ("agentId", vec![json!("h"), json!(7)]), ("sessionId", vec![json!("another"), json!(null)])] {
+                    for mark in marks {
+                        let mut marked = rows.clone();
+                        marked[at][field] = mark.clone();
+                        assert_eq!(answer(agent, lines(&marked)), None, "{agent:?} {at} {field} {mark}");
+                    }
+                }
+            }
+        }
+        // Claude Code says of every row whether it is one.
+        let mut rows = turn(Agent::Claude);
+        rows[5].as_object_mut().unwrap().remove("isSidechain");
+        assert_eq!(answer(Agent::Claude, lines(&rows)), None);
+        let mut rows = turn(Agent::Qwen);
+        rows[3]["backgroundTurn"] = json!({"id": "b"});
+        assert_eq!(answer(Agent::Qwen, lines(&rows)), None);
+    }
+
+    #[test]
+    fn a_message_of_very_many_rows_is_read_in_a_line_or_not_at_all() {
+        let of = |n: usize| {
+            let rows: Vec<Value> = std::iter::once(claude("user", 1.0, json!({"role": "user", "content": "?"}))).chain((0..n).map(|i| claude_says("m2", 9.0, text(&i.to_string()), "end_turn"))).collect();
+            answer(Agent::Claude, lines(&rows))
+        };
+        let all: Vec<String> = (0..PARTS).map(|i| i.to_string()).collect();
+        assert_eq!(of(PARTS).unwrap().text, all.join("\n\n"));
+        assert_eq!(of(PARTS + 1), None);
+    }
+
+    #[test]
+    fn what_was_there_before_the_turn_is_not_read() {
+        let path = std::env::temp_dir().join(format!("answer-from-{}-{}", std::process::id(), crate::util::now()));
+        for agent in Agent::ALL {
+            let first = lines(&turn(agent));
+            std::fs::write(&path, &first).unwrap();
+            let from = |start: usize| Tail::read(&File::open(&path).unwrap(), start as u64).and_then(|t| t.answer(agent, "x"));
+            assert!(from(0).is_some());
+            assert_eq!(from(first.len()), None, "{agent:?}: nothing new");
+            assert_eq!(from(first.len() + 1), None, "{agent:?}: it is shorter than it was");
+            std::fs::write(&path, [first.clone(), lines(&turn(agent))].concat()).unwrap();
+            assert!(from(first.len()).is_some(), "{agent:?}");
+        }
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -399,12 +512,12 @@ pub mod tests {
         let path = std::env::temp_dir().join(format!("answer-huge-{}-{}", std::process::id(), crate::util::now()));
         let before = json!({"type": "event_msg", "payload": {"type": "agent_message", "message": "x".repeat(WINDOW as usize + 10)}});
         std::fs::write(&path, lines(&[vec![before.clone()], turn(Agent::Codex)].concat())).unwrap();
-        let tail = Tail::read(File::open(&path).unwrap()).unwrap();
+        let tail = Tail::read(&File::open(&path).unwrap(), 0).unwrap();
         assert!(tail.data.len() < 10_000 && !tail.whole);
-        assert_eq!(tail.answer(Agent::Codex).unwrap().text, "The answer");
+        assert_eq!(tail.answer(Agent::Codex, "x").unwrap().text, "The answer");
         // One line longer than all that is read.
         std::fs::write(&path, lines(&[turn(Agent::Codex), vec![before]].concat())).unwrap();
-        assert!(Tail::read(File::open(&path).unwrap()).is_none_or(|t| t.answer(Agent::Codex).is_none()));
+        assert!(Tail::read(&File::open(&path).unwrap(), 0).is_none_or(|t| t.answer(Agent::Codex, "x").is_none()));
         std::fs::remove_file(path).unwrap();
     }
 }

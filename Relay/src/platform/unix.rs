@@ -134,14 +134,9 @@ pub fn create_private_dir(path: &Path) -> std::io::Result<()> {
 /// belongs to `user` and that no one else can open. It comes with what the system says about
 /// the open file, which is the file that was looked at by name.
 pub fn open_owned_private(path: &Path, user: UserId) -> Option<(File, std::fs::Metadata)> {
-    let named = std::fs::symlink_metadata(path).ok().filter(|m| m.file_type().is_file())?;
-    let file = File::open(path).ok()?;
-    // What was opened is the file that was looked at by name.
-    let m = file.metadata().ok().filter(|m| m.dev() == named.dev() && m.ino() == named.ino())?;
-    if !m.is_file() || m.uid() != user || m.mode() & 0o077 != 0 {
-        return None;
-    }
-    Some((file, m))
+    let file = open_owned(path)?;
+    let m = file.metadata().ok()?;
+    (m.uid() == user && m.mode() & 0o077 == 0).then_some((file, m))
 }
 
 /// The file at `path`, open for reading, when it is a regular file (not a link to one) that
@@ -150,8 +145,14 @@ pub fn open_owned(path: &Path) -> Option<File> {
     let named = std::fs::symlink_metadata(path).ok().filter(|m| m.file_type().is_file())?;
     // O_NONBLOCK: a pipe that took the file's place since is not waited for.
     let file = std::fs::OpenOptions::new().read(true).custom_flags(if cfg!(target_os = "linux") { 0o4000 } else { 0x4 }).open(path).ok()?;
+    // What was opened is the file that was looked at by name.
     let m = file.metadata().ok()?;
     (m.is_file() && (m.dev(), m.ino()) == (named.dev(), named.ino()) && m.uid() == user_id()).then_some(file)
+}
+
+/// Which file is open, whatever its name is now: its device and inode.
+pub fn file_id(file: &File) -> Option<(u64, u64)> {
+    file.metadata().ok().map(|m| (m.dev(), m.ino()))
 }
 
 /// The state file at `path` that holds a secret, open for reading. On macOS and Linux this is
@@ -230,17 +231,37 @@ pub fn process(pid: u32) -> Option<Process> {
     proc_fs::process(pid, &stat, &status, exe.as_deref().and_then(Path::to_str))
 }
 
-/// When the process `pid` started, in seconds since 1970. Two processes that had the same id
-/// one after the other started at different times.
+/// When the process `pid` started, as the system keeps it: only good to tell two processes
+/// apart that had the same id one after the other.
 #[cfg(target_os = "macos")]
-pub fn started(pid: u32) -> Option<f64> {
-    mac::started(pid)
+pub fn birth(pid: u32) -> Option<String> {
+    mac::birth(pid)
 }
 
+/// The same. It is written as Qwen Code writes it for others to compare (`proc_start`).
 #[cfg(target_os = "linux")]
-pub fn started(pid: u32) -> Option<f64> {
+pub fn birth(pid: u32) -> Option<String> {
     let stat = proc_fs::text(&std::fs::read(format!("/proc/{pid}/stat")).ok()?);
-    proc_fs::started(&stat, &std::fs::read_to_string("/proc/stat").ok()?)
+    proc_fs::birth(&stat, &std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?)
+}
+
+/// Seconds on a clock that nobody sets and that goes on while the computer sleeps, from about
+/// the start of the system. Every process reads the same one.
+pub fn since_boot() -> f64 {
+    #[repr(C)]
+    struct Time {
+        seconds: i64,
+        nanos: i64,
+    }
+    extern "C" {
+        fn clock_gettime(clock: i32, time: *mut Time) -> i32;
+    }
+    // CLOCK_BOOTTIME on Linux, CLOCK_MONOTONIC on macOS, which counts sleep there.
+    let clock = if cfg!(target_os = "linux") { 7 } else { 6 };
+    let mut time = Time { seconds: 0, nanos: 0 };
+    // Safe: the struct is the system's `timespec` on a 64-bit system, and is ours to write to.
+    unsafe { clock_gettime(clock, &mut time) };
+    time.seconds as f64 + time.nanos as f64 / 1e9
 }
 
 /// The most processes of one group that are listed, and (Linux) the most processes looked
@@ -401,13 +422,11 @@ mod proc_fs {
         String::from_utf8_lossy(bytes).into_owned()
     }
 
-    /// When the process of a `stat` file started, in seconds since 1970: field 22 counts from
-    /// the start of the system, in hundredths of a second on every architecture Beacon is
-    /// built for, and `system` (`/proc/stat`) has the time of that start.
-    pub fn started(stat: &str, system: &str) -> Option<f64> {
-        let ticks: f64 = stat[stat.rfind(')')? + 1..].split_ascii_whitespace().nth(19)?.parse().ok()?;
-        let boot: f64 = system.lines().find_map(|l| l.strip_prefix("btime "))?.trim().parse().ok()?;
-        Some(boot + ticks / 100.0)
+    /// When the process of a `stat` file started: the id of this start of the system, and the
+    /// ticks from there to the process's start (field 22).
+    pub fn birth(stat: &str, boot_id: &str) -> Option<String> {
+        let ticks: u64 = stat[stat.rfind(')')? + 1..].split_ascii_whitespace().nth(19)?.parse().ok()?;
+        Some(boot_id.trim()).filter(|b| !b.is_empty()).map(|boot| format!("{boot}:{ticks}"))
     }
 
     /// The process group in a `stat` file.
@@ -467,11 +486,11 @@ mod proc_fs {
         use super::*;
 
         #[test]
-        fn a_process_started_so_long_after_the_system() {
+        fn a_process_is_told_by_the_systems_start_and_its_own() {
             let stat = format!("42 (a (b) c) S 1 42 42 0 -1 {}250 9 9", "0 ".repeat(13));
-            assert_eq!(started(&stat, "cpu 1 2\nbtime 1000\nprocesses 5\n"), Some(1002.5));
-            assert_eq!(started(&stat, "cpu 1 2\n"), None);
-            assert_eq!(started("42 (a) S 1 42", "btime 1000\n"), None);
+            assert_eq!(birth(&stat, "0a1b-2c\n").as_deref(), Some("0a1b-2c:250"));
+            assert_eq!(birth(&stat, "\n"), None);
+            assert_eq!(birth("42 (a) S 1 42", "0a1b-2c\n"), None);
         }
 
         #[test]
@@ -713,9 +732,9 @@ mod mac {
         (got == size && info.pid == pid as u32).then_some(info)
     }
 
-    pub fn started(pid: u32) -> Option<f64> {
+    pub fn birth(pid: u32) -> Option<String> {
         let info = info(i32::try_from(pid).ok()?)?;
-        Some(info.start_tvsec as f64 + info.start_tvusec as f64 / 1e6)
+        Some(format!("{}.{:06}", info.start_tvsec, info.start_tvusec))
     }
 
     pub fn process(pid: u32) -> Option<Process> {
@@ -761,9 +780,9 @@ mod mac {
             assert!(me.ppid > 0 && me.pgid > 0, "{me:?}");
             assert!(process(0x7fff_fff0).is_none());
             // This test began a moment ago.
-            let (mine, now) = (started(std::process::id()).unwrap(), crate::util::now());
+            let (mine, now) = (birth(std::process::id()).unwrap().parse::<f64>().unwrap(), crate::util::now());
             assert!(mine <= now && now - mine < 3600.0, "{mine} {now}");
-            assert!(started(0x7fff_fff0).is_none());
+            assert!(birth(0x7fff_fff0).is_none());
         }
 
         #[test]

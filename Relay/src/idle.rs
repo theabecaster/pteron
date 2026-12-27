@@ -23,8 +23,8 @@ pub trait Sense: Send + Sync {
     fn invocation(&self, _pid: u32) -> Option<Invocation> {
         None
     }
-    /// When a process started, in seconds since 1970 (`agents`). None: it can't be told.
-    fn started(&self, _pid: u32) -> Option<f64> {
+    /// When a process started, as the system keeps it (`agents`). None: it can't be told.
+    fn birth(&self, _pid: u32) -> Option<String> {
         None
     }
     /// The processes of a process group (`port_owner`). None: it can't be listed.
@@ -95,8 +95,8 @@ impl Sense for System {
         crate::platform::invocation(pid)
     }
 
-    fn started(&self, pid: u32) -> Option<f64> {
-        crate::platform::started(pid)
+    fn birth(&self, pid: u32) -> Option<String> {
+        crate::platform::birth(pid)
     }
 
     fn group(&self, pgid: u32) -> Option<Vec<u32>> {
@@ -160,8 +160,8 @@ impl Sense for DeskFile {
         self.inner.invocation(pid)
     }
 
-    fn started(&self, pid: u32) -> Option<f64> {
-        self.inner.started(pid)
+    fn birth(&self, pid: u32) -> Option<String> {
+        self.inner.birth(pid)
     }
 
     fn group(&self, pgid: u32) -> Option<Vec<u32>> {

@@ -332,7 +332,7 @@ fn allow_agents(args: &[String]) -> i32 {
         (None, true) => setup::read_typed_nonce(),
         _ => return allow_agents_usage(),
     };
-    match code.and_then(|code| agents::grants::store_code(&state_dir, &code, util::now() as i64)) {
+    match code.and_then(|code| agents::grants::store_code(&state_dir, &code, agents::Clock::now())) {
         Ok(()) => {
             println!(concat!("Go back to ", app_name!(), " on the iPhone to finish."));
             0

@@ -2,23 +2,24 @@
 //!
 //! Two things say it. Most agents tell Rex the command that brings their session back (OSC 7577,
 //! `program_resume_records`), signed with a token only programs started in that terminal have.
-//! Qwen Code writes a small file beside each open session with its process id. In both cases the
-//! process has to be the one Rex names for the report that says "done", run here as this user,
-//! have started before the turn did, and descend from the pane's own process (`process`).
+//! Qwen Code writes a small file beside each open session with its process and, on Linux, the
+//! time that process started. In both cases the process has to be the one Rex names for the
+//! status report, run here as this user, and descend from the pane's own process (`process`).
 //!
 //! The agents' folders are taken at their usual places. A session somewhere else is not found,
-//! and then there is no answer: nothing is searched for.
+//! and then there is no answer: nothing is searched for. An agent's own folder may be a link, as
+//! people keep such folders elsewhere; under it none is followed. Whatever can't be looked at
+//! could be a second file of the session, so it ends the search (`Unsure`).
 
 use super::Agent;
 use crate::idle::Sense;
-use crate::policy::seconds_of;
 use crate::util::Json;
 use serde_json::Value;
 use std::fs::File;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
-/// How far a process's start may be off: Linux tells the time of its own start in whole seconds.
-const START_SLACK: f64 = 2.0;
 /// How far up from an agent its pane's own process is looked for.
 const PARENTS: usize = 32;
 /// The most names read in a search for one session.
@@ -26,23 +27,31 @@ const NAMES: usize = 100_000;
 /// The largest file beside a session that is read.
 const SIDECAR: u64 = 64 * 1024;
 
-/// A process, told from a later one with the same id.
+/// It can't be told.
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Unsure;
+
+type Sure<T> = Result<T, Unsure>;
+
+/// A process, told from a later one with the same id and from another program it became.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Running {
     pub pid: u32,
-    pub started: f64,
+    /// When it started, as the system keeps it.
+    pub birth: String,
+    /// The program's path.
+    pub program: String,
 }
 
-/// The agent's process `pid`, when it is this user's, started before the turn began and runs in
-/// the pane whose own process is `pane`. A process id from another computer or a container, or
-/// one a new process was given since, does not pass.
-pub fn process(sense: &dyn Sense, pid: u32, pane: u32, began: f64) -> Option<Running> {
-    let started = sense.started(pid).filter(|s| *s <= began + START_SLACK)?;
-    let agent = sense.process(pid).filter(|p| p.uid == crate::platform::user_id())?;
+/// The agent's process `pid`, when it is this user's and runs in the pane whose own process is
+/// `pane`. A process id from another computer or a container does not pass.
+pub fn process(sense: &dyn Sense, pid: u32, pane: u32) -> Option<Running> {
+    let birth = sense.birth(pid)?;
+    let agent = sense.process(pid).filter(|p| p.uid == crate::platform::user_id() && !p.path.is_empty())?;
     let (mut at, mut parent) = (pid, agent.ppid);
     for _ in 0..PARENTS {
         if at == pane {
-            return (sense.started(pid) == Some(started)).then_some(Running { pid, started });
+            return (sense.birth(pid).as_ref() == Some(&birth)).then_some(Running { pid, birth, program: agent.path });
         }
         at = parent;
         // The pane's own process is not read: it may be another user's, `login` on a Mac.
@@ -55,18 +64,12 @@ pub fn process(sense: &dyn Sense, pid: u32, pane: u32, began: f64) -> Option<Run
 
 /// The session that the resume records of a pane name for the agent's process. `owner` is that
 /// process as the status record names it. None unless exactly one record is about it.
-pub fn resumed(agent: Agent, records: &[Value], owner: (i64, &str), ended: f64) -> Option<String> {
+pub fn resumed(agent: Agent, records: &[Value], owner: (i64, &str)) -> Option<String> {
     let mut own = records.iter().filter(|r| r.obj("owner").and_then(|o| o.int("pid")) == Some(owner.0));
     let (Some(record), None) = (own.next(), own.next()) else { return None };
     // One Rex worked out from the program's arguments says what was started, not what is open.
     let reported = record.get("source").is_none_or(Value::is_null) && record.obj("owner").and_then(|o| o.str("name")) == Some(owner.1);
     if !reported || !agent.is_called(record.str("program")?) {
-        return None;
-    }
-    // A session opened after the turn is not the turn's. Codex tells of a session only once it is
-    // saved, which for its first turn is after the end; it says "done" only of the one on screen.
-    let told = record.str("reported_at").and_then(seconds_of)?;
-    if agent != Agent::Codex && told > ended + 1.0 {
         return None;
     }
     let words = record.get("reported_command").filter(|c| !c.is_null()).or_else(|| record.get("command"))?.as_array()?;
@@ -101,123 +104,200 @@ fn is_uuid(id: &str) -> bool {
     id.len() == 36 && id.bytes().enumerate().all(|(i, b)| if [8, 13, 18, 23].contains(&i) { b == b'-' } else { b.is_ascii_hexdigit() })
 }
 
-/// The file of a session. Its folders and it itself are no links; the agent's own folder may be
-/// one, as people keep such folders elsewhere.
+/// The session an agent has open.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Kept(PathBuf);
+pub struct Session {
+    pub id: String,
+    /// The folder of its file, for an agent that says so itself (Qwen Code).
+    folder: Option<PathBuf>,
+}
 
-impl Kept {
-    pub fn open(&self) -> Option<File> {
-        let file = crate::platform::open_owned(&self.0)?;
-        // A folder on the way that was swapped for a link since the search.
-        (self.0.canonicalize().ok()? == self.0).then_some(file)
+impl Session {
+    pub fn new(id: String) -> Session {
+        Session { id, folder: None }
     }
 }
 
-/// The names in the folders under one place, with a limit on them all together.
+/// The file of a session as it was when it was looked at.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Kept {
+    path: PathBuf,
+    /// Which file that is, whatever has its name later.
+    id: (u64, u64),
+    /// How long it was.
+    pub len: u64,
+}
+
+impl Kept {
+    fn at(path: PathBuf) -> Sure<Kept> {
+        let file = open(&path).ok_or(Unsure)?;
+        let len = file.metadata().map_err(|_| Unsure)?.len();
+        Ok(Kept { id: crate::platform::file_id(&file).ok_or(Unsure)?, len, path })
+    }
+
+    /// The same file, open.
+    pub fn open(&self) -> Option<File> {
+        open(&self.path).filter(|f| crate::platform::file_id(f) == Some(self.id))
+    }
+
+    /// Whether `later` is this file, which has at most grown since.
+    pub fn grew_to(&self, later: &Kept) -> bool {
+        (&self.path, self.id) == (&later.path, later.id) && self.len <= later.len
+    }
+}
+
+/// The regular file of this user at `path`, a path without a link in it.
+fn open(path: &Path) -> Option<File> {
+    let file = crate::platform::open_owned(path)?;
+    // A folder on the way that was swapped for a link since the search.
+    (path.canonicalize().ok()? == path).then_some(file)
+}
+
+/// The agent's own folder, with the links in its path followed this once.
+pub fn root(agent: Agent, home: &Path) -> Option<PathBuf> {
+    let folder = match agent {
+        Agent::Claude => ".claude",
+        Agent::Codex => ".codex",
+        Agent::Pi => ".pi/agent",
+        Agent::Qwen => ".qwen",
+    };
+    home.join(folder).canonicalize().ok()
+}
+
+/// The folder `name` in `folder`. None when there is nothing of that name.
+fn below(folder: &Path, name: &str) -> Sure<Option<PathBuf>> {
+    let path = folder.join(name);
+    match std::fs::symlink_metadata(&path) {
+        Ok(m) if m.is_dir() => Ok(Some(path)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        _ => Err(Unsure),
+    }
+}
+
+/// The names in the folders under one place, with a limit on them all together and on the time.
 struct Search {
     left: usize,
+    until: Instant,
 }
 
 impl Search {
-    fn names(&mut self, folder: &Path) -> Option<Vec<std::fs::DirEntry>> {
+    fn new(until: Instant) -> Search {
+        Search { left: NAMES, until }
+    }
+
+    fn names(&mut self, folder: &Path) -> Sure<Vec<std::fs::DirEntry>> {
         let mut found = vec![];
-        for entry in std::fs::read_dir(folder).ok()?.flatten() {
-            self.left = self.left.checked_sub(1)?;
-            found.push(entry);
+        for entry in std::fs::read_dir(folder).map_err(|_| Unsure)? {
+            self.left = self.left.checked_sub(1).filter(|_| Instant::now() < self.until).ok_or(Unsure)?;
+            found.push(entry.map_err(|_| Unsure)?);
         }
-        Some(found)
+        Ok(found)
     }
 
     /// The folders `depth` levels below `root`. No link is followed.
-    fn folders(&mut self, root: &Path, depth: usize) -> Option<Vec<PathBuf>> {
+    fn folders(&mut self, root: &Path, depth: usize) -> Sure<Vec<PathBuf>> {
         let mut level = vec![root.to_path_buf()];
         for _ in 0..depth {
             let mut next = vec![];
             for folder in level {
-                // One that can't be read could hold a second file of the session.
-                next.extend(self.names(&folder)?.into_iter().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()));
+                for entry in self.names(&folder)? {
+                    if entry.file_type().map_err(|_| Unsure)?.is_dir() {
+                        next.push(entry.path());
+                    }
+                }
             }
             level = next;
         }
-        Some(level)
+        Ok(level)
+    }
+
+    /// The one file `depth` folders below `root` whose name `is` takes. None when there is none.
+    fn one_file(&mut self, root: &Path, depth: usize, is: impl Fn(&str) -> bool) -> Sure<Option<Kept>> {
+        let mut found = vec![];
+        for folder in self.folders(root, depth)? {
+            found.extend(self.names(&folder)?.into_iter().filter(|e| e.file_name().to_str().is_some_and(&is)).map(|e| e.path()));
+        }
+        match found.len() {
+            0 => Ok(None),
+            1 => Kept::at(found.remove(0)).map(Some),
+            _ => Err(Unsure),
+        }
     }
 }
 
-/// The one file `depth` folders below `root` whose name `is` takes. None when there are more.
-fn one_file(root: &Path, depth: usize, is: impl Fn(&str) -> bool) -> Option<Kept> {
-    let root = root.canonicalize().ok()?;
-    let mut search = Search { left: NAMES };
-    let mut found = vec![];
-    for folder in search.folders(&root, depth)? {
-        found.extend(search.names(&folder)?.into_iter().filter(|e| e.file_name().to_str().is_some_and(&is)).map(|e| e.path()));
-    }
-    match found.as_slice() {
-        [one] => Some(Kept(one.clone())),
-        _ => None,
-    }
-}
-
-/// The file the agent keeps of the session `id`, which `process` has open.
-pub fn file(agent: Agent, home: &Path, id: &str, process: Running) -> Option<Kept> {
-    match agent {
-        Agent::Claude => {
-            // Claude Code also notes which session each of its processes has open. It is no
-            // documented file, so it may be missing, but it must not say something else.
-            let note = home.join(format!(".claude/sessions/{}.json", process.pid));
-            if small(&note).is_some_and(|n| n.str("sessionId").is_some_and(|open| open != id)) {
-                return None;
-            }
-            let name = format!("{id}.jsonl");
-            one_file(&home.join(".claude/projects"), 1, |n| n == name)
-        }
-        Agent::Codex => {
-            // `rollout-<time>-<id>.jsonl`; a session that was taken back to an earlier turn
-            // adds `_<another id>` to a second file.
-            let (whole, part) = (format!("-{id}.jsonl"), format!("-{id}_"));
-            one_file(&home.join(".codex/sessions"), 3, |n| n.starts_with("rollout-") && (n.ends_with(&whole) || (n.contains(&part) && n.ends_with(".jsonl"))))
-        }
-        Agent::Pi => {
-            let end = format!("_{id}.jsonl");
-            one_file(&home.join(".pi/agent/sessions"), 1, |n| n.ends_with(&end))
-        }
+/// The file the agent keeps of `session` under its own folder `root`. None while there is none:
+/// an agent makes it with the first message.
+pub fn file(agent: Agent, root: &Path, session: &Session, until: Instant) -> Sure<Option<Kept>> {
+    let id = &session.id;
+    let (folder, depth) = match agent {
+        Agent::Claude => ("projects", 1),
+        Agent::Codex => ("sessions", 3),
+        Agent::Pi => ("sessions", 1),
         Agent::Qwen => {
-            let name = format!("{id}.jsonl");
-            one_file(&home.join(".qwen/projects"), 2, |n| n == name)
+            let path = session.folder.as_ref().ok_or(Unsure)?.join(format!("{id}.jsonl"));
+            return match std::fs::symlink_metadata(&path) {
+                Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+                _ => Kept::at(path).map(Some),
+            };
         }
+    };
+    let Some(folder) = below(root, folder)? else { return Ok(None) };
+    let (whole, part) = match agent {
+        // `rollout-<time>-<id>.jsonl`; a session that was taken back to an earlier turn adds
+        // `_<another id>` to a second file.
+        Agent::Codex => (format!("-{id}.jsonl"), Some(format!("-{id}_"))),
+        Agent::Pi => (format!("_{id}.jsonl"), None),
+        _ => (format!("{id}.jsonl"), None),
+    };
+    Search::new(until).one_file(&folder, depth, |n| match &part {
+        _ if agent == Agent::Claude => n == whole,
+        Some(part) => n.starts_with("rollout-") && (n.ends_with(&whole) || (n.contains(part) && n.ends_with(".jsonl"))),
+        None => n.ends_with(&whole),
+    })
+}
+
+/// Whether Claude Code's own note of what process `pid` has open, under its folder `root`, does
+/// not speak against the session `id`. It is no documented file, so it may be missing.
+pub fn agrees(root: &Path, pid: u32, id: &str) -> bool {
+    match below(root, "sessions") {
+        Ok(None) => true,
+        Ok(Some(folder)) => small(&folder.join(format!("{pid}.json"))).is_ok_and(|note| note.is_none_or(|n| n.str("sessionId") == Some(id))),
+        Err(Unsure) => false,
     }
 }
 
 /// The session Qwen Code's process has open, by the file `<id>.runtime.json` it keeps for other
-/// programs beside the session's own. It takes the old one away when it opens another. None
-/// unless exactly one names this process.
-pub fn noted(home: &Path, process: Running, ended: f64) -> Option<String> {
-    let root = home.join(".qwen/projects").canonicalize().ok()?;
-    let mut search = Search { left: NAMES };
+/// programs beside the session's own. It takes the old one away when it opens another, and
+/// leaves the last one behind when it ends. None unless exactly one names this process, by its
+/// id and its start.
+pub fn noted(root: &Path, process: &Running, until: Instant) -> Option<Session> {
+    let mut search = Search::new(until);
     let mut found = vec![];
-    for folder in search.folders(&root, 1)? {
+    for project in search.folders(&below(root, "projects").ok()??, 1).ok()? {
         // A project without a session has no such folder.
-        let Some(names) = search.names(&folder.join("chats")).or_else(|| (search.left > 0).then(Vec::new)) else { return None };
-        for entry in names {
+        let Some(folder) = below(&project, "chats").ok()? else { continue };
+        for entry in search.names(&folder).ok()? {
             let Some(id) = entry.file_name().to_str().and_then(|n| n.strip_suffix(".runtime.json")).map(String::from) else { continue };
-            let Some(note) = small(&entry.path()) else { continue };
-            let since = note.get("started_at").and_then(Value::as_f64).unwrap_or(0.0);
-            // One left behind by an earlier process with the same id is older than this one.
-            if note.int("pid") == Some(process.pid.into()) && since >= process.started - START_SLACK {
-                let known = note.int("schema_version") == Some(1) && note.str("session_id") == Some(&id) && is_uuid(&id) && since <= ended + 1.0;
-                found.push(known.then_some(id)?);
+            let Some(note) = small(&entry.path()).ok()? else { continue };
+            // One without the start may be an earlier process's as well as this one's.
+            if note.int("pid") == Some(process.pid.into()) && note.str("proc_start").is_none_or(|start| start == process.birth) {
+                let known = note.int("schema_version") == Some(1) && note.str("proc_start").is_some() && note.str("session_id") == Some(&id) && is_uuid(&id);
+                found.push(known.then(|| Session { id, folder: Some(folder.clone()) })?);
             }
         }
     }
     if found.len() == 1 { found.pop() } else { None }
 }
 
-/// A small JSON file of this user's, not a link.
-fn small(path: &Path) -> Option<Value> {
+/// A small JSON file of this user's, not a link. None when there is nothing of that name.
+fn small(path: &Path) -> Sure<Option<Value>> {
     use std::io::Read;
+    if std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound) {
+        return Ok(None);
+    }
     let mut data = vec![];
-    crate::platform::open_owned(path)?.take(SIDECAR + 1).read_to_end(&mut data).ok()?;
-    if data.len() as u64 > SIDECAR { None } else { serde_json::from_slice(&data).ok() }
+    crate::platform::open_owned(path).ok_or(Unsure)?.take(SIDECAR + 1).read_to_end(&mut data).map_err(|_| Unsure)?;
+    if data.len() as u64 > SIDECAR { Err(Unsure) } else { serde_json::from_slice(&data).map(Some).map_err(|_| Unsure) }
 }
 
 #[cfg(test)]
@@ -235,7 +315,7 @@ mod tests {
     }
 
     fn resume(agent: Agent, records: &[Value]) -> Option<String> {
-        resumed(agent, records, (500, "agent"), seconds_of("2026-12-26T10:00:09Z").unwrap())
+        resumed(agent, records, (500, "agent"))
     }
 
     #[test]
@@ -287,21 +367,18 @@ mod tests {
             with("owner", json!({"pid": 500, "name": "someone"})),
             with("source", json!("detected")),
             with("program", json!("codex")),
-            with("reported_at", json!("2026-12-26T10:00:11Z")),
-            with("reported_at", json!("yesterday")),
             with("reported_command", json!(["claude", "--continue"])),
         ] {
             assert_eq!(resume(Agent::Claude, &[bad.clone()]), None, "{bad}");
         }
-        // Codex tells of its first session once its first turn is saved.
-        let mut late = record("codex", json!(["codex", "resume", ID]));
-        late["reported_at"] = json!("2026-12-26T10:00:11Z");
-        assert_eq!(resume(Agent::Codex, &[late]).as_deref(), Some(ID));
     }
+
+    /// A process's parent, start, program and whether it is this user's.
+    type Told = (u32, &'static str, &'static str, bool);
 
     #[derive(Default)]
     struct Computer {
-        processes: HashMap<u32, (u32, f64, bool)>,
+        processes: HashMap<u32, Told>,
     }
 
     impl Sense for Computer {
@@ -309,25 +386,47 @@ mod tests {
             Default::default()
         }
         fn process(&self, pid: u32) -> Option<Process> {
-            self.processes.get(&pid).map(|(ppid, _, mine)| Process { ppid: *ppid, uid: crate::platform::user_id().wrapping_add((!mine).into()), ..Default::default() })
+            self.processes.get(&pid).map(|(ppid, _, path, mine)| Process { ppid: *ppid, path: path.to_string(), uid: crate::platform::user_id().wrapping_add((!mine).into()), ..Default::default() })
         }
-        fn started(&self, pid: u32) -> Option<f64> {
-            self.processes.get(&pid).map(|p| p.1)
+        fn birth(&self, pid: u32) -> Option<String> {
+            self.processes.get(&pid).map(|p| p.1.into())
         }
     }
 
     #[test]
-    fn the_agent_is_this_users_older_than_the_turn_and_in_the_pane() {
+    fn the_agent_is_this_users_and_in_the_pane() {
         // login 100 (root's) started zsh 200, that the agent 500. 600 has another pane.
-        let c = Computer { processes: HashMap::from([(100, (50, 1.0, false)), (200, (100, 2.0, true)), (500, (200, 10.0, true)), (600, (300, 10.0, true)), (300, (50, 1.0, true)), (50, (1, 0.0, true)), (700, (200, 10.0, false)), (800, (801, 1.0, true)), (801, (800, 1.0, true))]) };
-        assert_eq!(process(&c, 500, 100, 20.0), Some(Running { pid: 500, started: 10.0 }));
-        assert_eq!(process(&c, 500, 500, 20.0), Some(Running { pid: 500, started: 10.0 }));
-        assert!(process(&c, 500, 300, 20.0).is_none(), "another pane's");
-        assert!(process(&c, 600, 100, 20.0).is_none());
-        assert!(process(&c, 500, 100, 7.0).is_none(), "started since the turn began: the id was given again");
-        assert!(process(&c, 700, 100, 20.0).is_none(), "another user's");
-        assert!(process(&c, 999, 100, 20.0).is_none(), "no such process here");
-        assert!(process(&c, 800, 100, 20.0).is_none(), "a circle ends");
+        let told: [(u32, Told); 10] = [
+            (100, (50, "1", "", false)),
+            (200, (100, "2", "/zsh", true)),
+            (500, (200, "10", "/claude", true)),
+            (600, (300, "10", "/claude", true)),
+            (300, (50, "1", "/zsh", true)),
+            (50, (1, "0", "/rex", true)),
+            (700, (200, "10", "/claude", false)),
+            (800, (801, "1", "/claude", true)),
+            (801, (800, "1", "/claude", true)),
+            (900, (200, "10", "", true)),
+        ];
+        let c = Computer { processes: HashMap::from(told) };
+        let agent = Some(agent());
+        assert_eq!(process(&c, 500, 100), agent);
+        assert_eq!(process(&c, 500, 500), agent);
+        assert!(process(&c, 500, 300).is_none(), "another pane's");
+        assert!(process(&c, 600, 100).is_none());
+        assert!(process(&c, 700, 100).is_none(), "another user's");
+        assert!(process(&c, 999, 100).is_none(), "no such process here");
+        assert!(process(&c, 800, 100).is_none(), "a circle ends");
+        assert!(process(&c, 900, 100).is_none(), "its program can't be told");
+        // The id was given to a new process a moment later, or the process became another program.
+        for later in [(200, "10.5", "/claude", true), (200, "10", "/vim", true)] {
+            let c = Computer { processes: HashMap::from([(500, later), (200, (100, "2", "/zsh", true))]) };
+            assert!(process(&c, 500, 100).is_some_and(|p| Some(p) != agent), "{later:?}");
+        }
+    }
+
+    fn agent() -> Running {
+        Running { pid: 500, birth: "10".into(), program: "/claude".into() }
     }
 
     fn home(tag: &str) -> PathBuf {
@@ -343,24 +442,36 @@ mod tests {
         path
     }
 
-    const AGENT: Running = Running { pid: 500, started: 1000.0 };
+    fn soon() -> Instant {
+        Instant::now() + std::time::Duration::from_secs(20)
+    }
+
+    fn find(agent: Agent, home: &Path, id: &str) -> Sure<Option<Kept>> {
+        file(agent, &root(agent, home).ok_or(Unsure)?, &Session::new(id.into()), soon())
+    }
+
+    fn opens(agent: Agent, home: &Path, id: &str) -> bool {
+        find(agent, home, id).is_ok_and(|kept| kept.is_some_and(|k| k.open().is_some()))
+    }
 
     #[test]
     fn a_session_has_exactly_one_file_of_its_name() {
         let home = home("files");
-        let find = |agent: Agent, id: &str| file(agent, &home, id, AGENT).and_then(|k| k.open());
         for (agent, id, at, again) in [
             (Agent::Claude, ID, format!(".claude/projects/-app/{ID}.jsonl"), format!(".claude/projects/-other/{ID}.jsonl")),
             (Agent::Codex, ID, format!(".codex/sessions/2026/12/26/rollout-2026-12-26T10-00-00-{ID}.jsonl"), format!(".codex/sessions/2026/12/27/rollout-2026-12-27T10-00-00-{ID}_{OTHER}.jsonl")),
             (Agent::Pi, "abc", ".pi/agent/sessions/--app--/2026_abc.jsonl".into(), ".pi/agent/sessions/--b--/2027_abc.jsonl".into()),
-            (Agent::Qwen, ID, format!(".qwen/projects/-app/chats/{ID}.jsonl"), format!(".qwen/projects/-b/chats/{ID}.jsonl")),
         ] {
-            assert!(find(agent, id).is_none(), "{agent:?}: no folder");
+            assert_eq!(find(agent, &home, id), Err(Unsure), "{agent:?}: no folder of its own");
+            put(&home, &at.replace(id, "another"), "x");
+            assert_eq!(find(agent, &home, id), Ok(None), "{agent:?}: not made yet");
             put(&home, &at, "x");
-            assert!(find(agent, id).is_some(), "{agent:?}");
-            assert!(find(agent, OTHER).is_none(), "{agent:?}: another session");
+            assert!(opens(agent, &home, id), "{agent:?}");
+            // Out of time before all of it was looked through.
+            assert_eq!(file(agent, &root(agent, &home).unwrap(), &Session::new(id.into()), Instant::now()), Err(Unsure));
+            assert_eq!(find(agent, &home, OTHER), Ok(None), "{agent:?}: another session");
             put(&home, &again, "x");
-            assert!(find(agent, id).is_none(), "{agent:?}: two files");
+            assert_eq!(find(agent, &home, id), Err(Unsure), "{agent:?}: two files");
         }
         std::fs::remove_dir_all(home).unwrap();
     }
@@ -368,12 +479,31 @@ mod tests {
     #[test]
     fn claudes_own_note_must_not_name_another_session() {
         let home = home("note");
-        put(&home, &format!(".claude/projects/-app/{ID}.jsonl"), "x");
-        let found = || file(Agent::Claude, &home, ID, AGENT).is_some();
-        for (note, fine) in [(ID, true), (OTHER, false)] {
-            put(&home, ".claude/sessions/500.json", &json!({"pid": 500, "sessionId": note}).to_string());
-            assert_eq!(found(), fine);
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        let fine = || agrees(&root(Agent::Claude, &home).unwrap(), 500, ID);
+        assert!(fine(), "no such folder");
+        put(&home, ".claude/sessions/501.json", &json!({"pid": 501, "sessionId": OTHER}).to_string());
+        assert!(fine(), "no note of this process");
+        for (note, as_it_should) in [(json!({"sessionId": ID}).to_string(), true), (json!({"sessionId": OTHER}).to_string(), false), (json!({"pid": 500}).to_string(), false), ("{\"sess".into(), false)] {
+            put(&home, ".claude/sessions/500.json", &note);
+            assert_eq!(fine(), as_it_should, "{note}");
         }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn another_file_under_the_same_name_is_not_the_one_that_was_seen() {
+        let home = home("replaced");
+        let path = put(&home, &format!(".claude/projects/-app/{ID}.jsonl"), "one\n");
+        let first = find(Agent::Claude, &home, ID).unwrap().unwrap();
+        std::fs::write(&path, "one\ntwo\n").unwrap();
+        let grown = find(Agent::Claude, &home, ID).unwrap().unwrap();
+        assert!(first.open().is_some() && first.grew_to(&grown) && !grown.grew_to(&first));
+        // Rotated: the old file is still there under another name.
+        std::fs::rename(&path, home.join("old")).unwrap();
+        std::fs::write(&path, "one\ntwo\nthree\n").unwrap();
+        let another = find(Agent::Claude, &home, ID).unwrap().unwrap();
+        assert!(first.open().is_none() && !first.grew_to(&another) && another.open().is_some());
         std::fs::remove_dir_all(home).unwrap();
     }
 
@@ -385,7 +515,7 @@ mod tests {
         let real = put(&home, "elsewhere/secret.jsonl", "x");
         let at = home.join(format!(".claude/projects/-app/{ID}.jsonl"));
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-        let found = || file(Agent::Claude, &home, ID, AGENT).and_then(|k| k.open()).is_some();
+        let found = || opens(Agent::Claude, &home, ID);
         symlink(&real, &at).unwrap();
         assert!(!found(), "a link");
         std::fs::remove_file(&at).unwrap();
@@ -398,42 +528,112 @@ mod tests {
         std::fs::remove_file(&at).unwrap();
         // A folder on the way that is a link, from the start or since the search.
         let kept = put(&home, &format!(".claude/projects/-app/{ID}.jsonl"), "x");
-        let first = file(Agent::Claude, &home, ID, AGENT).unwrap();
+        let first = find(Agent::Claude, &home, ID).unwrap().unwrap();
         assert!(first.open().is_some());
         let folder = kept.parent().unwrap();
         std::fs::rename(folder, home.join("elsewhere/-app")).unwrap();
         symlink(home.join("elsewhere/-app"), folder).unwrap();
         assert!(first.open().is_none() && !found());
-        // The agent's own folder may be one.
         std::fs::remove_file(folder).unwrap();
         std::fs::rename(home.join("elsewhere/-app"), folder).unwrap();
+        assert!(found());
+        // The folder that is searched is one.
+        let projects = home.join(".claude/projects");
+        std::fs::rename(&projects, home.join("elsewhere/projects")).unwrap();
+        symlink(home.join("elsewhere/projects"), &projects).unwrap();
+        assert_eq!(find(Agent::Claude, &home, ID), Err(Unsure));
+        std::fs::remove_file(&projects).unwrap();
+        std::fs::rename(home.join("elsewhere/projects"), &projects).unwrap();
+        // So are those of the agents' notes.
+        std::fs::create_dir_all(home.join("elsewhere/sessions")).unwrap();
+        symlink(home.join("elsewhere/sessions"), home.join(".claude/sessions")).unwrap();
+        assert!(!agrees(&root(Agent::Claude, &home).unwrap(), 500, ID));
+        let sees = || noted(&root(Agent::Qwen, &home).unwrap(), &agent(), soon()).is_some();
+        let note = put(&home, &format!(".qwen/projects/-app/chats/{ID}.runtime.json"), &qwen(ID, 500, json!("10")));
+        assert!(sees());
+        let chats = note.parent().unwrap();
+        std::fs::rename(chats, home.join("elsewhere/chats")).unwrap();
+        symlink(home.join("elsewhere/chats"), chats).unwrap();
+        assert!(!sees());
+        // The agent's own folder may be one.
         std::fs::rename(home.join(".claude"), home.join("elsewhere/claude")).unwrap();
         symlink(home.join("elsewhere/claude"), home.join(".claude")).unwrap();
         assert!(found());
         std::fs::remove_dir_all(home).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_read_could_hold_a_second_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = home("unread");
+        put(&home, &format!(".claude/projects/-app/{ID}.jsonl"), "x");
+        let shut = home.join(".claude/projects/-shut");
+        std::fs::create_dir(&shut).unwrap();
+        put(&home, &format!(".qwen/projects/-app/chats/{ID}.runtime.json"), &qwen(ID, 500, json!("10")));
+        let chats = home.join(".qwen/projects/-shut/chats");
+        std::fs::create_dir_all(&chats).unwrap();
+        let sees = || (opens(Agent::Claude, &home, ID), noted(&root(Agent::Qwen, &home).unwrap(), &agent(), soon()).is_some());
+        assert_eq!(sees(), (true, true));
+        for folder in [&shut, &chats] {
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0)).unwrap();
+        }
+        // An administrator reads them all the same.
+        if std::fs::read_dir(&shut).is_err() {
+            assert_eq!(sees(), (false, false));
+        }
+        for folder in [&shut, &chats] {
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    fn qwen(id: &str, pid: u32, start: Value) -> String {
+        json!({"schema_version": 1, "pid": pid, "proc_start": start, "session_id": id, "started_at": 1001.5}).to_string()
+    }
+
     #[test]
     fn qwens_note_names_the_open_session_of_a_living_process() {
         let home = home("qwen");
-        let note = |id: &str, pid: u32, since: f64| put(&home, &format!(".qwen/projects/-app/chats/{id}.runtime.json"), &json!({"schema_version": 1, "pid": pid, "session_id": id, "started_at": since}).to_string());
+        let at = |id: &str| format!(".qwen/projects/-app/chats/{id}.runtime.json");
         std::fs::create_dir_all(home.join(".qwen/projects/-empty")).unwrap();
-        assert_eq!(noted(&home, AGENT, 2000.0), None);
-        let first = note(ID, 500, 1001.0);
-        assert_eq!(noted(&home, AGENT, 2000.0).as_deref(), Some(ID));
-        assert_eq!(noted(&home, Running { pid: 501, ..AGENT }, 2000.0), None);
-        // Left behind by an earlier process with this id; then a second one of this process.
-        note(OTHER, 500, 900.0);
-        assert_eq!(noted(&home, AGENT, 2000.0).as_deref(), Some(ID));
-        note(OTHER, 500, 1002.0);
-        assert_eq!(noted(&home, AGENT, 2000.0), None);
-        // The agent opened another session: the old note is gone, and the new one is no older
-        // turn's.
+        let of = |process: &Running| noted(&root(Agent::Qwen, &home).unwrap(), process, soon()).map(|s| s.id);
+        assert_eq!(of(&agent()), None);
+        let first = put(&home, &at(ID), &qwen(ID, 500, json!("10")));
+        assert_eq!(of(&agent()).as_deref(), Some(ID));
+        assert_eq!(of(&Running { pid: 501, ..agent() }), None);
+        assert_eq!(of(&Running { birth: "11".into(), ..agent() }), None, "a later process with the same id");
+        // Left behind by an earlier process with this id; then a second one of this process, or
+        // one that doesn't say whose it is, or that can't be read.
+        put(&home, &at(OTHER), &qwen(OTHER, 500, json!("9")));
+        assert_eq!(of(&agent()).as_deref(), Some(ID));
+        for bad in [qwen(OTHER, 500, json!("10")), qwen(OTHER, 500, json!(null)), "{\"pid".into()] {
+            put(&home, &at(OTHER), &bad);
+            assert_eq!(of(&agent()), None, "{bad}");
+        }
+        // The agent opened another session: the old note is gone.
         std::fs::remove_file(first).unwrap();
-        assert_eq!(noted(&home, AGENT, 2000.0).as_deref(), Some(OTHER));
-        assert_eq!(noted(&home, AGENT, 1000.5), None);
-        put(&home, &format!(".qwen/projects/-app/chats/{OTHER}.runtime.json"), &json!({"schema_version": 2, "pid": 500, "session_id": OTHER, "started_at": 1002.0}).to_string());
-        assert_eq!(noted(&home, AGENT, 2000.0), None, "a form this doesn't know");
+        put(&home, &at(OTHER), &qwen(OTHER, 500, json!("10")));
+        assert_eq!(of(&agent()).as_deref(), Some(OTHER));
+        for bad in [qwen(OTHER, 500, json!(null)), qwen(ID, 500, json!("10")), qwen(OTHER, 500, json!("10")).replace("\"schema_version\":1", "\"schema_version\":2")] {
+            put(&home, &at(OTHER), &bad);
+            assert_eq!(of(&agent()), None, "{bad}");
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn qwens_session_is_the_file_beside_its_note() {
+        let home = home("beside");
+        put(&home, &format!(".qwen/projects/-a/chats/{ID}.runtime.json"), &qwen(ID, 500, json!("10")));
+        // A copy in another project, while its own is not there.
+        put(&home, &format!(".qwen/projects/-b/chats/{ID}.jsonl"), "x");
+        let root = root(Agent::Qwen, &home).unwrap();
+        let session = noted(&root, &agent(), soon()).unwrap();
+        assert_eq!(file(Agent::Qwen, &root, &session, soon()), Ok(None));
+        let own = put(&home, &format!(".qwen/projects/-a/chats/{ID}.jsonl"), "own");
+        let kept = file(Agent::Qwen, &root, &session, soon()).unwrap().unwrap();
+        assert_eq!((kept.path, kept.len), (own.canonicalize().unwrap(), 3));
         std::fs::remove_dir_all(home).unwrap();
     }
 }
