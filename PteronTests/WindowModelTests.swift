@@ -138,4 +138,33 @@ import UIKit
         #expect(app.front.openPane(s, session: "work", window: "w2", block: nil))
         await showRoot(app) { #expect(app.front.selection?.windowID == "w2") }
     }
+
+    // MARK: Sign-in
+
+    /// The scene is built anew while the phone's listener starts: the page comes up in the window
+    /// that is there by then.
+    @Test func aSignInComesUpInTheWindowThatIsThereWhenItShows() async throws {
+        let (app, s) = appWithTabs()
+        let old = Hosted.window(Color.clear), new = Hosted.window(Color.clear)
+        defer {
+            remove(old)
+            remove(new)
+        }
+        // Any free port: the listener must get this one.
+        let probe = PageServer()
+        let port = try await probe.start()
+        await probe.stop()
+        let link = try OpenLink(args: ["url": "https://login.example.com/?redirect_uri=http://localhost:\(port)/cb"])
+        let place = LinkCenter.Place(serverID: s.id, sessionID: "work", blockID: "b1")
+        let way = try LinkCenter.way(link, place).get()
+        guard case .signIn = way else { Issue.record("not a sign-in: \(way)"); return }
+        app.front.uiWindow = old
+        app.links.open(LinkCenter.Item(id: 1, place: place, link: link), way)
+        app.front.uiWindow = new
+        #expect(await Hosted.settle { (old.rootViewController?.presentedViewController ?? new.rootViewController?.presentedViewController) != nil })
+        #expect(new.rootViewController?.presentedViewController is SignInBrowser)
+        #expect(old.rootViewController?.presentedViewController == nil)
+        for w in [old, new] { w.rootViewController?.dismiss(animated: false) }
+        #expect(await Hosted.settle { app.forward.forward == nil }, "the listener goes with the page")
+    }
 }

@@ -332,7 +332,7 @@ import UIKit
             forward = PortForward(tag: { "a1b2c3d4" }, ledger: TunnelLedger(defaults: UserDefaults(suiteName: name)!), makeListener: { l })
             forward.beginBackground = { _ in {} }
             forward.portRetry = .milliseconds(1)
-            signIn = LinkSignIn(forward: forward, over: nil)
+            signIn = LinkSignIn(forward: forward, in: nil)
             signIn.notify = { [unowned self] in notices.append($0) }
             signIn.present = { [unowned self] url, close in
                 pages.append(url)

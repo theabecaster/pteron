@@ -25,7 +25,7 @@ extension AppModel {
                 let listed = server.ports.value(place.blockID)?.entry(back.port)?.dialHost
                 let dial = listed.flatMap { OpenLink.isLoopback($0) ? $0 : nil } ?? back.dialHost
                 let target = PortForward.Target(sessionID: place.sessionID, port: back.port, dialHost: dial)
-                let signIn = LinkSignIn(forward: self.forward, over: self.front.uiWindow)
+                let signIn = LinkSignIn(forward: self.forward, in: self.front)
                 Task { await signIn.start(item.link, target: target, on: server) }
             }
         }

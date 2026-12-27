@@ -32,10 +32,11 @@ final class LinkSignIn {
     /// Shows the page; false when there is nothing to show it from. Tests put their own here.
     var present: @MainActor (URL, @escaping @MainActor () -> Void) async -> Bool
 
-    /// `window`: the window the page comes up over.
-    init(forward: PortForward, over window: UIWindow?) {
+    /// `appWindow`: the window the page comes up in. Its `UIWindow` is asked for only then: the
+    /// system may have built the scene anew while the listener started.
+    init(forward: PortForward, in appWindow: WindowModel?) {
         self.forward = forward
-        present = { [weak window] in await SignInBrowser.present($0, over: window, onClose: $1) }
+        present = { [weak appWindow] in await SignInBrowser.present($0, over: appWindow?.uiWindow, onClose: $1) }
     }
 
     func start(_ link: OpenLink, target: PortForward.Target, on server: any TunnelServer) async {
