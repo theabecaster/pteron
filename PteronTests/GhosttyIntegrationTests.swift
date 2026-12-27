@@ -360,6 +360,26 @@ final class GhosttyIntegrationTests: XCTestCase {
 
     /// A pane that had the keyboard and a selection keeps the selection through the move; the
     /// cursor is hollow while it is off screen and solid again once the host gives the keyboard back.
+    func testAWindowOnADisplayOfAnotherScaleDrawsAtItsPixels() {
+        let window = makeWindow()
+        defer { window.isHidden = true }
+        let view = GhosttyTerminalView(frame: CGRect(x: 0, y: 0, width: 300, height: 200), fontSize: 12)
+        window.addSubview(view)
+        view.layoutIfNeeded()
+        let before = view.displayScale, after: CGFloat = before == 2 ? 3 : 2
+        // The view stays in its window, as it does when the window's scene changes displays.
+        window.traitOverrides.displayScale = after
+        wait(0.2)
+        XCTAssertEqual(view.displayScale, after)
+        XCTAssertTrue(view.atlas === GhosttyGlyphAtlas.shared(pointSize: 12, scale: after), "glyphs of the new scale")
+        XCTAssertEqual(view.metalView.metalLayer.contentsScale, after)
+        XCTAssertEqual(view.metalLayerDrawableSize, CGSize(width: 300 * after, height: 200 * after))
+        window.traitOverrides.displayScale = before
+        wait(0.2)
+        XCTAssertEqual(view.displayScale, before)
+        XCTAssertEqual(view.metalLayerDrawableSize, CGSize(width: 300 * before, height: 200 * before))
+    }
+
     func testSelectionAndCursorSurviveTheMove() throws {
         let window = makeWindow()
         defer { window.isHidden = true }
