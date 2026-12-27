@@ -40,7 +40,8 @@ struct AgentPrompt: Equatable, Sendable {
         typed = above.joined(separator: "\n").dropFirst().trimmingCharacters(in: .whitespacesAndNewlines)
         rest = ([screen.after] + screen.rows[screen.row...found.last].dropFirst()).joined(separator: "\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard typed.isEmpty, rest.isEmpty || screen.hint else { return }
+        // In a further row there is at least a line end before the cursor.
+        guard typed.isEmpty, screen.row == found.first, rest.isEmpty || screen.hint else { return }
         // The same field takes text for a side conversation, a teammate or a new session, and only
         // its hint tells. Where a narrow pane cuts the hint too short to tell, it is none.
         switch agent {
