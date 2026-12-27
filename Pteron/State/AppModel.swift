@@ -453,6 +453,9 @@ final class AppModel {
     @ObservationIgnored private(set) lazy var palette = GoToCenter(model: self)
     /// The "Pair via QR Code" scanner, opened from the screen shown when there are no servers.
     var showPairing = false
+    /// A full-screen cover of the root's is up: pairing or an install. The panes under it get no
+    /// sign of it from UIKit (`TerminalHost.underCover`), so a new cover there goes in here.
+    var coverShown: Bool { showPairing || helperSetup.active != nil }
     /// The setup guide while it covers the app (`OnboardingCover`), and where it starts: the
     /// welcome on a first run, the checklist from Setup Guide. Nil the rest of the time.
     var guide: OnboardingStart?

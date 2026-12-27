@@ -54,6 +54,7 @@ struct PaneHostView: UIViewRepresentable {
     @Environment(\.division) private var division
     @Environment(\.rootOrigin) private var rootOrigin
     @Environment(\.handleStrips) private var handleStrips
+    @Environment(\.tabCovered) private var tabCovered
 
     private var commandHandler: ((RexCommand) -> Void)? {
         if let onCommand { return onCommand }
@@ -185,6 +186,7 @@ struct PaneHostView: UIViewRepresentable {
         // Under the palette no pane is the front pane (`PaneFront`). Set before `isActive`
         // and told after it, so a palette that closes onto another pane is one change.
         host.underPalette = model?.goTo != nil
+        host.underCover = tabCovered || model?.coverShown == true
         // Before `isActive` too, so a pane under the setup guide never asks for the keyboard.
         host.setUnderGuide(model?.guide != nil)
         host.isActive = active

@@ -202,6 +202,8 @@ extension EnvironmentValues {
     /// The crease book mode lays a tab's splits out against, in the root's coordinates: an active
     /// vertical fold that has held still (`CreaseSettle`). Nil otherwise.
     @Entry var bookCrease: CGRect? = nil
+    /// The tab overview covers the tab's panes (`TerminalHost.underCover`).
+    @Entry var tabCovered = false
     /// The edge of the system's vertical bar (iPhone Duo: the outer screen, and the inner screen in
     /// landscape). Nil where bars are horizontal. Toolbar items go there instead of the title bar.
     @Entry var verticalBarEdge: HorizontalEdge? = nil

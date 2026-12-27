@@ -181,6 +181,7 @@ struct WindowScreen: View {
             ForEach(choices) { c in Button(c.name) { moveToTab(c.id) } }
             Button("Cancel", role: .cancel) {}
         }
+        .environment(\.tabCovered, showOverview)
         .fullScreenCover(isPresented: $showOverview) {
             TabOverview(server: server, currentSessionID: sessionID, currentWindowID: windowID) { sel in
                 showOverview = false

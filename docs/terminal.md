@@ -226,8 +226,8 @@ from a program state the user has not seen.
   (mode 1004) is told where its pane is, ahead of any held keys (`GhosttyTerminalView.sayFocus`):
   a report made before may never have arrived.
 - **A program's focus is the front pane's** (`PaneFront`, `ProgramFocus`), not the keyboard's:
-  the tab's active pane, on screen, in the app in front, with no agent board, sheet, alert, menu
-  or palette over it. It hears `CSI I` when its pane becomes the front pane and `CSI O` when it
+  the tab's active pane, on screen, in the app in front, with no agent board, sheet, full-screen
+  cover, alert, menu or palette over it. It hears `CSI I` when its pane becomes the front pane and `CSI O` when it
   stops (`TerminalHost.refreshProgramFocus`).
   - The keyboard says nothing: hiding it, a scrollback drag that puts it away, and a hardware
     keyboard's quiet hold leave the program focused. Only the cursor (solid or hollow) follows

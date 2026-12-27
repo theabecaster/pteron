@@ -192,7 +192,9 @@ empty. Only the benchmark's probe sets it as well.
 - **A working agent the person can see** (`AgentAwake`). `WindowScreen` reports the panes in view
   (`VisiblePanes.inTab`), and each pane's host says whether it is on screen with nothing over it
   (`TerminalHost.inView`, by the rule of `PaneFront`): the board, the palette, the setup guide, and
-  any sheet, cover, alert or menu, whoever presents it. `AwakeWatcher`, a view of no size in the
+  any sheet, cover, alert or menu, whoever presents it. UIKit tells a pane of all but a
+  `fullScreenCover`, so the app's own say so themselves: `AppModel.coverShown` for the root's,
+  `tabCovered` for the tab overview. `AwakeWatcher`, a view of no size in the
   root, looks for a working agent among the panes in both: on a real computer, with its states
   known (`agentStatesKnown`), the pane not in `unreadStates` and its program not exited. A hidden
   split, a minimized float or a tab under the drawer doesn't count.
