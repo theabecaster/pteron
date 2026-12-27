@@ -123,10 +123,12 @@ struct StripRoutes {
     /// has closed it, as the title bar's Close Tab does (`WindowModel.closedTab`).
     private func close(_ t: SidebarActions.Target) {
         guard let w = t.windowID else { return }
-        let appWindow = appWindow, sel = Selection(serverID: t.server.id, sessionID: t.sessionID, windowID: w)
+        // The app too: the window doesn't keep it.
+        let appWindow = appWindow, app = appWindow.app
+        let sel = Selection(serverID: t.server.id, sessionID: t.sessionID, windowID: w)
         Task {
             guard await t.server.closeWindow(t.sessionID, w) else { return }
-            appWindow.closedTab(sel)
+            withExtendedLifetime(app) { appWindow.closedTab(sel) }
         }
     }
 }

@@ -536,9 +536,11 @@ struct WindowScreen: View {
     /// does whenever the tab on screen closes (`CloseNext`).
     private func closeTab() {
         let server = server, sid = sessionID, wid = windowID, appWindow = appWindow
+        // The window doesn't keep the app.
+        let app = appWindow.app
         Task {
             guard await server.closeWindow(sid, wid) else { return }
-            appWindow.closedTab(Selection(serverID: server.id, sessionID: sid, windowID: wid))
+            withExtendedLifetime(app) { appWindow.closedTab(Selection(serverID: server.id, sessionID: sid, windowID: wid)) }
         }
     }
 
