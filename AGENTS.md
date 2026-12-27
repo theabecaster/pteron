@@ -22,7 +22,7 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   apply (the jump-to-bottom button, only while scrolled into history), because every point of
   chrome costs rows of text.
 - **Few settings.** Settings holds only what a user would choose and understand: servers, a theme
-  for Light and Dark Mode, text size, the key bar layout, notifications. Pick the best value for
+  for Light and Dark Mode, text size, the key bar layout, notifications, Require Face ID. Pick the best value for
   everything else and record it under "Fixed choices" in `Prefs`.
 - **Performance first.** The main thread only hands bytes on; parsing and drawing run elsewhere.
   `scripts/bench/budgets.mjs` holds the budgets, and a change to a measured path runs the benchmark.
@@ -50,6 +50,9 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   Action button, which only open the app with a link; `OpenLinkIntent.swift` and
   `ActionEntity.swift` there are compiled into the app as well, where the system runs them.
   `Views/` is compiled into the app's tests too, which draw every size and state.
+- `PteronShare`: the share extension: what another app shares goes into the App Group for the agent
+  the person picks, and the app puts it in that agent's draft (docs/architecture.md, Share to
+  Pteron). It connects to nothing. `Views/`, `ShareKind.swift` and `ShareLoader.swift` are compiled into the app's tests.
 - `PteronWatch`: the watch app: the agents as the iPhone app last saw them, from the snapshot
   the phone sends (docs/glance.md, The watch). It connects to nothing, and sends the phone one
   thing: Enter or Interrupt for a waiting agent, after a confirmation. `PteronWatchWidgets`: its complications and Smart Stack widget, which reuse the
@@ -62,8 +65,9 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   command, when the setup code may be typed there), `ConnectionDiagnostics` (the connection log's file and the file Send Diagnostics shares;
   docs/architecture.md, The connection log), `DiagnosticReports` (the system's crash and hang
   reports, the newest 20), `PaneFolder` (the folder a new shell starts in), `Drafts/` (what waits
-  in the panes' Compose, on disk, and `ComposeIntake`, the one way to add to it, and the messages sent before, `RecentMessages`;
-  docs/architecture.md, Drafts), `StartStagger` (which computer a launch starts first), `SessionState` (a session's top agent
+  in the panes' Compose, on disk, and `ComposeIntake`, the one way to add to it, the messages sent before, `RecentMessages`,
+  and `ShareIntake`, what other apps shared, into the drafts; docs/architecture.md, Drafts), `StartStagger` (which computer a
+  launch starts first), `SessionState` (a session's top agent
   state, for the session pickers' rows),
   `TunnelProbe` (asks Tailscale's own service on the phone, for that log only),
   `GlanceWriter` (the snapshot's one writer), `GlanceBridge` (sends each written snapshot to the
@@ -71,10 +75,12 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   write), `AgentReport` (what an agent's row showed, which its swipe's Enter and Interrupt are
   held to), `SeenResults` (which finished agents the person has looked at; docs/architecture.md,
   Results seen), `NextAgent` (where Next Agent goes; docs/goto.md), `CloseUndo` (which close the Undo notice may bring back; docs/goto.md), `NotificationActions` (the same two on a question's notification, through
-  `GlanceActions`), `ReturnRead` (whether a return to the front reads a
-  computer again; docs/architecture.md, Return to the front), `ScenePhases` (what each scene phase asks; servers
+  `GlanceActions`, and Reply on a finished one's), `ReplySender` (a reply's one fate: a draft on disk, then
+  `GlanceActions.reply`), `PaneLook` (what a reply is checked against), `AgentPrompt` (an agent's own message field on its screen),
+  `ReturnRead` (whether a return to the front reads a computer again; docs/architecture.md, Return to the front), `ScenePhases` (what each scene phase asks; servers
   start at the first one that shows the app), `CloseNext` (what shows when the tab on screen
-  closes; docs/architecture.md), `ScreenAwake` (the one owner of the idle timer;
+  closes; docs/architecture.md), `AppLock` (Require Face ID;
+  docs/architecture.md, Require Face ID), `ScreenAwake` (the one owner of the idle timer;
   docs/architecture.md, Keeping the screen on), `SampleComputer` (the sample computer's id, name and pairing
   code; docs/architecture.md, The sample computer).
 - `Pteron/Features/<Feature>`: Sidebar (machines, sessions and tabs, folding, and the Agents
@@ -83,7 +89,8 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   `DismissalWait`; docs/tab-mode.md),
   Terminal (`PaneView` → UIKit `TerminalHost` → `GhosttyTerminalView`; `TerminalHostPool` keeps the panes on screen and parks the ones that left it last (docs/terminal.md, Parking); `Ghostty/` is the engine,
   `Selection/` the touch selection UI, `Predict/` predicted echo on a slow link (docs/terminal.md, Predicted echo), `Find/` find in history (docs/terminal.md, Find), `Perf/` the benchmark's replay and probe), KeyBar (the key bar's three capsules, the setup Settings arranges and Compose; docs/terminal.md, Input and Compose), Keyboard
-  (hardware keys, Rex's keymap, `TypingAids`: the system keyboard's corrections in an agent's prompt), Settings, Notifications (toasts), Offline, Onboarding (the
+  (hardware keys, Rex's keymap, `TypingAids`: the system keyboard's corrections in an agent's prompt), Settings, Notifications (toasts), Offline, Lock (the cover of Require
+  Face ID), Onboarding (the
   first-run guide and Setup Guide's checklist; docs/architecture.md, First run),
   Pairing ("Pair via QR Code": the scanner and the check before a server is added; its logic is
   `State/Pairing.swift`), Board (the agent board of tent mode; docs/duo-layout.md, Tent mode), Files (sending photos and files to a pane, drops, Open from a selection, the file

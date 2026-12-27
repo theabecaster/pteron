@@ -19,10 +19,32 @@ public final class InputActivity {
     /// The connection is up. `RexControl` says so on every change of its state.
     public private(set) var connected = true
 
+    /// How often something was given to a stream of each pane to type or run, also what waits
+    /// behind its fence. It outlives streams and connections. Two equal counts: nothing was typed
+    /// in that pane on this phone between them. A focus report the terminal sends by itself is left out.
+    private var typed: [String: Int] = [:]
+    public func typed(in block: String) -> Int { typed[block] ?? 0 }
+    func noteTyped(in block: String) { typed[block, default: 0] += 1 }
+
     public init() {}
 
     /// True while some stream has input on its way.
     public var busy: Bool { pending.values.contains { $0.stream != nil } }
+
+    /// The same for one pane.
+    public func busy(in block: String) -> Bool { pending.values.contains { ($0.stream as? TerminalStream)?.blockID == block } }
+
+    /// Waits until what was typed in a pane has gone out, `limit` at most; `busy(in:)` tells whether it has.
+    public func settle(_ block: String, within limit: Duration) async {
+        guard busy(in: block) else { return }
+        let gone = Task { await idle() }
+        let late = Task {
+            try? await Task.sleep(for: limit)
+            gone.cancel()
+        }
+        await gone.value
+        late.cancel()
+    }
 
     /// A stream's input went out, or some came in.
     func set(_ stream: AnyObject, pending isPending: Bool) {

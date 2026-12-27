@@ -1025,6 +1025,9 @@ and paths stay as typed. Only a tap on ✎ opens it.
     without an answer, the message isn't listed.
   - **A new pane** is read when its view arrives, whatever events came first, and its statuses once
     more when an event came during that read (`loadNewMeta`): what isn't known isn't listed.
+- **A reply from a finished agent's notification** that isn't known to be sent is a draft here, behind one
+  that is there already, and ✎ shows it as any draft. A tap on the notification that says so opens the
+  pane with Compose. One that may have arrived has a line over it that says so ([notifications.md](notifications.md), Replying from a notification).
 - **Open until closed.** Compose stays open for its pane across tab and pane switches until a
   send, ✎ or the handle closes it. Each pane has its own (`ComposeSlot`), open or not, with its
   draft, kept outside the pane's view and on disk, so a parked or evicted pane keeps it and so
@@ -1057,8 +1060,10 @@ and paths stay as typed. Only a tap on ✎ opens it.
   which only ever adds at the end, after a blank line (`DraftInsert`), and never sends. The field
   on screen is edited in place, so undo and what an input method is composing stay
   (`composeAppend`). It can open compose with the keyboard (`showCompose`); for a pane that isn't
-  on screen, compose is open and the keyboard is owed when the pane is.
-- **A draft for one agent.** Comments from Changes ([changes.md](changes.md)) are for the agent they
+  on screen, compose is open and the keyboard is owed when the pane is. What is shared from another
+  app comes in this way too ([architecture.md](architecture.md), Share to Pteron).
+- **A draft for one agent.** Comments from Changes ([changes.md](changes.md)), and a reply from a
+  notification that wasn't sent, are for the agent they
   were made for (`ComposeDraft.recipient`) until the field is empty. Send checks that it is in front,
   before a paste is asked about, after it, and in the turn each write leaves (One program). If it
   isn't, or that isn't known, nothing is sent, the draft stays, and the notice offers Copy.
@@ -1365,8 +1370,9 @@ and the file browser lists the folders of the pane's computer. Wire rules:
 - **Where files land**: the server's uploads folder, readable by the shell and any agent in the
   pane, deleted when the pane closes (rex-protocol.md, Files, Landing folder).
 - **Names** (`UploadName`). One path component, NFC, at most 200 bytes with the extension kept,
-  without control characters, bidi embeddings, overrides and isolates (U+202A–202E,
-  U+2066–2069) or the zero-width space. The zero-width joiner and non-joiner stay (emoji,
+  without control characters, line separators, or characters that show nothing or turn the reading
+  order (bidi marks, embeddings, overrides and isolates, the zero-width space). The share sheet
+  shows and keeps the same names. The zero-width joiner and non-joiner stay (emoji,
   Persian). A nameless photo gets `Photo 2026-11-17 17.31.jpg`, a pasted image `Pasted Image …`.
 - **Photos** (`ImagePrep`): fixed values for the agents that read them (Claude Code, Codex: JPEG,
   PNG, GIF, WebP, no HEIC) and for the tunnel. Photos, camera, pastes and drops are prepared

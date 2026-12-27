@@ -1367,6 +1367,22 @@ final class ServerEventsTests: XCTestCase {
     /// Long enough for a resync (0.25 s) or a view read (0.08 s) that shouldn't happen to happen.
     private func quiet() async { try? await Task.sleep(for: .milliseconds(600)) }
 
+    /// Whoever waits to know the program in front hears it when the read ends, also when nothing changed.
+    func testTheEndOfADroppedEventsReadIsToldWhenNothingChanged() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        await rig.connect()
+        var told: [Bool] = []
+        rig.server.agentsKnown = { [server = rig.server] in
+            told.append(server.isReadingMeta("block:1a") || server.knownMeta["block:1a"]?.contains(.foreground) != true)
+        }
+        drop(rig, "block_event", session: "session:1", block: "block:1a", name: "program_status_changed")
+        let reading = await eventually { rig.server.isReadingMeta("block:1a") }
+        XCTAssertTrue(reading)
+        let ended = await eventually { told.last == false }
+        XCTAssertTrue(ended, "told once it is read")
+    }
+
     func testADroppedBlockEventReadsThatBlocksMetadataAndDoesNotBootstrap() async throws {
         let rig = try await Rig(revision: 18)
         defer { rig.stop() }

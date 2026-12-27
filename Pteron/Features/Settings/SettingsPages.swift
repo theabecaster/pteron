@@ -11,6 +11,7 @@ struct ServersPage: View {
     @Environment(AppModel.self) private var model
     @Environment(Prefs.self) private var prefs
     @Environment(\.scenePhase) private var phase
+    @Environment(\.dynamicTypeSize) private var typeSize
     let theme: TermTheme
 
     static let footer = "Each computer runs Rex. " + PairingCopy.showCode + " Then scan the code."
@@ -100,15 +101,12 @@ struct ServersPage: View {
                         .foregroundStyle(theme.chrome.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                // Beside the rest, the largest text would leave it a letter's width.
+                if typeSize.isAccessibilitySize { status(s) }
             }
             Spacer(minLength: 8)
             // One line; the name and address truncate first.
-            Text(Self.status(s.phase))
-                .font(.caption)
-                .foregroundStyle(theme.chrome.secondary)
-                .lineLimit(1)
-                .fixedSize()
-                .layoutPriority(1)
+            if !typeSize.isAccessibilitySize { status(s).fixedSize().layoutPriority(1) }
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
@@ -141,6 +139,13 @@ struct ServersPage: View {
     }
 
     static let keepAwakeTitle = "Keep Awake While Agents Work"
+
+    private func status(_ s: ServerConnection) -> some View {
+        Text(Self.status(s.phase))
+            .font(.caption)
+            .foregroundStyle(theme.chrome.secondary)
+            .lineLimit(1)
+    }
 
     private static func status(_ p: ServerConnection.Phase) -> String {
         switch p {

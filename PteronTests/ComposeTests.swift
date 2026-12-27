@@ -794,6 +794,12 @@ struct ComposeTests {
                 card.layoutIfNeeded()
                 let line = card.field.font?.lineHeight ?? 0
                 #expect(card.field.bounds.height >= line + 16, "a whole line shows at \(category.rawValue)")
+                // Also under the line over a reply that may be in the pane already.
+                card.maybeTyped = true
+                card.layoutIfNeeded()
+                let note = card.subviews.compactMap { $0 as? UILabel }.first { $0.text == Messages.maybeInPane }
+                #expect(note?.isHidden == false && note?.frame.maxY == card.field.frame.minY)
+                #expect(card.field.bounds.height >= line + card.field.textContainerInset.top, "\(category.rawValue)")
             }
         }
         #expect(ComposeCard.height(compact: false, category: .accessibilityExtraExtraExtraLarge) < 170)

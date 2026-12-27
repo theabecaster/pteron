@@ -137,6 +137,9 @@ sources and fails on a line that breaks one of these:
   its own grounds, the widgets' and the watch's; only the terminal keeps the file's.
 - Every date is a whole second.
 
+Beside `glance/` the App Group holds `share/`, which the widgets don't read: what other apps share
+to an agent ([architecture.md](architecture.md), Share to Pteron).
+
 ### When the app writes, and when the widgets redraw
 
 `GlanceWatcher` tells the writer that something changed, and `WriteThrottle` decides:
@@ -189,6 +192,14 @@ shown, and never reloads by itself (`GlanceTimeline`, `GlanceFreshness`):
   (`GlanceDigest.accessory`), and the large widget's is private.
 - **Locked, the accessories carry counts only.** When the system asks for redaction, the
   accessory is built without any name or place, instead of leaving grey bars. Counts always show.
+- **With Require Face ID on** ([architecture.md](architecture.md), Require Face ID) names and
+  words never reach the file: `GlanceWriter` writes `GlanceSnapshot.redacted()`, with every
+  computer called "Computer", no waiting agents and no tiles, also for what it carries over from
+  the file before. The counts, the links and the times stay, so the widgets, the complications
+  and the watch say how many wait and open the app. The switch writes, reloads the widgets and
+  sends to the watch at once; `WatchDelivery` counts who waits, since nobody is listed.
+  `-glanceDemo private` shows it. The share sheet's list has a file of its own, redacted the same way
+  ([architecture.md](architecture.md), Share to Pteron).
 - **To check on a device** (a simulator has no passcode, so it never locks this way): with
   Complete, the widgets must still draw after the first unlock and while unlocked, and redact
   while locked. If they don't draw, drop the entitlement and keep the Lock Screen to counts.
@@ -395,6 +406,9 @@ phone:  WCSessionLink ─▶ GlanceBridge ─▶ GlanceActions: read the status 
   twice apart. It is the record's `updated_at`, the time Rex took the report, as the server wrote
   it. It is a name: it is only compared for being the same text, never read as a time or held
   against the phone's or the watch's clock.
+- **Reply** is not an action of the watch app. The iPhone's notification of a finished agent shows on
+  the watch with its Reply, and the iPhone does the sending
+  ([notifications.md](notifications.md), Replying from a notification).
 - **On the phone, `GlanceActions`** (`Pteron/State/GlanceActions.swift`) does three things, in
   order:
   1. reads the pane's status records from the server, now;
@@ -500,6 +514,8 @@ phone:  WCSessionLink ─▶ GlanceBridge ─▶ GlanceActions: read the status 
   place (`GlanceDigest.accessory(private:)`), and no complication ever carries a message.
 - **The file** holds what the phone's does, protected until the first unlock after a restart.
   It holds no server address, token or secret, and it stays on the watch.
+- **With Require Face ID on** the phone sends counts only (The agents widget, Privacy), so there
+  is no row to open and no action to take.
 - Unchecked on a device: how the system redacts on a real watch (wrist down with Always On,
   locked).
 

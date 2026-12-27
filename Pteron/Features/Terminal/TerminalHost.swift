@@ -208,7 +208,9 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             guard composeSlot !== oldValue else { return }
             composeSlot.shown = oldValue.shown
             oldValue.shown = nil
+            oldValue.onScreen = false
             applyComposeSlot()
+            composeSlot.onScreen = isFrontPane
         }
     }
     /// The agent or program in the pane and its folder, for compose's placeholder. Read when
@@ -305,6 +307,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private var backgroundGraceTask: BackgroundTask?
     /// The agent board lies over the pane (`setCovered`).
     private(set) var covered = false
+    /// The app is locked (`setLocked`).
+    private(set) var locked = false
     /// A sheet, an alert or a menu lies over the pane, as UIKit's dimmed tint last said
     /// (`coverChanged`).
     private var dimmed = false
@@ -1113,7 +1117,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     @objc private func keyCommandFired(_ sender: UIKeyCommand) {
         // Under the board a pane that kept a hardware keyboard takes no ⌘ shortcut either:
         // UIKit finds these on the responder chain, past `pressesBegan`'s check.
-        guard !covered, let payload = sender.propertyList as? String else { return }
+        guard !term.takesNothing, let payload = sender.propertyList as? String else { return }
         switch payload {
         case "edit:copy": perform(.copy, press: nil)
         case "edit:paste": perform(.paste, press: nil)
@@ -1131,7 +1135,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // A sheet, an alert or a menu covers the pane: the key is not for it. (The pane gives
         // the keyboard up when it is covered, `coverChanged`; this catches a cover that came
         // without that.)
-        if KeyboardFocusPolicy.sheetUp(in: window) || covered || underGuide {
+        if KeyboardFocusPolicy.sheetUp(in: window) || covered || locked || underGuide {
             stopKeyRepeats()
             return true
         }
@@ -1151,8 +1155,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// through the same lookup and the same actions as `handleKey`. False when nothing is bound
     /// (nothing is sent). A held bar key (`isRepeat`) runs again only where a held hardware key would.
     func keyBarShortcut(_ press: KeyInput.Press, isRepeat: Bool) -> Bool {
-        // Under the board no shortcut is this pane's.
-        guard !covered else { return false }
+        // Under the board and the lock no shortcut is this pane's.
+        guard !term.takesNothing else { return false }
         guard let keymap, let (binding, action) = keymap.resolve(press: press) else { return false }
         if !isRepeat || KeyActions.repeats(binding.action) { perform(action, press: press) }
         return true
@@ -1161,7 +1165,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// A held key repeats only in the active pane, on screen, while it has the keyboard and
     /// nothing covers it. (`KeyRepeater` adds the app's state, the key's own state and a limit.)
     private var mayRepeatKeys: Bool {
-        isActive && window != nil && term.isFirstResponder && !covered && !KeyboardFocusPolicy.sheetUp(in: window)
+        isActive && window != nil && term.isFirstResponder && !covered && !locked && !KeyboardFocusPolicy.sheetUp(in: window)
     }
 
     /// Ends every key repeat of this pane: the host's (bound keys) and the engine's.
@@ -1277,7 +1281,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             holdsKeyboard: term.isFirstResponder || findFieldHoldingKeyboard != nil || composeHoldsKeyboard,
             hardwareKeyboard: hardwareKeyboard(),
             hadKeyboard: hadKeyboard, userHidKeyboard: userHidKeyboard,
-            sheetUp: covered || underGuide || drawerTookKeyboard || KeyboardFocusPolicy.sheetUp(in: window),
+            sheetUp: covered || locked || underGuide || drawerTookKeyboard || KeyboardFocusPolicy.sheetUp(in: window),
             holder: KeyboardFocusPolicy.holder(UIResponder.rexCurrentFirstResponder(), own: term, ownFields: ownFindFields))
     }
 
@@ -1299,7 +1303,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     private func isFront(active: Bool, appActive: Bool) -> Bool {
         PaneFront(active: active, onScreen: !leftScreen && !isParked, appActive: appActive,
-                  underBoard: covered, underSheet: dimmed || underGuide || underCover, underPalette: underPalette).isFront
+                  underBoard: covered, underSheet: dimmed || underGuide || underCover || locked, underPalette: underPalette).isFront
     }
 
     /// Tells the engine whether this is the front pane now; a program that asked for focus
@@ -1316,6 +1320,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         let came = front && !term.programFocus.front
         term.setProgramFocus(front)
         if came { onCameToFront?() }
+        composeSlot.onScreen = isFrontPane
         if inView != toldInView {
             toldInView.toggle()
             onInView?(toldInView)
@@ -1365,7 +1370,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             // The palette showed this pane with the keyboard up: it takes it, as it was.
-            if self.isActive, self.window != nil, !self.term.isFirstResponder, !self.covered, !self.underGuide, !self.drawerTookKeyboard,
+            if self.isActive, self.window != nil, !self.term.isFirstResponder, !self.covered, !self.locked, !self.underGuide, !self.drawerTookKeyboard,
                !KeyboardFocusPolicy.sheetUp(in: self.window), let quiet = self.takeOwedKeyboard?(asked) {
                 self.setKeyboardQuiet(quiet)
                 _ = self.term.becomeFirstResponder()
@@ -1475,7 +1480,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             dimmed = covered
             refreshProgramFocus()
         }
-        coverMoved(covered: covered || underGuide || drawerTookKeyboard)
+        coverMoved(covered: covered || locked || underGuide || drawerTookKeyboard)
     }
 
     /// The setup guide came over the app, or went. It is no sheet, so UIKit dims nothing under
@@ -1486,9 +1491,23 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         refreshProgramFocus()
         // The sheet went first and the keyboard is on its way back: it waits for the guide too.
         if up, hadKeyboard { resignedUnderCover = true }
-        coverMoved(covered: dimmed || up || drawerTookKeyboard)
+        coverMoved(covered: dimmed || locked || up || drawerTookKeyboard)
         // A hardware keyboard may have come while the guide was up: the policy looks again.
         if !up { reclaimKeyboard() }
+    }
+
+    /// The app was locked, or opened again (`TerminalHostPool.setLocked`). Locked, the pane gives
+    /// up the keyboard and takes no key, text or paste; its stream, size and drawing go on.
+    func setLocked(_ on: Bool) {
+        guard on != locked else { return }
+        locked = on
+        if !on { term.locked = false }
+        refreshProgramFocus()
+        // The keyboard is on its way back from a sheet: it waits for the lock too.
+        if on, hadKeyboard { resignedUnderCover = true }
+        coverMoved(covered: dimmed || on || underGuide || drawerTookKeyboard)
+        // Only now: Compose's field hands its keyboard to the terminal first, which must take it.
+        if on { term.locked = true } else { reclaimKeyboard() }
     }
 
     /// The sidebar slid over the pane as a drawer with the software keyboard up, or went
@@ -1509,7 +1528,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                 resignedUnderCover = false
                 finder?.fieldHadKeyboard = nil
             }
-            coverMoved(covered: dimmed || underGuide)
+            coverMoved(covered: dimmed || locked || underGuide)
         }
     }
 
@@ -1864,6 +1883,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        composeSlot.onScreen = isFrontPane
         if window == nil {
             stopKeyRepeats()
             // Off screen: no new size is claimed for a pane nobody sees. A fold brings it back

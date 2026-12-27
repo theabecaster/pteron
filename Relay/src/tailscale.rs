@@ -157,6 +157,8 @@ pub async fn read(wait: Duration) -> Option<Tailnet> {
 mod tests {
     use super::*;
     use crate::platform::Os;
+    #[cfg(unix)]
+    use crate::util::testing::write_program;
     use serde_json::json;
 
     /// What the client prints, cut to what is read, with example names and addresses.
@@ -314,12 +316,10 @@ mod tests {
     /// prints `answer`.
     #[cfg(unix)]
     fn stand_in(dir: &Path, answer: &Value) -> String {
-        use std::os::unix::fs::PermissionsExt;
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(dir.join("answer"), answer.to_string()).unwrap();
         let program = dir.join("tailscale");
-        std::fs::write(&program, format!("#!/bin/sh\necho \"$*\" >> '{0}/runs'\ncat '{0}/answer'\n", dir.display())).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_program(&program, &format!("#!/bin/sh\necho \"$*\" >> '{0}/runs'\ncat '{0}/answer'\n", dir.display()));
         program.to_str().unwrap().to_string()
     }
 
@@ -331,18 +331,7 @@ mod tests {
         // Found and running with an address.
         let program = stand_in(&dir, &status());
         let places = ["/nowhere/tailscale", program.as_str()];
-        // A program just written can't be started while a program that a test running
-        // beside this one starts still has a copy of the open file (Linux says it is
-        // busy), so it is asked until it starts, for at most `STEP`. A start that failed
-        // ran nothing, and noted no run.
-        let limit = std::time::Instant::now() + crate::share::testing::STEP;
-        let found = loop {
-            match status_of(&places).await {
-                None if std::time::Instant::now() < limit => tokio::time::sleep(Duration::from_millis(5)).await,
-                found => break found,
-            }
-        };
-        assert_eq!(found.map(|t| t.machine), Some("Desk".into()));
+        assert_eq!(status_of(&places).await.map(|t| t.machine), Some("Desk".into()));
         assert_eq!(runs(), "status --json --peers=false\n", "asked once, for itself alone");
         // Found, and not running or without an address: nothing.
         for state in ["Stopped", "NeedsLogin", "Starting"] {
@@ -362,7 +351,7 @@ mod tests {
         assert_eq!(super::status(client_at(&places, |_| None), WAIT).await, None);
         assert_eq!(runs(), before);
         // One that does not answer in the time given: nothing.
-        std::fs::write(&program, "#!/bin/sh\nsleep 30\n").unwrap();
+        write_program(Path::new(&program), "#!/bin/sh\nsleep 30\n");
         assert_eq!(super::status(client_at(&places, is_file), Duration::from_millis(200)).await, None);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -381,7 +370,7 @@ mod tests {
             "#!/bin/sh\nif [ \"${{TAILSCALE_BE_CLI:-}}\" != 1 ] && [ -z \"${{TERM_PROGRAM:-}}\" ]; then exit 1; fi\ncat '{}/answer'\n",
             dir.display()
         );
-        std::fs::write(&program, script).unwrap();
+        write_program(&program, &script);
         let places = [program.to_str().unwrap()];
         // What the command is given besides Beacon's own environment: that one variable
         // on a Mac, nothing elsewhere; and nothing is taken out.

@@ -697,12 +697,48 @@ struct HelperDetails: Equatable, Sendable {
 /// The words of the screen's two confirms and of "How", and of a question's notification
 /// after an action on it typed nothing.
 enum NotificationCopy {
+    /// Require Face ID is on: all that is said of any action.
+    static let actionLocked = "Open \(Brand.appName) to answer."
     /// Enter or Interrupt on a notification, and the agent no longer waits for that.
     static let actionChanged = "The question changed. Open \(Brand.appName) to see it."
     /// The same, and the computer couldn't be reached or didn't answer.
     static let actionFailed = "The connection to the computer dropped. Open \(Brand.appName) to check."
     /// The same, and another action answered this wait a moment ago, so nothing was typed.
     static let actionAnswered = "Already answered a moment ago. Open \(Brand.appName) if it's still waiting."
+
+    /// A reply to a finished agent that wasn't sent, and why. The text is a draft in the pane. It is
+    /// here too, as the draft goes with its session.
+    static func replyKept(_ why: ReplySender.Kept, text: String) -> String {
+        let draft = "Your reply is a draft in its pane: “\(text)”"
+        return switch why {
+        case .movedOn: "Not sent: the agent has moved on. \(draft)"
+        // The pane may be closed, and its draft with it.
+        case .gone: "Not sent: the agent is gone. Your reply: “\(text)”"
+        case .unreachable: "Not sent: the computer couldn't be reached. \(draft)"
+        case .unsure: "Not sent: couldn't check that the agent is still there. \(draft)"
+        case .noPrompt: "Not sent: couldn't find where this agent takes a message. \(draft)"
+        case .written: "Not sent: something else is already typed in the pane. \(draft)"
+        case .command: "Not sent: the agent would take it as a command or a mention. \(draft)"
+        case .answered: "Not sent: the agent just got another message. \(draft)"
+        case .tooLong: "Not sent: it's too long for a notification. \(draft)"
+        case .locked: actionLocked
+        }
+    }
+    /// The same, without a draft: this notification is all that holds the text.
+    static func replyLost(_ text: String) -> String { "Not sent. Your reply: “\(text)”" }
+    static let replyEmpty = "Not sent: the reply was empty."
+    /// The text arrived, and Return was held back.
+    static func replyTyped(_ text: String) -> String {
+        "Your reply was typed but not sent. Check the pane. A copy is a draft there: “\(text)”"
+    }
+    /// It left, and nobody knows whether it arrived.
+    static func replyUnknown(_ text: String) -> String {
+        "Your reply may not have been sent. Check the pane before sending it again. A copy is a draft there: “\(text)”"
+    }
+    /// The app ended before any of this was known, maybe before there was a draft.
+    static func replyCutOff(_ text: String) -> String {
+        "Your reply may not have been sent. Check the pane before sending it again. Your reply: “\(text)”"
+    }
 
     struct Confirm: Equatable, Sendable {
         var title: String

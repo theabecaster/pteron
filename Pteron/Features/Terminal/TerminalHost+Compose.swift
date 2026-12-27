@@ -57,6 +57,7 @@ extension TerminalHost {
         keyBar.compose.capsule = files?.drafts.capsule(for: composeSlot.draft.files)
         keyBar.compose.show(text: composeSlot.text)
         showsMessages()
+        keyBar.compose.maybeTyped = composeSlot.draft.maybeTyped == true
         keyBar.hasDraft = composeSlot.hasDraft
         files?.drafts.poke()
     }
@@ -291,8 +292,7 @@ extension TerminalHost {
     /// Says why a draft didn't go. It is still in the field; text for an agent that is gone can be
     /// copied from the notice too.
     private static func refused(_ draft: ComposeDraft, _ why: String) {
-        let copy = Notice.Action(title: "Copy") { UIPasteboard.general.string = draft.text }
-        Notice.shared.show(why, style: .neutral, action: draft.recipient == nil ? nil : copy)
+        Notice.shared.show(why, style: .neutral, action: draft.recipient == nil ? nil : .copy(draft.text))
     }
 
     /// A message that never left is the slot's draft again: compose opens with it (the send

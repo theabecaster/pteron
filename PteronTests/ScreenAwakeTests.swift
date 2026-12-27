@@ -302,4 +302,10 @@ struct ScreenAwakeTests {
         #expect(rig.writes == [true, false, true], "the next key is the person's")
         awake.update(phase: .background, lowPower: false, working: false)
     }
+
+    /// Under the lock's cover a working agent keeps nothing on, and no tail runs there.
+    @Test func theLockLetsTheScreenSleep() {
+        #expect(AwakeWatcher.phase(.active, hidden: true) == .inactive && AwakeWatcher.phase(.active, hidden: false) == .active)
+        #expect(AwakeWatcher.phase(.background, hidden: true) == .background)
+    }
 }

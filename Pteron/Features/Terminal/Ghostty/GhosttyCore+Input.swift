@@ -212,9 +212,11 @@ final class GhosttyInputMirror: @unchecked Sendable {
     /// adds don't apply here: Kitty paste events need a clipboard-read callback (not installed).
     /// Its refusal of text that could run a command is `pasteNeedsConfirmation`, which the host
     /// asks first; this encodes like `allow_unsafe = true`, for a paste the user confirmed.
-    func paste(_ text: String) -> [UInt8] {
+    func paste(_ text: String) -> [UInt8] { Self.paste(text, bracketed: modes.bracketedPaste) }
+
+    /// The same for a pane without a terminal here, whose mode the server told.
+    static func paste(_ text: String, bracketed: Bool) -> [UInt8] {
         guard !text.isEmpty else { return [] }
-        let bracketed = modes.bracketedPaste
         // The encoder changes its input in place.
         var data = text.utf8.map { CChar(bitPattern: $0) }
         var need = 0

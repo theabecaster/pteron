@@ -37,6 +37,9 @@ enum Messages {
     /// It left, and the connection dropped before the answer: it may have run.
     static let sentUnknown = "The connection dropped while sending. Check the pane before trying again."
 
+    /// Compose's line over a reply from a notification of which nobody knows whether it arrived.
+    static let maybeInPane = "This may already be in the pane. Check before sending."
+
     /// A long message's first part arrived and the rest was dropped or refused, its Return with it.
     static let sentPartly = "Only part of the message was sent. Check the pane before trying again."
 
@@ -61,6 +64,11 @@ enum Messages {
     /// Jump to Waiting or Next Agent with nowhere to go.
     static let noNextAgent = "No agent is waiting, and nothing new has finished."
 
+    /// Replies from notifications whose pane is gone.
+    static func replyPaneClosed(_ count: Int, unsure: Bool) -> String {
+        let what = count == 1 ? "Your reply" : "Your replies"
+        return "\(what) \(unsure ? "may not have been" : count == 1 ? "wasn't" : "weren't") sent. \(count == 1 ? "Its pane is" : "Their panes are") closed."
+    }
     /// Enter or Interrupt from an agent's row: the row's report is no longer the pane's.
     static let agentMovedOn = "Not sent. The agent has moved on."
     /// The same, right after another one for the same wait or turn.

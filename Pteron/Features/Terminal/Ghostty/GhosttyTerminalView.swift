@@ -148,6 +148,11 @@ final class GhosttyTerminalView: UIView {
     var covered = false {
         didSet { if covered != oldValue { updateVisibility() } }
     }
+    /// The app is locked (`AppLock`): no key, text or paste is taken. Drawing goes on, so the
+    /// pane is there at once when the lock's cover goes.
+    var locked = false
+    /// Nothing typed or pasted is this pane's.
+    var takesNothing: Bool { covered || locked }
 
     /// Drawables per pane's layer. Benchmark builds take `-drawables 2` to compare.
     nonisolated static let drawableCount: Int = {

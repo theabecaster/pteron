@@ -195,7 +195,7 @@ final class FileSender {
                 FileStaging.discard(files)
                 owner?.ended(.delivered)
                 self.notice.show(SendTarget.done(names, to: to), style: .neutral)
-                UIAccessibility.post(notification: .announcement, argument: SendTarget.done(names, to: to))
+                UIAccessibility.announce(SendTarget.done(names, to: to))
             } catch let f as FileUploader.Failure {
                 self.failed(f, files: files, to: to, over: view, for: owner)
                 if f == .cancelled, let why = turned.why { self.notice.show(why, style: .neutral) }
@@ -377,7 +377,7 @@ final class FileSender {
                 let base = (dest ?? ServerConnection.treeLanding) + "/" + landing + "/"
                 var done = SendTarget.done([what], to: to)
                 if plan.skipped > 0 { done += plan.skipped == 1 ? ", without 1 link" : ", without \(plan.skipped) links" }
-                UIAccessibility.post(notification: .announcement, argument: done)
+                UIAccessibility.announce(done)
                 onSent(items.map { base + $0.name }, done)
             } catch {
                 // The Cancel said so already.

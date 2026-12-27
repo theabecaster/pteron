@@ -22,7 +22,7 @@ where an entry says otherwise; `-autoOpen` and `-sizing` also work in the benchm
   the session's first). Safe: it connects to nothing real. It counts as a test launch (no
   first-run guide, no remembered tab is opened or saved) and starts no push, but it is not one
   for the widgets: the snapshot is written, so widget and watch screenshots can use it. The saved
-  drafts, recent messages and results seen are neither read nor written.
+  drafts, recent messages, what was shared to the app and the results seen are neither read nor written.
 - `-openLinks YES`: when a program asks to open a link ([terminal.md](terminal.md), Links a program
   opens), Open is tapped a second after it may be. The log says `LINK_OPEN <host> <opened>`. Use
   it with `-autoOpen zz-…` and a `rex open` of your own in that session.
@@ -68,6 +68,9 @@ where an entry says otherwise; `-autoOpen` and `-sizing` also work in the benchm
   other value, Mac); `-guideDemo YES` plays it through by itself (Get Started, Continue,
   Continue, Windows, Linux, Back, Skip, Not Now), for a recording. With `-simulateNetwork
   offPrivate` the Tailscale step shows unticked.
+- `-requireFaceID YES -simulateLock <seconds>`: launch locked ([architecture.md](architecture.md),
+  Require Face ID), with iOS's check played: it passes after that many seconds. `0` refuses, so
+  the locked screen stays. Without `-simulateLock` iOS asks for real.
 - `-simulateScan <payload>`: open "Pair via QR Code" at launch and read this payload as if the
   camera had (the simulator has no camera). `open` only opens the scanner. With `-settings
   addServer` it scans from that page, and `-simulateOffline <kind>` makes the check fail that way.
@@ -420,8 +423,9 @@ Unless an entry says otherwise, these also work in the benchmark's `BENCH` Relea
   `-replayRate max|<bytes/s>` the pace (default: a timed file's own delays), `-replayDelay
   <seconds>` the wait before the first output of a file with no snapshot (default 1), and
   `-replayFontSize <points>` the font.
-- `-replayKeys bar|compose[:draft]`: the replay's pane takes the keyboard a second in, and with
-  `compose` opens Compose with that draft, to look at the key bar and the compose card without a
+- `-replayKeys bar|compose[:draft]|reply:<draft>`: the replay's pane takes the keyboard a second in, and with
+  `compose` opens Compose with that draft (`reply`: with a reply from a notification that may have
+  arrived, and the line over it), to look at the key bar and the compose card without a
   computer.
 - `-perfLog <name>`: measure the pane into `Documents/perf/<name>.json` (`PerfProbe`); with it,
   `-perfIdle <seconds>` and `-perfScroll <seconds>` add an idle phase and a scripted fling through

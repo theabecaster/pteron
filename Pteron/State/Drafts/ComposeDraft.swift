@@ -14,8 +14,18 @@ struct ComposeDraft: Codable, Equatable, Sendable {
     var edited = Date.distantPast
     /// The agent it is for, when it holds something meant for one: it is sent to no other program.
     var recipient: FrontProgram?
+    /// What was shared from other apps and is part of it now, by the ids it was on disk under
+    /// before (`ComposeSlot.arrive`): the drafts on disk may still name those. Nil for none.
+    var joined: [UUID]?
+    /// A reply from a notification (`ReplySender`) that may stand in the pane already, or was sent
+    /// there. Compose says so. Nil for any other.
+    var maybeTyped: Bool?
 
     var isEmpty: Bool { text.isEmpty && files.isEmpty }
+
+    /// The draft that takes this one's place once it was emptied by hand: another one, for nobody yet.
+    /// What was shared into this one may still be on disk, and goes with the next that is sent.
+    var next: ComposeDraft { ComposeDraft(joined: joined) }
 }
 
 /// A file in a draft: a copy in the drafts' folder, kept until the message has left.

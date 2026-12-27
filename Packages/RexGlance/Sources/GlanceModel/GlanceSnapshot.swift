@@ -181,6 +181,23 @@ public struct GlanceSnapshot: Codable, Equatable, Sendable {
         }
     }
 
+    // MARK: Without names
+
+    /// The name of every computer in a snapshot that names none.
+    public static let anyComputer = "Computer"
+
+    /// The same snapshot without a name or a word of the person's: the counts, the links and the
+    /// times stay. The agents' rows and tiles go, since each says which agent it is.
+    public func redacted() -> GlanceSnapshot {
+        var s = self
+        for i in s.machines.indices {
+            s.machines[i].name = Self.anyComputer
+            s.machines[i].waiting = []
+            s.machines[i].busy = nil
+        }
+        return s
+    }
+
     // MARK: Order
 
     /// Whether `self` is the newer of two snapshots: by `seq`, which the phone's clock can't

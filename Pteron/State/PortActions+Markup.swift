@@ -73,7 +73,7 @@ extension PortActions {
 
     /// That very run of the agent is in its pane, by the newest word of it. If not, or if that
     /// isn't known now, a notice says so.
-    private func isThere(_ agent: DraftTarget, on server: ServerConnection) -> Bool {
+    func isThere(_ agent: DraftTarget, on server: ServerConnection) -> Bool {
         let now = server.currentMeta(agent.key.blockID), why: String
         if model?.server(server.id) !== server || !server.programsKnown {
             why = Messages.notReached(server.config.name)

@@ -12,6 +12,22 @@ enum PushAction {
     /// A question without actions: from an earlier Beacon, or one whose action typed nothing.
     static let plain = "AGENT_BLOCKED"
 
+    /// A finished agent whose push names its report: Reply. Without the report it is
+    /// `finishedPlain`, as from an earlier Beacon, and has no action.
+    static let finished = "AGENT_DONE_ACT"
+    static let finishedPlain = "AGENT_DONE"
+    /// The identifier of Reply.
+    static let reply = "REPLY"
+    /// The app's own: a reply that wasn't sent and is a draft in its pane.
+    static let replyKept = "AGENT_REPLY_KEPT"
+    /// Names the notification about one reply, and through it that reply's draft.
+    static func replyIdentifier(_ id: UUID) -> String { "reply-\(id.uuidString)" }
+    static func replyID(_ identifier: String) -> UUID? {
+        identifier.hasPrefix("reply-") ? UUID(uuidString: String(identifier.dropFirst("reply-".count))) : nil
+    }
+    /// A notice that is its own and only copy.
+    static let notice = "NOTICE"
+
     static func identifier(_ kind: WatchAction.Kind) -> String {
         switch kind {
         case .enter: "ENTER"
@@ -57,7 +73,11 @@ enum PushAction {
     /// status record has again, and that question's tap must be typed. The time the
     /// notification was delivered tells the two apart.
     static func actionID(request: String, delivered: Date, kind: WatchAction.Kind) -> String {
-        "\(request)|\(Int64((delivered.timeIntervalSince1970 * 1000).rounded()))|\(kind.rawValue)"
+        actionID(request: request, delivered: delivered, action: kind.rawValue)
+    }
+
+    static func actionID(request: String, delivered: Date, action: String) -> String {
+        "\(request)|\(Int64((delivered.timeIntervalSince1970 * 1000).rounded()))|\(action)"
     }
 
     /// The payload's own fields: every string at its top level. `aps` is the system's part
@@ -110,9 +130,12 @@ struct PushActionResponse: Equatable, Sendable {
     var thread: String
     /// `PushAction.fields` of the payload.
     var info: [String: String]
+    /// What was typed or dictated, for Reply.
+    var text: String?
 
     init(action: String, request: String, delivered: Date, title: String = "", subtitle: String = "", thread: String = "",
-         info: [String: String]) {
+         info: [String: String], text: String? = nil) {
+        self.text = text
         self.action = action
         self.request = request
         self.delivered = delivered
@@ -126,11 +149,12 @@ struct PushActionResponse: Equatable, Sendable {
         let request = response.notification.request
         self.init(action: response.actionIdentifier, request: request.identifier, delivered: response.notification.date,
                   title: request.content.title, subtitle: request.content.subtitle, thread: request.content.threadIdentifier,
-                  info: PushAction.fields(request.content.userInfo))
+                  info: PushAction.fields(request.content.userInfo), text: (response as? UNTextInputNotificationResponse)?.userText)
     }
 }
 
-/// Answers Enter or Interrupt tapped on a question's notification. It builds the same
+/// Answers what is tapped on an agent's notification: Reply on a finished one (`reply`), and Enter
+/// or Interrupt on a question's. It builds the same
 /// `WatchAction` the watch sends and hands it to `GlanceActions`, so the same guard decides:
 /// the status is read, and one write goes out only while the pane still shows that wait.
 ///
@@ -156,9 +180,15 @@ final class NotificationActions {
         var replace: @MainActor (Replacement) async -> Void
         /// The same, handed over and not waited for: for the moment the system's time ends.
         var post: @MainActor (Replacement) -> Void
+        /// Puts one in the list after so many seconds, unless it is removed or replaced first.
+        /// Returns once that is certain, false when Notification Center doesn't take it.
+        var schedule: @MainActor (Replacement, TimeInterval) async -> Bool
 
         static let live = Center(
-            remove: { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: $0) },
+            remove: {
+                UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: $0)
+                UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: $0)
+            },
             replace: { replacement in
                 let request = UNNotificationRequest(identifier: replacement.identifier, content: replacement.content, trigger: nil)
                 try? await UNUserNotificationCenter.current().add(request)
@@ -166,6 +196,12 @@ final class NotificationActions {
             post: { replacement in
                 let request = UNNotificationRequest(identifier: replacement.identifier, content: replacement.content, trigger: nil)
                 UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+            },
+            schedule: { replacement, seconds in
+                let later = UNTimeIntervalNotificationTrigger(timeInterval: seconds, repeats: false)
+                let request = UNNotificationRequest(identifier: replacement.identifier, content: replacement.content, trigger: later)
+                do { try await UNUserNotificationCenter.current().add(request) } catch { return false }
+                return true
             })
     }
 
@@ -177,6 +213,7 @@ final class NotificationActions {
         var body: String
         var thread: String
         var info: [String: String]
+        var category = PushAction.plain
 
         /// Quiet, and without actions: it only says what happened and opens the pane.
         var content: UNNotificationContent {
@@ -185,7 +222,7 @@ final class NotificationActions {
             c.subtitle = subtitle
             c.body = body
             c.threadIdentifier = thread
-            c.categoryIdentifier = PushAction.plain
+            c.categoryIdentifier = category
             c.userInfo = info
             c.interruptionLevel = .passive
             c.sound = nil
@@ -199,6 +236,9 @@ final class NotificationActions {
     struct Model {
         var servers: @MainActor () -> [PushAction.Server]
         var handle: @MainActor (WatchAction, @escaping @MainActor () -> Bool) async -> GlanceActions.Answer
+        /// Sends a reply (`ReplySender.send`): its text, the tap it came from, and the result it answers.
+        var reply: @MainActor (_ text: String, _ tap: String, WatchAction.Target, ReplySender.Progress,
+                               @escaping @MainActor () -> Bool) async -> ReplySender.Outcome
     }
 
     /// One action's end: what became of the notification is decided once, and iOS is told once.
@@ -251,23 +291,31 @@ final class NotificationActions {
         var modelLimit: TimeInterval = 5
         /// The longest to wait for Notification Center to take the replacement.
         var centerLimit: TimeInterval = 2
+        /// When the word about a reply shows by itself, should iOS end the app before it is known:
+        /// after all the time the system gives.
+        var replyWord: TimeInterval = 60
     }
 
     private let center: Center
     private let parts: Parts
+    /// Require Face ID is on: what takes a notification's place names nothing either.
+    private let hidesText: @MainActor () -> Bool
     /// Takes the system's time for a job in the background, and gives back how to end it.
     /// Its argument runs if that time runs out first.
     private let background: @MainActor (@escaping @MainActor () -> Void) -> @MainActor () -> Void
     private var model: Model?
     private var waiting: [CheckedContinuation<Model?, Never>] = []
+    /// The replies taken since the launch, by their notification's identifier.
+    private var replies: Set<String> = []
 
-    init(center: Center = .live, parts: Parts = Parts(),
+    init(center: Center = .live, parts: Parts = Parts(), hidesText: @escaping @MainActor () -> Bool = { Prefs.shared.requireFaceID },
          background: @escaping @MainActor (@escaping @MainActor () -> Void) -> @MainActor () -> Void = { expired in
              let task = BackgroundTask(name: "notification_action", expired: expired)
              return { task.end() }
          }) {
         self.center = center
         self.parts = parts
+        self.hidesText = hidesText
         self.background = background
     }
 
@@ -286,11 +334,9 @@ final class NotificationActions {
     /// the response was handled: it is called once, when all of it has ended, or in the
     /// moment the system's time for the background runs out, whichever is first.
     func handle(_ response: PushActionResponse, handled: @escaping @MainActor () -> Void = {}) async {
+        if response.action == PushAction.reply { return await reply(response, handled: handled) }
         guard let kind = PushAction.kind(response.action) else { return handled() }
-        func replacement(_ words: String) -> Replacement {
-            Replacement(identifier: response.request, title: response.title, subtitle: response.subtitle,
-                        body: words, thread: response.thread, info: response.info)
-        }
+        func replacement(_ words: String) -> Replacement { word(words, on: response, as: response.request) }
         let job = Job(handled)
         let expiry = Expiry()
         // The app may be in the background, or launched there for this. When that time runs
@@ -305,7 +351,7 @@ final class NotificationActions {
             end()
             job.tell()
         }
-        let answer = await run(kind, response, until: expiry)
+        let answer = await run(until: expiry) { [weak self] in await self?.answer(kind, response, expiry) }
         guard job.settle() else { return }
         switch PushAction.outcome(answer) {
         case .leave:
@@ -313,28 +359,102 @@ final class NotificationActions {
         case .remove:
             center.remove([response.request])
         case .replace(let words):
-            let replacement = replacement(words)
-            let replace = center.replace
-            _ = await within(parts.centerLimit) {
-                await replace(replacement)
-                return true
+            await put(replacement(words))
+        }
+    }
+
+    /// What is said of an action on `response`. While Require Face ID is on it names nothing and quotes
+    /// nothing, a reply's text neither, and still opens the pane.
+    private func word(_ words: String, on response: PushActionResponse, as identifier: String, category: String = PushAction.plain) -> Replacement {
+        guard !hidesText() else {
+            return Replacement(identifier: identifier, title: Brand.appName, subtitle: "", body: NotificationCopy.actionLocked,
+                               thread: response.thread,
+                               info: response.info.filter { ["server", "session_id", "window_id", "block_id"].contains($0.key) }, category: category)
+        }
+        return Replacement(identifier: identifier, title: response.title, subtitle: response.subtitle,
+                           body: words, thread: response.thread, info: response.info, category: category)
+    }
+
+    /// Puts a notification into the list, and waits for that, `centerLimit` at most.
+    private func put(_ replacement: Replacement) async {
+        let replace = center.replace
+        _ = await within(parts.centerLimit) {
+            await replace(replacement)
+            return true
+        }
+    }
+
+    /// Reply, from its text to what the person is told: nothing when it was sent, else one quiet
+    /// notification that says where the text is. It has the limits of the other actions. Before
+    /// anything else a notification with the text is due, which shows only if iOS ends the app
+    /// before the end of this is known. Without it nothing is typed.
+    private func reply(_ response: PushActionResponse, handled: @escaping @MainActor () -> Void) async {
+        let text = ReplyText.clean(response.text ?? "")
+        let tap = PushAction.actionID(request: response.request, delivered: response.delivered, action: PushAction.reply)
+        // A notification of its own: under the push's identifier the agent's next result would take
+        // its place.
+        let identifier = PushAction.replyIdentifier(ReplySender.id(tap: tap, text: text))
+        func word(_ words: String, category: String = PushAction.notice) -> Replacement {
+            self.word(words, on: response, as: identifier, category: category)
+        }
+        func told(_ outcome: ReplySender.Outcome) -> Replacement? {
+            switch outcome {
+            case .sent, .again: nil
+            case .kept(let why): word(NotificationCopy.replyKept(why, text: text), category: why == .gone ? PushAction.notice : PushAction.replyKept)
+            case .lost: word(NotificationCopy.replyLost(text))
+            case .typed: word(NotificationCopy.replyTyped(text))
+            case .unknown: word(NotificationCopy.replyUnknown(text))
             }
         }
+        let job = Job(handled)
+        let expiry = Expiry()
+        let progress = ReplySender.Progress()
+        let end = background { [center] in
+            if job.settle(), !text.isEmpty, let told = told(progress.tell()) { center.post(told) }
+            job.tell()
+            expiry.expire()
+        }
+        defer {
+            end()
+            job.tell()
+        }
+        guard !text.isEmpty else {
+            if job.settle() { await put(word(NotificationCopy.replyEmpty)) }
+            return
+        }
+        // The same tap again: the first one decides, and what is due belongs to it.
+        guard replies.insert(identifier).inserted else {
+            _ = job.settle()
+            return
+        }
+        let schedule = center.schedule, after = parts.replyWord
+        let due = await within(parts.centerLimit) { await schedule(word(NotificationCopy.replyCutOff(text)), after) } ?? false
+        let answer = await run(until: expiry) { [weak self] () -> ReplySender.Outcome? in
+            guard let self, let model = await self.attached(), !expiry.expired,
+                  let target = PushAction.target(response.info, servers: model.servers()) else { return nil }
+            return await model.reply(text, tap, target, progress) { due && !expiry.expired }
+        }
+        guard job.settle() else { return }
+        let outcome = answer ?? .lost
+        // Only what is this reply's own. iOS has cleared the notification that was answered, and its
+        // identifier is the pane's and record's: by now it may name the agent's next question.
+        if outcome == .sent || outcome == .again { center.remove([identifier]) }
+        if let told = told(outcome) { await put(told) }
     }
 
     /// The action's answer, or nil when there is none or the system's time ran out first.
     /// A run the time ran out on goes on to its own limits by itself and types nothing: the
     /// write asks `expiry` first.
-    private func run(_ kind: WatchAction.Kind, _ response: PushActionResponse, until expiry: Expiry) async -> GlanceActions.Answer? {
+    private func run<T: Sendable>(until expiry: Expiry, _ work: @escaping @MainActor () async -> T?) async -> T? {
         let race = Race()
-        return await withCheckedContinuation { (done: CheckedContinuation<GlanceActions.Answer?, Never>) in
+        return await withCheckedContinuation { (done: CheckedContinuation<T?, Never>) in
             expiry.onExpire {
                 guard !race.over else { return }
                 race.over = true
                 done.resume(returning: nil)
             }
-            Task { @MainActor [weak self] in
-                let result = await self?.answer(kind, response, expiry)
+            Task { @MainActor in
+                let result = await work()
                 guard !race.over else { return }
                 race.over = true
                 done.resume(returning: result)

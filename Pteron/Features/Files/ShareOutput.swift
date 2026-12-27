@@ -1,5 +1,6 @@
 import Foundation
 import GhosttyVt
+import GlanceModel
 import LinkPresentation
 import RexKit
 import SwiftUI

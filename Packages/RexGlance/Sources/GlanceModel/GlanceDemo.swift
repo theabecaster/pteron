@@ -5,7 +5,7 @@ import Foundation
 /// follow the agent board's (`-boardDemo`).
 public enum GlanceDemo {
     public static let scenarios = ["quiet", "working", "error", "one", "several", "many", "machines", "stale", "offline", "aging",
-                                   "old", "long", "empty", "unpaired", "light-in-dark", "kinds", "sample", "newer", "none"]
+                                   "old", "long", "empty", "unpaired", "light-in-dark", "kinds", "sample", "private", "newer", "none"]
 
     /// What the gallery shows: the sample computer, whose agents carry no maker's name or mark.
     public static func gallery(now: Date) -> GlanceSnapshot {
@@ -124,6 +124,9 @@ public enum GlanceDemo {
             return GlanceSnapshot(seq: 1, asOf: now, palette: .standard, machines: [
                 M(id: sampleComputer, name: "Sample Computer", link: .live, counts: C(waiting: 2, done: 1), waiting: [auth, filters],
                   seen: now, busy: busy(":done"))])
+        case "private":
+            // Require Face ID is on: two computers, their counts and no name.
+            return snapshot("machines", now: now)?.redacted()
         case "light-in-dark":
             // The light theme chosen for Dark Mode too: both slots draw it as the light theme it is.
             return one(C(waiting: 1, working: 1, done: 1), [ask], "codex:working :done",

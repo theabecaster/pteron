@@ -547,7 +547,7 @@ extension TerminalHost: FindBarOwner {
         let now = CACurrentMediaTime()
         guard now - f.lastAnnounce >= 1 else { return }
         f.lastAnnounce = now
-        UIAccessibility.post(notification: .announcement, argument: text)
+        UIAccessibility.announce(text)
     }
 
     // MARK: Layout

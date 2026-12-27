@@ -188,6 +188,9 @@ extension ServerConnection {
         default:
             return
         }
+        if m.foregroundPID != before.foregroundPID || (m.title != before.title && WindowTitle.still(m.title) != WindowTitle.still(before.title)) {
+            paneRenamed?()
+        }
         if syncing { touchedBlocks.insert(bid) }
         // Newer than the answer of any metadata read that is out now.
         let fields = MetaFields.set(byBlockEvent: name)
@@ -315,7 +318,14 @@ extension ServerConnection {
             self.droppedBlocks = [:]
             self.droppedBlocksTask = nil
             await self.loadMeta(blocks)
+            // The agent may be the one it was: whoever waited for this read hears it all the same.
+            if self.agentsCurrent { self.agentsKnown?() }
         }
+    }
+
+    /// The pane's metadata is being read, or is about to be for a dropped event.
+    func isReadingMeta(_ bid: String) -> Bool {
+        droppedBlocks[bid] != nil || metaReads.values.contains { $0[bid] != nil }
     }
 
     /// Reads which sessions exist and in what order (`session.list`), for `session_moved` and for

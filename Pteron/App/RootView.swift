@@ -75,7 +75,7 @@ struct RootView: View {
             .ignoresSafeArea(.keyboard)
             .background(KeyboardInsetReader(padHold: model.palette.padHold,
                                             onBottom: { b in if windowBottom != b { windowBottom = b } },
-                                            onCard: { c in if composeRoom != c { composeRoom = c } }) {
+                                            onCard: { setComposeRoom($0) }) {
                 setKeyboardPad($0)
             }.ignoresSafeArea())
             .environment(hostPool)
@@ -426,12 +426,20 @@ struct RootView: View {
         keyboardPad = pad
     }
 
+    /// Held with the padding it is a part of: without the card, that padding would be the
+    /// keyboard's alone, and the pane would take back the card's rows.
+    private func setComposeRoom(_ card: CGFloat) {
+        if model.palette.padHold.offer(.card, card) { return }
+        if composeRoom != card { composeRoom = card }
+    }
+
     /// Lets the palette's hold write the keyboard's room back when it ends.
     private func connectPalette() {
         let center = model.palette
         center.pool = hostPool
         model.compose.pool = hostPool
         center.padHold.apply[.pad] = { pad in if keyboardPad != pad { keyboardPad = pad } }
+        center.padHold.apply[.card] = { card in if composeRoom != card { composeRoom = card } }
         #if DEBUG
         center.padHold.apply[.sim] = { h in if simKeyboard != h { simKeyboard = h } }
         #endif

@@ -22,7 +22,7 @@ struct FrontProgram: Codable, Equatable, Sendable {
     /// front isn't known to be one: by its name, or by a status record that this very process wrote.
     static func agent(_ m: BlockMeta) -> FrontProgram? {
         guard m.isShell, !m.exited, let pid = m.foregroundPID, let name = m.foreground, !ProcessNames.isShell(name),
-              AgentKind.fromProgram(name) != nil || m.statuses.values.contains(where: { $0.ownerPID == pid && $0.ownerName == name })
+              AgentKind.fromProgram(name) != nil || m.statuses.values.contains(where: { $0.owner == .init(pid: pid, name: name) })
         else { return nil }
         return FrontProgram(pid: pid, name: name)
     }
