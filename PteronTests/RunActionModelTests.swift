@@ -515,7 +515,8 @@ import Testing
         rig.model.servers.append(sample)
         sample.start()
         defer { sample.stop() }
-        await Self.until { sample.synced }
+        // Its keymap is read last, and no read of the connections' own may come after the count below.
+        await Self.until { sample.keymap.isCurrent && rig.server.keymap.isCurrent }
         rig.model.actionCovered = { false }
         rig.model.appActive = { true }
         let reads = rig.fake.count("client.keymap")
