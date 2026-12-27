@@ -352,9 +352,13 @@ impl Changes {
         if ran.ok { Ok(out) } else { Err(Refusal::Failed) }
     }
 
-    /// One line that `rev-parse` prints in the real repository. None when it says there is none.
-    async fn rev(&self, top: &Path, args: &[&str]) -> Answer<Option<String>> {
-        let (ran, out) = self.git(&Place::Real(top), &[&["rev-parse"], args].concat(), None).await?;
+    /// The commit that the ref `name` of the real repository leads to, or with `as_name` the
+    /// full name of the ref it stands for. None when there is none. A name can be the
+    /// repository's own choice, and one such as `--shared-index-path` is an option that starts
+    /// its file system monitor: so no name may be taken for an option.
+    async fn rev(&self, top: &Path, as_name: bool, name: &str) -> Answer<Option<String>> {
+        let how: &[&str] = if as_name { &["--symbolic-full-name"] } else { &[] };
+        let (ran, out) = self.git(&Place::Real(top), &[&["rev-parse", "--verify", "--quiet"], how, &["--end-of-options", name]].concat(), None).await?;
         let line = String::from_utf8(out).map_err(|_| Refusal::Failed)?.trim_end_matches(['\r', '\n']).to_string();
         Ok((ran.ok && !line.is_empty()).then_some(line))
     }
@@ -568,10 +572,10 @@ impl Changes {
         if !owns(&top, &git_dir) || path(grafts).exists() || !matches!(format, "sha1" | "sha256") || !stores_are_ours(&path(objects), &common, &self.home)? {
             return Err(Refusal::Failed);
         }
-        let head = self.rev(&top, &["--verify", "--quiet", "HEAD"]).await?;
+        let head = self.rev(&top, false, "HEAD").await?;
         let branch = match &head {
             Some(head) if !is_oid(head) => return Err(Refusal::Failed),
-            Some(_) => self.rev(&top, &["--symbolic-full-name", "HEAD"]).await?.ok_or(Refusal::Failed)?,
+            Some(_) => self.rev(&top, true, "HEAD").await?.ok_or(Refusal::Failed)?,
             None => unborn(&path(head_file), &common)?,
         };
         let settings = self.settings(&top, &common).await?;
@@ -954,14 +958,15 @@ impl Changes {
         let own = repo.branch.as_deref().unwrap_or("");
         let names = ["main", "master", "dev", "develop"];
         let mut refs: Vec<(String, String)> = names.iter().map(|n| (format!("refs/remotes/origin/{n}"), n.to_string())).collect();
-        if let Some(target) = self.rev(&repo.top, &["--symbolic-full-name", "--verify", "--quiet", "refs/remotes/origin/HEAD"]).await? {
-            let name = target.strip_prefix("refs/remotes/origin/").unwrap_or(&target).to_string();
-            refs.insert(0, (target, name));
+        // It can lead to any name the repository likes. Only a branch of `origin` is meant.
+        let target = self.rev(&repo.top, true, "refs/remotes/origin/HEAD").await?;
+        if let Some(name) = target.as_deref().and_then(|t| t.strip_prefix("refs/remotes/origin/")) {
+            refs.insert(0, (format!("refs/remotes/origin/{name}"), name.to_string()));
         }
         refs.extend(names.iter().filter(|n| **n != own).map(|n| (format!("refs/heads/{n}"), n.to_string())));
         let (mut seen, mut found) = (HashSet::new(), vec![]);
         for (full, name) in refs {
-            let Some(commit) = self.rev(&repo.top, &["--verify", "--quiet", &full]).await?.filter(|c| is_oid(c)) else { continue };
+            let Some(commit) = self.rev(&repo.top, false, &full).await?.filter(|c| is_oid(c)) else { continue };
             if !seen.insert(commit.clone()) {
                 continue;
             }
@@ -1495,6 +1500,12 @@ mod with_git {
                 std::fs::set_permissions(lab.top.join(folder).join(hook), PermissionsExt::from_mode(0o755)).unwrap();
             }
         }
+        // The default branch of the remote is called as an option of `rev-parse` that reads the
+        // index, whose file system monitor is a program.
+        lab.git(&["update-index", "--fsmonitor"]);
+        lab.write(".git/--shared-index-path", lab.git(&["rev-parse", "HEAD"]));
+        lab.write(".git/refs/remotes/origin/HEAD", "ref: --shared-index-path\n");
+        let _ = std::fs::remove_file(&log);
         (lab, log)
     }
 
@@ -1529,6 +1540,8 @@ mod with_git {
 
         // The traps are live: the user's own git walks into them. Without this an empty log
         // would prove nothing.
+        lab.try_git(&lab.top, &["rev-parse", "--verify", "--quiet", "--shared-index-path"]);
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "fsmonitor\n");
         // One file at a time, since git gives up at the first program that misbehaves.
         for file in ["a.clean", "a.proc", "a.drv", "a.conv", "a.inc", "a.txt", "a.user", "sub"] {
             for args in [&["status", "--", file][..], &["diff", "HEAD", "--", file], &["diff", "--no-ext-diff", "HEAD", "--", file], &["add", file]] {
