@@ -236,7 +236,7 @@ final class ServerConnection: Identifiable {
     /// such a pane asks for that read (`rereadStatuses`). Emptied when a connection starts, is
     /// made or drops; a sync drops the panes that are gone. A read that fails later, while the
     /// states are loaded, adds nothing: the pane was read on this connection and events keep
-    /// it. Observed; only the pickers read it.
+    /// it. Observed; only the pickers and `AwakeWatcher` read it.
     private(set) var unreadStates: Set<String> = []
     /// Panes of `unreadStates` whose statuses were read, taken out of it together with the
     /// `agentKeys` that holds them, so a picker never shows a pane's old key as new.

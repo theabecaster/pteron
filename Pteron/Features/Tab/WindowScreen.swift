@@ -209,6 +209,10 @@ struct WindowScreen: View {
         .onReceive(NotificationCenter.default.publisher(for: PadHold.ended)) { _ in
             if keyboardUp != liveKeyboard.up { keyboardUp = liveKeyboard.up }
         }
+        // All Tabs covers them.
+        .onChange(of: ScreenAwake.Panes(tab: Selection(serverID: server.id, sessionID: sessionID, windowID: windowID),
+                                        blocks: showOverview ? [] : window.map { visiblePanes($0, p) } ?? []),
+                  initial: true) { _, panes in model.awake.panes = panes }
         .onChange(of: bookFits, initial: true) { _, fits in onBookFits(fits) }
         .onChange(of: window.flatMap { activeBlock($0) }, initial: true) { _, b in noteTiled(b) }
         // The server's view put the raised float in front: its order holds from here.
@@ -408,6 +412,12 @@ struct WindowScreen: View {
 
     private func canZoom(_ w: WindowInfo, _ p: TabPresentation?) -> Bool {
         zoomedHere || (p.map(\.canZoom) ?? splitsFit(w))
+    }
+
+    /// The panes of this tab in view, as it is laid out now.
+    private func visiblePanes(_ w: WindowInfo, _ p: TabPresentation?) -> Set<String> {
+        if let p { return VisiblePanes.inTab(w, p) }
+        return activeBlock(w).map { VisiblePanes.inTab(w, active: $0, single: !useSplits(w)) } ?? []
     }
 
     private func activeBlock(_ w: WindowInfo) -> String? { ActivePane.of(w, phone: model.focusedPane[w.id]) }
@@ -1069,9 +1079,9 @@ struct WindowScreen: View {
         let block = w.flatMap { activeBlock($0) }
         // The panes on screen and the panes the dots page through, as the title bar has them.
         var visible: Set<String> = [], dots: [String] = []
-        if let w, let block {
+        if let w, block != nil {
             let single = p == nil && !useSplits(w)
-            visible = p.map { VisiblePanes.inTab(w, $0) } ?? VisiblePanes.inTab(w, active: block, single: single)
+            visible = visiblePanes(w, p)
             dots = (p.map(\.pageIDs) ?? (single ? w.pageBlockIDs : nil)) ?? []
         }
         let actions = StripActions(
@@ -1127,7 +1137,7 @@ struct WindowScreen: View {
             }
             if let w, let b = activeBlock(w) {
                 let single = p == nil && !useSplits(w)
-                let visible = p.map { VisiblePanes.inTab(w, $0) } ?? VisiblePanes.inTab(w, active: b, single: single)
+                let visible = visiblePanes(w, p)
                 // One pane at a time: the dots say which, of the tab's panes on screen or a swipe away.
                 let dots = p.map(\.pageIDs) ?? (single ? w.pageBlockIDs : nil)
                 WaitingPill(visible: visible, theme: theme, height: height, onJump: jump)

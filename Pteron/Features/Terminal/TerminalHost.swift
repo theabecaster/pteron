@@ -215,7 +215,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     }
     /// Counts what the user did to the pane (a tap, a long press, the hide key): a keyboard
     /// that waits for a click comes only if nothing else was done since.
-    private var userActs = 0
+    private var userActs = 0 { didSet { onUse?() } }
     /// The keyboard that waits for a click's answer comes only if the answer took at most
     /// this long. Tests shorten it.
     var clickKeyboardLimit: TimeInterval = 2
@@ -296,6 +296,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private var uncoverRelayout: DispatchWorkItem?
     /// Called for every hardware key press that reaches the pane.
     var onKeyPress: (() -> Void)?
+    /// Called when the person uses the pane: input they sent, a tap, a long press, an action.
+    var onUse: (() -> Void)?
     /// The keyboard the palette owes this pane, taken once (`TerminalHostPool.owe`): whether
     /// quietly, or nil when none is owed here.
     var takeOwedKeyboard: ((_ asked: CFTimeInterval) -> Bool?)?
@@ -1124,6 +1126,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     }
 
     private func perform(_ action: AppAction, press: KeyInput.Press?) {
+        onUse?()
         switch action {
         case .command(.find(let step)):
             // This pane's own find.
@@ -2778,6 +2781,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         stream.send(bytes)
         EchoProbe.active?.cost(.mainSend, since: began)  // PERF
         keyBar.consumedModifiers()
+        onUse?()
     }
 
     /// A mouse, wheel or focus report, or the keys of a tap: dropped while the stream catches

@@ -387,7 +387,10 @@ final class AppModel {
     }()
     /// The pane shown when only one pane fits (compact width), per window.
     var focusedPane: [String: String] = [:] {
-        didSet { noteVisit() }
+        didSet {
+            noteVisit()
+            awake.acted()
+        }
     }
     /// The panes this phone showed, for Navigate Back and Forward (`NavHistory`). Not saved: a
     /// launch starts it empty, as the Mac's server does after a restart.
@@ -421,6 +424,8 @@ final class AppModel {
         portsShown = id
     }
 
+    /// Keeps the screen on: the one owner of the idle timer. Tests put their own.
+    @ObservationIgnored var awake = ScreenAwake()
     /// The agent board covers the tab (`TentBoard`). Toasts stay away meanwhile.
     var boardShown = false
     /// The palette while it is open (Go to Anything, Change Session, the commands); nil closed.
@@ -1090,6 +1095,7 @@ final class AppModel {
     func select(_ server: ServerConnection, session: String, window: String, block: String? = nil,
                 byUser: Bool = true) {
         let tap = Self.isTap(from: selection?.serverID, to: server.id, byUser: byUser)
+        if byUser { awake.acted() }
         selection = Selection(serverID: server.id, sessionID: session, windowID: window)
         if let block { focusedPane[window] = block }
         // The sample is no computer the reconnect budget knows.

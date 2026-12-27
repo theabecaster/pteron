@@ -170,6 +170,8 @@ final class Prefs {
     // The agent board has no switch: it always shows while the phone stands as a tent, after the
     // hinge has held for a second (`TentDetector`), comes back 60 s after the last touch
     // (`BoardPresence`), and keeps the screen awake except in Low Power Mode (`BoardAwake`).
+    // Nor has the screen beside a working agent: it stays on while an agent in view works and 60 s
+    // after, at most 15 min in all since the person last acted, never in Low Power Mode (`AgentAwake`).
     // Predicted echo has no setting. It runs only while a computer's smoothed write round trip
     // (α 1/8, from the writes typing already makes) is over 60 ms after 5 samples, or after two
     // writes of 250 ms within 10 s; it stops at 40 ms or less once nothing is pending
