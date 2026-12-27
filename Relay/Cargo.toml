@@ -46,6 +46,19 @@ ring = "0.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+# The computer's own certificate authorities (src/trust.rs): Linux's bundle and SSL_CERT_FILE.
+# The Mac's keychains and Windows's store are read by src/platform (README, Proxies and
+# certificates, says why).
+[target.'cfg(unix)'.dependencies]
+rustls-native-certs = "0.8"
+
+# The Mac's keychains and proxy settings (src/platform/unix.rs). Already in the Mac's tree: the
+# crate above uses them.
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+security-framework = "3"
+security-framework-sys = "2"
+
 # Windows only: the system calls of src/platform/windows.rs. Already in the Windows tree
 # (tokio's mio uses it); macOS and Linux builds never see it.
 [target.'cfg(windows)'.dependencies]
@@ -54,6 +67,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Console",

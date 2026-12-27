@@ -14,7 +14,7 @@ use std::time::Duration;
 
 pub const USER_AGENT: &str = concat!("rex-duo-helper/", env!("CARGO_PKG_VERSION"));
 /// For the whole request, connect to last byte.
-const TIMEOUT: Duration = Duration::from_secs(10);
+pub const TIMEOUT: Duration = Duration::from_secs(10);
 /// How long APNs keeps a push for a phone that is off.
 const KEEP_SECONDS: i64 = 3600;
 

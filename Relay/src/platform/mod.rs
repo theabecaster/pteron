@@ -113,3 +113,58 @@ pub enum SocketCheck {
     /// A socket that belongs to the user asked about.
     Ours,
 }
+
+/// The proxy the system's own settings name for `https` addresses.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(target_os = "linux", allow(dead_code))] // Linux has no one place for it
+pub struct SystemProxy {
+    /// `host:port`, as `outbound::Proxy::parse` reads it.
+    pub address: String,
+    /// What the settings say is reached without it, as the system writes its list.
+    pub except: Vec<String>,
+}
+
+/// Windows's internet settings of one user, as the registry holds them: `ProxyServer` is one
+/// address for everything, or `http=a:80;https=b:81;socks=c:82`.
+#[cfg(any(windows, test))]
+pub(crate) fn internet_settings(enabled: bool, server: &str, except: &str) -> Option<SystemProxy> {
+    if !enabled {
+        return None;
+    }
+    let mut entries = server.split([';', ' ']).map(str::trim).filter(|e| !e.is_empty());
+    let address = if server.contains('=') {
+        entries.find_map(|e| e.split_once('=').filter(|(name, _)| name.trim().eq_ignore_ascii_case("https")).map(|(_, address)| address.trim()))
+    } else {
+        entries.next()
+    };
+    let except = except.split([';', ' ']).map(str::trim).filter(|e| !e.is_empty()).map(String::from).collect();
+    address.filter(|a| !a.is_empty()).map(|a| SystemProxy { address: a.to_string(), except })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_internet_settings_name_one_proxy_or_one_for_each_scheme() {
+        let proxy = |server| internet_settings(true, server, "").map(|p| p.address);
+        assert_eq!(proxy("proxy.corp:8080").as_deref(), Some("proxy.corp:8080"));
+        assert_eq!(proxy("http=a:80;https=b:81;socks=c:82").as_deref(), Some("b:81"));
+        assert_eq!(proxy("http=a:80;HTTPS=http://b:81").as_deref(), Some("http://b:81"));
+        for none in ["", " ", "http=a:80", "socks=c:82", "https="] {
+            assert_eq!(proxy(none), None, "{none}");
+        }
+        assert_eq!(internet_settings(false, "proxy.corp:8080", ""), None);
+        let p = internet_settings(true, "proxy.corp:8080", "*.corp;10.*; <local>;").unwrap();
+        assert_eq!(p.except, ["*.corp", "10.*", "<local>"]);
+    }
+
+    /// This computer's own setting, read and never changed, whatever it is.
+    #[test]
+    fn the_systems_setting_can_be_read() {
+        let began = std::time::Instant::now();
+        let found = system_proxy();
+        println!("a system proxy is set: {}, read in {:?}", found.is_some(), began.elapsed());
+        assert!(found.is_none_or(|p| !p.address.is_empty()));
+    }
+}

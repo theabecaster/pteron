@@ -241,6 +241,35 @@ a desk elsewhere through the push gateway, until they leave or for 10 minutes at
 (Relay/README.md, Desk presence). It has no switch; a `desk` field in the release list belonged to
 one that never shipped, and every reader ignores it.
 
+## On a network with a proxy or its own certificates
+
+Beacon uses the proxy this computer is set to use, for pushes and for updates, and there is
+nothing to set in Beacon. It takes `HTTPS_PROXY` or `ALL_PROXY` from its environment, or else the
+system's setting: on a Mac System Settings → Network → your network → Details → Proxies, "Secure
+web proxy (HTTPS)"; on Windows Settings → Network & internet → Proxy, the manual one. `NO_PROXY`
+and the system's own exceptions are respected. A change to the system's setting counts at once.
+
+Beacon runs in the background and does not see variables set in a shell's startup file:
+
+- Linux: put `HTTPS_PROXY=http://proxy.example:3128` in `~/.config/environment.d/proxy.conf`, then
+  log out and in again (with lingering on, restart the computer).
+- Windows: use the system's setting, or add the variable to your user's environment variables and
+  log in again.
+- Mac: use the system's setting.
+
+It has to be an `http://` proxy. Automatic setup scripts (PAC), SOCKS proxies, and logins other
+than a name and password in the address are not supported. If the proxy doesn't work, Beacon tries
+without it. It never uses a proxy for Rex, for this computer or for anything on your tailnet, and
+a proxy's address or password never appears in its log.
+
+If your organisation inspects encrypted traffic with its own certificate authority, Beacon accepts
+it once the computer does: it must be in the Mac's keychain as trusted, in Linux's system
+certificates, or in Windows's Trusted Root Certification Authorities. Whoever carries the
+download, an update is installed only with the project's own signatures (above).
+
+This is about the running Beacon. The installers download with the system's `curl` or PowerShell,
+which have their own rules: in a terminal, `curl` follows `HTTPS_PROXY`.
+
 ## Opening a dev server in the phone's browser
 
 From 0.7.0. Pteron shows a dev server's page inside the app. For "Open in Browser", which

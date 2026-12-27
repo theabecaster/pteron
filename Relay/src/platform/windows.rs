@@ -892,6 +892,91 @@ pub fn raise_fd_limit() -> Option<u64> {
     None
 }
 
+// MARK: The internet
+
+/// The proxy of this user's internet settings (Settings, Network & internet, Proxy). A script
+/// that picks one (PAC) is not looked at.
+pub fn system_proxy() -> Option<super::SystemProxy> {
+    const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+    let enabled = user_number(KEY, "ProxyEnable") == Some(1);
+    let text = |name| user_value(KEY, name).unwrap_or_default();
+    super::internet_settings(enabled, &text("ProxyServer"), &text("ProxyOverride"))
+}
+
+/// The certificate authorities this user trusts, in DER: the user's own, the computer's and
+/// the ones a policy set, which Windows shows as one store. Left out are the ones that ran out,
+/// that are not for servers, or that are also among the certificates Windows distrusts.
+pub fn certificate_authorities() -> Vec<rustls::pki_types::CertificateDer<'static>> {
+    let refused = certificates("Disallowed", false);
+    let mut found = certificates("ROOT", true);
+    found.retain(|c| !refused.contains(c));
+    found.into_iter().map(Into::into).collect()
+}
+
+/// The certificates of this user's system store `name`, in DER. `usable`: only the ones that
+/// are valid now and may vouch for a TLS server.
+fn certificates(name: &str, usable: bool) -> Vec<Vec<u8>> {
+    use windows_sys::Win32::Security::Cryptography::{
+        CertCloseStore, CertEnumCertificatesInStore, CertOpenStore, CertVerifyTimeValidity, CERT_CONTEXT, CERT_STORE_OPEN_EXISTING_FLAG,
+        CERT_STORE_PROV_SYSTEM_W, CERT_STORE_READONLY_FLAG, CERT_SYSTEM_STORE_CURRENT_USER,
+    };
+    let name = wide(OsStr::new(name));
+    let flags = CERT_SYSTEM_STORE_CURRENT_USER | CERT_STORE_READONLY_FLAG | CERT_STORE_OPEN_EXISTING_FLAG;
+    // Safe: the name ends in NUL; the store is closed below.
+    let store = unsafe { CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0, flags, name.as_ptr().cast()) };
+    if store.is_null() {
+        return vec![];
+    }
+    let mut found = vec![];
+    let mut at: *const CERT_CONTEXT = null();
+    loop {
+        // Safe: the store is open; the call frees the certificate it is given and hands out the
+        // next one, or null after the last.
+        at = unsafe { CertEnumCertificatesInStore(store, at) };
+        if at.is_null() {
+            break;
+        }
+        // Safe: a certificate's context holds until the next call, and its bytes with it.
+        let (cert, valid) = unsafe { (&*at, CertVerifyTimeValidity(null(), (*at).pCertInfo) == 0) };
+        if !cert.pbCertEncoded.is_null() && (!usable || valid && vouches_for_servers(at)) {
+            // Safe: as above; the size is the context's own.
+            found.push(unsafe { std::slice::from_raw_parts(cert.pbCertEncoded, cert.cbCertEncoded as usize) }.to_vec());
+        }
+    }
+    // Safe: no certificate of the store is held any more.
+    unsafe { CertCloseStore(store, 0) };
+    found
+}
+
+/// True when the certificate, and what this computer decided about it, allow TLS servers.
+fn vouches_for_servers(cert: *const windows_sys::Win32::Security::Cryptography::CERT_CONTEXT) -> bool {
+    use windows_sys::Win32::Foundation::{GetLastError, CRYPT_E_NOT_FOUND};
+    use windows_sys::Win32::Security::Cryptography::{CertGetEnhancedKeyUsage, CTL_USAGE};
+    let mut bytes = 0u32;
+    // Safe: asks for the size only.
+    if unsafe { CertGetEnhancedKeyUsage(cert, 0, null_mut(), &mut bytes) } == 0 {
+        return false;
+    }
+    // u64s, for the alignment CTL_USAGE needs, and never less than one of it.
+    let mut buf = vec![0u64; (bytes as usize).max(std::mem::size_of::<CTL_USAGE>()).div_ceil(8)];
+    let usage: *mut CTL_USAGE = buf.as_mut_ptr().cast();
+    // Safe: the buffer holds `bytes` bytes.
+    if unsafe { CertGetEnhancedKeyUsage(cert, 0, usage, &mut bytes) } == 0 {
+        return false;
+    }
+    // Safe: the call says this way whether an empty list means every use or none.
+    let every = unsafe { GetLastError() } == CRYPT_E_NOT_FOUND as u32;
+    // Safe: the call wrote a CTL_USAGE at the start of the buffer.
+    let usage = unsafe { &*usage };
+    if usage.cUsageIdentifier == 0 {
+        return every;
+    }
+    (0..usage.cUsageIdentifier as usize).any(|i| {
+        // Safe: the list has that many entries, each a string ending in NUL inside the buffer.
+        unsafe { std::ffi::CStr::from_ptr((*usage.rgpszUsageIdentifier.add(i)).cast()) }.to_bytes() == b"1.3.6.1.5.5.7.3.1"
+    })
+}
+
 // MARK: Tailscale and listening ports
 
 /// Where the Tailscale client's command line is: where its installer puts it.
@@ -1569,6 +1654,16 @@ pub fn user_value(key: &str, name: &str) -> Option<String> {
     }
     let text = &buf[..(bytes as usize / 2).min(buf.len())];
     Some(String::from_utf16_lossy(&text[..text.iter().position(|c| *c == 0).unwrap_or(text.len())]))
+}
+
+/// The number `name` under `HKEY_CURRENT_USER\<key>`. None when it is not there.
+fn user_number(key: &str, name: &str) -> Option<u32> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    let (key, name) = (wide(OsStr::new(key)), wide(OsStr::new(name)));
+    let (mut value, mut bytes) = (0u32, 4u32);
+    // Safe: the names end in NUL, and the value has room for the four bytes of a DWORD.
+    let got = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_DWORD, null_mut(), (&mut value as *mut u32).cast(), &mut bytes) };
+    (got == ERROR_SUCCESS).then_some(value)
 }
 
 /// Sets the text value `name` under `HKEY_CURRENT_USER\<key>` to `text`, making the key when
