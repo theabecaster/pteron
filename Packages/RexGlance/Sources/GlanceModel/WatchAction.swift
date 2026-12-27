@@ -7,15 +7,9 @@ public struct WatchAction: Codable, Equatable, Sendable {
     public static let version = 1
 
     public enum Kind: String, Codable, Sendable, CaseIterable {
+        /// Return, or the key that stops the agent and keeps it open. The phone picks that key
+        /// from what runs in the pane (RexKit's `AgentInterrupt`), so a watch never has to know it.
         case enter, interrupt
-
-        /// What is typed into the pane: Return, or Control-C.
-        public var text: String {
-            switch self {
-            case .enter: "\r"
-            case .interrupt: "\u{03}"
-            }
-        }
     }
 
     /// The wait an action answers, as the snapshot on the watch names it.

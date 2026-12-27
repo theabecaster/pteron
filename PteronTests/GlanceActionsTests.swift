@@ -45,6 +45,9 @@ import Testing
             return records
         }
 
+        var known: AgentKind?
+        func kind(block: String) -> AgentKind? { known }
+
         func write(_ text: String, session: String, block: String, within limit: TimeInterval,
                    mayWrite: @escaping @MainActor () -> Bool) async -> TerminalStream.Delivery {
             // As the real connections do: asked as the last thing before the text leaves.
@@ -99,10 +102,22 @@ import Testing
         #expect(channel.written == ["\r"])
     }
 
-    @Test func interruptTypesControlC() async {
-        let channel = FakeChannel()
-        #expect(await actions(channel).handle(Self.action(.interrupt)) == .sent)
-        #expect(channel.written == ["\u{03}"])
+    @Test func interruptTypesTheKeyOfTheAgentThatWaits() async {
+        // The agent the record names, else the one the app knows in the pane, else none: a
+        // program nobody knows (an installer at a prompt) gets Control-C, not a typed Esc.
+        let cases: [(app: String?, known: AgentKind?, key: String)] = [
+            ("claude", nil, "\u{1b}"), ("codex", nil, "\u{1b}"), ("opencode", nil, "\u{1b}"), ("aider", nil, "\u{03}"),
+            ("aider", .claude, "\u{03}"), (nil, .claude, "\u{1b}"), ("installer", nil, "\u{03}"), (nil, nil, "\u{03}"),
+        ]
+        for c in cases {
+            let channel = FakeChannel()
+            var record = Self.waiting
+            record["app"] = c.app
+            channel.records = ["claude": ProgramStatus(record)]
+            channel.known = c.known
+            #expect(await actions(channel).handle(Self.action(.interrupt)) == .sent)
+            #expect(channel.written == [c.key], "\(c)")
+        }
     }
 
     @Test func aCallerWhoseTimeRanOutStopsTheWriteAfterTheRead() async {
@@ -636,7 +651,7 @@ import Testing
         stream.send(text: "typed first")
         let result = await w.actions().handle(w.action(.interrupt))
         #expect(result == .sent)
-        #expect(w.writes.compactMap { $0.obj("args")?.str("data") } == ["typed first", "\u{03}"])
+        #expect(w.writes.compactMap { $0.obj("args")?.str("data") } == ["typed first", "\u{1b}"])
         #expect(w.fake.helloCount == hellos)
 
         // While it waits behind what was typed, that answers the question and the agent asks the

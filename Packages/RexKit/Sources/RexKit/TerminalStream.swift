@@ -2432,12 +2432,13 @@ public final class TerminalStream {
     ///
     /// `hold` is asked when its turn comes: it then waits that long before it writes, as the
     /// one request in flight, so what is typed meanwhile stays behind it. `still` is asked
-    /// right before the write: false drops it, unsent. Like every server call bound to a key,
-    /// it holds typing back for `actionHold` at most.
+    /// right before the write: false drops it, unsent. `settle` is waited out after the write, in
+    /// the same turn: after an Esc, so a key typed right behind it is not read as Alt and that
+    /// key. Like every server call bound to a key, it holds typing back for `actionHold` at most.
     @discardableResult
     public func sendOnce(text: String, within limit: Duration = .seconds(4),
                          hold: (@MainActor () -> Duration)? = nil, still: (@MainActor () -> Bool)? = nil,
-                         ended: @escaping @MainActor (Delivery) -> Void) -> Bool {
+                         settle: Duration = .zero, ended: @escaping @MainActor (Delivery) -> Void) -> Bool {
         // Behind the fence it is not sent later either: what it answered may be gone.
         guard !stopped, link.isConnected, !text.isEmpty, !fence.isUp else { ended(.unsent); return false }
         let latest = ContinuousClock.now + limit
@@ -2446,6 +2447,7 @@ public final class TerminalStream {
             if let wait = hold?(), wait > .zero { await sleep(wait) }
             if let still, !still() { throw RexError.unsent("no longer wanted") }
             _ = try await link.call(write.method, write.payload)
+            if settle > .zero { await sleep(settle) }
         }
         work.once = ended
         enqueue(work, kind: EchoInputClassifier.boundary(text.utf8))

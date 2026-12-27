@@ -347,10 +347,27 @@ counts, orders, dates and dims as they do.
 
 ### Actions from the wrist
 
-Enter and Interrupt for a waiting agent: Return (`\r`) or Control-C (`0x03`) typed into its
-pane. A question's notification on the phone has the same two actions, and they go through
+Enter and Interrupt for a waiting agent: Return (`\r`), or the key that stops the agent and keeps
+it open, typed into its pane. A question's notification on the phone has the same two actions, and they go through
 the same `GlanceActions` and the same guard: [notifications.md](notifications.md), Answering
 from a notification.
+
+**What Interrupt sends** is one key, picked in one place (RexKit's `AgentInterrupt`) for the watch,
+a notification and the sidebar:
+
+- Esc (`0x1b`) for Claude Code, Codex, Gemini CLI, OpenCode, Amp and Cursor. It turns the question
+  down or stops the turn. Ctrl-C is also the quit key in most of them, so one that lands late could
+  close the agent.
+- Ctrl-C (`0x03`) for aider and for any program the app doesn't know: an installer that waits at a
+  password would take Esc for a typed character.
+- Never two keys. OpenCode and Amp want Esc twice while they work, and the second could land on
+  whatever came next, so Interrupt isn't offered for them then ([sidebar.md](sidebar.md), Agents
+  mode).
+
+The phone picks the key from the app the status record names as it reads it, else from the agent it
+knows in the pane. The watch's message says only `interrupt`, so an older watch app sends the right
+key too. Typing on the phone stays 50 ms behind an Esc, or a fast letter would read as Alt and
+that letter.
 
 ```
 watch:  [Enter] [Interrupt] ─ tap ─▶ "Send Enter to Claude?" ─ confirmed ─▶ WatchActions ─▶ WatchSession.send
@@ -438,7 +455,7 @@ phone:  WCSessionLink ─▶ GlanceBridge ─▶ GlanceActions: read the status 
 - **In a test launch** (`-glanceLive YES -autoOpen <label>`) the phone types only into panes of
   the session with that label; any other launch that shows made-up state takes no action.
 - Unchecked on a device: the wake of a suspended or closed app by a real watch, how fast an
-  unreachable phone fails there, and Enter and Control-C as raw bytes in a program that asked
+  unreachable phone fails there, and Enter, Esc and Control-C as raw bytes in a program that asked
   for the kitty keyboard protocol.
 
 ### Calm, on the watch

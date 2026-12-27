@@ -9,6 +9,8 @@ protocol ActionChannel: AnyObject {
     func label(session: String) async -> String?
     /// The pane's status records, by id, read from the server now. Nil when it couldn't be read.
     func statuses(session: String, block: String) async -> [String: ProgramStatus]?
+    /// The agent the app knows in the pane, for a record that names none. Nil when it knows none.
+    func kind(block: String) -> AgentKind?
     /// Types `text`, once. `limit`: how long it may wait to leave before it is dropped.
     /// `mayWrite` is asked as the last thing before the text is handed over: false types
     /// nothing and answers `.unsent`.
@@ -172,11 +174,12 @@ final class GlanceActions {
         let read = await within(limit) { await channel.statuses(session: target.session, block: target.block) }
         guard let statuses = read else { return .unreachable }
         guard ActionGuard.allows(action, current: Self.current(statuses)) else { return .changed }
+        guard let text = Self.text(action.kind, Self.top(statuses)?.status.app, channel.kind(block: target.block)) else { return .changed }
         guard mayWrite() else { return .unreachable }
         // From here on nothing is tried twice.
         let leave = parts.leaveLimit
         let delivery = await within(parts.answerLimit) {
-            await channel.write(action.kind.text, session: target.session, block: target.block, within: leave, mayWrite: mayWrite)
+            await channel.write(text, session: target.session, block: target.block, within: leave, mayWrite: mayWrite)
         }
         switch delivery {
         case .delivered: return .sent
@@ -186,7 +189,23 @@ final class GlanceActions {
         }
     }
 
-    /// The pane's top status record, as the snapshot's writer picks it (`GlanceSource.topRecord`).
+    /// What an action types into a waiting agent's pane. Interrupt's key is the agent's: the one
+    /// the record just read names, else the one the app knows in the pane.
+    static func text(_ kind: WatchAction.Kind, _ app: String?, _ known: AgentKind?) -> String? {
+        switch kind {
+        case .enter: "\r"
+        case .interrupt: AgentInterrupt.key(for: app.flatMap(AgentKind.fromApp) ?? known, working: false)
+        }
+    }
+
+    /// The pane's top status record, as the snapshot's writer picks it.
+    private static func top(_ statuses: [String: ProgramStatus]) -> (id: String, status: ProgramStatus)? {
+        var meta = BlockMeta()
+        meta.statuses = statuses
+        return GlanceSource.topRecord(meta)
+    }
+
+    /// The same record as the guard compares it.
     static func current(_ statuses: [String: ProgramStatus]) -> ActionGuard.Current? {
         var meta = BlockMeta()
         meta.statuses = statuses
@@ -253,6 +272,11 @@ final class LiveActionChannel: ActionChannel {
         server.session(holding: block) ?? session
     }
 
+    func kind(block: String) -> AgentKind? { server.currentMeta(block)?.agentKind }
+
+    /// How long typing on the phone stays behind an Esc (`TerminalStream.sendOnce`).
+    static let escapeSettle = Duration.milliseconds(50)
+
     func write(_ text: String, session: String, block: String, within limit: TimeInterval,
                mayWrite: @escaping @MainActor () -> Bool) async -> TerminalStream.Delivery {
         // An event may bring another report after the read, the longer the more the text waits
@@ -269,7 +293,8 @@ final class LiveActionChannel: ActionChannel {
         }
         guard still() else { return movedOn ? .refused : .unsent }
         return await withCheckedContinuation { done in
-            stream.sendOnce(text: text, within: .milliseconds(Int(limit * 1000)), still: still) {
+            stream.sendOnce(text: text, within: .milliseconds(Int(limit * 1000)), still: still,
+                            settle: text == AgentInterrupt.escape ? Self.escapeSettle : .zero) {
                 done.resume(returning: movedOn ? .refused : $0)
             }
         }
@@ -347,6 +372,8 @@ final class OneShotActionChannel: ActionChannel {
         return await ActionCalls.statuses(control, session: session, block: block)
     }
 
+    func kind(block: String) -> AgentKind? { nil }
+
     func write(_ text: String, session: String, block: String, within limit: TimeInterval,
                mayWrite: @escaping @MainActor () -> Bool) async -> TerminalStream.Delivery {
         guard await attached(session) == true else { return .unsent }
@@ -367,6 +394,8 @@ final class UnreachableActionChannel: ActionChannel {
     func label(session: String) async -> String? { nil }
 
     func statuses(session: String, block: String) async -> [String: ProgramStatus]? { nil }
+
+    func kind(block: String) -> AgentKind? { nil }
 
     func write(_ text: String, session: String, block: String, within limit: TimeInterval,
                mayWrite: @escaping @MainActor () -> Bool) async -> TerminalStream.Delivery { .unsent }

@@ -18,14 +18,6 @@ import Testing
         ActionGuard.Current(record: record, state: state, kind: kind, message: message)
     }
 
-    // MARK: What is typed
-
-    @Test func enterTypesReturnAndInterruptTypesControlC() {
-        #expect(Array(WatchAction.Kind.enter.text.utf8) == [0x0d])
-        #expect(Array(WatchAction.Kind.interrupt.text.utf8) == [0x03])
-        #expect(WatchAction.Kind.allCases == [.enter, .interrupt])
-    }
-
     // MARK: On the wire
 
     @Test func anActionTravelsAsAPropertyListAndBack() throws {

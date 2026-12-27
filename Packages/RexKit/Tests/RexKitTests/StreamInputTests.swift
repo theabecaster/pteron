@@ -561,6 +561,28 @@ final class StreamInputTests: XCTestCase {
         XCTAssertEqual(ended, [.delivered])
     }
 
+    /// What is typed right after an Esc stays behind it for the settle time, so the program
+    /// doesn't read the two as Alt and a key.
+    func testSendOnceThatSettlesKeepsLaterKeysAwayFromIt() async {
+        let link = FakeLink()
+        let (s, _) = stream(link)
+        var wake: CheckedContinuation<Void, Never>?
+        s.sleep = { d in
+            guard d == .milliseconds(50) else { try? await Task.sleep(for: d); return }
+            await withCheckedContinuation { wake = $0 }
+        }
+        var ended: [TerminalStream.Delivery] = []
+        s.sendOnce(text: "\u{1b}", settle: .milliseconds(50)) { ended.append($0) }
+        s.send(text: "b")
+        _ = await eventually { wake != nil }
+        await settle()
+        XCTAssertEqual(link.inputTrace, ["w:\u{1b}"], "still settling")
+        wake?.resume()
+        _ = await eventually { link.inputTrace.count == 2 }
+        XCTAssertEqual(link.inputTrace, ["w:\u{1b}", "w:b"])
+        XCTAssertEqual(ended, [.delivered])
+    }
+
     func testSendOnceThatIsNoLongerWantedAtItsTurnIsDropped() async {
         let link = FakeLink()
         let (s, _) = stream(link)

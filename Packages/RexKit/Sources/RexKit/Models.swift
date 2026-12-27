@@ -356,6 +356,26 @@ public struct BlockMeta: Equatable, Sendable {
     public var hasAgent: Bool { agentKind != nil || topStatus != nil }
 }
 
+/// The key Interrupt types: it stops what the agent does and keeps the agent open.
+public enum AgentInterrupt {
+    public static let escape = "\u{1b}"
+    public static let controlC = "\u{03}"
+
+    /// Esc for the agents with a full-screen prompt: it stops a turn or turns a question down, and
+    /// never quits one, where Ctrl-C is also their quit key. Ctrl-C for aider and for a program
+    /// the app doesn't know, which may take Esc for a typed character.
+    ///
+    /// Nil where no single key does it: OpenCode and Amp want Esc twice while they work, and the
+    /// second could land on whatever came after the first.
+    public static func key(for kind: AgentKind?, working: Bool) -> String? {
+        switch kind {
+        case nil, .aider: controlC
+        case .opencode, .amp: working ? nil : escape
+        case .claude, .codex, .gemini, .cursor: escape
+        }
+    }
+}
+
 public enum AgentKind: String, Sendable, CaseIterable {
     case claude, codex, gemini, opencode, amp, aider, cursor
 
