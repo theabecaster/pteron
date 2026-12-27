@@ -17,7 +17,10 @@ struct DiffLayoutTests {
 
     /// Nothing is lost, every row fits its width, and each line's height is its rows.
     private func check(_ l: DiffLayout) {
-        let attributes = DiffLayout.attributes(RexFont.ui(l.fontSize))
+        let font = RexFont.ui(l.fontSize), attributes = DiffLayout.attributes(font)
+        let room = CGFloat(l.columns) * DiffLayout.advance(font)
+        // Where not even the fewest columns fit, the cell's edge cuts them: never fewer in a row.
+        #expect(room <= l.width - l.textX || l.columns == DiffLayout.fewestColumns)
         for (i, line) in l.lines.enumerated() {
             let rows = l.rows(of: i)
             let shown = line.isCut ? DiffLayout.start(of: line) + "…" : VisibleText.clean(line.text)
@@ -26,7 +29,7 @@ struct DiffLayoutTests {
             for row in rows {
                 let string = CFAttributedStringCreate(nil, row as CFString, attributes)!
                 let wide = CTLineGetTypographicBounds(CTLineCreateWithAttributedString(string), nil, nil, nil)
-                #expect(wide <= Double(l.width - l.textX) + 0.5, "\(row)")
+                #expect(wide <= Double(room) + 0.5, "\(row)")
             }
         }
     }
@@ -39,7 +42,8 @@ struct DiffLayoutTests {
     @Test(arguments: [CGFloat(60), 320, 390, 951], [CGFloat(9), 12, 24])
     func everyRowFitsAndNothingIsLost(width: CGFloat, fontSize: CGFloat) throws {
         let l = try layout(Self.mixed, width: width, fontSize: fontSize)
-        if width >= 320 { check(l) } else { #expect(l.columns == DiffLayout.fewestColumns) }
+        #expect((l.columns == DiffLayout.fewestColumns) == (width == 60))
+        check(l)
     }
 
     @Test func aPlainLineWrapsAtTheColumn() throws {

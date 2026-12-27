@@ -1,3 +1,4 @@
+import CoreText
 import Foundation
 import RexKit
 import Testing
@@ -89,6 +90,46 @@ struct DiffTableTests {
             CATransaction.flush()
             #expect(table.table.visibleCells.count <= Int(800 / layout.rowHeight) + 2)
             #expect(strips(in: table.table).filter { $0.layer.contents != nil && $0.window != nil && !$0.convert($0.bounds, to: table).intersects(table.bounds) }.isEmpty)
+            let shown = table.table.visibleCells.flatMap(strips).filter { $0.convert($0.bounds, to: table).intersects(table.bounds) }
+            #expect(shown.count >= Int(800 / layout.rowHeight) && shown.allSatisfy { $0.layer.contents != nil }, "and that is drawn")
+        }
+    }
+
+    /// The pixels of a view.
+    private struct Ink {
+        private static let scale: CGFloat = 2
+        private let width: Int, height: Int
+        private let pixels: [UInt32]
+
+        @MainActor init(_ view: UIView) throws {
+            let format = UIGraphicsImageRendererFormat()
+            (format.scale, format.preferredRange) = (Self.scale, .standard)
+            let image = UIGraphicsImageRenderer(bounds: view.bounds, format: format).image { view.layer.render(in: $0.cgContext) }
+            let source = try #require(image.cgImage)
+            (width, height) = (source.width, source.height)
+            let ctx = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            ctx.draw(source, in: CGRect(x: 0, y: 0, width: width, height: height))
+            pixels = withExtendedLifetime(ctx) {
+                Array(UnsafeBufferPointer(start: ctx.data?.assumingMemoryBound(to: UInt32.self), count: width * height))
+            }
+        }
+
+        /// Around everything in `rect` that isn't its most common color. Nil when it has only that.
+        func box(in rect: CGRect) -> CGRect? {
+            let xs = max(0, Int(ceil(rect.minX * Self.scale)))..<min(width, Int(rect.maxX * Self.scale))
+            let ys = max(0, Int(ceil(rect.minY * Self.scale)))..<min(height, Int(rect.maxY * Self.scale))
+            var counts: [UInt32: Int] = [:]
+            for y in ys { for x in xs { counts[pixels[y * width + x], default: 0] += 1 } }
+            guard let ground = counts.max(by: { $0.value < $1.value })?.key else { return nil }
+            func isInk(_ p: UInt32) -> Bool {
+                stride(from: UInt32(0), to: 24, by: 8).contains { abs(Int(p >> $0 & 0xff) - Int(ground >> $0 & 0xff)) > 24 }
+            }
+            var box = CGRect.null
+            for y in ys {
+                for x in xs where isInk(pixels[y * width + x]) { box = box.union(CGRect(x: x, y: y, width: 1, height: 1)) }
+            }
+            return box.isNull ? nil : box.applying(CGAffineTransform(scaleX: 1 / Self.scale, y: 1 / Self.scale))
         }
     }
 
@@ -96,18 +137,56 @@ struct DiffTableTests {
         view.subviews.flatMap { "\(type(of: $0))".contains("DiffCanvas") ? [$0] : strips(in: $0) }
     }
 
-    /// Nothing is drawn outside its line, at a large size, in a narrow window and in Arabic.
+    /// Every row's text is really drawn, where the layout says and uncut, and nothing outside its
+    /// line: at a large size, in a narrow window and in Arabic.
     @Test(arguments: [(CGFloat(320), CGFloat(24)), (390, 12), (951, 14)])
     func everyLineIsInsideItsRow(width: CGFloat, fontSize: CGFloat) async throws {
-        let (table, window) = try await shown(DiffLayoutTests.added(["مرحبا بالعالم", "a", String(repeating: "word ", count: 30), "漢字"]),
+        let (table, window) = try await shown(DiffLayoutTests.added(["مرحبا بالعالم", "jgpqyA", String(repeating: "word ", count: 30), "漢字", "", "\tx"]),
                                               size: CGSize(width: width, height: 800), fontSize: fontSize)
         defer { window.isHidden = true }
-        let layout = try #require(table.layout)
-        for row in 0..<5 {
+        let layout = try #require(table.layout), font = RexFont.ui(fontSize), advance = DiffLayout.advance(font)
+        func wide(_ text: some StringProtocol) -> CGFloat {
+            let string = CFAttributedStringCreate(nil, String(text) as CFString, DiffLayout.attributes(font))!
+            return CGFloat(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(string), nil, nil, nil))
+        }
+        for row in 0..<7 {
             let cell = try #require(table.table.cellForRow(at: IndexPath(row: row, section: 0)))
             #expect(abs(cell.frame.minY - layout.tops[row]) < 0.5 && abs(cell.frame.height - layout.height(of: row)) < 0.5)
             #expect(strips(in: cell).allSatisfy { cell.bounds.insetBy(dx: -0.5, dy: -0.5).contains($0.frame) })
+            let ink = try Ink(cell), top = DiffLayout.padding(layout.lines[row])
+            for (r, text) in layout.rows(of: row).enumerated() {
+                let y = top + CGFloat(r) * layout.rowHeight
+                let drawn = ink.box(in: CGRect(x: layout.textX, y: y, width: width - layout.textX, height: layout.rowHeight))
+                var code = text
+                while code.last == " " { code.removeLast() }
+                guard !code.isEmpty else {
+                    #expect(drawn == nil, "nothing to draw in line \(row)")
+                    continue
+                }
+                let box = try #require(drawn, "line \(row), row \(r) is not drawn")
+                let start = layout.textX + wide(code.prefix { $0 == " " }), end = layout.textX + wide(code)
+                #expect(box.minX > start - advance / 2 && box.minX < start + advance, "line \(row), row \(r)")
+                #expect(box.maxX > end - advance && box.maxX < min(end + advance / 2, width - 0.5), "line \(row), row \(r)")
+                if row == 2 { #expect(box.minY > y + 0.4 && box.maxY < y + layout.rowHeight - 0.4, "neither head nor tail is cut") }
+            }
+            let left = CGRect(x: 0, y: top, width: layout.gutter, height: layout.rowHeight)
+            let mark = CGRect(x: layout.markX, y: top, width: layout.textX - layout.markX, height: layout.rowHeight)
+            #expect((ink.box(in: left) != nil) == (row > 0) && (ink.box(in: mark) != nil) == (row > 0), "a number and a mark, but for a header")
         }
+    }
+
+    /// Too narrow for the fewest columns: the rows keep them, and the cell's edge cuts what is over.
+    @Test func aWindowTooNarrowCutsItsRowsAtTheEdge() async throws {
+        let (table, window) = try await shown(DiffLayoutTests.added([String(repeating: "x", count: 20)]), size: CGSize(width: 60, height: 300))
+        defer { window.isHidden = true }
+        let layout = try #require(table.layout), cell = try #require(table.table.cellForRow(at: IndexPath(row: 1, section: 0)))
+        #expect(layout.rows(of: 1).map(\.count) == [8, 8, 4])
+        #expect(strips(in: cell).allSatisfy { $0.frame.maxX <= 60 })
+        let ink = try Ink(cell)
+        let boxes = try (0..<3).map { r in
+            try #require(ink.box(in: CGRect(x: layout.textX, y: CGFloat(r) * layout.rowHeight, width: 60 - layout.textX, height: layout.rowHeight)))
+        }
+        #expect(boxes[0].maxX > 60 - DiffLayout.advance(RexFont.ui(12)) && boxes[0].maxX == boxes[1].maxX)
     }
 
     @Test func aCommentShowsUnderItsLineAndTheCodeStays() async throws {
