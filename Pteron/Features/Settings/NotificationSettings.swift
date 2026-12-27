@@ -143,11 +143,18 @@ struct NotificationSettingsSection: View {
             // An install's details are its own sheet, with the installer's output.
             guard !push.showSetupDetails(for: row.id) else { return }
             Task { sheet = .details(name: row.name, rows: await push.details(for: row.id)?.rows() ?? []) }
+        case .agentAccess: confirmAccess(row)
         case .remove:
             Task {
                 let copy = await push.removeConfirm(for: row.id)
                 confirm = Pending(copy: copy, destructive: true) { push.removeHelper(from: row.id) }
             }
+        }
+    }
+
+    private func confirmAccess(_ row: ComputerRow, failed: Bool = false) {
+        confirm = Pending(copy: NotificationCopy.agentAccess(name: row.name, failed: failed), destructive: !failed) {
+            Task { if await !model.push.revokeAnswers(row.id) { confirmAccess(row, failed: true) } }
         }
     }
 

@@ -264,7 +264,7 @@ private struct DiffView: UIViewRepresentable {
 }
 
 /// A title with a quieter line under it.
-private struct SheetTitle: View {
+struct SheetTitle: View {
     let title: String
     let detail: String
     let theme: TermTheme
@@ -300,7 +300,7 @@ private struct ProblemLine: View {
 }
 
 /// An answer that comes at once shows no spinner.
-private struct SlowSpinner: View {
+struct SlowSpinner: View {
     @State private var slow = false
 
     var body: some View {

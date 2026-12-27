@@ -583,6 +583,8 @@ final class AppModel {
     @ObservationIgnored let results: SeenResults
     /// What a row of each machine's ports list does: open, copy its link, show its pane, stop.
     @ObservationIgnored private(set) lazy var ports = PortActions(model: self)
+    /// An agent's last answer, in a sheet (docs/last-answer.md).
+    @ObservationIgnored private(set) lazy var answers = LastAnswers(app: self)
     /// Links that programs in a pane ask to open, each a short notice with Open.
     @ObservationIgnored private(set) lazy var links = makeLinks()
     /// The sample computer's world, one for as long as the sample is in the app

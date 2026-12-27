@@ -123,6 +123,7 @@ struct RootView: View {
             #if DEBUG
             .modifier(PortsSheetAtLaunch())
             .modifier(NewTaskAtLaunch())
+            .modifier(LastAnswerAtLaunch())
             #endif
             .helperSetupCover(model: model)
             .pairingCover(isPresented: Binding(get: { model.showPairing }, set: { model.showPairing = $0 }), model: model) {
