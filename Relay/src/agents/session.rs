@@ -114,11 +114,15 @@ pub struct Session {
     pub id: String,
     /// The folder of its file, for an agent that says so itself (Qwen Code).
     folder: Option<PathBuf>,
+    /// The agent's own note named it, and not Rex. One that goes from one to the other during a
+    /// turn is not the same.
+    pub noted: bool,
 }
 
 impl Session {
+    /// One that Rex named.
     pub fn new(id: String) -> Session {
-        Session { id, folder: None }
+        Session { id, folder: None, noted: false }
     }
 }
 
@@ -285,7 +289,7 @@ pub fn claimed(root: &Path, process: &Running) -> Option<Session> {
     let note = small(&below(root, "sessions").ok()??.join(format!("{}.json", process.pid))).ok()??;
     let start = process.birth.mark.rsplit_once(':')?.1;
     let id = note.str("sessionId").filter(|id| is_uuid(id))?;
-    (OS == Os::Linux && note.int("pid") == Some(process.pid.into()) && note.str("procStart") == Some(start)).then(|| Session::new(id.into()))
+    (OS == Os::Linux && note.int("pid") == Some(process.pid.into()) && note.str("procStart") == Some(start)).then(|| Session { noted: true, ..Session::new(id.into()) })
 }
 
 /// The session Qwen Code's process has open, by the file `<id>.runtime.json` it keeps for other
@@ -305,7 +309,7 @@ pub fn noted(root: &Path, process: &Running, mut search: Search) -> Option<Sessi
             // One without the start may be an earlier process's as well as this one's.
             if note.int("pid") == Some(process.pid.into()) && note.str("proc_start").is_none_or(|start| start == process.birth.mark) {
                 let known = note.int("schema_version") == Some(1) && note.str("proc_start").is_some() && note.str("session_id") == Some(&id) && is_uuid(&id);
-                found.push(known.then(|| Session { id, folder: Some(folder.clone()) })?);
+                found.push(known.then(|| Session { id, folder: Some(folder.clone()), noted: true })?);
             }
         }
     }

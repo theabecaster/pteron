@@ -116,8 +116,9 @@ impl Tail {
             if is_request || CLAUDE_NOTES.contains(&kind) {
                 // Rows of the conversation, a helper's, or a session taken back to an earlier turn.
                 let foreign = ["uuid", "parentUuid", "agentId", "isSidechain", "explicit", "rewound"].iter().any(|k| row.get(k).is_some());
+                let anothers = is_request && row.get("sessionId").is_some_and(|s| s.as_str() != Some(session));
                 // A request's row may hold a message that was sent.
-                if foreign || (!is_request && row.get("message").is_some()) {
+                if foreign || anothers || (!is_request && row.get("message").is_some()) {
                     return None;
                 }
                 continue;
@@ -381,6 +382,7 @@ pub mod tests {
                     // A hook that sends the agent on.
                     vec![claude_tells("attachment", 20.0, json!({"attachment": {"type": "hook_blocking_error", "hookEvent": "Stop"}}))],
                     vec![json!({"type": "api-request", "sessionId": "x", "agentId": "h"})],
+                    vec![json!({"type": "api-request", "sessionId": "another"})],
                     vec![json!({"type": "last-prompt", "sessionId": "x", "message": {}})],
                     vec![json!({"type": "user", "message": {"role": "user", "content": "no id"}})],
                 ]

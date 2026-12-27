@@ -8757,6 +8757,16 @@ mod tests {
             *self.rex.resumes.lock().unwrap() = vec![record];
         }
 
+        /// The session that the agent's own note says it has open; None: there is no note.
+        fn notes(&self, id: Option<&str>) {
+            let path = self.dir.join("home/.claude/sessions/4242.json");
+            let Some(id) = id else { return std::fs::remove_file(path).unwrap() };
+            let mut note = agents::recorded("claude")["note"].clone();
+            (note["pid"], note["sessionId"]) = (json!(4242), json!(id));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, note.to_string()).unwrap();
+        }
+
         /// Claude Code's status record as a real one was, but for these.
         fn record(pid: u32, state: &str, at: f64) -> Value {
             let mut record = agents::recorded("claude")["status"].clone();
@@ -8840,6 +8850,18 @@ mod tests {
             let alex = app("a1b2c3d4", Some(ALEX));
             let reply = self.r.act(&self.r.servers[0], "last_answer", &self.asks(ended, &alex, &self.key), &alex).await.0;
             reply.map_or_else(|e| e["code"].as_str().unwrap().into(), |v| v["text"].as_str().unwrap().into())
+        }
+
+        /// The answer of a turn that ends now, where `what` happens while it is read. The file is
+        /// read a second after the end.
+        async fn answer_during(&self, what: &dyn Fn()) -> String {
+            let t = self.turn("An answer").await;
+            let (answer, _) = tokio::join!(self.answer(t), async {
+                a_moment().await;
+                assert_eq!(self.answer(t).await, "busy");
+                what();
+            });
+            answer
         }
 
         async fn end(self) {
@@ -9136,18 +9158,11 @@ mod tests {
     async fn what_changes_while_an_answer_is_read_ends_it() {
         let d = Desk::new("during").await;
         d.allowed().await;
-        // The end is now, so the file is read a second later.
-        let during = async |what: &dyn Fn()| {
-            let t = d.turn("An answer").await;
-            let (answer, _) = tokio::join!(d.answer(t), async {
-                a_moment().await;
-                assert_eq!(d.answer(t).await, "busy");
-                what();
-            });
-            answer
-        };
+        let during = async |what: &dyn Fn()| d.answer_during(what).await;
         assert_eq!(during(&|| {}).await, "An answer");
         assert_eq!(during(&|| d.resumes(Desk::OTHER)).await, "not_available");
+        d.resumes(Desk::SESSION);
+        assert_eq!(during(&|| d.rex.resumes.lock().unwrap().clear()).await, "not_available");
         d.resumes(Desk::SESSION);
         assert_eq!(during(&|| d.rex.tell("block:1", d.status("working", now()))).await, "not_available");
         assert_eq!(during(&|| d.r.agents.turns.lock().unwrap().lost(&d.r.servers[0].key())).await, "not_available");
@@ -9162,6 +9177,41 @@ mod tests {
         assert_eq!(d.answer(now()).await, "not_allowed");
         d.allowed().await;
         assert_eq!(during(&|| assert!(d.r.store().allow("a1b2c3d4", None).unwrap())).await, "not_allowed");
+        d.end().await;
+    }
+
+    /// Claude Code without Rex's hook: there is no resume record.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn claudes_own_note_gives_an_answer_on_linux_while_it_alone_names_the_session() {
+        let d = Desk::new("note").await;
+        d.born(4242, &format!("boot:{}", agents::recorded("claude")["note"]["procStart"].as_str().unwrap()));
+        let untold = || d.rex.resumes.lock().unwrap().clear();
+        untold();
+        d.notes(Some(Desk::SESSION));
+        d.allowed().await;
+        let t = d.turn("An answer").await;
+        if !cfg!(target_os = "linux") {
+            assert_eq!(d.answer(t).await, "not_available");
+            return d.end().await;
+        }
+        assert_eq!(d.answer(t).await, "An answer");
+        assert_eq!(d.answer_during(&|| {}).await, "An answer");
+        assert_eq!(d.answer_during(&|| d.notes(None)).await, "not_available");
+        d.notes(Some(Desk::SESSION));
+        d.wrote_to(&d.other_file(), "Another session's");
+        assert_eq!(d.answer_during(&|| d.notes(Some(Desk::OTHER))).await, "not_available");
+        d.notes(Some(Desk::SESSION));
+
+        // Rex and the note name the same session, but not the same one of them all the time.
+        let told = || d.resumes(Desk::SESSION);
+        assert_eq!(d.answer_during(&told).await, "not_available");
+        assert_eq!(d.answer_during(&|| {}).await, "An answer", "Rex names it");
+        assert_eq!(d.answer_during(&untold).await, "not_available");
+        let t = d.turn_with(told).await;
+        assert_eq!(d.answer(t).await, "not_available");
+        let t = d.turn_with(untold).await;
+        assert_eq!(d.answer(t).await, "not_available");
         d.end().await;
     }
 

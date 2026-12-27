@@ -1997,9 +1997,9 @@ its end, `revoke_agents` or another phone's `forget` that comes while Beacon loo
   `<session>.runtime.json`, and on Linux Claude Code's `~/.claude/sessions/<pid>.json` where Rex has
   no record of that process.
 - The process (its id and its start as the system keeps it), its session and the session's file are
-  taken down when the turn begins. They are the same when it ends, and before
-  and after the file is read. The file may be missing when the turn begins: an agent makes it with
-  the first message.
+  taken down when the turn begins. They are the same when it ends, and before and after the file is
+  read. So is what names the session: Rex's record or the note. The file may be missing when the turn
+  begins: an agent makes it with the first message.
 - The process started before the turn began, by more than the system's resolution of such times.
 - The turn began after this phone was allowed. That time is kept in memory only: after Beacon starts,
   or reads `devices.json` again because `forget` changed it or a write failed, it is that moment.

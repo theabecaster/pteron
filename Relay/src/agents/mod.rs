@@ -403,11 +403,12 @@ impl Pane {
         self.agent == Agent::Qwen || (self.agent == Agent::Claude && !session::is_told_of(&self.resumes, self.pid))
     }
 
-    /// Whether this is the agent `before` was, with the session of `seen` open. What an agent's own
-    /// note says was looked at again where the file was read.
+    /// Whether this is the agent `before` was, with the session of `seen` open, by what named that:
+    /// Rex, or the agent's own note while Rex still says nothing. The note was looked at again where
+    /// the file was read.
     fn is_still(&self, before: &Pane, seen: &Seen) -> bool {
-        (self.agent, self.pid, &self.owner, self.child) == (before.agent, before.pid, &before.owner, before.child)
-            && (self.names_its_own() || self.resumed().as_ref() == Some(&seen.session.id))
+        let named = if seen.session.noted { self.names_its_own() } else { self.resumed().as_ref() == Some(&seen.session.id) };
+        named && (self.agent, self.pid, &self.owner, self.child) == (before.agent, before.pid, &before.owner, before.child)
     }
 
     /// What there is of the agent now. None when any of it can't be told for certain.
