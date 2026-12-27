@@ -21,7 +21,8 @@ where an entry says otherwise; `-autoOpen` and `-sizing` also work in the benchm
   open at that tab (`-sample web-app/filters`, `-sample web-app/dev`, `-sample api`; with no tab,
   the session's first). Safe: it connects to nothing real. It counts as a test launch (no
   first-run guide, no remembered tab is opened or saved) and starts no push, but it is not one
-  for the widgets: the snapshot is written, so widget and watch screenshots can use it.
+  for the widgets: the snapshot is written, so widget and watch screenshots can use it. The saved
+  drafts, recent messages and results seen are neither read nor written.
 - `-openLinks YES`: when a program asks to open a link ([terminal.md](terminal.md), Links a program
   opens), Open is tapped a second after it may be. The log says `LINK_OPEN <host> <opened>`. Use
   it with `-autoOpen zz-…` and a `rex open` of your own in that session.
@@ -308,7 +309,8 @@ Most of these type into, resize or act on the pane on screen: run those only wit
   `send:<Mac path>|<Mac path>`, `sendAsIs:…`, `sendTree:<Mac path>|…` (files and folders where
   they are, as the Files picker gives them where the computer takes folders), `paste:<image path>`,
   `open:<text>`, `cancel`, `tapNotice` (the notice's button, Cancel or Try Again, wherever it
-  draws), `wait:<s>`. The files land on the pane's computer and their paths are typed.
+  draws), `composeMenu`, `messages`, `pickMessage` (Compose's + and Recent Messages; Compose is
+  opened by `-keyboardTest compose`), `wait:<s>`. The files land on the pane's computer and their paths are typed.
   - The file browser: `browse`, `insert`, `browseAt:<path>` open it; then `go:<path>`,
     `enter:<name>`, `up`, `filter:<text>`, `hidden`, `tap:<name>`, `insertPath:<name>`,
     `insertHere`, `share:<name>`, `save:<name>`, `shareFolder:<name>`, `saveFolder:<name>`,
@@ -318,6 +320,8 @@ Most of these type into, resize or act on the pane on screen: run those only wit
     lacks `list_dir`, `upload_begin` or `download_begin`.
   - The browser lists the folder the session's shell is in, and inserts type into that shell:
     start the `zz-` session in a folder made for the test (`rex new zz-test -c <folder>`).
+- `-recentMessages YES`: made-up messages in Recent Messages, in a test launch (`-sample`,
+  `-autoOpen`), which otherwise lists none.
 - `-filesListDelay <seconds>`: every listing of the file browser waits that long first, to see it
   while it loads.
 - `-shareTest '<step>;<step>…'`: drive sharing in the active pane once it is live

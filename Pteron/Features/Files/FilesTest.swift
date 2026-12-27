@@ -8,6 +8,8 @@ import RexKit
 ///
 /// - `keyboard`: show the software keyboard and its key bar, even with a hardware keyboard.
 /// - `menu`: open the attach menu. `reveal`: scroll the key bar to the attach key.
+/// - `composeMenu`: open the menu of Compose's +. `messages`: open Recent Messages; `pickMessage`
+///   takes its first one.
 /// - `send:<path>|<path>`: send these files (paths on the Mac running the simulator) as one batch,
 ///   prepared as Photos prepares them. `sendAsIs:` sends them untouched, as Files does.
 /// - `sendTree:<path>|<path>`: send these files and folders where they are, as the Files picker
@@ -59,6 +61,15 @@ enum FilesTest {
             host.focusKeyboard()
         case "menu", "reveal":
             host.openAttachMenu(open: verb == "menu")
+        case "composeMenu":
+            host.keyBar.compose.openAttachMenu()
+        case "messages":
+            host.showRecentMessages()
+        case "pickMessage":
+            var top = host.window?.rootViewController
+            while let next = top?.presentedViewController { top = next }
+            guard let list = (top as? RecentMessagesScreen)?.rootView, let first = list.messages.log.kept.first else { return }
+            list.pick(first.text)
         case "send", "sendAsIs":
             let asIs = verb == "sendAsIs"
             let files = arg.split(separator: "|").compactMap { path -> ImagePrep.Result? in

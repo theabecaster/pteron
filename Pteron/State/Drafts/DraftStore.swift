@@ -162,12 +162,14 @@ actor DraftStore {
 
     private nonisolated func mark(_ id: UUID) -> URL { folder.appendingPathComponent(Self.markPrefix + id.uuidString) }
 
-    /// The drafts' folder, protected and left out of backups with all that is in it.
+    /// The drafts' folder, protected and left out of backups with all that is in it. Asked before
+    /// each write of text or files: one that is there may have been made without the second.
     static func make(_ folder: URL) throws {
-        guard !FileManager.default.fileExists(atPath: folder.path) else { return }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                                 attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
         var url = folder
+        url.removeAllCachedResourceValues()
+        guard try url.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup != true else { return }
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try url.setResourceValues(values)

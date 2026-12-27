@@ -278,6 +278,17 @@ the slots (`ComposeSlots`, one per pane) and is the one way for anything but typ
   when the computer's sessions and all their panes were read on this connection and there is at
   least one session: an empty or partial list deletes nothing (`ComposeSlots.keep`). A pane found in
   another session takes its draft along.
+- **Recent Messages** (`RecentMessages`, `MessageStore`) is `messages.json` beside `drafts.json`, with
+  the same protection and out of backups the same way. It is written whole after each change, read
+  when the drafts are, and never written over while it can't be read. One from a newer app, or larger
+  than any this app writes, stays as it is, and nothing is listed then. A damaged one, or one whose
+  counts, sizes or ids can't be this app's, is moved aside and goes 7 days later. An empty list leaves no file. What is too old
+  goes at each return to the app, and a removed computer takes the recent messages sent to it
+  along; a kept one stays until the person deletes it. A write that fails is said once and tried
+  again at the next change or return. Nothing of it is logged. The sample computer's messages are
+  not listed.
+- **Test launches** (`LaunchFiles`) neither read nor write the drafts, the recent messages or the
+  results seen, `-sample` among them, which does write the widgets' snapshot.
 
 ## Offline
 
