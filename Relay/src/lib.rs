@@ -3,6 +3,7 @@
 //! (src/main.rs, and Windows's background run in src/bin) call `main` and `background` here.
 
 mod auth;
+mod awake;
 mod brand;
 mod changes;
 mod config;
@@ -17,6 +18,7 @@ mod idle;
 #[cfg(any(target_os = "macos", test))]
 mod label;
 mod legacy;
+mod load;
 #[cfg(any(windows, test))]
 mod logon;
 mod net;
