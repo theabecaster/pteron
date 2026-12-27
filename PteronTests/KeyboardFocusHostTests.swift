@@ -40,6 +40,13 @@ final class KeyboardFocusHostTests: XCTestCase {
         }
     }
 
+    /// The same, then up to five seconds more for the keyboard to be where it belongs: on a slow
+    /// simulator it takes longer than a few turns.
+    private func settle(until done: @autoclosure () -> Bool) async {
+        await settle()
+        for _ in 0..<100 where !done() { try? await Task.sleep(for: .milliseconds(50)) }
+    }
+
     /// Blocks the main thread for longer than a pane may claim the keyboard it had (a second).
     private func stall() { Thread.sleep(forTimeInterval: 1.1) }
 
@@ -53,7 +60,7 @@ final class KeyboardFocusHostTests: XCTestCase {
         // B showed as active but the keys still went to A.
         let a = makeHost(), b = makeHost()
         b.isActive = true
-        await settle()
+        await settle(until: b.term.isFirstResponder)
         try XCTSkipUnless(b.term.isFirstResponder, "the test host gave no first responder")
         b.hideKeyboard()
         XCTAssertTrue(b.userHidKeyboard)
@@ -62,13 +69,13 @@ final class KeyboardFocusHostTests: XCTestCase {
         XCTAssertEqual(a.tap(at: CGPoint(x: 2, y: 2), shift: false, keyboardUp: false, hadSelection: false), .focus(clearsSelection: false))
         b.isActive = false
         a.isActive = true
-        await settle()
+        await settle(until: holders([a, b]) == [0])
         XCTAssertEqual(holders([a, b]), [0])
 
         // The shortcut makes B active again.
         a.isActive = false
         b.isActive = true
-        await settle()
+        await settle(until: holders([a, b]) == [1])
         XCTAssertEqual(holders([a, b]), [1], "the keyboard follows the active pane, hidden there or not")
         // And the software keyboard stays hidden on B: no key bar, an empty input view.
         XCTAssertTrue(b.keyboardQuiet)
@@ -88,7 +95,7 @@ final class KeyboardFocusHostTests: XCTestCase {
     func testAtMostOneTerminalHoldsTheKeyboardAndItIsTheActivePanes() async throws {
         let hosts = [makeHost(), makeHost(), makeHost()]
         hosts[0].isActive = true
-        await settle()
+        await settle(until: hosts[0].term.isFirstResponder)
         try XCTSkipUnless(hosts[0].term.isFirstResponder, "the test host gave no first responder")
         // Every order SwiftUI may apply a pane switch in: the old pane first, or the new one.
         let switches: [(from: Int, to: Int, oldFirst: Bool)] = [(0, 1, true), (1, 2, false), (2, 0, true), (0, 2, false), (2, 1, true)]
@@ -100,7 +107,7 @@ final class KeyboardFocusHostTests: XCTestCase {
                 hosts[s.to].isActive = true
                 hosts[s.from].isActive = false
             }
-            await settle()
+            await settle(until: holders(hosts) == [s.to])
             XCTAssertEqual(holders(hosts), [s.to], "\(s)")
         }
     }
@@ -108,7 +115,7 @@ final class KeyboardFocusHostTests: XCTestCase {
     func testAPaneThatStopsBeingActiveGivesTheKeyboardUpEvenWhenNoPaneTakesIt() async throws {
         let a = makeHost(), b = makeHost()
         a.isActive = true
-        await settle()
+        await settle(until: a.term.isFirstResponder)
         try XCTSkipUnless(a.term.isFirstResponder, "the test host gave no first responder")
         // B becomes active while it is off screen (its tab isn't shown): it can't take the keyboard.
         b.removeFromSuperview()
@@ -121,7 +128,7 @@ final class KeyboardFocusHostTests: XCTestCase {
     func testTheHideKeyWithAHardwareKeyboardKeepsTheKeysAndHidesTheBar() async throws {
         let a = makeHost()
         a.isActive = true
-        await settle()
+        await settle(until: a.term.isFirstResponder)
         try XCTSkipUnless(a.term.isFirstResponder, "the test host gave no first responder")
         XCTAssertNotNil(a.term.inputAccessoryView)
         a.hideKeyboard()
@@ -132,7 +139,7 @@ final class KeyboardFocusHostTests: XCTestCase {
         // Whatever frees the keyboard later (the app active again, a keyboard connecting) never
         // brings the software keyboard back.
         NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
-        await settle()
+        await settle(until: a.term.isFirstResponder)
         XCTAssertTrue(a.keyboardQuiet)
         XCTAssertTrue(a.term.isFirstResponder)
     }
@@ -152,7 +159,7 @@ final class KeyboardFocusHostTests: XCTestCase {
         // A hardware keyboard connects: its keys go to the active pane, and still nothing shows.
         hardware = true
         NotificationCenter.default.post(name: .GCKeyboardDidConnect, object: nil)
-        await settle()
+        await settle(until: a.term.isFirstResponder)
         XCTAssertTrue(a.term.isFirstResponder)
         XCTAssertTrue(a.keyboardQuiet)
         XCTAssertNil(a.term.inputAccessoryView)
@@ -173,7 +180,7 @@ final class KeyboardFocusHostTests: XCTestCase {
 
         // The cover goes: the pane has the keyboard again, without a hardware keyboard too.
         a.coverChanged(covered: false)
-        await settle()
+        await settle(until: a.term.isFirstResponder)
         XCTAssertTrue(a.term.isFirstResponder)
 
         // A pane that had no keyboard takes none when a cover goes.
@@ -201,7 +208,7 @@ final class KeyboardFocusHostTests: XCTestCase {
         await settle()
         XCTAssertFalse(a.term.isFirstResponder, "the drawer still covers the pane")
         a.setUnderDrawer(false)
-        await settle()
+        await settle(until: a.keyboardUp)
         XCTAssertTrue(a.keyboardUp)
 
         // Another tab was picked: down, and a later cover doesn't raise it.
@@ -228,14 +235,16 @@ final class KeyboardFocusHostTests: XCTestCase {
         let a = makeHost()
         a.isActive = true
         a.focusKeyboard()
+        // Compose takes the keyboard only once the key bar is in the keyboard's window.
+        await settle(until: a.keyBar.window != nil)
         a.openCompose()
-        await settle()
+        await settle(until: a.composeHoldsKeyboard)
         try XCTSkipUnless(a.composeHoldsKeyboard, "the test host gave compose no keyboard")
         a.keyBar.compose.field.text = "half a mess"
         a.setUnderDrawer(true)
         XCTAssertFalse(a.composeHoldsKeyboard || a.term.isFirstResponder)
         a.setUnderDrawer(false)
-        await settle()
+        await settle(until: a.composeHoldsKeyboard)
         XCTAssertTrue(a.composeHoldsKeyboard)
         XCTAssertEqual(a.keyBar.compose.field.text, "half a mess")
     }
@@ -246,8 +255,10 @@ final class KeyboardFocusHostTests: XCTestCase {
         let a = makeHost()
         a.isActive = true
         a.focusKeyboard()
+        // Compose takes the keyboard only once the key bar is in the keyboard's window.
+        await settle(until: a.keyBar.window != nil)
         a.openCompose()
-        await settle()
+        await settle(until: a.composeHoldsKeyboard)
         try XCTSkipUnless(a.composeHoldsKeyboard, "the test host gave compose no keyboard")
         a.keyBar.compose.field.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0))
         a.setUnderDrawer(true)
@@ -279,7 +290,7 @@ final class KeyboardFocusHostTests: XCTestCase {
             XCTAssertFalse(a.isFrontPane)
             // Close: the pane has its keyboard again.
             a.setUnderGuide(false)
-            await settle()
+            await settle(until: a.term.isFirstResponder)
             XCTAssertTrue(a.term.isFirstResponder)
             a.isActive = false
             a.removeFromSuperview()
@@ -298,7 +309,7 @@ final class KeyboardFocusHostTests: XCTestCase {
         XCTAssertFalse(a.term.isFirstResponder)
         a.coverChanged(covered: false)
         stall()
-        await settle()
+        await settle(until: a.term.isFirstResponder)
         XCTAssertTrue(a.term.isFirstResponder)
         XCTAssertFalse(a.keyboardQuiet)
 
@@ -324,7 +335,7 @@ final class KeyboardFocusHostTests: XCTestCase {
         XCTAssertFalse(a.term.isFirstResponder)
         a.setUnderDrawer(false)
         stall()
-        await settle()
+        await settle(until: a.term.isFirstResponder)
         XCTAssertTrue(a.term.isFirstResponder)
 
         a.setUnderDrawer(true)
@@ -340,7 +351,7 @@ final class KeyboardFocusHostTests: XCTestCase {
     func testTheTintDimmingOfASheetIsWhatCoversAPane() async throws {
         let a = makeHost()
         a.isActive = true
-        await settle()
+        await settle(until: a.term.isFirstResponder)
         try XCTSkipUnless(a.term.isFirstResponder, "the test host gave no first responder")
         // What UIKit does to the views under a presentation.
         let root = try XCTUnwrap(window.rootViewController?.view)
@@ -348,7 +359,7 @@ final class KeyboardFocusHostTests: XCTestCase {
         XCTAssertEqual(a.tintAdjustmentMode, .dimmed)
         XCTAssertFalse(a.term.isFirstResponder)
         root.tintAdjustmentMode = .automatic
-        await settle()
+        await settle(until: a.term.isFirstResponder)
         XCTAssertTrue(a.term.isFirstResponder)
     }
 }
