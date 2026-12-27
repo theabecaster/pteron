@@ -96,7 +96,7 @@ struct NewTaskSheet: View {
     /// Where on the computer, and which agent.
     @ViewBuilder private func place(_ theme: TermTheme) -> some View {
         NewTaskChoice(title: "Folder", value: task.folder.map(task.label) ?? (task.findingFolder ? "Finding…" : "Choose"),
-                      theme: theme) {
+                      isPath: true, theme: theme) {
             ForEach(task.folders, id: \.self) { path in
                 pick(task.label(.path(path)), chosen: task.folder == .path(path)) { task.choose(.path(path)) }
             }
@@ -128,19 +128,28 @@ struct NewTaskSheet: View {
 private struct NewTaskChoice<Items: View>: View {
     let title: String
     let value: String
+    /// A long path keeps its end, which tells folders apart. A name keeps its start.
+    var isPath = false
     let theme: TermTheme
+    @Environment(\.dynamicTypeSize) private var textSize
     @ViewBuilder let items: () -> Items
 
     var body: some View {
         Menu(content: items) {
             HStack(spacing: 8) {
-                Text(title).foregroundStyle(theme.fg)
-                Spacer(minLength: 12)
-                // A long path keeps its end, which tells folders apart.
-                Text(verbatim: value)
-                    .foregroundStyle(theme.chrome.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.head)
+                // With large text the value is under the title, as the system puts it in the other rows.
+                let large = textSize.isAccessibilitySize
+                let row = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(spacing: 8))
+                row {
+                    Text(title).foregroundStyle(theme.fg)
+                    if !large { Spacer(minLength: 12) }
+                    Text(verbatim: value)
+                        .foregroundStyle(theme.chrome.secondary)
+                        .lineLimit(large && !isPath ? nil : 1)
+                        .truncationMode(isPath ? .head : .tail)
+                        .multilineTextAlignment(.leading)
+                }
+                if large { Spacer(minLength: 0) }
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.caption)
                     .foregroundStyle(theme.chrome.tertiary)
