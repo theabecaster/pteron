@@ -918,6 +918,7 @@ impl Relay {
                 let (relay, srv) = (self.clone(), s.clone());
                 tokio::spawn(async move { relay.perform(&srv, p).await });
             }
+            Some("event_dropped") => self.missed(s),
             Some("session_event") => {
                 if let (Some(sid), Some(inner)) = (p.str("session_id"), p.obj("event")) {
                     self.handle_session_event(s, sid, inner);
@@ -927,9 +928,18 @@ impl Relay {
         }
     }
 
+    /// Rex left out an event that was too large to send: from revision 19 it says so and stays,
+    /// where it ended the connection before. What was in it isn't known, a question perhaps, so
+    /// Beacon connects again and reads everything, as it did then.
+    fn missed(&self, s: &Server) {
+        info!("[{}] an event was too large to send; connecting again", s.host());
+        s.conn.close(CloseCode::Away);
+    }
+
     fn handle_session_event(self: &Arc<Self>, s: &Arc<Server>, sid: &str, ev: &Value) {
         let p = ev.obj("payload").cloned().unwrap_or(Value::Null);
         match ev.str("type") {
+            Some("event_dropped") => self.missed(s),
             Some("session_view_changed") => {
                 if let Some(r) = p.int("revision") {
                     let mut st = s.st.lock().unwrap();
@@ -6359,7 +6369,8 @@ mod tests {
         resumes: Mutex<Vec<Value>>,
         out: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Value>>>,
         connections: std::sync::atomic::AtomicUsize,
-        /// The newest API revision it knows. A test that changes it ends the connection too.
+        /// The newest API revision it knows, or below 0 for a Rex that names none. A test that
+        /// changes it ends the connection too.
         knows: std::sync::atomic::AtomicI64,
         /// Every method that was called.
         calls: Mutex<Vec<String>>,
@@ -6425,11 +6436,16 @@ mod tests {
                         if q.str("type") == Some("hello") {
                             let knows = self.knows.load(Ordering::SeqCst);
                             // No revision that both know: Rex closes with 1008.
-                            if q.int("api_min_revision").unwrap_or(0) > knows {
+                            if q.int("api_min_revision").unwrap_or(0) > knows.max(0) {
                                 return;
                             }
-                            revision = q.int("api_revision").unwrap_or(0).min(knows);
-                            json!({"type": "welcome", "api_revision": revision, "api_server_revision": knows, "client": {"id": "client:beacon"}, "limits": {"max_message_bytes": 100_000}})
+                            revision = q.int("api_revision").unwrap_or(0).min(knows.max(0));
+                            let mut welcome = json!({"type": "welcome", "client": {"id": "client:beacon"}, "limits": {"max_message_bytes": 100_000}});
+                            if knows >= 0 {
+                                welcome["api_revision"] = json!(revision);
+                                welcome["api_server_revision"] = json!(knows);
+                            }
+                            welcome
                         } else {
                             let method = q.str("method").unwrap();
                             self.calls.lock().unwrap().push(method.into());
@@ -6499,7 +6515,7 @@ mod tests {
                 "com.superlogical.terminal.program_resume_records" => 24,
                 _ => i64::MAX,
             };
-            if since > self.knows.load(Ordering::SeqCst) {
+            if since > self.knows.load(Ordering::SeqCst).max(0) {
                 return Some(json!({"code": "method_not_found", "message": format!("method not found: {method:?}"), "status": 404}));
             }
             (since > revision).then(|| json!({"code": "revision_too_low", "message": format!("method {method:?} needs API revision {since}, but this connection uses revision {revision}"), "status": 400}))
@@ -7273,6 +7289,26 @@ mod tests {
         assert_eq!(went, [at_home("block:1", &one), at_home("block:2", &two)]);
         stopped(r).await;
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The question itself was in an event too large to send, told for the server or for a session.
+    #[tokio::test]
+    async fn a_question_in_an_event_that_was_dropped_is_still_told() {
+        let dropped = json!({"type": "event_dropped", "payload": {"event_type": "block_event", "block_id": "block:1", "size_bytes": 200_000}});
+        for event in [dropped.clone(), json!({"type": "session_event", "payload": {"session_id": "session:1", "event": dropped}})] {
+            let dir = temp("dropped");
+            let (base, seen) = serve(vec![canned(200, "{}")]).await;
+            let (rex, at) = FakeRex::start().await;
+            let r = beacon(&dir, &at, &base).await;
+            rex.set("block:1", "blocked", "Which database?");
+            rex.event(event);
+            assert_eq!(requests(&seen, 1).await, 1);
+            assert_eq!(rex.connections.load(Ordering::SeqCst), 2);
+            a_moment().await;
+            assert_eq!(sent(&seen), 1, "once");
+            stopped(r).await;
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[tokio::test]
@@ -8779,13 +8815,14 @@ mod tests {
             d.rex.is_replaced(knows);
             assert!(until(|| d.rex.connections.load(Ordering::SeqCst) > before && s.st.lock().unwrap().checked).await, "{knows}");
             s.st.lock().unwrap().client_id = Some("client:helper".into());
-            assert_eq!(s.conn.revision(), knows.min(rex::API_REVISION));
+            assert_eq!(s.conn.revision(), knows.clamp(0, rex::API_REVISION));
         };
         let t = d.turn("The first").await;
         assert_eq!((d.answer(t).await.as_str(), status().await), ("The first", json!({"allowed": ["answers"], "answers": agents::supported(24)})));
 
-        // 23 knows no resume records, and the oldest knows what Beacon asked for before them.
-        for older in [23, 14] {
+        // 23 knows no resume records, 14 is what Beacon asked for before them, and the last names
+        // no revision at all.
+        for older in [23, 14, -1] {
             replaced(older).await;
             assert_eq!(status().await, json!({"allowed": ["answers"], "answers": agents::supported(older)}));
             assert!(!status().await["answers"].as_array().unwrap().contains(&json!("claude")));

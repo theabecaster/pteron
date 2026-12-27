@@ -24,9 +24,9 @@ use tokio_tungstenite::WebSocketStream;
 /// know, so an older one is spoken to as before (`Conn::revision` says which it is), and no
 /// `api_min_revision` is sent: with one, a server below it would refuse the connection.
 ///
-/// 24 is what `program_resume_records` needs (`RESUME_RECORDS`). Nothing else that Beacon calls or
-/// hears changed between 14 and 24 (docs/rex-protocol.md, API revisions). Look again before
-/// raising it.
+/// 24 is what `program_resume_records` needs (`RESUME_RECORDS`). Of what Beacon calls or hears, one
+/// more thing changed between 14 and 24: an event too large to send is told as `event_dropped`,
+/// from 19 on (docs/rex-protocol.md, API revisions). Look again before raising it.
 pub const API_REVISION: i64 = 24;
 /// The revision that brought `com.superlogical.terminal.program_resume_records`.
 pub const RESUME_RECORDS: i64 = 24;
