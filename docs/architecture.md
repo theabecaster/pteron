@@ -204,6 +204,38 @@ empty. Only the benchmark's probe sets it as well.
     the same 15 minutes. Then iOS's own Auto-Lock runs.
   - Low Power Mode and leaving the app end it at once.
 
+## Drafts
+
+`State/Drafts` keeps what waits in the panes' Compose. `ComposeIntake`, owned by `AppModel`, holds
+the slots (`ComposeSlots`, one per pane) and is the one way for anything but typing to add to one
+(docs/terminal.md, Compose).
+
+- **On disk** (`DraftStore`): `Application Support/Drafts/drafts.json`, written whole, 0.5 s after
+  a change and as the app leaves the front, protected until the phone's first unlock and left out
+  of backups. It is read once, off the main thread, when the app first shows; what
+  `ComposeIntake.add` gets before that waits for it. A file that can't be read yet is tried again
+  at the next return and never written over; one from a newer app, or a damaged one, is moved
+  aside and goes after 30 days. Nothing of a draft is logged. Test launches and the sample
+  computer save nothing.
+- **A write that fails** (a full disk) is said once and tried again after 2, 10 and 60 s, then at
+  the next change or return to the app.
+- **Nothing is replaced.** Where two drafts meet (one read from disk and one typed before that, a
+  message that never left and what was typed since), the second waits behind the first and comes
+  back once the field is empty, one at a time.
+- **Sent once.** A message that waits to leave (behind other input, or for a connection) is still
+  a draft on disk. In the turn its first byte leaves, and before it does, `DraftStore.leaves`
+  makes an empty file named by the draft's id. This mark wins over `drafts.json`, which may be
+  half a second old: a launch that finds one never offers that draft again, and says that nobody
+  knows whether it was sent. It is made on the main thread, the one such access, because the
+  message may leave only over the screen that was just checked. If it can't be made,
+  `drafts.json` is deleted and written again without the message. The mark goes with the first
+  write after the message's fate is known.
+- **A draft goes** when it was sent, when its computer is removed, when its session is gone, or 30
+  days after its last change, from the file too at the next launch. A session counts as gone only
+  when the computer's sessions and all their panes were read on this connection and there is at
+  least one session: an empty or partial list deletes nothing (`ComposeSlots.keep`). A pane found in
+  another session takes its draft along.
+
 ## Offline
 
 - `RexControl` owns retries and reports each failure as a `ConnectionFailure` (error domain and

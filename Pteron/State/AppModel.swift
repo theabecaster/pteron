@@ -541,6 +541,8 @@ final class AppModel {
     @ObservationIgnored let forward = PortForward()
     /// The fs blocks folder transfers make, one per transfer (`TreeBlocks`).
     @ObservationIgnored let treeBlocks = TreeBlocks()
+    /// The panes' drafts, and the one way for anything but typing to add to them.
+    @ObservationIgnored let compose: ComposeIntake
     /// What a row of each machine's ports list does: open, copy its link, show its pane, stop.
     @ObservationIgnored private(set) lazy var ports = PortActions(model: self)
     /// Links that programs in a pane ask to open, each a short notice with Open.
@@ -568,6 +570,9 @@ final class AppModel {
         parts.wroteDemo = bridge.wroteDemo
         #endif
         self.glance = glance ?? GlanceWriter(mode: mode, parts: parts) { GlanceStore.shared() }
+        // The drafts of the app's own launches only, as the snapshot: a test launch must not
+        // touch what waits to be sent.
+        compose = ComposeIntake(store: mode == .live(only: nil) ? DraftStore(folder: DraftStore.standardFolder) : nil)
         // One fetcher for the release list: the installs use it, and so does the one check that
         // tells every computer's row which Beacon version is the latest.
         let fetcher = HelperReleaseFetcher.standard()
@@ -618,6 +623,10 @@ final class AppModel {
             if open { self?.probeTunnel() }
         }
         connectTidy()
+        compose.places = { [weak self] in
+            guard let self else { return nil }
+            return (Set(self.servers.map(\.id)), { id in self.server(id).flatMap(Self.draftPlace) })
+        }
         self.glance.source = { [weak self] in
             guard let self else { return [] }
             var only: String?
@@ -891,6 +900,7 @@ final class AppModel {
         NSLog("SCENE_VISIBLE servers=%d", servers.count)
         #endif
         startInTurns()
+        compose.load()
         #if DEBUG
         // `-glanceDemo <scenario>`: a made-up snapshot for the widgets, written once.
         Task { await glance.writeDemo() }
@@ -1308,6 +1318,14 @@ final class AppModel {
         byUser && old != new
     }
 
+    /// What a computer says about where its panes are, for their drafts; nil until its sessions
+    /// have been read on this connection.
+    private static func draftPlace(_ s: ServerConnection) -> ComposeSlots.Place? {
+        guard s.phase == .online, s.synced else { return nil }
+        let sessions = Set(s.sessions.map(\.id))
+        return .init(sessions: sessions, whole: sessions.isSubset(of: s.views.keys)) { s.session(holding: $0) }
+    }
+
     /// Back in the foreground: reconnect where needed and resync every server with its real state.
     func foregroundResumed() {
         let fromBackground = inBackground
@@ -1323,6 +1341,7 @@ final class AppModel {
         push.becameActive()
         glance.becameActive()
         tidy.becameActive()
+        compose.load()
         checkTunnel()
     }
 
@@ -1434,6 +1453,11 @@ final class AppModel {
         Task {
             await glance.flush()
             task?.end()
+        }
+        let drafts = BackgroundTask(name: "drafts") {}
+        Task {
+            await compose.flush()
+            drafts.end()
         }
     }
 

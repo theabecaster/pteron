@@ -180,6 +180,7 @@ extension GhosttyCore {
     /// (upstream: a hold may be ignored while the user selects).
     private func selectionChanged() {
         selectionDirty.store(true, ordering: .relaxed)
+        selectionSerial.wrappingAdd(1, ordering: .relaxed)
         onDirty?()
     }
 

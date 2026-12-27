@@ -197,21 +197,32 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private var fencesRaised = 0
 
     // Compose (TerminalHost+Compose.swift).
-    /// This pane's compose: open or not, and the draft. The pane's slot in `TerminalHostPool`,
-    /// so it outlives the host while the app runs; a host of its own where there is no pool.
-    var composeSlot = ComposeSlot() { didSet { applyComposeSlot() } }
+    /// This pane's compose: open or not, and the draft. The pane's slot in `ComposeSlots`, so it
+    /// outlives the host; one of its own where there is no pool.
+    var composeSlot = ComposeSlot() {
+        didSet {
+            guard composeSlot !== oldValue else { return }
+            composeSlot.shown = oldValue.shown
+            oldValue.shown = nil
+            applyComposeSlot()
+        }
+    }
     /// The agent or program in the pane and its folder, for compose's placeholder. Read when
     /// compose opens.
     var composeContext: (@MainActor () -> (agent: AgentKind?, program: String?, pwd: String?))?
     /// The terminal is taking the keyboard back from compose's field for a moment: it must not
     /// hand it straight back.
     var composeYielding = false
-    /// The message compose sent last, and when: put back in an empty field if the stream drops
-    /// input soon after (`composeInputDropped`).
-    var lastComposeSend: (text: String, at: CFTimeInterval)?
-    /// Writes a message: its bytes, then Return as a write of its own. Tests put their own here.
-    lazy var composeWrite: ([UInt8], [UInt8]) -> Void = { [weak self] bytes, then in
-        self?.stream.send(bytes, thenAlone: then)
+    /// Reply in the edit menu: hands a cleaned quote to the pane's draft and opens compose. Nil
+    /// where nothing can take it.
+    var onQuote: ((String) -> Void)?
+    /// Writes a message: its bytes, then Return as a write of its own, and says once that it
+    /// leaves and once what became of it. Tests put their own here.
+    lazy var composeWrite: ([UInt8], [UInt8], _ leaving: @escaping @MainActor () -> Void,
+                            _ ended: @escaping @MainActor (TerminalStream.Delivery) -> Void) -> Void = {
+        [weak self] bytes, then, leaving, ended in
+        guard let self else { return ended(.unsent) }
+        self.stream.send(bytes, thenAlone: then, leaving: leaving, ended: ended)
     }
     /// Counts what the user did to the pane (a tap, a long press, the hide key): a keyboard
     /// that waits for a click comes only if nothing else was done since.
@@ -631,7 +642,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     }
 
     /// Clears the selection and its handles.
-    private func clearSelection() {
+    func clearSelection() {
         term.clearSelectedRange()
         selectionUI.selectionCleared()
         updateJumpButton()
@@ -891,6 +902,12 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                 guard let self else { return }
                 if let s = self.term.selectedText, !s.isEmpty { UIPasteboard.general.string = s }
                 self.clearSelection()
+            })
+        }
+        // An agent's pane: answer what is selected. A shell has nobody to answer.
+        if term.hasActiveSelection, onQuote != nil, composeContext?().agent != nil {
+            items.append(UIAction(title: "Reply", image: UIImage(systemName: "arrowshape.turn.up.left")) { [weak self] _ in
+                self?.quoteSelection()
             })
         }
         // A selection that names a file: Open brings it from the pane's computer into Quick Look.
@@ -1396,7 +1413,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     }
 
     /// A tap on the pane: the keyboard comes up, also after the hide key.
-    private func showKeyboard() {
+    func showKeyboard() {
         userHidKeyboard = false
         // Compose's field already has it: the keyboard is up.
         guard !composeHoldsKeyboard else { return }

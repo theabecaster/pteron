@@ -74,7 +74,7 @@ struct PteronApp: App {
                 // Show nothing, so no real pane is ever opened.
                 Color.clear
             } else {
-                RootView(launchHold: model.launchHold)
+                RootView(launchHold: model.launchHold, composeSlots: model.compose.slots)
                     .launchTransition()
                     .agentToasts()
                     .environment(model)
