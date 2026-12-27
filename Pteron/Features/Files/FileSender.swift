@@ -63,8 +63,8 @@ final class FileSender {
 
     /// Sends `files` as one batch. Above `SendTarget.expensiveLimit` on an expensive network it asks
     /// first, over `view`. The copies are removed when the send ends, except after a failure that
-    /// offers Retry.
-    func send(_ files: [StagedFile], over view: UIView?) {
+    /// offers Retry. `onSent` is told once they are there, by a Retry too.
+    func send(_ files: [StagedFile], over view: UIView?, onSent: @escaping @MainActor () -> Void = {}) {
         guard !files.isEmpty else { return }
         guard !busy else {
             FileStaging.discard(files)
@@ -84,14 +84,14 @@ final class FileSender {
                                    message: "\(SendTarget.what(files.map(\.name))) for \(self.target()).",
                                    confirm: "Send") { yes in
                     if yes {
-                        self.start(files, over: view)
+                        self.start(files, over: view, onSent: onSent)
                     } else {
                         self.claimed = false
                         FileStaging.discard(files)
                     }
                 }
             } else {
-                self.start(files, over: view)
+                self.start(files, over: view, onSent: onSent)
             }
         }
     }
@@ -126,7 +126,7 @@ final class FileSender {
         cancelNote = nil
     }
 
-    private func start(_ files: [StagedFile], over view: UIView?) {
+    private func start(_ files: [StagedFile], over view: UIView?, onSent: @escaping @MainActor () -> Void) {
         guard uploader == nil else { return FileStaging.discard(files) }
         let names = files.map(\.name)
         let to = target()
@@ -160,12 +160,13 @@ final class FileSender {
                     self.progress(names, to: to, sent: sent, total: total, cancel: cancel)
                 })
                 FileStaging.discard(files)
+                onSent()
                 self.notice.show(SendTarget.done(names, to: to), style: .neutral)
                 UIAccessibility.post(notification: .announcement, argument: SendTarget.done(names, to: to))
             } catch let f as FileUploader.Failure {
-                self.failed(f, files: files, to: to, over: view)
+                self.failed(f, files: files, to: to, over: view, onSent: onSent)
             } catch {
-                self.failed(.lost(error.localizedDescription), files: files, to: to, over: view)
+                self.failed(.lost(error.localizedDescription), files: files, to: to, over: view, onSent: onSent)
             }
         }
     }
@@ -178,9 +179,10 @@ final class FileSender {
         self.notice.showProgress(SendTarget.progress(names, to: to, fraction: fraction), fraction: fraction, cancel: cancel)
     }
 
-    private func failed(_ f: FileUploader.Failure, files: [StagedFile], to: String, over view: UIView?) {
+    private func failed(_ f: FileUploader.Failure, files: [StagedFile], to: String, over view: UIView?,
+                        onSent: @escaping @MainActor () -> Void) {
         let what = SendTarget.what(files.map(\.name))
-        let retry = Notice.Action(title: "Try Again") { [weak self, weak view] in self?.send(files, over: view) }
+        let retry = Notice.Action(title: "Try Again") { [weak self, weak view] in self?.send(files, over: view, onSent: onSent) }
         switch f {
         case .cancelled where cutOff:
             self.notice.show("Sending \(what) stopped in the background.", action: retry)

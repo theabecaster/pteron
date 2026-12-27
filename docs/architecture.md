@@ -219,6 +219,12 @@ the slots (`ComposeSlots`, one per pane) and is the one way for anything but typ
   computer save nothing.
 - **A write that fails** (a full disk) is said once and tried again after 2, 10 and 60 s, then at
   the next change or return to the app.
+- **Files** are copies in `Drafts/files/<id>/`, one folder each. `ComposeSlots` knows every copy
+  from the moment a draft names it, and an image being prepared is in a folder that goes with the
+  work. A copy goes once no draft and no message on its way needs it, after a list that doesn't
+  name it was written. What no list names at a launch (the app was killed between the two) goes
+  then, unless a list was set aside. The sample computer's copies are in the temporary folder and
+  go at once.
 - **Nothing is replaced.** Where two drafts meet (one read from disk and one typed before that, a
   message that never left and what was typed since), the second waits behind the first and comes
   back once the field is empty, one at a time.

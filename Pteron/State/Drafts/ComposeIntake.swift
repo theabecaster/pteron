@@ -13,7 +13,7 @@ final class ComposeIntake {
         case open
     }
 
-    let slots = ComposeSlots()
+    let slots: ComposeSlots
     /// The panes' terminals. Set by `RootView`; without it a draft is added all the same.
     weak var pool: TerminalHostPool?
     /// The app's computers, and what is known of each now. Set by `AppModel`.
@@ -47,6 +47,7 @@ final class ComposeIntake {
         self.retries = retries
         self.say = say
         loaded = store == nil
+        slots = ComposeSlots(keptIn: store?.files)
         slots.changed = { [weak self] in self?.changed() }
         slots.leaves = { [weak self] id in
             // Where the mark couldn't be made the drafts are gone from disk: written again soon.
@@ -63,24 +64,65 @@ final class ComposeIntake {
     private(set) var taken: [UUID] = []
     static let takenLimit = 64
 
-    /// Adds `item` to the pane's draft. An item it has already added changes nothing.
-    func add(_ item: DraftItem, to key: TerminalHostPool.Key, show: Show) {
-        guard loaded else { return early.append((item, key, show)) }
+    /// Adds `item` to the pane's draft. An item it has already added changes nothing. False when
+    /// its files don't fit or can't be read: then nothing was added, and they are still the
+    /// caller's. A notice says why. Else they are the draft's, or gone.
+    @discardableResult
+    func add(_ item: DraftItem, to key: TerminalHostPool.Key, show: Show) -> Bool {
+        guard loaded else {
+            early.append((item, key, show))
+            return true
+        }
         let slot = slots.slot(for: key)
         let host = pool?.host(for: key)
         if !taken.contains(item.id) {
+            guard let copies = take(item.files, into: slot) else { return false }
             taken = (taken + [item.id]).suffix(Self.takenLimit)
             let suffix = DraftInsert.suffix(for: item.pieces, after: slot.text)
             // In the field on screen in place: the cursor's text, undo and an input method stay.
             if let host { host.composeAppend(suffix) } else { slot.text += suffix }
+            if !copies.isEmpty {
+                var draft = slot.draft
+                draft.files += copies
+                draft.edited = Date()
+                slot.draft = draft
+            }
             changed()
         }
-        guard show == .open else { return }
-        if host?.showCompose() == true { return }
+        FileStaging.discard(item.files)
+        guard show == .open else { return true }
+        if host?.showCompose() == true { return true }
         // The pane is not on screen, or not the active one yet: Compose is open when it is, and
         // the keyboard comes if that is soon.
         slot.open = true
         pool?.owe(key, quiet: false)
+        return true
+    }
+
+    /// Copies files into the drafts' folder: all of them, or none (nil). On one volume a copy
+    /// takes no time and no room.
+    private func take(_ files: [StagedFile], into slot: ComposeSlot) -> [DraftFile]? {
+        guard !files.isEmpty else { return [] }
+        let total = (slots.files.map(\.size) + files.map(\.size)).reduce(0, +)
+        if slot.draft.files.count + files.count > ComposeDraft.fileLimit {
+            Notice.shared.show("A draft holds up to \(ComposeDraft.fileLimit) files. Remove some first.", style: .neutral)
+            return nil
+        }
+        if total > ComposeDraft.bytesLimit {
+            Notice.shared.show("Drafts hold up to \(SendTarget.size(ComposeDraft.bytesLimit)). Send or remove some files first.",
+                               style: .neutral)
+            return nil
+        }
+        var copies: [StagedFile] = []
+        do {
+            if slot.kept { try DraftStore.make(slot.folder.deletingLastPathComponent()) }
+            for f in files { copies.append(try FileStaging.stage(copying: f.url, as: f.name, in: slot.folder)) }
+        } catch {
+            FileStaging.discard(copies)
+            Notice.shared.show("Couldn't read \(SendTarget.what(files.map(\.name))) on this \(DeviceWord.current).")
+            return nil
+        }
+        return copies.compactMap(DraftFile.init)
     }
 
     // MARK: On disk
@@ -104,7 +146,8 @@ final class ComposeIntake {
             slots.restore(read.drafts.entries)
             let handed = early
             early = []
-            for h in handed { add(h.item, to: h.key, show: h.show) }
+            // Nobody is left to take back files that don't fit.
+            for h in handed where !add(h.item, to: h.key, show: h.show) { FileStaging.discard(h.item.files) }
             // The computers may have been read before the drafts were.
             prune()
             ended += read.left
@@ -130,9 +173,10 @@ final class ComposeIntake {
         saving = nil
         unsaved = false
         number += 1
-        let ended = self.ended
-        if await store.save(SavedDrafts(entries: slots.saved, taken: taken), number: number, ended: ended) {
+        let ended = self.ended, gone = slots.unneeded
+        if await store.save(SavedDrafts(entries: slots.saved, taken: taken), number: number, ended: ended, gone: gone) {
             self.ended.removeAll { ended.contains($0) }
+            slots.removed(gone)
             failures = 0
         } else {
             unsaved = true

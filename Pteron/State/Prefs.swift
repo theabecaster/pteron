@@ -234,7 +234,9 @@ final class Prefs {
     // 5 MB (`ImagePrep`). Videos and files picked in Files go as they are.
     // Drafts have no settings: they are kept on this device until sent, saved 0.5 s after a
     // change and as the app leaves the front (`ComposeIntake.saveDelay`), and go with their
-    // computer or session, or 30 days after the last change (`DraftStore.life`).
+    // computer or session, or 30 days after the last change (`DraftStore.life`). A draft holds at
+    // most 10 files and all drafts 200 MB (`ComposeDraft`); an upload older than 12 hours is made
+    // again (`DraftFile.uploadLife`).
     // The tab strip has no settings beyond `navigation`: what it shows follows its width
     // (`StripLayout`). Parts a finger taps are 44 pt wide or more and chips sit 6 pt apart; the
     // strip is compact where its full form would leave the chips under 144 pt; a chip that

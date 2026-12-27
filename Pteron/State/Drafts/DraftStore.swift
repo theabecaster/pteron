@@ -28,10 +28,15 @@ actor DraftStore {
     /// A draft nobody touched for this long goes (`Prefs`, Fixed choices).
     static let life: TimeInterval = 30 * 24 * 3600
 
+    /// The files of drafts, each in a folder named by its id.
+    nonisolated var files: URL { folder.appendingPathComponent("files", isDirectory: true) }
+    /// Folders older than this are an earlier run's.
+    private let started = Date()
+
     static var standardFolder: URL { URL.applicationSupportDirectory.appendingPathComponent("Drafts", isDirectory: true) }
 
     private static let markPrefix = "sent-", asidePrefix = "aside-"
-    private let folder: URL
+    private nonisolated let folder: URL
     private nonisolated var file: URL { folder.appendingPathComponent("drafts.json") }
     private var loaded = false
     /// The number of the newest state written: an older one that arrives later is dropped.
@@ -79,6 +84,7 @@ actor DraftStore {
         }
         saved.entries.removeAll { $0.drafts.isEmpty }
         loaded = true
+        sweep(keeping: saved)
         return Read(drafts: saved, left: left, stale: saved.entries != onDisk || !left.isEmpty)
     }
 
@@ -90,14 +96,31 @@ actor DraftStore {
         try? FileManager.default.removeItem(at: url)
     }
 
-    /// Writes the drafts as they are now, then lets go of the marks of the messages in `ended`,
-    /// which these drafts no longer hold. False when the write failed: the last ones stay on disk.
+    /// Removes the copies no draft names: their message may have been sent, their draft's life is
+    /// over, or a run that was killed left them. Not while a list that was set aside may name them.
+    private func sweep(keeping saved: SavedDrafts) {
+        let disk = FileManager.default
+        guard let names = try? disk.contentsOfDirectory(atPath: folder.path),
+              !names.contains(where: { $0.hasPrefix(Self.asidePrefix) }) else { return }
+        let named = Set(saved.entries.flatMap(\.drafts).flatMap(\.files).map(\.id.uuidString))
+        for dir in (try? disk.contentsOfDirectory(at: files, includingPropertiesForKeys: [.creationDateKey])) ?? []
+        where !named.contains(dir.lastPathComponent) {
+            guard let made = try? dir.resourceValues(forKeys: [.creationDateKey]).creationDate, made < started else { continue }
+            try? disk.removeItem(at: dir)
+        }
+    }
+
+    /// Writes the drafts as they are now, then lets go of the marks of the messages in `ended`
+    /// and of the copies in `gone`, which these drafts no longer hold. False when the write
+    /// failed: the last ones stay on disk, and so do the copies they name.
     @discardableResult
-    func save(_ drafts: SavedDrafts, number: Int, ended: [UUID] = []) -> Bool {
+    func save(_ drafts: SavedDrafts, number: Int, ended: [UUID] = [], gone: Set<UUID> = []) -> Bool {
         guard loaded else { return false }
+        // Written or not, a newer state doesn't need them either.
+        defer { if newest >= number { for id in gone { try? FileManager.default.removeItem(at: files.appendingPathComponent(id.uuidString)) } } }
         guard number > newest else { return true }
         do {
-            try makeFolder()
+            try Self.make(folder)
             try JSONEncoder().encode(drafts).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         } catch {
             return false
@@ -116,7 +139,7 @@ actor DraftStore {
         let path = mark(id).path
         if FileManager.default.createFile(atPath: path, contents: nil) { return true }
         // The first message ever sent: no folder yet.
-        try? makeFolder()
+        try? Self.make(folder)
         if FileManager.default.createFile(atPath: path, contents: nil) { return true }
         try? FileManager.default.removeItem(at: file)
         return false
@@ -127,7 +150,8 @@ actor DraftStore {
 
     private nonisolated func mark(_ id: UUID) -> URL { folder.appendingPathComponent(Self.markPrefix + id.uuidString) }
 
-    private nonisolated func makeFolder() throws {
+    /// The drafts' folder, protected and left out of backups with all that is in it.
+    static func make(_ folder: URL) throws {
         guard !FileManager.default.fileExists(atPath: folder.path) else { return }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                                 attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])

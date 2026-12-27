@@ -20,6 +20,10 @@ through any server of ours, and we cannot see them.
 Photos and files you send to a pane go only to the computer that pane runs on. Files you save
 from a computer stay on your device or go where you choose to share them.
 
+A message you have written but not sent, with its files, is kept on your device until you send or
+clear it, and for at most 30 days. It is not part of your device's backups. Its files go to the
+pane's computer while you have the message open.
+
 ## Notifications and the push service
 
 Notifications are optional. When you turn them on, Beacon on your computer sends each
