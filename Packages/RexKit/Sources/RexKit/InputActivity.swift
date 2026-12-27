@@ -21,7 +21,7 @@ public final class InputActivity {
 
     /// How often something was given to a stream of each pane to type or run, also what waits
     /// behind its fence. It outlives streams and connections. Two equal counts: nothing was typed
-    /// in that pane on this phone between them.
+    /// in that pane on this phone between them. A focus report the terminal sends by itself is left out.
     private var typed: [String: Int] = [:]
     public func typed(in block: String) -> Int { typed[block] ?? 0 }
     func noteTyped(in block: String) { typed[block, default: 0] += 1 }

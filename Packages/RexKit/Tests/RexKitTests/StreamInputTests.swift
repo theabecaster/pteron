@@ -810,6 +810,26 @@ final class StreamInputTests: XCTestCase {
         XCTAssertEqual(notices, [])
     }
 
+    /// Every key, click and one-off text counts as typed in the pane; the focus the terminal
+    /// reports by itself does not.
+    func testAFocusReportIsNotTyping() async {
+        let (s, _) = stream(FakeLink())
+        let activity = s.control.inputActivity
+        func count(_ send: () -> Void) -> Int {
+            let before = activity.typed(in: s.blockID)
+            send()
+            return activity.typed(in: s.blockID) - before
+        }
+        for focus in ["\u{1b}[I", "\u{1b}[O"] {
+            XCTAssertEqual(count { s.send(report: Array(focus.utf8)) }, 0)
+            XCTAssertEqual(count { s.send(report: Array(focus.utf8), left: {}) }, 0)
+        }
+        XCTAssertEqual(count { s.send(report: Array("\u{1b}[<0;1;1M".utf8)) }, 1)
+        XCTAssertEqual(count { s.send(report: Array("\u{1b}[<0;1;1M".utf8), left: {}) }, 1)
+        XCTAssertEqual(count { s.send(text: "x") }, 1)
+        XCTAssertEqual(count { s.sendOnce(text: "x") { _ in } }, 1)
+    }
+
     func testAReportOfItsOwnIsDroppedBehindTheFence() async {
         let link = FakeLink()
         let (s, _) = stream(link)

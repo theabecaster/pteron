@@ -669,9 +669,10 @@ public final class TerminalStream {
 
     /// Counts an input call, numbers it and tells the observer what it is. Without an observer it
     /// only counts: the item carries the last number given, and `echoAttached` covers it.
+    /// `typing` false: the terminal said it by itself (`isFocusReport`).
     @inline(__always)
-    private func noteInput(_ kind: @autoclosure () -> EchoInputKind) -> Int {
-        control.inputActivity.noteTyped(in: blockID)
+    private func noteInput(_ kind: @autoclosure () -> EchoInputKind, typing: Bool = true) -> Int {
+        if typing { control.inputActivity.noteTyped(in: blockID) }
         guard let observer = inputObserver else { return inputSeq }
         inputSeq += 1
         observer.input(kind(), seq: inputSeq)
@@ -2165,7 +2166,8 @@ public final class TerminalStream {
             _ = noteInput(EchoInputClassifier.boundary(bytes))
             return true
         }
-        let seq = noteInput(report ? EchoInputClassifier.boundary(bytes) : EchoInputClassifier.classify(bytes))
+        let seq = noteInput(report ? EchoInputClassifier.boundary(bytes) : EchoInputClassifier.classify(bytes),
+                            typing: !(report && Self.isFocusReport(bytes)))
         append(text, through: seq, now: true)
         return true
     }
@@ -2239,6 +2241,12 @@ public final class TerminalStream {
     public func send(report bytes: [UInt8]) -> Bool {
         guard !fence.isUp else { return false }
         return send(bytes, report: true)
+    }
+
+    /// The pane came to the front or left it: the one report that nobody's hand made. It changes
+    /// nothing in what a program is being told, unlike a click or a wheel turn.
+    private static func isFocusReport(_ bytes: [UInt8]) -> Bool {
+        bytes == [0x1b, 0x5b, 0x49] || bytes == [0x1b, 0x5b, 0x4f]
     }
 
     /// What the fence held and lets through: checked as UTF-8 when it was typed. With a message
@@ -2626,15 +2634,15 @@ public final class TerminalStream {
             _ = try await link.call(write.method, write.payload)
         }
         work.once = { _ in }
-        enqueue(work, kind: EchoInputClassifier.boundary(bytes))
+        enqueue(work, kind: EchoInputClassifier.boundary(bytes), typing: !Self.isFocusReport(bytes))
         return true
     }
 
     /// Queues `work` behind every key typed before it; keys typed after it wait for it. It is
     /// held, like typed text, until there is a connection to run it on.
-    private func enqueue(_ work: Work, kind: @autoclosure () -> EchoInputKind = EchoInputClassifier.action) {
+    private func enqueue(_ work: Work, kind: @autoclosure () -> EchoInputKind = EchoInputClassifier.action, typing: Bool = true) {
         guard !stopped else { return }
-        inputQueue.append(.work(work, through: noteInput(kind())))
+        inputQueue.append(.work(work, through: noteInput(kind(), typing: typing)))
         pump()
     }
 
