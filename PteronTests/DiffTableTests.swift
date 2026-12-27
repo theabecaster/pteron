@@ -110,8 +110,9 @@ struct DiffTableTests {
             let ctx = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
                                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
             ctx.draw(source, in: CGRect(x: 0, y: 0, width: width, height: height))
+            let count = source.width * source.height
             pixels = withExtendedLifetime(ctx) {
-                Array(UnsafeBufferPointer(start: ctx.data?.assumingMemoryBound(to: UInt32.self), count: width * height))
+                Array(UnsafeBufferPointer(start: ctx.data?.assumingMemoryBound(to: UInt32.self), count: count))
             }
         }
 
