@@ -29,7 +29,7 @@ final class PaneBlockActionsTests: XCTestCase {
     private func makeRig(server: Int = 69, down: Bool = false) async throws -> ServerEventsTests.Rig {
         let rig = try await ServerEventsTests.Rig(revision: 69, serverRevision: server, creators: .result(Self.creators(down: down)))
         rig.setOther(["block_id": "block:f", "creator_name": Self.browser, "flavor": "\(Self.browser).browser",
-                      "host_id": "host-a", "label": "files", "ui": "terminal"])
+                      "host_id": "host-a", "label": "files", "ui": ["terminal"]])
         await rig.connect()
         return rig
     }
