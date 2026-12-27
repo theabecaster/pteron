@@ -21,7 +21,7 @@ final class ReconnectGovernorTests: XCTestCase {
         init(_ n: Int, clock: FakeControlClock, governor: ReconnectGovernor) {
             control = RexControl(address: "https://host\(n).example.ts.net",
                                  client: ClientInfo(name: "test", version: "0", label: "test"),
-                                 clock: clock, sockets: sockets.factory, governor: governor, random: { 0.5 })
+                                 clock: clock, transport: sockets, governor: governor, random: { 0.5 })
             control.onAttempt = { [unowned self] in
                 triggers.append($0)
                 began.append(clock.now.timeIntervalSinceReferenceDate)

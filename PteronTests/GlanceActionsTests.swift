@@ -50,9 +50,12 @@ import Testing
 
         /// What each look at the pane finds, in turn; the last one stays.
         var looks: [PaneLook?] = []
+        /// Runs as each look ends.
+        var afterLook: (() -> Void)?
         func look(session: String, block: String) async -> PaneLook? {
             calls.append("look")
             if silent.contains("look") { await hang() }
+            defer { afterLook?() }
             return looks.count > 1 ? looks.removeFirst() : looks.first ?? nil
         }
 

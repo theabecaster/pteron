@@ -29,7 +29,10 @@ and `PteronShare/Views` to draw them), and
 
 ## Data flow
 
-1. `PteronApp` owns `Prefs` and `AppModel` as `@State` and injects both with `.environment`.
+1. `PteronApp` owns `Prefs` and `AppModel` as `@State`; `AppWindow`, what a window shows, injects
+   both with `.environment`. `WindowGroup` gets `AppWindow.maker`, never a closure written in
+   `PteronApp.body`: SwiftUI calls it on its rendering thread at times, where a closure of the
+   main actor stops the app.
 2. `AppModel` builds a `ServerConnection` per configured server (Settings → Computers). Each owns
    one `RexControl`, a `KeymapStore` and its `ServerCapabilities` (what that server can do;
    [rex-protocol.md](rex-protocol.md), API revisions). None connects until a scene shows
@@ -65,7 +68,7 @@ Four things from outside put a tab on screen, and all end in `WindowModel.openRe
 
 - a tapped push: `AppDelegate` → `AppModel.open(_ route:)` ([notifications.md](notifications.md));
 - a tapped toast: `WindowModel.openPane`;
-- a link from a control: `OpenLinkIntent` (run in the app) opens the URL → `PteronApp`'s
+- a link from a control: `OpenLinkIntent` (run in the app) opens the URL → `AppWindow`'s
   `onOpenURL` → `AppModel.openLink` → `openWaiting()`, with the rules in `OpenWaiting`
   ([glance.md](glance.md)). `rexduo://open` only brings the app forward;
 - a link from a widget's row: `onOpenURL` → `AppModel.openLink` → `openPane(link:)`, with the
@@ -831,7 +834,8 @@ Tailscale can try the whole app: App Review uses it, and the store screenshots c
 - **Where it runs:** `SampleRex` (RexKit, `Sample/`, `@_spi(Sample)`; its doc comment says what
   it holds) speaks the control API and the data stream over sockets of its own, through
   `RexControl(sample:)`. Nothing of it touches the network: its address,
-  `https://sample.invalid`, is never dialled. The app keeps one `SampleRex`
+  `https://sample.invalid`, is never dialled, and its connection makes no tunnel session
+  (`makeTunnelSession` returns nil). The app keeps one `SampleRex`
   (`AppModel.sampleRex`) for as long as the sample is in it, so its content starts fresh at each
   launch and each time it is added.
 - **In the app:** `Prefs.sampleComputer` (state, never a setting) says it is there;
@@ -871,12 +875,16 @@ Tailscale can try the whole app: App Review uses it, and the store screenshots c
 - Models and pure helpers (`APCFilter`, `DataFrame`, `TerminalLayout`, `SplitGeometry`) are
   value types.
 - Reconnects bump a generation counter; every socket callback checks it before touching state.
-- `RexControl` reads time and opens its socket through a seam (`ControlSeam.swift`): a
-  `ControlClock` (now, a wait, a repeating timer) and a factory of `ControlSocket`s, whose
-  requirements are `URLSessionWebSocketTask`'s own methods. The app gets the system's clock and
-  URLSession's task; tests pass a clock they move by hand and sockets whose callbacks they call
-  themselves (`ControlTimingTests`), so the backoff, the deadlines and the generation checks are
-  tested without a server or a real wait.
+- `RexControl` gets its sockets from a `RexTransport` (`RexTransport.swift`): the control socket
+  of each attempt, the data sockets and a browser's tunnel session. A transport only makes them;
+  when one may open, and everything after that (the gate, the generations, the deadlines, the
+  retries), stays in `RexControl` and `TerminalStream`. There are two: `URLSessionTransport` for
+  every real computer and `SampleTransport` for the sample computer.
+- Time and the control socket are seams for tests too (`ControlSeam.swift`): a `ControlClock`
+  (now, a wait, a repeating timer) and `ControlSocket`, whose requirements are
+  `URLSessionWebSocketTask`'s own methods. Tests pass a clock they move by hand and a transport
+  whose sockets' callbacks they call themselves (`ControlTimingTests`), so the backoff, the
+  deadlines and the generation checks are tested without a server or a real wait.
 - `ConnectionLog` is called from the main actor and from the network monitor's queue; its state
   lives on its own serial queue, where the file is read and written.
 - Ports' relay (`TunnelRelay`) runs off the main actor: after `data.connect` the bytes go between

@@ -859,7 +859,7 @@ final class ServerConnection: Identifiable {
         if simulated != nil { return }
         #endif
         guard !started else { control.kick(.foreground); return }
-        guard control.wsBase != nil else {
+        guard control.hasValidAddress else {
             // A typo in Settings: say so, and don't retry an address that can't work.
             let f = ConnectionFailure.invalidAddress(config.url)
             show(.offline(gate.observe(ConnectionProblem.classify(f, network: .unknown))))

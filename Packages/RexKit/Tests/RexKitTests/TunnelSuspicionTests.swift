@@ -107,7 +107,7 @@ final class TunnelSuspicionTests: XCTestCase {
                 sockets.append(s)
                 controls.append(RexControl(address: "https://host\(n).example.ts.net",
                                            client: ClientInfo(name: "test", version: "0", label: "test"),
-                                           clock: clock, sockets: s.factory, governor: governor, random: { 0.5 }))
+                                           clock: clock, transport: s, governor: governor, random: { 0.5 }))
             }
         }
 

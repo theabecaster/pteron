@@ -715,7 +715,7 @@ new launch an offline computer's come back once it is connected.
 
 `DeepLink` (`Packages/RexGlance`, `GlanceModel`) is the one list of links, and the one parser.
 The app registers the `rexduo` scheme (`CFBundleURLTypes`) and takes links in `onOpenURL`
-(`PteronApp` → `AppModel.openLink`).
+(`AppWindow` → `AppModel.openLink`).
 
 | URL | Effect |
 |---|---|

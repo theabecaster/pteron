@@ -161,7 +161,7 @@ extension RexControl: StreamLink {
     func note(_ event: ConnectionEvent) { onNote?(event) }
 
     func openDataSocket(subprotocol: String) throws -> any StreamSocket {
-        guard let base = wsBase else { throw RexError.local("invalid server address") }
+        guard let transport else { throw RexError.local("invalid server address") }
         // The host's one gate, here so that no caller can go around it: no data socket without
         // the control connection's welcome, and no terminal stream in the background or, after
         // it, before that connection has answered (`holdsData`). A file's socket is not held
@@ -170,16 +170,7 @@ extension RexControl: StreamLink {
         guard state == .connected, subprotocol != "rex.data.terminal.v1" || !holdsData else {
             throw RexError.unsent("not connected")
         }
-        let socket: any StreamSocket
-        if let dataSocketFactory {
-            // A sample computer's connection: its sockets never touch the network.
-            socket = try dataSocketFactory(subprotocol)
-        } else {
-            let task = session.webSocketTask(with: base.appendingPathComponent("api/data"), protocols: [subprotocol])
-            task.maximumMessageSize = 1 << 20
-            task.resume()
-            socket = URLSessionStreamSocket(task)
-        }
+        let socket = transport.dataSocket(subprotocol)
         opened(socket)
         // Only terminal streams: a file's or a tunnel's bytes are not what the delay measures.
         guard !linkDelay.isZero, subprotocol == "rex.data.terminal.v1" else { return socket }
@@ -189,7 +180,7 @@ extension RexControl: StreamLink {
 
 @MainActor
 final class URLSessionStreamSocket: StreamSocket {
-    private let task: URLSessionWebSocketTask
+    let task: URLSessionWebSocketTask
 
     init(_ task: URLSessionWebSocketTask) { self.task = task }
 

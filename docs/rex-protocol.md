@@ -61,6 +61,14 @@ nothing else.
 The oldest revision the app serves stays 13: servers at 13, 18, 19, 24, 31, 40 and 47 connect and work
 (`RevisionTests`, `ServerEventsTests`).
 
+Beacon says 24, for `program_resume_records`, and no minimum (`API_REVISION` in `Relay/src/rex.rs`).
+Through 0.11 it said 14, and servers at 24 and 31 refuse that call to such a connection. On
+2026-12-27 its calls, their replies and the events of sessions, tabs, panes, statuses, notices,
+ports, prompts and actions were compared at 14 and 24, side by side, on servers at 24, 31 and 69:
+nothing else differs for a client of its kind (`other`), which is sent no prompts, but for
+`event_dropped` from 19 on: Beacon then connects again and reads everything, as after the 1009 before. Servers at 14, 18
+and 19 connect at their own revision and have no `program_resume_records` at all.
+
 - `RexControl` keeps `negotiatedRevision` (the welcome's `api_revision`; left out means 0),
   `serverRevision` (`api_server_revision`) and `features`, from every welcome, a resumed one
   included: a server can be updated or downgraded between two connections.

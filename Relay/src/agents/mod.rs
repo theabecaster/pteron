@@ -28,7 +28,7 @@ pub mod turns;
 
 use crate::idle::Sense;
 use crate::platform::{Os, OS};
-use crate::rex::Conn;
+use crate::rex::{Conn, RESUME_RECORDS};
 use crate::util::Json;
 use read::Tail;
 use serde_json::{json, Value};
@@ -82,6 +82,12 @@ impl Agent {
         Agent::ALL.into_iter().find(|a| a.is_here() && a.app() == app)
     }
 
+    /// Whether they can through a Rex of that API revision: an older one can't tell which session
+    /// an agent has open. Qwen Code tells it itself.
+    fn can_be_read(self, revision: i64) -> bool {
+        self.is_here() && (self == Agent::Qwen || revision >= RESUME_RECORDS)
+    }
+
     /// What it calls itself in its status record.
     fn app(self) -> &'static str {
         match self {
@@ -112,9 +118,10 @@ impl Agent {
     }
 }
 
-/// The names of those agents, as a status record's `app` has them.
-pub fn supported() -> Vec<&'static str> {
-    Agent::ALL.into_iter().filter(|a| a.is_here()).map(Agent::app).collect()
+/// The names of the agents whose answers can be read through a Rex of that API revision
+/// (`Conn::revision`), as a status record's `app` has them.
+pub fn supported(revision: i64) -> Vec<&'static str> {
+    Agent::ALL.into_iter().filter(|a| a.can_be_read(revision)).map(Agent::app).collect()
 }
 
 /// A moment on two clocks: the wall clock, which anyone may set, and one that nobody can and
@@ -361,7 +368,7 @@ impl Pane {
         let records = status.arr("records");
         let record = records.iter().find(|r| r.str("id").unwrap_or("") == ask.record).ok_or(Refusal::NotAvailable)?;
         let app = record.str("effective_app").or_else(|| record.str("app")).unwrap_or("");
-        let agent = Agent::named(app).ok_or(Refusal::NotSupported)?;
+        let agent = Agent::named(app).filter(|a| a.can_be_read(conn.revision())).ok_or(Refusal::NotSupported)?;
         let state = record.str("state").unwrap_or("");
         let as_asked = if ask.at.is_empty() { ["working", "blocked"].contains(&state) } else { state == "done" && record.str("updated_at") == Some(&ask.at) };
         if !as_asked {
@@ -494,7 +501,12 @@ pub mod tests {
             Os::Linux => vec!["claude", "codex", "pi", "qwen-code"],
             Os::Windows => vec!["claude", "pi"],
         };
-        assert_eq!(supported(), served);
+        assert_eq!(supported(RESUME_RECORDS), served);
+        // Without resume records only an agent that names its session itself is left.
+        let alone: Vec<&str> = served.into_iter().filter(|a| *a == "qwen-code").collect();
+        for older in [0, 14, 19, RESUME_RECORDS - 1] {
+            assert_eq!(supported(older), alone, "{older}");
+        }
         assert!(Agent::Claude.is_called("C:\\bin\\Claude.exe") && Agent::Codex.is_called("/x/codex-x86_64-unknown-linux-musl"));
         assert!(!Agent::Claude.is_called("claude-other") && !Agent::Pi.is_called("pip"));
     }
