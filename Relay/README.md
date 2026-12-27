@@ -917,6 +917,9 @@ computer switched off; an entry without the field is not paused). It is written 
 (mode 0600), because the secrets in it are what lets this Beacon push. An entry Beacon
 can't use (written by an older helper: an APNs token and no secret, or no owner) is dropped
 when the file is read; that phone registers again the next time its app connects.
+Beacon and `forget` each read the file again, change it and write it under one lock, on
+`devices.lock` beside it. The system ends the lock with the process that has it, so a `devices.lock`
+that stays behind means nothing. A change waits 2 seconds for it at most, then answers `not_saved`.
 
 On Windows Beacon reads `identity.key`, `devices.json`, `config.json`, `setup_nonce.json` and
 its other files about phones, held questions and update keys (`platform::read_secret`) only
@@ -1964,8 +1967,8 @@ Both client ids are the Rex server's (`client.list`), so a request that another 
 use to it. `revoke_agents` (no arguments) takes back everything the calling phone was allowed. What
 it was allowed is a part of its registration: it ends with that, however it ends, and when the
 phone registers with a new push secret. The same registration sent again keeps it. A registration,
-its end or `revoke_agents` that comes while Beacon looks at the code of an `allow_agents` ends that
-with `not_allowed`. A tagged device of the tailnet can't be allowed.
+its end, `revoke_agents` or another phone's `forget` that comes while Beacon looks at the code of an
+`allow_agents` ends that with `not_allowed`. A tagged device of the tailnet can't be allowed.
 
 | Code | Meaning |
 |---|---|
@@ -1992,8 +1995,11 @@ with `not_allowed`. A tagged device of the tailnet can't be allowed.
   and after the file is read. The file may be missing when the turn begins: an agent makes it with
   the first message.
 - The process started before the turn began, by more than the system's resolution of such times.
+- The turn began after this phone was allowed. That time is kept in memory only: after Beacon starts,
+  or reads `devices.json` again because `forget` changed it or a write failed, it is that moment.
 - No other agent that Beacon saw at work had the same session open at any time since the turn
-  began, also when it is gone.
+  began, also when it is gone. One of the same kind in another pane whose session can't be told (it
+  could not be looked up, or began before any phone was allowed) counts as one that had.
 - The session has exactly one file, in the agent's usual folder (Qwen Code: beside its note). It is
   a regular file of this user, and neither it nor a folder on the way is a link. (The agent's own
   folder may be one.) A folder that can't be read, or a search that takes too long, ends it. The
