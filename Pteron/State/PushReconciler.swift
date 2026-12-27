@@ -139,6 +139,8 @@ final class PushReconciler {
     /// Computers the gateway took no secret for because the phone's device holds as many as it
     /// may. They wait for Retry.
     private(set) var full: Set<UUID> = []
+    /// Computers whose Beacon is from before `set_push_private`: it can't leave the words out.
+    private(set) var cannotHide: Set<UUID> = []
     private(set) var limit: Limit?
     /// Why the last request to the gateway failed. Cleared by the next one that works.
     private(set) var problem: GatewayError?
@@ -156,6 +158,12 @@ final class PushReconciler {
     /// told. It is the `presence` flag of the computer's secret at the gateway; nil sends none.
     /// Only true gives the computer's helper the phone's presence key (`register_push`).
     @ObservationIgnored var ownership: @MainActor (UUID) -> Bool? = { _ in nil }
+
+    /// The person asked for notifications without names and words (`Prefs.requireFaceID`).
+    @ObservationIgnored var hidesText: @MainActor () -> Bool = { false }
+    /// A computer's helper now leaves the words out, and did not before: what it sent until then
+    /// may still be on the Lock Screen.
+    @ObservationIgnored var textHidden: @MainActor (UUID) -> Void = { _ in }
 
     @ObservationIgnored private let gateway: PushGateway?
     @ObservationIgnored private let store: RegistrationStore
@@ -226,6 +234,9 @@ final class PushReconciler {
         /// Whether the registration this helper took on this connection was one for a computer
         /// of the person's own, which carries the presence key. Nil before any.
         var keyed: Bool?
+        /// Whether the helper leaves names and words out of this phone's notifications, once it
+        /// said. Nil also for one that knows nothing of it.
+        var hides: Bool?
 
         init(connection: Int) { self.connection = connection }
     }
@@ -391,6 +402,7 @@ final class PushReconciler {
             link.relay = nil
             link.held = nil
             link.paused = nil
+            link.hides = nil
             link.offeredKey = nil
             link.lost = 0
         }
@@ -483,6 +495,40 @@ final class PushReconciler {
         await run(id, by: .person)
     }
 
+    // MARK: Leaving the words out
+
+    /// The person turned `hidesText` on or off. Each computer's helper hears of it now, or when
+    /// it is next connected; until it confirms, the computer is in `Prefs.helpersToHide`.
+    func textHidingChanged() {
+        prefs.helpersToHide = Set(channel.computers.filter(hasSecret))
+        for id in channel.computers { trigger(id, by: .person) }
+    }
+
+    /// What a helper's status says of it; nil from a helper that knows nothing of it. One that
+    /// says other than the person chose is told again.
+    func helperSays(_ id: UUID, hidesText said: Bool?) {
+        guard let link = links[id], link.connection == channel.connection(id) else { return }
+        link.hides = said
+        guard said != nil else { return hidingUnknown(id) }
+        if cannotHide.contains(id) { cannotHide.remove(id) }
+        if said == hidesText() { hidingConfirmed(id) } else { trigger(id, by: .retry) }
+    }
+
+    /// The helper's notifications carry words whatever it is told: Settings says so while it
+    /// matters.
+    private func hidingUnknown(_ id: UUID) {
+        if !cannotHide.contains(id) { cannotHide.insert(id) }
+        let listed = prefs.helpersToHide.contains(id)
+        if hidesText(), !listed { prefs.helpersToHide.insert(id) }
+        if !hidesText(), listed { prefs.helpersToHide.remove(id) }
+    }
+
+    private func hidingConfirmed(_ id: UUID) {
+        guard prefs.helpersToHide.contains(id) else { return }
+        prefs.helpersToHide.remove(id)
+        if hidesText() { textHidden(id) }
+    }
+
     // MARK: Taking a secret back
 
     /// The computer's secret stops working and is never handed out again: the phone drops it at
@@ -493,6 +539,7 @@ final class PushReconciler {
         let key = id.uuidString
         links[id]?.held = nil
         prefs.helpersToTell.remove(id)
+        prefs.helpersToHide.remove(id)
         guard let stored = try? store.load(), let entry = stored.servers[key] else { return }
         var changed = stored
         changed.servers[key] = keepPin ? ServerPush(helperKey: entry.helperKey) : nil
@@ -561,6 +608,7 @@ final class PushReconciler {
         stopped.remove(id)
         full.remove(id)
         examined.remove(id)
+        cannotHide.remove(id)
         failures[id] = nil
         flags[id] = nil
         pending.removeValue(forKey: id)?.cancel()
@@ -578,6 +626,7 @@ final class PushReconciler {
         helpers[id] = nil
         mending.remove(id)
         full.remove(id)
+        cannotHide.remove(id)
         heldBack.remove(id)
     }
 
@@ -595,6 +644,7 @@ final class PushReconciler {
             link.relay = nil
             link.held = nil
             link.paused = nil
+            link.hides = nil
             link.offeredKey = nil
         }
     }
@@ -805,10 +855,14 @@ final class PushReconciler {
         // The helper holds the secret from a registration made before that was known, or
         // before it changed: it is registered once more, with the presence key or without it.
         let rekey = link.held != nil && link.keyed != own
+        // The helper says more, or less, in its notifications than the person chose.
+        let hides = hidesText()
+        let rehide = link.held != nil
+            && (link.hides.map { $0 != hides } ?? (prefs.helpersToHide.contains(id) && !cannotHide.contains(id)))
         // Nothing is missing: no request and no write anywhere.
         if let r = record, r.holds(token: token, environment: phone.environment), let entry = r.servers[key],
            entry.unconfirmed != true, let secret = entry.pushSecret, link.relay != nil, link.held == secret, link.paused != true,
-           setups[id] == nil || setupRegistered.contains(id), !rekey {
+           setups[id] == nil || setupRegistered.contains(id), !rekey, !rehide {
             return .settled
         }
 
@@ -819,6 +873,28 @@ final class PushReconciler {
         case .failure(let stop): return failed(stop)
         }
         guard link === links[id], channel.connection(id) == link.connection else { return .settled }
+
+        // The helper took this secret on this connection, and only what its notifications say has
+        // to change. Before it resumes, so that nothing it sends then has words in it.
+        if setups[id] == nil, !rekey, rehide, let entry = record?.servers[key], entry.unconfirmed != true, link.held == entry.pushSecret,
+           let known = link.relay {
+            switch await channel.perform(id, relay: known, action: "set_push_private", args: ["private": hides], timeout: 5000) {
+            case .success(let r):
+                guard link === links[id] else { return .settled }
+                link.hides = r.bool("private") ?? hides
+                if link.hides == hidesText() { hidingConfirmed(id) }
+                if link.paused != true { return .settled }
+            case .failure(let f) where f.isUnknownAction:
+                link.hides = nil
+                hidingUnknown(id)
+            case .failure(let f) where f.code == "not_registered":
+                link.held = nil
+            case .failure:
+                // Also `not_saved`: until it is told again, that helper sends no words.
+                return .failed(retryAfter: nil)
+            }
+            guard link === links[id] else { return .settled }
+        }
 
         // The helper took this secret on this connection and was paused since: it only resumes.
         if setups[id] == nil, !rekey, let entry = record?.servers[key], entry.unconfirmed != true, let held = link.held,
@@ -936,12 +1012,16 @@ final class PushReconciler {
                                               setup: setup, code: setups[id] == setupCode ? setupCode : nil,
                                               presenceKey: own ? presenceKey() : nil)
         args["paused"] = false
+        // Every time: left out, a helper keeps what it was told before. One that doesn't know the
+        // field ignores it, so only its status confirms it (`helperSays`).
+        args["private"] = hides
         switch await channel.perform(id, relay: relay, action: "register_push", args: args, timeout: 5000) {
         case .success(let r):
             guard link === links[id] else { return .settled }
             link.held = secret
             link.paused = false
             link.keyed = own
+            link.hides = nil
             if setup == .proven(sameKey: true), setups[id] != nil { setupRegistered.insert(id) }
             return holds(id, link, pushEnabled: r.bool("push_enabled") ?? true, version: r.str("helper_version"))
         case .failure(let f):

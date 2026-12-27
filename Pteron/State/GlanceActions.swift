@@ -70,6 +70,9 @@ final class GlanceActions {
     var channel: @MainActor (WatchAction) -> ActionChannel? = { _ in nil }
     /// False where the app must type nothing (a launch that shows made-up state).
     var enabled: @MainActor () -> Bool = { false }
+    /// Require Face ID is on: nothing is typed for the watch or a notification. Neither shows
+    /// what it would answer, so a tap there is one from before the setting.
+    var refuses: @MainActor () -> Bool = { false }
     /// A test launch's session label (`-autoOpen <label>`): only that session's panes are typed into.
     var only: @MainActor () -> String? = { nil }
 
@@ -185,7 +188,7 @@ final class GlanceActions {
         var working = false
         switch sender {
         case .message:
-            guard enabled(), let way = self.channel(action) else { return .changed }
+            guard enabled(), !refuses(), let way = self.channel(action) else { return .changed }
             channel = way
             label = only()
         case .app(let way, let works):
@@ -207,6 +210,8 @@ final class GlanceActions {
               let text = Self.text(action.kind, Self.top(statuses)?.status.app, channel.kind(block: target.block), working: working)
         else { return .changed }
         guard mayWrite() else { return .unreachable }
+        // Asked again: the setting may have been turned on while the pane was read.
+        if case .message = sender, refuses() { return .changed }
         // From here on nothing is tried twice.
         let leave = parts.leaveLimit
         let delivery = await within(parts.answerLimit) {

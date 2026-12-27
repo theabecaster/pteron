@@ -698,6 +698,7 @@ struct HelperDetails: Equatable, Sendable {
 /// after an action on it typed nothing.
 enum NotificationCopy {
     /// Enter or Interrupt on a notification, and the agent no longer waits for that.
+    static let actionLocked = "Open \(Brand.appName) to answer."
     static let actionChanged = "The question changed. Open \(Brand.appName) to see it."
     /// The same, and the computer couldn't be reached or didn't answer.
     static let actionFailed = "The connection to the computer dropped. Open \(Brand.appName) to check."

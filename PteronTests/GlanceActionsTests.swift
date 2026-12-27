@@ -744,4 +744,21 @@ import Testing
         #expect(await w.actions().handle(action) == .changed)
         #expect(w.methods.isEmpty)
     }
+
+    // MARK: Require Face ID
+
+    /// A tap from a watch or a notification that was there before the setting types nothing,
+    /// also when the setting goes on while the pane is read.
+    @Test func withRequireFaceIDOnNothingIsTyped() async {
+        let channel = FakeChannel()
+        let a = actions(channel)
+        a.refuses = { true }
+        #expect(await a.handle(Self.action(.enter)) == .changed)
+        #expect(channel.calls.isEmpty)
+        let late = FakeChannel()
+        let b = actions(late)
+        b.refuses = { late.calls.contains("status") }
+        #expect(await b.handle(Self.action(.enter)) == .changed)
+        #expect(late.written.isEmpty)
+    }
 }

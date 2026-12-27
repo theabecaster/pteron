@@ -180,6 +180,14 @@ To use a theme of your own, open Dark Theme or Light Theme there and tap **+**: 
 theme file or an iTerm `.itermcolors` file, or paste the text of a Ghostty theme. It shows under
 Yours; touch and hold it to rename or delete it.
 
+### Require Face ID
+
+Turn on **Require Face ID** in Settings to have Pteron ask for Face ID, Touch ID or your passcode
+when it opens and when you come back after a minute. Notifications, widgets and the watch then
+show that an agent needs you, not what it says. Each computer needs an up-to-date Pteron Beacon for
+this; Settings names one that doesn't have it. iOS's own Require Face ID, in the menu of the app's
+icon, only locks the app.
+
 ### iPhone Duo postures
 
 Pteron follows the size of its window, so it works the same in every posture:

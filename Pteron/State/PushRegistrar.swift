@@ -196,6 +196,7 @@ final class PushRegistrar {
         reconciler.intent = { [weak self] in self?.intent(for: $0) ?? .waiting }
         reconciler.registered = { [weak self] in self?.helperRegistered($0, version: $1) }
         reconciler.ownership = { [weak self] in self?.ownership(of: $0) }
+        reconciler.hidesText = { [prefs] in prefs.requireFaceID }
         #if DEBUG
         if let script = defaults.string(forKey: "notificationsScript") {
             Task { [weak self] in await self?.run(script: script) }
@@ -550,6 +551,23 @@ final class PushRegistrar {
     /// The Beacon there now doesn't know the question after all: Changes is away until its next status.
     func changesRefused(_ id: UUID) { versions[id]?.changesPossible = false }
 
+    /// Require Face ID was turned on or off: what notifications say follows it.
+    func textHidingChanged() {
+        guard !simulated else { return }
+        reconciler.textHidingChanged()
+    }
+
+    /// The computers whose notifications still carry words with Require Face ID on, by name:
+    /// those with a Beacon that can't leave them out, and those not reached since.
+    var stillShowingText: (old: [String], away: [String]) {
+        guard prefs.requireFaceID, prefs.pushEnabled else { return ([], []) }
+        let left = servers().filter { prefs.helpersToHide.contains($0.id) && !prefs.notificationsOff.contains($0.id) }
+        let old = left.filter { reconciler.cannotHide.contains($0.id) }
+        // One that is connected and not told yet is being told now.
+        let away = left.filter { !reconciler.cannotHide.contains($0.id) && ($0.showsOffline || reconciler.stopped.contains($0.id)) }
+        return (old.map(\.config.name), away.map(\.config.name))
+    }
+
     /// How many times a status was read from the computer's helper: what was decided from one
     /// status can be told from what the next says.
     func statusReads(_ id: UUID) -> Int { statusReadCounts[id] ?? 0 }
@@ -893,8 +911,9 @@ final class PushRegistrar {
         statusReadCounts[id, default: 0] += 1
         if v.registered == false {
             reconciler.helperLost(id)
-        } else if v.paused == true {
-            reconciler.helperPaused(id)
+        } else {
+            reconciler.helperSays(id, hidesText: v.hidesText)
+            if v.paused == true { reconciler.helperPaused(id) }
         }
         return true
     }

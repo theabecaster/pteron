@@ -207,9 +207,9 @@ enum Waiting {
         if let w = server.views[k.sessionID]?.window(k.windowID), let layer = w.floatingLayer(of: k.blockID), layer.minimized,
            server.capabilities.paneSupport.has(.restore) {
             let id = layer.id, several = layer.blocks.count > 1
-            Task { await server.raiseFloat(k.sessionID, id, focus: several ? k.blockID : nil) }
+            model.lock.whenOpen(.pane) { Task { await server.raiseFloat(k.sessionID, id, focus: several ? k.blockID : nil) } }
         } else {
-            Task { await server.focus(k.sessionID, block: k.blockID) }
+            model.lock.whenOpen(.pane) { Task { await server.focus(k.sessionID, block: k.blockID) } }
         }
         return Selection(serverID: server.id, sessionID: k.sessionID, windowID: k.windowID)
     }

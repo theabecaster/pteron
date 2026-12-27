@@ -1050,4 +1050,89 @@ struct PushReconcilerTests {
         let hash = Data(SHA256.hash(data: Data("rexduo-device-v1\n\(fixed)".utf8)))
         #expect(PushKeys.deviceID(ownerKey: fixed) == String(PushKeys.text(hash).prefix(22)))
     }
+
+    // MARK: Without names and words
+
+    @Test func turningTextOffTellsEachBeaconOnceAndClearsWhenItConfirms() async {
+        let (w, r) = await signedUp(two: true)
+        r.hidesText = { w.prefs.requireFaceID }
+        var hidden: [UUID] = []
+        r.textHidden = { hidden.append($0) }
+        w.helpers[studio].hidesText = false
+        w.helpers[laptop].hidesText = false
+        for id in [studio, laptop] { r.helperSays(id, hidesText: false) }
+        w.helpers[laptop].serial = nil
+
+        w.prefs.requireFaceID = true
+        r.textHidingChanged()
+        await w.eventually { !hidden.isEmpty }
+        await w.quiet()
+        #expect(w.helpers[studio].hidesText == true && w.helpers[studio].count("set_push_private true") == 1)
+        #expect(w.helpers[studio].count("register_push") == 1, "no second registration")
+        #expect(hidden == [studio] && w.prefs.helpersToHide == [laptop])
+
+        // Offline when it was turned on: the registration of the next connection carries it, and
+        // only the Beacon's own word confirms it.
+        w.helpers[laptop].serial = 2
+        await r.run(laptop)
+        #expect(w.helpers[laptop].hidesText == true && w.prefs.helpersToHide == [laptop])
+        r.helperSays(laptop, hidesText: w.helpers[laptop].hidesText)
+        #expect(w.prefs.helpersToHide.isEmpty && hidden == [studio, laptop])
+
+        w.prefs.requireFaceID = false
+        r.textHidingChanged()
+        await w.eventually { w.helpers[self.studio].hidesText == false && w.helpers[self.laptop].hidesText == false }
+        #expect(w.helpers[studio].hidesText == false && w.helpers[laptop].hidesText == false && hidden.count == 2)
+    }
+
+    @Test func aBeaconThatCannotSaveItIsAskedAgain() async {
+        let (w, r) = await signedUp()
+        w.helpers[studio].hidesText = false
+        r.helperSays(studio, hidesText: false)
+        w.helpers[studio].savesFail = 1
+        w.prefs.requireFaceID = true
+        r.hidesText = { true }
+        r.textHidingChanged()
+        await w.eventually { w.prefs.helpersToHide.isEmpty }
+        #expect(w.helpers[studio].count("set_push_private true") == 2 && w.prefs.helpersToHide.isEmpty)
+    }
+
+    @Test func anOlderBeaconIsNamedAndIsNoFailure() async {
+        let (w, r) = await signedUp()
+        r.hidesText = { true }
+        w.prefs.requireFaceID = true
+        r.textHidingChanged()
+        await w.eventually { !r.cannotHide.isEmpty }
+        await w.quiet()
+        #expect(r.cannotHide == [studio] && w.prefs.helpersToHide == [studio])
+        #expect(r.helpers[studio] == .running(pushEnabled: true) && r.isSettled(studio))
+        #expect(!r.retrying.contains(studio) && !r.stopped.contains(studio))
+        #expect(w.helpers[studio].count("set_push_private true") == 1)
+        // Its status doesn't say: the same, and it isn't asked again and again.
+        r.helperSays(studio, hidesText: nil)
+        await r.run(studio)
+        #expect(w.helpers[studio].count("set_push_private true") == 1)
+        // Updated: its status says it can, and it is told.
+        w.helpers[studio].hidesText = false
+        r.helperSays(studio, hidesText: false)
+        await w.eventually { w.prefs.helpersToHide.isEmpty }
+        #expect(w.helpers[studio].hidesText == true && r.cannotHide.isEmpty)
+    }
+
+    /// A paused Beacon leaves the words out before it sends anything again.
+    @Test func aPausedBeaconIsToldBeforeItResumes() async {
+        let (w, r) = await signedUp()
+        w.helpers[studio].hidesText = false
+        r.helperSays(studio, hidesText: false)
+        w.intents[studio] = .paused
+        await r.run(studio, by: .person)
+        w.prefs.requireFaceID = true
+        r.hidesText = { true }
+        r.textHidingChanged()
+        await w.quiet()
+        #expect(w.helpers[studio].count("set_push_private true") == 0)
+        w.intents[studio] = nil
+        await r.run(studio, by: .person)
+        #expect(w.helpers[studio].calls.suffix(2) == ["set_push_private true", "set_push_paused false"])
+    }
 }

@@ -810,6 +810,25 @@ agent changes state while they are known, at most once a second, and never in th
 Opening a pane starts no pass: the pass after the change of state covers a pane the person opened
 and answered. `NotificationTidy.stale` is the rule (`PteronTests/NotificationTidyTests.swift`).
 
+### Without names and words
+
+While Require Face ID is on ([architecture.md](architecture.md), Require Face ID) each Beacon
+sends plain words in place of names and messages. The place stays in the payload, so a tap still
+opens the pane; there is no `record` and no `fp`, so there is no Enter and no Interrupt.
+
+- `register_push` always carries `private`, and a switch of the setting sends `set_push_private`.
+  An answer to that, or `private` in `helper_status`, confirms it. Until then the computer is in
+  `Prefs.helpersToHide`, also over a restart of the app, and `PushReconciler` tries again as for
+  anything else that is missing. A paused Beacon is told before it is resumed.
+- A Beacon before 0.12.0 can't do it: its status has no `private` and it doesn't know the action.
+  That is no failure and nothing is retried (`PushReconciler.cannotHide`). Settings names it under
+  the switch: "Notifications from Studio still show their text. Update Pteron Beacon there." A
+  computer that is offline is named too, "until Pteron connects there".
+- Delivered notifications with words in them are removed when the setting goes on, and that
+  computer's once more when its Beacon confirms (`NotificationTidier.clearWords`). Those that name
+  nothing stay (`NotificationTidy.namesNothing`).
+- What replaces an answered notification names nothing either: "Open Pteron to answer."
+
 ### Tapping a push
 
 `AppDelegate` sets the notification delegate in `didFinishLaunching`, so it also gets the tap that

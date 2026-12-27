@@ -55,6 +55,9 @@ The push service never stores or logs what a notification says. Its log holds on
 of request it was, the result, and Apple's answer. It keeps fingerprints of keys and secrets,
 never the keys and secrets themselves.
 
+With **Require Face ID** on in the app, a computer whose Beacon is version 0.12.0 or later leaves
+the names and words out of the notifications it sends to your phone.
+
 Turning notifications off stops your computers from sending them and keeps your phone's entry
 for when you turn them on again. **Remove Beacon**, or removing a computer from the app, deletes
 that computer's entry. Entries unused for 180 days are deleted, and so are entries whose
@@ -64,6 +67,11 @@ We use this data only to deliver your notifications. It is kept with this iPhone
 Store Connect lists it as linked to your device, but it holds no name, email or account. It is
 not used for tracking, and not shared with anyone other than Cloudflare, which runs the service,
 and Apple, which delivers the notifications.
+
+## Require Face ID
+
+If you turn on **Require Face ID**, iOS checks your face, fingerprint or passcode and tells the
+app only whether the check passed. Pteron never gets any of them.
 
 ## Installing Beacon
 

@@ -195,6 +195,8 @@ struct SettingsTopLevel: View {
             }
             .settingsRows(theme)
 
+            LockSection(theme: theme)
+
             Section {
                 row(.about, "About", "info.circle", value: nil)
             }

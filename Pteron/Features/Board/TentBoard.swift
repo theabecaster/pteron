@@ -261,6 +261,7 @@ private struct TentDriver: View {
             .onChange(of: model.agentsShown) { _, on in if on { tent.dismiss() } }
             .onChange(of: model.showPairing) { _, on in if on { tent.dismiss() } }
             .onChange(of: phase) { _, _ in updateAwake() }
+            .onChange(of: model.lock.hides) { _, _ in updateAwake() }
             .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
                 lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
                 updateAwake()
@@ -318,10 +319,10 @@ private struct TentDriver: View {
         updateAwake()
     }
 
-    /// The screen stays awake while the board shows, except in Low Power Mode or when the app
-    /// isn't active.
+    /// The screen stays awake while the board shows, except in Low Power Mode, when the app
+    /// isn't active or when it is locked.
     private func updateAwake() {
-        model.awake.want(.board, BoardAwake.keepsAwake(shown: tent.presence.shown, lowPower: lowPower, active: phase == .active))
+        model.awake.want(.board, BoardAwake.keepsAwake(shown: tent.presence.shown, lowPower: lowPower, active: phase == .active && !model.lock.hides))
     }
 }
 

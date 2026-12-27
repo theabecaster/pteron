@@ -61,10 +61,13 @@ private struct AgentToasts: ViewModifier {
             .task(id: state.noticesWaiting) { await releaseNotices() }
     }
 
+    /// A sheet or the lock's cover is over the app's screen.
+    private var covered: Bool { model.lock.hides || ScreenInspector.modalPresented() }
+
     private var context: ToastPolicy.Context {
         ToastPolicy.Context(appActive: phase == .active,
                             visibleBlocks: VisiblePanes.onScreen(),
-                            modalPresented: ScreenInspector.modalPresented(),
+                            modalPresented: covered,
                             boardShowing: model.boardShown)
     }
 
@@ -93,7 +96,7 @@ private struct AgentToasts: ViewModifier {
         guard !state.held.isEmpty else { return }
         while !Task.isCancelled {
             try? await Task.sleep(nanoseconds: 1_000_000_000)
-            guard !Task.isCancelled, !ScreenInspector.modalPresented() else { continue }
+            guard !Task.isCancelled, !covered else { continue }
             let ready = state.takeHeld(stillWaiting: { a in
                 model.server(a.serverID)?.meta[a.blockID]?.topStatus?.state == "blocked"
             }, now: Date())
@@ -112,7 +115,7 @@ private struct AgentToasts: ViewModifier {
             // show, not every half second while a gap, the quiet or a held alert says no.
             let now = Date()
             guard phase == .active, state.noticesMayShow(now: now), !model.boardShown,
-                  !ScreenInspector.modalPresented() else { continue }
+                  !covered else { continue }
             let effect = state.releaseNotices(context: context, now: now)
             if case .shown(let t) = effect {
                 apply(effect, title: t.alert.title)

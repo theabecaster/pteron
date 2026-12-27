@@ -182,6 +182,40 @@ The agents widget can't reach Rex, so the app tells it what it knows through one
 - **Off** in the test host and in every test launch (`GlanceWriter.Mode`), so made-up or
   throwaway state never replaces what the widgets know.
 
+## Require Face ID
+
+Settings' top page has one switch, named for what the device has (Require Touch ID, Optic ID or
+Passcode), off at first. With it on, the app shows nothing until iOS has checked who holds it.
+Turning it on or off takes the same check. iOS's own lock on an app (touch and hold its icon,
+Require Face ID) works too, but it leaves the widgets, the watch and the notifications as they are.
+
+- **When.** `LockRules` (`State/AppLock.swift`, pure) has four states. A launch is `locked`.
+  Leaving the front makes an open app `covered`, and a return within 60 s
+  (`LockRules.grace`, on a clock that runs while the phone sleeps) uncovers it with no question; a
+  later one is `locked`. The check starts by itself once for each stay in front; after Cancel it
+  waits for Unlock. The policy is `deviceOwnerAuthentication`, so the passcode always works, also
+  with Face ID turned off for the app. With no passcode on the device the cover says to set one.
+- **The cover** (`Features/Lock/LockCover.swift`) is a window of its own on every scene, above
+  sheets, covers, alerts and the keyboard's window with Compose. It goes up in the turn of
+  `willResignActive`, before iOS takes the app switcher's picture, and goes without animation.
+  Code that looks for the app's window asks `ScreenInspector.keyWindow`, which skips it.
+- **Covered** only hides: nothing under it changes, so Control Center or iOS's own panel moves
+  nothing. **Locked** also takes the keyboard away, with the root's keyboard room held
+  (`PadHold`), so no pane is resized, and gives it back afterwards.
+- **What goes on under it:** the connections, and the panes, which are current when it goes.
+  **What doesn't:** keys, paste, dictation, drops, menu shortcuts and the focus the
+  computer moves (`TerminalHost.locked`, `GhosttyTerminalView.takesNothing`), a program's
+  clipboard write, VoiceOver's announcements (`UIAccessibility.announce`), toasts, and the board's
+  hold on the idle timer.
+- **Links.** A tapped notification or pane link goes to its place under the cover. What asks or
+  adds something (a pairing link, the sample computer) waits in `AppLock.whenOpen`.
+- **Outside the app** `AppModel+Lock.swift` connects the setting to the snapshot
+  ([glance.md](glance.md), Privacy) and to the notifications ([notifications.md](notifications.md),
+  Without names and words). Enter and Interrupt from the watch or a notification type nothing
+  while the setting is on (`GlanceActions.refuses`): neither shows what it would answer.
+- **Off,** `AppLock` observes nothing, makes no window and asks iOS nothing at a launch. The test
+  host's model never has it.
+
 ## Keeping the screen on
 
 `ScreenAwake` (`State/ScreenAwake.swift`, one, in `AppModel`) is the only owner of iOS's idle

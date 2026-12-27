@@ -112,6 +112,9 @@ struct HelperVersion: Equatable, Sendable {
     /// Whether the helper holds this phone's notifications back (`set_push_paused`). Nil from a
     /// helper that doesn't say.
     var paused: Bool?
+    /// Whether the helper leaves names and words out of this phone's notifications
+    /// (`set_push_private`). Nil from a helper that doesn't know it.
+    var hidesText: Bool?
     /// Mac: whether the helper may show its own notices on the computer: `allowed`, `denied` or
     /// `undetermined`. Nil elsewhere, and from a helper that doesn't say.
     var notices: String?
@@ -132,6 +135,7 @@ struct HelperVersion: Equatable, Sendable {
         updating = result.bool("updating") ?? false
         registered = result.bool("registered")
         paused = result.bool("paused")
+        hidesText = result.bool("private")
         notices = result.str("notices")
         linger = result.bool("linger")
         manifestExpiresAt = result.str("manifest_expires_at").flatMap(HelperRelease.timestamp)
