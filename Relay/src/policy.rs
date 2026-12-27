@@ -169,13 +169,14 @@ impl PushIntent {
         self.text.as_deref().or(self.headline.as_deref()).unwrap_or("")
     }
 
-    /// Whether both are the same question: equal in all but which report of it they name, and
-    /// of one wait, as far as both can say which. The same words asked again are another.
+    /// Whether both are the same question: equal in all but which report of it they name and
+    /// the session its pane was in, and of one wait, as far as both can say which. The same
+    /// words asked again are another.
     pub fn same(&self, other: &PushIntent) -> bool {
         // Named one by one, so that a field added later has to be decided on here.
         let PushIntent { category, block, state, record_id, blocked_kind, agent, headline, text, fp, at: _, wait } = self;
         *category == other.category
-            && *block == other.block
+            && (&block.server, &block.block_id) == (&other.block.server, &other.block.block_id)
             && *state == other.state
             && *record_id == other.record_id
             && *blocked_kind == other.blocked_kind
@@ -500,6 +501,13 @@ impl PushPolicy {
         }
     }
 
+    /// The pane is in the session `b` names now: its trailing push goes from there.
+    pub fn moved(&mut self, b: &BlockRef) {
+        if let Some(p) = self.pending.get_mut(&block_key(b)) {
+            p.intent.block.session_id = b.session_id.clone();
+        }
+    }
+
     /// Trailing pushes whose window has ended and whose record is still blocked.
     pub fn due(&mut self, now: f64) -> Vec<PushIntent> {
         let ready: Vec<String> = self.pending.iter().filter(|(_, p)| p.due <= now).map(|(k, _)| k.clone()).collect();
@@ -639,6 +647,17 @@ mod tests {
         assert_eq!(trailing.len(), 1);
         assert_eq!(trailing[0].text.as_deref(), Some("Q2"));
         assert_eq!(p.next_due(), None);
+    }
+
+    #[test]
+    fn a_trailing_push_goes_from_the_session_its_pane_moved_to() {
+        let mut p = PushPolicy::new(30.0);
+        p.decide(status("blocked", Some("Q1")), T0);
+        p.decide(status("blocked", Some("Q2")), at(5.0));
+        let there = BlockRef { session_id: "session:s2".into(), ..block("block:b1") };
+        p.moved(&BlockRef { block_id: "block:b2".into(), ..there.clone() });
+        p.moved(&there);
+        assert_eq!(p.due(at(30.0))[0].block, there);
     }
 
     #[test]

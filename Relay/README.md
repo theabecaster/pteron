@@ -1453,8 +1453,8 @@ When a share ends. Its listener and all its connections close:
 - When Beacon stops. A restarted Beacon has no shares.
 
 **The waiting page.** A share whose dev server stopped does not go at once. Beacon learns
-that the port went from Rex (`ports_changed` without the port on a whole list, `block_closed`
-of the pane) or from a connection that finds nothing there; it learns that it is back the
+that the port went from Rex (`ports_changed` without the port on a whole list, the pane
+closed) or from a connection that finds nothing there; it learns that it is back the
 same two ways. Meanwhile every request is answered by the share itself, and the connection
 closed:
 
@@ -1732,6 +1732,18 @@ is removed, the pane closes), when the phone is paused or unregistered, or when 
 that could not be sent (rate limit, no network) stays held and is tried again as "Questions
 that go later" says; one for a phone whose app is in front then goes once the app has left the
 front.
+
+**A pane that moves is not one that closed.** Rex tells of a pane that moves to another session as
+of one that closes in the old session (`block_closed`) and one that opens in the new
+(`block_created`), with the same id, and gives the same reason as for a real close. So Beacon
+takes a pane that closed for gone only after 2 s (`relay::MOVE_WAIT`), or at once when its session
+closes. Until then nothing is sent for it and nothing of it is dropped. If it turns up in another
+session, in whichever order the two events come, its held and debounced questions go on from there
+and their push names that session. Every push for a pane goes out through `Relay::send_one`, which
+looks at this last (`where_it_is`). When the connection ends within the 2 s, the question stays
+held and unsent until the next connect tells where the pane is. A session that closes takes the
+questions held for its panes with it, and undoing that does not bring them back.
+
 Questions read back from `parked.json` at start are watched from then on, before Rex is
 reached, so their 10 minutes hold whatever Rex does.
 
@@ -1769,7 +1781,8 @@ shows the server.
 - **Not for** a paused or unregistered phone, or one whose secret the gateway refuses.
 
 **Asked while Beacon was away.** After each connect Beacon reads every pane's status once
-(`Relay::catch_up`) and sends the questions it has never seen. `questions.json` notes every
+(`Relay::catch_up`) and sends the questions it has never seen. A pane that changes its session
+meanwhile is read where it arrives. `questions.json` notes every
 question that came to it, by pane, record and fingerprint, whatever became of it, so a restart or
 an update repeats none. The first time it reads a server (that file is new, lost or damaged, or
 the computer is), it can't tell and stays silent. Nothing is sent for an agent that finished
@@ -1814,8 +1827,9 @@ dry run:
 
 - `parked.json`: the held questions, each with the phone, the event, when it was held and
   whether a desk elsewhere holds it (`remote`). After a restart or a reconnect Beacon asks Rex
-  (`terminal.program_status`) whether each one's agent still waits and drops the ones that
-  don't; one Rex can't answer for stays held. Times are counted on both the wall clock and a
+  (`terminal.program_status`) whether each one's agent still waits, in the session its pane is in
+  now, and drops the ones that don't, and those whose pane is in no session once every session was
+  read; one Rex can't answer for stays held. Times are counted on both the wall clock and a
   monotonic one, and the longer count wins; a wall clock set back makes a wait over. So no clock
   change or missed sleep lengthens a hold.
 - `questions.json`: per server (by the address Beacon connects to), its last known Tailscale
@@ -1832,7 +1846,7 @@ and read for what it can be; Beacon carries on.
 Fixed choices (`src/desk.rs`, `src/hold.rs`, `src/presence.rs`): away after 5 minutes without
 input; a hold lasts 10 minutes at most; the desk is read every 30 s while it matters; a claim
 lasts 3 minutes; sleep waits 3 s at most; at most 256 questions are held (past that one is
-sent); a notification waits 1 s, and a pane that lost a record counts as having one for 10 s;
+sent); a pane that closed has 2 s to turn up in another session; a notification waits 1 s, and a pane that lost a record counts as having one for 10 s;
 a lease lasts 10 minutes and is renewed every 5; a question held elsewhere is asked about once
 a minute; a push names at most 8 desks; a gateway without presence is asked again after a day.
 
