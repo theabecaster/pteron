@@ -57,6 +57,13 @@ final class PreviewAddressTests: XCTestCase {
         XCTAssertEqual(PreviewAddress.display(URL(string: "http://localhost:5000/"), page), "localhost:5000")
     }
 
+    func testAnAgentIsToldTheComputersAddressNeverASharedOne() throws {
+        let load = try XCTUnwrap(URL(string: "http://127.0.0.1:52011/"))
+        let page = PreviewPage(load: load, shown: "localhost:3000", shared: true)
+        XCTAssertEqual(PreviewAddress.onComputer(URL(string: "http://127.0.0.1:52011/a?b=1#c"), page), "http://localhost:3000/a?b=1#c")
+        XCTAssertEqual(PreviewAddress.onComputer(URL(string: "https://example.com/x"), page), "https://example.com/x")
+    }
+
     func testWhichFailuresShowTheErrorPage() {
         XCTAssertTrue(PreviewAddress.showsError(NSError(domain: NSURLErrorDomain, code: NSURLErrorCannotConnectToHost)))
         XCTAssertFalse(PreviewAddress.showsError(NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled)))
@@ -324,10 +331,10 @@ final class PreviewBrowserTests: XCTestCase {
     }
 
     /// The browser on top of the test window, showing `path` of the fixture as `localhost:3000`.
-    private func open(_ path: String = "/", port p: Int? = nil) async throws -> PreviewBrowser {
+    private func open(_ path: String = "/", port p: Int? = nil, markup: PreviewBrowser.Markup? = nil) async throws -> PreviewBrowser {
         let load = try XCTUnwrap(URL(string: "http://127.0.0.1:\(p ?? port)\(path)"))
         let page = PreviewPage(load: load, shown: "localhost:3000")
-        XCTAssertTrue(PreviewBrowser.present(page, over: window.rootViewController?.view) { [weak self] in self?.closes += 1 })
+        XCTAssertTrue(PreviewBrowser.present(page, over: window.rootViewController?.view, markup: markup) { [weak self] in self?.closes += 1 })
         let shown = try XCTUnwrap(window.rootViewController?.presentedViewController)
         return try XCTUnwrap(shown as? PreviewBrowser, "the browser is the sheet itself")
     }
@@ -401,12 +408,17 @@ final class PreviewBrowserTests: XCTestCase {
         weak var more: UIButton?
         weak var menu: UIMenu?
         weak var title: UIView?
+        weak var screen: PageMarkup?
         let buttons = NSHashTable<UIButton>.weakObjects()
         let released = expectation(description: "the browser is released")
         do {
-            let b = try await open()
+            let b = try await open(markup: .init(offered: { true }, send: { _, _, _ in }))
             _ = await until(b) { b.shownTitle == "Fixture page" && b.barButtons.count == 3 }
             browser = b
+            // A picture of the page is up when the browser closes: it goes too.
+            b.markUp()
+            screen = await drawing(on: b)
+            XCTAssertNotNil(screen)
             done = b.topButtons.first
             more = b.topButtons.last
             menu = more?.menu
@@ -434,7 +446,7 @@ final class PreviewBrowserTests: XCTestCase {
         // WebKit lets its own objects go over a few turns of the main queue after the view.
         func left() -> Bool {
             web != nil || content != nil || configuration != nil || shown != nil || done != nil || more != nil || menu != nil
-                || title != nil || !buttons.allObjects.isEmpty
+                || title != nil || screen != nil || !buttons.allObjects.isEmpty
         }
         let giveUp = ContinuousClock.now + .seconds(20)
         for _ in 0..<200 where left() && ContinuousClock.now < giveUp {
@@ -445,6 +457,7 @@ final class PreviewBrowserTests: XCTestCase {
         XCTAssertNil(web, "the web view")
         XCTAssertNil(configuration, "its configuration")
         XCTAssertNil(content, "its user content controller")
+        XCTAssertNil(screen, "the picture of the page")
         XCTAssertNil(done, "Done")
         XCTAssertNil(more, "the menu's button")
         XCTAssertNil(menu, "the menu")
@@ -454,6 +467,48 @@ final class PreviewBrowserTests: XCTestCase {
     }
 
     /// What VoiceOver and the large content viewer get from the three buttons under the page.
+    /// The drawing screen over the browser, once it is up.
+    private func drawing(on b: PreviewBrowser) async -> PageMarkup? {
+        let giveUp = ContinuousClock.now + .seconds(30)
+        while ContinuousClock.now < giveUp {
+            if let screen = b.presentedViewController as? PageMarkup, !screen.isBeingPresented { return screen }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return nil
+    }
+
+    func testMarkUpPageHandsOverThePictureWithTheComputersAddress() async throws {
+        var sent: [MarkedPage] = []
+        var agents = false
+        let b = try await open("/", markup: .init(offered: { agents }, send: { page, _, _ in sent.append(page) }))
+        _ = await until(b) { b.shownTitle == "Fixture page" && b.topButtons.last?.menu != nil }
+        XCTAssertFalse(b.offersMarkup, "no agent runs there")
+        b.markUp()
+        XCTAssertNil(b.presentedViewController)
+        agents = true
+        XCTAssertTrue(b.offersMarkup)
+        b.markUp()
+        let up = await drawing(on: b)
+        let screen = try XCTUnwrap(up)
+        XCTAssertEqual(screen.canvas.bounds.size, try XCTUnwrap(b.webView?.bounds.size), "what is on screen, no more")
+        screen.makePicture()
+        for _ in 0..<200 where sent.isEmpty { try? await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertEqual(sent.map(\.address), ["http://localhost:3000/"])
+        XCTAssertNotNil(sent.first.flatMap { UIImage(data: $0.png) })
+        b.close()
+    }
+
+    func testAPageThatDidntLoadCantBeMarkedUp() async throws {
+        let other = PageServer()
+        let dead = try await other.start()
+        await other.stop()
+        let b = try await open(port: dead, markup: .init(offered: { true }, send: { _, _, _ in }))
+        let failed = await until(b) { b.shownError != nil }
+        XCTAssertTrue(failed)
+        XCTAssertFalse(b.offersMarkup)
+        b.close()
+    }
+
     func testTheButtonsUnderThePageSayWhatTheyAre() async throws {
         let b = try await open()
         let up = await until(b) { b.shownTitle == "Fixture page" && b.barButtons.count == 3 }

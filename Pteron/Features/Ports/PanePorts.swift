@@ -37,6 +37,8 @@ final class PanePorts {
     var shared: (@MainActor (LocalhostLink) async -> PortShare?)?
     /// The open browser's Open in Browser and Copy Link for a port (`PortActions.outside`).
     var outside: (@MainActor (Int) -> PreviewBrowser.Outside?)?
+    /// The open browser's Mark Up Page (`PortActions.markup`).
+    var markup: (@MainActor () -> PreviewBrowser.Markup?)?
     #if DEBUG
     /// The app's model, for `-portsTest`'s steps that act as a ports row does.
     weak var testModel: AppModel?
@@ -175,7 +177,7 @@ final class PanePorts {
                 var page = PreviewPage(load: url, shown: link.shown, scheme: link.scheme,
                                        source: PortActions.source(server.id, port: link.port))
                 page.shared = true
-                guard PreviewBrowser.present(page, over: view, onAddress: typed, outside: outside?(link.port), onClose: {}) else {
+                guard PreviewBrowser.present(page, over: view, onAddress: typed, outside: outside?(link.port), markup: markup?(), onClose: {}) else {
                     notify("Couldn't open \(link.name): its pane is no longer on screen. Show the pane, then try again.")
                     return
                 }
@@ -194,7 +196,8 @@ final class PanePorts {
             // The chrome names the address as the user knows it, never the phone's own listener.
             let page = PreviewPage(load: url, shown: link.shown, scheme: link.scheme,
                                    source: PortActions.source(server.id, port: link.port))
-            guard PreviewBrowser.present(page, over: view, onAddress: typed, outside: outside?(link.port), onClose: { forward.close(opened) }) else {
+            guard PreviewBrowser.present(page, over: view, onAddress: typed, outside: outside?(link.port), markup: markup?(),
+                                         onClose: { forward.close(opened) }) else {
                 forward.close(opened)
                 notify("Couldn't open \(link.name): its pane is no longer on screen. Show the pane, then try again.")
                 return

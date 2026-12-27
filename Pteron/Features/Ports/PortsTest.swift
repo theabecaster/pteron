@@ -1,5 +1,6 @@
 #if DEBUG
 import Observation
+import PencilKit
 import RexKit
 import UIKit
 
@@ -14,6 +15,9 @@ import UIKit
 ///   logs `PORTS_FETCH <status> <bytes>`, without reading the browser.
 /// - `parallel:<n>`: that many fetches at once.
 /// - `done`: Done in the browser.
+/// - `page`: a small page the app serves itself, as this pane's port, with no computer asked: with
+///   `-sample` it needs no server. `scroll:<points>` scrolls it. `markup` is Mark Up Page, `draw`
+///   puts a ring on the picture, `next` is Next, and `pick` a tap on the first agent of Send To.
 /// - `wait:<seconds>`: pause.
 /// - `process`: one `terminal.process` read, logged as `PORTS_PROCESS`.
 /// - `watch`: from now on, each change of the pane's ports or foreground process is logged
@@ -38,6 +42,8 @@ enum PortsTest {
     private static var ran = false
     /// The page the browser opened, for `fetch`.
     static var opened: URL?
+    /// Takes the first agent of the Send To list on screen, for `pick`.
+    static var pick: (() -> Void)?
 
     static func run(on host: TerminalHost) {
         guard !ran, let script = UserDefaults.standard.string(forKey: "portsTest"), let ports = host.ports else { return }
@@ -92,9 +98,24 @@ enum PortsTest {
             await withTaskGroup(of: Void.self) { g in
                 for _ in 0..<(Int(arg) ?? 4) { g.addTask { await fetch("/") } }
             }
+        case "page":
+            let page = LoopPage()
+            guard let port = try? await page.start(), let url = URL(string: "http://127.0.0.1:\(port)/") else { return }
+            PreviewBrowser.present(PreviewPage(load: url, shown: "localhost:3000"), over: host, markup: ports.markup?(), onClose: { page.stop() })
+        case "scroll":
+            (top as? PreviewBrowser)?.webView?.scrollView.contentOffset.y = Double(arg) ?? 0
+        case "markup":
+            NSLog("PORTS_TEST markup offered=%@", "\((top as? PreviewBrowser)?.offersMarkup ?? false)")
+            (top as? PreviewBrowser)?.markUp()
+        case "draw":
+            guard let screen = top as? PageMarkup else { return NSLog("PORTS_TEST no picture") }
+            screen.canvas.drawing = ring(around: CGPoint(x: screen.canvas.bounds.midX, y: screen.canvas.bounds.height * 0.3))
+        case "next":
+            (top as? PageMarkup)?.makePicture()
+        case "pick":
+            pick?()
+            pick = nil
         case "done":
-            var top = ScreenInspector.keyWindow?.rootViewController
-            while let next = top?.presentedViewController { top = next }
             NSLog("PORTS_TEST top %@", String(describing: top.map { type(of: $0) }))
             if let browser = top as? PreviewBrowser { browser.close() }
         case "wait":
@@ -144,6 +165,23 @@ enum PortsTest {
         default:
             NSLog("PORTS_TEST unknown step %@", step)
         }
+    }
+
+    /// What is on top of the app's screens.
+    private static var top: UIViewController? {
+        var top = ScreenInspector.keyWindow?.rootViewController
+        while let next = top?.presentedViewController { top = next }
+        return top
+    }
+
+    private static func ring(around center: CGPoint) -> PKDrawing {
+        let points = (0...40).map { i -> PKStrokePoint in
+            let a = Double(i) / 40 * 2 * .pi
+            return PKStrokePoint(location: CGPoint(x: center.x + 90 * cos(a), y: center.y + 45 * sin(a)), timeOffset: Double(i) / 100,
+                                 size: CGSize(width: 5, height: 5), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
+        }
+        return PKDrawing(strokes: [PKStroke(ink: PKInk(.monoline, color: PageMarkup.ink),
+                                            path: PKStrokePath(controlPoints: points, creationDate: Date()))])
     }
 
     /// Logs the pane's ports and foreground each time either changes, as the app holds them.

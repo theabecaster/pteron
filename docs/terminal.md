@@ -1013,11 +1013,13 @@ and paths stay as typed. Only a tap on ✎ opens it.
     an image whose location couldn't be removed, which isn't uploaded before the answer;
     `Upload 31 MB on Cellular` above 25 MB; and `Insert shot.png` where the computer has no fs
     block for it (Windows, another host's pane, an older Rex): that sends the file as + does, which
-    types its path into the pane, and it leaves the draft once it is there.
+    types its path into the pane. The file leaves the draft as it goes, and comes back only when
+    it is certain that nothing was typed.
   - **Send** writes the text, an empty line, then one path a line, escaped for a shell and as it is
     elsewhere (`PathInsert`), with no space at the end. With ssh, tmux or a container in front, or
     on Windows, nothing is sent: a notice offers Copy Path and the draft stays. A program that
-    didn't ask for text is asked about first.
+    didn't ask for text is asked about first. The program is looked at again right before the
+    write: when it changed meanwhile, nothing is sent and the draft stays.
   - An upload older than 12 hours is made again, because the computer cleans `/tmp`. The copy here
     goes once the message has left. Limits: 10 files a draft, 200 MB for all drafts.
 - **Adding to a draft.** Whatever isn't the person's own typing goes through `ComposeIntake.add`,
@@ -1900,8 +1902,8 @@ machine, so nobody scrolls a pane's history for a link (`State/ServerConnection+
     store, so a dev server login survives to the next open. Debug and benchmark builds mark an
     open's steps as signpost intervals (`PreviewTrace`: subsystem `dev.abrahamgonzalez.rexduo`,
     category `PreviewBrowser`).
-  - Chrome: Done, the page's title over its address, a menu (Copy Link, Share…), and back, forward
-    and reload. No bar is the system's: the browser is the sheet itself, with no navigation
+  - Chrome: Done, the page's title over its address, a menu (Copy Link, Share…, and Mark Up Page
+    while an agent runs on that computer; below), and back, forward and reload. No bar is the system's: the browser is the sheet itself, with no navigation
     controller, and both bars are its own views, placed and drawn as a navigation bar's and a
     toolbar's are. Why: on iOS 27.2 the system's bars outlive the sheet, one set per page opened
     (the Duo's navigation bar model is kept by a global observer with Done, the menu and their
@@ -1944,6 +1946,21 @@ machine, so nobody scrolls a pane's history for a link (`State/ServerConnection+
     rows in the Ports group, and a tap there opens that one with no question.
   - Not in this view, unlike Safari's: Reader, the passwords AutoFill bar, content blockers and
     Safari's cookies. None matters for a dev server's page.
+- **Mark Up Page**, in the browser's menu, shows a page's fault to an agent. It is there while an
+  agent runs on the page's computer and a page is on screen (`PreviewBrowser.Markup`).
+  - `PageMarkup` shows a still picture of the page as it was on screen (`takeSnapshot`), to draw on
+    in red: Cancel, Undo, Next. The page can scroll, reload or go on under it: the picture stays.
+    Picture and canvas are one board as large as the picture's points, and a rotation, a fold or a
+    resize only scales it, so a mark never moves on the picture. No zoom, no scrolling.
+  - Next makes one PNG, at most 3000 pixels on a side, off the main thread, and shows Send To
+    (`DraftTargetList`): the computer's agents, the likeliest first and checked (`AgentGuess`): the
+    port's own pane, then the agent whose folder is the port's or nearest over or under it, then
+    its tab, its session, and the tab shown last. The rows don't move while it is open.
+  - A tap closes the browser, opens that agent's pane and its Compose, with the page's address as
+    the computer knows it (never the phone's or a shared one), an empty line, and the picture.
+    Nothing is sent. An agent that ended meanwhile gets nothing: the list says so and is read again.
+  - The picture is in memory alone until an agent is picked. Then it is the draft's, with the
+    draft's life (Compose, Files in a draft). Cancel, or closing the browser, leaves nothing.
 - **Why one listener.** A `WKWebView` with a loopback HTTP CONNECT proxy
   (`WKWebsiteDataStore.proxyConfigurations`, iOS 17) sends `localhost` through the proxy but never
   `127.0.0.1` or `[::1]`, with or without `matchDomains`: loopback IP literals always go direct, to
