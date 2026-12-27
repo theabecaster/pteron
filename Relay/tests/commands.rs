@@ -98,3 +98,40 @@ fn run_stops_cleanly_on_a_stop_signal() {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
+
+/// `allow-agents` takes the app's code out of its private file, which is gone then, and keeps it
+/// for the running helper. It never says it.
+#[cfg(unix)]
+#[test]
+fn allow_agents_takes_a_code_from_its_file() {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+    let dir = std::env::temp_dir().join(format!("commands-allow-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let (file, state, code) = (dir.join("code"), dir.join("state"), "0123456789abcdef".repeat(4));
+    let put = |text: &str| {
+        use std::io::Write;
+        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&file).unwrap().write_all(text.as_bytes()).unwrap();
+    };
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_rex-duo-helper")).arg("allow-agents").args(args).arg("--state-dir").arg(&state).output().expect("the helper runs");
+        let said = [out.stdout, out.stderr].concat();
+        (out.status.code(), String::from_utf8(said).unwrap())
+    };
+    let path = file.to_str().unwrap();
+    put(&code);
+    let (exit, said) = run(&["--setup-nonce-file", path]);
+    assert_eq!(exit, Some(0), "{said}");
+    assert!(!said.contains(&code) && !file.exists());
+    let kept = state.join("agents_code.json");
+    assert_eq!(std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(std::fs::read_to_string(&kept).unwrap().contains(&code));
+    std::fs::remove_file(&kept).unwrap();
+    // No code, or none that can be one.
+    put("not-a-code");
+    let (exit, said) = run(&["--setup-nonce-file", path]);
+    assert!(exit == Some(1) && !said.contains("not-a-code") && !said.contains("installed"), "{exit:?} {said}");
+    assert_eq!((run(&[]).0, run(&["--setup-nonce-file", path, "more"]).0), (Some(2), Some(2)));
+    assert!(!kept.exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
