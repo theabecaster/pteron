@@ -38,7 +38,7 @@ Sessions are what people look for, so their names are full contrast and semibold
   `pc` for Windows, `desktopcomputer` otherwise.
 - **Agent tile.** A circle in the agent's tint for an agent, a rounded square for a shell, with
   the agent's glyph in the background color: its maker's mark (Claude, Codex, Gemini, opencode,
-  Aider, Cursor), else an SF Symbol (`cpu` for Amp, which publishes only a wordmark; `terminal`
+  Aider, Cursor), else an SF Symbol (`cpu` for Amp, which publishes only a wordmark, Pi and Qwen Code; `terminal`
   for a shell). One table for the whole app, `AgentGlyph` (GlanceUI); the marks and their sources
   are in `Brand/agents/README.md`. The tab strip's chips, Go to Anything and the pane menus draw
   the same glyphs. A mark is never recolored: in a tile it is knocked out in the background
@@ -98,10 +98,11 @@ The user decides: nothing is sorted, colored or chosen for them.
   a waiting count in the blocked color when any agent waits. The mode is saved
   (`Prefs.sidebarMode`), as the Mac's sidebar keeps its mode.
 - A pane runs an agent when it has an OSC 7501 record, or `BlockMeta.agentKind` names one: by
-  the record's app ("claude-code", "codex"), then by the foreground program's whole name
-  (`claude`, `codex`, `opencode`, `cursor-agent`, `aider`, `amp`, `gemini`; a generic entry script
+  the record's app ("claude-code", "codex", "pi", "qwen-code"), then by the foreground program's whole name
+  (`claude`, `codex`, `opencode`, `cursor-agent`, `aider`, `amp`, `gemini`, `pi`, `qwen`; a generic entry script
   such as `index.js` or Python's `__main__.py` takes its package's name,
-  `ProcessNames.label`), then by the title: an agent's own format ("Claude Code…",
+  `ProcessNames.label`, but never the name of a folder `pi` or `qwen`: `/home/pi` is a Raspberry
+  Pi's home), then by the title: an agent's own format ("Claude Code…",
   "✳ …", a braille spinner before "Claude Code", "OpenCode", "Gemini - …"), or a command line
   whose first word is the agent's program, as a shell titles the pane (`claude --resume`, `aider
   --model x`), which over ssh is all there is. A path, a `user@host:path` title or a command that
@@ -153,7 +154,7 @@ The user decides: nothing is sorted, colored or chosen for them.
     pane is by then.
 - **Interrupt** stops what the agent does and keeps it open: Esc, or Ctrl-C for aider and
   programs the app doesn't know (glance.md has why). OpenCode and Amp want Esc twice while they
-  work, so their row offers only Show then. So does an agent whose
+  work, and Qwen Code has no key that always stops it, so their row offers only Show then. So does an agent whose
   record has no id, while it works. While it waits it offers both keys, if the server says when
   the report came (`updated_at`): only that names its question.
 - `cmd+.` (`client.sidebar.activity.toggle`) toggles the mode, as on the Mac: it shows the sidebar in Agents mode, or returns to Sessions when Agents is already

@@ -576,18 +576,46 @@ final class NewTaskModelTests: XCTestCase {
 
     // MARK: Reads
 
+    /// A shell in a folder `pi` has that title and runs no Pi.
+    func testATitleAloneIsNoAgentToRemember() async throws {
+        try await connect()
+        func event(_ name: String, _ payload: JSONObject) {
+            rig.server.handleBlockEvent(sessionID: "session:1", ["block_id": "a", "name": name, "payload": payload])
+            rig.server.flush()
+        }
+        event("title_changed", ["title": "pi"])
+        XCTAssertEqual(rig.server.currentAgentKeys().first { $0.blockID == "a" }?.kind, .pi)
+        rig.server.rememberAgents()
+        XCTAssertEqual(rig.server.knownAgents, [])
+        XCTAssertNil(rig.server.localAgent(session: "session:1", block: "a"))
+        event("process_changed", ["foreground": ["name": "pi"] as JSONObject])
+        let remembered = await eventually { self.rig.server.knownAgents == [.pi] }
+        XCTAssertTrue(remembered, "the program itself is remembered as it starts")
+    }
+
+    /// Every kind of agent fits in the list, and a start only changes their order.
+    func testAStartForgetsNoAgent() async throws {
+        try await connect()
+        let all = AgentKind.allCases
+        rig.server.prefs.taskAgents[PathRecents.key(server: rig.server.id, host: nil)] = all.map(\.rawValue)
+        let last = try XCTUnwrap(all.last)
+        for i in 0..<10 { rig.server.rememberTask(folder: "/work/\(i)", agent: last) }
+        XCTAssertEqual(rig.server.knownAgents, [last] + all.dropLast())
+        XCTAssertEqual(rig.server.taskFolders.count, 8)
+    }
+
     /// No pane runs an agent and none is remembered: only a listing can name one.
     func testTheLookFindsProgramsByName() async throws {
         try await connect()
         XCTAssertTrue(rig.server.knownAgents.isEmpty)
-        world.set(programs: ["~/.local/bin": ["cursor-agent"], "/usr/local/bin": ["codex"]])
+        world.set(programs: ["~/.local/bin": ["cursor-agent", "qwen"], "/usr/local/bin": ["codex", "pi"]])
         rig.model.front.showNewTask()
         let task = try XCTUnwrap(rig.model.front.newTask)
         XCTAssertTrue(task.agents.isEmpty)
         XCTAssertTrue(task.findingAgents)
-        let found = await eventually { task.agents.count == 2 }
+        let found = await eventually { task.agents.count == 4 }
         XCTAssertTrue(found)
-        XCTAssertEqual(Set(task.agents), [.codex, .cursor], "a folder and a longer name are no programs")
+        XCTAssertEqual(Set(task.agents), [.codex, .cursor, .pi, .qwen], "a folder and a longer name are no programs")
         let all = await eventually { self.rig.fake.count("\(Self.terminal).list_dir") == 4 }
         XCTAssertTrue(all)
         rig.model.front.closeNewTask(discarding: true)
