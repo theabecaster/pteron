@@ -42,6 +42,10 @@ import UIKit
             m.selected = m.targets?.rows[0]
             m.message = "The total is wrong on this screen."
             if state == "link" { m.what = .init(text: "Checkout: pull request 214", link: "https://example.com/pull/214", files: []) }
+        case "adding", "long":
+            m.selected = m.targets?.rows[0]
+            m.phase = state == "long" ? .ready : m.selected.map { .adding($0) } ?? .ready
+            if state == "long" { m.message = String(repeating: "Too long. ", count: ShareBox.messageBytes / 10 + 1) }
         case "failed": m.phase = .failed(ShareProblem.tooBig.text)
         case "added":
             if let row = m.targets?.rows[0] { m.phase = .added(row) }
@@ -51,7 +55,7 @@ import UIKit
         return m
     }
 
-    @Test(arguments: ["ready", "loading", "picked", "link", "failed", "added", "none"])
+    @Test(arguments: ["ready", "loading", "picked", "link", "failed", "adding", "long", "added", "none"])
     func everyStateIsDrawn(_ state: String) async throws {
         try FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
         for (device, size) in [("iphone", CGSize(width: 402, height: 800)), ("duo", CGSize(width: 382, height: 700))] {
