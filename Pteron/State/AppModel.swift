@@ -572,8 +572,9 @@ final class AppModel {
     /// `connect: false` builds no servers (unit tests and the test host). With `connect`, the
     /// servers are built here and none is started: `sceneVisible()` starts them. `glance`: the
     /// snapshot's writer; without one, a writer that is on only in the app's own launches.
-    /// `log`: the connection log (`ConnectionDiagnostics`); nil records nothing.
-    init(prefs: Prefs, connect: Bool = true, glance: GlanceWriter? = nil, log: ConnectionLog? = nil) {
+    /// `log`: the connection log (`ConnectionDiagnostics`); nil records nothing. `files`: what a
+    /// launch of the person's own keeps on disk.
+    init(prefs: Prefs, connect: Bool = true, glance: GlanceWriter? = nil, log: ConnectionLog? = nil, files: LaunchFiles = LaunchFiles()) {
         self.prefs = prefs
         recentTabs = Self.isTestLaunch ? [] : prefs.recentTabs
         connectionLog = log
@@ -588,11 +589,11 @@ final class AppModel {
         parts.wroteDemo = bridge.wroteDemo
         #endif
         self.glance = glance ?? GlanceWriter(mode: mode, parts: parts) { GlanceStore.shared() }
-        // The drafts of the app's own launches only, as the snapshot: a test launch must not
-        // touch what waits to be sent.
-        compose = ComposeIntake(store: mode == .live(only: nil) ? DraftStore(folder: DraftStore.standardFolder) : nil)
-        messages = RecentMessages(store: mode == .live(only: nil) ? MessageStore(folder: DraftStore.standardFolder) : nil)
-        results = SeenResults(store: mode == .live(only: nil) ? SeenResultsStore(file: SeenResultsStore.standardFile) : nil)
+        // The app's own launches only: a test launch must not touch what waits to be sent.
+        let kept = connect && files.areKept
+        compose = ComposeIntake(store: kept ? DraftStore(folder: files.drafts) : nil)
+        messages = RecentMessages(store: kept ? MessageStore(folder: files.drafts) : nil)
+        results = SeenResults(store: kept ? SeenResultsStore(file: files.results) : nil)
         // One fetcher for the release list: the installs use it, and so does the one check that
         // tells every computer's row which Beacon version is the latest.
         let fetcher = HelperReleaseFetcher.standard()
@@ -1119,8 +1120,10 @@ final class AppModel {
     /// `-sample <session>/<tab>` (testing, screenshots): the sample computer alone, with no
     /// saved or `-servers` computer, opened at that tab of that session (its first tab when no
     /// tab is named). Nothing is saved, and push is not started.
-    static var debugSample: (session: String, tab: String?)? {
-        guard let raw = UserDefaults.standard.string(forKey: "sample"), !raw.isEmpty else { return nil }
+    static var debugSample: (session: String, tab: String?)? { sample(in: .standard) }
+
+    static func sample(in defaults: UserDefaults) -> (session: String, tab: String?)? {
+        guard let raw = defaults.string(forKey: "sample"), !raw.isEmpty else { return nil }
         let parts = raw.split(separator: "/", maxSplits: 1).map(String.init)
         return (parts[0], parts.count > 1 ? parts[1] : nil)
     }

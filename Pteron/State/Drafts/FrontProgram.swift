@@ -24,4 +24,13 @@ final class TurnedDown {
 extension ServerConnection {
     /// Which programs are in front is known now: connected, and read since.
     var programsKnown: Bool { phase == .online && synced && !waking }
+
+    /// The agent in front in a pane whose messages may be listed (`MessageRule`). Nil in doubt:
+    /// also while the pane's program or its statuses weren't read since anything may have been
+    /// missed, or that read failed.
+    func agentInFront(_ block: String) -> FrontProgram? {
+        guard programsKnown, agentsCurrent, knownMeta[block]?.isSuperset(of: [.foreground, .statuses]) == true,
+              let meta = currentMeta(block), MessageRule.lists(meta) else { return nil }
+        return FrontProgram(meta)
+    }
 }

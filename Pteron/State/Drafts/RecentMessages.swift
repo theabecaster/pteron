@@ -4,11 +4,15 @@ import Foundation
 /// `AppModel`. It never writes to a pane: a message goes back into a draft through `ComposeIntake`.
 @MainActor
 final class RecentMessages {
-    private(set) var log = MessageLog()
+    private(set) var log = MessageLog() {
+        didSet { if log.isEmpty != oldValue.isEmpty { observers.removeAll { !$0() } } }
+    }
+    private var observers: [@MainActor () -> Bool] = []
     /// The app's computers now. Set by `AppModel`.
     var servers: () -> Set<UUID>? = { nil }
 
-    private let store: MessageStore?
+    /// Nil lists nothing that is sent: a test launch, or the file is a newer app's.
+    private var store: MessageStore?
     private var loading: Task<Void, Never>?
     private var loaded: Bool
     /// What was sent before the list was read.
@@ -29,6 +33,9 @@ final class RecentMessages {
         if store == nil, UserDefaults.standard.bool(forKey: "recentMessages") { log = .demo }
         #endif
     }
+
+    /// Calls `body` when the first message comes or the last one goes, until it returns false.
+    func observe(_ body: @escaping @MainActor () -> Bool) { observers.append(body) }
 
     /// `text` arrived at an agent of `server`. The sample computer's is never listed.
     func sent(_ text: String, to server: UUID) {
@@ -63,8 +70,15 @@ final class RecentMessages {
         }
         loading = Task {
             defer { loading = nil }
-            guard let read = await store.load() else { return }
-            log = read
+            switch await store.load() {
+            case .notNow: return
+            case .notOurs:
+                self.store = nil
+                loaded = true
+                early = []
+                return
+            case .list(let read): log = read
+            }
             loaded = true
             let sent = early
             early = []
@@ -111,8 +125,15 @@ actor MessageStore {
 
     init(folder: URL) { self.folder = folder }
 
-    /// Nil when it is there and can't be read now: nothing is written then.
-    func load(now: Date = Date()) -> MessageLog? {
+    enum Read: Equatable {
+        case list(MessageLog)
+        /// It is there and can't be read now: nothing is written, and the next call tries again.
+        case notNow
+        /// A newer app's, or larger than any this app writes: it stays as it is, and nothing is written.
+        case notOurs
+    }
+
+    func load(now: Date = Date()) -> Read {
         for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] where name.hasPrefix(Self.asidePrefix) {
             let url = folder.appendingPathComponent(name)
             if let made = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
@@ -120,20 +141,24 @@ actor MessageStore {
         }
         var log = MessageLog()
         do {
+            guard try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? .max <= MessageLog.fileLimit else { return .notOurs }
             let data = try Data(contentsOf: file)
-            if let read = try? JSONDecoder().decode(MessageLog.self, from: data), read.version == MessageLog.current {
+            struct Version: Decodable { var version: Int }
+            if let version = try? JSONDecoder().decode(Version.self, from: data).version, version > MessageLog.current { return .notOurs }
+            if let read = try? JSONDecoder().decode(MessageLog.self, from: data), read.version == MessageLog.current, read.isSound {
                 log = read
             } else {
-                // A newer app's, or damaged: kept beside, never written over.
+                // Damaged: kept beside, its days counted from now.
+                try FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: file.path)
                 try FileManager.default.moveItem(at: file, to: folder.appendingPathComponent("\(Self.asidePrefix)\(UUID().uuidString).json"))
             }
         } catch CocoaError.fileReadNoSuchFile {
             // Nothing was sent yet, or all of it was deleted.
         } catch {
-            return nil
+            return .notNow
         }
         loaded = true
-        return log
+        return .list(log)
     }
 
     /// Writes the list as it is now; an empty one leaves no file. False when that failed.

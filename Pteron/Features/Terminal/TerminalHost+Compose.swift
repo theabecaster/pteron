@@ -56,7 +56,7 @@ extension TerminalHost {
     func showDraft() {
         keyBar.compose.capsule = files?.drafts.capsule(for: composeSlot.draft.files)
         keyBar.compose.show(text: composeSlot.text)
-        keyBar.compose.hasMessages = messages?.list.log.isEmpty == false
+        showsMessages()
         keyBar.hasDraft = composeSlot.hasDraft
         files?.drafts.poke()
     }
@@ -220,7 +220,7 @@ extension TerminalHost {
         // Its files are on the computer, now and not only when ↑ was drawn.
         guard draft.files.isEmpty || files?.drafts.isReady(draft.files) == true else { return showDraft() }
         // What the person sees in front as they tap.
-        let seen = files?.programShown
+        let seen = files?.programShown, note = SentNote(draft.text, messages)
         guard let text = files?.message(draft) ?? (draft.files.isEmpty ? draft.text : nil) else { return }
         let decision = draft.files.isEmpty ? nil : files?.insertDecision
         // Why it can't go to what is in front now; nil while it can.
@@ -246,14 +246,13 @@ extension TerminalHost {
             let message = slot.startSend()
             self.closeCompose()
             // It may wait behind other input, a connection or the fence: asked again as it leaves.
-            let turned = TurnedDown(), note = SentNote(message.text, self.messages)
-            self.composeWrite(bytes, [0x0d], {
+            let turned = TurnedDown()
+            self.composeWrite(bytes, [0x0d], { [weak self] in
                 turned.why = refusal()
-                return turned.why == nil
-            }, { [weak self] in
+                guard turned.why == nil else { return false }
                 note.leaves(bracketedPaste: self?.term.core.input.modes.bracketedPaste == true)
-                slot.sendLeaves(message)
-            }, { [weak self] delivery in
+                return true
+            }, { slot.sendLeaves(message) }, { [weak self] delivery in
                 note.ended(delivery)
                 // The slot outlives the pane's view, and so does what has to be said.
                 if slot.sendEnded(message, delivery) { self?.composeCameBack(in: slot) }

@@ -768,6 +768,58 @@ final class ServerEventsTests: XCTestCase {
         XCTAssertTrue(s.unreadStates.isEmpty, "session 2 is gone")
     }
 
+    /// Which agent is in front is known only from a read, or an event, of this connection: what
+    /// `meta` holds from before may be an agent that ended (`agentInFront`).
+    func testTheAgentInFrontIsUnknownUntilItIsReadOnThisConnection() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        let s = rig.server
+        func process(_ name: String) -> JSONObject { ["foreground": ["name": name, "pid": 7] as JSONObject] }
+        func event(_ name: String, _ payload: JSONObject) {
+            s.handleBlockEvent(sessionID: "session:1", ["block_id": "block:1a", "name": name, "payload": payload])
+        }
+        rig.fake.reply("\(Self.terminal).process", process("claude"))
+        await rig.connect()
+        XCTAssertEqual(s.agentInFront("block:1a")?.pid, 7, snapshot(s))
+
+        // Away, it may have ended: its program can't be read now.
+        rig.fake.reply("\(Self.terminal).process", .error(code: "internal", status: 500))
+        rig.fake.dropAll()
+        _ = await eventually { s.connectionSerial == 2 }
+        XCTAssertNil(s.agentInFront("block:1a"), "before the read")
+        await rig.settle(keymapLoads: 2)
+        _ = await eventually { s.agentsCurrent }
+        XCTAssertTrue(s.programsKnown && s.agentsCurrent, snapshot(s))
+        XCTAssertEqual(s.meta["block:1a"]?.foreground, "claude", "meta keeps it")
+        XCTAssertNil(s.agentInFront("block:1a"))
+        event("process_changed", process("claude"))
+        XCTAssertNotNil(s.agentInFront("block:1a"), "heard")
+        XCTAssertNil(s.agentInFront("block:1b"))
+
+        // A read of the same connection that fails takes it away again, for that pane.
+        rig.fake.reply("\(Self.terminal).process", process("claude"))
+        rig.failStatus(["block:1a"])
+        s.scheduleResync(after: 0)
+        XCTAssertNil(s.agentInFront("block:1a"), "something may have been missed")
+        await rig.settle(keymapLoads: 3)
+        _ = await eventually { s.agentsCurrent }
+        XCTAssertNil(s.agentInFront("block:1a"))
+        XCTAssertNotNil(s.agentInFront("block:1b"))
+        rig.failStatus([])
+        s.scheduleResync(after: 0)
+        await rig.settle(keymapLoads: 4)
+        _ = await eventually { s.agentsCurrent }
+        XCTAssertNotNil(s.agentInFront("block:1a"))
+
+        // The newest word counts, before the screen shows it.
+        event("program_status_changed", ["id": "claude", "record": ["id": "claude", "app": "claude", "state": "blocked", "kind": "auth"] as JSONObject])
+        XCTAssertNil(s.agentInFront("block:1a"))
+        event("program_status_changed", ["id": "claude", "record": ["id": "claude", "app": "claude", "state": "working"] as JSONObject])
+        XCTAssertNotNil(s.agentInFront("block:1a"))
+        event("process_changed", process("zsh"))
+        XCTAssertNil(s.agentInFront("block:1a"))
+    }
+
     /// From the moment the server says that a session's layout changed until it is read again,
     /// where its panes are isn't known (`NextAgent`). A change while it is read asks once more.
     func testAChangedLayoutIsUnknownUntilItIsRead() async throws {

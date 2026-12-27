@@ -19,6 +19,8 @@ struct MessageLog: Codable, Equatable, Sendable {
     static let life: TimeInterval = 7 * 24 * 3600
     /// A longer text isn't listed, in bytes.
     static let sizeLimit = 16 * 1024
+    /// More than the largest list takes on disk, in bytes: JSON writes a byte of text as six at most.
+    static let fileLimit = (recentLimit + keptLimit) * (6 * sizeLimit + 1024)
 
     var version = Self.current
     private(set) var kept: [SentMessage] = []
@@ -26,12 +28,24 @@ struct MessageLog: Codable, Equatable, Sendable {
 
     var isEmpty: Bool { kept.isEmpty && recent.isEmpty }
 
-    /// The same text again moves its row up and makes no second one.
+    /// Neither empty nor too long. The size first: a long text is not looked through.
+    private static func fits(_ text: String) -> Bool {
+        text.utf8.count <= sizeLimit && !text.allSatisfy(\.isWhitespace)
+    }
+
+    /// Whether a list that was read is one this app could have written.
+    var isSound: Bool {
+        let all = kept + recent
+        return kept.count <= Self.keptLimit && recent.count <= Self.recentLimit
+            && Set(all.map(\.id)).count == all.count && all.allSatisfy { Self.fits($0.text) }
+    }
+
+    /// The text is kept exactly as sent. The same text again moves its row up and makes no second one.
     mutating func add(_ text: String, server: UUID, now: Date) {
-        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, text.utf8.count <= Self.sizeLimit else { return }
+        guard Self.fits(text) else { return }
         if let i = kept.firstIndex(where: { $0.text == text }) {
             var message = kept.remove(at: i)
+            message.text = text
             message.sent = now
             message.server = server
             return kept.insert(message, at: 0)
@@ -76,18 +90,10 @@ struct MessageLog: Codable, Equatable, Sendable {
 /// Whether what is sent to a pane may be listed: only what an agent takes, never what a shell or
 /// a password prompt might. In doubt it isn't.
 enum MessageRule {
-    /// Shells `ProcessNames.shells` doesn't have, and programs that ask for a password.
-    private static let others: Set<String> = ["csh", "tcsh", "nu", "elvish", "xonsh", "pwsh", "powershell", "cmd",
-                                              "sudo", "su", "doas", "passwd", "login"]
-
-    static func lists(_ meta: BlockMeta?) -> Bool {
-        guard let meta, !meta.exited, meta.hasAgent,
-              !meta.statuses.values.contains(where: { $0.state == "blocked" && $0.waitingFor == "auth" }) else { return false }
-        guard var program = meta.foreground?.lowercased(), !program.isEmpty else { return meta.topStatus != nil }
-        if AgentKind.fromProgram(program) != nil { return true }
-        if program.hasSuffix(".exe") { program.removeLast(4) }
-        // A title or a status may be left over from an agent that ended.
-        if ProcessNames.isShell(program) || ProcessNames.isRemoteWrapper(program) || others.contains(program) { return false }
-        return meta.topStatus != nil
+    /// The program in front is an agent by its own name: a title or a status may be left over from
+    /// one that ended. One that waits must say for what, and not for a sign-in.
+    static func lists(_ meta: BlockMeta) -> Bool {
+        guard meta.isShell, !meta.exited, let program = meta.foreground, AgentKind.fromProgram(program) != nil else { return false }
+        return meta.statuses.values.allSatisfy { $0.state != "blocked" || ["question", "permission"].contains($0.waitingFor) }
     }
 }

@@ -26,12 +26,21 @@ when you send or clear it, when its session is gone or its computer is removed, 
 Its text never reaches us, and its files go only to the pane's computer, while you have the
 message open.
 
-From version 1.0.2, the text of a message you send to an agent is saved on your device too, so that
-you can use it again: the last 20 messages, for 7 days, and the ones you choose to keep, until you
-delete them. Their files are not saved with them. What you send to a shell is not saved, nor what
-you send while the agent reports that it waits for a password or a sign-in. The messages are left
-out of backups and never reach us. You can delete each one or clear the recent ones at any time,
-and removing a computer deletes the recent ones you sent to it.
+From version 1.0.2, the text of a message you send to an agent from Compose is saved on your device
+too, exactly as you sent it, so that you can use it again: the last 20 messages, and up to 30 that
+you choose to keep. Text over 16 KB is not saved, nor are a message's files. A message is saved only
+if the app knows, both when you tap Send and as the message leaves, that an agent it recognizes is
+the program in front, and only once the message has arrived. What you send to a shell or another
+program is not saved, nor what you send while the agent reports that it waits for a password or a
+sign-in. The app can't tell whether a message you send to an agent holds a secret: delete such a
+message from the list.
+
+A recent message is deleted after 7 days, and when you remove the computer it was sent to. The app
+does this while it is open, so a message can stay longer on your device if you don't open the app.
+Messages you keep stay until you delete them. You can delete each message, or clear the recent ones,
+at any time. If the saved list is damaged, the app sets that file aside and deletes it the first
+time it starts after 7 days. If the file was saved by a newer version of the app, an older version
+leaves it as it is. The messages are left out of backups and never reach us.
 
 ## Notifications and the push service
 

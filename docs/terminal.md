@@ -1009,11 +1009,14 @@ and paths stay as typed. Only a tap on ✎ opens it.
     of it arrived (`Delivery.delivered`): never one that came back, may not have run, or went in
     part. The last 20 for 7 days, and 30 kept ones without an end; the same text again moves its row
     up. Over 16 KB is left out.
-  - **What never is** (`MessageRule`, looked at as the first byte leaves): what goes to a shell, to
-    ssh, tmux or a container, or to a program that asks for passwords, even when an earlier agent
-    left its title or status behind; what goes to an agent that waits for a sign-in; and anything
-    sent where the program didn't ask for bracketed paste, which no password prompt does, or while it
-    isn't known what is in front. In doubt a message isn't listed.
+  - **Only to an agent** (`MessageRule`, `ServerConnection.agentInFront`): the program in front is
+    an agent by its own name, and it and the pane's statuses were read or heard on this connection
+    with nothing missed since. A title or a status alone never counts: an earlier agent may have
+    left it. An agent that waits must say for what, and not for a sign-in. The program must have
+    asked for bracketed paste, which no password prompt does.
+  - **Asked at Send and before every write** (`SentNote`), one that is tried again too: the same
+    program (`FrontProgram`) each time. In doubt a message isn't listed, and one that was excluded
+    once stays so. The text is kept exactly as sent.
 - **Open until closed.** Compose stays open for its pane across tab and pane switches until a
   send, ✎ or the handle closes it. Each pane has its own (`ComposeSlot`), open or not, with its
   draft, kept outside the pane's view and on disk, so a parked or evicted pane keeps it and so
