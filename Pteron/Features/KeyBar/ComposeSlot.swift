@@ -213,6 +213,7 @@ final class ComposeSlots {
         s.table = self
         s.kept = keeps && !SampleComputer.isSample(key.server)
         s.folder = s.kept ? folder : FileStaging.outgoing
+        s.review.changed = { [weak self, weak s] in if let s { self?.changed(s) } }
         slots[key] = s
         return s
     }
@@ -259,12 +260,13 @@ final class ComposeSlots {
         changed?()
     }
 
-    /// The drafts to keep on disk. The sample computer's never are.
+    /// The drafts and the comments to keep on disk. The sample computer's never are.
     var saved: [SavedDrafts.Entry] {
         slots.compactMap { key, slot in
-            let drafts = slot.saved
-            guard !drafts.isEmpty, slot.kept else { return nil }
-            return .init(server: key.server, session: key.session, block: key.block, drafts: drafts)
+            guard slot.kept else { return nil }
+            let drafts = slot.saved, review = slot.review.saved
+            guard !drafts.isEmpty || review != nil else { return nil }
+            return .init(server: key.server, session: key.session, block: key.block, drafts: drafts, review: review)
         }
     }
 
@@ -274,6 +276,7 @@ final class ComposeSlots {
         for e in entries {
             let slot = slot(for: .init(server: e.server, session: e.session, block: e.block))
             for draft in e.drafts { slot.putBack(draft) }
+            if let review = e.review { slot.review.restore(review) }
         }
     }
 }

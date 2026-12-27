@@ -39,6 +39,75 @@ struct DraftStoreTests {
         #expect(second.slots.slot(for: key).text == "> a\n\n", "an item handed over again")
     }
 
+    // MARK: Comments on changes
+
+    private static let agent = FrontProgram(pid: 7, name: "claude")
+
+    /// A review with a comment on the second line of `a`, and one half written in `b`.
+    private func write(_ review: ChangesReview, agent: FrontProgram? = Self.agent) throws -> ChangesReview.Place {
+        let list = try #require(ChangeList(ChangesModelTests.list(["a", "b"]))), place = ChangesReview.Place(list)
+        for (file, text) in zip(list.files, ["Why?", "Half"]) {
+            let diff = try #require(FileDiff(ChangesModelTests.diff(file.path)))
+            let c = try #require(ReviewComment(path: file.path, stamp: diff.stamp, diff: diff.diff, rows: 2...2, text: text))
+            review.write(.init(entry: .init(comment: c, file: file), isNew: true), place, file: file.path, agent: agent)
+        }
+        review.finish(place, file: "a")
+        return place
+    }
+
+    /// Nothing is in Compose yet: the comments are kept all the same, with their lines, the half
+    /// written one and whom they are for. Once they are in Compose they are kept there only.
+    @Test func commentsOutliveTheAppUntilTheyAreInCompose() async throws {
+        defer { clean() }
+        let first = await relaunched()
+        let place = try write(first.slots.slot(for: key).review)
+        await first.flush()
+        let second = await relaunched(), review = second.slots.slot(for: key).review
+        #expect(review.comments(place) == first.slots.slot(for: key).review.comments(place) && review.comments(place).count == 1)
+        #expect(review.unfinished(place, file: "b")?.entry.comment.text == "Half")
+        #expect(review.recipient == .agent(Self.agent))
+        // Its lines are found again in the file as it is now.
+        review.refresh(place, file: "a", diff: FileDiff(ChangesModelTests.diff("a", ["+new", " a", "+b", " c"], stamp: "2")))
+        #expect(review.comments(place).first?.comment.state == .current && review.comments(place).first?.comment.lines.first?.new == 3)
+        #expect(second.add(DraftItem(pieces: [.text("Why?")]), for: Self.agent, to: key) == .added)
+        review.remove(Set(review.comments(place).map(\.id)))
+        review.write(nil, place, file: "b", agent: nil)
+        await second.flush()
+        let third = await relaunched().slots.slot(for: key)
+        #expect(third.draft.recipient == Self.agent && third.review.comments(place).isEmpty && third.review.recipient == nil)
+        #expect(try !onDisk().contains("review"))
+    }
+
+    /// The drafts' rules: their life, their session, and nothing of the sample computer.
+    @Test func commentsGoAsDraftsDo() async throws {
+        defer { clean() }
+        let first = await relaunched()
+        _ = try write(first.slots.slot(for: key).review)
+        _ = try write(first.slots.slot(for: .init(server: SampleComputer.id, session: "s", block: "b")).review)
+        await first.flush()
+        #expect(try onDisk().components(separatedBy: "\"review\"").count == 2, "one pane's")
+        let store = DraftStore(folder: folder)
+        #expect(await store.load(now: Date() + DraftStore.life - 60)?.drafts.entries.count == 1)
+        #expect(await store.load(now: Date() + DraftStore.life + 60)?.drafts.entries.isEmpty == true)
+        first.slots.keep(servers: [key.server]) { _ in ComposeSlots.Place(sessions: ["other"], whole: true, session: { _ in nil }) }
+        await first.flush()
+        #expect(try !onDisk().contains("review"))
+    }
+
+    /// Written before the disk was read, for another agent: both stay, and are for nobody.
+    @Test func commentsWrittenBeforeTheReadKeepBoth() async throws {
+        defer { clean() }
+        let first = await relaunched()
+        let place = try write(first.slots.slot(for: key).review)
+        await first.flush()
+        let second = intake(), review = second.slots.slot(for: key).review
+        _ = try write(review, agent: FrontProgram(pid: 8, name: "codex"))
+        second.load()
+        await second.flush()
+        #expect(review.comments(place).map(\.comment.text).sorted() == ["Half", "Why?", "Why?"])
+        #expect(review.unfinished(place, file: "b") != nil && review.recipient == .nobody)
+    }
+
     /// An item handed over during a launch, before the drafts were read, waits for them: it goes
     /// behind what was saved, and one already taken is not added again.
     @Test func anItemHandedOverBeforeTheReadWaitsForIt() async {

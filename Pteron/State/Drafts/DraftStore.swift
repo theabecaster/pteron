@@ -10,6 +10,8 @@ struct SavedDrafts: Codable, Equatable, Sendable {
         var block: String
         /// The pane's draft, then what waits behind it (`ComposeSlot.unsent`). Never empty ones.
         var drafts: [ComposeDraft]
+        /// The pane's comments on changes (docs/changes.md).
+        var review: ChangesReview.Saved?
     }
 
     var version = Self.current
@@ -90,8 +92,9 @@ actor DraftStore {
                 saved.entries[i].drafts[j].files.removeAll { sent.contains($0.id) || $0.original.map(sent.contains) == true }
             }
             saved.entries[i].drafts.removeAll { left.contains($0.id) || $0.isEmpty || now.timeIntervalSince($0.edited) > Self.life }
+            if let review = saved.entries[i].review, now.timeIntervalSince(review.edited) > Self.life { saved.entries[i].review = nil }
         }
-        saved.entries.removeAll { $0.drafts.isEmpty }
+        saved.entries.removeAll { $0.drafts.isEmpty && $0.review == nil }
         loaded = true
         sweep(keeping: saved)
         return Read(drafts: saved, left: left, stale: saved.entries != onDisk || !left.isEmpty)

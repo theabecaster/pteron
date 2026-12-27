@@ -96,6 +96,15 @@ struct ComposeTests {
         host.confirmPaste = { _, answer in answer(true) }
         host.sendCompose()
         #expect(writes.all.count == 1 && host.composeSlot.draft.recipient == nil)
+
+        // It waits behind other input, and the agent quits before its turn comes.
+        #expect(writes.still?() == true)
+        now = nil
+        #expect(writes.still?() == false)
+        writes.end?(.unsent)
+        #expect(host.composeSlot.draft.recipient == agent && host.composeSlot.text.hasSuffix("Line two."), "the draft is back, for the same one")
+        #expect(Notice.shared.message == Messages.agentGone)
+        Notice.shared.dismiss()
     }
 
     @Test func anEmptiedDraftIsForNobody() {

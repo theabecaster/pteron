@@ -34,6 +34,16 @@ enum ChangesCopy {
 
     static let agentGone = "The agent these comments are for isn't running here now."
 
+    /// Why the comments can't go to the agent in the pane now. Nil when they can, or when there is
+    /// no agent and never was one.
+    static func onlyCopied(_ recipient: ChangesReview.Recipient?, now: FrontProgram?) -> String? {
+        switch recipient {
+        case .agent(let agent)?: agent == now ? nil : agentGone
+        case .nobody?: now == nil ? nil : "These comments weren't written for the agent here now, so you can only copy them."
+        case nil: nil
+        }
+    }
+
     /// "Lines 4–6", by the numbers the message has.
     static func lines(_ c: ReviewComment) -> String {
         let new = c.lines.compactMap(\.new), numbers = new.isEmpty ? c.lines.compactMap(\.old) : new
@@ -42,9 +52,10 @@ enum ChangesCopy {
         return first == last ? "\(what) \(first)" : "\(what)s \(first)–\(last)"
     }
 
-    /// Nothing changed in the whole list.
+    /// There is no file in the list. "No changes" only where nothing was left out (`left`).
     static func empty(_ list: ChangeList) -> String {
-        list.scope == .branch ? "No changes since \(name(list.base ?? "the other branch"))." : "No uncommitted changes."
+        guard left(list).isEmpty else { return "No changes in what could be read." }
+        return list.scope == .branch ? "No changes since \(name(list.base ?? "the other branch"))." : "No uncommitted changes."
     }
 
     static func summary(_ list: ChangeList) -> String {

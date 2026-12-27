@@ -43,9 +43,11 @@ struct ChangesList: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
                 }
-                if let list = model.list, list.total > 0 {
-                    if case .failed(let p) = model.listPhase { ProblemLine(problem: p, model: model, theme: theme) { model.load() } }
-                    note(ChangesCopy.summary(list))
+                if let list = model.list {
+                    if list.total > 0 {
+                        if case .failed(let p) = model.listPhase { ProblemLine(problem: p, model: model, theme: theme) { model.load() } }
+                        note(ChangesCopy.summary(list))
+                    }
                     ForEach(list.files) { f in
                         let comments = model.comments(on: f).count
                         Button { model.open(f) } label: { ChangedFileRow(file: f, comments: comments, theme: theme) }
@@ -91,13 +93,14 @@ struct ChangesList: View {
     private var status: some View {
         if let list = model.list {
             if list.total == 0 {
+                let glyph = ChangesCopy.left(list).isEmpty ? "checkmark" : "eye.slash"
                 if case .failed(let p) = model.listPhase {
                     problem(p)
                 } else if let base = model.base, model.scope == .uncommitted {
-                    StatusLine(glyph: "checkmark", text: ChangesCopy.empty(list), theme: theme,
+                    StatusLine(glyph: glyph, text: ChangesCopy.empty(list), theme: theme,
                                button: ("Show Since \(ChangesCopy.name(base))", { model.choose(.branch) }))
                 } else {
-                    StatusLine(glyph: "checkmark", text: ChangesCopy.empty(list), theme: theme)
+                    StatusLine(glyph: glyph, text: ChangesCopy.empty(list), theme: theme)
                 }
             }
         } else if case .failed(let p) = model.listPhase {

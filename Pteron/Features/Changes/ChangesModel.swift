@@ -40,6 +40,8 @@ final class ChangesModel {
     private(set) var file: ChangedFile?
     private(set) var diff: FileDiff?
     private(set) var filePhase = Phase.loading
+    /// What the file on screen was opened in: under another list it is no file of it.
+    private var filePlace: ChangesReview.Place?
 
     /// The comments are being checked before they go.
     private(set) var isHanding = false
@@ -78,14 +80,16 @@ final class ChangesModel {
         guard new != scope else { return }
         scope = new
         list = nil
+        (file, diff) = (nil, nil)
         load()
     }
 
     /// Opens a file, or reads the one on screen again.
     func open(_ new: ChangedFile) {
         guard new.canOpen, list != nil else { return }
-        if new.id != file?.id { diff = nil }
+        if new.id != file?.id || filePlace != place { diff = nil }
         file = new
+        filePlace = place
         filePhase = .loading
         run {
             await $0.readFile(new, $1)
@@ -102,7 +106,7 @@ final class ChangesModel {
 
     /// The file before (-1) or after (1) the one on screen, of those that open.
     func neighbor(_ step: Int) -> ChangedFile? {
-        guard let files = list?.files, let file, var i = files.firstIndex(where: { $0.id == file.id }) else { return nil }
+        guard filePlace == place, let files = list?.files, let file, var i = files.firstIndex(where: { $0.id == file.id }) else { return nil }
         repeat { i += step } while files.indices.contains(i) && !files[i].canOpen
         return files.indices.contains(i) ? files[i] : nil
     }
@@ -132,7 +136,7 @@ final class ChangesModel {
 
     /// The comment being written in the file on screen.
     var unfinished: ChangesReview.Unfinished? {
-        guard let place, let file else { return nil }
+        guard let place, let file, filePlace == place else { return nil }
         return review.unfinished(place, file: file.path)
     }
 
@@ -142,59 +146,71 @@ final class ChangesModel {
     /// The user selected lines, which starts a comment, or cleared them. While there is text the
     /// selection stays as it is: a stray tap must not move a comment to another line.
     func select(_ rows: ClosedRange<Int>?) {
-        guard let place, let file, let diff else { return }
+        guard let place, let file, let diff, filePlace == place else { return }
         if let now = unfinished, !now.isNew || !now.isBlank { return }
         let comment = rows.flatMap { ReviewComment(path: file.path, stamp: diff.stamp, diff: diff.diff, rows: $0, text: "") }
-        review.write(comment.map { .init(entry: .init(comment: $0, file: file), isNew: true) }, place, file: file.path)
+        review.write(comment.map { .init(entry: .init(comment: $0, file: file), isNew: true) }, place, file: file.path, agent: facts().agent)
     }
 
     func edit(_ id: UUID) {
-        guard let place, let file, unfinished?.isBlank != false, let entry = comments(on: file).first(where: { $0.id == id }) else { return }
-        review.write(.init(entry: entry, isNew: false), place, file: file.path)
+        guard let place, let file, filePlace == place, unfinished?.isBlank != false, let entry = comments(on: file).first(where: { $0.id == id }) else { return }
+        review.write(.init(entry: entry, isNew: false), place, file: file.path, agent: facts().agent)
     }
 
     func write(_ text: String) {
         guard let place, let file, var now = unfinished else { return }
         now.entry.comment.text = text
-        review.write(now, place, file: file.path)
+        review.write(now, place, file: file.path, agent: facts().agent)
     }
 
     func cancelComment() {
-        if let place, let file { review.write(nil, place, file: file.path) }
+        if unfinished != nil, let place, let file { review.write(nil, place, file: file.path, agent: nil) }
     }
 
     func finishComment() {
-        if let place, let file { review.finish(place, file: file.path, agent: facts().agent) }
+        if unfinished != nil, let place, let file { review.finish(place, file: file.path) }
     }
 
     /// Deletes the comment that is being changed.
     func deleteComment() {
         guard let now = unfinished else { return }
         review.remove([now.entry.id])
-        cancelComment()
     }
 
     /// Whether the comments can go to the agent they were made for. If not they can be copied.
-    var reachesAgent: Bool {
-        guard let now = facts().agent else { return false }
-        return review.agent == nil || review.agent == now
+    var reachesAgent: Bool { agentToReach != nil }
+
+    private var agentToReach: FrontProgram? {
+        guard let now = facts().agent, review.recipient == .agent(now) else { return nil }
+        return now
     }
 
     /// Reads every commented file once more, then hands the comments to Compose or the clipboard.
     /// Nothing goes when a file can't be read, or when lines turn out to have changed: the user
     /// looks at those first.
     func handOver() {
-        let toAgent = reachesAgent
+        guard !hasOpenEdit() else { return }
+        let agent = agentToReach
         run {
-            await $0.handOver(toAgent: toAgent, $1)
+            await $0.handOver(to: agent, $1)
             guard $1 == $0.generation else { return }
             $0.isHanding = false
+            // This took the turn of a file that was being read.
+            if let file = $0.file, $0.filePhase == .loading { await $0.readFile(file, $1) }
             await $0.finishList($1)
         }
         isHanding = true
     }
 
-    private func handOver(toAgent: Bool, _ now: Int) async {
+    /// A change of a comment that isn't saved: neither text of it goes before the person decides.
+    private func hasOpenEdit() -> Bool {
+        guard let place, let open = review.openEdits(place).first else { return false }
+        say("Save or cancel your change to the comment on \(ChangesCopy.name(DirPath.name(open.entry.file.path))) first.")
+        return true
+    }
+
+    /// `agent` nil: to the clipboard.
+    private func handOver(to agent: FrontProgram?, _ now: Int) async {
         let sent = Set(comments.filter(\.comment.isSent).map(\.id))
         var read = Set<Data>()
         for entry in comments where read.insert(ChangedFile.key(entry.file.path)).inserted {
@@ -206,17 +222,19 @@ final class ChangesModel {
             case .failure(let problem): return say(ChangesCopy.problem(problem, computer: computer))
             }
         }
-        let going = comments.filter(\.comment.isSent)
-        guard Set(going.map(\.id)) == sent else {
+        guard !hasOpenEdit() else { return }
+        // One written meanwhile stays: its file wasn't read again.
+        let going = comments.filter { $0.comment.isSent && sent.contains($0.id) }
+        guard going.count == sent.count else {
             showsChanged = true
             return
         }
         guard let list, let text = ReviewMessage.text(folder: ChangesCopy.folder(list), comments: going.map(\.comment)) else { return }
-        guard toAgent else {
+        guard let agent else {
             copy(text)
             return say("Copied \(ChangesCopy.count(going.count, "comment")).")
         }
-        guard reachesAgent, let agent = facts().agent else { return say(ChangesCopy.agentGone) }
+        guard agentToReach == agent else { return say(ChangesCopy.agentGone) }
         switch add(text, agent) {
         case .added: review.remove(sent)
         case .notReady: say("Couldn't add the comments. Try again in a moment.")
@@ -253,7 +271,7 @@ final class ChangesModel {
             case .success(let new):
                 made = new
                 if new.next == nil || new.files.count >= list?.files.count ?? 0 {
-                    list = new
+                    show(new)
                     if let name = new.base { base = name }
                 }
                 listPhase = .ready
@@ -268,6 +286,15 @@ final class ChangesModel {
                 return
             }
         }
+    }
+
+    /// The list on screen. A file of another repository goes with its list: nothing on screen may
+    /// take a comment for a file that only has the same name.
+    private func show(_ new: ChangeList) {
+        list = new
+        guard file != nil, filePlace != place else { return }
+        diff = nil
+        filePhase = .failed(.moved)
     }
 
     /// `from` with its next page, or the first page.
@@ -292,19 +319,18 @@ final class ChangesModel {
         let answer = await fetch(wanted)
         guard now == generation, let answer else { return }
         switch answer {
-        case .success(let new):
-            took(new, of: wanted)
-            filePhase = .ready
-        case .failure(let problem):
-            if problem == .computer(.gone) { took(nil, of: wanted) }
-            filePhase = .failed(problem)
+        case .success(let new): took(new, of: wanted)
+        case .failure(.computer(.gone)): took(nil, of: wanted)
+        case .failure(let problem): filePhase = .failed(problem)
         }
     }
 
     /// A file as it is now, for its comments and, when it is the one on screen, for the screen.
     private func took(_ new: FileDiff?, of wanted: ChangedFile) {
         if let place { review.refresh(place, file: wanted.path, diff: new) }
-        if file?.id == wanted.id { diff = new }
+        guard file?.id == wanted.id, filePlace == place else { return }
+        diff = new
+        filePhase = new == nil ? .failed(.computer(.gone)) : .ready
     }
 
     /// The file's diff as it is now. When the commit or the branch moved on since the list, the

@@ -61,8 +61,8 @@ struct ReviewBar: View {
                     }
                     .frame(minHeight: 32)
                 }
-                if facts.agentKnown, model.review.agent != nil, !model.reachesAgent {
-                    Text(ChangesCopy.agentGone).font(.footnote).foregroundStyle(theme.chrome.secondary)
+                if facts.agentKnown, let why = ChangesCopy.onlyCopied(model.review.recipient, now: facts.agent) {
+                    Text(why).font(.footnote).foregroundStyle(theme.chrome.secondary)
                 }
                 if going > 0 {
                     let what = ChangesCopy.count(going, "Comment")

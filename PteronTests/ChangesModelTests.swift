@@ -64,6 +64,7 @@ struct ChangesModelTests {
         let beacon = Beacon()
         let channel = ChangesChannel { await beacon.send($0, $1) }
         channel.pause = .milliseconds(5)
+        channel.grace = .seconds(30)
         let m = ChangesModel(computer: "studio", channel: channel, review: review, pane: { ("s", "b") },
                              facts: { .init(online: true, paneOpen: true, agentKnown: true, agent: beacon.agent) })
         return (m, beacon)
@@ -303,18 +304,189 @@ struct ChangesModelTests {
         #expect(added == 0 && m.comments.count == 1, "a copy takes nothing away")
     }
 
-    @Test func anotherRepositorysFileIsNotTakenForThisOne() async throws {
+    /// The pane works in another repository, which has a file of that name too: the lines of the old
+    /// one are gone from the screen with its list, so nobody can comment on them for the new one.
+    @Test(arguments: [true, false])
+    func anotherRepositorysFileIsNotTakenForThisOne(handingOver: Bool) async throws {
         let (m, beacon) = try await loaded(["a"])
         try await open(m, beacon, "a")
         comment(m, 2...2, "Why?")
-        m.handOver()
+        if handingOver { m.handOver() } else { m.open(try #require(m.file)) }
         try await beacon.fail(FileDiff.action, "stale")
-        var other = Self.list(["a"])
+        var other = Self.list(["a", "b"])
         other["root"] = "/w/other"
         try await beacon.list(other)
         try await beacon.list(other)
         #expect(await Hosted.settle { m.list?.root == "/w/other" })
         #expect(m.comments.isEmpty, "they stay with their repository")
+        #expect(m.diff == nil && m.filePhase == .failed(.moved) && m.neighbor(1) == nil)
+        comment(m, 2...2, "For whom?")
+        #expect(m.comments.isEmpty && m.unfinished == nil)
+        // From the new list it is a file like any other.
+        try await open(m, beacon, "a")
+        comment(m, 2...2, "Here.")
+        #expect(m.comments.map(\.comment.text) == ["Here."])
+    }
+
+    /// Nobody knew an agent when the comment was written: the one that comes later is not it.
+    @Test func commentsWrittenWithNoAgentAreOnlyCopied() async throws {
+        let (m, beacon) = try await loaded(["a"])
+        var copied = 0
+        m.copy = { _ in copied += 1 }
+        m.add = { _, _ in
+            Issue.record("it is for nobody")
+            return .added
+        }
+        try await open(m, beacon, "a")
+        let agent = beacon.agent
+        beacon.agent = nil
+        comment(m, 2...2, "Why?")
+        beacon.agent = agent
+        #expect(!m.reachesAgent && ChangesCopy.onlyCopied(m.review.recipient, now: agent) != nil)
+        m.handOver()
+        try await beacon.diff(Self.diff("a"))
+        #expect(await Hosted.settle { copied == 1 })
+        // The next review is for whoever is there when it starts, not when it is saved.
+        m.review.remove(Set(m.comments.map(\.id)))
+        m.select(2...2)
+        #expect(m.review.recipient == nil, "lines alone are no comment")
+        m.write("Again")
+        beacon.agent = FrontProgram(pid: 8, name: "codex")
+        m.finishComment()
+        #expect(m.review.recipient == agent.map(ChangesReview.Recipient.agent) && !m.reachesAgent)
+    }
+
+    /// A saved comment that is being changed: neither text goes before the person decides, and
+    /// taking the comment out takes the change along.
+    @Test func anOpenChangeNeverBringsACommentBack() async throws {
+        let (m, beacon) = try await loaded(["a"])
+        var said: [String] = [], added: [String] = []
+        m.say = { said.append($0) }
+        m.add = { text, _ in
+            added.append(text)
+            return .added
+        }
+        try await open(m, beacon, "a")
+        comment(m, 2...2, "First.")
+        let id = try #require(m.comments.first).id
+        m.edit(id)
+        m.write("Second.")
+        m.closeFile()
+        m.handOver()
+        #expect(said.count == 1 && !m.isHanding && beacon.asked.isEmpty)
+        // The same when the change starts while the files are read.
+        try await open(m, beacon, "a")
+        m.cancelComment()
+        m.handOver()
+        try #require(await Hosted.settle { !beacon.asked.isEmpty })
+        m.edit(id)
+        m.write("Third.")
+        try await beacon.diff(Self.diff("a"))
+        #expect(await Hosted.settle { said.count == 2 && !m.isHanding })
+        #expect(added.isEmpty && m.unfinished?.entry.comment.text == "Third.")
+        m.finishComment()
+        // Opened and not changed: that is no reason to wait.
+        m.edit(id)
+        m.handOver()
+        try await beacon.diff(Self.diff("a"))
+        #expect(await Hosted.settle { added.count == 1 })
+        #expect(added.first?.hasSuffix("Third.") == true && m.comments.isEmpty && m.unfinished == nil)
+        m.finishComment()
+        #expect(m.comments.isEmpty)
+        // Deleted under "Changed Lines".
+        comment(m, 2...2, "Fourth.")
+        let last = try #require(m.comments.first).id
+        m.edit(last)
+        m.write("Fifth.")
+        m.review.remove([last])
+        m.finishComment()
+        #expect(m.comments.isEmpty && m.unfinished == nil && m.review.recipient == nil)
+    }
+
+    @Test func aFileThatIsGoneAtTheHandOverSaysSo() async throws {
+        let (m, beacon) = try await loaded(["a"])
+        try await open(m, beacon, "a")
+        comment(m, 2...2, "Why?")
+        m.handOver()
+        try await beacon.fail(FileDiff.action, "gone")
+        #expect(await Hosted.settle { m.showsChanged })
+        #expect(m.diff == nil && m.filePhase == .failed(.computer(.gone)))
+        #expect(m.comments.first?.comment.state == .changed(now: nil))
+        try await beacon.list(Self.list([]))
+    }
+
+    /// The button is there while another file is on its way: that file still comes.
+    @Test func aHandOverDoesNotLeaveAnotherFileWaiting() async throws {
+        let (m, beacon) = try await loaded(["a", "b"])
+        try await open(m, beacon, "a")
+        comment(m, 2...2, "Why?")
+        m.open(try #require(m.neighbor(1)))
+        try #require(await Hosted.settle { beacon.asked.count == 1 })
+        m.handOver()
+        try await beacon.diff(Self.diff("b"))
+        try await beacon.diff(Self.diff("a"))
+        try await beacon.diff(Self.diff("b", stamp: "2"))
+        #expect(await Hosted.settle { m.filePhase == .ready && m.diff?.path == "b" })
+    }
+
+    // MARK: The computer's turns
+
+    /// Closed over a question that is never answered: the next sheet gets its turn all the same.
+    @Test func aClosedSheetLetsGoOfItsQuestion() async throws {
+        let (m, beacon) = make()
+        m.channel.grace = .milliseconds(20)
+        m.load()
+        try #require(await Hosted.settle { beacon.asked.count == 1 })
+        let never = beacon.asked.removeFirst()
+        m.stop()
+        let next = ChangesModel(computer: "studio", channel: m.channel, review: m.review, pane: { ("s", "b") }, facts: m.facts)
+        next.load()
+        try await beacon.list(Self.list(["a"]))
+        #expect(await Hosted.settle { next.listPhase == .ready })
+        never.reply.resume(returning: Reply(value: .success(Self.list(["late"]))))
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(m.list == nil && next.list?.files.map(\.path) == ["a"])
+    }
+
+    /// A question that waits for its turn ends as its sheet closes, not when the turn comes.
+    @Test func aClosedSheetLeavesTheLine() async throws {
+        let (m, beacon) = make()
+        m.load()
+        try #require(await Hosted.settle { beacon.asked.count == 1 })
+        let waits = Task { await m.channel.ask(ChangeList.action, [:]) == nil }
+        try await Task.sleep(for: .milliseconds(20))
+        waits.cancel()
+        #expect(await waits.value)
+        #expect(beacon.asked.count == 1, "the first is still out")
+        beacon.asked.removeFirst().reply.resume(returning: Reply(value: nil))
+    }
+
+    /// Two panes of one computer: neither takes the other's turn away.
+    @Test func twoSheetsOfAComputerBothGetTheirAnswers() async throws {
+        let (first, beacon) = make()
+        let others = (0..<2).map { _ in
+            ChangesModel(computer: "studio", channel: first.channel, review: ChangesReview(), pane: { ("s", "c") }, facts: first.facts)
+        }
+        for m in [first] + others {
+            m.load()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        for m in [first] + others {
+            #expect(beacon.asked.count <= 1, "one question at a time")
+            try await beacon.list(Self.list(["a"]))
+            #expect(await Hosted.settle { m.listPhase == .ready })
+        }
+    }
+
+    @Test func anEmptyListSaysWhatItLeavesOut() throws {
+        func read(_ change: (inout JSONObject) -> Void) throws -> ChangeList {
+            var o = Self.list([])
+            change(&o)
+            return try #require(ChangeList(o))
+        }
+        let whole = try read { _ in }, cut = [try read { $0["untracked"] = false }, try read { $0["submodules"] = ["vendor/x"] }]
+        #expect(ChangesCopy.left(whole).isEmpty && ChangesCopy.empty(whole) == "No uncommitted changes.")
+        for list in cut { #expect(ChangesCopy.left(list).count == 1 && ChangesCopy.empty(list) != ChangesCopy.empty(whole)) }
     }
 
     @Test func eachRefusalHasItsWords() {
