@@ -20,6 +20,7 @@ extension TerminalHost {
         files?.sessionID = session
         share?.sessionID = session
         ports?.sessionID = session
+        changes?.sessionID = session
         reobserve?()
         stream.moved(to: session)
     }

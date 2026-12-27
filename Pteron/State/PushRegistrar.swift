@@ -543,6 +543,13 @@ final class PushRegistrar {
     /// port's page to this iPhone's browser. Nothing is asked to answer this.
     func sharePossible(_ id: UUID) -> Bool { versions[id]?.sharePossible == true }
 
+    /// The same for the changes in a folder. Only while a Beacon on the computer's connection holds
+    /// this phone: no other answers.
+    func changesPossible(_ id: UUID) -> Bool { versions[id]?.changesPossible == true && reconciler.relay(id) != nil }
+
+    /// The Beacon there now doesn't know the question after all: Changes is away until its next status.
+    func changesRefused(_ id: UUID) { versions[id]?.changesPossible = false }
+
     /// How many times a status was read from the computer's helper: what was decided from one
     /// status can be told from what the next says.
     func statusReads(_ id: UUID) -> Int { statusReadCounts[id] ?? 0 }

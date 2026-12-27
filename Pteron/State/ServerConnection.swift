@@ -149,6 +149,8 @@ final class ServerConnection: Identifiable {
     @ObservationIgnored let notifier: AgentNotifier
     /// Push registration with this server's Beacon.
     @ObservationIgnored weak var push: PushRegistrar?
+    /// What Changes asks this computer (docs/changes.md).
+    @ObservationIgnored private(set) lazy var changes = ChangesChannel { [weak self] in await self?.askChanges($0, $1) }
     @ObservationIgnored let prefs: Prefs
     /// Counts successful connections, so per-connection work (push registration) can tell a new
     /// connection from a resync.

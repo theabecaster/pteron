@@ -133,6 +133,7 @@ struct PaneHostView: UIViewRepresentable {
         // A file viewer or a plugin's pane has no program to send a file to: no attach key, no drops.
         if block?.isShell != false { host.files = PaneFiles(server: server, sessionID: sessionID, blockID: blockID) }
         host.share = PaneShare(server: server, sessionID: sessionID, blockID: blockID)
+        host.changes = PaneChanges(server: server, sessionID: sessionID, blockID: blockID)
         host.ports = PanePorts(server: server, sessionID: sessionID, blockID: blockID)
         host.ports?.typed = { [weak model] text, browser in model?.ports.go(text, from: browser) }
         #if DEBUG

@@ -643,7 +643,7 @@ final class PaneFiles {
                                  showHidden: prefs.showHiddenFiles) { [weak self] in
             self?.browserFacts ?? BrowserModel.Facts(canList: false, canFetch: false, paneOpen: false, online: false)
         }
-        let sheet = BrowserSheet(rootView: PaneBrowser(model: model, prefs: prefs))
+        let sheet = PaneSheet(rootView: PaneBrowser(model: model, prefs: prefs))
         sheet.modalPresentationStyle = .pageSheet
         sheet.sheetPresentationController?.detents = [.large()]
         var insert: String?
@@ -717,8 +717,9 @@ final class PaneFiles {
     }
 }
 
-/// The browser's sheet. It says when it has gone, however it went: Done, a swipe down, an insert.
-private final class BrowserSheet: UIHostingController<PaneBrowser> {
+/// A pane's sheet: the browser's, or that of its changes. It says when it has gone, however it
+/// went: Done, a swipe down, an insert.
+final class PaneSheet<Content: View>: UIHostingController<Content> {
     var onGone: (() -> Void)?
 
     override func viewDidDisappear(_ animated: Bool) {

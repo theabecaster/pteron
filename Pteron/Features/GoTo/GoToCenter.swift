@@ -271,7 +271,7 @@ final class GoToCenter {
             remember(id)
             close()
             model.perform(c)
-        case .files(let c):
+        case .files, .changes:
             remember(id)
             let target = s.target
             close()
@@ -281,7 +281,7 @@ final class GoToCenter {
                 guard let t = target, let b = t.blockID,
                       let host = self?.pool?.host(for: TerminalHostPool.Key(server: t.serverID, session: t.sessionID, block: b))
                 else { return }
-                host.files?.run(c)
+                if case .files(let c) = run { host.files?.run(c) } else { host.changes?.open() }
             }
         case .pane(let action):
             remember(id)

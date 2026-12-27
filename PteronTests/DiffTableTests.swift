@@ -150,7 +150,7 @@ struct DiffTableTests {
             table.table.contentOffset.y = y
             table.layoutIfNeeded()
             let cell = try #require(table.table.cellForRow(at: IndexPath(row: 1, section: 0)))
-            let strips = strips(in: cell).map(\.frame).sorted { $0.minY < $1.minY }
+            let strips = self.strips(in: cell).map(\.frame).sorted { $0.minY < $1.minY }
             let seen = table.table.convert(table.table.bounds, to: cell).intersection(cell.bounds)
             #expect(strips.reduce(0) { $0 + $1.height } < 300 + 3 * 16 * layout.rowHeight)
             #expect(try #require(strips.first).minY <= seen.minY && #require(strips.last).maxY >= seen.maxY)

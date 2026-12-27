@@ -79,6 +79,8 @@ final class PortsBeaconLogicTests: XCTestCase {
         XCTAssertEqual(HelperVersion(["version": "0.7.0", "share_possible": true])?.sharePossible, true)
         XCTAssertEqual(HelperVersion(["version": "0.7.0", "share_possible": false])?.sharePossible, false)
         XCTAssertEqual(HelperVersion(["version": "0.6.0"])?.sharePossible, false, "a status without the field is a no")
+        XCTAssertEqual(HelperVersion(["version": "0.11.0", "changes_possible": true])?.changesPossible, true)
+        XCTAssertEqual(HelperVersion(["version": "0.10.0"])?.changesPossible, false, "an older Beacon can't")
     }
 
     // MARK: Words

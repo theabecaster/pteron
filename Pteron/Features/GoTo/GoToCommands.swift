@@ -232,6 +232,12 @@ enum GoToCommands {
                              keyLabel: KeyLabel.for(action: c.action, in: keymap), category: "Pane"),
                     .files(c))
             }
+            if let target, s.showsChanges(session: target.sessionID, block: block.id) {
+                add(GoToItem(id: .command(appKey("changes")), kind: .command, title: ChangesMenuItem.title, subtitle: "Pane",
+                             fields: [.init(text: "git diff review", weight: 0.7)], order: macOrder("changes"),
+                             symbol: ChangesMenuItem.symbol, category: "Pane"),
+                    .changes)
+            }
         }
 
         var order = afterMac

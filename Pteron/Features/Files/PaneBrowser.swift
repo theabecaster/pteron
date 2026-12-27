@@ -437,8 +437,9 @@ private struct FileRow: View, Equatable {
     }
 }
 
-/// A folder's one line when it has no rows: a glyph, a sentence, at most one button.
-private struct StatusLine: View {
+/// A folder's one line when it has no rows, or that of a pane's changes: a glyph, a sentence, at
+/// most one button.
+struct StatusLine: View {
     let glyph: String
     let text: String
     let theme: TermTheme

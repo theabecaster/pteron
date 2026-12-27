@@ -92,6 +92,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     var onCommand: ((RexCommand) -> Void)?
     /// The server's keymap; hardware keys bound in it run their action instead of reaching the terminal.
     var keymap: KeymapStore?
+    /// The changes in the pane's folder. Nil where the pane has no server (a replay).
+    var changes: PaneChanges? { didSet { changes?.view = self } }
     /// This pane's files: the attach key, Paste of an image, drops, the file browser and Insert
     /// Path. Nil where the pane has no server (a replay).
     var files: PaneFiles? {
@@ -2733,6 +2735,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             if isActive { GhosttyTapTest.run(on: term) }  // `-tapTest` (testing, GhosttyTap.swift)
             if isActive { FilesTest.run(on: self) }  // `-filesTest` (testing, FilesTest.swift)
             if isActive { ShareTest.run(on: self) }  // `-shareTest` (testing, ShareTest.swift)
+            if isActive { ChangesDemo.run(on: self) }  // `-changesDemo` (testing, ChangesDemo.swift)
             if isActive { PortsTest.run(on: self) }  // `-portsTest` (testing, PortsTest.swift)
             if isActive { KeyboardTest.run(on: self) }  // `-keyboardTest` (testing, KeyboardTest.swift)
             if isActive { FindScript.run(on: self) }  // `-findScript` (testing, spike S1, FindScript.swift)

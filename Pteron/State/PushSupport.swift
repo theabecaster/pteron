@@ -122,6 +122,8 @@ struct HelperVersion: Equatable, Sendable {
     /// The computer can hand a port's page to this iPhone's browser (`share_possible`, from
     /// 0.7): Open in Browser in the Ports group goes by it. A helper that doesn't say can't.
     var sharePossible = false
+    /// The computer can read a folder's Git changes (`changes_possible`): Changes goes by it.
+    var changesPossible = false
 
     init?(_ result: JSONObject) {
         guard let version = result.str("version"), !version.isEmpty else { return nil }
@@ -134,6 +136,7 @@ struct HelperVersion: Equatable, Sendable {
         linger = result.bool("linger")
         manifestExpiresAt = result.str("manifest_expires_at").flatMap(HelperRelease.timestamp)
         sharePossible = result.bool("share_possible") ?? false
+        changesPossible = result.bool("changes_possible") ?? false
     }
 
     /// A helper from before the gateway refuses a registration that has no APNs token with this.

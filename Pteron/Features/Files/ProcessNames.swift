@@ -17,7 +17,9 @@ enum ProcessNames {
 
     /// distrobox reports the name of its script (`distrobox-enter`), so it is told by its prefix.
     static func isRemoteWrapper(_ program: String) -> Bool {
-        let p = program.lowercased()
+        // Windows gives a path and an extension (`C:\\Windows\\System32\\OpenSSH\\ssh.exe`).
+        var p = program.lowercased().split { $0 == "/" || $0 == "\\" }.last.map(String.init) ?? ""
+        if p.hasSuffix(".exe") { p.removeLast(4) }
         return remoteWrappers.contains(p) || p.hasPrefix("distrobox")
     }
 

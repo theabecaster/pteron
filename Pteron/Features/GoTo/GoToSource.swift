@@ -116,6 +116,8 @@ enum GoToRun {
     case command(RexCommand)
     /// The target pane's file browser, Insert Path, or a picker that sends a file or a photo.
     case files(FilesCommand)
+    /// The changes in the target pane's folder.
+    case changes
     /// What a key does in the target pane (`AppAction`: paste, a bound Send Key, a prompt jump):
     /// run by the pane's host, as the key would be.
     case pane(PaneKeyAction)
