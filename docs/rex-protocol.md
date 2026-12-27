@@ -582,7 +582,8 @@ same words asked twice apart ([glance.md](glance.md), Actions from the wrist).
 can perform (`KeyActions`) and its default layer (`KeyDefaults`), keeps single-key bindings, and
 re-reads on `keymap_changed`. Bindings to actions the app lacks fall through to the next binding
 or the terminal; config-file and block actions run on the server with `client.action`; keys bound
-to Lua functions go to `client.key`.
+to Lua functions go to `client.key`. Rex 1.1 can bind a key for one type of block, marked with
+`block_type`; the app skips those (`KeymapStore.bindings(in:)`), so the key goes to the pane.
 
 The request asks `server_actions: "configured"` (about 2 KB instead of about 20 KB for `all`),
 and the app keeps the reply's `actions` with `kind: "lua"` for the palette's rows
