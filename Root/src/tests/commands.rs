@@ -96,7 +96,7 @@ fn these_lines_are_refused() {
         "systemctl start systemd-reboot", "systemctl start systemd-reboot.service", "systemctl start reboot", "systemctl start systemd-poweroff.service", "systemctl start systemd-halt",
         "systemctl start systemd-kexec", "systemctl start systemd-soft-reboot", "systemctl start systemd-suspend", "systemctl start systemd-hibernate", "systemctl start rescue",
         "systemctl start emergency.service", "systemctl enable debug-shell", "systemctl start debug-shell.service", "systemctl enable debug-shell.socket", "systemctl start initrd-switch-root",
-        "systemctl start systemd-factory-reset-request", "systemctl start system-update-cleanup", "systemctl start dnf5-offline-transaction-cleanup", "systemctl start systemd-sysinstall",
+        "systemctl start systemd-factory-reset-request", "systemctl start system-update-cleanup", "systemctl start console-getty", "systemctl start snapd.system-shutdown.service", "systemctl start plymouth", "systemctl start dnf5-offline-transaction-cleanup", "systemctl start systemd-sysinstall",
         "systemctl start systemd-storagetm", "systemctl start systemd-sysupdate-reboot.timer", "systemctl start systemd-", "systemctl stop pteron-root.socket", "systemctl restart pteron-root", "systemctl restart pteron-root.service.service",
         "systemctl stop pteron-root-command-1",
     ];

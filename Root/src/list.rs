@@ -348,8 +348,9 @@ fn unit(name: &str) -> Result<String, &'static str> {
     if base.strip_prefix("systemd-").is_some_and(|name| !OF_SYSTEMD.contains(&name)) {
         return Err("only a few of systemd's own units are on the list");
     }
-    const REFUSED: [&str; 11] = [
+    const REFUSED: [&str; 17] = [
         "poweroff", "reboot", "halt", "kexec", "shutdown", "suspend", "hibernate", "single", "rescue", "emergency", "debug-shell",
+        "console-getty", "getty-static", "plymouth", "secureboot-db", "snapd.system-shutdown", "ua-reboot-cmds",
     ];
     const REFUSED_FRONTS: [&str; 10] = [
         "breakpoint-", "dnf-system-upgrade", "dnf5-offline-", "dracut-", "factory-reset", "fwupd-offline-", "initrd-", "packagekit-offline-",
