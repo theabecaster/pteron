@@ -825,7 +825,7 @@ set `ZIG=/path/to/zig` if zig isn't on PATH). The script:
 | Command | Meaning |
 | --- | --- |
 | `install` / `status` / `uninstall` | Run in the background, report, or stop and remove it. |
-| `install --server <addr>` | Also adds that Rex server to `config.json`'s `servers` (Config). It takes the `unix://` address of a socket that is there and belongs to this user, or an `https://` address; anything else is refused before anything changes, with exit status 2. |
+| `install --server <addr>` | Also adds that Rex server to `config.json`'s `servers` (Config). It takes the `unix:///path` address of a socket that is there and belongs to this user (or its short form `unix:/path`, stored as the long one so that an older Beacon reads it too), or an `https://` address; anything else is refused before anything changes, with exit status 2. |
 | `install --setup-nonce-file <path>` | For Pteron's setup: reads the setup code from that file, removes the file, and keeps the code for 30 minutes to answer `setup_challenge` ("What the app must do", 2). The file is a regular file of this user that no one else can open (no group or other permissions), at most 128 bytes: 64 lowercase hex digits, with or without one newline after them. Any other file is removed too, and the command is refused with exit status 2 before anything else changes. The code is never an argument. |
 | `install --setup-nonce-console` | Windows, for Pteron's setup, in place of `--setup-nonce-file`: prints `Setup code: ` to the error stream and reads the code typed into the console (`CONIN$`, even when the input is redirected) with the console's echo, line editing and Ctrl-C handling off, so nothing typed is shown. Enter ends it; Backspace takes a character back; Ctrl-C or Ctrl-Z cancels. Anything but 64 lowercase hex digits is refused with exit status 2 before anything changes, and the console's mode is put back however it ends (Ctrl-Break and closing the console too). Rex for Windows can't report a console's echo (`input_mode` is unsupported there), so the app types the code only while Rex reports `rex-duo-helper.exe` as the pane's foreground program. The code is kept as from a file. |
 | `install --dry-run [--session ID]…` | Windows: the background run is a dry run (`run --dry-run`), watching only those Rex sessions when `--session` is given. For trying the task on a computer: it sends nothing. |
@@ -838,7 +838,7 @@ set `ZIG=/path/to/zig` if zig isn't on PATH). The script:
 
 `run` takes `--dry-run` (log each push, priority, collapse id and payload, instead of sending
 it: no request goes to the gateway, and a dry run never updates; `REX_DUO_DRY_RUN=1` works too), `--verbose` (also log working/idle reports and every "no push"
-decision), `--server ADDR` (repeatable, `unix:///…` or `https://…`), `--state-dir`, `--config`,
+decision), `--server ADDR` (repeatable, `unix:///…`, `unix:/…` or `https://…`), `--state-dir`, `--config`,
 and `--log-file`. Only with `--dry-run`, to try desk presence (Desk presence) without the real
 helper noticing:
 
@@ -872,6 +872,8 @@ Every field is optional.
 }
 ```
 
+An address in `servers`, in `REX_SERVER` and for `--server` is `unix:///path` (percent-encoded) or
+its short form `unix:/path`, `https://host`, or on Windows `npipe:////./pipe/<name>`.
 `servers` replaces discovery, unless the list has the word `"discover"`: then Beacon
 watches the server it finds and the ones the list names, each once. `install --server` adds an
 address to the list and never a second time. Where there was no list it writes `["discover",
