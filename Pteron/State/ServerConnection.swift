@@ -285,6 +285,9 @@ final class ServerConnection: Identifiable {
     /// sets it, so the snapshot names the newest one (`GlanceSnapshot.Agent.at`): nothing on
     /// screen changes for it, and an action that names an older report is refused.
     @ObservationIgnored var waitReported: (@MainActor () -> Void)?
+    /// A pane's title says something else, or another process is in front. AppModel sets it, for
+    /// the share sheet's list; an agent's spinner in its title doesn't count.
+    @ObservationIgnored var paneRenamed: (@MainActor () -> Void)?
     /// An agent said the same result again: the pane, the result it shows and the newest report of
     /// it. The pane goes on showing the first, so nothing draws again; a later full read gives the
     /// newest one, which is no new result either (`SeenResults`).
@@ -403,6 +406,10 @@ final class ServerConnection: Identifiable {
     /// read's older answer doesn't replace it.
     @ObservationIgnored var metaReads: [Int: [String: MetaFields]] = [:]
     @ObservationIgnored private var nextMetaRead = 0
+    /// What of each pane's program is known on this connection: its foreground program read or
+    /// heard, and all of its statuses as the server gave them. A failed read, or an event that
+    /// never came whole, takes it away again. Read by `agentInFront`.
+    @ObservationIgnored var knownMeta: [String: MetaFields] = [:]
     /// On cellular or a hotspot at most four of a sync's reads are under way at once
     /// (`CallGate`): one call for each session, three for each pane and one for each pane's
     /// ports don't go out in one turn there. On Wi-Fi nothing goes through it: a sync is as it
@@ -1084,6 +1091,7 @@ final class ServerConnection: Identifiable {
     /// The pickers' states wait for the first full read on the next connection, which fills
     /// `unreadStates` again with the panes it can't read.
     private func statesWentStale() {
+        knownMeta = [:]
         if statesLoaded { statesLoaded = false }
         if !unreadStates.isEmpty { unreadStates = [] }
         statusesKnown.removeAll()
@@ -1165,6 +1173,7 @@ final class ServerConnection: Identifiable {
         pendingMeta[bid] = nil
         statusShownAt[bid] = Date()
         meta[bid] = cur
+        knownMeta[bid, default: []].insert(.statuses)
         statusesApplied(bid)
     }
 
@@ -1271,6 +1280,8 @@ final class ServerConnection: Identifiable {
             let live = Set(fresh.values.flatMap { $0.windows.flatMap(\.allBlocks).map(\.id) })
             paneNames.removeAll { !live.contains($0) }
             forgetGonePanes()
+            // One whose session couldn't be read may have changed.
+            knownMeta = knownMeta.filter { live.contains($0.key) }
             if !unreadStates.isSubset(of: live) { unreadStates.formIntersection(live) }
             // A sync means events may have been missed, a bar's removal among them: bars with
             // no report since the sync began go. A bar reported during the sync is live and stays.
@@ -1569,6 +1580,13 @@ final class ServerConnection: Identifiable {
         }
         // It exited while no connection was there to say so (`child_exited`).
         if a.process?.exited == true { cur.exited = true }
+        defer {
+            var known: MetaFields = a.process != nil || live.contains(.foreground) ? .foreground : []
+            // An answer that gave way to an event may still say what is held: then nothing was missed.
+            func said(_ s: [String: ProgramStatus]) -> [String: [String?]] { s.mapValues { [$0.state, $0.waitingFor] } }
+            if let read = a.statuses, said(read.statuses) == said(cur.statuses) { known.insert(.statuses) }
+            knownMeta[bid] = known
+        }
         guard !touchedBlocks.contains(bid) else {
             // An event during the sync: the statuses of this answer are not applied. What the
             // event left on its way to the screen stays on its way (`flush`).
