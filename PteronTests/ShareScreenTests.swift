@@ -103,7 +103,7 @@ import UIKit
         #expect(!m.canAdd && m.isAdding && m.addedText == nil, "a second tap")
         m.selected = rows[1]
         m.phase = .added(rows[0])
-        #expect(m.addedText == "Added to Claude's draft (web-app › checkout). Open Pteron to send it.")
+        #expect(m.addedText == "Added to Claude's draft (web-app › checkout). Open \(Brand.appName) to send it.")
     }
 
     // MARK: Reading what is shared
@@ -206,7 +206,7 @@ import UIKit
 
     @Test func theListSaysHowOldItIs() throws {
         let m = model("ready"), rows = try #require(m.targets?.rows)
-        #expect(m.age == "As Pteron last saw them, 5 minutes ago.")
+        #expect(m.age == "As \(Brand.appName) last saw them, 5 minutes ago.")
         #expect(m.place(rows[0]) == "web-app › checkout · studio")
         #expect(m.place(rows[3]).contains("last seen"))
         #expect(model("none").age == nil && model("none").hint != nil)

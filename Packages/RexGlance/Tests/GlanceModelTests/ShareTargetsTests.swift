@@ -44,8 +44,8 @@ import Testing
 
     @Test func anEmptyListSaysWhatToDo() {
         func list(_ machines: [ShareTargets.Machine]) -> ShareTargets { .init(machines: machines, recent: [], previous: nil, now: now) }
-        #expect(ShareTargets.hint(nil) == "Open Pteron once, then share again.")
-        #expect(ShareTargets.hint(list([])) == "Add a computer in Pteron first.")
+        #expect(ShareTargets.hint(nil) == "Open \(Brand.appName) once, then share again.")
+        #expect(ShareTargets.hint(list([])) == "Add a computer in \(Brand.appName) first.")
         #expect(ShareTargets.hint(list([.init(id: "a", name: "a", rows: [])]))?.contains("No agents") == true)
         #expect(ShareTargets.hint(list([.init(id: "a", name: "a", rows: [row("a", "1")])])) == nil)
     }

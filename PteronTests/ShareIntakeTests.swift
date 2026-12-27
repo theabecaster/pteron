@@ -381,7 +381,7 @@ import Testing
         server.sessions = [SessionEntry(id: "s1", label: "api")]
         let blocks = ["near", "shell"].map { ["block_id": $0, "creator_name": "com.superlogical.terminal"] as JSONObject }
         let tab: JSONObject = ["window_id": "w1", "layers": [["kind": "tiled", "blocks": blocks] as JSONObject]]
-        server.views = ["s1": SessionView(["revision": 1, "session_id": "s1", "active_window_id": "w1", "windows": [tab]])]
+        server.views = ["s1": SessionView(["revision": 1, "session_id": "s1", "label": "api", "active_window_id": "w1", "windows": [tab]])]
         server.meta["near"] = Self.claude()
         server.knownMeta["near"] = [.foreground, .statuses]
         server.phase = .online
