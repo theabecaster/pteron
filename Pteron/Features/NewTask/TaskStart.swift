@@ -115,7 +115,7 @@ extension ServerConnection {
     /// can't be asked any more leaves it to the next, three at most.
     func checkFolder(_ path: String, within limit: Duration = .seconds(5)) async -> FolderCheck {
         let name = config.name
-        let unknown = FolderCheck.no("Couldn't check that folder on \(name), so nothing was started. Open a tab there and try again, or choose Home Folder.")
+        let unknown = FolderCheck.no("Couldn't check that folder on \(name). Open a tab there and try again, or choose Home Folder.")
         let panes = localShells.prefix(3)
         guard has(.listDir, host: capabilities.hostID) == true, !panes.isEmpty else { return unknown }
         let answer: FolderCheck? = await Poll.answer(within: limit) { [control] in

@@ -7,30 +7,49 @@ struct NewTaskSheet: View {
     let task: NewTaskModel
     @Environment(AppModel.self) private var model
     @Environment(Prefs.self) private var prefs
+    private static let messageRow = "message"
     @ScaledMetric(relativeTo: .body) private var messageHeight: CGFloat = 120
 
     var body: some View {
-        let theme = prefs.theme
+        let theme = prefs.theme, note = task.note
         NavigationStack {
-            SettingsList(theme: theme) {
-                Section {
-                    choices(theme)
+            ScrollViewReader { list in
+                SettingsList(theme: theme) {
+                    Section {
+                        choices(theme)
+                    }
+                    .disabled(task.busy)
+                    .settingsRows(theme)
+                    Section {
+                        NewTaskField(text: Binding(get: { task.message }, set: { task.message = $0 }), editable: !task.busy,
+                                     theme: theme, onCommandReturn: { task.start() })
+                            // The note takes its lower part, so the text stays where it is.
+                            .frame(height: min(messageHeight, 220) * (note == nil ? 1 : 0.55))
+                            .listRowInsets(EdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10))
+                            .id(Self.messageRow)
+                    }
+                    .settingsRows(theme)
                 }
-                .disabled(task.busy)
-                .settingsRows(theme)
-                Section {
-                    NewTaskField(text: Binding(get: { task.message }, set: { task.message = $0 }), editable: !task.busy,
-                                 theme: theme, onCommandReturn: { task.start() })
-                        .frame(height: min(messageHeight, 220))
-                        .listRowInsets(EdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10))
-                } footer: {
-                    if let note = task.note {
+                // Over the keyboard, never under it: this is where the sheet says why Start didn't work.
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if let note {
                         Text(verbatim: note)
                             .font(.footnote)
+                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                             .foregroundStyle(theme.chrome.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 32)
+                            .padding(.vertical, 6)
+                            .background(theme.chrome.sidebar)
                     }
                 }
-                .settingsRows(theme)
+                // With large text or in a short window the keyboard and the note leave little room:
+                // it goes to the message. Where that is in view nothing moves.
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                    list.scrollTo(Self.messageRow)
+                }
+                .onChange(of: note) { _, _ in list.scrollTo(Self.messageRow) }
             }
             .navigationTitle("New Task")
             .navigationBarTitleDisplayMode(.inline)

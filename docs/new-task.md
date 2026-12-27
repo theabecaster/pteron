@@ -37,8 +37,8 @@ Rex and the sample computer don't.
   gets no answer keeps its place until the connection ends, so they never pile up, and none starts
   for a sheet that has gone or shows another computer.
 - **The message**, with smart quotes and dashes off, as in Compose. ⌘Return starts.
-- A line under it only when something needs saying: no agent, the message will wait in Compose, or
-  why Start didn't work. A failure never shows as a notice behind the sheet.
+- A line over the keyboard, only when something needs saying: no agent, the message will wait in
+  Compose, or why Start didn't work. A failure never shows as a notice behind the sheet.
 
 A swipe closes the sheet only while the message is empty. Cancel drops the message. Anything else
 that closes the sheet (a tapped push) keeps it for the next one.
