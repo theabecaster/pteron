@@ -295,6 +295,34 @@ import WidgetKit
         #expect(GlanceMotion.full.animation != nil && GlanceMotion.fade.animation != nil)
         #expect(GlanceMotion.longest <= 0.4)
     }
+
+    @Test func theActionsWidgetDrawsEveryState() throws {
+        let link = ActionLink(server: "A", name: "deploy", title: "Deploy")
+        let long = ActionLink(server: "A", name: "all", title: "Build, Test and Deploy the Whole Site")
+        let pins: [(String, ActionList.Pin?)] = [
+            ("pin", .init(link: link, computer: "studio")), ("long", .init(link: long, computer: "Studio in the attic")),
+            ("gone", .init(link: link, computer: nil)), ("unset", nil),
+            ("hidden", .init(link: link, computer: GlanceSnapshot.anyComputer, hidden: true)),
+        ]
+        let sheet = VStack(spacing: 12) {
+            ForEach([ColorScheme.dark, .light], id: \.self) { system in
+                HStack(spacing: 12) {
+                    ForEach(pins, id: \.0) { _, pin in
+                        let colors = GlanceColors.pick(.standard, system: system)
+                        ActionWidgetView(pin: pin, style: GlanceStyle(colors: colors, mode: .fullColor))
+                            .padding(16)
+                            .frame(width: 164, height: 164)
+                            .background(colors.canvas)
+                            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                            .environment(\.colorScheme, colors.scheme)
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .background(.gray)
+        #expect(try save(sheet, "action").size.width > 600)
+    }
 }
 
 private extension Data {

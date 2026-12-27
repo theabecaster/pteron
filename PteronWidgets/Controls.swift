@@ -55,11 +55,27 @@ struct WaitingControl: ControlWidget {
     }
 }
 
+/// Opens the app at the card that asks whether to run the chosen action. The action goes into the
+/// button's intent as its link's text, the form that is known to reach the app.
+struct ActionControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        AppIntentControlConfiguration(kind: GlanceKind.actionControl, intent: PickActionForControl.self) { configuration in
+            let pin = configuration.action?.now
+            ControlWidgetButton(action: pin.map { OpenLinkIntent(action: $0.link) } ?? OpenLinkIntent(link: .open)) {
+                Label(pin?.label ?? ActionText.control, systemImage: ActionText.symbol)
+            }
+        }
+        .displayName("\(ActionText.control)")
+        .description("\(ActionText.description)")
+        .promptsForUserConfiguration()
+    }
+}
+
 // MARK: - What a control runs
 
 extension OpenLinkIntent {
     /// Nothing: the system runs the intent in the app, never here (`openAppWhenRun`). The app's
     /// own `open(_:)` does the work.
     @MainActor
-    func open(_ link: DeepLink) async {}
+    func open(_ url: URL) async {}
 }

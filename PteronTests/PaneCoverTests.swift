@@ -41,6 +41,13 @@ final class PaneCoverTests: XCTestCase {
         }
     }
 
+    /// The same, then up to five seconds more for the keyboard to be where it belongs: on a slow
+    /// simulator it takes longer than a few turns.
+    private func settle(until done: @autoclosure () -> Bool) async {
+        await settle()
+        for _ in 0..<100 where !done() { try? await Task.sleep(for: .milliseconds(50)) }
+    }
+
     private func makeView() -> (GhosttyTerminalView, Sink) {
         let view = GhosttyTerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 240), fontSize: 12, cols: 40, rows: 10)
         let sink = Sink()
@@ -191,7 +198,7 @@ final class PaneCoverTests: XCTestCase {
         try XCTSkipUnless(UIApplication.shared.applicationState == .active, "the test host is not in the foreground")
         let host = makeHost()
         host.isActive = true
-        await settle()
+        await settle(until: host.term.isFirstResponder)
         try XCTSkipUnless(host.term.isFirstResponder, "the test host gave no first responder")
 
         host.setCovered(true)
@@ -210,7 +217,7 @@ final class PaneCoverTests: XCTestCase {
 
         // With a hardware keyboard the pane has the keyboard again afterwards, as it had it.
         host.setCovered(false)
-        await settle()
+        await settle(until: host.term.isFirstResponder)
         XCTAssertTrue(host.term.isFirstResponder)
         XCTAssertTrue(host.term.renderer.isVisible.load(ordering: .relaxed))
     }
@@ -221,7 +228,7 @@ final class PaneCoverTests: XCTestCase {
         let host = makeHost()
         host.isActive = true
         host.focusKeyboard()
-        await settle()
+        await settle(until: host.term.isFirstResponder)
         try XCTSkipUnless(host.term.isFirstResponder, "the test host gave no first responder")
         host.setCovered(true)
         XCTAssertTrue(host.userHidKeyboard, "as after the hide key")
@@ -234,7 +241,7 @@ final class PaneCoverTests: XCTestCase {
         try XCTSkipUnless(UIApplication.shared.applicationState == .active, "the test host is not in the foreground")
         let host = makeHost()
         host.isActive = true
-        await settle()
+        await settle(until: host.term.isFirstResponder)
         try XCTSkipUnless(host.term.isFirstResponder, "the test host gave no first responder")
         host.setCovered(true, softwareKeyboard: true)
         XCTAssertTrue(host.userHidKeyboard)
@@ -244,7 +251,7 @@ final class PaneCoverTests: XCTestCase {
         // app active again, a pane switch) it takes the hardware keyboard quietly.
         XCTAssertFalse(host.term.isFirstResponder)
         NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
-        await settle()
+        await settle(until: host.term.isFirstResponder)
         XCTAssertTrue(host.term.isFirstResponder)
         XCTAssertTrue(host.keyboardQuiet)
     }
@@ -256,7 +263,7 @@ final class PaneCoverTests: XCTestCase {
         let host = makeHost()
         let sink = Sink()
         host.isActive = true
-        await settle()
+        await settle(until: host.term.isFirstResponder)
         try XCTSkipUnless(host.term.isFirstResponder, "the test host gave no first responder")
         host.hideKeyboard()
         XCTAssertTrue(host.keyboardQuiet)
@@ -268,7 +275,7 @@ final class PaneCoverTests: XCTestCase {
         XCTAssertFalse(host.term.hardwareKeyDown(usage: 0x52, flags: [], characters: "", charactersIgnoringModifiers: ""))
         XCTAssertTrue(sink.sent.isEmpty)
         host.setCovered(false)
-        await settle()
+        await settle(until: host.term.isFirstResponder)
         XCTAssertTrue(host.term.isFirstResponder)
         XCTAssertTrue(host.keyboardQuiet)
         host.term.insertText("x")
@@ -337,7 +344,7 @@ final class PaneCoverTests: XCTestCase {
     func testALockedPaneTakesNothingAndGetsItsKeyboardBack() async {
         let host = makeHost()
         host.isActive = true
-        await settle()
+        await settle(until: host.term.isFirstResponder)
         XCTAssertTrue(host.term.isFirstResponder)
         let sink = Sink()
         host.term.engineDelegate = sink
@@ -361,7 +368,7 @@ final class PaneCoverTests: XCTestCase {
         XCTAssertTrue(sink.sent.isEmpty)
         XCTAssertEqual(pastes, 0)
         host.setLocked(false)
-        await settle()
+        await settle(until: host.term.isFirstResponder)
         XCTAssertTrue(host.term.isFirstResponder)
     }
 
@@ -371,11 +378,10 @@ final class PaneCoverTests: XCTestCase {
         let host = makeHost()
         host.isActive = true
         host.focusKeyboard()
-        // Compose takes the keyboard only once the key bar is in the keyboard's window, which
-        // takes a new simulator a while the first time.
-        for _ in 0..<100 where host.keyBar.window == nil { try await Task.sleep(for: .milliseconds(50)) }
+        // Compose takes the keyboard only once the key bar is in the keyboard's window.
+        await settle(until: host.keyBar.window != nil)
         host.openCompose()
-        await settle()
+        await settle(until: host.composeHoldsKeyboard)
         try XCTSkipUnless(host.composeHoldsKeyboard, "the test host gave compose no keyboard")
         host.keyBar.compose.field.text = "half a mess"
         host.setLocked(true)
@@ -384,7 +390,7 @@ final class PaneCoverTests: XCTestCase {
         await settle()
         XCTAssertFalse(host.composeHoldsKeyboard || host.term.isFirstResponder)
         host.setLocked(false)
-        for _ in 0..<100 where !host.composeHoldsKeyboard { try await Task.sleep(for: .milliseconds(50)) }
+        await settle(until: host.composeHoldsKeyboard)
         XCTAssertTrue(host.composeHoldsKeyboard)
         XCTAssertEqual(host.keyBar.compose.field.text, "half a mess")
     }

@@ -1,4 +1,5 @@
 import Foundation
+import GlanceModel
 import Observation
 import RexKit
 
@@ -444,6 +445,8 @@ final class KeymapStore {
     /// The configuration file's actions (`rex.action`), for the palette's rows. Read at open,
     /// never observed: a reload while the palette is open shows on its next rebuild.
     @ObservationIgnored private(set) var luaActions: [LuaAction] = []
+    /// A read answered, and `luaActions` is what it said.
+    @ObservationIgnored var actionsRead: (@MainActor () -> Void)?
 
     init(control: RexControl) {
         self.control = control
@@ -490,15 +493,17 @@ final class KeymapStore {
         resolve(tiers: KeyInput.chordTiers(press))
     }
 
-    /// `keymap_changed`: re-read unless the file is the one we already have.
+    /// `keymap_changed`: re-read unless the file is the one we already have. While a read is out,
+    /// nobody knows which one it brings.
     func configChanged(hash newHash: String?) {
-        guard newHash == nil || newHash != hash else { return }
+        guard loading || newHash == nil || newHash != hash else { return }
         Task { await load() }
     }
 
     /// The last read answered, and no change was announced while it was out.
     @ObservationIgnored private(set) var isCurrent = false
 
+    /// Asked for while a read is out, it is one more read after that one.
     func load() async {
         isCurrent = false
         guard !loading else {
@@ -506,16 +511,16 @@ final class KeymapStore {
             return
         }
         loading = true
-        changedMeanwhile = false
         defer { loading = false }
-        let actions = KeyActions.declared
+        repeat {
+            changedMeanwhile = false
+            await read()
+        } while changedMeanwhile
+    }
+
+    private func read() async {
         do {
-            let r = try await control.call("client.keymap", [
-                "actions": actions,
-                // The configuration file's actions only (about 2 KB): the palette's Lua rows.
-                "server_actions": "configured",
-                "defaults": [KeyDefaults.requestLayer],
-            ])
+            let r = try await ask()
             if let c = r.obj("config") {
                 hash = c.str("hash")
                 instance = c.str("instance_id")
@@ -523,9 +528,26 @@ final class KeymapStore {
             luaActions = LuaAction.list(in: r)
             apply(Self.bindings(in: r))
             isCurrent = !changedMeanwhile
+            if isCurrent { actionsRead?() }
         } catch {
             // Older server or no connection: keep what we have (the defaults at first).
         }
+    }
+
+    private func ask() async throws -> JSONObject {
+        try await control.call("client.keymap", [
+            "actions": KeyActions.declared,
+            // The configuration file's actions only (about 2 KB): the palette's Lua rows.
+            "server_actions": "configured",
+            "defaults": [KeyDefaults.requestLayer],
+        ])
+    }
+
+    /// One of the configuration file's actions as the server has it at this moment, and the version
+    /// it is of. Changes nothing here.
+    func readAction(_ name: String) async throws -> (action: LuaAction?, version: String) {
+        let r = try await ask()
+        return (LuaAction.list(in: r).first { $0.name == name }, LuaAction.version(of: name, in: r))
     }
 
     /// The single-key bindings in a `client.keymap` response, top of each key's stack first.
@@ -570,8 +592,15 @@ struct LuaAction: Equatable, Sendable {
         }
     }
 
-    /// `dev_layout` as `Dev Layout`, for an action that gives no title.
-    static func title(_ name: String) -> String {
-        name.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ").capitalized
+    /// The configuration file's hash. From a server that gives none, all it says of the action, so
+    /// that two missing hashes are never taken for the same file.
+    static func version(of name: String, in response: JSONObject) -> String {
+        if let hash = response.obj("config")?.str("hash"), !hash.isEmpty { return hash }
+        let entry = response.arr("actions").first { $0.str("kind") == "lua" && $0.str("name") == name }
+        let data = entry.flatMap { try? JSONSerialization.data(withJSONObject: $0, options: .sortedKeys) }
+        return data.map { String(decoding: $0, as: UTF8.self) } ?? ""
     }
+
+    /// `dev_layout` as `Dev Layout`, for an action that gives no title.
+    static func title(_ name: String) -> String { ActionLink.title(name) }
 }

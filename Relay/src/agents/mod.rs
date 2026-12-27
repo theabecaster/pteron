@@ -1,0 +1,501 @@
+//! `last_answer`: the final answer of the turn that an agent in a pane just ended, as text, for a
+//! phone that someone at this computer allowed (grants.rs).
+//!
+//! The answer comes out of the file in which the agent keeps its session. Several sessions, turns
+//! and panes look alike from outside, so it is given only when all of this holds, and otherwise
+//! the phone is told to open the pane. Nothing here guesses.
+//!
+//! 1. Beacon saw the turn begin and end itself, and the phone names that end: the record and the
+//!    time of its report (turns.rs). The record still says so, before and after the file is read.
+//! 2. The agent's process is known, runs in that pane on this computer, and has the session open
+//!    (session.rs). All of that is taken down when the turn begins (`Seen`), and is the same
+//!    when it ends, and before and after the file is read. The process is older than the turn, and
+//!    no other pane had the session open since the turn began, or may have had it.
+//! 3. The newest turn in the file ended well, with an answer that was not in the file when the
+//!    turn began, and that was written between those two times and right before the second
+//!    (`fits`, read.rs). A turn whose rows have not reached the file has none.
+//!
+//! While no phone is allowed, nothing is looked at, and a phone gets no turn that began before it
+//! was. Then the file is only found and measured
+//! when a turn begins and ends, and read when a phone asks. The answer goes into the reply and
+//! nowhere else: it is not kept, and the log has only how a request ended. All of it is done on
+//! threads of its own, for a limited time.
+
+pub mod grants;
+mod read;
+mod session;
+pub mod turns;
+
+use crate::idle::Sense;
+use crate::platform::{Os, OS};
+use crate::rex::Conn;
+use crate::util::Json;
+use read::Tail;
+use serde_json::{json, Value};
+use session::{Kept, Running, Search, Session};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::OwnedMutexGuard;
+use turns::{Turn, Whole};
+
+/// How long one request may take. Rex waits 10 s for an answer.
+const WAIT: Duration = Duration::from_secs(6);
+/// How long an agent is looked at when its turn begins or ends.
+const LOOK: Duration = Duration::from_secs(2);
+/// How long its files are searched and read for one request.
+const READ: Duration = Duration::from_secs(4);
+/// How long after the end of a turn its last rows are waited for, in seconds.
+const SETTLE: f64 = 1.0;
+/// While a turn ended less than this long ago, a file without its answer is read again.
+const LATE: f64 = 4.0;
+const AGAIN: Duration = Duration::from_millis(500);
+/// How long before the end of its turn an answer may have been written: an agent runs its hooks
+/// in between.
+const BEFORE_END: f64 = 5.0;
+/// How long after it, by clocks and buffers.
+const AFTER_END: f64 = 2.0;
+/// How long before the start of its turn, as Rex tells it, an agent may say that it began, by
+/// clocks and whole seconds.
+const BEFORE_START: f64 = 2.0;
+/// How far the wall clock may go from the other one before it counts as set, in seconds.
+const SET: f64 = 2.0;
+/// The most bytes of an answer.
+const TEXT: usize = 64 * 1024;
+/// What is kept free in a reply for the words around the result.
+const ENVELOPE: usize = 4096;
+
+/// The agents whose answers can be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Agent {
+    Claude,
+    Codex,
+    Pi,
+    Qwen,
+}
+
+impl Agent {
+    const ALL: [Agent; 4] = [Agent::Claude, Agent::Codex, Agent::Pi, Agent::Qwen];
+
+    /// The one with that name, if its answers can be read here.
+    fn named(app: &str) -> Option<Agent> {
+        Agent::ALL.into_iter().find(|a| a.is_here() && a.app() == app)
+    }
+
+    /// What it calls itself in its status record.
+    fn app(self) -> &'static str {
+        match self {
+            Agent::Claude => "claude",
+            Agent::Codex => "codex",
+            Agent::Pi => "pi",
+            Agent::Qwen => "qwen-code",
+        }
+    }
+
+    /// Whether it says on this system which session it has open. Codex tells Rex on macOS and
+    /// Linux only. Qwen Code's note names its process for certain on Linux only: elsewhere it
+    /// leaves out when that started.
+    fn is_here(self) -> bool {
+        match self {
+            Agent::Claude | Agent::Pi => true,
+            Agent::Codex => OS != Os::Windows,
+            Agent::Qwen => OS == Os::Linux,
+        }
+    }
+
+    /// Whether the name or path of a program in a resume record is this agent's.
+    fn is_called(self, program: &str) -> bool {
+        let name = program.rsplit(['/', '\\']).next().unwrap_or(program).to_ascii_lowercase();
+        let name = name.strip_suffix(".exe").unwrap_or(&name);
+        // Some packages of Codex add the system it is for: `codex-aarch64-apple-darwin`.
+        name == self.app() || (self == Agent::Codex && name.starts_with("codex-"))
+    }
+}
+
+/// The names of those agents, as a status record's `app` has them.
+pub fn supported() -> Vec<&'static str> {
+    Agent::ALL.into_iter().filter(|a| a.is_here()).map(Agent::app).collect()
+}
+
+/// A moment on two clocks: the wall clock, which anyone may set, and one that nobody can and
+/// that goes on while the computer sleeps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Clock {
+    pub wall: f64,
+    pub boot: f64,
+}
+
+impl Clock {
+    pub fn now() -> Clock {
+        Clock { wall: crate::util::now(), boot: crate::platform::since_boot() }
+    }
+
+    /// The moment when the wall clock said `wall`, a little before or after this one.
+    fn at(&self, wall: f64) -> Clock {
+        Clock { wall, boot: self.boot + wall - self.wall }
+    }
+
+    /// Whether the wall clock was not set since `earlier`.
+    fn ran_since(&self, earlier: &Clock) -> bool {
+        ((self.wall - earlier.wall) - (self.boot - earlier.boot)).abs() <= SET
+    }
+
+    /// This moment by the clock of `Birth::by`.
+    fn of_births(&self) -> f64 {
+        if OS == Os::Linux { self.boot } else { self.wall }
+    }
+}
+
+/// Which end of a turn a phone asks about.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ask {
+    pub session: String,
+    pub block: String,
+    /// The status record's id. Empty: the root record.
+    pub record: String,
+    /// The record's `updated_at`, as Rex wrote it.
+    pub at: String,
+}
+
+impl Ask {
+    pub fn parse(args: &Value) -> Option<Ask> {
+        let get = |k: &str| args.str(k).filter(|v| v.len() <= 200).map(String::from);
+        Some(Ask { session: get("session")?, block: get("block")?, record: get("record")?, at: get("at")? })
+    }
+}
+
+/// Why there is no answer. What exactly was missing is not told: the phone opens the pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    NotSupported,
+    NotAvailable,
+    Busy,
+}
+
+impl Refusal {
+    /// The error's `code` and `message`.
+    pub fn words(self) -> (&'static str, &'static str) {
+        match self {
+            Refusal::NotSupported => ("not_supported", concat!(crate::beacon_name!(), " can't read this agent's answers.")),
+            Refusal::NotAvailable => ("not_available", "The answer can't be read. Open the pane to see it."),
+            Refusal::Busy => ("busy", "Another answer is being read. Try again."),
+        }
+    }
+}
+
+type Answer<T> = Result<T, Refusal>;
+
+/// The three actions as `client.keymap` declares them.
+pub fn declared() -> [Value; 3] {
+    [
+        json!({
+            "name": "allow_agents", "kind": "client", "category": crate::brand::BEACON,
+            "title": "Allow Reading Agents' Answers",
+            "description": "Let the calling iPhone read the last answer of an agent on this computer. Needs a code that was given at this computer.",
+            "args": {"type": "object", "properties": {
+                "allow": {"type": "array", "items": {"type": "string"}, "description": "What to allow: answers."},
+                "key": {"type": "string", "description": "The iPhone's public key for this, base64 of 32 bytes."},
+                "seal": {"type": "string", "description": "Made with the code over this request, base64."}
+            }}
+        }),
+        json!({
+            "name": "revoke_agents", "kind": "client", "category": crate::brand::BEACON,
+            "title": "Stop Allowing Agents' Answers",
+            "description": "Take back what allow_agents allowed the calling iPhone.",
+            "args": {"type": "object", "properties": {}}
+        }),
+        json!({
+            "name": "last_answer", "kind": "client", "category": crate::brand::BEACON,
+            "title": "Read an Agent's Last Answer",
+            "description": "The final answer of the turn that an agent in a pane just ended, as text. Only for an iPhone that was allowed at this computer.",
+            "args": {"type": "object", "properties": {
+                "session": {"type": "string"},
+                "block": {"type": "string", "description": "The pane."},
+                "record": {"type": "string", "description": "The id of the status record that says done."},
+                "at": {"type": "string", "description": "That record's updated_at."},
+                "signature": {"type": "string", "description": "Made with the iPhone's key over this request, base64."}
+            }}
+        }),
+    ]
+}
+
+/// What Beacon knows of the agents' sessions.
+pub struct Agents {
+    pub turns: Mutex<turns::Turns>,
+    /// When this Beacon started (`platform::since_boot`). A code from before that is refused.
+    pub started: f64,
+    /// The user's home folder, where the agents keep their own.
+    home: PathBuf,
+    /// Held while an answer is read: one at a time.
+    reading: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Agents {
+    pub fn new(home: PathBuf) -> Agents {
+        Agents { turns: Mutex::default(), started: crate::platform::since_boot(), home, reading: Arc::default() }
+    }
+
+    /// Takes down what there is of the agent in a pane at `number` (`Turns::heard`): at work, or,
+    /// with `at`, done since the report of that time. That nothing was found is noted too.
+    pub async fn look(&self, conn: &Conn, sense: Arc<dyn Sense>, server: &str, ask: &Ask, number: u64) {
+        let until = Instant::now() + LOOK;
+        let seen = async {
+            let pane = Pane::look(conn, ask).await.ok()?;
+            let home = self.home.clone();
+            tokio::task::spawn_blocking(move || {
+                // A file that is being written has its whole text a moment later.
+                again(until, || pane.seen(&home, &*sense, until))
+            })
+            .await
+            .ok()?
+        };
+        let seen = tokio::time::timeout(LOOK, seen).await.ok().flatten();
+        self.turns.lock().unwrap().seen(server, &ask.block, &ask.record, number, seen);
+    }
+
+    /// The answer of the turn that a phone asks about, with whether it was cut. `conn` is the
+    /// pane's server `server`, which has to be this computer's. `since` is that of the phone's
+    /// grant.
+    pub async fn answer(&self, conn: &Conn, sense: Arc<dyn Sense>, server: &str, ask: &Ask, since: f64) -> Answer<Value> {
+        let reading = self.reading.clone().try_lock_owned().map_err(|_| Refusal::Busy)?;
+        tokio::time::timeout(WAIT, self.read(conn, sense, server, ask, since, reading)).await.unwrap_or(Err(Refusal::NotAvailable))
+    }
+
+    async fn read(&self, conn: &Conn, sense: Arc<dyn Sense>, server: &str, ask: &Ask, since: f64, reading: OwnedMutexGuard<()>) -> Answer<Value> {
+        let before = Pane::look(conn, ask).await?;
+        let ended = self.turns.lock().unwrap().ended(server, &ask.block, &ask.record, &ask.at).ok_or(Refusal::NotAvailable)?;
+        let age = Clock::now().boot - ended.boot;
+        tokio::time::sleep(Duration::from_secs_f64((SETTLE - age).clamp(0.0, SETTLE))).await;
+        let whole = || self.turns.lock().unwrap().whole(server, &ask.block, &ask.record, &ask.at, since, Clock::now());
+        let turn = whole().ok_or(Refusal::NotAvailable)?;
+        let (home, pane, seen) = (self.home.clone(), before.clone(), turn.clone());
+        let now = Instant::now();
+        let (late, until) = (now + Duration::from_secs_f64((LATE - age.max(SETTLE)).max(0.0)), now + READ);
+        let found = tokio::task::spawn_blocking(move || {
+            let _reading = reading;
+            again(late, || pane.answer(&home, &*sense, &seen, until))
+        });
+        let answer = found.await.ok().flatten().ok_or(Refusal::NotAvailable)?;
+        // The agent may have gone on, or been given another session, while the file was read.
+        if !Pane::look(conn, ask).await?.is_still(&before, &turn.end) || whole().as_ref() != Some(&turn) {
+            return Err(Refusal::NotAvailable);
+        }
+        let (text, cut) = shown(&answer, conn.max_message().saturating_sub(ENVELOPE));
+        Ok(json!({"text": text, "cut": cut}))
+    }
+}
+
+/// What `look` finds, which is tried again until `late`. It blocks.
+fn again<T>(late: Instant, look: impl Fn() -> Option<T>) -> Option<T> {
+    loop {
+        let found = look();
+        if found.is_some() || Instant::now() + AGAIN > late {
+            return found;
+        }
+        std::thread::sleep(AGAIN);
+    }
+}
+
+/// Whether an answer can be the one that ended `turn`.
+fn fits(turn: Turn, answer: &read::Answer) -> bool {
+    (turn.began..=turn.ended + AFTER_END).contains(&answer.at) && turn.ended - answer.at <= BEFORE_END && answer.began.is_none_or(|began| began >= turn.began - BEFORE_START)
+}
+
+/// What there was of an agent at one time: its process in its pane, the session it had open,
+/// and the file of that, if there was one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Seen {
+    agent: Agent,
+    /// The process as Rex names it.
+    owner: String,
+    /// The pane's own process.
+    child: u32,
+    process: Running,
+    session: Session,
+    file: Option<Kept>,
+}
+
+impl Seen {
+    /// Whether `later` is the same agent with the same session in the same file.
+    fn became(&self, later: &Seen) -> bool {
+        let file = match (&self.file, &later.file) {
+            (None, _) => true,
+            (Some(before), Some(after)) => before.grew_to(after),
+            (Some(_), None) => false,
+        };
+        file && (self.agent, &self.owner, self.child, &self.process, &self.session) == (later.agent, &later.owner, later.child, &later.process, &later.session)
+    }
+
+    /// Whether the process had started before `moment`: one with its id that started since may be
+    /// all that Beacon ever saw.
+    fn is_older_than(&self, moment: &Clock) -> bool {
+        self.process.birth.by < moment.of_births()
+    }
+
+    /// Whether `other` is another process with the same session open.
+    fn shares_session(&self, other: &Seen) -> bool {
+        (self.agent, &self.session.id) == (other.agent, &other.session.id) && self.process != other.process
+    }
+}
+
+/// What Rex says of the agent in a pane, while its record says what is asked about.
+#[derive(Clone)]
+struct Pane {
+    agent: Agent,
+    pid: u32,
+    owner: String,
+    /// The pane's own process, the first one Rex started there.
+    child: u32,
+    resumes: Vec<Value>,
+}
+
+impl Pane {
+    /// `ask.at` empty: the agent works, or waits in the middle of its turn. Otherwise it is done
+    /// since then.
+    async fn look(conn: &Conn, ask: &Ask) -> Answer<Pane> {
+        let of = |method: &str| {
+            let method = format!("com.superlogical.terminal.{method}");
+            async move { conn.call(&method, json!({"session_id": ask.session, "block_id": ask.block, "args": {}})).await.map_err(|_| Refusal::NotAvailable) }
+        };
+        let status = of("program_status").await?;
+        let records = status.arr("records");
+        let record = records.iter().find(|r| r.str("id").unwrap_or("") == ask.record).ok_or(Refusal::NotAvailable)?;
+        let app = record.str("effective_app").or_else(|| record.str("app")).unwrap_or("");
+        let agent = Agent::named(app).ok_or(Refusal::NotSupported)?;
+        let state = record.str("state").unwrap_or("");
+        let as_asked = if ask.at.is_empty() { ["working", "blocked"].contains(&state) } else { state == "done" && record.str("updated_at") == Some(&ask.at) };
+        if !as_asked {
+            return Err(Refusal::NotAvailable);
+        }
+        let pid = |v: Option<&Value>| v.and_then(|p| p.int("pid")).and_then(|p| u32::try_from(p).ok()).filter(|p| *p > 1).ok_or(Refusal::NotAvailable);
+        let owner = record.obj("owner");
+        let resumes = if agent == Agent::Qwen { vec![] } else { of("program_resume_records").await?.arr("records").into_iter().cloned().collect() };
+        let process = of("process").await?;
+        Ok(Pane { agent, pid: pid(owner)?, owner: owner.and_then(|o| o.str("name")).unwrap_or("").into(), child: pid(process.obj("child"))?, resumes })
+    }
+
+    fn resumed(&self) -> Option<String> {
+        session::resumed(self.agent, &self.resumes, (self.pid.into(), &self.owner))
+    }
+
+    /// Whether this is the agent `before` was, with the session of `seen` open. Of Qwen Code's
+    /// session Rex says nothing: that was looked at again where the file was read.
+    fn is_still(&self, before: &Pane, seen: &Seen) -> bool {
+        (self.agent, self.pid, &self.owner, self.child) == (before.agent, before.pid, &before.owner, before.child)
+            && (self.agent == Agent::Qwen || self.resumed().as_ref() == Some(&seen.session.id))
+    }
+
+    /// What there is of the agent now. None when any of it can't be told for certain.
+    fn seen(&self, home: &Path, sense: &dyn Sense, until: Instant) -> Option<Seen> {
+        let process = session::process(sense, self.pid, self.child)?;
+        let root = session::root(self.agent, home)?;
+        let session = match self.agent {
+            Agent::Qwen => session::noted(&root, &process, Search::new(until))?,
+            _ => Session::new(self.resumed()?),
+        };
+        if self.agent == Agent::Claude && !session::agrees(&root, self.pid, &session.id) {
+            return None;
+        }
+        let file = session::file(self.agent, &root, &session, Search::new(until)).ok()?;
+        let same = session::process(sense, self.pid, self.child).as_ref() == Some(&process);
+        same.then(|| Seen { agent: self.agent, owner: self.owner.clone(), child: self.child, process, session, file })
+    }
+
+    /// The answer, out of the part of the session's file that was written since the turn began.
+    /// The agent is looked at again once it is read, while the file is still open: no other file
+    /// can have its id then.
+    fn answer(&self, home: &Path, sense: &dyn Sense, turn: &Whole, until: Instant) -> Option<String> {
+        let seen = self.seen(home, sense, until).filter(|seen| turn.end.became(seen))?;
+        let file = seen.file.as_ref()?.open()?;
+        let from = turn.start.file.as_ref().map_or(0, |f| f.len);
+        let answer = Tail::read(&file, from)?.answer(self.agent, &seen.session.id).filter(|a| fits(turn.turn, a))?;
+        self.seen(home, sense, until).filter(|after| seen.became(after)).map(|_| answer.text)
+    }
+}
+
+/// The text as it goes out: without control characters, and no more than `TEXT` bytes and what
+/// `room` bytes of JSON hold. True when some of its end was left out.
+fn shown(answer: &str, room: usize) -> (String, bool) {
+    let mut text: String = answer.replace("\r\n", "\n").chars().filter(|c| !c.is_control() || ['\n', '\t'].contains(c)).collect();
+    let whole = text.len();
+    let mut most = TEXT;
+    loop {
+        text.truncate((0..=most.min(text.len())).rev().find(|i| text.is_char_boundary(*i)).unwrap_or(0));
+        let written = Value::from(text.as_str()).to_string().len();
+        if written <= room || text.is_empty() {
+            return (text.clone(), text.len() < whole);
+        }
+        most = (text.len() * room / written).min(text.len() - 1);
+    }
+}
+
+#[cfg(all(test, unix))]
+pub use read::tests as fixtures;
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    /// An agent with the process `pid` and the session `id`, which has no file yet.
+    pub fn seen(id: &str, pid: u32) -> Seen {
+        let process = Running { pid, birth: crate::platform::Birth { mark: "10".into(), by: 10.0 } };
+        Seen { agent: Agent::Claude, owner: "agent".into(), child: 100, process, session: Session::new(id.into()), file: None }
+    }
+
+    #[test]
+    fn an_answer_belongs_to_the_turn_it_was_written_right_at_the_end_of() {
+        let at = |turn: Turn, at: f64, began: Option<f64>| fits(turn, &read::Answer { text: "x".into(), at, began });
+        let turn = Turn { began: 100.0, ended: 200.0 };
+        for (s, fine) in [(199.9, true), (195.0, true), (202.0, true), (194.9, false), (202.1, false), (99.0, false)] {
+            assert_eq!(at(turn, s, None), fine, "{s}");
+        }
+        // The answer of the turn before a short one.
+        assert!(!at(Turn { began: 199.0, ended: 200.0 }, 198.9, None));
+        // A turn that had begun before: not this one, whenever it ended.
+        assert!(at(turn, 199.0, Some(99.0)) && at(turn, 199.0, Some(150.0)) && !at(turn, 199.0, Some(97.0)));
+    }
+
+    #[test]
+    fn a_clock_that_was_set_is_noticed() {
+        let first = Clock { wall: 1000.0, boot: 50.0 };
+        let ran = |wall: f64, boot: f64| Clock { wall, boot }.ran_since(&first);
+        assert!(ran(1010.0, 60.0) && ran(1011.5, 60.0) && ran(1000.0, 50.0));
+        assert!(!ran(1013.0, 60.0) && !ran(1007.0, 60.0), "forward and back");
+        assert_eq!(first.at(998.5), Clock { wall: 998.5, boot: 48.5 });
+        let (a, began) = (Clock::now(), Instant::now());
+        std::thread::sleep(Duration::from_millis(60));
+        let passed = Clock::now().boot - a.boot;
+        assert!((0.03..=began.elapsed().as_secs_f64() + 0.03).contains(&passed), "{passed}");
+    }
+
+    #[test]
+    fn looking_again_ends_in_time_whatever_the_clocks_say() {
+        let (began, looks) = (Instant::now(), std::cell::Cell::new(0));
+        assert_eq!(again(began + Duration::from_millis(1200), || { looks.set(looks.get() + 1); None::<()> }), None);
+        assert!(looks.get() == 3 && began.elapsed() < Duration::from_secs(5), "{}", looks.get());
+        assert_eq!(again(began, || Some(1)), Some(1));
+    }
+
+    #[test]
+    fn an_answer_goes_out_plain_and_no_longer_than_there_is_room() {
+        assert_eq!(shown("a\r\nb\tc\u{1b}[31m\u{7}\u{0}\u{9b}d", 1000), ("a\nb\tc[31md".into(), false));
+        let (text, cut) = shown(&"é".repeat(TEXT), 1 << 20);
+        assert!(cut && text.len() == TEXT && text.chars().all(|c| c == 'é'));
+        for room in [0, 1, 2, 3, 50, 999] {
+            let (text, cut) = shown(&"\"\n漢".repeat(500), room);
+            assert!(cut && (text.is_empty() || Value::from(text.as_str()).to_string().len() <= room), "{room}");
+        }
+    }
+
+    #[test]
+    fn the_agents_that_can_be_read_are_named_as_their_records_name_them() {
+        let served = match OS {
+            Os::Mac => vec!["claude", "codex", "pi"],
+            Os::Linux => vec!["claude", "codex", "pi", "qwen-code"],
+            Os::Windows => vec!["claude", "pi"],
+        };
+        assert_eq!(supported(), served);
+        assert!(Agent::Claude.is_called("C:\\bin\\Claude.exe") && Agent::Codex.is_called("/x/codex-x86_64-unknown-linux-musl"));
+        assert!(!Agent::Claude.is_called("claude-other") && !Agent::Pi.is_called("pip"));
+    }
+}

@@ -276,6 +276,14 @@ struct PalettePromptTests {
         #expect(o.owner(of: request(), server: server, now: t0, boardShown: false) == nil, "its call answered")
     }
 
+    @Test func aRunWithACardHasThirtySeconds() {
+        var o = PaletteOrigins()
+        let t0 = Date()
+        let id = o.started(server: server, serial: 2, action: "dev_layout", title: "Dev Layout", at: t0, window: PaletteOrigins.cardWindow)
+        #expect(o.owner(of: request(), server: server, now: t0.addingTimeInterval(29), boardShown: false)?.id == id)
+        #expect(o.owner(of: request(), server: server, now: t0.addingTimeInterval(31), boardShown: false) == nil)
+    }
+
     @Test func anAnswerRenewsTheWindow() {
         var o = PaletteOrigins()
         let t0 = Date()
