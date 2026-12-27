@@ -122,11 +122,12 @@ impl Seen {
         }
     }
 
-    /// Every pane of the server was read: notes of panes that are not `there` go.
-    pub fn read_all(&mut self, server: &str, there: &HashSet<String>) {
+    /// The server was read: notes of panes that are not `there` go. None: it is not known of
+    /// every pane whether it is there, and all notes stay.
+    pub fn read_all(&mut self, server: &str, there: Option<&HashSet<String>>) {
         let known = self.servers.entry(server.into()).or_default();
         let n = known.asked.len();
-        known.asked.retain(|block, _| there.contains(block));
+        known.asked.retain(|block, _| there.is_none_or(|t| t.contains(block)));
         if known.asked.len() != n || !known.read {
             known.read = true;
             self.save();
@@ -157,7 +158,7 @@ mod tests {
         s.left(REX, "block:2", Some("other"));
         s.left(REX, "block:3", Some(""));
         assert!(!s.was_read(REX), "noting a question is no full read");
-        s.read_all(REX, &["block:1".to_string()].into());
+        s.read_all(REX, Some(&["block:1".to_string()].into()));
         let s = Seen::load(Some(&dir));
         assert!(s.was_read(REX) && !s.was_read("unix:///other"));
         assert!(s.has(REX, "block:1", "r", "aa") && !s.has(REX, "block:1", "r", "ab"));

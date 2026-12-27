@@ -1736,18 +1736,24 @@ front.
 debounce, at a desk's end, at its 10 minutes, as a probe), `Relay::send_one` asks Rex for the pane's
 status in the session the pane is in now (`still_waits`): one call per question and phone. It goes
 only if that very question still waits, and names that session and Rex's newest report. Answered,
-or asked again since (which has a push of its own), it is dropped. Without an answer (Rex is away,
-the read fails, the pane is between two sessions) it stays held, or is held now, and is tried at
-the next look; so no question is sent unseen, not even at its 10 minutes or before sleep.
+removed, or followed by another (which has a push of its own, also when it has the same words), it
+is dropped. The policy numbers the waits, and that number decides (`PushPolicy::waits`). Without an
+answer (Rex is away, the read fails, the pane is between two sessions) it stays held, or is held
+now, and is tried at the next look; so no question is sent unseen, not even at its 10 minutes or
+before sleep. With 256 held already, Rex is asked again until it answers, after a second at first
+and a minute at most, for an hour. One question goes to one phone by one way at a time (`Going`).
 
 **A pane that moves is not one that closed.** Rex tells of a pane that moves to another session as
 of one that closes in the old session (`block_closed`) and one that opens in the new
 (`block_created`), with the same id, and gives the same reason as for a real close. So Beacon
 takes a pane that closed for gone only after 2 s (`relay::MOVE_WAIT`), or at once when its session
-closes, and forgets nothing of it until then. If it turns up in another session, in whichever order
-the two events come, its agents are read there once. A session that closes takes the questions held
+closes, and forgets nothing of it until then. When a question of it waits, only Rex can say that the
+pane is gone: every session is read and none has it (`Relay::find`). If one can't be read, the
+question stays and the sessions are read again before it goes. If the pane turns up in another
+session, in whichever order the two events come, its agents are read there, again and again while a
+question of it waits, until Rex answers. A session that closes takes the questions held
 for its panes with it, and undoing that does not bring them back. A pane that closed while Beacon
-was not connected is found by the check above: every session was read and none has it.
+was not connected is found the same way.
 
 Questions read back from `parked.json` at start are watched from then on. One whose 10 minutes end
 before Rex is reached goes once Rex says that it still waits.

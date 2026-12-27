@@ -502,14 +502,16 @@ impl Holds {
         self.parked.iter().find(|q| q.device_id == p.device_id && q.intent.same(&p.intent)).cloned()
     }
 
-    /// An agent of this pane reported: `tell` gives each question held for the pane the time of
-    /// the newest report of its wait (`PushPolicy::retell`). Nothing is sent for it.
+    /// Something is known anew of this pane, which is in the session `b` names: each question held
+    /// for it takes that session, and `tell` gives it the newest report of its wait
+    /// (`PushPolicy::retell`). Nothing is sent for it.
     pub fn retold(&mut self, b: &BlockRef, mut tell: impl FnMut(&mut PushIntent)) {
         let mut news = false;
         for p in self.parked.iter_mut().filter(|p| same_block(&p.intent.block, b)) {
-            let before = p.intent.at.clone();
+            let before = p.intent.clone();
+            p.intent.block.session_id = b.session_id.clone();
             tell(&mut p.intent);
-            news |= p.intent.at != before;
+            news |= p.intent != before;
         }
         if news {
             self.save_parked();

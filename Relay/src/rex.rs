@@ -177,6 +177,9 @@ pub struct Conn {
     live: Mutex<Option<Live>>,
 }
 
+/// How long the server may take to answer a call.
+pub const ANSWER_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 20 });
+
 impl Conn {
     pub fn is_connected(&self) -> bool {
         self.live.lock().unwrap().is_some()
@@ -197,7 +200,7 @@ impl Conn {
             }
             (id, rx)
         };
-        match tokio::time::timeout(Duration::from_secs(20), rx).await {
+        match tokio::time::timeout(ANSWER_WAIT, rx).await {
             Ok(Ok(r)) => r,
             Ok(Err(_)) => Err(RexError::local("connection lost")),
             Err(_) => {
