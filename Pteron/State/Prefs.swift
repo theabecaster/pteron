@@ -79,6 +79,19 @@ final class Prefs {
     /// The theme in Dark Mode. Its key predates the light theme.
     var darkThemeID: String { didSet { d.set(darkThemeID, forKey: "themeID") } }
     var lightThemeID: String { didSet { d.set(lightThemeID, forKey: "lightThemeID") } }
+    /// The themes the user added, newest first. `addTheme`, `renameTheme` and `deleteTheme` change it.
+    private(set) var ownThemes: [TermTheme] {
+        didSet {
+            ownThemesByID = Self.byID(ownThemes)
+            if let data = try? JSONEncoder().encode(ownThemes) { d.set(data, forKey: "ownThemes") }
+        }
+    }
+    /// The same by id: every pane asks for its theme on each update.
+    private var ownThemesByID: [String: TermTheme]
+    private static func byID(_ themes: [TermTheme]) -> [String: TermTheme] {
+        Dictionary(themes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+    static let ownThemesLimit = 50
     var fontSize: Double { didSet { d.set(fontSize, forKey: "fontSize") } }
     /// The key bar's middle capsule: its sections, keys and shortcut groups (`KeyBarSetup`).
     var keyBarSetup: KeyBarSetup {
@@ -261,6 +274,9 @@ final class Prefs {
         Self.migrate(d)
         darkThemeID = d.string(forKey: "themeID") ?? Self.defaultDarkTheme
         lightThemeID = d.string(forKey: "lightThemeID") ?? Self.defaultLightTheme
+        let own = d.data(forKey: "ownThemes").flatMap { try? JSONDecoder().decode([TermTheme].self, from: $0) } ?? []
+        ownThemes = own
+        ownThemesByID = Self.byID(own)
         fontSize = d.object(forKey: "fontSize") as? Double ?? Self.defaultFontSize
         keyBarSetup = d.data(forKey: "keyBarSetup").flatMap { try? JSONDecoder().decode(KeyBarSetup.self, from: $0) }?
             .normalized() ?? .standard
@@ -359,7 +375,31 @@ final class Prefs {
     }
 
     /// The terminal theme for the system's Light or Dark Mode.
-    var theme: TermTheme { ThemeStore.theme(systemScheme == .light ? lightThemeID : darkThemeID) }
+    var theme: TermTheme { theme(id: systemScheme == .light ? lightThemeID : darkThemeID) }
+
+    /// A theme by its saved id, one the user added or one of Rex's.
+    func theme(id: String) -> TermTheme {
+        if id.hasPrefix(TermTheme.ownPrefix), let own = ownThemesByID[id] { return own }
+        return ThemeStore.theme(id)
+    }
+
+    func addTheme(_ theme: TermTheme) throws {
+        guard ownThemes.count < Self.ownThemesLimit else { throw ThemeImport.Failure.full }
+        ownThemes.insert(theme, at: 0)
+    }
+
+    /// Keeps the old name when the new one is empty.
+    func renameTheme(_ id: String, _ typed: String) {
+        guard let name = ThemeImport.name(typed), let i = ownThemes.firstIndex(where: { $0.id == id }) else { return }
+        ownThemes[i].name = name
+    }
+
+    /// A mode that used the theme goes back to its default.
+    func deleteTheme(_ id: String) {
+        if darkThemeID == id { darkThemeID = Self.defaultDarkTheme }
+        if lightThemeID == id { lightThemeID = Self.defaultLightTheme }
+        ownThemes.removeAll { $0.id == id }
+    }
 
     /// The same as `theme`. Callers pass their view's color scheme, which the root forces to the
     /// theme's own, so it can't tell which mode the system is in.

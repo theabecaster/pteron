@@ -72,7 +72,7 @@ final class ReplayView: UIView {
 
     init(config: ReplayConfig) {
         self.config = config
-        theme = ThemeStore.theme(Prefs.shared.darkThemeID)
+        theme = Prefs.shared.theme(id: Prefs.shared.darkThemeID)
         super.init(frame: .zero)
         backgroundColor = theme.uiBG
     }

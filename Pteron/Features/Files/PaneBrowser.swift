@@ -341,6 +341,7 @@ private struct FolderScreen: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .frame(maxWidth: .infinity, minHeight: 44)
+                    .onAccent(theme)
             }
             .buttonStyle(.borderedProminent)
             .disabled(!facts.paneOpen)

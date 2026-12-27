@@ -1713,7 +1713,7 @@ struct TabCard: View {
             VStack(spacing: 0) {
                 Text(preview ?? " ")
                     .font(.system(size: 7, design: .monospaced))
-                    .foregroundStyle(theme.fg.opacity(0.85))
+                    .foregroundStyle(theme.text(0.85))
                     .lineLimit(18)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                     .padding(6)
