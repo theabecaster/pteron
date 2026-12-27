@@ -52,8 +52,8 @@ public final class RexControl {
 
     /// The server address as configured.
     public let address: String
-    /// `wss://host` for the address; nil when the address is invalid (`connect()` then fails).
-    public let wsBase: URL?
+    /// Whether `address` can be connected to at all; `connect()` fails when it can't.
+    public var hasValidAddress: Bool { transport != nil }
     public let client: ClientInfo
     public private(set) var state: State = .idle {
         didSet {
@@ -121,8 +121,8 @@ public final class RexControl {
     public var onReconnected: ((_ resumed: Bool) -> Void)?
 
     private var task: (any ControlSocket)?
-    /// Also used by `TerminalStream` for the data sockets, so both share one configuration.
-    let session: URLSession
+    /// Makes this connection's sockets, control and data; nil when the address is invalid.
+    let transport: (any RexTransport)?
     /// Calls waiting for their answer, by request id.
     private var pending: [String: (Result<DecodedJSON, Error>) -> Void] = [:]
     /// When each of those calls was sent, by request id: the watchdog waits on the oldest.
@@ -131,12 +131,8 @@ public final class RexControl {
     private var reconnectToken: String?
     private var welcomeWaiter: CheckedContinuation<Void, Error>?
     private var pingTimer: (any ControlTimer)?
-    /// Time and the socket of each attempt: the system's, or a test's (`ControlSeam.swift`).
+    /// The system's time, or a test's (`ControlSeam.swift`).
     private let clock: any ControlClock
-    private let makeSocket: ControlSocketFactory
-    /// Makes the data sockets in place of this connection's URLSession: set only on a sample
-    /// computer's connection (`init(sample:)`). Nil everywhere else.
-    var dataSocketFactory: DataSocketFactory?
     /// Called when the next attempt is set for `delay` seconds from now: 0 at once, else the
     /// backoff's step. For the connection log; nothing else depends on it.
     public var onRetryScheduled: ((_ delay: Double) -> Void)?
@@ -240,28 +236,22 @@ public final class RexControl {
     /// `governor`: what the app's servers share when they reconnect; nil gives this connection
     /// one of its own (a connection made for one short job).
     public convenience init(address: String, client: ClientInfo, governor: ReconnectGovernor? = nil) {
-        self.init(address: address, client: client, clock: SystemControlClock(), sockets: nil, governor: governor)
+        self.init(address: address, client: client, clock: SystemControlClock(),
+                  transport: URLSessionTransport(address: address), governor: governor)
     }
 
-    /// `clock` and `sockets` replace the system's time and URLSession's socket, for tests. Nil
-    /// `sockets` makes each socket from this connection's URLSession. `random`: a number from 0
-    /// to 1 for each wait's jitter.
-    init(address: String, client: ClientInfo, clock: any ControlClock, sockets: ControlSocketFactory?,
+    /// `transport` makes the sockets: the sample computer's own, or a test's. `clock` replaces the
+    /// system's time, for tests. `random`: a number from 0 to 1 for each wait's jitter.
+    init(address: String, client: ClientInfo, clock: any ControlClock, transport: (any RexTransport)?,
          governor: ReconnectGovernor? = nil, random: @escaping () -> Double = { Double.random(in: 0..<1) }) {
         let governor = governor ?? ReconnectGovernor()
         self.governor = governor
         self.policy = governor.policy
         self.random = random
         self.address = address
-        self.wsBase = Self.webSocketBase(for: address)
         self.client = client
         self.clock = clock
-        let cfg = URLSessionConfiguration.default
-        cfg.waitsForConnectivity = false
-        cfg.timeoutIntervalForRequest = 20
-        let session = URLSession(configuration: cfg)
-        self.session = session
-        self.makeSocket = sockets ?? { url, protocols in session.webSocketTask(with: url, protocols: protocols) }
+        self.transport = transport
         governorID = governor.register(self)
     }
 
@@ -288,7 +278,7 @@ public final class RexControl {
     /// `disconnect()`. Throws if this first attempt fails; `state` and `onReconnected` report the
     /// later ones.
     public func connect() async throws {
-        guard wsBase != nil else {
+        guard transport != nil else {
             let f = ConnectionFailure.invalidAddress(address)
             state = .failed(f)
             throw f
@@ -330,36 +320,18 @@ public final class RexControl {
         state = .idle
     }
 
-    /// The longest `invalidate` waits for the socket to finish closing before it drops it.
-    static let closeLimit: TimeInterval = 1.5
-
-    /// Disconnects for good and releases the URLSession, which otherwise keeps its delegate queue
-    /// and connection pool for the life of the process. For a connection made for one short job;
-    /// the control must not be used again.
+    /// Disconnects for good and releases what the sockets ran on (`RexTransport.finish`). For a
+    /// connection made for one short job; the control must not be used again.
     public func invalidate() {
         let closing = task
         disconnect()
-        // `disconnect` asked the socket to close with a close frame. The session must outlive
-        // that: cancelling it at once drops the TCP connection under the frame, and the server
-        // then sees a client that vanished instead of one that left. So wait for the socket task
-        // itself to finish (the frame is out and the connection is down), and only then end the
-        // session. The limit covers a server that stopped reading, and a socket cancelled before
-        // it finished opening, whose connection would otherwise stay in the session's pool.
-        let session = session
-        session.finishTasksAndInvalidate()
-        let deadline = Date().addingTimeInterval(Self.closeLimit)
-        Task.detached { [weak closing] in
-            while let state = closing?.state, state != .completed, Date() < deadline {
-                try? await Task.sleep(nanoseconds: 20_000_000)
-            }
-            session.invalidateAndCancel()
-        }
+        transport?.finish(closing: closing)
     }
 
     /// Opens a socket and waits for the welcome. Every failure goes through `handleDrop`, which
     /// records it and plans the next attempt; the throw only tells the caller.
     private func openSocket(_ trigger: AttemptTrigger) async throws {
-        guard let wsBase else { throw ConnectionFailure.invalidAddress(address) }
+        guard let transport else { throw ConnectionFailure.invalidAddress(address) }
         // The state is checked here, where the socket is opened, whatever its caller checked.
         // Not after `disconnect()`: an attempt that was let through a moment before it (a tap,
         // a wait that just ended) opens nothing. And only `connect()` starts over what is
@@ -398,14 +370,14 @@ public final class RexControl {
         #endif
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
             welcomeWaiter = c
-            startSocket(wsBase, gen: gen)
+            startSocket(transport, gen: gen)
         }
     }
 
     /// Makes the socket of generation `gen`, sends the hello on it and sets the deadline for its
     /// welcome. The keepalive starts with the welcome (`handle`).
-    private func startSocket(_ wsBase: URL, gen: Int) {
-        let t = makeSocket(wsBase.appendingPathComponent("api/control"), ["rex.control.v1"])
+    private func startSocket(_ transport: any RexTransport, gen: Int) {
+        let t = transport.controlSocket()
         t.maximumMessageSize = 8 * 1024 * 1024
         task = t
         t.resume()
@@ -433,7 +405,7 @@ public final class RexControl {
     /// runs from its start, and it is reported as an attempt. `ReconnectPolicy.kick` allows one
     /// per attempt.
     private func moveAttempt(_ trigger: AttemptTrigger) {
-        guard let wsBase, wantConnected, state == .connecting, welcomeWaiter != nil, let old = task else { return }
+        guard let transport, wantConnected, state == .connecting, welcomeWaiter != nil, let old = task else { return }
         moved = true
         lastAttempt = clock.now
         onAttempt?(trigger)
@@ -441,7 +413,7 @@ public final class RexControl {
         generation += 1
         // Said again, so the connection log gets this socket as its own line.
         state = .connecting
-        startSocket(wsBase, gen: generation)
+        startSocket(transport, gen: generation)
     }
 
     /// The hello: the newest revision this client speaks and no minimum, so the server picks the
@@ -906,15 +878,15 @@ public final class RexControl {
 
     /// The session that carries one browser's tunnel connections to this host. Every connection
     /// it opens asks this host's gate first (`TunnelSession.open`), and all of them are dropped
-    /// when the control socket dies. Nil when the address is invalid.
+    /// when the control socket dies. Nil when the address is invalid, and on the sample computer.
     public func makeTunnelSession() -> TunnelSession? {
-        guard let wsBase else { return nil }
-        let session = TunnelSession(base: wsBase, handshakeDeadline: { [weak self] in
+        let made = transport?.tunnelSession(handshakeDeadline: { [weak self] in
             self?.dataHandshakeDeadline ?? ReconnectPolicy.standard.connectDeadline
         }, gate: { [weak self] in
             guard let self else { return false }
             return self.state == .connected && !self.holdsData
         })
+        guard let session = made else { return nil }
         tunnelSessions.removeAll { $0.session == nil }
         tunnelSessions.append(WeakSession(session: session))
         return session

@@ -851,12 +851,16 @@ Tailscale can try the whole app: App Review uses it, and the store screenshots c
 - Models and pure helpers (`APCFilter`, `DataFrame`, `TerminalLayout`, `SplitGeometry`) are
   value types.
 - Reconnects bump a generation counter; every socket callback checks it before touching state.
-- `RexControl` reads time and opens its socket through a seam (`ControlSeam.swift`): a
-  `ControlClock` (now, a wait, a repeating timer) and a factory of `ControlSocket`s, whose
-  requirements are `URLSessionWebSocketTask`'s own methods. The app gets the system's clock and
-  URLSession's task; tests pass a clock they move by hand and sockets whose callbacks they call
-  themselves (`ControlTimingTests`), so the backoff, the deadlines and the generation checks are
-  tested without a server or a real wait.
+- `RexControl` gets its sockets from a `RexTransport` (`RexTransport.swift`): the control socket
+  of each attempt, the data sockets and a browser's tunnel session. A transport only makes them;
+  when one may open, and everything after that (the gate, the generations, the deadlines, the
+  retries), stays in `RexControl` and `TerminalStream`. There are two: `URLSessionTransport` for
+  every real computer and `SampleTransport` for the sample computer.
+- Time and the control socket are seams for tests too (`ControlSeam.swift`): a `ControlClock`
+  (now, a wait, a repeating timer) and `ControlSocket`, whose requirements are
+  `URLSessionWebSocketTask`'s own methods. Tests pass a clock they move by hand and a transport
+  whose sockets' callbacks they call themselves (`ControlTimingTests`), so the backoff, the
+  deadlines and the generation checks are tested without a server or a real wait.
 - `ConnectionLog` is called from the main actor and from the network monitor's queue; its state
   lives on its own serial queue, where the file is read and written.
 - Ports' relay (`TunnelRelay`) runs off the main actor: after `data.connect` the bytes go between
