@@ -23,10 +23,10 @@ struct ShareScreen: View {
             .toolbar {
                 if model.addedText == nil {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") { model.cancel() }.disabled(model.isAdding)
+                        button("Cancel", on: !model.isAdding, colors) { model.cancel() }
                     }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Add") { model.add() }.disabled(!model.canAdd)
+                        button("Add", on: model.canAdd, colors) { model.add() }
                     }
                 }
             }
@@ -35,6 +35,11 @@ struct ShareScreen: View {
         .tint(colors.accent)
         // A dark theme can be the one chosen for Light Mode.
         .environment(\.colorScheme, colors.scheme)
+    }
+
+    /// The screen's text color would hide that a button is off.
+    private func button(_ title: String, on: Bool, _ colors: GlanceColors, _ run: @escaping () -> Void) -> some View {
+        Button(action: run) { Text(title).foregroundStyle(on ? colors.fg : colors.fg.opacity(0.35)) }.disabled(!on)
     }
 
     private func list(_ colors: GlanceColors) -> some View {
