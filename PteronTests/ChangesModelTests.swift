@@ -78,6 +78,18 @@ struct ChangesModelTests {
         return (m, beacon)
     }
 
+    /// The sample's replies are read as strictly as a computer's.
+    @Test func everyFileOfTheSampleOpens() async throws {
+        let list = try #require(ChangeList(try await ChangesDemo.answer(ChangeList.action, ["scope": "uncommitted"]).get()))
+        #expect(list.files.compactMap(\.added).reduce(0, +) == list.added && list.files.compactMap(\.removed).reduce(0, +) == list.removed)
+        for file in list.files {
+            let args = try #require(FileDiff.arguments(file, in: list))
+            let diff = try #require(FileDiff(try await ChangesDemo.answer(FileDiff.action, args).get()), "\(file.path)")
+            #expect(diff.diff.lines.count { $0.kind == .added } == file.added ?? 0)
+            #expect(diff.diff.lines.count { $0.kind == .removed } == file.removed ?? 0)
+        }
+    }
+
     @Test func thePagesOfAListFollowEachOther() async throws {
         let (m, beacon) = make()
         m.load()
