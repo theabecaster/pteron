@@ -871,9 +871,12 @@ says what the panes draw with (`face`).
 
 - iOS is asked off the main thread, and the faces are loaded there too. `TerminalFace.find` decides
   by the widths of five letters whether a font is fixed-width, not by the font's own flag.
-- **A font that is gone** is replaced by Meslo without a word, and Settings says Not Installed. The
-  choice stays, so the font is back in use when iOS has it again
-  (`kCTFontManagerRegisteredFontsChangedNotification`).
+- A launch asks iOS for a font that another app installed when it isn't there by itself
+  (`TerminalFonts.request`), as Apple's documentation says every app must.
+- **A font that is gone** is replaced by Meslo, and Settings says Not Installed. The choice stays, so
+  the font is back in use when iOS has it again (`kCTFontManagerRegisteredFontsChangedNotification`)
+  or when it is picked again. The first launch without the font asks iOS for it, which shows iOS's
+  own dialog; `Prefs.terminalFontGone` keeps later launches from asking again.
 - **At launch** a pane that opens before the font is found starts its stream but claims no size
   (`TerminalHost.waitsForFont`), so the program is resized once. The wait ends after 0.5 s at most
   and the pane then claims, whatever was found. With Meslo nothing waits.

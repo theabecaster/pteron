@@ -99,6 +99,9 @@ final class Prefs {
     var terminalFont: FontChoice? {
         didSet { d.set(terminalFont.flatMap { try? JSONEncoder().encode($0) }, forKey: "terminalFont") }
     }
+    /// iOS said at a launch that it no longer has the chosen font. Then no launch asks for it
+    /// again, because each time iOS would show a dialog about it.
+    var terminalFontGone: Bool { didSet { d.set(terminalFontGone, forKey: "terminalFontGone") } }
     /// The key bar's middle capsule: its sections, keys and shortcut groups (`KeyBarSetup`).
     var keyBarSetup: KeyBarSetup {
         didSet {
@@ -320,6 +323,7 @@ final class Prefs {
         }
         #endif
         terminalFont = font
+        terminalFontGone = d.bool(forKey: "terminalFontGone")
         keyBarSetup = d.data(forKey: "keyBarSetup").flatMap { try? JSONDecoder().decode(KeyBarSetup.self, from: $0) }?
             .normalized() ?? .standard
         navigation = d.string(forKey: "navigation").flatMap(NavigationStyle.init(rawValue:)) ?? .sidebar

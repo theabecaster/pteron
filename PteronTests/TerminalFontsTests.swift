@@ -34,6 +34,16 @@ final class TerminalFontsTests: XCTestCase {
             while held { try? await Task.sleep(for: .milliseconds(5)) }
             return found
         }
+
+        /// What was asked of iOS, and what it then has.
+        var requested: [String] = []
+        var givesWhenAsked: [String: TerminalFace.Found] = [:]
+        var askHeld = false
+        func ask(_ choice: FontChoice) async {
+            requested.append(choice.regular)
+            while askHeld { try? await Task.sleep(for: .milliseconds(5)) }
+            has.merge(givesWhenAsked) { $1 }
+        }
     }
 
     private func prefs(_ choice: FontChoice? = nil) throws -> Prefs {
@@ -67,7 +77,7 @@ final class TerminalFontsTests: XCTestCase {
     }
 
     func testNothingChosenLooksForNothingAndWaitsForNothing() async throws {
-        let fonts = Fonts(), t = TerminalFonts(prefs: try prefs(), look: fonts.look)
+        let fonts = Fonts(), t = TerminalFonts(prefs: try prefs(), look: fonts.look, ask: fonts.ask)
         XCTAssertFalse(t.waiting)
         changed()
         try await Task.sleep(for: .milliseconds(50))
@@ -76,7 +86,7 @@ final class TerminalFontsTests: XCTestCase {
     }
 
     func testAPickThatIsRefusedChangesNothing() async throws {
-        let p = try prefs(), fonts = Fonts(), t = TerminalFonts(prefs: p, look: fonts.look)
+        let p = try prefs(), fonts = Fonts(), t = TerminalFonts(prefs: p, look: fonts.look, ask: fonts.ask)
         fonts.has = ["Menlo-Regular": ready(menlo), "Helvetica": .notFixedWidth]
         let taken = await t.choose(menlo)
         XCTAssertEqual(taken, ready(menlo))
@@ -93,7 +103,7 @@ final class TerminalFontsTests: XCTestCase {
     func testRemovedFontFallsBackAndComesBack() async throws {
         let p = try prefs(menlo), fonts = Fonts()
         fonts.has = ["Menlo-Regular": ready(menlo)]
-        let t = TerminalFonts(prefs: p, look: fonts.look)
+        let t = TerminalFonts(prefs: p, look: fonts.look, ask: fonts.ask)
         let there = await eventually { t.face != nil }
         XCTAssertTrue(there)
         XCTAssertFalse(t.waiting)
@@ -117,7 +127,7 @@ final class TerminalFontsTests: XCTestCase {
         let courier = FontChoice(family: "Courier", regular: "Courier")
         let p = try prefs(menlo), fonts = Fonts()
         fonts.has = ["Menlo-Regular": ready(menlo), "Courier": ready(courier)]
-        let t = TerminalFonts(prefs: p, look: fonts.look)
+        let t = TerminalFonts(prefs: p, look: fonts.look, ask: fonts.ask)
         let there = await eventually { t.face != nil }
         XCTAssertTrue(there)
         fonts.held = true
@@ -136,7 +146,7 @@ final class TerminalFontsTests: XCTestCase {
     func testAPickOfAFontRemovedMeanwhileIsRefused() async throws {
         let p = try prefs(), fonts = Fonts()
         fonts.has = ["Menlo-Regular": ready(menlo)]
-        let t = TerminalFonts(prefs: p, look: fonts.look)
+        let t = TerminalFonts(prefs: p, look: fonts.look, ask: fonts.ask)
         fonts.held = true
         let choice = menlo
         async let picked = t.choose(choice)
@@ -156,7 +166,7 @@ final class TerminalFontsTests: XCTestCase {
         let fonts = Fonts()
         fonts.held = true
         fonts.has = ["Menlo-Regular": ready(menlo)]
-        let t = TerminalFonts(prefs: try prefs(menlo), wait: .milliseconds(60), look: fonts.look)
+        let t = TerminalFonts(prefs: try prefs(menlo), wait: .milliseconds(60), look: fonts.look, ask: fonts.ask)
         XCTAssertTrue(t.waiting)
         let ended = await eventually { !t.waiting }
         XCTAssertTrue(ended)
@@ -165,6 +175,54 @@ final class TerminalFontsTests: XCTestCase {
         fonts.held = false
         let late = await eventually { t.face != nil }
         XCTAssertTrue(late, "a late font is an ordinary change")
+    }
+
+    /// iOS gives a font of another app to a new launch only when asked.
+    func testALaunchAsksForAnInstalledFontAndTakesIt() async throws {
+        let p = try prefs(menlo), fonts = Fonts()
+        fonts.givesWhenAsked = ["Menlo-Regular": ready(menlo)]
+        let t = TerminalFonts(prefs: p, wait: .seconds(60), look: fonts.look, ask: fonts.ask)
+        let there = await eventually { t.face != nil }
+        XCTAssertTrue(there)
+        XCTAssertFalse(t.missing)
+        XCTAssertFalse(t.waiting)
+        XCTAssertEqual(fonts.requested, ["Menlo-Regular"])
+        XCTAssertFalse(p.terminalFontGone, "the next launch asks too")
+    }
+
+    /// iOS shows a dialog for a font it doesn't have: one, not one at every launch.
+    func testAMissingFontIsAskedForOnce() async throws {
+        let p = try prefs(menlo), fonts = Fonts()
+        for _ in 0..<3 {
+            let t = TerminalFonts(prefs: p, look: fonts.look, ask: fonts.ask)
+            let gone = await eventually { t.missing }
+            XCTAssertTrue(gone)
+            changed()
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(fonts.requested, ["Menlo-Regular"])
+        XCTAssertEqual(p.terminalFont, menlo, "still the choice")
+        // Picked again, it is asked for at the next launch again.
+        let t = TerminalFonts(prefs: p, look: fonts.look, ask: fonts.ask)
+        fonts.has = ["Menlo-Regular": ready(menlo)]
+        _ = await t.choose(menlo)
+        XCTAssertFalse(p.terminalFontGone)
+    }
+
+    /// Going back to Pteron's font while iOS is asked for the other one stays.
+    func testUseOwnWhileAskingStays() async throws {
+        let p = try prefs(menlo), fonts = Fonts()
+        fonts.askHeld = true
+        fonts.givesWhenAsked = ["Menlo-Regular": ready(menlo)]
+        let t = TerminalFonts(prefs: p, look: fonts.look, ask: fonts.ask)
+        let asked = await eventually { !fonts.requested.isEmpty }
+        XCTAssertTrue(asked)
+        t.useOwn()
+        fonts.askHeld = false
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNil(t.face)
+        XCTAssertFalse(t.missing)
+        XCTAssertFalse(p.terminalFontGone)
     }
 
     // MARK: A pane
@@ -203,7 +261,7 @@ final class TerminalFontsTests: XCTestCase {
         let p = try prefs(menlo), fonts = Fonts()
         fonts.held = true
         if finds { fonts.has = ["Menlo-Regular": ready(menlo)] }
-        let model = AppModel(prefs: p, connect: false, fonts: TerminalFonts(prefs: p, wait: wait, look: fonts.look))
+        let model = AppModel(prefs: p, connect: false, fonts: TerminalFonts(prefs: p, wait: wait, look: fonts.look, ask: fonts.ask))
         let server = ServerConnection(config: ServerConfig(name: "desk", url: "https://desk-rex.tail1234.ts.net"),
                                       prefs: p, notifier: model.notifier, deviceID: "a1b2c3d4")
         model.servers.append(server)
