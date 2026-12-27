@@ -89,7 +89,8 @@ What a window shows is `WindowModel`'s; what the app knows is `AppModel`'s.
   behind their card.
 - `AppModel` makes the one window (`front`) and owns it, before any scene exists: a link, a tapped
   notification or a widget may come first. The window holds the app `unowned`, and what lives in
-  the window holds the window `unowned` or weakly, so neither keeps the other. Work that waits runs on
+  the window holds the window `unowned` or weakly, so neither keeps the other. A closure the root
+  gives the window's palette captures the one binding it writes, never the root. Work that waits runs on
   `AppModel` and keeps the window that was in front when it began.
 - Code that needs the `UIWindow` (what covers it, what to present over, which panes are in view)
   asks `WindowModel.uiWindow`, which the root sets (`WindowReader`), not for the key window.

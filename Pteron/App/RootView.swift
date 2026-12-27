@@ -441,11 +441,17 @@ struct RootView: View {
         let center = appWindow.palette
         center.pool = hostPool
         model.compose.pool = hostPool
-        center.padHold.apply[.pad] = { pad in if keyboardPad != pad { keyboardPad = pad } }
-        center.padHold.apply[.card] = { card in if composeRoom != card { composeRoom = card } }
+        center.padHold.apply[.pad] = Self.writes($keyboardPad)
+        center.padHold.apply[.card] = Self.writes($composeRoom)
         #if DEBUG
-        center.padHold.apply[.sim] = { h in if simKeyboard != h { simKeyboard = h } }
+        center.padHold.apply[.sim] = Self.writes($simKeyboard)
         #endif
+    }
+
+    /// Holds the one value and not this view: the view holds the window's model, which owns the
+    /// palette that keeps these.
+    private static func writes(_ value: Binding<CGFloat>) -> (CGFloat) -> Void {
+        { if value.wrappedValue != $0 { value.wrappedValue = $0 } }
     }
 
     /// The fold, from the reserved regions (iOS 27.1+). Inactive regions count: a flat device still
