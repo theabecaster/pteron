@@ -2063,15 +2063,20 @@ public final class TerminalStream {
     private final class Message {
         private var leaving: [@MainActor () -> Void] = []
         private var ended: [@MainActor (Delivery) -> Void] = []
+        private var stills: [@MainActor () -> Bool] = []
         /// The server took a piece of it.
         var arrived = false
         /// What was left of it was dropped while a piece was out: that piece's answer ends it.
         var cut = false
 
-        func add(leaving: (@MainActor () -> Void)?, ended: @escaping @MainActor (Delivery) -> Void) {
+        func add(still: (@MainActor () -> Bool)?, leaving: (@MainActor () -> Void)?, ended: @escaping @MainActor (Delivery) -> Void) {
+            if let still { stills.append(still) }
             if let leaving { self.leaving.append(leaving) }
             self.ended.append(ended)
         }
+
+        /// Its sender still wants it sent. Asked right before each piece leaves.
+        var isWanted: Bool { stills.allSatisfy { $0() } }
 
         /// A piece is about to leave: said for the first one.
         func leaves() {
@@ -2174,7 +2179,10 @@ public final class TerminalStream {
     /// together, as typed keys are, and go as one write only if the screen was exact. Returns
     /// false when they were dropped.
     ///
-    /// The two are one message with one fate, also when `bytes` takes several writes. `leaving`
+    /// The two are one message with one fate, also when `bytes` takes several writes. `still` is
+    /// asked in the turn each of its writes would leave, right before it does, however long the
+    /// message waited (other input, a connection, the fence): false drops it there, `.unsent`
+    /// when nothing of it had left, and what is queued behind it goes on. `leaving`
     /// is called once, in the turn its first write leaves and before it does. `ended` is told
     /// once what became of it, now or much later, and is the only one told: `.unsent` when it
     /// was dropped here (the fence, a queue that was emptied, a stream that stopped) and
@@ -2182,7 +2190,8 @@ public final class TerminalStream {
     /// had arrived. The rest of a message that stopped is never sent, above all not its Return,
     /// which would answer whatever is on screen.
     @discardableResult
-    public func send(_ bytes: [UInt8], thenAlone after: [UInt8], leaving: (@MainActor () -> Void)? = nil,
+    public func send(_ bytes: [UInt8], thenAlone after: [UInt8], still: (@MainActor () -> Bool)? = nil,
+                     leaving: (@MainActor () -> Void)? = nil,
                      ended: @escaping @MainActor (Delivery) -> Void = { _ in }) -> Bool {
         guard !stopped, let text = String(bytes: bytes, encoding: .utf8), let tail = String(bytes: after, encoding: .utf8) else {
             onInputDropped?()
@@ -2192,12 +2201,12 @@ public final class TerminalStream {
         if fence.isUp {
             // First: a fence that holds nothing any more drops it at once (`onDiscarded`).
             let message = heldMessage ?? Message()
-            message.add(leaving: leaving, ended: ended)
+            message.add(still: still, leaving: leaving, ended: ended)
             heldMessage = message
             return send(bytes + after)
         }
         let message = Message()
-        message.add(leaving: leaving, ended: ended)
+        message.add(still: still, leaving: leaving, ended: ended)
         // Both are queued before anything leaves: the first answer may come at once.
         if !text.isEmpty { inputQueue.append(.text(text, through: noteInput(EchoInputClassifier.classify(bytes)), of: message)) }
         inputQueue.append(.text(tail, through: noteInput(EchoInputClassifier.boundary(after)), of: message))
@@ -2269,6 +2278,11 @@ public final class TerminalStream {
     private func pump(now: Bool = false) {
         // Nothing leaves while the screen may be behind: the queue waits for the fence.
         guard !inFlight, !stopped, !inputQueue.isEmpty, link.isConnected, !fence.isUp else { return }
+        if let message = inputQueue.first?.message, !message.isWanted {
+            dropFirst(message)
+            // From the top: whoever heard that it ended may have sent something.
+            return pump(now: now)
+        }
         // In flight first, so the stream never looks idle between the two.
         inFlight = true
         cutFront()
@@ -2313,6 +2327,16 @@ public final class TerminalStream {
                 self.pump()
             }
         }
+    }
+
+    /// What is left of `message`, whose turn it is and nothing of which is out, never leaves.
+    private func dropFirst(_ message: Message) {
+        while let next = inputQueue.first, next.message === message {
+            inputQueue.removeFirst()
+            echoCleared(.dropped, through: seq(next))
+        }
+        onInputDropped?()
+        message.ends(.unsent)
     }
 
     /// A write carries at most this much, the request's own bytes included, whatever the

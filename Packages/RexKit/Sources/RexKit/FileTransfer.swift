@@ -141,7 +141,8 @@ public final class FileUploader {
     public static let controlWait: Duration = .seconds(15)
 
     private let link: any StreamLink
-    public let sessionID: String
+    /// The session the pane is in now. Read once as each try of a batch starts.
+    public var sessionID: String
     public let blockID: String
     private var socket: (any StreamSocket)?
     /// How fast a file starts, and the queueing it yields at (`UploadPacer`); tests change it.
@@ -211,20 +212,20 @@ public final class FileUploader {
 
     private func sendOnce(_ items: [Item], progress: @escaping @MainActor (Int64, Int64) -> Void) async throws {
         let total = items.reduce(Int64(0)) { $0 + $1.size }
-        let batch = UUID().uuidString.lowercased()
+        let batch = UUID().uuidString.lowercased(), session = sessionID
         lastFileOut = false
         var base: Int64 = 0
         progress(0, total)
         for (index, item) in items.enumerated() {
             let before = base
             do {
-                try await sendFile(item, batch: batch, index: index, count: items.count) { sent in
+                try await sendFile(item, session: session, batch: batch, index: index, count: items.count) { sent in
                     progress(before + sent, total)
                 }
             } catch Failure.cancelled where index + 1 < items.count {
                 // Cancelled while this file was finishing: the server may hold it and the ones
                 // before it. Cutting off the next one makes it drop them all.
-                await abort(batch: batch, index: index + 1, count: items.count)
+                await abort(session: session, batch: batch, index: index + 1, count: items.count)
                 throw Failure.cancelled
             }
             base += item.size
@@ -233,18 +234,18 @@ public final class FileUploader {
 
     /// Reserves file `index` of the batch and cuts it off at once, so the server aborts the batch and
     /// deletes its files. A batch the server already aborted refuses the reservation; that is fine.
-    private func abort(batch: String, index: Int, count: Int) async {
+    private func abort(session: String, batch: String, index: Int, count: Int) async {
         let args = BytesStream.uploadArgs(ref: BytesStream.ref("upload"), name: "cancelled", size: 0,
                                           batch: batch, index: index, count: count)
         guard let reply = try? await link.call("com.superlogical.terminal.upload_begin",
-                                               ["session_id": sessionID, "block_id": blockID, "args": args]),
+                                               ["session_id": session, "block_id": blockID, "args": args]),
               let ticket = reply.str("ticket"), let hello = DataFrame.ticketHello(ticket),
               let socket = try? openSocket() else { return }
         try? await handshake(socket, hello: hello)
         socket.close()
     }
 
-    private func sendFile(_ item: Item, batch: String, index: Int, count: Int,
+    private func sendFile(_ item: Item, session: String, batch: String, index: Int, count: Int,
                           progress: @escaping @MainActor (Int64) -> Void) async throws {
         // Nothing of the batch is on the server yet. Past the first file, a cancel still reserves
         // this file and cuts it off, which makes the server drop the files before it.
@@ -254,7 +255,7 @@ public final class FileUploader {
         let reply: JSONObject
         do {
             reply = try await link.call("com.superlogical.terminal.upload_begin",
-                                        ["session_id": sessionID, "block_id": blockID, "args": args])
+                                        ["session_id": session, "block_id": blockID, "args": args])
         } catch {
             throw Self.failure(beginning: error)
         }

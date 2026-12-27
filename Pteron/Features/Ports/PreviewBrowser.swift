@@ -52,6 +52,14 @@ enum PreviewAddress {
         return current.map(rest) ?? "/"
     }
 
+    /// The page's address as its computer knows it, whatever this phone loads: what an agent there
+    /// is told (Mark Up Page). A page of another site has its own.
+    static func onComputer(_ current: URL?, _ page: PreviewPage) -> String {
+        var page = page
+        page.shared = false
+        return link(current, page)
+    }
+
     /// The address line's text while it is edited: the address as shown and the path on screen.
     static func editing(_ current: URL?, _ page: PreviewPage) -> String {
         guard isOwn(current, page) else { return current?.absoluteString ?? "" }
@@ -130,8 +138,28 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
         var link: @MainActor (_ rest: String) -> String?
     }
 
+    /// Mark Up Page: a picture of the page, drawn on, for an agent of the page's computer.
+    struct Markup {
+        /// An agent runs there now. Asked each time the menu opens; it asks nothing.
+        var offered: @MainActor () -> Bool
+        /// Takes the marked page, with the screen it was drawn on.
+        var send: @MainActor (_ page: MarkedPage, _ screen: UIViewController, _ browser: PreviewBrowser) -> Void
+    }
+
     private(set) var page: PreviewPage
     private let outside: Outside?
+    private let markup: Markup?
+    /// The page's picture is being taken.
+    private var picturing = false
+    /// A page is on screen and no other is on its way in its place.
+    private var pageStands = false
+    /// Counts what may have changed the page or its address: a picture taken across one is of
+    /// neither for certain.
+    private(set) var pageChanges = 0
+    /// Takes the picture of the page. Tests put their own here.
+    var takePicture: (WKWebView, WKSnapshotConfiguration, @escaping @MainActor (UIImage?) -> Void) -> Void = { web, config, done in
+        web.takeSnapshot(with: config) { picture, _ in done(picture) }
+    }
     private let onClose: () -> Void
     /// Go in the address line, with the text typed.
     private let onAddress: (@MainActor (String, PreviewBrowser) -> Void)?
@@ -189,10 +217,11 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
     private static var current: PreviewBrowser?
 
     init(page: PreviewPage, onAddress: (@MainActor (String, PreviewBrowser) -> Void)? = nil, outside: Outside? = nil,
-         onClose: @escaping () -> Void) {
+         markup: Markup? = nil, onClose: @escaping () -> Void) {
         self.page = page
         self.onAddress = onAddress
         self.outside = outside
+        self.markup = markup
         self.onClose = onClose
         super.init(nibName: nil, bundle: nil)
     }
@@ -203,12 +232,12 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
     /// Shows the page over `view`'s window. False when there is no window to present from.
     @discardableResult
     static func present(_ page: PreviewPage, over view: UIView?, onAddress: (@MainActor (String, PreviewBrowser) -> Void)? = nil,
-                        outside: Outside? = nil, onClose: @escaping () -> Void) -> Bool {
+                        outside: Outside? = nil, markup: Markup? = nil, onClose: @escaping () -> Void) -> Bool {
         guard var top = view?.window?.rootViewController else { return false }
         let trace = PreviewTrace.begin("present")
         defer { PreviewTrace.end(trace) }
         while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
-        let browser = PreviewBrowser(page: page, onAddress: onAddress, outside: outside, onClose: onClose)
+        let browser = PreviewBrowser(page: page, onAddress: onAddress, outside: outside, markup: markup, onClose: onClose)
         if let view, let holder = UIResponder.rexCurrentFirstResponder() as? UIView, holder.isDescendant(of: view) {
             browser.keyboardHolder = holder
         }
@@ -319,7 +348,12 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
         ])
         observers = [
             web.observe(\.title) { [weak self] _, _ in MainActor.assumeIsolated { self?.refresh() } },
-            web.observe(\.url) { [weak self] _, _ in MainActor.assumeIsolated { self?.refresh() } },
+            web.observe(\.url) { [weak self] _, _ in
+                MainActor.assumeIsolated {
+                    self?.pageChanges += 1
+                    self?.refresh()
+                }
+            },
             web.observe(\.canGoBack) { [weak self] _, _ in MainActor.assumeIsolated { self?.refresh() } },
             web.observe(\.canGoForward) { [weak self] _, _ in MainActor.assumeIsolated { self?.refresh() } },
         ]
@@ -582,13 +616,21 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
 
     /// Copy Link and Share, and Open in Browser only while the computer can hand the page to
     /// the phone's browser: looked up each time the menu opens, so the item is never there
-    /// without a way to open, and never for a page of another site.
+    /// without a way to open, and never for a page of another site. Mark Up Page likewise only
+    /// while an agent runs on the computer and a page is on screen.
     private func makeMenu() -> UIMenu {
         let fixed = [
             UIAction(title: "Copy Link", image: UIImage(systemName: "link")) { [weak self] _ in self?.copyLink() },
             UIAction(title: "Share…", image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in self?.share() },
         ]
-        guard outside != nil else { return UIMenu(children: fixed) }
+        let mark = UIDeferredMenuElement.uncached { [weak self] done in
+            MainActor.assumeIsolated {
+                guard let self, self.offersMarkup else { return done([]) }
+                done([UIAction(title: "Mark Up Page", image: UIImage(systemName: "pencil.tip.crop.circle")) { [weak self] _ in self?.markUp() }])
+            }
+        }
+        let rows = fixed + (markup == nil ? [] : [mark])
+        guard outside != nil else { return UIMenu(children: rows) }
         let out = UIDeferredMenuElement.uncached { [weak self] done in
             // UIKit asks on the main thread, as the menu opens.
             MainActor.assumeIsolated {
@@ -596,7 +638,37 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
                 done([UIAction(title: "Open in Browser", image: UIImage(systemName: "safari")) { [weak self] _ in self?.openOutside() }])
             }
         }
-        return UIMenu(children: [out] + fixed)
+        return UIMenu(children: [out] + rows)
+    }
+
+    /// Mark Up Page is in the menu now (tests read it).
+    var offersMarkup: Bool { failed == nil && pageStands && webView?.url != nil && markup?.offered() == true }
+
+    /// The page as it is on screen, scrolled and zoomed as it is, becomes a still picture to draw
+    /// on. The picture comes a moment after it is asked for, so it counts only when the page and
+    /// its address are the same then.
+    func markUp() {
+        guard offersMarkup, !picturing, let web = webView, let url = web.url else { return }
+        // The address a tap or a typed one asked for shows before its page does.
+        guard web.backForwardList.currentItem?.url == url else { return say(Messages.pageChanged) }
+        picturing = true
+        let address = PreviewAddress.onComputer(url, page), change = pageChanges
+        let config = WKSnapshotConfiguration()
+        config.snapshotWidth = MarkupPicture.width(of: web.bounds.size, scale: traitCollection.displayScale) as NSNumber
+        takePicture(web, config) { [weak self, weak web] picture in
+            guard let self, !self.closed else { return }
+            self.picturing = false
+            guard self.pageChanges == change, self.pageStands, self.failed == nil, let web, web === self.webView, web.url == url else {
+                return self.say(Messages.pageChanged)
+            }
+            guard let picture, picture.size.width > 0, picture.size.height > 0 else {
+                return self.say("Couldn't take a picture of this page.")
+            }
+            self.present(PageMarkup(picture: picture) { [weak self] screen, png in
+                guard let self else { return }
+                self.markup?.send(MarkedPage(address: address, png: png), screen, self)
+            }, animated: true)
+        }
     }
 
     /// Open in Browser is in the menu now (tests read it).
@@ -835,7 +907,12 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
     }
 
     /// Closes the page as Done does, for a caller that isn't a tap. `then` runs once it is gone.
-    func close(then: (() -> Void)? = nil) { done(then: then) }
+    /// Without `returningKeyboard` the pane that had the keyboard doesn't get it back: another is
+    /// about to take it.
+    func close(returningKeyboard: Bool = true, then: (() -> Void)? = nil) {
+        if !returningKeyboard { keyboardHolder = nil }
+        done(then: then)
+    }
 
     /// The page is gone: the web view is let go, so its process can end, and the forward closes.
     private func finish() {
@@ -873,11 +950,21 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
     // MARK: Loads
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        pageStands = false
+        pageChanges += 1
         failed = nil
         errorView.isHidden = true
     }
 
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        pageStands = true
+        pageChanges += 1
+    }
+
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        // The page before it, if there was one, is still on screen (`failed` says when not).
+        pageStands = webView.backForwardList.currentItem != nil
+        pageChanges += 1
         show(error)
     }
 
@@ -889,6 +976,7 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
     /// that loads underneath.
     private func show(_ error: Error) {
         guard PreviewAddress.showsError(error) else { return }
+        pageChanges += 1
         let e = error as NSError
         failed = (e.userInfo[NSURLErrorFailingURLErrorKey] as? URL) ?? webView?.url ?? page.load
         buildErrorView()

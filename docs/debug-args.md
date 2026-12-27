@@ -348,6 +348,9 @@ Most of these type into, resize or act on the pane on screen: run those only wit
     `parallel:<n>`, `done`, `wait:<s>`. It logs `PORTS_LIST`, `PORTS_ROUTE`, `PORTS_FETCH`, and
     the forward logs `PORTS_LISTEN`, `PORTS_NEW_BLOCK`, `PORTS_CONN <end>`, `PORTS_CLOSE`,
     `PORTS_SWEEP`.
+  - Mark Up Page's steps: `page` (a small page of the app's own, so `-sample` will do and no
+    computer is asked), `scroll:<points>`, `markup`, `draw`, `next`, `pick`:
+    `-sample web-app/filters -portsTest 'page;wait:3;markup;draw;next;pick'`.
   - A ports row's steps, for a port in any tab of that session: `process` (one
     `terminal.process` read, `PORTS_PROCESS`), `watch` (each change of the pane's ports and
     foreground from then on, `PORTS_EVENT`), `owner:<port>` and `row:<port>` (what the app holds

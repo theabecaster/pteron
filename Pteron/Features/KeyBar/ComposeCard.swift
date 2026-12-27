@@ -15,6 +15,10 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     private let placeholderLabel = UILabel()
     private let attachButton = UIButton(type: .custom)
     private let sendButton = UIButton(type: .custom)
+    /// The draft's files between + and ↑: what they are and how far, then ✕. In the one-row card
+    /// a paperclip with their number, and the same as a menu.
+    private let filesButton = UIButton(type: .custom)
+    private let removeButton = UIButton(type: .custom)
     private let pan = UIPanGestureRecognizer()
     /// Where the finger touched down on the card, for the handle's drag.
     private var dragStart: CGPoint?
@@ -31,6 +35,10 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     var takesModifiedKey: ((String) -> Bool)?
     /// The attach menu, built each time it opens (the same menu as the attach key's).
     var attachMenu: (() -> UIMenu)?
+    /// The draft's files; nil without any. ↑ is off until they are ready.
+    var capsule: DraftCapsule? { didSet { if capsule != oldValue { showCapsule() } } }
+    var onFilesTap: ((DraftCapsule.Tap) -> Void)?
+    var onFileRemove: ((UUID) -> Void)?
     var attachAvailable = false { didSet { attachButton.isHidden = !attachAvailable } }
     /// "Message Claude Code ~/pteron" (`ComposePlaceholder`).
     var placeholder = ComposePlaceholder.plain {
@@ -62,7 +70,10 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
 
     /// The window's height or the text size changed.
     func fit(compact: Bool, category: UIContentSizeCategory) {
-        self.compact = compact
+        if self.compact != compact {
+            self.compact = compact
+            showCapsule()
+        }
         let font = Self.font(compact: compact, category: category)
         if field.font != font {
             field.font = font
@@ -73,6 +84,8 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
 
     static let radius: CGFloat = 22
     private static let button: CGFloat = 36
+    /// ✕ inside the files' capsule.
+    private static let removeWidth: CGFloat = 36
 
     init() {
         super.init(frame: .zero)
@@ -114,14 +127,24 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         sendButton.addAction(UIAction { [weak self] _ in self?.send() }, for: .touchUpInside)
         sendButton.accessibilityLabel = "Send"
         addSubview(sendButton)
+        filesButton.addAction(UIAction { [weak self] _ in
+            if let self, let tap = self.capsule?.tap { self.onFilesTap?(tap) }
+        }, for: .touchUpInside)
+        addSubview(filesButton)
+        removeButton.setImage(UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)),
+                              for: .normal)
+        removeButton.accessibilityLabel = "Remove"
+        removeButton.addAction(UIAction { [weak self] _ in
+            if let self, let file = self.capsule?.files.first { self.onFileRemove?(file.id) }
+        }, for: .touchUpInside)
+        addSubview(removeButton)
         for b in [attachButton, sendButton] { b.layer.cornerRadius = Self.button / 2 }
 
         pan.addTarget(self, action: #selector(panned(_:)))
         pan.maximumNumberOfTouches = 1
         pan.delegate = self
         addGestureRecognizer(pan)
-        accessibilityElements = [grab, field, attachButton, sendButton]
-        refreshSend()
+        showCapsule()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -137,7 +160,50 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         handle.backgroundColor = theme.uiFG.withAlphaComponent(0.3)
         attachButton.tintColor = theme.uiFG
         attachButton.backgroundColor = theme.uiFG.withAlphaComponent(theme.isDark ? 0.14 : 0.1)
-        refreshSend()
+        removeButton.tintColor = theme.uiFG
+        showCapsule()
+    }
+
+    /// The capsule as the draft's files are now.
+    private func showCapsule() {
+        filesButton.isHidden = capsule == nil
+        removeButton.isHidden = capsule == nil || compact
+        accessibilityElements = [grab, field, attachButton] + (capsule == nil ? [] : compact ? [filesButton] : [filesButton, removeButton])
+            + [sendButton]
+        defer {
+            refreshSend()
+            setNeedsLayout()
+        }
+        guard let capsule else { return }
+        let removes = capsule.files.map { file in
+            UIAction(title: capsule.files.count == 1 ? "Remove" : "Remove \(file.name)", image: UIImage(systemName: "xmark")) { [weak self] _ in
+                self?.onFileRemove?(file.id)
+            }
+        }
+        var style = UIButton.Configuration.plain()
+        style.attributedTitle = AttributedString(compact ? "\(capsule.files.count)" : capsule.title, attributes: AttributeContainer([
+            .font: UIFont.monospacedDigitSystemFont(ofSize: 15, weight: .regular),
+        ]))
+        style.titleLineBreakMode = .byTruncatingMiddle
+        if compact {
+            style.image = UIImage(systemName: "paperclip", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium))
+            style.imagePadding = 3
+        }
+        style.contentInsets = compact ? .zero : NSDirectionalEdgeInsets(top: 0, leading: 14, bottom: 0, trailing: Self.removeWidth)
+        style.baseForegroundColor = capsule.tap == nil || compact ? theme.uiFG : theme.uiCursor
+        style.background.backgroundColor = attachButton.backgroundColor
+        style.cornerStyle = .capsule
+        filesButton.configuration = style
+        filesButton.accessibilityLabel = capsule.title
+        // Text without a tap of its own is no button.
+        filesButton.accessibilityTraits = capsule.tap == nil && !compact ? .staticText : .button
+        filesButton.showsMenuAsPrimaryAction = compact
+        // One file's ✕ removes it; of several, one is chosen.
+        removeButton.showsMenuAsPrimaryAction = capsule.files.count > 1
+        removeButton.menu = capsule.files.count > 1 ? UIMenu(children: removes) : nil
+        guard compact else { return filesButton.menu = nil }
+        let act = capsule.tap.map { tap in UIAction(title: capsule.title) { [weak self] _ in self?.onFilesTap?(tap) } }
+        filesButton.menu = UIMenu(title: act == nil ? capsule.title : "", children: (act.map { [$0] } ?? []) + removes)
     }
 
     /// Puts a draft in the field, as the pane last left it.
@@ -147,7 +213,7 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         refreshSend()
     }
 
-    private var canSend: Bool { !field.text.isEmpty }
+    private var canSend: Bool { capsule?.ready ?? !field.text.isEmpty }
 
     private func refreshSend() {
         placeholderLabel.isHidden = !field.text.isEmpty
@@ -175,12 +241,19 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             attachButton.frame = CGRect(x: 8, y: y, width: b, height: b)
             sendButton.frame = CGRect(x: bounds.width - 8 - b, y: y, width: b, height: b)
             let lo = attachButton.isHidden ? 12 : attachButton.frame.maxX + 6
-            field.frame = CGRect(x: lo, y: 8, width: max(0, sendButton.frame.minX - 6 - lo), height: bounds.height - 12)
+            let clip: CGFloat = capsule == nil ? 0 : 56
+            filesButton.frame = CGRect(x: sendButton.frame.minX - 6 - clip, y: y, width: clip, height: b)
+            let hi = capsule == nil ? sendButton.frame.minX : filesButton.frame.minX
+            field.frame = CGRect(x: lo, y: 8, width: max(0, hi - 6 - lo), height: bounds.height - 12)
         } else {
             handle.frame = CGRect(x: (bounds.width - 36) / 2, y: 6, width: 36, height: 5)
             let row = bounds.height - 8 - b
             attachButton.frame = CGRect(x: 10, y: row, width: b, height: b)
             sendButton.frame = CGRect(x: bounds.width - 10 - b, y: row, width: b, height: b)
+            let lo = attachButton.isHidden ? 10 : attachButton.frame.maxX + 8
+            let room = max(0, sendButton.frame.minX - 8 - lo)
+            filesButton.frame = CGRect(x: lo, y: row, width: min(room, filesButton.intrinsicContentSize.width.rounded(.up)), height: b)
+            removeButton.frame = CGRect(x: filesButton.frame.maxX - Self.removeWidth, y: row, width: Self.removeWidth, height: b)
             field.frame = CGRect(x: 12, y: 16, width: bounds.width - 24, height: max(0, row - 18))
         }
         let inset = field.textContainerInset
@@ -226,7 +299,7 @@ final class ComposeCard: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
 
     /// `ComposeDrag.begins` on this card as laid out: the handle's strip, short of the buttons.
     func beginsDrag(from start: CGPoint, to now: CGPoint, velocity: CGPoint) -> Bool {
-        let buttons = [attachButton, sendButton].filter { !$0.isHidden }.map(\.frame)
+        let buttons = [attachButton, filesButton, removeButton, sendButton].filter { !$0.isHidden }.map(\.frame)
         return ComposeDrag.begins(from: start, to: now, velocity: velocity, handle: handleArea, buttons: buttons)
     }
 

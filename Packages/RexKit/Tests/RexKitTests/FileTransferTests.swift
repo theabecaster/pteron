@@ -122,6 +122,16 @@ final class FileTransferTests: XCTestCase {
         XCTAssertEqual(batches[1], batches[2])
     }
 
+    /// The pane's tab moved to another session between two tries.
+    func testANewTryGoesThroughTheSessionThePaneIsInThen() async throws {
+        let link = link()
+        serveAll(link, codes: [1006])
+        let up = uploader(link)
+        try await up.send([item("a", bytes(10)), item("b", bytes(10))], progress: { _, _ in }, onRetry: { _ in up.sessionID = "session:2" })
+        XCTAssertEqual(link.calls.filter { $0.method == Self.upload }.compactMap { $0.payload.str("session_id") },
+                       ["session:s", "session:2", "session:2"])
+    }
+
     func testRetriesStopAtTheLimit() async {
         let link = link()
         // The first file of two is lost every time.

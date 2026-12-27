@@ -96,8 +96,9 @@ enum ImagePrep {
         return (max(1, Int((Double(width) * k).rounded())), max(1, Int((Double(height) * k).rounded())))
     }
 
-    /// The prepared copy of `file`, which replaces it, or `file` itself when it goes as it is.
-    static func prepare(_ file: StagedFile) -> Result {
+    /// The prepared copy of `file`, made in `root`, which replaces it, or `file` itself when it goes
+    /// as it is.
+    static func prepare(_ file: StagedFile, in root: URL = FileStaging.outgoing) -> Result {
         let type = UTType(filenameExtension: (file.name as NSString).pathExtension)
         guard let src = CGImageSourceCreateWithURL(file.url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
               let typeID = CGImageSourceGetType(src) as String? else {
@@ -116,21 +117,22 @@ enum ImagePrep {
         case .keep:
             return .ready(file)
         case .stripLocation:
-            if let out = stripped(src, type: typeID), isClean(out), let staged = try? FileStaging.stage(data: out, as: file.name) {
+            if let out = stripped(src, type: typeID), isClean(out), let staged = try? FileStaging.stage(data: out, as: file.name, in: root) {
                 FileStaging.discard([file])
                 return .ready(staged)
             }
             // Couldn't be stripped in place: draw it again instead, at its own size.
             let format: Format = UTType(typeID)?.conforms(to: .png) == true ? .png : .jpeg
-            return render(file, src, index: index, format: format, maxEdge: max(width, height, 1))
+            return render(file, src, index: index, format: format, maxEdge: max(width, height, 1), in: root)
         case .render(let format, let maxEdge):
-            return render(file, src, index: index, format: format, maxEdge: maxEdge)
+            return render(file, src, index: index, format: format, maxEdge: maxEdge, in: root)
         }
     }
 
-    private static func render(_ file: StagedFile, _ src: CGImageSource, index: Int, format: Format, maxEdge: Int) -> Result {
+    private static func render(_ file: StagedFile, _ src: CGImageSource, index: Int, format: Format, maxEdge: Int,
+                               in root: URL) -> Result {
         guard let out = rendered(src, index: index, format: format, maxEdge: maxEdge), isClean(out),
-              let staged = try? FileStaging.stage(data: out, as: UploadName.withExtension(file.name, format.ext)) else {
+              let staged = try? FileStaging.stage(data: out, as: UploadName.withExtension(file.name, format.ext), in: root) else {
             return .locationKept(file)
         }
         FileStaging.discard([file])

@@ -17,6 +17,8 @@ extension TerminalHost {
         card.onChange = { [weak self] text in self?.composeSlot.text = text }
         composeSlot.shown = { [weak self] in self?.showDraft() }
         card.takesModifiedKey = { [weak self] text in self?.keyBar.typedInCompose(text) ?? false }
+        card.onFilesTap = { [weak self] tap in self?.tapFiles(tap) }
+        card.onFileRemove = { [weak self] id in self?.composeSlot.remove(file: id) }
         card.attachMenu = { [weak self] in self?.files?.menu() ?? UIMenu() }
         keyBar.onCompose = { [weak self] in self?.toggleCompose() }
         // The keyboard takes the bar's new height (compose's card) from a reload of its responder.
@@ -49,10 +51,32 @@ extension TerminalHost {
         term.composeOpen = composeSlot.open
     }
 
-    /// The draft as the slot has it. While the person types, the field has it already.
-    private func showDraft() {
+    /// The draft as the slot has it. While the person types, the field has it already. Its files
+    /// go on their way where they can.
+    func showDraft() {
+        keyBar.compose.capsule = files?.drafts.capsule(for: composeSlot.draft.files)
         keyBar.compose.show(text: composeSlot.text)
         keyBar.hasDraft = composeSlot.hasDraft
+        files?.drafts.poke()
+    }
+
+    /// A tap on the capsule of the draft's files.
+    private func tapFiles(_ tap: DraftCapsule.Tap) {
+        guard let files else { return }
+        let slot = composeSlot
+        func file(_ id: UUID) -> DraftFile? { slot.draft.files.first { $0.id == id } }
+        switch tap {
+        case .tryAgain: files.drafts.tryAgain()
+        case .cellular: files.drafts.allowCellular()
+        case .insert(let id): if let f = file(id) { files.insert(f, of: slot) }
+        case .location(let id):
+            guard let f = file(id) else { return }
+            TerminalPrompt.ask(over: self, title: "Couldn't remove location. Send anyway?",
+                               message: "\(f.name) would go with its location and other details.",
+                               confirm: "Send Anyway") { yes in
+                if yes { slot.change(file: id) { $0.locationKept = false } }
+            }
+        }
     }
 
     /// Adds to the end of the message (`ComposeIntake`), in place: undo goes on, and what an
@@ -190,11 +214,28 @@ extension TerminalHost {
         // An input method's composition is part of the message as it stands.
         if field.markedTextRange != nil { field.unmarkText() }
         composeSlot.text = field.text
-        let draft = composeSlot.draft, text = draft.text
+        let draft = composeSlot.draft
         guard !draft.isEmpty, !covered else { return }
+        // Its files are on the computer, now and not only when ↑ was drawn.
+        guard draft.files.isEmpty || files?.drafts.isReady(draft.files) == true else { return showDraft() }
+        // What the person sees in front as they tap.
+        let seen = files?.programShown
+        guard let text = files?.message(draft) ?? (draft.files.isEmpty ? draft.text : nil) else { return }
+        let decision = draft.files.isEmpty ? nil : files?.insertDecision
+        // Why it can't go to what is in front now; nil while it can.
+        let refusal: @MainActor () -> String? = { [weak self] in
+            guard let self else { return Messages.otherProgram }
+            guard let files = self.files, let seen else { return nil }
+            if let why = files.refusal(seen, withFiles: decision != nil) { return why }
+            // The same program may take text in another way by now: the paths would be in the wrong form.
+            return decision != nil && files.insertDecision != decision ? Messages.otherProgram : nil
+        }
         let deliver: @MainActor () -> Void = { [weak self] in
             // What was added while the question was up was not part of the answer.
             guard let self, self.composeSlot.draft == draft else { return }
+            // Nor was another program.
+            if let why = refusal() { return Notice.shared.show(why, style: .neutral) }
+            guard draft.files.isEmpty || self.files?.drafts.isReady(draft.files) == true else { return self.showDraft() }
             let bytes = self.term.messageBytes(text)
             guard !bytes.isEmpty else { return }
             self.keyBar.consumedModifiers()
@@ -203,20 +244,31 @@ extension TerminalHost {
             let slot = self.composeSlot
             let message = slot.startSend()
             self.closeCompose()
-            self.composeWrite(bytes, [0x0d], { slot.sendLeaves(message) }, { [weak self] delivery in
+            // It may wait behind other input, a connection or the fence: asked again as it leaves.
+            let turned = TurnedDown()
+            self.composeWrite(bytes, [0x0d], {
+                turned.why = refusal()
+                return turned.why == nil
+            }, { slot.sendLeaves(message) }, { [weak self] delivery in
                 // The slot outlives the pane's view, and so does what has to be said.
                 if slot.sendEnded(message, delivery) { self?.composeCameBack(in: slot) }
                 switch delivery {
                 case .unknown: Notice.shared.show(Messages.sentUnknown)
                 case .partial: Notice.shared.show(Messages.sentPartly)
-                case .delivered, .unsent, .refused: break
+                case .unsent: if let why = turned.why { Notice.shared.show(why, style: .neutral) }
+                case .delivered, .refused: break
                 }
             })
             slot.takeUnsent()
             self.used()
         }
-        guard term.pasteNeedsConfirmation(text) else { return deliver() }
         let answer: @MainActor (Bool) -> Void = { yes in if yes { deliver() } }
+        if !draft.files.isEmpty, case .ask(let program)? = decision, !term.pasteNeedsConfirmation(text) {
+            // Paths into a program that didn't ask for text, as Insert Path asks.
+            return TerminalPrompt.ask(over: self, title: PathInsert.question(program: program), message: text,
+                                      confirm: "Insert", answer: answer)
+        }
+        guard term.pasteNeedsConfirmation(text) else { return deliver() }
         if let confirmPaste {
             confirmPaste(text, answer)
         } else {

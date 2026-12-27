@@ -10,7 +10,8 @@ import RexKit
 @MainActor
 final class FileSender {
     private let control: RexControl
-    let sessionID: String
+    /// The session the pane is in now: read as each upload starts, and each new try of one.
+    var sessionID: String { didSet { uploader?.sessionID = sessionID } }
     let blockID: String
     /// Where the send goes, in words ("Claude", "studio"), read when it starts.
     var target: () -> String = { "this computer" }
@@ -54,6 +55,19 @@ final class FileSender {
         init(what: String) { self.what = what }
     }
 
+    /// Whose files a send is for, told how it goes on as the sender of a message is
+    /// (`TerminalStream.send(_:thenAlone:)`). It has the files itself, so its copies go when the
+    /// send ends in any way, and no notice offers Try Again.
+    struct Owner {
+        /// Why the files can't go into the pane now, for a notice; nil while they can. Asked as
+        /// the send starts, after every wait and question, and until its last byte leaves.
+        var refusal: @MainActor () -> String? = { nil }
+        /// The first byte is about to leave.
+        var leaves: @MainActor () -> Void
+        /// Once, always.
+        var ended: @MainActor (TerminalStream.Delivery) -> Void
+    }
+
     init(control: RexControl, sessionID: String, blockID: String, notice: Notice = .shared) {
         self.control = control
         self.sessionID = sessionID
@@ -64,15 +78,17 @@ final class FileSender {
     /// Sends `files` as one batch. Above `SendTarget.expensiveLimit` on an expensive network it asks
     /// first, over `view`. The copies are removed when the send ends, except after a failure that
     /// offers Retry.
-    func send(_ files: [StagedFile], over view: UIView?) {
+    func send(_ files: [StagedFile], over view: UIView?, for owner: Owner? = nil) {
         guard !files.isEmpty else { return }
         guard !busy else {
             FileStaging.discard(files)
+            owner?.ended(.unsent)
             self.notice.show("Wait for the files on their way to finish.")
             return
         }
         if let big = files.first(where: { $0.size > FileUploader.maxFileSize }) {
             FileStaging.discard(files)
+            owner?.ended(.unsent)
             self.notice.show(SendTarget.tooLarge(big.name))
             return
         }
@@ -84,14 +100,15 @@ final class FileSender {
                                    message: "\(SendTarget.what(files.map(\.name))) for \(self.target()).",
                                    confirm: "Send") { yes in
                     if yes {
-                        self.start(files, over: view)
+                        self.start(files, over: view, for: owner)
                     } else {
                         self.claimed = false
                         FileStaging.discard(files)
+                        owner?.ended(.unsent)
                     }
                 }
             } else {
-                self.start(files, over: view)
+                self.start(files, over: view, for: owner)
             }
         }
     }
@@ -126,8 +143,18 @@ final class FileSender {
         cancelNote = nil
     }
 
-    private func start(_ files: [StagedFile], over view: UIView?) {
-        guard uploader == nil else { return FileStaging.discard(files) }
+    private func start(_ files: [StagedFile], over view: UIView?, for owner: Owner?) {
+        guard uploader == nil else {
+            FileStaging.discard(files)
+            owner?.ended(.unsent)
+            return
+        }
+        if let why = owner?.refusal() {
+            claimed = false
+            FileStaging.discard(files)
+            owner?.ended(.unsent)
+            return notice.show(why, style: .neutral)
+        }
         let names = files.map(\.name)
         let to = target()
         clearCancelNote()
@@ -149,6 +176,8 @@ final class FileSender {
         #if DEBUG
         Self.logDigests(files)
         #endif
+        owner?.leaves()
+        let turned = TurnedDown()
         Task { @MainActor in
             defer {
                 self.uploader = nil
@@ -158,14 +187,20 @@ final class FileSender {
             do {
                 try await up.send(items, progress: { sent, total in
                     self.progress(names, to: to, sent: sent, total: total, cancel: cancel)
+                    // The computer types the paths once the last byte is there: none has been yet.
+                    guard sent < total, turned.why == nil, let why = owner?.refusal() else { return }
+                    turned.why = why
+                    up.cancel()
                 })
                 FileStaging.discard(files)
+                owner?.ended(.delivered)
                 self.notice.show(SendTarget.done(names, to: to), style: .neutral)
                 UIAccessibility.post(notification: .announcement, argument: SendTarget.done(names, to: to))
             } catch let f as FileUploader.Failure {
-                self.failed(f, files: files, to: to, over: view)
+                self.failed(f, files: files, to: to, over: view, for: owner)
+                if f == .cancelled, let why = turned.why { self.notice.show(why, style: .neutral) }
             } catch {
-                self.failed(.lost(error.localizedDescription), files: files, to: to, over: view)
+                self.failed(.lost(error.localizedDescription), files: files, to: to, over: view, for: owner)
             }
         }
     }
@@ -178,9 +213,18 @@ final class FileSender {
         self.notice.showProgress(SendTarget.progress(names, to: to, fraction: fraction), fraction: fraction, cancel: cancel)
     }
 
-    private func failed(_ f: FileUploader.Failure, files: [StagedFile], to: String, over view: UIView?) {
+    private func failed(_ f: FileUploader.Failure, files: [StagedFile], to: String, over view: UIView?,
+                        for owner: Owner?) {
         let what = SendTarget.what(files.map(\.name))
-        let retry = Notice.Action(title: "Try Again") { [weak self, weak view] in self?.send(files, over: view) }
+        var retry: Notice.Action? = Notice.Action(title: "Try Again") { [weak self, weak view] in self?.send(files, over: view) }
+        var f = f
+        if let owner {
+            // Stopped after the last byte: the computer may have typed the path all the same.
+            if f == .cancelled, shownPercent == 100 { f = .unconfirmed }
+            FileStaging.discard(files)
+            retry = nil
+            owner.ended(f == .unconfirmed ? .unknown : .refused)
+        }
         switch f {
         case .cancelled where cutOff:
             self.notice.show("Sending \(what) stopped in the background.", action: retry)

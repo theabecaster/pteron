@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import Pteron
 
@@ -18,5 +19,7 @@ struct DraftInsertTests {
         let pieces: [DraftPiece] = [.quote("q1"), .text("t1"), .quote("q2"), .text(""), .text("t2")]
         #expect(DraftInsert.suffix(for: pieces, after: "x") == "\n\n> q1\n\nt1\n\n> q2\n\nt2")
         #expect(DraftInsert.suffix(for: [.text("")], after: "x").isEmpty)
+        let file = StagedFile(url: URL(fileURLWithPath: "/a/b"), name: "b", size: 1)
+        #expect(DraftInsert.suffix(for: [.file(file)], after: "x").isEmpty, "a file never touches the text")
     }
 }

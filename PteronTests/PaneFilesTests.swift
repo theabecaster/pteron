@@ -256,6 +256,91 @@ final class PaneFilesTests: XCTestCase {
         Notice.shared.dismiss()
     }
 
+    /// The pane's tab moved to another session after its files were made: a send goes through the
+    /// session it is in now. A draft's file that wasn't taken is back in the draft, with no Try
+    /// Again beside it.
+    func testASendUsesTheSessionThePaneIsInNow() async throws {
+        let (rig, files) = try await pane(creators: Self.creators(["write", "upload_begin"]))
+        defer { rig.stop(); Notice.shared.dismiss() }
+        rig.fake.reply(Self.upload, .error(code: "bad_request", status: 400))
+        rig.server.views["session:2"] = rig.server.views["session:1"]
+        files.sessionID = "session:2"
+        let slot = ComposeSlot()
+        let copy = try FileStaging.stage(data: Data("zz".utf8), as: "zz.txt")
+        defer { FileStaging.discard([copy]) }
+        slot.draft.files = [try XCTUnwrap(DraftFile(copy))]
+        files.insert(slot.draft.files[0], of: slot)
+        XCTAssertTrue(slot.draft.files.isEmpty, "on its way")
+        let back = await eventually { slot.draft.files.count == 1 }
+        XCTAssertTrue(back)
+        XCTAssertEqual(rig.fake.calls(Self.upload).first?.str("session_id"), "session:2")
+        let said = await eventually { Notice.shared.progress == nil && Notice.shared.message != nil }
+        XCTAssertTrue(said)
+        XCTAssertNil(Notice.shared.actionTitle)
+    }
+
+    /// Rex types the computer's path into whatever is in front, so a draft's file never starts
+    /// for a program that runs elsewhere, nor for another one than was there at the tap.
+    func testADraftsFileIsNotTypedIntoAnotherProgram() async throws {
+        let (rig, files) = try await pane(creators: Self.creators(["write", "upload_begin"]))
+        defer { rig.stop(); Notice.shared.dismiss() }
+        let slot = ComposeSlot()
+        let copy = try FileStaging.stage(data: Data("zz".utf8), as: "zz.txt")
+        defer { FileStaging.discard([copy]) }
+        slot.draft.files = [try XCTUnwrap(DraftFile(copy))]
+        var current: (@MainActor () -> Void)?
+        files.whenCurrent = { current = $0 }
+        for program in ["ssh", "tmux", "docker", "ssh.exe"] {
+            rig.server.meta["block:1a"]?.foreground = program
+            files.insert(slot.draft.files[0], of: slot)
+            XCTAssertNil(current)
+            XCTAssertEqual(slot.draft.files.count, 1)
+            XCTAssertEqual(Notice.shared.message, Messages.cantInsert(into: program))
+        }
+        for program in ["ssh", "codex"] {
+            rig.server.meta["block:1a"]?.foreground = "claude"
+            files.insert(slot.draft.files[0], of: slot)
+            XCTAssertTrue(slot.draft.files.isEmpty, "it waits for the pane to be current")
+            rig.server.meta["block:1a"]?.foreground = program
+            current?()
+            let back = await eventually { slot.draft.files.count == 1 }
+            XCTAssertTrue(back)
+            XCTAssertEqual(Notice.shared.message, Messages.otherProgram)
+        }
+        XCTAssertEqual(rig.fake.calls(Self.upload).count, 0)
+    }
+
+    /// The tab moves while the fs block is made: nothing goes through the session it left, whose
+    /// block is closed, and the upload runs once, through the new one.
+    func testAnUploadFollowsThePaneThatMovedWhileItsBlockWasMade() async throws {
+        let (files, _, _) = offlinePane(foreground: "zsh")
+        let fake = FakeTunnelServer(), name = "PaneFilesTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let keeper = TreeBlocks(tag: { "a1b2c3d4" }, ledger: TunnelLedger(defaults: defaults, key: "fsBlocks"))
+        var sent: [String] = []
+        let path = try await files.inPanesSession { session, begins in
+            try await keeper.with(fake, session: session) { block in
+                if block == "block:t1" { files.sessionID = "session:2" }
+                try begins()
+                sent.append(session)
+                return "/tmp/" + block
+            }
+        }
+        XCTAssertEqual(path, "/tmp/block:t2")
+        XCTAssertEqual(sent, ["session:2"])
+        XCTAssertEqual(fake.calls, ["session.new_block session:s", "block.close block:t1", "session.new_block session:2", "block.close block:t2"])
+        // One that broke after it began is not run again by itself.
+        do {
+            _ = try await files.inPanesSession { _, begins -> Int in
+                try begins()
+                files.sessionID = "session:3"
+                throw FsUploader.Failure.lost("x")
+            }
+            XCTFail("should throw")
+        } catch { XCTAssertEqual(error as? FsUploader.Failure, .lost("x")) }
+    }
+
     /// A creator for another host says nothing about this pane's: each method is asked, once.
     func testWithoutAnAnswerEachMethodIsProbedOnItsOwn() async throws {
         let cases: [(missing: Set<String>, expect: FileSupport)] = [

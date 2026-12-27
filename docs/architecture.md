@@ -251,12 +251,19 @@ the slots (`ComposeSlots`, one per pane) and is the one way for anything but typ
   computer save nothing.
 - **A write that fails** (a full disk) is said once and tried again after 2, 10 and 60 s, then at
   the next change or return to the app.
+- **Files** are copies in `Drafts/files/<id>/`, one folder each. `ComposeSlots` knows every copy
+  from the moment a draft names it, and an image being prepared is in a folder that goes with the
+  work. A copy goes once no draft and no message on its way needs it, after a list that doesn't
+  name it was written. What no list names at a launch (the app was killed between the two) goes
+  then, unless a list was set aside. The sample computer's copies are in the temporary folder and
+  go at once.
 - **Nothing is replaced.** Where two drafts meet (one read from disk and one typed before that, a
   message that never left and what was typed since), the second waits behind the first and comes
   back once the field is empty, one at a time.
 - **Sent once.** A message that waits to leave (behind other input, or for a connection) is still
   a draft on disk. In the turn its first byte leaves, and before it does, `DraftStore.leaves`
-  makes an empty file named by the draft's id. This mark wins over `drafts.json`, which may be
+  makes a small file named by the draft's id, with the ids of its files in it, so one that went by
+  itself (Insert) leaves the draft it is still in there. This mark wins over `drafts.json`, which may be
   half a second old: a launch that finds one never offers that draft again, and says that nobody
   knows whether it was sent. It is made on the main thread, the one such access, because the
   message may leave only over the screen that was just checked. If it can't be made,
