@@ -7,7 +7,7 @@ which is what the iOS app looks for), watches every session, and sends a push wh
 | Event | Category | Interruption level |
 | --- | --- | --- |
 | An agent becomes `blocked` (OSC 7501: question, permission, sign-in) | `AGENT_BLOCKED_ACT`, or `AGENT_BLOCKED` when the push can't name the wait (step 7) | `time-sensitive`, sound |
-| An agent reports `done` or `error` | `AGENT_DONE` | `passive`, no sound |
+| An agent reports `done` or `error` | `AGENT_DONE`, or `AGENT_DONE_ACT` when the push names the report for an app that can answer it (step 7) | `passive`, no sound |
 | A terminal raises a desktop notification (OSC 9 / OSC 777) | `NOTICE` | `active`, sound |
 
 It skips a phone while Pteron is open on it, since the app shows its own toasts then.
@@ -1061,7 +1061,8 @@ secret for this Beacon (`POST /v1/devices/{id}/secrets`). Then it gives that sec
   presence across computers and is pushed to as before. Kept in devices.json, never logged;
   each registration sets it anew, so leaving it out takes it away.
 - `push_version`: optional, a number (from 0.11.0). What the phone's app can take in a push. 2: a
-  question whose record has no id (step 7). Left out, or not a number, it is 0. Each registration
+  question whose record has no id (step 7). 3: also a finish that names its report, category
+  `AGENT_DONE_ACT` (step 7). Left out, or not a number, it is 0. Each registration
   sets it anew.
 - `device_id`: the id from step 1, 8 lowercase hex digits. The caller's label must end with
   ` #<device_id>`. Registrations are kept by it: a new secret for the same id replaces the old
@@ -1276,7 +1277,7 @@ every push. It has no `session_id`, `window_id` or `block_id`, and no collapse i
     The notification then names an earlier report than the pane shows, and the app refuses a
     tap on it as changed, though it is the same wait: open the pane to answer.
   - It is never logged, in a dry run either.
-- Only a question carries the three, with the category `AGENT_BLOCKED_ACT`, and only when it
+- A question carries the three with the category `AGENT_BLOCKED_ACT`, and only when it
   can name its wait: the record's state is exactly `blocked`, and its id is at
   most 128 bytes and written as an identifier (ASCII letters, digits and `. _ : -`). The id
   is the reporting program's own and goes into the push as it is, so one that could be text
@@ -1288,8 +1289,17 @@ every push. It has no `session_id`, `window_id` or `block_id`, and no collapse i
 - A pane's root record has an empty id, which alone tells no two questions apart. Its question
   goes with `fp` and `at` and without `record`, and only to a phone that registered with
   `push_version` 2 or more (step 3). Without an `at`, or to an older app, it is `AGENT_BLOCKED`.
-- A gateway refuses a push with a field it doesn't know (`400`). Beacon then sends the question
-  once more without `at`, which keeps the actions but leaves it checked by its words alone (a
+- A finish (`done` or `error`) carries them with the category `AGENT_DONE_ACT` (from 0.11.0), so the
+  app can offer Reply: `fp` and `at` always, `record` unless the record has no id. The same rules
+  hold for the id, and `at` is a must: agents finish with the same words again and again. Only a
+  phone that registered with `push_version` 3 or more gets it. Any other phone gets `AGENT_DONE`
+  with none of the three, at the same moments as before 0.11.0.
+  - Right before it leaves, Rex is asked for the pane's status, as for a question (Desk presence,
+    "Rex has the last word"), for 3 s at most. An agent that went on: nothing is sent. The same
+    finish told again with other words or another time: `AGENT_DONE`, since the push would name what
+    it does not show. No answer, or the record is gone: `AGENT_DONE` too. A finish is never held or tried again.
+- A gateway refuses a push with a field it doesn't know (`400`). A finish then goes once more as
+  `AGENT_DONE`, without the three. A question goes once more without `at`, which keeps the actions but leaves it checked by its words alone (a
   record without an id loses its actions then, and this is its last request). If
   that is refused too, or there was no `at`, it goes once more as `AGENT_BLOCKED` without
   `record` and `fp`, so the phone still gets the question, with no actions. Each of the two is
@@ -1300,7 +1310,8 @@ every push. It has no `session_id`, `window_id` or `block_id`, and no collapse i
   the body to 1000; a body that would still take the payload over the limit (wide
   characters, or ones JSON escapes) is cut further, and no other field is.
 - The app registers the categories `AGENT_BLOCKED`, `AGENT_BLOCKED_ACT`, `AGENT_DONE` and
-  `NOTICE`; only `AGENT_BLOCKED_ACT` has actions.
+  `NOTICE`; only `AGENT_BLOCKED_ACT` has actions. One that sends `push_version` 3 registers
+  `AGENT_DONE_ACT` too.
 
 ### 8. Open a port in the phone's browsers (`port_share`, from 0.7.0)
 
@@ -2013,7 +2024,11 @@ for real; nothing else does. `--idle-away`, `--client-name`, `--session`, `--des
 - **Blocked:** pushed when a record enters `blocked`, or reports a new message while blocked.
   At most one push per block per 30 s. A block that flaps (blocked, working, blocked) inside the
   window gets one trailing push when the window ends, and only if it's still blocked then.
-- **Done / error:** pushed on entering the state, once per block and state per 30 s.
+- **Done / error:** pushed on entering the state, once per block and state per 30 s. One more
+  inside the window goes at its end to the phones with `push_version` 3 or more, and to no other
+  phone: only if its push can name the report, Rex still has that very report, and no agent of the
+  pane waits. There is one per block at most, it moves no window, and it leaves the phone's last
+  push of the rate limit to a question.
 - **Notifications:** identical title and body from the same block within 30 s are dropped.
 - **Rate limit:** per device, a burst of 10, then 10 per minute. A question past it waits.
 - Re-reports of an unchanged state never push.

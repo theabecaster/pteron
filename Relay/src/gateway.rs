@@ -214,7 +214,7 @@ async fn put_presence(d: &Device, tag: &str, ttl: u32) -> LeaseAnswer {
     }
 }
 
-/// Said once per run: a gateway refused a question that names its report's time.
+/// Said once per run: a gateway refused a push that names its report's time.
 static UNTIMED_AGAIN_LOGGED: AtomicBool = AtomicBool::new(false);
 /// Said once per run: a gateway refused a question that names its wait.
 static PLAIN_AGAIN_LOGGED: AtomicBool = AtomicBool::new(false);
@@ -224,7 +224,8 @@ static PLAIN_AGAIN_LOGGED: AtomicBool = AtomicBool::new(false);
 /// names its wait and gets a 400, since a gateway refuses a push with a field it doesn't know:
 ///
 /// 1. with `at`, it goes once more without it, and keeps its actions unless its record has no
-///    name (`PushMessage::without_at`);
+///    name (`PushMessage::without_at`). A finish that names its report goes as `AGENT_DONE` then,
+///    which every gateway takes;
 /// 2. refused again, or without `at` from the start, it goes once more as the question every
 ///    gateway takes, without `record`, `fp` and the category with actions. The phone then
 ///    shows it with no actions, which is better than not at all.
@@ -234,7 +235,7 @@ async fn post(m: &PushMessage, d: &Device) -> SendResult {
     let (mut status, mut result) = post_once(m, d).await;
     if status == Some(400) && m.wait.as_ref().is_some_and(|w| w.at.is_some()) {
         if !UNTIMED_AGAIN_LOGGED.swap(true, Ordering::Relaxed) {
-            info!("the gateway refused a question that names its report (400): sending such questions again without that");
+            info!("the gateway refused a push that names its report (400): sending such pushes again without that");
         }
         let untimed = m.without_at();
         (status, result) = post_once(&untimed, d).await;
@@ -449,6 +450,22 @@ mod tests {
     }
 
     const TIME: &str = "2026-12-26T10:00:00.123456Z";
+
+    #[tokio::test]
+    async fn a_gateway_that_does_not_know_a_finishs_category_gets_the_push_every_gateway_takes() {
+        let mut i = PushIntent::new(PushCategory::Done, BlockRef { server: "https://rex.example.ts.net".into(), session_id: "session:s1".into(), block_id: "block:01a1-b1".into() });
+        i.state = Some("done".into());
+        i.record_id = Some("claude".into());
+        i.fp = Some(crate::policy::fingerprint("done", None, None));
+        i.at = Some(TIME.into());
+        let m = PushMessage::compose(&i, &BlockContext::default());
+        let (base, seen) = serve(vec![canned(400, r#"{"error":"invalid_request"}"#), canned(200, "{}")]).await;
+        let d = Device { push_version: crate::push::FINISH_REPLIES, ..phone(&base) };
+        assert_eq!(Sender::Gateway.send(&m, &d).await, SendResult::Sent(None));
+        let payloads: Vec<Value> = seen.lock().unwrap().iter().map(|q| serde_json::from_slice::<Value>(&q.body).unwrap()["payload"].clone()).collect();
+        assert_eq!(payloads, [m.payload(), m.without_wait().payload()]);
+        assert_eq!((&payloads[0]["aps"]["category"], &payloads[1]["aps"]["category"]), (&json!("AGENT_DONE_ACT"), &json!("AGENT_DONE")));
+    }
 
     /// `question`, with the time of its report.
     fn timed() -> PushMessage {
