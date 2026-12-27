@@ -31,7 +31,7 @@ final class ShareViewController: UIViewController {
     /// Also when the sheet was dragged away: what wasn't added leaves no copy.
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        guard model.phase != .adding else { return }
+        guard !model.isAdding else { return }
         discard()
     }
 
@@ -53,8 +53,8 @@ final class ShareViewController: UIViewController {
         do {
             let folder = try box.begin(id)
             self.folder = folder
-            content = try await ShareLoader(box: box, folder: folder).load(items.flatMap { $0.attachments ?? [] },
-                                                                          note: items.compactMap { $0.attributedContentText?.string }.first)
+            content = try await ShareLoader(box: box, folder: folder)
+                .load(items.map { .init(providers: $0.attachments ?? [], note: $0.attributedContentText?.string) })
             guard !Task.isCancelled else { return }
             model.what = ShareModel.What(text: content.text, link: content.link, files: content.files)
             model.phase = .ready
@@ -71,9 +71,9 @@ final class ShareViewController: UIViewController {
 
     private func add() {
         guard model.canAdd, let row = model.selected, let box, let folder else { return }
-        model.phase = .adding
         let item = SharedItem(id: id, made: Date(), target: row, message: model.message, text: content.text, link: content.link,
                               files: content.files)
+        model.phase = .adding(row)
         Task {
             do {
                 try await Task.detached(priority: .userInitiated) { try box.commit(item, in: folder) }.value
@@ -83,7 +83,7 @@ final class ShareViewController: UIViewController {
             self.folder = nil
             // For the app beside the share sheet; one that isn't running looks when it opens.
             notify_post(ShareBox.addedNote)
-            model.phase = .added
+            model.phase = .added(row)
             UIAccessibility.post(notification: .announcement, argument: model.addedText)
             try? await Task.sleep(for: .seconds(UIAccessibility.isVoiceOverRunning ? 3.5 : 1.2))
             extensionContext?.completeRequest(returningItems: nil)

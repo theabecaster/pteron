@@ -21,13 +21,17 @@ public struct ShareTargets: Codable, Equatable, Sendable {
         public var kind: String?
         public var symbol: String
         public var name: String
-        /// "session › tab".
+        /// "session › tab", and what tells the agent from another one in that tab.
         public var place: String
+        /// The program in front there: its process and its name, as the computer gives them. They
+        /// tell this run of the agent from the next one. No process: the computer doesn't say.
+        public var pid: Int?
+        public var program: String?
         /// When the app last knew that it ran there.
         public var seen: Date
 
         public init(server: String, serverName: String, session: String, window: String, block: String, kind: String?,
-                    symbol: String, name: String, place: String, seen: Date) {
+                    symbol: String, name: String, place: String, pid: Int? = nil, program: String? = nil, seen: Date) {
             self.server = server
             self.serverName = serverName
             self.session = session
@@ -37,6 +41,8 @@ public struct ShareTargets: Codable, Equatable, Sendable {
             self.symbol = symbol
             self.name = name
             self.place = place
+            self.pid = pid
+            self.program = program
             self.seen = seen
         }
     }
@@ -76,6 +82,18 @@ public struct ShareTargets: Codable, Equatable, Sendable {
         rows = Array(all.enumerated().sorted {
             (rank[$0.element.window] ?? .max, $0.offset) < (rank[$1.element.window] ?? .max, $1.offset)
         }.map(\.element).prefix(Self.limit))
+    }
+
+    /// Whether it lists the same as `other`, whenever each was seen.
+    public func shows(_ other: ShareTargets) -> Bool {
+        func still(_ rows: [Row]) -> [Row] {
+            rows.map { row in
+                var row = row
+                row.seen = .distantPast
+                return row
+            }
+        }
+        return computers == other.computers && still(rows) == still(other.rows)
     }
 
     /// What stands in the list's place when there is nothing to pick. `targets` is nil when the
@@ -155,7 +173,7 @@ public struct SharedItem: Codable, Equatable, Sendable, Identifiable {
 
 /// Why something can't be shared.
 public enum ShareProblem: Error, Equatable {
-    case unreadable, tooBig, tooMany, tooLong, full, noRoom
+    case unreadable, tooBig, tooMany, tooLong, full, noRoom, busy
 
     public var text: String {
         switch self {
@@ -165,6 +183,7 @@ public enum ShareProblem: Error, Equatable {
         case .tooLong: "That text is too long to share to \(Brand.appName)."
         case .full: "What you shared before is still waiting. Open \(Brand.appName), then share again."
         case .noRoom: "Couldn't save it. Free up some space, then share again."
+        case .busy: "Something else is being shared to \(Brand.appName). Try again in a moment."
         }
     }
 }

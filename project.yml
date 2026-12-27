@@ -328,6 +328,7 @@ targets:
       # The share extension's screen, drawn in every state, and what it makes of a shared item.
       - path: PteronShare/Views
       - path: PteronShare/ShareKind.swift
+      - path: PteronShare/ShareLoader.swift
     dependencies:
       - target: Pteron
     settings:

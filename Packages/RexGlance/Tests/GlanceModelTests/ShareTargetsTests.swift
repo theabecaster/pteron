@@ -7,7 +7,7 @@ import Testing
 
     private func row(_ server: String, _ block: String, seen: Date? = nil) -> ShareTargets.Row {
         .init(server: server, serverName: server, session: "s", window: "w-\(block)", block: block, kind: "claude", symbol: "asterisk",
-              name: "Claude", place: "api › \(block)", seen: seen ?? now)
+              name: "Claude", place: "api › \(block)", pid: 7, program: "claude", seen: seen ?? now)
     }
 
     @Test func theTabsShownLastComeFirstAndTheRestKeepTheirOrder() {
@@ -31,6 +31,17 @@ import Testing
         #expect(!before.isLeftOver(before.rows[0]) && before.namesComputers && !list.namesComputers)
     }
 
+    @Test func aListShowsTheSameWhenOnlyItsTimeIsAnother() {
+        func list(_ rows: [ShareTargets.Row], _ now: Date) -> ShareTargets {
+            .init(machines: [.init(id: "a", name: "a", rows: rows)], recent: [], previous: nil, now: now)
+        }
+        let later = now.addingTimeInterval(30), one = list([row("a", "1")], now)
+        #expect(list([row("a", "1", seen: later)], later).shows(one))
+        var again = row("a", "1")
+        again.pid = 8
+        #expect(!list([again], later).shows(one) && !list([], later).shows(one))
+    }
+
     @Test func anEmptyListSaysWhatToDo() {
         func list(_ machines: [ShareTargets.Machine]) -> ShareTargets { .init(machines: machines, recent: [], previous: nil, now: now) }
         #expect(ShareTargets.hint(nil) == "Open Pteron once, then share again.")
@@ -45,7 +56,7 @@ import Testing
         let json = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(list)) as? [String: Any])
         #expect(Set(json.keys) == ["v", "asOf", "computers", "rows"])
         let first = try #require((json["rows"] as? [[String: Any]])?.first)
-        #expect(Set(first.keys) == ["server", "serverName", "session", "window", "block", "kind", "symbol", "name", "place", "seen"])
+        #expect(Set(first.keys) == ["server", "serverName", "session", "window", "block", "kind", "symbol", "name", "place", "pid", "program", "seen"])
     }
 
     @Test func aDraftGetsTheMessageThenTheLinkThenTheText() {

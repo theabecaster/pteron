@@ -11,7 +11,8 @@ final class ShareModel {
         case loading
         case ready
         case failed(String)
-        case adding, added
+        /// It goes to this agent, whatever is tapped meanwhile.
+        case adding(ShareTargets.Row), added(ShareTargets.Row)
     }
 
     /// The item as its row shows it.
@@ -24,11 +25,12 @@ final class ShareModel {
             if let first = files.first {
                 symbol = files.count > 1 ? "doc.on.doc" : "doc"
                 title = files.count > 1 ? "\(files.count) files" : first.name
-                detail = ByteCountFormatter.string(fromByteCount: files.map(\.size).reduce(0, +), countStyle: .file)
+                let size = ByteCountFormatter.string(fromByteCount: files.map(\.size).reduce(0, +), countStyle: .file)
+                detail = [size, link, text.map { String($0.prefix(400)) }].compactMap(\.self).joined(separator: "\n")
             } else if let link {
                 symbol = "link"
                 title = link
-                detail = text
+                detail = text.map { String($0.prefix(400)) }
             } else {
                 symbol = "text.alignleft"
                 // A long text isn't laid out whole for the few lines that show.
@@ -50,7 +52,9 @@ final class ShareModel {
     @ObservationIgnored var add: () -> Void = {}
     @ObservationIgnored var cancel: () -> Void = {}
 
-    var canAdd: Bool { phase == .ready && selected != nil }
+    var canAdd: Bool { phase == .ready && selected != nil && !messageTooLong }
+    var isAdding: Bool { if case .adding = phase { true } else { false } }
+    var messageTooLong: Bool { message.utf8.count > ShareBox.messageBytes }
     var hint: String? { listRead ? ShareTargets.hint(targets) : nil }
 
     /// How old the list is. It is never live: only the app talks to the computers.
@@ -72,5 +76,9 @@ final class ShareModel {
         return parts.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
-    var addedText: String { "Added to \(selected?.name ?? "")'s draft. Open \(Brand.appName) to send it." }
+    /// Where it went, once it is there.
+    var addedText: String? {
+        guard case .added(let row) = phase else { return nil }
+        return "Added to \(row.name)'s draft\(row.place.isEmpty ? "" : " (\(row.place))"). Open \(Brand.appName) to send it."
+    }
 }

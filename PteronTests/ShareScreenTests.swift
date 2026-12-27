@@ -44,8 +44,7 @@ import UIKit
             if state == "link" { m.what = .init(text: "Checkout: pull request 214", link: "https://example.com/pull/214", files: []) }
         case "failed": m.phase = .failed(ShareProblem.tooBig.text)
         case "added":
-            m.selected = m.targets?.rows[0]
-            m.phase = .added
+            if let row = m.targets?.rows[0] { m.phase = .added(row) }
         case "none": m.targets = nil
         default: m.phase = .ready
         }
@@ -75,9 +74,70 @@ import UIKit
         #expect(!m.canAdd && m.selected == nil, "none is picked beforehand")
         m.selected = m.targets?.rows[1]
         #expect(m.canAdd)
-        m.phase = .adding
-        #expect(!m.canAdd, "a second tap")
+        m.message = String(repeating: "a", count: ShareBox.messageBytes + 1)
+        #expect(!m.canAdd && m.messageTooLong)
         #expect(!model("loading").canAdd && !model("failed").canAdd)
+    }
+
+    /// A row tapped after Add changes neither where the item goes nor what the sheet says.
+    @Test func theSheetNamesTheAgentTheItemWentTo() throws {
+        let m = model("ready"), rows = try #require(m.targets?.rows)
+        m.phase = .adding(rows[0])
+        #expect(!m.canAdd && m.isAdding && m.addedText == nil, "a second tap")
+        m.selected = rows[1]
+        m.phase = .added(rows[0])
+        #expect(m.addedText == "Added to Claude's draft (web-app › checkout). Open Pteron to send it.")
+    }
+
+    // MARK: Reading what is shared
+
+    /// Runs `body` with a loader into a folder of its own.
+    private func loading<T>(_ body: (ShareLoader, ShareBox) async throws -> T) async throws -> T {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("share-load-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let box = ShareBox(directory: root)
+        return try await body(ShareLoader(box: box, folder: try box.begin(UUID())), box)
+    }
+
+    private func link(_ address: String) throws -> NSItemProvider { NSItemProvider(object: try #require(NSURL(string: address))) }
+    private func text(_ text: String) -> NSItemProvider { NSItemProvider(object: text as NSString) }
+
+    @Test func everythingSharedIsKeptInItsOrder() async throws {
+        let one = try await loading { loader, _ in
+            try await loader.load([.init(providers: [try self.link("https://a.b/1")], note: "A page")])
+        }
+        #expect(one.link == "https://a.b/1" && one.text == "A page")
+        let many = try await loading { loader, _ in
+            try await loader.load([.init(providers: [try self.link("https://a.b/1"), self.text("between")], note: "between"),
+                                   .init(providers: [try self.link("https://a.b/2")]), .init(providers: [], note: "alone")])
+        }
+        #expect(many.link == nil && many.text == "https://a.b/1\n\nbetween\n\nhttps://a.b/2\n\nalone")
+    }
+
+    @Test func textThatIsTooLongIsRefusedAsAWhole() async throws {
+        let long = String(repeating: "a", count: ShareBox.textBytes + 1), third = String(repeating: "b", count: ShareBox.textBytes / 3 + 1)
+        await #expect(throws: ShareProblem.tooLong) { try await self.loading { loader, _ in try await loader.load([.init(providers: [self.text(long)])]) } }
+        await #expect(throws: ShareProblem.tooLong) {
+            try await self.loading { loader, _ in try await loader.load((0..<3).map { _ in .init(providers: [self.text(third)]) }) }
+        }
+    }
+
+    /// A picture with no file behind it, as the screenshot editor gives it: a small one only.
+    @Test func aPictureInMemoryIsTakenOnlyWhenItIsSmall() async throws {
+        func picture(_ side: CGFloat) -> UIImage {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { $0.fill(CGRect(x: 0, y: 0, width: 9, height: 9)) }
+        }
+        try await loading { loader, box in
+            func take(_ item: any NSSecureCoding) throws -> SharedItem.File {
+                try ShareLoader.picture(item, "public.png", nil, index: 0, before: 0, box: box, into: loader.folder)
+            }
+            #expect(throws: ShareProblem.tooBig) { _ = try take(picture(3000)) }
+            #expect(throws: ShareProblem.tooBig) { _ = try take(Data(count: ShareBox.looseBytes + 1) as NSData) }
+            #expect(throws: ShareProblem.unreadable) { _ = try take("text" as NSString) }
+            #expect(try take(picture(40)).name == "Image.png")
+        }
     }
 
     @Test func theListSaysHowOldItIs() throws {

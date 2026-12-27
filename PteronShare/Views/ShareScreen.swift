@@ -14,16 +14,16 @@ struct ShareScreen: View {
         let colors = GlanceColors.pick(model.palette, system: scheme)
         NavigationStack {
             Group {
-                if model.phase == .added { added(colors) } else { list(colors) }
+                if let text = model.addedText { added(text, colors) } else { list(colors).disabled(model.isAdding) }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(colors.canvas.ignoresSafeArea())
             .navigationTitle(Brand.appName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if model.phase != .added {
+                if model.addedText == nil {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") { model.cancel() }.disabled(model.phase == .adding)
+                        Button("Cancel") { model.cancel() }.disabled(model.isAdding)
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Add") { model.add() }.disabled(!model.canAdd)
@@ -46,6 +46,7 @@ struct ShareScreen: View {
                         TextField("Add a message", text: $model.message, prompt: Text("Add a message").foregroundStyle(colors.secondary),
                                   axis: .vertical)
                             .lineLimit(1...4)
+                        if model.messageTooLong { Text("That message is too long.").font(.caption).foregroundStyle(colors.secondary) }
                     }
                 }
                 .modifier(Rows(colors: colors))
@@ -79,7 +80,7 @@ struct ShareScreen: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(what.title).lineLimit(3).truncationMode(.middle)
                     if let detail = what.detail, !detail.isEmpty {
-                        Text(detail).font(.caption).lineLimit(2).foregroundStyle(colors.secondary)
+                        Text(detail).font(.caption).lineLimit(3).foregroundStyle(colors.secondary)
                     }
                 }
             }
@@ -109,7 +110,7 @@ struct ShareScreen: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(row.name).font(.subheadline.weight(.semibold)).lineLimit(1)
                     let place = model.place(row)
-                    if !place.isEmpty { Text(place).font(.caption).lineLimit(2).foregroundStyle(colors.secondary) }
+                    if !place.isEmpty { Text(place).font(.caption).lineLimit(3).foregroundStyle(colors.secondary) }
                 }
                 Spacer(minLength: 0)
                 if picked { Image(systemName: "checkmark").foregroundStyle(colors.accent).accessibilityHidden(true) }
@@ -122,10 +123,10 @@ struct ShareScreen: View {
         .accessibilityAddTraits(picked ? [.isButton, .isSelected] : .isButton)
     }
 
-    private func added(_ colors: GlanceColors) -> some View {
+    private func added(_ text: String, _ colors: GlanceColors) -> some View {
         VStack(spacing: 12) {
             Image(systemName: "checkmark.circle.fill").font(.largeTitle).foregroundStyle(colors.accent).accessibilityHidden(true)
-            Text(model.addedText).multilineTextAlignment(.center)
+            Text(text).multilineTextAlignment(.center)
         }
         .padding(24)
     }
