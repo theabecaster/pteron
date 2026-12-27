@@ -1,13 +1,15 @@
 //! The relay: watches the Rex server (found automatically, or the ones in the config), turns
 //! agent and notification events into pushes, and serves the client actions the iOS app calls:
 //! `helper_identity`, `register_push`, `unregister_push`, `push_presence`, `set_push_paused`,
-//! `helper_status`, `update_helper`, `send_test`, `port_share`, `port_owner`.
+//! `helper_status`, `update_helper`, `send_test`, `port_share`, `port_owner`, `git_changes`,
+//! `git_diff`.
 //!
 //! Any client of the Rex server can call these actions, so each one first asks who the server
 //! says the caller is (`auth::Requester`) and what that identity may do.
 
 use crate::auth::{is_device_id, Gateways, Requester};
 use crate::brand::{APP, BEACON};
+use crate::changes::{self, Changes};
 use crate::desk::{is_local_desktop_app, Desk, Edge, Moment, NOTICE_MEMORY, NOTICE_WAIT, POLL, SLEEP_GRACE};
 use crate::devices::{is_app_claimed, secret_hash, ClientSnapshot, Device, DeviceStore, Strikes};
 use crate::discovery::{self, Endpoint};
@@ -58,8 +60,10 @@ fn cooldown_left(last: Option<Instant>, now: Instant) -> Option<u64> {
 }
 
 /// The actions the helper answers. Only one of these names is repeated in a log line.
-const KNOWN_ACTIONS: [&str; 10] =
-    ["register_push", "unregister_push", "push_presence", "set_push_paused", "helper_identity", "helper_status", "update_helper", "send_test", "port_share", "port_owner"];
+const KNOWN_ACTIONS: [&str; 12] = [
+    "register_push", "unregister_push", "push_presence", "set_push_paused", "helper_identity", "helper_status", "update_helper", "send_test", "port_share", "port_owner", "git_changes",
+    "git_diff",
+];
 
 fn error(code: &str, message: &str) -> Value {
     json!({"code": code, "message": message})
@@ -75,6 +79,7 @@ fn not_saved() -> Value {
 /// them and the old `token` stays listed, so a call from an app that predates the push gateway
 /// still reaches the helper, which answers it in words that app can show.
 pub fn actions() -> Value {
+    let [git_changes, git_diff] = changes::declared();
     json!([
         {
             "name": "register_push", "kind": "client", "category": BEACON,
@@ -161,7 +166,9 @@ pub fn actions() -> Value {
                 "pid": {"type": "integer", "description": "The process that listens, as Rex names it for the port."},
                 "port": {"type": "integer", "description": "The port, when the process is not known."}
             }}
-        }
+        },
+        git_changes,
+        git_diff
     ])
 }
 
@@ -323,6 +330,8 @@ pub struct Relay {
     sharing: AtomicBool,
     /// False: this computer's config.json turns the port share off.
     share_allowed: bool,
+    /// The git changes of a pane's folder (changes.rs).
+    changes: Changes,
     /// Desk presence (desk.rs, hold.rs, presence.rs).
     desk: Mutex<Desk>,
     holds: Mutex<Holds>,
@@ -402,6 +411,7 @@ impl Relay {
             // No test asks the real Tailscale client: loopback stands in for the tailnet.
             #[cfg(test)]
             shares: Shares::new(share::Net::testing()),
+            changes: Changes::new(&o.state_dir),
             desk: Mutex::new(Desk::default()),
             holds: Mutex::new(holds),
             seen: Mutex::new(Seen::load((!o.dry_run).then_some(o.state_dir.as_path()))),
@@ -474,6 +484,7 @@ impl Relay {
         self.follow_updater();
         self.write_status();
         self.watch_shares();
+        self.changes.sweep();
         self.watch_power();
         self.watch_restored();
         self.lease_watch();
@@ -1235,11 +1246,13 @@ impl Relay {
                 status["last_push_at"] = json!(self.last_push_at(requester, identity));
                 // Off: no, and the Tailscale client is not asked.
                 status["share_possible"] = json!(self.sharing.load(Ordering::SeqCst) && self.shares.possible().await);
+                status["changes_possible"] = json!(self.changes.possible());
                 Ok(status)
             }
             "send_test" => self.send_test(s, requester, identity).await,
             "port_share" => self.share_port(s, args, requester, identity).await,
             "port_owner" => self.port_owner(args, requester, identity).await,
+            "git_changes" | "git_diff" => self.git(s, action, args, requester, identity).await,
             "update_helper" => self.begin_update(&who, identity).await.map(|(result, start)| {
                 after = start;
                 result
@@ -1580,6 +1593,20 @@ impl Relay {
         let me = crate::platform::user_id();
         let read = |pid: u32| self.sense.process(pid);
         crate::owner::owner(pid, me, &read, &|pid| self.sense.invocation(pid)).map(|o| o.counted(me, &read, &|pgid| self.sense.group(pgid)).json()).ok_or_else(missing)
+    }
+
+    /// `git_changes` and `git_diff` (changes.rs), for someone with a phone registered here. The
+    /// log says that it was asked and how it ended, never a path, a branch or a line.
+    async fn git(&self, s: &Server, action: &str, args: &Value, requester: &Requester, identity: &str) -> Result<Value, Value> {
+        let who = requester.who();
+        if self.own_device(requester, identity).is_none() {
+            info!("{action} from {who}: refused, no phone of theirs is registered here under that id");
+            return Err(error("not_registered", concat!("Only an iPhone registered with this ", crate::beacon_name!(), " can ask that.")));
+        }
+        let answer = self.changes.answer(action, args, &s.conn, &*self.sense).await;
+        let (code, message) = answer.as_ref().map_or_else(|refusal| refusal.words(), |_| ("answered", ""));
+        info!("{action} from {who}: {code}");
+        answer.map_err(|_| error(code, message))
     }
 
     /// Takes the one `update_helper` slot of this ten minutes, or says how long is left.
@@ -2396,10 +2423,11 @@ mod tests {
     fn actions_declare_the_contract() {
         let a = actions();
         let names: Vec<&str> = a.as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["register_push", "helper_identity", "unregister_push", "push_presence", "set_push_paused", "helper_status", "update_helper", "send_test", "port_share", "port_owner"]);
+        assert_eq!(names, ["register_push", "helper_identity", "unregister_push", "push_presence", "set_push_paused", "helper_status", "update_helper", "send_test", "port_share", "port_owner", "git_changes", "git_diff"]);
         let args = |i: usize| a[i]["args"]["properties"].as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>();
         assert_eq!((args(8), args(9)), (vec!["block", "phone_ip", "port"], vec!["pid", "port"]));
         assert!(a[8]["args"].get("required").is_none() && a[9]["args"].get("required").is_none());
+        assert_eq!((args(10), args(11)), (vec!["block", "list", "offset", "scope", "session"], vec!["comparison", "old_path", "path", "root", "scope"]));
         assert_eq!(a[4], json!({"name": "set_push_paused", "kind": "client", "category": BEACON, "title": "Pause or Resume Notifications",
             "description": "Pause or resume notifications from this computer to the calling iPhone. Its registration stays as it is.",
             "args": {"type": "object", "properties": {"paused": {"type": "boolean"}}, "required": ["paused"]}}));
@@ -2768,7 +2796,7 @@ mod tests {
         let keys: Vec<&str> = status.as_object().unwrap().keys().map(String::as_str).collect();
         assert_eq!(
             keys,
-            ["can_update", "checked_at", "devices", "failing_since", "last_error", "last_push_at", "latest_version", "linger", "manifest_expires_at", "min_version", "notices", "os",
+            ["can_update", "changes_possible", "checked_at", "devices", "failing_since", "last_error", "last_push_at", "latest_version", "linger", "manifest_expires_at", "min_version", "notices", "os",
                 "other_phones", "paused", "registered", "share_possible", "update_available", "update_required", "updating", "version"]
         );
         assert_eq!((status["registered"].as_bool(), status["version"].as_str()), (Some(true), Some(VERSION)));
@@ -4960,6 +4988,8 @@ mod tests {
         phone: AtomicBool,
         /// Events that go out right before the answer to the next read of a pane.
         on_read: Mutex<Vec<Value>>,
+        /// What `terminal.process` answers. Null: no such pane.
+        process: Mutex<Value>,
         out: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Value>>>,
         connections: std::sync::atomic::AtomicUsize,
     }
@@ -4998,7 +5028,7 @@ mod tests {
                         let Some(Ok(Message::Text(t))) = m else { return };
                         let q: Value = serde_json::from_str(&t).unwrap();
                         if q.str("type") == Some("hello") {
-                            json!({"type": "welcome", "client": {"id": "client:beacon"}})
+                            json!({"type": "welcome", "client": {"id": "client:beacon"}, "limits": {"max_message_bytes": 100_000}})
                         } else {
                             let method = q.str("method").unwrap();
                             if method.ends_with("program_status") {
@@ -5032,6 +5062,7 @@ mod tests {
                 "com.superlogical.terminal.program_status" => {
                     self.panes.lock().unwrap().get(args.str("block_id").unwrap()).map_or(Value::Null, |records| json!({"records": records}))
                 }
+                "com.superlogical.terminal.process" => self.process.lock().unwrap().clone(),
                 "client.list" if self.phone.load(Ordering::SeqCst) => json!({"clients": [{"client_id": "client:a1b2c3d4", "connection_state": "connected",
                     "info": {"kind": "app", "platform": "ios", "label": "Alex's iPhone #a1b2c3d4"}}]}),
                 _ => json!({}),
@@ -6017,6 +6048,68 @@ mod tests {
         let r = relay_sensing(vec![], dir, false, Sender::Gateway, &[GATEWAY], sense);
         r.store.lock().unwrap().register(phone("a1b2c3d4", GATEWAY)).unwrap();
         r
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_changes_of_a_panes_folder_go_to_its_registered_phone_only() {
+        let dir = temp("git").canonicalize().unwrap();
+        let top = dir.join("secret-project");
+        std::fs::create_dir(&top).unwrap();
+        let git = crate::platform::GIT.iter().find(|g| std::path::Path::new(g).exists()).unwrap();
+        assert!(crate::tools::command(git).unwrap().args(["init", "-q", "-b", "secret-branch"]).current_dir(&top).status().unwrap().success());
+        std::fs::write(top.join("secret-file"), "secret-line\n").unwrap();
+        let (rex, at) = FakeRex::start().await;
+        let sense = Arc::new(TestSense::default());
+        let pane = crate::desk::Process { uid: crate::platform::user_id(), ..Default::default() };
+        sense.processes.lock().unwrap().insert(4242, pane.clone());
+        sense.invocations.lock().unwrap().insert(4242, crate::platform::Invocation { cwd: Some(top.to_str().unwrap().into()), ..Default::default() });
+        let r = relay_sensing(vec![Some(at)], &dir, false, Sender::Gateway, &[GATEWAY], sense.clone());
+        r.store.lock().unwrap().register(phone("a1b2c3d4", GATEWAY)).unwrap();
+        capture_log();
+        tokio::spawn(r.clone().run_server(r.servers[0].clone()));
+        assert!(until(|| r.servers[0].st.lock().unwrap().checked).await);
+        let (s, alex) = (&r.servers[0], app("a1b2c3d4", Some(ALEX)));
+        assert_eq!(status(&r, &alex).await["changes_possible"], true);
+        assert_eq!(s.conn.max_message(), 100_000);
+
+        let ask = json!({"session": "session:1", "block": "block:1", "scope": "uncommitted"});
+        assert_eq!(code(&r, s, "git_changes", &alex, &ask).await, "no_folder");
+        let front = |pid: u32, cwd: &std::path::Path| *rex.process.lock().unwrap() = json!({"child": {"pid": 4242, "cwd": top}, "foreground": {"pid": pid, "name": "zsh", "cwd": cwd}});
+        front(4242, &top);
+        let list = r.act(s, "git_changes", &ask, &alex).await.0.unwrap();
+        assert_eq!((&list["branch"], &list["files"]), (&json!("secret-branch"), &json!([{"path": "secret-file", "kind": "new", "added": 1, "removed": 0}])));
+        let file = json!({"root": list["root"], "comparison": list["comparison"], "scope": "uncommitted", "path": "secret-file"});
+        assert_eq!(r.act(s, "git_diff", &file, &alex).await.0.unwrap()["patch"], "@@ -0,0 +1 @@\n+secret-line\n");
+
+        // A process of another computer, of another folder or of another user; no program in
+        // front, whatever the pane started.
+        front(4243, &top);
+        assert_eq!(code(&r, s, "git_changes", &alex, &ask).await, "no_folder");
+        front(4242, &dir);
+        assert_eq!(code(&r, s, "git_changes", &alex, &ask).await, "no_folder");
+        front(4242, &top);
+        sense.processes.lock().unwrap().insert(4242, crate::desk::Process { uid: pane.uid.wrapping_add(1), ..pane.clone() });
+        assert_eq!(code(&r, s, "git_changes", &alex, &ask).await, "no_folder");
+        rex.process.lock().unwrap().as_object_mut().unwrap().remove("foreground");
+        assert_eq!(code(&r, s, "git_changes", &alex, &ask).await, "no_folder");
+
+        for bad in [json!({}), json!({"scope": "all"}), json!({"scope": "uncommitted", "session": "session:1"}), json!({"session": "session:1", "block": "block:1", "scope": "branch", "offset": 5})] {
+            assert_eq!(code(&r, s, "git_changes", &alex, &bad).await, "bad_request", "{bad}");
+        }
+        for path in ["../secret", "/etc/passwd", ""] {
+            let mut bad = file.clone();
+            bad["path"] = json!(path);
+            assert_eq!(code(&r, s, "git_diff", &alex, &bad).await, "bad_request", "{path}");
+        }
+        for (stranger, refusal) in [(app("a1b2c3d4", Some(SAM)), "not_registered"), (app("ffff0000", Some(ALEX)), "not_registered"), (app("a1b2c3d4", None), "refused")] {
+            assert_eq!(code(&r, s, "git_changes", &stranger, &ask).await, refusal);
+            assert_eq!(code(&r, s, "git_diff", &stranger, &file).await, refusal);
+        }
+        let log = captured_log();
+        assert!(log.contains("git_diff from") && !log.contains("secret"), "{log}");
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

@@ -19,6 +19,9 @@ phone asks: it lets that phone's browsers open a dev server of this computer ove
 (`port_share`, the one case in which it listens on a port, step 8), and it says which processes
 are behind a listening port (`port_owner`, step 9).
 
+It also reads the git changes of a pane's folder for a registered phone (`git_changes`,
+`git_diff`, step 10). That runs git, and nothing the repository names.
+
 Beacon holds no Apple key and never sees a phone's APNs token. Each phone registers with
 the push gateway (`Gateway/`), mints one secret per Beacon there, and hands that secret to the
 helper. For every event Beacon sends one `POST <gateway>/v1/push` with that phone's secret;
@@ -426,6 +429,10 @@ a request (30 s). A `port_share` that makes a new share runs `tailscale status`,
 whois` and `lsof` or `ss` once each; a `port_owner` that names no `pid` runs `lsof` or `ss`
 once. Each has 5 s and a cap on what it may print (256 KB, 64 KB for `lsof` and `ss`); none
 runs otherwise.
+
+A `git_changes` or `git_diff` (step 10) runs about ten to thirty short git commands one after
+another, 0.1 to 0.3 s in all for a repository of a thousand files on a Mac. It has 6 s, then
+the git that runs is stopped. One request runs at a time and nothing is kept between two.
 
 ## Updates
 
@@ -1139,7 +1146,7 @@ anyone else gets `false`. A `token` argument is ignored; alone it removes nothin
  "can_update": true, "last_error": null, "failing_since": null, "registered": true,
  "manifest_expires_at": "2027-05-16T12:00:00Z", "notices": "allowed", "linger": null,
  "os": "macOS 15.5", "devices": 2, "other_phones": 1, "last_push_at": 1794950000, "paused": false,
- "share_possible": true}
+ "share_possible": true, "changes_possible": true}
 ```
 
 `latest_version`, `min_version` and `checked_at` are null until Beacon has checked.
@@ -1178,6 +1185,10 @@ for the command (no answer in that time is `false`, also kept 60 seconds). Witho
 command line nothing is started at all. It says nothing about the caller's phone: whether
 that phone is a device of this computer's Tailscale user is checked by `port_share` itself.
 It is not in `status.json`.
+
+`changes_possible` is whether this computer has a git that Beacon knows the place of (step 10).
+A Beacon that does not send the field can't read changes. Nothing is run to find out, and it says
+nothing about a pane. It is false on Windows, where the tests of step 10 have not run yet.
 
 `action: "update_helper"`, no args. Only an identity that has a phone registered on this
 Beacon may call it; anyone else gets `refused`. Beacon checks now. Result `{"started":
@@ -1668,6 +1679,103 @@ with it. Nothing the kernel gives says where the argument ended.
 On a Mac the processes are read from the kernel (`proc_pidinfo`, `proc_pidpath`, `getsid`,
 `proc_listpgrppids`, `sysctl kern.procargs2`); on Linux from `/proc/<pid>/stat`, `status`, `cmdline` and the `exe`
 and `cwd` links.
+
+### 10. What changed in a pane's git repository (`git_changes`, `git_diff`)
+
+For the app's Changes screen. Both only for a phone registered here, asked by the identity that
+registered it. Beacon reads; it never stages, commits or changes a file.
+
+`git_changes` takes `{"session": …, "block": …, "scope": "uncommitted"}` and lists the files:
+
+```json
+{"root": "/Users/a/app", "branch": "fix", "base": {"name": "main"}, "scope": "uncommitted",
+ "comparison": "2670ee19e4184ff7d846fe4a454eb77a", "list": "1e1893b1d193d5b82d95d544e7ba6a10",
+ "files": [
+   {"path": "logo.png", "kind": "modified", "binary": true, "added": null, "removed": null},
+   {"path": "notes.txt", "kind": "new", "added": 2, "removed": 0},
+   {"path": "run.sh", "kind": "modified", "added": 0, "removed": 0, "old_mode": "100644", "new_mode": "100755"},
+   {"path": "src/b.ts", "old_path": "src/a.ts", "kind": "renamed", "added": 1, "removed": 1},
+   {"path": "todo.txt", "kind": "staged_only", "added": 1, "removed": 1}],
+ "total": 5, "added": 4, "removed": 2, "next": null, "truncated": false,
+ "untracked": true, "submodules": []}
+```
+
+`git_diff` takes `root`, `comparison` and `scope` as the list gave them and the `path` (and
+`old_path`) of a row:
+
+```json
+{"path": "src/b.ts", "old_path": "src/a.ts", "kind": "renamed",
+ "old_mode": "100644", "new_mode": "100644", "added": 1, "removed": 1,
+ "binary": false, "large": false, "filter": null,
+ "patch": "@@ -1,5 +1,5 @@\n const a = 1\n-const b = 2\n+const b = load()\n const c = 3\n const d = 4\n export { a, b, c, d }\n",
+ "truncated": false, "inexact": false, "stamp": "50d70d80c87f9c5f12df7f98b5270e62"}
+```
+
+The folder is the `cwd` of the pane's foreground process, from Rex's `terminal.process`. Beacon
+checks with the system that this process is there, is this user's and is in that folder, since
+the Rex server may run on another computer. No other folder is tried: `no_folder`.
+
+The scope `uncommitted` compares the last commit with the files on disk; `branch` compares the
+commit where the branch left its base with them. The base is, of `origin/HEAD`, `main`,
+`master`, `dev` and `develop` (at `origin` and here, without the current branch), the one with
+the fewest commits since. Without commits of its own the branch has no base.
+
+- `comparison` stands for the folder, the last commit, the base and the scope. When one of them
+  is another by the time a file is asked for, the answer is `stale`.
+- A list is cut into pages so that a reply fits the server's `limits.max_message_bytes`: `next`
+  is the `offset` of the next page, asked for with the same `list`. At most 1,000 files are
+  given (`truncated`); `total`, `added` and `removed` count all.
+- `kind` is `modified`, `new`, `deleted`, `renamed`, `conflict`, `submodule`, `link`, `type`,
+  `staged_only` (staged, while the file on disk is as in the last commit) or `repository`
+  (another repository inside this one that git doesn't track).
+- `added` and `removed` are null when nothing was counted: `binary`, `large` (over 2 MB), a
+  `filter` (`lfs` for Git LFS), or more than 2,000 new files. A file with a filter may turn out
+  to be unchanged, since the filter is not run. `path_exact: false` marks a name that is not
+  UTF-8 or has a control character; it can't be opened.
+- `untracked: false`: the rules of what to ignore could not all be read, so new files are left
+  out rather than show one the user hides. `submodules` names up to 20 submodules: changes
+  inside them are not looked at.
+- `patch` holds the hunks alone, at most 5,000 lines and 256 KB (`truncated`). Bytes that are
+  not UTF-8 become U+FFFD (`inexact`). `stamp` covers the whole diff as git gave it.
+
+Errors: `not_registered`, `bad_request`, `no_folder`, `not_repository`, `not_yours` (another
+user's, by git's `safe.directory` rule), `denied` (the system doesn't let Beacon read the
+folder), `no_base`, `stale`, `gone` (the file has no such change now), `too_large` (an index over
+64 MB, or a list over 16 MB), `busy` (one request at a time), `timed_out` (6 s), `failed`.
+
+**What can run.** A repository can name programs for git to run. None does. In the real
+repository Beacon runs only `git rev-parse` and `git config --no-includes`, which don't read the
+index and start no program. All else runs on a private git folder in Beacon's state folder
+(`changes/`, mode 0700, removed with the request and at every start): a copy of the index, the
+ignore rules and attributes, the real objects by reference, and a config that Beacon wrote.
+
+| Could run a program | Stopped by |
+| --- | --- |
+| `filter.*`, `diff.external`, `diff.*.command`, `diff.*.textconv` | No config of the repository, the user or the system is read; `--no-ext-diff --no-textconv` |
+| `core.fsmonitor`, `core.hooksPath`, `.git/hooks` | The private folder has none, and the real index is never read in place |
+| `core.pager`, `alias.*` | `--no-pager`; git's own commands can't be aliased |
+| Fetching a missing object, `core.sshCommand`, `ext::` addresses, credential helpers | No remote in the config, no lazy fetch, no protocol allowed |
+| A submodule's own config | `--ignore-submodules=dirty`: git doesn't look inside |
+
+git itself is one of a few fixed paths (`GIT` in `src/platform`), never found through `PATH`, and
+starts with an environment of its own. The test
+`a_hostile_repository_runs_nothing_and_is_left_as_it_was` sets all of these traps, checks with
+git's own trace that it started no program at all, compares every file of the repository before
+and after, and then shows that the user's own git does fall into them.
+
+What this does not protect against: it is not a sandbox. git parses the repository's files with
+this user's rights, so a fault in git itself is not contained. And files outside the repository
+can be read as rules: the user's own ignore and attributes files, and what `.git/info` links to.
+
+A repository that a copy can't stand in for is refused with `failed`: an extension or index
+version Beacon doesn't know, replaced objects or grafts, a config value it doesn't know, a
+working tree that is not the folder's own (`core.worktree`), objects borrowed from outside both
+the repository and the home folder, a missing object, and an `includeIf` whose file sets a value
+that matters to a diff. The user's unconditional includes count; one the repository's own config
+names counts only when its file is inside the repository.
+
+What is kept: nothing. The log says which action was asked and how it ended, never a path, a
+branch or a line. The answer goes to the phone over the Rex connection, not through the gateway.
 
 ## Desk presence
 
