@@ -193,8 +193,10 @@ SDK (iOS 27.1+): `UITraitCollection.verticalBarEdge`, SwiftUI `EnvironmentValues
     Leaving tent removes the board.
   - **Around it.** No toast shows over the board; pushes are unchanged. Waiting agents' toasts
     are dropped (the board lists them); programs' notices wait and show as one toast after it. The screen stays awake
-    while it shows, except in Low Power Mode, and the idle timer is given back when it goes or
-    the app leaves the foreground. The rings turn and breathe in Core Animation (`MovingRing`), so a
+    while it shows, except in Low Power Mode, and that ends when it goes or
+    the app leaves the foreground. `ScreenAwake` owns the idle timer and holds it off while the
+    board or a working agent in view asks (docs/architecture.md, Keeping the screen on), so
+    neither turns it back on under the other. The rings turn and breathe in Core Animation (`MovingRing`), so a
     board that stands there costs the app no work per frame. Reduce Motion holds the rings still, Reduce Transparency
     removes the glow, and VoiceOver reads the headline, then one button per tile.
   - **Reorder** (`BoardOrderThrottle`). Agents that change state quickly reorder the tiles at

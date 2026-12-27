@@ -181,6 +181,26 @@ The agents widget can't reach Rex, so the app tells it what it knows through one
 - **Off** in the test host and in every test launch (`GlanceWriter.Mode`), so made-up or
   throwaway state never replaces what the widgets know.
 
+## Keeping the screen on
+
+`ScreenAwake` (`State/ScreenAwake.swift`, one, in `AppModel`) is the only owner of iOS's idle
+timer: a set of reasons, and the timer is written only when the set becomes empty or stops being
+empty. Only the benchmark's probe sets it as well.
+
+- **The board** in tent mode (docs/duo-layout.md, Tent mode).
+- **A working agent the person can see** (`AgentAwake`). `WindowScreen` reports the panes in view
+  (`VisiblePanes.inTab`), and `AwakeWatcher`, a view of no size in the root, looks for a working
+  agent among them: on a real computer, with its states known (`agentStatesKnown`) and the pane
+  not in `unreadStates`. A hidden split, a minimized float, or a tab under the drawer, the
+  palette, All Tabs or one of the root's sheets doesn't count.
+  - It lasts at most 15 minutes since the person last acted: the app came back from the
+    background, they showed a tab or a pane, or they used the pane (typed, tapped, ran an
+    action). An agent that starts again, or the app moving to another tab by itself, renews
+    nothing.
+  - When the agent stops, or its state is no longer known, the screen stays on 60 s more, inside
+    the same 15 minutes. Then iOS's own Auto-Lock runs.
+  - Low Power Mode and leaving the app end it at once.
+
 ## Offline
 
 - `RexControl` owns retries and reports each failure as a `ConnectionFailure` (error domain and

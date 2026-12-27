@@ -68,7 +68,8 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   `GlanceActions`), `ReturnRead` (whether a return to the front reads a
   computer again; docs/architecture.md, Return to the front), `ScenePhases` (what each scene phase asks; servers
   start at the first one that shows the app), `CloseNext` (what shows when the tab on screen
-  closes; docs/architecture.md), `SampleComputer` (the sample computer's id, name and pairing
+  closes; docs/architecture.md), `ScreenAwake` (the one owner of the idle timer;
+  docs/architecture.md, Keeping the screen on), `SampleComputer` (the sample computer's id, name and pairing
   code; docs/architecture.md, The sample computer).
 - `Pteron/Features/<Feature>`: Sidebar (machines, sessions and tabs, folding, and the Agents
   mode; docs/sidebar.md), Tab (window screen, title bar gestures, split math, floating windows, and tab mode's strip:
