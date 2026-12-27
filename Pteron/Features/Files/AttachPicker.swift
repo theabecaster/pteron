@@ -1,3 +1,4 @@
+import GlanceModel
 import PhotosUI
 import UIKit
 import UniformTypeIdentifiers

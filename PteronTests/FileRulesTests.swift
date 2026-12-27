@@ -1,4 +1,5 @@
 import XCTest
+import GlanceModel
 import RexKit
 @testable import Pteron
 

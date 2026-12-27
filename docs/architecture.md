@@ -11,18 +11,20 @@ The app and its extensions use `Packages/RexGlance`, which uses nothing of ours.
 | `Pteron/State` | `AppModel`, one `ServerConnection` per server, `Prefs`, `AgentNotifier`, `PushRegistrar` and its `PushReconciler` | build views |
 | `Pteron/Features` | screens, and UIKit where the terminal needs it | talk to `RexControl` for session changes (go through `ServerConnection`) |
 | `Pteron/DesignSystem` | `TermTheme`, chrome colors, fonts, reading a theme file (`ThemeImport`) and making its colors readable in the interface | hold state |
-| `Packages/RexGlance` (`GlanceModel`) | what the app shares with its extensions: the links that open the app (`DeepLink`, `PaneLink`), the snapshot of the agents and everything decided from it (`GlanceSnapshot`, `GlanceSummary`, `GlanceSince`, `GlanceFreshness`, `GlanceDigest`, `WriteThrottle`, `GlanceStore`) | import anything but Foundation (no RexKit, no SwiftUI) |
+| `Packages/RexGlance` (`GlanceModel`) | what the app shares with its extensions: the links that open the app (`DeepLink`, `PaneLink`), the snapshot of the agents and everything decided from it (`GlanceSnapshot`, `GlanceSummary`, `GlanceSince`, `GlanceFreshness`, `GlanceDigest`, `WriteThrottle`, `GlanceStore`), and the hand-over from the share sheet (`ShareBox`, `ShareTargets`) | import anything but Foundation (no RexKit, no SwiftUI) |
 | `Packages/RexGlance` (`GlanceUI`) | what the widgets draw with: colors from a snapshot's palette, the ring, the type | import anything but SwiftUI and `GlanceModel` (no WidgetKit, no UIKit, so a watch target can use it) |
 | `PteronWatch`, `PteronWatchWidgets` (watch app and its extension) | the agents on the wrist: the snapshot the phone sent, the complications, and Enter or Interrupt for a waiting agent, sent to the phone after a confirmation ([glance.md](glance.md), The watch) | import RexKit, app code or the engine; connect to anything; send the phone anything but a confirmed action |
 | `PteronWidgets` (app extension) | the agents widget (Home Screen and Lock Screen), the controls for Control Center, the Lock Screen and the Action button, and `OpenLinkIntent`, which the app compiles too | import RexKit, app code or the engine; connect to anything; write the snapshot (it only reads it) |
+| `PteronShare` (app extension) | Pteron in other apps' share sheets: copies what is shared into the App Group for the agent the person picks (Share to Pteron, below) | import RexKit, app code or the engine; connect to anything; read a file into memory; write the list of agents |
 
 `Relay/` is a separate Rust crate (Beacon, the push helper for macOS, Linux and Windows). It
 shares no code with the app; it speaks the same control protocol over Rex's Unix socket, or its
 named pipe on Windows.
 
 Targets (`project.yml`): `Pteron` (the app; it embeds `PteronWidgets`, so every build and test
-of the app builds the extension, and `PteronWatch`, which embeds `PteronWatchWidgets`),
-`PteronWidgets`, `PteronTests` (which also compiles `PteronWidgets/Views` to draw them), and
+of the app builds the extension, `PteronShare`, and `PteronWatch`, which embeds
+`PteronWatchWidgets`), `PteronWidgets`, `PteronTests` (which also compiles `PteronWidgets/Views`
+and `PteronShare/Views` to draw them), and
 `PteronWatchTests` (in the scheme `PteronWatch`, on a watchOS simulator).
 
 ## Data flow
@@ -289,6 +291,61 @@ the slots (`ComposeSlots`, one per pane) and is the one way for anything but typ
   not listed.
 - **Test launches** (`LaunchFiles`) neither read nor write the drafts, the recent messages or the
   results seen, `-sample` among them, which does write the widgets' snapshot.
+
+## Share to Pteron
+
+From another app's share sheet the person picks Pteron, then an agent, and the text, link, pictures
+or files wait in that agent's draft. Nothing is sent by itself. The extension (`PteronShare`) and
+the app only meet in `share/` in the App Group (`ShareBox`, GlanceModel), and each file there has one
+writer.
+
+- **The agents** (`targets.json`, `ShareTargets`) are written by the app as it leaves the front,
+  before the connections are told, and 2 s after something the list shows changed: an agent, its
+  process, a name or a title (`paneRenamed`), a tab's place, the tab shown last. The list is then only
+  written if it shows something else than the last one, or that one is over a minute old, so an agent
+  that works or spins writes nothing. At most 24, those of the tabs shown last first. Names, places and
+  the process in front: no address, no message, no state. Two agents of one name in a tab have their
+  pane's title behind the place, as in the sidebar, or else the pane's number, as in the menus.
+  A computer that isn't connected keeps its rows with the time they were seen. The sheet says how
+  old the list is, and picks nobody beforehand. The sample computer isn't listed.
+- **The extension** copies one thing after the other from disk to disk and never loads a file: the
+  system ends a share extension that uses much memory. Only a picture is taken without a file behind
+  it, as a screenshot's preview hands it over: up to 32 MB in memory, written straight to disk. All that is shared is kept, or the whole of it is refused with a
+  sentence: several links go into the text in their order, and so does a caption beside a file. An item
+  is put together in `tmp/`, `item.json` last, and gets into `inbox/` by one rename, so the app
+  never sees half of one. Limits: 10 files of 100 MB, 64 KB of text and 16 KB of message, and 100
+  items or 200 MB waiting in all, with the texts. Two sheets can add at once, so one lock (`lock`)
+  is held from that check to the rename. When the inbox is full or the lock is taken, the sheet says so
+  and Add works again. It can't open the app, so it says to.
+- **The app** (`ShareIntake`, owned by `AppModel`) looks at a launch, at each return to the front,
+  and at a Darwin notification for a share beside it (iPad, the open Duo). It adds an item only
+  when the agent's computer was fully read on this connection, the layout around the pane is known, and
+  that very run of the agent is in it, by its process (`FrontProgram`), wherever its tab moved
+  (`AppModel.sharePlace`). Until then nothing is decided and the item waits. When the pane closed, the
+  agent ended, a shell is in front, or it can't be told whether it is the same agent (an older Rex that
+  names no process), a notice offers Choose Agent, once a visit; that list can also delete the item.
+  While the pane is read again after a dropped event nothing is decided either, and `agentsKnown`
+  comes when that read ends. A choice or a deletion counts from the tap: an item that is being added to
+  its first agent is taken back from there, and the list goes once that is on disk. An item for a
+  computer that was removed goes, with a notice. One that finds no room in the draft waits, and is tried
+  again once files of drafts went; one whose draft couldn't be written, once more when that works again.
+  One notice tells the outcome of all of them.
+- **Once.** `ComposeIntake.addShared` first writes the item into `drafts.json` as a draft of its own
+  under its own id, and in the same file names it in `shared`. Then, in one turn, the agent is looked at
+  again, the item leaves the inbox by one rename, and it is joined to the pane's
+  draft, where it can be sent; that draft remembers the id (`ComposeDraft.joined`), and the mark of a
+  message that leaves names it. So whenever the app ends, a launch finds the item once: in the inbox,
+  or in a draft, or, sent, in neither. The id is in `shared` only between that write and the rename: a
+  launch that finds it there removes the item from the inbox. When the item can't be added after all,
+  the drafts are written without it at once.
+- **In the draft** a picture loses its location as any other file does (Files, above). Compose is
+  open when the person gets to the pane, unless the pane is on screen already; Show Pane in the
+  notice goes there. That Compose is open isn't remembered by the next launch, the draft is.
+- **What stays.** An item no draft took goes at the first look after 7 days; `expired` is written before
+  it goes and removed after the app said so. What the extension left half done goes after an hour. Both
+  sweep, and a folder's name holds its time. The files are
+  protected until the first unlock and left out of backups.
+- **Off** in tests and test launches, `-sample` too, as the drafts on disk (`LaunchFiles`), and where there is no App Group.
 
 ## Offline
 

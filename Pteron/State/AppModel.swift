@@ -367,7 +367,13 @@ final class AppModel {
     var servers: [ServerConnection] = [] {
         didSet {
             for s in servers where s.viewsChanged == nil {
-                s.viewsChanged = { [weak self] s, old in self?.viewsChanged(on: s, old: old) }
+                s.viewsChanged = { [weak self] s, old in
+                    self?.viewsChanged(on: s, old: old)
+                    self?.shareListMayHaveChanged()
+                    // What waits for a pane whose place wasn't known.
+                    self?.share.check()
+                }
+                s.paneRenamed = { [weak self] in self?.shareListMayHaveChanged() }
                 s.paneNews = { [weak self] s, block, meta in self?.tasks.heard(server: s.id, block: block, meta) }
                 s.tabMoved = { [weak self] s, move in self?.tabMoved(on: s, move) }
                 s.tabMoving = { [weak self] s, moving in self?.tabMoving(on: s, moving) }
@@ -387,6 +393,7 @@ final class AppModel {
             arriving = nil
             noteVisit()
             recentTabs = TabHistory.visiting(selection, recentTabs)
+            shareListMayHaveChanged()
             guard !Self.isTestLaunch else { return }
             // The sample computer's tabs are never remembered: its content starts fresh.
             if !SampleComputer.isSample(selection.serverID) { prefs.lastSelection = selection }
@@ -559,6 +566,8 @@ final class AppModel {
     @ObservationIgnored let compose: ComposeIntake
     /// The messages sent to agents, to use again.
     @ObservationIgnored let messages: RecentMessages
+    /// What other apps share to an agent, on its way to the agent's draft.
+    @ObservationIgnored let share: ShareIntake
     /// The finished and failed agents the person has looked at.
     @ObservationIgnored let results: SeenResults
     /// What a row of each machine's ports list does: open, copy its link, show its pane, stop.
@@ -593,6 +602,7 @@ final class AppModel {
         let kept = connect && files.areKept
         compose = ComposeIntake(store: kept ? DraftStore(folder: files.drafts) : nil)
         messages = RecentMessages(store: kept ? MessageStore(folder: files.drafts) : nil)
+        share = ShareIntake(files: kept ? ShareFiles { ShareBox.shared() } : nil, compose: compose)
         results = SeenResults(store: kept ? SeenResultsStore(file: files.results) : nil)
         // One fetcher for the release list: the installs use it, and so does the one check that
         // tells every computer's row which Beacon version is the latest.
@@ -649,6 +659,7 @@ final class AppModel {
             return (Set(self.servers.map(\.id)), { id in self.server(id).flatMap(Self.draftPlace) })
         }
         messages.servers = { [weak self] in self.map { Set($0.servers.map(\.id)) } }
+        connectShare()
         connectResults()
         self.glance.source = { [weak self] in
             guard let self else { return [] }
@@ -795,6 +806,7 @@ final class AppModel {
         s.agentsKnown = { [weak self, weak s] in
             self?.tidy.request()
             if let s { self?.results.read(s) }
+            self?.share.check()
         }
         s.resultRepeated = { [weak self, weak s] block, shown, newest in
             if let s { self?.results.repeated(.init(server: s.id, block: block), shown: shown, newest: newest) }
@@ -1355,7 +1367,7 @@ final class AppModel {
 
     /// What a computer says about where its panes are, for their drafts; nil until its sessions
     /// have been read on this connection.
-    private static func draftPlace(_ s: ServerConnection) -> ComposeSlots.Place? {
+    static func draftPlace(_ s: ServerConnection) -> ComposeSlots.Place? {
         guard s.phase == .online, s.synced else { return nil }
         let sessions = Set(s.sessions.map(\.id))
         return .init(sessions: sessions, whole: sessions.isSubset(of: s.views.keys)) { s.session(holding: $0) }
@@ -1378,6 +1390,7 @@ final class AppModel {
         tidy.becameActive()
         compose.load()
         messages.load()
+        share.look(returned: fromBackground)
         checkTunnel()
     }
 
@@ -1495,6 +1508,12 @@ final class AppModel {
         forward.enteredBackground()
         inBackground = true
         suspension.began()
+        // Before the connections hear of it: from then on nothing is known of their agents.
+        let list = BackgroundTask(name: "share_targets") {}, written = share.write()
+        Task {
+            await written.value
+            list.end()
+        }
         links.clear()
         tidy.enteredBackground()
         for s in servers { s.enteredBackground() }

@@ -13,6 +13,8 @@ struct DraftTarget: Identifiable {
 final class DraftTargetScreen: UIHostingController<AnyView> {
     /// It went away without a pick.
     var onGone: (() -> Void)?
+    /// What was picked is being written down: another tap changes nothing.
+    var saving = false
     #if DEBUG
     /// Takes the first agent, for `-portsTest`'s `pick` (testing, PortsTest.swift): no one can tap
     /// a list there. Held by the sheet alone, as what it would send is.
@@ -40,16 +42,20 @@ struct DraftTargetList: View {
     /// False when the agent can't take it any more. A notice says why, on this sheet.
     let choose: (DraftTarget) -> Bool
     let cancel: () -> Void
+    /// Lets go of what waits for an agent, where it waits: the button's words, and what it does.
+    let delete: (title: String, run: () -> Void)?
     @State private var shown: [DraftTarget]
 
     init(server: ServerConnection, theme: TermTheme, agents: @escaping () -> [DraftTarget],
-         isNew: @escaping (AgentKey) -> Bool, choose: @escaping (DraftTarget) -> Bool, cancel: @escaping () -> Void) {
+         isNew: @escaping (AgentKey) -> Bool, choose: @escaping (DraftTarget) -> Bool, cancel: @escaping () -> Void,
+         delete: (title: String, run: () -> Void)? = nil) {
         self.server = server
         self.theme = theme
         self.agents = agents
         self.isNew = isNew
         self.choose = choose
         self.cancel = cancel
+        self.delete = delete
         _shown = State(initialValue: agents())
     }
 
@@ -78,6 +84,9 @@ struct DraftTargetList: View {
                     Text("No agents are running on \(server.config.name).")
                         .foregroundStyle(theme.chrome.secondary)
                         .settingsRows(theme)
+                }
+                if let delete {
+                    Section { Button(delete.title, role: .destructive, action: delete.run) }.settingsRows(theme)
                 }
             }
             .scrollContentBackground(.hidden)

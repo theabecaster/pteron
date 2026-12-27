@@ -50,6 +50,8 @@ targets:
       # The widgets and the controls. Embedded in the app (PlugIns), so every build and test of
       # the app builds it.
       - target: PteronWidgets
+      # Pteron in other apps' share sheets. Embedded the same way.
+      - target: PteronShare
       # The watch app. Embedded in the app (Watch), so every build of the app builds it too.
       - target: PteronWatch
       # Built by scripts/build-ghostty.sh (static library, so nothing to embed).
@@ -189,6 +191,35 @@ targets:
         INFOPLIST_FILE: PteronWidgets/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         SKIP_INSTALL: YES
+  # Pteron in other apps' share sheets: what is shared waits in an agent's draft (docs/architecture.md,
+  # Share to Pteron). It reads the agents from the App Group and leaves the item there for the app.
+  # It connects to nothing, so it links neither RexKit nor GhosttyVt.
+  PteronShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: PteronShare
+      # The agents' marks (custom symbols), which identify each agent wherever it is drawn
+      # (GlanceUI's AgentGlyph; Brand/agents/README.md). Every target that draws an agent has them.
+      - path: Brand/agents/AgentMarks.xcassets
+    dependencies:
+      - package: RexGlance
+        product: GlanceModel
+      - package: RexGlance
+        product: GlanceUI
+    entitlements:
+      path: PteronShare/PteronShare.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.dev.abrahamgonzalez.rexduo
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.abrahamgonzalez.rexduo.share
+        PRODUCT_NAME: PteronShare
+        TARGETED_DEVICE_FAMILY: "1,2"
+        INFOPLIST_FILE: PteronShare/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        SKIP_INSTALL: YES
   # The watch app: a view of the agents, as the iPhone app last saw them (docs/glance.md, The
   # watch). It shows the snapshot the phone sends over WatchConnectivity and connects to
   # nothing itself, so it links neither RexKit nor GhosttyVt. It can't run without the iPhone app.
@@ -294,6 +325,10 @@ targets:
       - path: Packages/RexKit/Tests/RexKitTests/FakeRexServer.swift
       # The widgets' views, which the tests draw in every size, state and rendering mode.
       - path: PteronWidgets/Views
+      # The share extension's screen, drawn in every state, and what it makes of a shared item.
+      - path: PteronShare/Views
+      - path: PteronShare/ShareKind.swift
+      - path: PteronShare/ShareLoader.swift
     dependencies:
       - target: Pteron
     settings:

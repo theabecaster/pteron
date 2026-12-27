@@ -576,6 +576,13 @@ enum WindowTitle {
         return blockLabel ?? "shell"
     }
 
+    /// A title without the glyph some agents put before it, which changes while they work.
+    static func still(_ title: String?) -> String {
+        let t = (title ?? "").trimmingCharacters(in: .whitespaces)
+        guard let first = t.first, first.isSymbol, first != "~", t.dropFirst().first == " " else { return t }
+        return String(t.dropFirst(2))
+    }
+
     /// Shell titles like "user@host:~/code/project" become "project": the part that tells tabs apart.
     static func condense(_ t: String) -> String {
         let s = t.trimmingCharacters(in: .whitespaces)

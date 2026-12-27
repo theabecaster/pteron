@@ -18,6 +18,9 @@ struct SavedDrafts: Codable, Equatable, Sendable {
     var entries: [Entry] = []
     /// The items added last (`ComposeIntake.taken`).
     var taken: [UUID] = []
+    /// The items shared from other apps that are in a draft, or were, and still in the App Group
+    /// (`ComposeIntake.received`). Nil for none.
+    var shared: [UUID]?
 }
 
 /// Keeps the drafts in Application Support, so they outlive the app. An actor: the drafts are
@@ -27,7 +30,8 @@ struct SavedDrafts: Codable, Equatable, Sendable {
 /// (`leaves`), because the drafts on disk may be half a second old and still hold it as unsent.
 /// The mark wins over them: a draft with one may have been sent, and is never offered again. It
 /// names the message's files too: one that went by itself is still in its draft on disk, and is
-/// taken out of there with the text left as it is.
+/// taken out of there with the text left as it is. So it names what was shared into the message,
+/// which may still be a draft of its own there.
 actor DraftStore {
     /// A draft nobody touched for this long goes (`Prefs`, Fixed choices).
     static let life: TimeInterval = 30 * 24 * 3600
@@ -45,6 +49,8 @@ actor DraftStore {
     private var loaded = false
     /// The number of the newest state written: an older one that arrives later is dropped.
     private var newest = 0
+    /// The copies the drafts on disk name.
+    private var named: Set<UUID> = []
 
     init(folder: URL) {
         self.folder = folder
@@ -91,11 +97,12 @@ actor DraftStore {
             for j in saved.entries[i].drafts.indices {
                 saved.entries[i].drafts[j].files.removeAll { sent.contains($0.id) || $0.original.map(sent.contains) == true }
             }
-            saved.entries[i].drafts.removeAll { left.contains($0.id) || $0.isEmpty || now.timeIntervalSince($0.edited) > Self.life }
+            saved.entries[i].drafts.removeAll { left.contains($0.id) || sent.contains($0.id) || $0.isEmpty || now.timeIntervalSince($0.edited) > Self.life }
             if let review = saved.entries[i].review, now.timeIntervalSince(review.edited) > Self.life { saved.entries[i].review = nil }
         }
         saved.entries.removeAll { $0.drafts.isEmpty && $0.review == nil }
         loaded = true
+        named = Self.copies(in: onDisk)
         sweep(keeping: saved)
         return Read(drafts: saved, left: left, stale: saved.entries != onDisk || !left.isEmpty)
     }
@@ -114,7 +121,7 @@ actor DraftStore {
         let disk = FileManager.default
         guard let names = try? disk.contentsOfDirectory(atPath: folder.path),
               !names.contains(where: { $0.hasPrefix(Self.asidePrefix) }) else { return }
-        let named = Set(saved.entries.flatMap(\.drafts).flatMap(\.files).map(\.id.uuidString))
+        let named = Set(Self.copies(in: saved.entries).map(\.uuidString))
         for dir in (try? disk.contentsOfDirectory(at: files, includingPropertiesForKeys: [.creationDateKey])) ?? []
         where !named.contains(dir.lastPathComponent) {
             guard let made = try? dir.resourceValues(forKeys: [.creationDateKey]).creationDate, made < started else { continue }
@@ -124,12 +131,16 @@ actor DraftStore {
 
     /// Writes the drafts as they are now, then lets go of the marks of the messages in `ended`
     /// and of the copies in `gone`, which these drafts no longer hold. False when the write
-    /// failed: the last ones stay on disk, and so do the copies they name.
+    /// failed: the last ones stay on disk, and so do the copies they name, but no others.
     @discardableResult
     func save(_ drafts: SavedDrafts, number: Int, ended: [UUID] = [], gone: Set<UUID> = []) -> Bool {
         guard loaded else { return false }
         // Written or not, a newer state doesn't need them either.
-        defer { if newest >= number { for id in gone { try? FileManager.default.removeItem(at: files.appendingPathComponent(id.uuidString)) } } }
+        defer {
+            for id in newest >= number ? gone : gone.subtracting(named) {
+                try? FileManager.default.removeItem(at: files.appendingPathComponent(id.uuidString))
+            }
+        }
         guard number > newest else { return true }
         do {
             try Self.make(folder)
@@ -138,6 +149,7 @@ actor DraftStore {
             return false
         }
         newest = number
+        named = Self.copies(in: drafts.entries)
         for id in ended { try? FileManager.default.removeItem(at: mark(id)) }
         return true
     }
@@ -156,6 +168,8 @@ actor DraftStore {
         try? FileManager.default.removeItem(at: file)
         return false
     }
+
+    private static func copies(in entries: [SavedDrafts.Entry]) -> Set<UUID> { Set(entries.flatMap(\.drafts).flatMap(\.files).map(\.id)) }
 
     /// Returns once the calls before it are done.
     func settle() {}

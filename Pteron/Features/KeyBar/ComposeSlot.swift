@@ -25,6 +25,11 @@ final class ComposeSlot {
     }
     /// The comments on the changes in the pane's folder: with the slot, so they go where it goes.
     let review = ChangesReview()
+    /// What was shared from another app, on its way into the draft: not shown and not to be sent
+    /// until it is on disk (`ComposeIntake.addShared`). There it is a draft of its own.
+    private var arriving: [ComposeDraft] = [] {
+        didSet { if arriving != oldValue { table?.changed(self) } }
+    }
     /// Shows the draft where the pane is on screen. Set by its host.
     var shown: (() -> Void)?
     fileprivate weak var table: ComposeSlots?
@@ -65,7 +70,13 @@ final class ComposeSlot {
     func remove(file id: UUID) { draft.files.removeAll { $0.id == id } }
 
     /// Every file it still needs, those of messages on their way too.
-    var files: [DraftFile] { draft.files + (unsent + waiting + left).flatMap(\.files) }
+    var files: [DraftFile] { draft.files + (unsent + waiting + left + arriving).flatMap(\.files) }
+
+    /// Something shared is to be written to disk, and then `arrived`.
+    func arrive(_ shared: ComposeDraft) { arriving.append(shared) }
+
+    /// It is part of the draft now, or goes nowhere.
+    func arrived(_ shared: ComposeDraft) { arriving.removeAll { $0.id == shared.id } }
 
     /// Something waits to be sent.
     var hasDraft: Bool { !draft.isEmpty || !unsent.isEmpty }
@@ -153,7 +164,7 @@ final class ComposeSlot {
     }
 
     /// What goes to disk, the draft first. A message that waits to leave is still unsent there.
-    fileprivate var saved: [ComposeDraft] { ([draft] + unsent + waiting).filter { !$0.isEmpty } }
+    fileprivate var saved: [ComposeDraft] { ([draft] + unsent + waiting + arriving).filter { !$0.isEmpty } }
 
     private func changed() {
         shown?()
@@ -178,6 +189,9 @@ final class ComposeSlots {
 
     /// Every file a draft or a message on its way still needs.
     var files: [DraftFile] { slots.values.flatMap(\.files) }
+
+    /// Those of the drafts that are kept on disk, or of the others.
+    func files(kept: Bool) -> [DraftFile] { slots.values.filter { $0.kept == kept }.flatMap(\.files) }
 
     /// The copies made for drafts that haven't been removed, from the moment a draft names them.
     private var copies: Set<UUID> = []

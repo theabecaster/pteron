@@ -137,6 +137,9 @@ sources and fails on a line that breaks one of these:
   its own grounds, the widgets' and the watch's; only the terminal keeps the file's.
 - Every date is a whole second.
 
+Beside `glance/` the App Group holds `share/`, which the widgets don't read: what other apps share
+to an agent ([architecture.md](architecture.md), Share to Pteron).
+
 ### When the app writes, and when the widgets redraw
 
 `GlanceWatcher` tells the writer that something changed, and `WriteThrottle` decides:

@@ -49,6 +49,9 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   Waiting") for Control Center, the Lock Screen and the Action button, which only open the app
   with a link; `OpenLinkIntent.swift` there is compiled into the app as well, where the system
   runs it. `Views/` is compiled into the app's tests too, which draw every size and state.
+- `PteronShare`: the share extension: what another app shares goes into the App Group for the agent
+  the person picks, and the app puts it in that agent's draft (docs/architecture.md, Share to
+  Pteron). It connects to nothing. `Views/`, `ShareKind.swift` and `ShareLoader.swift` are compiled into the app's tests.
 - `PteronWatch`: the watch app: the agents as the iPhone app last saw them, from the snapshot
   the phone sends (docs/glance.md, The watch). It connects to nothing, and sends the phone one
   thing: Enter or Interrupt for a waiting agent, after a confirmation. `PteronWatchWidgets`: its complications and Smart Stack widget, which reuse the
@@ -61,8 +64,9 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   command, when the setup code may be typed there), `ConnectionDiagnostics` (the connection log's file and the file Send Diagnostics shares;
   docs/architecture.md, The connection log), `DiagnosticReports` (the system's crash and hang
   reports, the newest 20), `PaneFolder` (the folder a new shell starts in), `Drafts/` (what waits
-  in the panes' Compose, on disk, and `ComposeIntake`, the one way to add to it, and the messages sent before, `RecentMessages`;
-  docs/architecture.md, Drafts), `StartStagger` (which computer a launch starts first), `SessionState` (a session's top agent
+  in the panes' Compose, on disk, and `ComposeIntake`, the one way to add to it, the messages sent before, `RecentMessages`,
+  and `ShareIntake`, what other apps shared, into the drafts; docs/architecture.md, Drafts), `StartStagger` (which computer a
+  launch starts first), `SessionState` (a session's top agent
   state, for the session pickers' rows),
   `TunnelProbe` (asks Tailscale's own service on the phone, for that log only),
   `GlanceWriter` (the snapshot's one writer), `GlanceBridge` (sends each written snapshot to the

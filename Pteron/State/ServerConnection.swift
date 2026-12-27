@@ -289,6 +289,9 @@ final class ServerConnection: Identifiable {
     /// sets it, so the snapshot names the newest one (`GlanceSnapshot.Agent.at`): nothing on
     /// screen changes for it, and an action that names an older report is refused.
     @ObservationIgnored var waitReported: (@MainActor () -> Void)?
+    /// A pane's title says something else, or another process is in front. AppModel sets it, for
+    /// the share sheet's list; an agent's spinner in its title doesn't count.
+    @ObservationIgnored var paneRenamed: (@MainActor () -> Void)?
     /// An agent said the same result again: the pane, the result it shows and the newest report of
     /// it. The pane goes on showing the first, so nothing draws again; a later full read gives the
     /// newest one, which is no new result either (`SeenResults`).
@@ -404,7 +407,7 @@ final class ServerConnection: Identifiable {
     @ObservationIgnored var droppedBlocks: [String: String] = [:]
     @ObservationIgnored var droppedBlocksTask: Task<Void, Never>?
     /// What live events changed in each block while a metadata read is out, per read, so the
-    /// read's older answer doesn't replace it.
+    /// read's older answer doesn't replace it. Each read has all of its blocks here.
     @ObservationIgnored var metaReads: [Int: [String: MetaFields]] = [:]
     @ObservationIgnored private var nextMetaRead = 0
     /// What of each pane's program is known on this connection: its foreground program read or
@@ -1534,7 +1537,8 @@ final class ServerConnection: Identifiable {
     func loadMeta(_ blocks: [(session: String, block: String)]) async {
         nextMetaRead += 1
         let read = nextMetaRead
-        metaReads[read] = [:]
+        // Asked now: `applyMeta` tells an answer older than what was missed since.
+        metaReads[read] = Dictionary(blocks.map { ($0.block, []) }, uniquingKeysWith: { a, _ in a })
         let doubts = frontDoubts.count
         defer { metaReads[read] = nil }
         let creators = otherCreators(blocks)
