@@ -254,6 +254,16 @@ pub fn emit(line: &str) {
     let _ = out.flush();
 }
 
+/// Does `work` on a thread of its own and hands back where its answer comes in; None when no
+/// thread could be started. For what the system may take its time over: Beacon runs on one
+/// thread, and tokio's own pool for such work keeps the program from ending until all of it is
+/// done. Whoever stops waiting leaves the work to end by itself.
+pub fn aside<T: Send + 'static>(name: &str, work: impl FnOnce() -> T + Send + 'static) -> Option<tokio::sync::oneshot::Receiver<T>> {
+    let (answer, comes) = tokio::sync::oneshot::channel();
+    let thread = std::thread::Builder::new().name(name.into());
+    thread.spawn(move || drop(answer.send(work()))).ok().map(|_| comes)
+}
+
 #[macro_export]
 macro_rules! info {
     ($($t:tt)*) => { $crate::util::emit(&format!($($t)*)) };

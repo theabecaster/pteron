@@ -39,7 +39,7 @@ pub const RELEASE_PREFIX: &str = "https://github.com/theabecaster/rexduo/release
 pub const MANIFEST_URL: &str = "https://github.com/theabecaster/rexduo/releases/download/helper-latest/manifest.json";
 /// GitHub answers a release download with a redirect to its file servers. A redirect to any
 /// other host is refused.
-const DOWNLOAD_HOSTS: [&str; 3] = ["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"];
+pub const DOWNLOAD_HOSTS: [&str; 3] = ["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"];
 const MAX_REDIRECTS: usize = 5;
 /// No release file is larger than this, whatever a manifest says.
 pub const MAX_ASSET: u64 = 64 << 20;

@@ -324,6 +324,82 @@ the new name. Without one the server keeps the last name it had (`questions.json
   folder (the registered phones in `devices.json`) to the new one. Then drag the old app to the
   Trash.
 
+## Proxies and certificates
+
+Beacon asks the internet for two things: pushes and desk leases at the gateway, and the release
+list and release files. Both work on a network that requires a proxy or that inspects TLS with its
+own certificate authority. There is no setting for it (`src/outbound.rs`, `src/trust.rs`;
+`src/proxy.rs` is the port share and has nothing to do with this).
+
+**Which proxy.** The first of these that holds an `http://` proxy address:
+
+1. `https_proxy` or `HTTPS_PROXY`, then `all_proxy` or `ALL_PROXY`, in Beacon's own environment
+   (`http://user:password@host:port`; the scheme may be left out, the port is 80 without one, and
+   `@`, `/`, `?`, `#` and `%` in a password are best written as `%40`, `%2F` and so on);
+2. the system's setting: on a Mac the secure web proxy (HTTPS) of the network in use, on Windows
+   the proxy of this user's internet settings. Linux has no one place for it.
+
+A background service does not see a shell's variables. On Linux put them in
+`~/.config/environment.d/proxy.conf` (`HTTPS_PROXY=http://…`), on Windows in the user's
+environment variables, and log in again; on a Mac use the network settings. The settings are read
+for every connection, so a change to the system's counts at once (one that takes over 1 s to read
+counts for the next); variables are the ones Beacon started with.
+
+Not supported: PAC scripts and automatic discovery, SOCKS proxies, a proxy that is itself spoken
+to over TLS (`https://`), and any login but Basic from the address (no NTLM or Kerberos, and not
+the login macOS keeps in the keychain). A setting with an address Beacon can't use is passed over,
+with one line in the log.
+
+**What never uses it.** This computer by its name `localhost` or a loopback address, names without
+a dot, tailnet addresses, `*.ts.net`, any name that resolves to a loopback or tailnet address, and
+every Rex server. The lookup is made only when a proxy is set and the host is someone's own
+gateway, not this project's or GitHub's. A name nothing knows goes to the proxy; one that takes
+over 1 s to look up is tried directly. `no_proxy`/`NO_PROXY` adds to that: entries separated by
+commas or spaces, each `*`, a name (which stands for the names below it too, with or without `.`
+or `*.` before it), an address, or a network such as `10.0.0.0/8` or `fd00::/8`; a name or an
+address may have a `:port`. The system's own list of exceptions counts for the system's proxy; a
+name there stands for itself alone, and `*` for anything.
+
+**When the proxy doesn't work.** Beacons up to 0.9.0 ignored proxies, so a computer with a stale
+setting got its pushes. It still does: when a connection through the proxy fails before the
+request began (the proxy can't be reached, refuses, asks for another login, answers nonsense, or
+nobody vouches for the server behind it), the same request tries once directly. After 5 s without
+a finished TLS handshake, half of a push's 10 s, the direct way starts too, and the proxy goes on
+beside it: the first connection made counts, so a proxy that is only slow is not cut off. A proxy
+that lost to the direct way, or that a caller with less time gave up on after 2 s, is left alone
+for the next 15 minutes: the direct way goes first then, and the proxy starts when that has
+failed or taken 5 s. The proxy is back in front as soon as the direct way fails or takes that
+long, when the setting changes, or when the time is up. So a request goes at most two ways, with
+one connection more when the certificates are read (below), and what follows a failure (a held
+question's wait, the update check's schedule) is what it always was. Going directly gives nothing
+away that Beacon did not send that way before, and a network that forbids it refuses it. A proxy
+that accepts the connection and then answers in the server's place, with a certificate this
+computer trusts (a "blocked" page), is taken for the server: Beacon can't tell.
+
+**Certificates.** Beacon believes the authorities built into it, and only those as long as they
+do. When none of them vouches for a server, it reads this computer's own store and connects once
+more with both: on a Mac the keychains' trusted roots, with what the user or an administrator (or
+a management profile) decided (one trusted for something other than servers alone does not count);
+on Linux the system's bundle; on Windows the user's Trusted Root store, which includes the
+computer's and those set by policy. `SSL_CERT_FILE` and `SSL_CERT_DIR` name another source on a
+Mac and on Linux. The store is read at most every 5 minutes, on a thread of its own, with 3 s to
+answer, and used for an hour. One that is empty, damaged or slow leaves the built-in authorities.
+This is no part of what makes an update safe: the release list's and the programs' signatures
+(Updates) are checked the same whoever vouched for the connection.
+
+The choice of `rustls-native-certs`: rustls's own advice is `rustls-platform-verifier`, which has
+the system judge each certificate. That call may go to the network for revocation and, on Windows,
+wait up to 10 s for it, inside the handshake and so on Beacon's only thread. A list that is read
+beside it can't hold Beacon up, and can only add to the built-in authorities. The crate reads
+Linux's bundle and the two variables. Not the Mac's keychains, where it takes a certificate
+trusted for mail alone for one that vouches for servers (`platform/unix.rs` reads them), and not
+Windows's store, where it ends the program (`unwrap`, and Beacon aborts on a panic) over a root
+whose uses can't be read (`platform/windows.rs` skips such a root).
+
+**In the log:** `connecting through the proxy from HTTPS_PROXY`, `the proxy from the system's
+settings does not work (…): trying without it`, once per change. A proxy's address, name and login
+are in no log line, error or state file.
+
 ## Performance
 
 Event driven, on one thread (tokio's current-thread runtime). While connected, nothing runs until
@@ -332,8 +408,9 @@ closes the socket. The only timers are the reconnect backoff (1 s to 60 s, while
 30 s debounce for a block that flaps, per-request timeouts, and a 330 s silence check on remote
 (HTTPS) servers, and the update check (once after start, then about every 12 hours, sooner
 after a check that could not reach the release list). A push
-opens one HTTPS connection to the gateway, sends one request and closes it; nothing is kept
-open in between. Idle: about 3.5 MB of memory and no CPU.
+opens one HTTPS connection to the gateway, sends one request and closes it (behind a proxy or on
+an inspecting network it may take more than one connection, above); nothing is kept open in
+between. Idle: about 3.5 MB of memory and no CPU.
 
 A port share (step 8) adds one listener and at most one timer, set to the earlier of its two
 ends (30 minutes after its last connection closed, 10 minutes after its port stopped
@@ -1145,7 +1222,8 @@ every push. It has no `session_id`, `window_id` or `block_id`, and no collapse i
   "window_id": "window:<uuid>",
   "block_id": "block:<uuid>",
   "record": "claude",
-  "fp": "d110a7daf17e741b"
+  "fp": "d110a7daf17e741b",
+  "at": "2026-12-26T10:00:00.123456Z"
 }
 ```
 
@@ -1163,19 +1241,40 @@ every push. It has no `session_id`, `window_id` or `block_id`, and no collapse i
   value apart from an empty one. The app makes the same from the record it reads before it
   types (`ActionGuard.fingerprint`), and types only when the two are equal;
   `fixtures/fingerprints.json` holds the cases both are tested against.
-- Only a question carries the two, with the category `AGENT_BLOCKED_ACT`, and only when it
+- `at` (from 0.10.0) names the newest report of that wait: the record's `updated_at`, the time
+  Rex took the report, as Rex wrote it. The fingerprint is the same when an agent asks the same
+  words again; `at` is not, so an old notification can't answer the newer question. It is text
+  to compare, never read as a time.
+  - An older Rex gives no `updated_at`: the question goes without `at` and keeps its actions,
+    checked by its words alone. One that is there but not in the form the gateway takes
+    (`policy::is_report_time`, the rule of `Gateway/src/validate.ts`) can't be sent as it is, so
+    that question goes as `AGENT_BLOCKED`, without actions.
+  - An agent may report the same wait again. A question that has not left yet (its names are
+    being looked up, the debounce window, a desk, a retry) takes over the time of each such
+    report (`PushPolicy::retell`, `Holds::retold`). It never takes the time of a new wait with
+    the same words: `PushPolicy` counts the waits. A question of `parked.json` is counted anew
+    at a restart, before anything asked since. If the first report of its record then has its
+    words and its fingerprint, that is taken for the same wait.
+  - A report that comes after the push left sends nothing, since a second push would be noise.
+    The notification then names an earlier report than the pane shows, and the app refuses a
+    tap on it as changed, though it is the same wait: open the pane to answer.
+  - It is never logged, in a dry run either.
+- Only a question carries the three, with the category `AGENT_BLOCKED_ACT`, and only when it
   can name its wait: the record's state is exactly `blocked`, and its id is not empty, at
   most 128 bytes and written as an identifier (ASCII letters, digits and `. _ : -`). The id
   is the reporting program's own and goes into the push as it is, so one that could be text
   is not sent; `fp` is a hash. Beside its title and body a push carries none of the
   record's words. Any other question is `AGENT_BLOCKED` with
-  no `record` and no `fp`, as every question was before 0.6.0, and the app shows no action
+  no `record`, `fp` or `at`, as every question was before 0.6.0, and the app shows no action
   on it. A question held at a desk, or sent at the end of the debounce window, goes with its
   own wait; one that 0.5.0 parked has none.
-- A gateway from before these fields refuses such a question whole (`400`). Beacon then
-  sends it once more as `AGENT_BLOCKED` without `record` and `fp`, so the phone still gets
-  the question, with no actions. It says so in its log once per run. That is the only case
-  in which a push is sent twice; any other answer stands, and so does the second request's.
+- A gateway refuses a push with a field it doesn't know (`400`). Beacon then sends the question
+  once more without `at`, which keeps the actions but leaves it checked by its words alone. If
+  that is refused too, or there was no `at`, it goes once more as `AGENT_BLOCKED` without
+  `record` and `fp`, so the phone still gets the question, with no actions. Each of the two is
+  said in the log once per run. So one send is at most three requests, one after the other,
+  and this is the only case in which a push is sent again at once; any other answer stands, and
+  so does the last request's.
 - The payload is at most 4096 bytes, Apple's limit. The title is cut to 120 characters and
   the body to 1000; a body that would still take the payload over the limit (wide
   characters, or ones JSON escapes) is cut further, and no other field is.
@@ -1651,8 +1750,8 @@ shows the server.
 
 - **Only while the agent waits.** It is dropped as any held question is, is replaced by a newer
   question of its pane, and is dropped an hour after it was asked. Right before it goes, Beacon
-  reads its pane and compares record and fingerprint: only that very question goes, and without
-  an answer from Rex it stays held.
+  reads its pane and compares record and fingerprint: only that very question goes, with the
+  report the pane shows now (`at`), and without an answer from Rex it stays held.
 - **The wait is the phone's**, not the question's (`Holds::failed`): 15 s after the first
   failure, doubled each time up to 5 minutes, each up to half as long again at random, or what
   `Retry-After` asks (and up to half as long again). One question is tried when it is over; if that fails the

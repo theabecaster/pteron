@@ -960,6 +960,181 @@ pub fn raise_fd_limit() -> Option<u64> {
     None
 }
 
+// MARK: The internet
+
+/// The certificate authorities this computer trusts, in DER: the keychains' on a Mac, with
+/// what the user and an administrator decided about them, and the system's bundle on Linux.
+/// `SSL_CERT_FILE` and `SSL_CERT_DIR` name others in their place. What can't be read is left out.
+pub fn certificate_authorities() -> Vec<rustls::pki_types::CertificateDer<'static>> {
+    #[cfg(target_os = "macos")]
+    if ["SSL_CERT_FILE", "SSL_CERT_DIR"].iter().all(|name| std::env::var_os(name).is_none_or(|v| v.is_empty())) {
+        return keychain::authorities();
+    }
+    rustls_native_certs::load_native_certs().certs
+}
+
+/// The keychains' certificates and what was decided about each. `rustls-native-certs` reads
+/// them too, but takes one that is trusted for something else alone (mail, say) for one that
+/// may vouch for a server.
+#[cfg(any(target_os = "macos", test))]
+mod keychain {
+    /// One decision about a certificate (`SecTrustSettingsCopyTrustSettings`).
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct Decision<'a> {
+        /// What it is about: `sslServer`, `SMIME`. None: everything.
+        pub policy: Option<&'a str>,
+        /// 1 and 2 trust the certificate, 3 refuses it, 4 leaves it open. None is 1.
+        pub result: Option<i64>,
+        /// It holds for one program, one host name or another use of the key only.
+        pub narrow: bool,
+    }
+
+    /// True when a decision about these uses of the certificate's key (a set of bits, -1 or all
+    /// ones for any) leaves out signing other certificates (`kSecTrustSettingsKeyUseSignCert`).
+    pub fn not_for_signing(uses: Option<i64>) -> bool {
+        uses.is_some_and(|bits| bits & 8 == 0)
+    }
+
+    /// Whether the certificate may vouch for a TLS server. None: these decisions say nothing
+    /// about that. No decision at all means it is trusted for everything.
+    pub fn verdict(decisions: &[Decision]) -> Option<bool> {
+        if decisions.is_empty() {
+            return Some(true);
+        }
+        let about_servers = || decisions.iter().filter(|d| d.policy.is_none_or(|p| p == "sslServer"));
+        if about_servers().any(|d| d.result == Some(3)) {
+            return Some(false);
+        }
+        about_servers().any(|d| !d.narrow && matches!(d.result.unwrap_or(1), 1 | 2)).then_some(true)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn authorities() -> Vec<rustls::pki_types::CertificateDer<'static>> {
+        use core_foundation::array::{CFArray, CFArrayRef};
+        use core_foundation::base::{CFType, TCFType};
+        use core_foundation::dictionary::CFDictionary;
+        use core_foundation::number::CFNumber;
+        use core_foundation::string::CFString;
+        use security_framework::certificate::SecCertificate;
+        use security_framework::trust_settings::{Domain, TrustSettings};
+
+        let decided = |cert: &SecCertificate, domain: Domain| -> Option<bool> {
+            let mut settings: CFArrayRef = std::ptr::null();
+            // Safe: the certificate is alive, and `settings` is ours to write.
+            let status = unsafe {
+                security_framework_sys::trust_settings::SecTrustSettingsCopyTrustSettings(cert.as_concrete_TypeRef(), domain.into(), &mut settings)
+            };
+            if status != 0 || settings.is_null() {
+                return None;
+            }
+            // Safe: the call made an array of dictionaries with strings for keys, which is ours.
+            let settings: CFArray<CFDictionary<CFString, CFType>> = unsafe { CFArray::wrap_under_create_rule(settings) };
+            let read: Vec<_> = settings
+                .iter()
+                .map(|s| {
+                    let value = |key| s.find(CFString::from_static_string(key)).map(|v| (*v).clone());
+                    let policy = value("kSecTrustSettingsPolicyName").map(|p| p.downcast::<CFString>().map_or(String::new(), |p| p.to_string()));
+                    // A policy without a name can't be told from any other.
+                    let unnamed = policy.is_none() && value("kSecTrustSettingsPolicy").is_some();
+                    let uses = value("kSecTrustSettingsKeyUsage").map(|u| u.downcast::<CFNumber>().and_then(|u| u.to_i64()).unwrap_or(0));
+                    let narrow = unnamed || not_for_signing(uses) || value("kSecTrustSettingsApplication").is_some() || value("kSecTrustSettingsPolicyString").is_some();
+                    (policy, value("kSecTrustSettingsResult").map(|r| r.downcast::<CFNumber>().and_then(|r| r.to_i64()).unwrap_or(0)), narrow)
+                })
+                .collect();
+            verdict(&read.iter().map(|(policy, result, narrow)| Decision { policy: policy.as_deref(), result: *result, narrow: *narrow }).collect::<Vec<_>>())
+        };
+        // The user's decision comes before the administrator's, and that before the system's.
+        let domains = [Domain::User, Domain::Admin, Domain::System];
+        let mut seen = std::collections::HashSet::new();
+        let mut trusted = vec![];
+        for cert in domains.iter().filter_map(|d| TrustSettings::new(*d).iter().ok()).flatten() {
+            let der = cert.to_der();
+            if seen.insert(der.clone()) && domains.iter().find_map(|d| decided(&cert, *d)) == Some(true) {
+                trusted.push(der.into());
+            }
+        }
+        trusted
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn only_a_certificate_trusted_for_servers_vouches_for_one() {
+            let d = |policy, result| Decision { policy, result, narrow: false };
+            let narrow = |result| Decision { result, narrow: true, ..Default::default() };
+            for (decisions, want) in [
+                (vec![], Some(true)),
+                (vec![d(None, None)], Some(true)),
+                (vec![d(None, Some(1))], Some(true)),
+                (vec![d(Some("sslServer"), Some(2))], Some(true)),
+                (vec![d(Some("SMIME"), Some(3)), d(Some("sslServer"), None)], Some(true)),
+                (vec![d(Some("sslServer"), Some(3))], Some(false)),
+                (vec![d(None, Some(1)), d(Some("sslServer"), Some(3))], Some(false)),
+                (vec![narrow(Some(3))], Some(false)),
+                // Trusted for mail alone, for one program alone, or left open.
+                (vec![d(Some("SMIME"), Some(1)), d(Some("CodeSigning"), None)], None),
+                (vec![narrow(Some(1))], None),
+                (vec![d(None, Some(4))], None),
+                (vec![d(None, Some(0))], None),
+            ] {
+                assert_eq!(verdict(&decisions), want, "{decisions:?}");
+            }
+            for any in [None, Some(-1), Some(0xffff_ffff), Some(8), Some(9)] {
+                assert!(!not_for_signing(any), "{any:?}");
+            }
+            for other in [0, 1, 2, 0x20] {
+                assert!(not_for_signing(Some(other)), "{other}");
+            }
+        }
+    }
+}
+
+/// The `https` proxy of the Mac's network settings, for the network in use now. A proxy that
+/// a script picks (PAC), a SOCKS proxy and a login kept in the keychain are not looked at.
+#[cfg(target_os = "macos")]
+pub fn system_proxy() -> Option<super::SystemProxy> {
+    use core_foundation::array::CFArray;
+    use core_foundation::base::{CFType, CFTypeRef, TCFType};
+    use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
+    use core_foundation::number::CFNumber;
+    use core_foundation::string::CFString;
+
+    #[link(name = "SystemConfiguration", kind = "framework")]
+    extern "C" {
+        fn SCDynamicStoreCopyProxies(store: *const std::ffi::c_void) -> CFDictionaryRef;
+    }
+    // Safe: without a store the call makes its own; the caller owns the answer.
+    let settings = unsafe { SCDynamicStoreCopyProxies(std::ptr::null()) };
+    if settings.is_null() {
+        return None;
+    }
+    // Safe: a dictionary with strings for keys and property-list values, released with this.
+    let settings: CFDictionary<CFString, CFType> = unsafe { CFDictionary::wrap_under_create_rule(settings) };
+    let value = |key| settings.find(CFString::from_static_string(key)).map(|v| (*v).clone());
+    let number = |key| value(key)?.downcast::<CFNumber>()?.to_i64();
+    if number("HTTPSEnable") != Some(1) {
+        return None;
+    }
+    let host = value("HTTPSProxy")?.downcast::<CFString>()?.to_string();
+    let host = if host.contains(':') && !host.starts_with('[') { format!("[{host}]") } else { host };
+    let list = value("ExceptionsList").and_then(|l| l.downcast::<CFArray>());
+    let except = list.iter().flat_map(|l| l.iter()).filter_map(|entry| {
+        let entry: CFTypeRef = *entry;
+        // Safe: the array holds objects, and keeps them while it is here.
+        (!entry.is_null()).then(|| unsafe { CFType::wrap_under_get_rule(entry) })?.downcast::<CFString>().map(|s| s.to_string())
+    });
+    let address = format!("{host}:{}", number("HTTPSPort").unwrap_or(80));
+    (!host.is_empty()).then(|| super::SystemProxy { address, except: except.collect() })
+}
+
+/// Linux has no one place for a proxy but the variables.
+#[cfg(target_os = "linux")]
+pub fn system_proxy() -> Option<super::SystemProxy> {
+    None
+}
+
 // MARK: Tailscale and listening ports
 
 /// Where the regular Tailscale client's command line is, in the order it is looked for.

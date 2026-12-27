@@ -14,7 +14,7 @@ use std::time::Duration;
 
 pub const USER_AGENT: &str = concat!("rex-duo-helper/", env!("CARGO_PKG_VERSION"));
 /// For the whole request, connect to last byte.
-const TIMEOUT: Duration = Duration::from_secs(10);
+pub const TIMEOUT: Duration = Duration::from_secs(10);
 /// How long APNs keeps a push for a phone that is off.
 const KEEP_SECONDS: i64 = 3600;
 
@@ -75,7 +75,7 @@ pub fn push_body(m: &PushMessage, now: f64) -> Value {
     body
 }
 
-/// What a dry run logs in place of sending.
+/// What a dry run logs in place of sending: all of the push but `at`, which is never logged.
 pub fn describe(m: &PushMessage) -> String {
     let mut h = format!("priority={}", m.priority());
     if let Some(c) = &m.collapse_id {
@@ -84,7 +84,7 @@ pub fn describe(m: &PushMessage) -> String {
     if let Some(tags) = m.hold_if_desk.as_ref().filter(|t| !t.is_empty()) {
         h += &format!(" hold-if-desk={}", tags.len());
     }
-    format!("{h} payload={}", m.payload())
+    format!("{h} payload={}", m.without_at().payload())
 }
 
 /// What the gateway's answer means for this phone.
@@ -208,16 +208,29 @@ async fn put_presence(d: &Device, tag: &str, ttl: u32) -> LeaseAnswer {
     }
 }
 
+/// Said once per run: a gateway refused a question that names its report's time.
+static UNTIMED_AGAIN_LOGGED: AtomicBool = AtomicBool::new(false);
 /// Said once per run: a gateway refused a question that names its wait.
 static PLAIN_AGAIN_LOGGED: AtomicBool = AtomicBool::new(false);
 
 /// One request, no retry here: what a lost push is worth is the relay's to say (a question
-/// waits in `Holds` and goes again; nothing else does). The one exception is a question that names its wait (`record`, `fp`, the category with actions)
-/// and gets a 400: a gateway from before those fields refuses it whole, so it goes once
-/// more as the question every gateway takes, without them. The phone then shows it with no
-/// actions, which is better than not at all. Whatever that second request brings stands.
+/// waits in `Holds` and goes again; nothing else does). The one exception is a question that
+/// names its wait and gets a 400, since a gateway refuses a push with a field it doesn't know:
+///
+/// 1. with `at`, it goes once more without it, and keeps its actions;
+/// 2. refused again, or without `at` from the start, it goes once more as the question every
+///    gateway takes, without `record`, `fp` and the category with actions. The phone then
+///    shows it with no actions, which is better than not at all.
+///
+/// So one send is three requests at most, and whatever the last one brings stands.
 async fn post(m: &PushMessage, d: &Device) -> SendResult {
-    let (status, result) = post_once(m, d).await;
+    let (mut status, mut result) = post_once(m, d).await;
+    if status == Some(400) && m.wait.as_ref().is_some_and(|w| w.at.is_some()) {
+        if !UNTIMED_AGAIN_LOGGED.swap(true, Ordering::Relaxed) {
+            info!("the gateway refused a question that names its report (400): sending such questions again without that");
+        }
+        (status, result) = post_once(&m.without_at(), d).await;
+    }
     if status != Some(400) || m.wait.is_none() {
         return result;
     }
@@ -422,6 +435,55 @@ mod tests {
         let log = crate::util::testing::captured_log();
         assert!(log.matches("refused a question that names its wait").count() <= 1, "{log}");
         assert!(!log.contains("Which DB?") && !log.contains("claude"), "{log}");
+    }
+
+    const TIME: &str = "2026-12-26T10:00:00.123456Z";
+
+    /// `question`, with the time of its report.
+    fn timed() -> PushMessage {
+        let mut m = question();
+        m.wait.as_mut().unwrap().at = Some(TIME.into());
+        m
+    }
+
+    #[tokio::test]
+    async fn a_gateway_from_before_the_reports_time_gets_the_question_with_its_actions() {
+        crate::util::testing::capture_log();
+        let refusal = || canned(400, r#"{"error":"invalid_request"}"#);
+        let payloads = |seen: &std::sync::Mutex<Vec<crate::net::testing::Seen>>| -> Vec<Value> {
+            seen.lock().unwrap().iter().map(|q| serde_json::from_slice::<Value>(&q.body).unwrap()["payload"].clone()).collect()
+        };
+        let m = timed();
+        assert_eq!(m.payload()["at"], TIME);
+        // Taken with it: one request.
+        let (base, seen) = serve(vec![canned(200, "{}")]).await;
+        assert_eq!(Sender::Gateway.send(&m, &phone(&base)).await, SendResult::Sent(None));
+        assert_eq!(payloads(&seen), [m.payload()]);
+        // Refused: once more without it, and the actions stay.
+        let (base, seen) = serve(vec![refusal(), canned(200, "{}")]).await;
+        assert_eq!(Sender::Gateway.send(&m, &phone(&base)).await, SendResult::Sent(None));
+        assert_eq!(payloads(&seen), [m.payload(), question().payload()]);
+        // A gateway from before the wait as well: then without the actions.
+        let (base, seen) = serve(vec![refusal(), refusal(), canned(200, "{}")]).await;
+        assert_eq!(Sender::Gateway.send(&m, &phone(&base)).await, SendResult::Sent(None));
+        assert_eq!(payloads(&seen), [m.payload(), question().payload(), question().without_wait().payload()]);
+        // Three requests are the most, and any other answer ends it.
+        let (base, seen) = serve(vec![refusal(), refusal(), refusal(), canned(200, "{}")]).await;
+        assert!(matches!(Sender::Gateway.send(&m, &phone(&base)).await, SendResult::Failed(_)));
+        assert_eq!(seen.lock().unwrap().len(), 3);
+        for (status, body) in [(413, r#"{"error":"payload_too_large"}"#), (429, r#"{"error":"rate_limited"}"#), (500, "boom")] {
+            let (base, seen) = serve(vec![canned(status, body), canned(200, "{}")]).await;
+            assert!(!matches!(Sender::Gateway.send(&m, &phone(&base)).await, SendResult::Sent(_)), "{status}");
+            assert_eq!(seen.lock().unwrap().len(), 1, "{status}");
+            let (base, seen) = serve(vec![refusal(), canned(status, body), canned(200, "{}")]).await;
+            assert!(!matches!(Sender::Gateway.send(&m, &phone(&base)).await, SendResult::Sent(_)), "{status}");
+            assert_eq!(seen.lock().unwrap().len(), 2, "{status}");
+        }
+        // The time is in no log, a dry run's included.
+        assert_eq!(Sender::DryRun.send(&m, &phone("https://push.example.com")).await, SendResult::Sent(None));
+        let log = crate::util::testing::captured_log();
+        assert!(log.contains("DRY-RUN push") && !log.contains("2026-12-26T10") && !log.contains("\"at\""), "{log}");
+        assert!(log.matches("refused a question that names its report").count() <= 1, "{log}");
     }
 
     #[tokio::test]
