@@ -136,7 +136,8 @@ import UIKit
             #expect(throws: ShareProblem.tooBig) { _ = try take(picture(3000)) }
             #expect(throws: ShareProblem.tooBig) { _ = try take(Data(count: ShareBox.looseBytes + 1) as NSData) }
             #expect(throws: ShareProblem.unreadable) { _ = try take("text" as NSString) }
-            #expect(try take(picture(40)).name == "Image.png")
+            let small = try take(picture(40))
+            #expect(small.name == "Image.png" && small.size > 0)
         }
     }
 
