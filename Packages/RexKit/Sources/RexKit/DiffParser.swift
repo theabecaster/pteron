@@ -26,8 +26,8 @@ public struct DiffLine: Equatable, Sendable {
     public var hasReturn: Bool
     /// Only printable ASCII and tabs, so every character is one column wide.
     public var isPlain: Bool
-    /// The text may not be what the file holds: it has a replacement character, which stands for
-    /// bytes that are no text, or the reply was cut inside this line.
+    /// The line can't be told exactly: bytes in it that are no text became U+FFFD, or the computer
+    /// cut the patch inside its hunk.
     public var isInexact: Bool
 
     public init(kind: Kind, old: Int? = nil, new: Int? = nil, text: String, hasReturn: Bool = false, isInexact: Bool = false) {
@@ -37,7 +37,7 @@ public struct DiffLine: Equatable, Sendable {
         self.text = text
         self.hasReturn = hasReturn
         isPlain = text.utf8.allSatisfy { $0 == 0x09 || (0x20...0x7e).contains($0) }
-        self.isInexact = isInexact || text.unicodeScalars.contains("\u{FFFD}")
+        self.isInexact = isInexact
     }
 
     /// Longer than the app shows.
@@ -93,29 +93,35 @@ public struct ParsedDiff: Equatable, Sendable {
 /// lines, so a source line that starts with `---` or `@@` is never taken for a header.
 public enum DiffParser {
     /// Nil when the text is no patch or its counts don't add up: a diff is never guessed.
-    /// - Parameter truncated: the computer cut the patch, so its last hunk may be short.
-    public static func parse(_ patch: String, truncated: Bool = false) -> ParsedDiff? {
+    /// - Parameters:
+    ///   - truncated: the computer cut the patch after a line, so its last hunk may be short.
+    ///   - inexact: bytes that are no text became U+FFFD. Without it, a U+FFFD is the file's own.
+    public static func parse(_ patch: String, truncated: Bool = false, inexact: Bool = false) -> ParsedDiff? {
         let bytes = Array(patch.utf8)
         var lines: [DiffLine] = []
         var old = 0, new = 0, oldLeft = 0, newLeft = 0
-        var at = 0
+        var at = 0, hunk = 0
+        // A file that became a link has two patches, one that removes it and one that adds the link.
+        var inHeader = false
         while at < bytes.count {
             let end = bytes[at...].firstIndex(of: 0x0a) ?? bytes.count
             let raw = bytes[at..<end]
-            let torn = truncated && end == bytes.count
             at = end + 1
 
-            if raw.first == 0x5c {  // "\ No newline at end of file"
+            if raw.first == 0x5c, !inHeader {  // "\ No newline at end of file"
                 guard let above = lines.last?.kind, above != .hunk, above != .noNewline else { return nil }
                 lines.append(DiffLine(kind: .noNewline, text: "No newline at end of file"))
                 continue
             }
             if oldLeft == 0, newLeft == 0 {
                 guard let h = header(raw) else {
-                    if torn { break }
+                    if raw.starts(with: Array("diff --git ".utf8)) { inHeader = true }
+                    if inHeader { continue }
                     return nil
                 }
+                inHeader = false
                 (old, oldLeft, new, newLeft) = h
+                hunk = lines.count
                 lines.append(DiffLine(kind: .hunk, text: String(decoding: raw, as: UTF8.self)))
                 continue
             }
@@ -126,18 +132,22 @@ public enum DiffParser {
             case 0x2d: kind = .removed
             default: return nil
             }
-            if torn, raw.isEmpty { break }
             let takesOld = kind != .added, takesNew = kind != .removed
             guard !takesOld || oldLeft > 0, !takesNew || newLeft > 0 else { return nil }
             var body = raw.dropFirst()
             let hasReturn = body.last == 0x0d
             if hasReturn { body.removeLast() }
+            let text = String(decoding: body, as: UTF8.self)
             lines.append(DiffLine(kind: kind, old: takesOld ? old : nil, new: takesNew ? new : nil,
-                                  text: String(decoding: body, as: UTF8.self), hasReturn: hasReturn, isInexact: torn))
+                                  text: text, hasReturn: hasReturn,
+                                  isInexact: inexact && text.unicodeScalars.contains("\u{FFFD}")))
             if takesOld { old += 1; oldLeft -= 1 }
             if takesNew { new += 1; newLeft -= 1 }
         }
-        guard truncated || (oldLeft == 0 && newLeft == 0) else { return nil }
+        if oldLeft > 0 || newLeft > 0 {
+            guard truncated else { return nil }
+            for i in hunk..<lines.count { lines[i].isInexact = true }
+        }
         return ParsedDiff(lines: lines, isComplete: !truncated)
     }
 

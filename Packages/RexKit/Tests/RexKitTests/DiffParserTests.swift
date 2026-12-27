@@ -41,25 +41,45 @@ final class DiffParserTests: XCTestCase {
         XCTAssertEqual(DiffParser.parse("")?.lines, [])
     }
 
-    func testOfACutPatchOnlyWholeLinesTakeComments() throws {
-        let torn = try XCTUnwrap(DiffParser.parse("@@ -1,3 +1,3 @@\n a\n-b\n+hal", truncated: true))
-        XCTAssertFalse(torn.isComplete)
-        XCTAssertEqual(torn.lines.map(\.canComment), [false, true, true, false])
-        let whole = try XCTUnwrap(DiffParser.parse("@@ -1,3 +1,3 @@\n a\n-b\n", truncated: true))
-        XCTAssertEqual(whole.lines.map(\.canComment), [false, true, true])
-        XCTAssertEqual(DiffParser.parse("@@ -1 +1 @@\n a\n@@ -9", truncated: true)?.lines.count, 2)
+    func testTheHunkAPatchWasCutInTakesNoComments() throws {
+        let cut = try XCTUnwrap(DiffParser.parse("@@ -1 +1 @@\n a\n@@ -8,3 +8,3 @@\n b\n-c\n", truncated: true))
+        XCTAssertFalse(cut.isComplete)
+        XCTAssertEqual(cut.lines.map(\.canComment), [false, true, false, false, false])
+        let between = try XCTUnwrap(DiffParser.parse("@@ -1 +1 @@\n a\n", truncated: true))
+        XCTAssertEqual(between.lines.map(\.canComment), [false, true])
+        XCTAssertFalse(between.isComplete)
     }
 
     func testInexactAndCutLinesTakeNoComment() throws {
         let long = String(repeating: "x", count: DiffLine.longest)
-        let d = try XCTUnwrap(DiffParser.parse("@@ -0,0 +1,4 @@\n+a\u{FFFD}\n+\(long)\n+\(long)y\n+né\t\n"))
+        let patch = "@@ -0,0 +1,4 @@\n+a\u{FFFD}\n+\(long)\n+\(long)y\n+né\t\n"
+        let d = try XCTUnwrap(DiffParser.parse(patch, inexact: true))
         XCTAssertEqual(d.lines.map(\.canComment), [false, false, true, false, true])
         XCTAssertEqual(d.lines.map(\.isPlain), [true, false, true, true, false])
+        XCTAssertEqual(DiffParser.parse(patch)?.lines[1].canComment, true, "the file itself holds U+FFFD")
+    }
+
+    func testAFileThatBecameALinkHasTwoPatches() throws {
+        let d = try XCTUnwrap(DiffParser.parse("""
+        @@ -1 +0,0 @@
+        -a
+        diff --git a/x b/x
+        new file mode 120000
+        index 0000000..1de5659
+        --- /dev/null
+        +++ b/x
+        @@ -0,0 +1 @@
+        +target
+        \\ No newline at end of file
+
+        """))
+        XCTAssertEqual(d.lines.map(\.kind), [.hunk, .removed, .hunk, .added, .noNewline])
     }
 
     func testASelectionStaysInItsHunkAndOnLinesThatTakeComments() throws {
         let d = try XCTUnwrap(DiffParser.parse(
-            "@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+c\n\\ No newline at end of file\n@@ -9,2 +9,2 @@\n d\n-\u{FFFD}\n+e\n"))
+            "@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+c\n\\ No newline at end of file\n@@ -9,2 +9,2 @@\n d\n-\u{FFFD}\n+e\n",
+            inexact: true))
         XCTAssertEqual(d.rows(from: 1, to: 99), 1...4, "the note between two lines is passed, not ended on")
         XCTAssertEqual(d.rows(from: 2, to: 3), 2...2)
         XCTAssertEqual(d.rows(from: 4, to: -5), 1...4)
