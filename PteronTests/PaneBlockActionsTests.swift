@@ -65,10 +65,8 @@ final class PaneBlockActionsTests: XCTestCase {
         XCTAssertEqual(sections.map(\.title), ["Browse", "File"])
         XCTAssertEqual(sections.last?.children.map(\.title), ["Copy Path"])
         XCTAssertEqual((sections.last?.children.first as? UIAction)?.subtitle, "About Copy Path.")
-        XCTAssertNil(a.lastRun)
         a.run(try XCTUnwrap(a.actions.last))
         XCTAssertEqual(ran, ["\(Self.browser).copy_path"])
-        XCTAssertNotNil(a.lastRun)
         rig.stop()
     }
 

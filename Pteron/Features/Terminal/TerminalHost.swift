@@ -126,12 +126,15 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         }
     }
 
+    /// When an action was last picked for this pane, in the menu or the palette.
+    private var ranFromPalette: Date?
+
     private func refreshBlockActions() { keyBar.actionsAvailable = blockActions?.actions.isEmpty == false }
 
     /// Such a pane copied text (Copy Path), under the rule for a shell's (`GhosttyClipboard`).
-    /// Picked from the menu a moment ago, it may answer while the menu still lies over the pane.
+    /// Picked a moment ago, it may answer while the menu or the palette still lies over the pane.
     private func paneCopied(_ text: String) {
-        guard isActive, !isFrontPane, let ran = blockActions?.lastRun, Date().timeIntervalSince(ran) < 5 else {
+        guard isActive, !isFrontPane, let ran = ranFromPalette, Date().timeIntervalSince(ran) < 5 else {
             term.core.clipboard.offer(text)
             return
         }
@@ -1284,6 +1287,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func runFromPalette(_ name: String, args: JSONObject?, title: String,
                         ended: @escaping @MainActor (Bool) -> Void, skipped: @escaping @MainActor (Int) -> Void) {
         used()
+        ranFromPalette = Date()
         stream.perform(action: name, args: args, origin: .palette, title: title, first: beforeServerRun, ended: ended) { [weak self] queued in
             skipped(self?.performQueued(queued) ?? 0)
         }

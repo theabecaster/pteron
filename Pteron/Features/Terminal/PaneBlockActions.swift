@@ -15,27 +15,20 @@ final class PaneBlockActions {
     let server: ServerConnection
     let sessionID: String
     let blockID: String
-    private let perform: (BlockAction) -> Void
+    let run: (BlockAction) -> Void
     /// The list came or changed: the key bar shows or drops its key.
     var onChange: (() -> Void)?
-    /// When the last one was picked (`TerminalHost.paneCopied`).
-    private(set) var lastRun: Date?
 
-    init(server: ServerConnection, sessionID: String, blockID: String, perform: @escaping (BlockAction) -> Void) {
+    init(server: ServerConnection, sessionID: String, blockID: String, run: @escaping (BlockAction) -> Void) {
         self.server = server
         self.sessionID = sessionID
         self.blockID = blockID
-        self.perform = perform
+        self.run = run
         watch()
     }
 
     /// Kept over a reconnect, as the list is, so the key doesn't come and go with the connection.
     var actions: [BlockAction] { server.blockActions(server.blockInfo(session: sessionID, block: blockID)) }
-
-    func run(_ a: BlockAction) {
-        lastRun = Date()
-        perform(a)
-    }
 
     private func watch() {
         withObservationTracking {

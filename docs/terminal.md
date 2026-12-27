@@ -829,7 +829,7 @@ Around that:
   typed key, which would act on whatever has the selection on the Mac by then.
   What such a pane copies (Copy Path) reaches the phone's clipboard under the rule for a program's
   copy (OSC 52): only from the pane the person works in with the app in front. Picked from the
-  menu, it may answer while the menu still closes over the pane, so that one waits up to a second.
+  menu or the palette, it may answer while that still closes over the pane, so it waits up to a second.
 - **Key bar setup** (`KeyBarSetup`, Settings → Keyboard): the middle capsule in three sections, in
   an order the user drags: **Primary** (esc, ctrl, option, shift, tab, then Shift-Tab and Command,
   hidden at first), **Shortcut Groups** and **Editing** (Backspace and Paste, then Delete, Home,
