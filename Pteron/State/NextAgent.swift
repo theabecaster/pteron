@@ -25,7 +25,7 @@ enum NextAgent {
         if let dot = at.firstIndex(of: ".") {
             let digits = at[at.index(after: dot)...].prefix { $0.isASCII && $0.isNumber }
             part = Double("0." + digits) ?? 0
-            whole = at[..<dot] + at[digits.endIndex...]
+            whole = String(at[..<dot]) + String(at[digits.endIndex...])
         }
         return ISO8601DateFormatter().date(from: whole)?.addingTimeInterval(part)
     }
