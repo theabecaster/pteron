@@ -787,8 +787,10 @@ A push about an agent stays in Notification Center after the agent was answered 
 While the app is in front, `NotificationTidier` (`State/NotificationTidy.swift`) removes the ones
 that say nothing true any more, with `removeDeliveredNotifications`. It shows and plays nothing.
 
-- Only `AGENT_BLOCKED`, `AGENT_BLOCKED_ACT` and `AGENT_DONE` are ever removed. A `NOTICE` is its
-  only copy and always stays, and so does the test notification.
+- Only `AGENT_BLOCKED`, `AGENT_BLOCKED_ACT`, `AGENT_DONE`, `AGENT_DONE_ACT` and `AGENT_REPLY_KEPT` are
+  ever removed. A `NOTICE` is its only copy and always stays, and so does the test notification.
+- `AGENT_REPLY_KEPT` says that a reply waits as a draft: it goes once its pane holds no draft, whatever
+  the agent does.
 - On a server whose agents' states have all been read on a live connection
   (`ServerConnection.agentsCurrent`), a question or a "finished" goes when the agent in its pane
   does not wait now; a pane that is gone counts as not waiting. The pane is the payload's
@@ -810,8 +812,8 @@ cold-launched the app; the route waits there until the app attaches its model.
 `PushRoute(userInfo:)` reads `server`, `session_id`, `window_id`, `block_id`. `AppModel.open(_:)`
 finds the server by host (as entered, or the Tailscale name it reports), waits up to 30 s for the
 session to load, focuses the pane and sets `openRequest`; `RootView` shows that tab, and the toast
-modifier closes any sheet. `AGENT_BLOCKED`, `AGENT_DONE` and `NOTICE` are registered without
-actions; iOS groups by the payload's `thread-id`.
+modifier closes any sheet. `AGENT_BLOCKED`, `AGENT_DONE`, `NOTICE` and `AGENT_REPLY_KEPT` are
+registered without actions; iOS groups by the payload's `thread-id`.
 
 ### Answering from a notification
 
@@ -894,8 +896,8 @@ is no setting, prompt, sound or haptic for them.
   the one iOS cleared for the action and the question is never lost. It is passive, has no sound
   and no actions (category `AGENT_BLOCKED`), and keeps the title, the subtitle, the thread and the
   payload's fields, so a tap opens the pane and the tidier removes it like any question. While
-  the app is in front it goes into the list with no banner (`PushPresentation`); it is the only
-  notification the app makes itself.
+  the app is in front it goes into the list with no banner (`PushPresentation`); this and the word about
+  a reply (below) are the only notifications the app makes itself.
 - **Where the app types nothing** (a test launch, `GlanceActions.enabled`), an action types
   nothing either.
 - **What the two keys say.** `fp` is a hash, and `record` is the id the reporting program gave its
@@ -907,6 +909,48 @@ is no setting, prompt, sound or haptic for them.
 
 Tests: `PteronTests/NotificationActionsTests.swift` (with a stand-in connection),
 `Packages/RexGlance` `FingerprintVectorTests`, `Relay/src/push.rs` and `policy.rs`.
+
+### Replying from a notification
+
+A finished or failed agent's notification has one action, Reply: a text field, on the unlocked
+phone only. What is typed goes to that agent as a message with Return, without opening the app.
+
+- **Which notifications have it.** The category `AGENT_DONE_ACT`, which Beacon 0.11.0 and later sends
+  to an app that registered with `push_version` 3 (`PushRegistration.version`), with `fp`, `at` and
+  `record` as for a question. `AGENT_DONE` has no action.
+- **What happens** (`ReplySender`, then `GlanceActions.reply`, over the connections the other actions use):
+  1. The text becomes one line without control characters. It is written to disk as a message of the
+     pane's Compose ([architecture.md](architecture.md), Drafts) before anything goes to the computer.
+  2. The pane is looked at (`PaneLook`): `program_status`, `process`, `modes` and the end of `format`.
+     Nothing is typed unless all of this holds: the top record is that very result (`ReplyGuard`:
+     record, words and `at`); the process that reported it (the record's `owner`, id and name) is in front or
+     a parent of what is; what is in front is an agent the app knows, so no shell, `ssh` or editor;
+     bracketed paste is on.
+  3. The draft is marked as leaving, on disk, and the text goes once, as a bracketed paste.
+  4. The pane is looked at again, up to 8 times 0.3 s apart, until it shows the end of the text once more
+     than before, or an agent's mark for a long paste (`EchoCheck`). Each look checks all of step 2 again.
+     An open menu ignores a paste, and Return would pick its row.
+  5. Return goes once, as a write of its own. Input typed on the phone in that pane since step 3
+     holds it back.
+- **Limits.** 20 s in all after the app's model is there (`Parts.replyLimit`), inside the about 30 s iOS
+  gives. When iOS's time ends first, nothing more is typed and the person is told in that moment.
+  Should iOS end the app without a word, a notification that was due since step 1 shows after 60 s.
+- **What the person sees.** Sent: the notification goes. Otherwise a quiet one of its own
+  (`reply-<id of the reply>`, so the agent's next result doesn't replace it) says why:
+
+  | What happened | Where the text is |
+  |---|---|
+  | nothing was typed | a draft in the pane; a tap opens it in Compose (`AGENT_REPLY_KEPT`) |
+  | nothing was typed, and there is no pane or no room on disk to keep it | in the notification |
+  | typed, Return held back | in the agent's input |
+  | nobody knows | not offered again, as for any message of Compose; the notification says to check the pane |
+
+- **What can't be known.** Text left half typed at the desk is not told by the server: the reply joins it.
+  Between the last look and a write the agent can move on; Rex has no write that depends on a report.
+- **An agent over `ssh`**, one the app doesn't know, and a Rex that tells no `owner` or `modes` get no
+  reply: it is kept as a draft.
+
+Tests: `PteronTests/NotificationReplyTests.swift`, `ReplyGuard` in `WatchActionTests`.
 
 ### Testing
 

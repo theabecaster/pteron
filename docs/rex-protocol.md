@@ -360,7 +360,8 @@ Back and Forward keep the phone's own history (docs/goto.md). Why, from probes:
   this device's login), `session.list`, `client.list` (is a helper there).
 - Terminal block: `size`, `format` (`vt` with the `extra_*` flags for the screen, `text` for tab
   previews, `text` with `trim` and `unwrap` or `html` for Share's All Output), `blob_read`,
-  `write`, `resize`, `clear`, `title`, `process`, `program_status`, `input_mode` (predicted echo,
+  `write`, `resize`, `clear`, `title`, `process`, `program_status`, `modes` (bracketed paste, before a reply
+  from a notification), `input_mode` (predicted echo,
   [terminal.md](terminal.md), Predicted echo; installing the helper,
   [notifications.md](notifications.md)), `upload_begin`,
   `download_begin`, `list_dir`, `ports`.

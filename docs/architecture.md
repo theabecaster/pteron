@@ -262,6 +262,10 @@ the slots (`ComposeSlots`, one per pane) and is the one way for anything but typ
   message may leave only over the screen that was just checked. If it can't be made,
   `drafts.json` is deleted and written again without the message. The mark goes with the first
   write after the message's fate is known.
+- **A reply from a notification** ([notifications.md](notifications.md)) is such a message without the
+  pane on screen. `ComposeIntake.hold` returns only once it is on disk, and reads the drafts first in
+  a launch that has not shown the app. Its id is made from the tap and the text and is kept among
+  the items taken, so a tap delivered again after a relaunch types nothing.
 - **A draft goes** when it was sent, when its computer is removed, when its session is gone, or 30
   days after its last change, from the file too at the next launch. A session counts as gone only
   when the computer's sessions and all their panes were read on this connection and there is at

@@ -395,6 +395,9 @@ phone:  WCSessionLink ─▶ GlanceBridge ─▶ GlanceActions: read the status 
   twice apart. It is the record's `updated_at`, the time Rex took the report, as the server wrote
   it. It is a name: it is only compared for being the same text, never read as a time or held
   against the phone's or the watch's clock.
+- **Reply** is not an action of the watch app. The iPhone's notification of a finished agent shows on
+  the watch with its Reply, and the iPhone does the sending
+  ([notifications.md](notifications.md), Replying from a notification).
 - **On the phone, `GlanceActions`** (`Pteron/State/GlanceActions.swift`) does three things, in
   order:
   1. reads the pane's status records from the server, now;
