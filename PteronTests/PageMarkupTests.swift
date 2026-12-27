@@ -85,6 +85,10 @@ final class PageMarkupTests: XCTestCase {
             XCTAssertEqual(stroke.transform, .identity)
             XCTAssertEqual(stroke.path.first?.location, CGPoint(x: 100, y: 100))
             XCTAssertEqual(stroke.path.last?.location, CGPoint(x: 200, y: 100))
+            for button in [screen.cancelButton, screen.undoButton, screen.nextButton] {
+                XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+                XCTAssertGreaterThanOrEqual(button.frame.width, 44)
+            }
         }
     }
 

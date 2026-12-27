@@ -113,6 +113,7 @@ final class PageMarkup: UIViewController, PKCanvasViewDelegate {
         style.cornerStyle = .capsule
         let button = UIButton(configuration: style, primaryAction: UIAction { [weak self] _ in if let self { action(self) } })
         button.maximumContentSizeCategory = .extraExtraLarge
+        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         button.setContentCompressionResistancePriority(.required, for: .horizontal)
         button.setContentHuggingPriority(.required, for: .horizontal)
         return button
