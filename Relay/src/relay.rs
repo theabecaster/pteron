@@ -3349,7 +3349,7 @@ mod tests {
         assert!(a[2]["args"].get("required").is_none());
     }
 
-    use crate::net::testing::{canned, serve};
+    use crate::net::testing::{canned, serve, NOWHERE};
     use crate::policy::PushCategory;
     use crate::update::Env;
     use crate::util::testing::{capture_log, captured_log};
@@ -4738,10 +4738,7 @@ mod tests {
     #[tokio::test]
     async fn a_gateway_that_is_not_there_is_no_connection() {
         let dir = temp("test-unreachable");
-        // Bind, note the port, close: nothing listens there now.
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
-        drop(l);
+        let base = format!("http://{NOWHERE}");
         let r = relay_with(&dir, false, Sender::Gateway, &[&base]);
         r.store.lock().unwrap().register(phone("a1b2c3d4", &base)).unwrap();
         let alex = app("a1b2c3d4", Some(ALEX));
@@ -7950,9 +7947,7 @@ mod tests {
         let dir = temp("sound-connect");
         // Nothing listens at the gateway's address at first.
         let (base, seen) = serve(vec![canned(200, "{}")]).await;
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let away = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
-        drop(l);
+        let away = format!("http://{NOWHERE}");
         let (rex, at) = FakeRex::start().await;
         let r = beacon(&dir, &at, &away).await;
         rex.report("block:1", "blocked", "Which database?");

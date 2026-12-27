@@ -309,7 +309,7 @@ async fn post_once(m: &mut PushMessage, d: &Device, private: Private<'_>) -> (Op
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::net::testing::{canned, serve, Canned};
+    use crate::net::testing::{canned, serve, Canned, NOWHERE};
     use crate::policy::{BlockRef, PushIntent};
     use crate::push::BlockContext;
 
@@ -610,10 +610,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_gateway_that_is_not_there_fails_the_push() {
-        // Bind, note the port, close: nothing listens there now.
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
-        drop(l);
+        let base = format!("http://{NOWHERE}");
         let r = Sender::Gateway.send(&message(PushCategory::Notice), &phone(&base), &words).await;
         assert!(matches!(&r, SendResult::Lost(l) if l.why.starts_with("could not reach the gateway") && !l.maybe), "{r:?}");
     }
@@ -645,10 +642,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_push_that_nobody_accepts_never_left() {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = l.local_addr().unwrap().port();
-        drop(l);
-        assert!(!may_have(&format!("https://127.0.0.1:{port}")).await);
+        assert!(!may_have(&format!("https://{NOWHERE}")).await);
     }
 
     #[tokio::test]
