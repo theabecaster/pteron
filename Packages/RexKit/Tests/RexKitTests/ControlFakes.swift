@@ -195,8 +195,8 @@ final class FakeControlSockets: RexTransport {
 
     /// The data sockets asked for, with their subprotocols.
     private(set) var data: [(subprotocol: String, socket: FakeSocket)] = []
-    /// What each `finish` was given.
-    private(set) var finished: [FakeControlSocket?] = []
+    /// What each `finish` was given, and how that socket had been closed by then.
+    private(set) var finished: [(closing: FakeControlSocket?, closedWith: URLSessionWebSocketTask.CloseCode?)] = []
 
     func controlSocket() -> any ControlSocket {
         let s = FakeControlSocket()
@@ -214,5 +214,8 @@ final class FakeControlSockets: RexTransport {
     func tunnelSession(handshakeDeadline: @escaping @MainActor @Sendable () -> Double,
                        gate: @escaping @MainActor @Sendable () -> Bool) -> TunnelSession? { nil }
 
-    func finish(closing: (any ControlSocket)?) { finished.append(closing as? FakeControlSocket) }
+    func finish(closing: (any ControlSocket)?) {
+        let socket = closing as? FakeControlSocket
+        finished.append((socket, socket?.closedWith))
+    }
 }

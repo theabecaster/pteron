@@ -814,7 +814,8 @@ Tailscale can try the whole app: App Review uses it, and the store screenshots c
 - **Where it runs:** `SampleRex` (RexKit, `Sample/`, `@_spi(Sample)`; its doc comment says what
   it holds) speaks the control API and the data stream over sockets of its own, through
   `RexControl(sample:)`. Nothing of it touches the network: its address,
-  `https://sample.invalid`, is never dialled. The app keeps one `SampleRex`
+  `https://sample.invalid`, is never dialled, and its connection makes no tunnel session
+  (`makeTunnelSession` returns nil). The app keeps one `SampleRex`
   (`AppModel.sampleRex`) for as long as the sample is in it, so its content starts fresh at each
   launch and each time it is added.
 - **In the app:** `Prefs.sampleComputer` (state, never a setting) says it is there;
