@@ -100,7 +100,31 @@ Sessions are what people look for, so their names are full contrast and semibold
   order is waiting (oldest first), error, working, done, idle. Machine headers here don't fold:
   a waiting agent is never hidden.
 - Tapping an agent, or Return on a focused row, opens its tab with its pane shown. Swipe gives
-  Interrupt, Enter (when waiting) and Jump.
+  Interrupt, Enter (when waiting) and Show.
+- **Enter and Interrupt act on what the row showed.** They go through the guard the watch uses
+  (`GlanceActions`; [glance.md](glance.md), Actions from the wrist), and type nothing once the
+  agent has moved on: "Not sent. The agent has moved on." Success says nothing.
+  - The buttons hold the row's report (`AgentReport`): the status record, what it asks, which
+    report of it (`updated_at`), and the run. A new report makes a new row, so a swipe left open
+    closes and never answers the next question.
+  - The run is the phone's own count. It moves with every change of state seen in the pane, by an
+    event or by an action's own status read, and
+    whenever some may have been missed: a reconnect, a gap in the events, a trip to the
+    background. So an agent that asked, was answered and works again is another run, though its
+    record reads the same. A working agent's words may change; its record and run may not.
+  - The report is compared at the tap, after the status read and right before the write
+    (`AgentRowGuard.refusal`).
+  - Only the computer's live connection is used, never a short one, and only once every agent's
+    state has been read on it. A pane on screen, the active one or another
+    split, types through its stream, and gets nothing without it or while it catches up.
+  - What stays open: Rex reads the status and writes in two calls. A question that changes
+    between them, and whose event hasn't reached the phone, gets the key. A server without
+    `updated_at` tells the same words asked twice apart only by what the phone saw.
+  - In a test launch (`-autoOpen <label>`) they type only into that session's panes, wherever a
+    pane is by then.
+- **Interrupt** stops what the agent does and keeps it open: Esc, or Ctrl-C for aider and
+  programs the app doesn't know (glance.md has why). OpenCode and Amp want Esc twice while they
+  work, so their row offers only Show then. So does a program that reports no record id.
 - `cmd+.` (`client.sidebar.activity.toggle`) toggles the mode, as on the Mac: it shows the sidebar in Agents mode, or returns to Sessions when Agents is already
   showing. Jump to Waiting has its own action, `client.agents.jump_to_waiting` (`alt+cmd+.` by
   default), besides the waiting pill and the VoiceOver magic tap.

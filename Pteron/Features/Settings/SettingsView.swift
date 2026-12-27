@@ -353,19 +353,28 @@ struct AddServerView: View {
     }
 }
 
-/// Every theme as a swatch, the mode's own themes first.
+/// Every theme as a swatch: the ones the user added, then the mode's own themes. Add Theme takes a
+/// Ghostty or iTerm theme, from a file or the clipboard, and selects it for this mode.
 struct ThemePicker: View {
+    @Environment(Prefs.self) private var prefs
     let title: String
     @Binding var selection: String
     /// Picking for Dark Mode: dark themes come first.
     let dark: Bool
     let theme: TermTheme
+    @State private var choosing = false
+    /// The task that reads the file or the pasted text, so leaving the page ends it.
+    @State private var reading: Task<Void, Never>?
+    @State private var problem: String?
+    @State private var renaming: TermTheme?
+    @State private var newName = ""
 
     var body: some View {
         let own = ThemeStore.all.filter { $0.isDark == dark }
         let other = ThemeStore.all.filter { $0.isDark != dark }
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                if !prefs.ownThemes.isEmpty { group("Yours", prefs.ownThemes) }
                 group(dark ? "Dark" : "Light", own)
                 group(dark ? "Light" : "Dark", other)
             }
@@ -375,6 +384,70 @@ struct ThemePicker: View {
         .foregroundStyle(theme.fg)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button { choosing = true } label: { Label("Choose File…", systemImage: "folder") }
+                    // The system's own Paste: nothing is read, and iOS asks nothing, before the tap.
+                    PasteButton(payloadType: String.self) { texts in
+                        let text = texts.first ?? ""
+                        read(fromFile: false) { try ThemeImport.parse(pasted: text) }
+                    }
+                } label: {
+                    Label("Add Theme", systemImage: "plus")
+                }
+                .disabled(reading != nil)
+            }
+        }
+        // Ghostty's theme files have no extension, so any file can be chosen.
+        .fileImporter(isPresented: $choosing, allowedContentTypes: [.data]) { result in
+            switch result {
+            case .success(let url): read(fromFile: true) { try ThemeImport.parse(ThemeImport.read(url), fileName: url.lastPathComponent) }
+            case .failure: problem = Self.message(.notRead, fromFile: true)
+            }
+        }
+        .alert("Can't Add Theme", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } }),
+               presenting: problem) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { Text($0) }
+        .selectsName(whileRenaming: renaming != nil)
+        .alert("Rename Theme", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }),
+               presenting: renaming) { t in
+            TextField("Name", text: $newName)
+            Button("Cancel", role: .cancel) {}
+            Button("Rename") { prefs.renameTheme(t.id, newName) }
+        }
+        .onDisappear {
+            reading?.cancel()
+            reading = nil
+        }
+    }
+
+    /// Reads a theme off the main thread and adds it.
+    private func read(fromFile: Bool, _ parse: @escaping @Sendable () throws -> TermTheme) {
+        reading?.cancel()
+        reading = Task {
+            let result = await Task.detached(priority: .userInitiated) { Result { try parse() } }.value
+            // The page was left meanwhile: no theme changes later.
+            guard !Task.isCancelled else { return }
+            reading = nil
+            do {
+                let new = try result.get()
+                try prefs.addTheme(new)
+                selection = new.id
+            } catch {
+                problem = Self.message(error as? ThemeImport.Failure ?? .notATheme, fromFile: fromFile)
+            }
+        }
+    }
+
+    static func message(_ failure: ThemeImport.Failure, fromFile: Bool) -> String {
+        switch failure {
+        case .notATheme: "That \(fromFile ? "file" : "text") isn't a Ghostty or iTerm theme."
+        case .unreadable: "That theme's text can't be read on its background."
+        case .full: "You have \(Prefs.ownThemesLimit) themes of your own. Delete one, then try again."
+        case .notRead: "Couldn't read that file. Try again."
+        }
     }
 
     private func group(_ name: String, _ themes: [TermTheme]) -> some View {
@@ -383,7 +456,21 @@ struct ThemePicker: View {
                 .padding(.leading, 4)
                 .accessibilityAddTraits(.isHeader)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 12)], spacing: 12) {
-                ForEach(themes) { swatch($0) }
+                ForEach(themes) { t in
+                    if t.isOwn {
+                        swatch(t).contextMenu {
+                            Button {
+                                newName = t.name
+                                renaming = t
+                            } label: { Label("Rename…", systemImage: "pencil") }
+                            Button(role: .destructive) { prefs.deleteTheme(t.id) } label: {
+                                Label("Delete Theme", systemImage: "trash")
+                            }
+                        }
+                    } else {
+                        swatch(t)
+                    }
+                }
             }
         }
     }
@@ -395,7 +482,7 @@ struct ThemePicker: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 0) {
                         Text("~ ").foregroundStyle(t.ansiColor(2))
-                        Text("git ").foregroundStyle(t.fg)
+                        Text("git ").foregroundStyle(Color(hex: t.foreground))
                         Text("status").foregroundStyle(t.ansiColor(4))
                     }
                     HStack(spacing: 3) {

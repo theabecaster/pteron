@@ -284,7 +284,7 @@ struct GoToPanel: View {
             Button("Cancel") { session.dismiss() }
                 .buttonStyle(.bordered)
             if showsConfirm(p) {
-                Button(p.confirm ?? "OK") { session.confirm() }
+                Button { session.confirm() } label: { Text(p.confirm ?? "OK").onAccent(theme) }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
             }

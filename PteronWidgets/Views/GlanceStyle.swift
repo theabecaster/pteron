@@ -21,6 +21,10 @@ struct GlanceStyle {
     var fg: Color { fullColor ? colors.fg : .primary }
     var secondary: Color { fullColor ? colors.secondary : .primary.opacity(0.7) }
     var tertiary: Color { fullColor ? colors.tertiary : .primary.opacity(0.6) }
+    /// What an agent says: a little under full strength, unless the theme's text needs all it has.
+    var message: Color { fg.opacity(fullColor && needsAll ? 1 : GlancePalette.Mix.message) }
+    /// The theme's text has no contrast to spare, as on a background halfway between black and white.
+    private var needsAll: Bool { colors.palette.textContrast.secondary == 1 }
     var tile: Color { fullColor ? colors.sidebar : .primary.opacity(0.12) }
     /// Behind a ring's badge.
     var ground: Color { fullColor ? colors.sidebar : .black }
@@ -49,8 +53,9 @@ struct GlanceStyle {
     /// The faint wash at the top of the canvas: the most urgent state's color while someone
     /// waits, fails or works, else the theme's accent. Still, and only in full color.
     func wash(_ digest: GlanceDigest) -> Color {
-        (digest.glow.map(colors.state) ?? colors.accent).opacity(colors.palette.isDark ? 0.16 : 0.1)
+        (digest.glow.map(colors.state) ?? colors.accent).opacity(washStrength)
     }
+    var washStrength: Double { needsAll ? 0 : GlancePalette.Mix.glow(dark: colors.palette.isDark) }
 
     static let markOpen = "mark.open"
 }

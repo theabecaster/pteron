@@ -9,6 +9,8 @@ import Foundation
 final class SamplePane {
     let id: String
     private weak var world: SampleWorld?
+    /// The folder its program was started in.
+    private let started: String
     private var make: (() -> SampleProgram)?
     private var made: SampleProgram?
     private var drawn: SampleScreen?
@@ -31,9 +33,10 @@ final class SamplePane {
     /// A tick every tenth of a second at most (`SampleWorld.timeScale` shortens it in tests).
     static let tickInterval = 0.1
 
-    init(id: String, world: SampleWorld, program: @escaping () -> SampleProgram) {
+    init(id: String, world: SampleWorld, cwd: String, program: @escaping () -> SampleProgram) {
         self.id = id
         self.world = world
+        started = cwd
         make = program
     }
 
@@ -66,6 +69,8 @@ final class SamplePane {
     var title: String { program.title }
     var process: String { program.process }
     var status: SampleStatus? { program.status }
+    /// The folder the program is in now, as a `~` path: a shell moves with `cd`.
+    var cwd: String { (program as? SampleShell)?.cwd ?? started }
 
     // MARK: Input
 

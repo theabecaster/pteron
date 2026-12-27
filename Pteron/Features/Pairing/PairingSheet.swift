@@ -534,7 +534,7 @@ private struct PairingCard<Actions: View, Header: View>: View {
                 case .symbol(let name):
                     Image(systemName: name)
                         .font(.system(size: 34))
-                        .foregroundStyle(theme.fg.opacity(0.85))
+                        .foregroundStyle(theme.text(0.85))
                 case .glitch(let name):
                     GlitchGlyph(symbol: name, theme: theme, size: 34)
                 case .spinner:

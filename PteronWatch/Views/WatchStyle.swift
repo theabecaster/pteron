@@ -13,15 +13,16 @@ struct WatchStyle {
 
     init(_ palette: GlancePalette) {
         colors = GlanceColors(palette)
+        secondaryOpacity = colors.watchSecondary
     }
 
     var fg: Color { colors.fg }
-    /// The app's secondary text is the foreground at 55%; on the watch's small type that reads
-    /// under 4.5:1, so the watch's is stronger.
-    var secondary: Color { colors.fg.opacity(Self.secondaryOpacity) }
-    static let secondaryOpacity = 0.72
+    /// The app's secondary text is worked out on the theme's background, which the watch doesn't
+    /// draw, so the watch's is stronger: 72% of the foreground, and more where a theme needs it.
+    var secondary: Color { colors.fg.opacity(secondaryOpacity) }
+    private let secondaryOpacity: Double
     /// A row's platter.
-    var platter: Color { colors.sidebar.opacity(0.9) }
+    var platter: Color { colors.sidebar.opacity(GlanceColors.watchPlatter) }
     var waiting: Color { colors.blocked }
 
     func state(_ urgency: GlanceDigest.Urgency) -> Color { colors.state(urgency) }

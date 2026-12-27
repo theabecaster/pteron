@@ -159,6 +159,9 @@ final class GhosttyCore: @unchecked Sendable {
     /// Set when the user changed the selection, so the next frame shows it even during a render
     /// hold (GhosttyCore+Selection.swift). Any thread.
     let selectionDirty = Atomic<Bool>(false)
+    /// Counts the user's changes of the selection, so work done off the main thread can tell
+    /// whether it is still the one it read.
+    let selectionSerial = Atomic<Int>(0)
     /// Set when the user acted on find (a needle, a step, open, close), so the next frame shows
     /// it even during a render hold, as a selection does (GhosttyCore+Find.swift). Any thread.
     let findDirty = Atomic<Bool>(false)

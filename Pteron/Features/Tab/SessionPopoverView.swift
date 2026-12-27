@@ -180,7 +180,7 @@ struct SessionPopoverView: View {
                     .foregroundStyle(theme.accent)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
-                    .background(Capsule().fill(theme.accent.opacity(0.15)))
+                    .background(Capsule().fill(theme.chrome.pill(theme.accent, 0.15)))
                     .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
@@ -219,7 +219,7 @@ struct SessionPopoverView: View {
                     .foregroundStyle(theme.chrome.blocked)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
-                    .background(Capsule().fill(theme.chrome.blocked.opacity(0.18)))
+                    .background(Capsule().fill(theme.chrome.pill(theme.chrome.blocked, 0.18)))
                     .accessibilityHidden(true)
                 }
             }

@@ -49,6 +49,28 @@ public struct GlanceColors: Sendable {
     }
 }
 
+/// The watch app draws a dark theme's colors on grounds of its own.
+public extension GlanceColors {
+    /// A row's platter: the sidebar's opacity over black.
+    static let watchPlatter = 0.9
+
+    /// What the watch draws text on: black, a row's platter and the top of the brand's ground.
+    var watchGrounds: [TextContrast.RGB] {
+        let side = sidebar.resolve(in: EnvironmentValues()), black: TextContrast.RGB = (0, 0, 0)
+        let platter = TextContrast.over((Double(side.red), Double(side.green), Double(side.blue)), black, Self.watchPlatter)
+        return [black, platter, GlancePalette.rgb(GlanceGlide.deepHex)]
+    }
+
+    /// The foreground's opacity for the watch's secondary text: 72%, or the least above it that
+    /// reads on every one of its grounds.
+    var watchSecondary: Double {
+        let grounds = watchGrounds, text = GlancePalette.rgb(palette.fg)
+        return stride(from: 0.72, to: 1, by: 0.02).first { opacity in
+            grounds.allSatisfy { TextContrast.ratio(TextContrast.over(text, $0, opacity), $0) >= TextContrast.minimum }
+        } ?? 1
+    }
+}
+
 public extension Color {
     /// `#rgb` or `#rrggbb` in sRGB.
     init(glanceHex hex: String) {

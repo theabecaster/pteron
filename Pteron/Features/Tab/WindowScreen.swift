@@ -209,6 +209,9 @@ struct WindowScreen: View {
         .onReceive(NotificationCenter.default.publisher(for: PadHold.ended)) { _ in
             if keyboardUp != liveKeyboard.up { keyboardUp = liveKeyboard.up }
         }
+        .onChange(of: ScreenAwake.Panes(tab: Selection(serverID: server.id, sessionID: sessionID, windowID: windowID),
+                                        blocks: window.map { visiblePanes($0, p) } ?? []),
+                  initial: true) { _, panes in model.awake.panes = panes }
         .onChange(of: bookFits, initial: true) { _, fits in onBookFits(fits) }
         .onChange(of: window.flatMap { activeBlock($0) }, initial: true) { _, b in noteTiled(b) }
         // The server's view put the raised float in front: its order holds from here.
@@ -410,6 +413,12 @@ struct WindowScreen: View {
         zoomedHere || (p.map(\.canZoom) ?? splitsFit(w))
     }
 
+    /// The panes of this tab in view, as it is laid out now.
+    private func visiblePanes(_ w: WindowInfo, _ p: TabPresentation?) -> Set<String> {
+        if let p { return VisiblePanes.inTab(w, p) }
+        return activeBlock(w).map { VisiblePanes.inTab(w, active: $0, single: !useSplits(w)) } ?? []
+    }
+
     private func activeBlock(_ w: WindowInfo) -> String? { ActivePane.of(w, phone: model.focusedPane[w.id]) }
 
     /// Shows pane `id` with a slide in the direction of travel.
@@ -460,6 +469,8 @@ struct WindowScreen: View {
         guard let w = window, canZoom(w) else { Haptic.bump(); return }
         let st = PhoneState.shared
         Haptic.zoom()
+        // Unzooming brings other panes into view.
+        model.awake.chose()
         withAnimation(.snappy(duration: 0.25)) {
             if st.zoomed.contains(windowID) {
                 st.zoomed.remove(windowID)
@@ -470,30 +481,28 @@ struct WindowScreen: View {
         }
     }
 
-    /// Splits `anchor` (default: the active pane), then shows the new pane.
+    /// Splits `anchor` (default: the active pane), then shows the new pane, unless the person went
+    /// to another tab or pane meanwhile.
     private func split(vertical: Bool, before: Bool = false, anchor a: String? = nil) {
         guard let w = window, let anchor = a ?? activeBlock(w) else { return }
-        let existing = Set(w.orderedBlockIDs)
         let server = server, sid = sessionID, wid = windowID
+        let shown = model.selection, active = activeBlock(w)
+        let stayed: @MainActor () -> Bool = { model.selection == shown && window.flatMap { activeBlock($0) } == active }
         Haptic.tap()
         Task {
-            await server.split(sid, anchor: anchor, vertical: vertical, before: before)
-            guard let new = await Poll.until({ server.views[sid]?.window(wid)?.orderedBlockIDs.first { !existing.contains($0) } }),
-                  let w = window else { return }
+            guard let new = await server.split(sid, anchor: anchor, vertical: vertical, before: before, focus: stayed),
+                  let w = await Poll.until({ server.views[sid]?.window(wid).flatMap { $0.block(new) == nil ? nil : $0 } }),
+                  stayed() else { return }
             pick(w, new, forward: true)
         }
     }
 
-    /// Opens a tab in this session and shows it once it exists.
+    /// Opens a tab in this session and shows it once it exists (`AppModel.newTab`).
     private func newTab() {
-        let before = Set(view?.windows.map(\.id) ?? [])
-        let server = server, sid = sessionID, open = onOpen
+        let model = model, server = server, sid = sessionID, open = onOpen, pane = window.flatMap { activeBlock($0) }
         Haptic.tap()
         Task {
-            await server.newWindow(sid)
-            if let wid = await Poll.until({ server.views[sid]?.windows.first { !before.contains($0.id) }?.id }) {
-                open(Selection(serverID: server.id, sessionID: sid, windowID: wid))
-            }
+            if let sel = await model.newTab(server, session: sid, from: pane) { open(sel) }
         }
     }
 
@@ -1069,9 +1078,9 @@ struct WindowScreen: View {
         let block = w.flatMap { activeBlock($0) }
         // The panes on screen and the panes the dots page through, as the title bar has them.
         var visible: Set<String> = [], dots: [String] = []
-        if let w, let block {
+        if let w, block != nil {
             let single = p == nil && !useSplits(w)
-            visible = p.map { VisiblePanes.inTab(w, $0) } ?? VisiblePanes.inTab(w, active: block, single: single)
+            visible = visiblePanes(w, p)
             dots = (p.map(\.pageIDs) ?? (single ? w.pageBlockIDs : nil)) ?? []
         }
         let actions = StripActions(
@@ -1127,7 +1136,7 @@ struct WindowScreen: View {
             }
             if let w, let b = activeBlock(w) {
                 let single = p == nil && !useSplits(w)
-                let visible = p.map { VisiblePanes.inTab(w, $0) } ?? VisiblePanes.inTab(w, active: b, single: single)
+                let visible = visiblePanes(w, p)
                 // One pane at a time: the dots say which, of the tab's panes on screen or a swipe away.
                 let dots = p.map(\.pageIDs) ?? (single ? w.pageBlockIDs : nil)
                 WaitingPill(visible: visible, theme: theme, height: height, onJump: jump)
@@ -1593,6 +1602,7 @@ struct PaneDots: View {
 
 /// Every tab on the server as cards with a live text preview, like Safari's tab overview.
 struct TabOverview: View {
+    @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var scheme
     @Environment(Prefs.self) private var prefs
     @Environment(\.dismiss) private var dismiss
@@ -1654,13 +1664,9 @@ struct TabOverview: View {
     /// Opens a tab in that session and goes straight to it.
     private func newTab(in sid: String) {
         Haptic.tap()
-        let before = Set(server.views[sid]?.windows.map(\.id) ?? [])
-        let server = server, open = onOpen
+        let model = model, server = server, open = onOpen
         Task {
-            await server.newWindow(sid)
-            if let wid = await Poll.until({ server.views[sid]?.windows.first { !before.contains($0.id) }?.id }) {
-                open(Selection(serverID: server.id, sessionID: sid, windowID: wid))
-            }
+            if let sel = await model.newTab(server, session: sid) { open(sel) }
         }
     }
 }
@@ -1707,7 +1713,7 @@ struct TabCard: View {
             VStack(spacing: 0) {
                 Text(preview ?? " ")
                     .font(.system(size: 7, design: .monospaced))
-                    .foregroundStyle(theme.fg.opacity(0.85))
+                    .foregroundStyle(theme.text(0.85))
                     .lineLimit(18)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                     .padding(6)

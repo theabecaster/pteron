@@ -162,6 +162,12 @@ final class FakeLink: StreamLink {
         waiting.removeFirst().1.resume()
     }
 
+    /// Fails the oldest held call.
+    func fail(_ error: Error) {
+        guard !waiting.isEmpty else { return XCTFail("no call is waiting") }
+        waiting.removeFirst().1.resume(throwing: error)
+    }
+
     var waitingCount: Int { waiting.count }
     func count(_ method: String) -> Int { calls.filter { $0.method == method }.count }
     var methods: [String] { calls.map(\.method) }

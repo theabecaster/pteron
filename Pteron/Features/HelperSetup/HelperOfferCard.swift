@@ -30,7 +30,7 @@ struct HelperOfferCard: View {
         SetupCard(theme: theme) {
             Image(systemName: "bell.badge")
                 .font(.system(size: 34))
-                .foregroundStyle(theme.fg.opacity(0.85))
+                .foregroundStyle(theme.text(0.85))
                 .frame(width: 56, height: 44)
                 .padding(.bottom, 14)
                 .accessibilityHidden(true)

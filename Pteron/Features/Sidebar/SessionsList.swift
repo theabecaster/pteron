@@ -129,7 +129,7 @@ struct SessionsList: View {
                     SwipeAction(title: "New Session", symbol: "plus", tint: theme.accent) { actions.newSession(server) },
                 ], trailing: server.offersReconnect ? [
                     SwipeAction(title: "Reconnect", symbol: "arrow.clockwise", tint: theme.chrome.working) { server.reconnect() },
-                ] : [], fullLeading: true, state: swipe))
+                ] : [], fullLeading: true, state: swipe, ink: theme.onTint))
         case .session(let id, let sid):
             if let entry = server.sessions.first(where: { $0.id == sid }) {
                 let target = SidebarActions.Target(server: server, sessionID: sid, label: entry.label)
@@ -147,14 +147,14 @@ struct SessionsList: View {
                     .modifier(SidebarStackRow(theme: theme))
                     .modifier(SidebarSwipe(id: row.id, leading: [
                         SwipeAction(title: "New Tab", symbol: "plus.square", tint: theme.accent) {
-                            Task { await server.newWindow(sid) }
+                            model.addTab(server, session: sid)
                         },
                     ], trailing: [
                         SwipeAction(title: "Close", symbol: "xmark", tint: theme.chrome.error) { actions.closing = target },
                         SwipeAction(title: "Rename", symbol: "pencil", tint: theme.chrome.secondary) {
                             actions.rename(target, current: entry.label)
                         },
-                    ], fullLeading: true, state: swipe))
+                    ], fullLeading: true, state: swipe, ink: theme.onTint))
             }
         case .tab(_, let sid, let wid):
             if let w = server.views[sid]?.window(wid) {
@@ -177,7 +177,7 @@ struct SessionsList: View {
                         SwipeAction(title: "Rename", symbol: "pencil", tint: theme.chrome.secondary) {
                             actions.rename(target, current: w.label)
                         },
-                    ], state: swipe))
+                    ], state: swipe, ink: theme.onTint))
             }
         case .empty:
             NoSessionsRow(server: server, theme: theme, actions: actions)
@@ -478,7 +478,7 @@ struct SidebarDialogs: ViewModifier {
                                 titleVisibility: .visible, presenting: actions.closingOthers) { c in
                 Button(c.tabs.count == 1 ? "Close Other Tab" : "Close Other Tabs", role: .destructive) {
                     let server = c.target.server, sid = c.target.sessionID
-                    Task { for tab in c.tabs { await server.closeWindow(sid, tab) } }
+                    Task { await server.closeWindows(sid, c.tabs) }
                     actions.closingOthers = nil
                 }
                 Button("Cancel", role: .cancel) { actions.closingOthers = nil }
@@ -551,6 +551,7 @@ struct SessionRow: View, Equatable {
     let theme: TermTheme
     let actions: SidebarActions
     @Environment(Prefs.self) private var prefs
+    @Environment(AppModel.self) private var model
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.server === b.server && a.session == b.session && a.collapsed == b.collapsed && a.topGap == b.topGap
@@ -561,12 +562,12 @@ struct SessionRow: View, Equatable {
     var body: some View {
         let server = server, s = session, actions = actions
         let target = SidebarActions.Target(server: server, sessionID: s.id, label: s.label)
-        let newTab = { Task { await server.newWindow(s.id) } }
+        let newTab = { model.addTab(server, session: s.id) }
         SessionHeader(server: server, session: s, windows: windows, collapsed: collapsed, theme: theme,
                       toggle: { toggleFold(SidebarCollapse.session(server.id, s.id), prefs) },
-                      newTab: { _ = newTab() })
+                      newTab: newTab)
             .contextMenu {
-                Button { _ = newTab() } label: { Label("New Tab", systemImage: "plus.square") }
+                Button(action: newTab) { Label("New Tab", systemImage: "plus.square") }
                 Button { actions.rename(target, current: s.label) } label: { Label("Rename Session…", systemImage: "pencil") }
                 Button(role: .destructive) { actions.closing = target } label: { Label("Close Session", systemImage: "xmark") }
             }
@@ -611,7 +612,7 @@ struct TabRow: View, Equatable {
             actions.onSelect(Selection(serverID: server.id, sessionID: sid, windowID: w.id))
         }
         Button(action: open) {
-            TabRowLabel(server: server, window: w, textColor: selected ? theme.fg : theme.fg.opacity(0.8),
+            TabRowLabel(server: server, window: w, textColor: selected ? theme.fg : theme.text(0.8),
                         minHeight: 36, theme: theme)
                 .padding(.vertical, 2)
                 .padding(.leading, SidebarMetrics.tabLeading)
@@ -627,7 +628,9 @@ struct TabRow: View, Equatable {
         }
         .contextMenu {
             Button(action: rename) { Label("Rename Tab…", systemImage: "pencil") }
-            Button { Task { await server.newWindow(sid) } } label: { Label("New Tab", systemImage: "plus.square") }
+            Button {
+                model.addTab(server, session: sid, from: ActivePane.of(w, phone: model.focusedPane[w.id]))
+            } label: { Label("New Tab", systemImage: "plus.square") }
             TabRowMoveMenu(server: server, sessionID: sid, windowID: w.id)
             Button(role: .destructive, action: close) { Label("Close Tab", systemImage: "xmark") }
         }
@@ -670,7 +673,7 @@ struct NoSessionsRow: View {
                     .lineLimit(1)
                     .fixedSize()
                     .padding(.horizontal, 10).padding(.vertical, 4)
-                    .background(Capsule().fill(theme.accent.opacity(0.16)))
+                    .background(Capsule().fill(theme.chrome.pill(theme.accent, 0.16)))
                     .foregroundStyle(theme.accent)
                     .frame(minHeight: 36)
                     .contentShape(Rectangle())

@@ -41,6 +41,8 @@ struct MetaTable {
         get { server.metaBox(id).value }
         nonmutating set {
             let box = server.metaBox(id)
+            // Also for metadata that reads the same: the agent may have changed state and back.
+            server.reports.set(id, AgentReport(newValue, run: server.run(id)))
             guard box.value != newValue else { return }
             let old = box.value
             box.value = newValue
@@ -48,7 +50,7 @@ struct MetaTable {
             server.typingAids.metaChanged(id, from: old, to: newValue)
             // A reason alone counts too: a permission that becomes a question reaches the pickers.
             if old?.agentKind != newValue?.agentKind || old?.topStatus?.state != newValue?.topStatus?.state
-                || old?.waitingWhy != newValue?.waitingWhy {
+                || old?.waitingWhy != newValue?.waitingWhy || old?.exited != newValue?.exited {
                 server.agentsMayHaveChanged()
             }
         }
@@ -71,6 +73,8 @@ struct AgentKey: Equatable, Identifiable {
     var state: String?
     /// What it waits for while blocked (`BlockMeta.waitingWhy`): "permission", "question", "auth".
     var why: String? = nil
+    /// The pane's program has exited (`BlockMeta.exited`); the agent's last state may still stand.
+    var exited = false
 }
 
 /// A computer from a server's host list that isn't saved in the app, for the sidebar.
@@ -236,7 +240,7 @@ final class ServerConnection: Identifiable {
     /// such a pane asks for that read (`rereadStatuses`). Emptied when a connection starts, is
     /// made or drops; a sync drops the panes that are gone. A read that fails later, while the
     /// states are loaded, adds nothing: the pane was read on this connection and events keep
-    /// it. Observed; only the pickers read it.
+    /// it. Observed; only the pickers and `AwakeWatcher` read it.
     private(set) var unreadStates: Set<String> = []
     /// Panes of `unreadStates` whose statuses were read, taken out of it together with the
     /// `agentKeys` that holds them, so a picker never shows a pane's old key as new.
@@ -262,6 +266,21 @@ final class ServerConnection: Identifiable {
     /// How often each pane's records were heard or read, so an action can tell that they changed
     /// and changed back (`LiveActionChannel`).
     @ObservationIgnored private(set) var statusNews: [String: Int] = [:]
+    /// What each agent's row reports now, for its swipe's buttons (`AgentReport`). Its own table,
+    /// written in the same turn as `meta`: the Agents list reads it for every row, and a title or
+    /// a progress line writes nothing here.
+    @ObservationIgnored let reports = BlockBoxTable<AgentReport>()
+    /// Each pane's last change of state, as a number no pane had before (`AgentReport.Run`), so one
+    /// that was forgotten (`forgetGonePanes`) and comes back never repeats a run.
+    @ObservationIgnored private var stateChanges: [String: Int] = [:]
+    @ObservationIgnored private var stateChangeCount = 0
+    /// Which close the Undo notice may bring back, and the notice while it is up.
+    @ObservationIgnored private var closeUndo = CloseUndo()
+    @ObservationIgnored private var undoNotice: Notice.PlainID?
+    /// The notice's button. Set by `AppModel`, which shows what comes back.
+    @ObservationIgnored var undoAsked: (@MainActor (ServerConnection, CloseUndo.Token) -> Void)?
+    /// The connection each session was last attached on.
+    @ObservationIgnored private var attachedOn: [String: Int] = [:]
     /// Counts what makes the agent states stale, so a sync that began before the latest one
     /// doesn't call them current.
     @ObservationIgnored private var agentsStale = 0
@@ -500,7 +519,7 @@ final class ServerConnection: Identifiable {
                     let m = metaBoxes[b.id]?.value ?? BlockMeta()
                     guard m.agentKind != nil || m.topStatus != nil else { continue }
                     keys.append(AgentKey(sessionID: s.id, windowID: w.id, blockID: b.id, kind: m.agentKind,
-                                         state: m.topStatus?.state, why: m.waitingWhy))
+                                         state: m.topStatus?.state, why: m.waitingWhy, exited: m.exited))
                 }
             }
         }
@@ -510,6 +529,43 @@ final class ServerConnection: Identifiable {
     /// A block's newest metadata, buffered or applied, without making it a box.
     func currentMeta(_ id: String) -> BlockMeta? {
         pendingMeta[id] ?? metaBoxes[id]?.value
+    }
+
+    fileprivate func run(_ id: String) -> AgentReport.Run {
+        AgentReport.Run(seen: stateChanges[id] ?? stateChanged(id), missed: agentsStale)
+    }
+
+    @discardableResult
+    private func stateChanged(_ id: String) -> Int {
+        stateChangeCount += 1
+        stateChanges[id] = stateChangeCount
+        return stateChangeCount
+    }
+
+    /// The pane's report as last heard, which its row may not show yet.
+    func newestReport(_ id: String) -> AgentReport? { AgentReport(currentMeta(id), run: run(id)) }
+
+    /// A change of the pane's states may have been missed: what its row offered no longer stands.
+    func stateMayHaveChanged(_ id: String) {
+        stateChanged(id)
+        reports.set(id, AgentReport(metaBoxes[id]?.value, run: run(id)))
+    }
+
+    /// An action read the pane's records. A state or a question other than the one last heard is a
+    /// change like any the events bring, also when the pane is back as it was before they come.
+    func actionRead(_ id: String, _ statuses: [String: ProgramStatus]) {
+        let known = GlanceSource.current(currentMeta(id)), now = GlanceActions.current(statuses)
+        guard known?.record != now?.record || known?.state != now?.state
+                || (now?.state == ActionGuard.waiting && known?.fingerprint != now?.fingerprint) else { return }
+        stateMayHaveChanged(id)
+    }
+
+    /// After a full read: lets go of what is kept for rows of panes that no session holds any more.
+    private func forgetGonePanes() {
+        let held = Set(views.values.flatMap { $0.windows.flatMap(\.allBlocks).map(\.id) })
+        reports.removeAll { !held.contains($0) }
+        stateChanges = stateChanges.filter { held.contains($0.key) }
+        attachedOn = attachedOn.filter { views[$0.key] != nil }
     }
 
     fileprivate func metaBox(_ id: String) -> BlockMetaBox {
@@ -587,11 +643,14 @@ final class ServerConnection: Identifiable {
     /// Turns the socket's state into the phase on screen. Called for every attempt, so it must stay
     /// cheap and must not change `phase` unless the screen should change.
     private func controlChanged(_ st: RexControl.State) {
+        // The closes a server can undo are one connection's.
+        retireUndo()
         // A connection that starts, is made or drops: the states known are from before it.
         statesWentStale()
         switch st {
         case .connected:
             connectionSerial += 1
+            agentsWentStale()
             // Nothing reads the bars back, and reports from before may be stale.
             resetProgress()
             resetPorts()
@@ -1082,6 +1141,7 @@ final class ServerConnection: Identifiable {
     func agentsWentStale() {
         agentsStale += 1
         agentsCurrent = false
+        for id in reports.ids { reports.set(id, AgentReport(metaBoxes[id]?.value, run: run(id))) }
     }
 
     /// Every agent's state has been read. `agentKeys` is brought up to date now, not a turn
@@ -1163,6 +1223,7 @@ final class ServerConnection: Identifiable {
             if fresh.count < list.count { readFailed = true }
             let live = Set(fresh.values.flatMap { $0.windows.flatMap(\.allBlocks).map(\.id) })
             paneNames.removeAll { !live.contains($0) }
+            forgetGonePanes()
             if !unreadStates.isSubset(of: live) { unreadStates.formIntersection(live) }
             // A sync means events may have been missed, a bar's removal among them: bars with
             // no report since the sync began go. A bar reported during the sync is live and stays.
@@ -1199,7 +1260,9 @@ final class ServerConnection: Identifiable {
     }
 
     private func fetchView(_ sessionID: String) async -> SessionView? {
+        let serial = connectionSerial
         guard let r = try? await control.call("session.attach", ["session_id": sessionID]), let v = r.obj("view") else { return nil }
+        attachedOn[sessionID] = serial
         return SessionView(v)
     }
 
@@ -1306,6 +1369,7 @@ final class ServerConnection: Identifiable {
     /// A pane's records were heard or read.
     func statusesChanged(_ bid: String, from before: BlockMeta, to m: BlockMeta) {
         statusNews[bid, default: 0] += 1
+        if before.statuses.mapValues(\.state) != m.statuses.mapValues(\.state) { stateChanged(bid) }
         let top = GlanceSource.current(m)
         if top?.state == ActionGuard.waiting, top != GlanceSource.current(before) { waitReported?() }
     }
@@ -1329,11 +1393,12 @@ final class ServerConnection: Identifiable {
         }
     }
 
-    private func readProcess(_ sid: String, _ bid: String, creator: String) async -> (name: String?, pid: Int?)? {
-        guard BlockCall.isShell(creator: creator) else { return (nil, nil) }
+    private func readProcess(_ sid: String, _ bid: String, creator: String) async -> (name: String?, pid: Int?, exited: Bool)? {
+        guard BlockCall.isShell(creator: creator) else { return (nil, nil, false) }
         guard let r = try? await control.blockCall("com.superlogical.terminal.process", session: sid, block: bid) else { return nil }
         let fg = r.obj("foreground")
-        return (fg.map(ProcessNames.label), fg?.int("pid"))
+        // Null while the program runs.
+        return (fg.map(ProcessNames.label), fg?.int("pid"), r.obj("last_exit") != nil)
     }
 
     /// One of a block's three reads.
@@ -1349,7 +1414,7 @@ final class ServerConnection: Identifiable {
     private struct MetaAnswer {
         var statuses: BlockMeta?
         var title: String??
-        var process: (name: String?, pid: Int?)?
+        var process: (name: String?, pid: Int?, exited: Bool)?
         var left = 3
     }
 
@@ -1444,6 +1509,8 @@ final class ServerConnection: Identifiable {
             cur.foreground = fg.name
             cur.foregroundPID = fg.pid
         }
+        // It exited while no connection was there to say so (`child_exited`).
+        if a.process?.exited == true { cur.exited = true }
         guard !touchedBlocks.contains(bid) else {
             // An event during the sync: the statuses of this answer are not applied. What the
             // event left on its way to the screen stays on its way (`flush`).
@@ -1499,21 +1566,35 @@ final class ServerConnection: Identifiable {
         return id
     }
 
-    func newWindow(_ sid: String, label: String? = nil) async {
-        var p: JSONObject = ["session_id": sid, "layout": ["block": ["flavor": "com.superlogical.terminal.shell"]], "focus": true]
+    /// The new tab starts in the folder of `pane`, by default the session's current one. The pane
+    /// is settled before the wait for its folder, so moving on meanwhile changes nothing. `focus`
+    /// is asked after that wait: false makes the tab without making it the active one. Returns
+    /// the new tab's id.
+    @discardableResult
+    func newWindow(_ sid: String, label: String? = nil, from pane: String? = nil,
+                   focus: @MainActor () -> Bool = { true }) async -> String? {
+        var folder: String?
+        if let pane = pane ?? currentPane(in: sid) { folder = await self.folder(of: pane, in: sid) }
+        var p: JSONObject = ["session_id": sid, "layout": PaneFolder.shell(in: folder), "focus": focus()]
         if let label, !label.isEmpty { p["window_label"] = label }
-        await act("open a tab", session: sid) { try await self.control.call("session.new_window", p) }
+        let made = await act("open a tab", session: sid) { try await self.control.call("session.new_window", p) }
+        return made?.str("window_id")
     }
 
-    /// `before`: the new pane goes left of or above the anchor (Split Pane Left and Up).
-    func split(_ sid: String, anchor: String, vertical: Bool, before: Bool = false) async {
-        await act("split the pane", session: sid) {
+    /// The new pane starts in the anchor's folder. `before`: it goes left of or above the anchor
+    /// (Split Pane Left and Up). `focus` as in `newWindow`. Returns the new pane's id.
+    @discardableResult
+    func split(_ sid: String, anchor: String, vertical: Bool, before: Bool = false,
+               focus: @MainActor () -> Bool = { true }) async -> String? {
+        let layout = PaneFolder.shell(in: await folder(of: anchor, in: sid))
+        let focused = focus()
+        let made = await act("split the pane", session: sid) {
             try await self.control.call("session.new_split", [
                 "session_id": sid, "anchor_id": anchor, "direction": vertical ? "vertical" : "horizontal",
-                "side": before ? "before" : "after", "ratio": 0.5, "focus": true,
-                "layout": ["block": ["flavor": "com.superlogical.terminal.shell"]],
+                "side": before ? "before" : "after", "ratio": 0.5, "focus": focused, "layout": layout,
             ])
         }
+        return (made?["block_ids"] as? [Any])?.first as? String
     }
 
     /// A close the person asked for, as the server takes it: from revision 20 with the field that
@@ -1524,26 +1605,82 @@ final class ServerConnection: Identifiable {
     }
 
     func closeBlock(_ sid: String, _ bid: String) async {
-        await act("close the pane", session: sid) {
+        let undo = beginClose(sid, [bid])
+        guard await act("close the pane", session: sid, {
             try await self.control.call("block.close", self.personsClose(["session_id": sid, "block_id": bid]))
-        }
+        }) != nil else { return }
+        offerUndo(undo, "Pane closed.")
     }
 
     /// True when the server closed it.
     @discardableResult
     func closeWindow(_ sid: String, _ wid: String) async -> Bool {
+        let undo = beginClose(sid, views[sid]?.window(wid)?.allBlocks.map(\.id) ?? [])
+        guard await sendClose(sid, wid) else { return false }
+        offerUndo(undo, "Tab closed.")
+        return true
+    }
+
+    /// Close Other Tabs. Several closes are several undos, so only a single one offers it.
+    func closeWindows(_ sid: String, _ ids: [String]) async {
+        if ids.count == 1 {
+            await closeWindow(sid, ids[0])
+            return
+        }
+        for wid in ids {
+            _ = beginClose(sid, [])
+            _ = await sendClose(sid, wid)
+        }
+    }
+
+    private func sendClose(_ sid: String, _ wid: String) async -> Bool {
         await act("close the tab", session: sid) {
             try await self.control.call("session.close_window", self.personsClose(["session_id": sid, "window_id": wid]))
         } != nil
     }
 
     func destroySession(_ sid: String) async {
+        let undo = beginClose(sid, views[sid]?.windows.flatMap(\.allBlocks).map(\.id) ?? [])
         // Only drop it locally once the server agrees.
         guard await act("close the session", session: nil, {
             try await self.control.call("session.destroy", self.personsClose(["session_id": sid]))
         }) != nil else { return }
         sessions.removeAll { $0.id == sid }
         views[sid] = nil
+        offerUndo(undo, "Session closed.")
+    }
+
+    /// The person's close of these panes is about to be sent: an Undo notice for an earlier one
+    /// goes now, since the server undoes only the newest. The token offers Undo for this one,
+    /// nil when the server may not keep it (`CloseUndo.keeps`).
+    func beginClose(_ sid: String, _ blocks: [String]) -> CloseUndo.Token? {
+        retireUndo()
+        let token = closeUndo.begin(blocks: Set(blocks), connection: connectionSerial)
+        return CloseUndo.keeps(attached: attachedOn[sid] == connectionSerial, panes: blocks.map(currentMeta)) ? token : nil
+    }
+
+    /// Says what closed, with Undo, while that is still the close the server would undo.
+    func offerUndo(_ token: CloseUndo.Token?, _ text: String) {
+        guard let token, canUndoClose, isNewestClose(token) else { return }
+        Notice.shared.show(text, style: .neutral, action: Notice.Action(title: "Undo") { [weak self] in
+            if let self { self.undoAsked?(self, token) }
+        })
+        undoNotice = Notice.shared.lastPlain
+    }
+
+    func isNewestClose(_ token: CloseUndo.Token) -> Bool {
+        control.state == .connected && closeUndo.isNewest(token, connection: connectionSerial)
+    }
+
+    /// The server freed a block: a close that held it can't be undone.
+    func closedBlockFreed(_ bid: String) {
+        if closeUndo.freed(bid) { retireUndo() }
+    }
+
+    private func retireUndo() {
+        closeUndo.retire()
+        if let undoNotice { Notice.shared.withdraw(undoNotice) }
+        undoNotice = nil
     }
 
     /// Whether this server can undo a close (`client.undo_close`, revision 20) now.
@@ -1553,6 +1690,7 @@ final class ServerConnection: Identifiable {
     /// session) and says where it is. Nil, after a notice, when there was nothing to reopen or
     /// the call failed.
     func undoClose() async -> (session: String, window: String?, block: String?)? {
+        retireUndo()
         do {
             let r = try await control.call("client.undo_close")
             guard let sid = r.str("session_id") else { return nil }
@@ -1598,13 +1736,6 @@ final class ServerConnection: Identifiable {
                 "session_id": sid, "direction": direction, "before_block_id": before, "after_block_id": after,
                 "ratio": min(max(ratio, 0.05), 0.95),
             ])
-        }
-    }
-
-    /// Types text into a pane. Escape sequences work: "\u{1b}" is Esc, "\r" is Enter.
-    func write(_ sid: String, _ bid: String, _ text: String) async {
-        await act("send to the pane", session: nil) {
-            try await self.paneCall("com.superlogical.terminal.write", session: sid, block: bid, args: ["data": text])
         }
     }
 

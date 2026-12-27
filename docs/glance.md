@@ -132,7 +132,9 @@ sources and fails on a line that breaks one of these:
   reload (`visibleKey`), so it adds no reload: agents that only trade states show at the next
   reload.
 - **`palette`**: the themes chosen for Dark Mode and for Light Mode, each with its own
-  `appearance`, since a dark theme can be the one chosen for Light Mode.
+  `appearance`, since a dark theme can be the one chosen for Light Mode. For a theme the user
+  added these are the interface's colors (`TermTheme.Interface`), which the app has made readable on
+  its own grounds, the widgets' and the watch's; only the terminal keeps the file's.
 - Every date is a whole second.
 
 ### When the app writes, and when the widgets redraw
@@ -347,10 +349,29 @@ counts, orders, dates and dims as they do.
 
 ### Actions from the wrist
 
-Enter and Interrupt for a waiting agent: Return (`\r`) or Control-C (`0x03`) typed into its
-pane. A question's notification on the phone has the same two actions, and they go through
-the same `GlanceActions` and the same guard: [notifications.md](notifications.md), Answering
-from a notification.
+Enter and Interrupt for a waiting agent: Return (`\r`), or the key that stops the agent and keeps
+it open, typed into its pane. A question's notification on the phone has the same two actions,
+and they go through the same `GlanceActions` and the same guard:
+[notifications.md](notifications.md), Answering from a notification. So do Enter and Interrupt on
+an agent's row in the app, which also check what the row showed and can interrupt an agent at work
+([sidebar.md](sidebar.md), Agents mode).
+
+**What Interrupt sends** is one key, picked in one place (RexKit's `AgentInterrupt`) for the watch,
+a notification and the sidebar:
+
+- Esc (`0x1b`) for Claude Code, Codex, Gemini CLI, OpenCode, Amp and Cursor. It turns the question
+  down or stops the turn. Ctrl-C is also the quit key in most of them, so one that lands late could
+  close the agent.
+- Ctrl-C (`0x03`) for aider and for any program the app doesn't know: an installer that waits at a
+  password would take Esc for a typed character.
+- Never two keys. OpenCode and Amp want Esc twice while they work, and the second could land on
+  whatever came next, so Interrupt isn't offered for them then ([sidebar.md](sidebar.md), Agents
+  mode).
+
+The phone picks the key from the app the status record names as it reads it, else from the agent it
+knows in the pane. The watch's message says only `interrupt`, so an older watch app sends the right
+key too. Typing on the phone stays 50 ms behind an Esc, or a fast letter would read as Alt and
+that letter.
 
 ```
 watch:  [Enter] [Interrupt] ─ tap ─▶ "Send Enter to Claude?" ─ confirmed ─▶ WatchActions ─▶ WatchSession.send
@@ -382,7 +403,7 @@ phone:  WCSessionLink ─▶ GlanceBridge ─▶ GlanceActions: read the status 
   3. types once. A write that left is never sent again, and a tap that reaches the phone twice
      is answered from memory.
 
-  A wait is answered once, whether from the watch or from a notification's action: for
+  A wait is answered once, whether from the watch, a notification's action or a row's swipe: for
   15 s after a write left for it, another action for the same wait types nothing and the
   watch hears `changed` ([notifications.md](notifications.md), Answering from a
   notification).
@@ -438,7 +459,7 @@ phone:  WCSessionLink ─▶ GlanceBridge ─▶ GlanceActions: read the status 
 - **In a test launch** (`-glanceLive YES -autoOpen <label>`) the phone types only into panes of
   the session with that label; any other launch that shows made-up state takes no action.
 - Unchecked on a device: the wake of a suspended or closed app by a real watch, how fast an
-  unreachable phone fails there, and Enter and Control-C as raw bytes in a program that asked
+  unreachable phone fails there, and Enter, Esc and Control-C as raw bytes in a program that asked
   for the kitty keyboard protocol.
 
 ### Calm, on the watch
@@ -493,8 +514,9 @@ phone:  WCSessionLink ─▶ GlanceBridge ─▶ GlanceActions: read the status 
   shows a warning color. A machine's counts are each in their state's color (idle secondary),
   except on a machine that is down or in an old snapshot, where they are all secondary.
 - **Contrast:** every text color reads at 4.5:1 or more on black, on a platter and on the top
-  of the ground, for the default theme (`WatchStyleTests`). Secondary text is the foreground at
-  72%, not the app's 55%, which reads under 4.5:1 at the watch's sizes.
+  of the ground, for the default theme and for themes the user added (`WatchStyleTests`). Secondary
+  text is the foreground at 72%, not the app's 55%, which reads under 4.5:1 at the watch's sizes,
+  and stronger where a theme the user added needs it.
 - **Type:** the system's text styles, which follow the person's text size; rows wrap.
 - **Rings:** `GlanceRing`. The longest-waiting agent's ring in the list, and a waiting agent's
   ring on its own screen, have a soft glow in the waiting color.

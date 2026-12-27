@@ -656,7 +656,7 @@ final class PortActions {
                 && server.currentMeta(bid)?.agentKind == nil
         }
         switch delivery {
-        case .delivered, .unknown:
+        case .delivered, .unknown, .partial:
             watch(server, key: key, block: bid, port: port, pid: pid)
             return .sent
         case .unsent:

@@ -36,6 +36,9 @@ enum Messages {
     /// It left, and the connection dropped before the answer: it may have run.
     static let sentUnknown = "The connection dropped while sending. Check the pane before trying again."
 
+    /// A long message's first part arrived and the rest was dropped or refused, its Return with it.
+    static let sentPartly = "Only part of the message was sent. Check the pane before trying again."
+
     /// The pane was still reconnecting, so nothing was sent.
     static let stillReconnecting = "Not sent: the pane was still reconnecting. Try again in a moment."
 
@@ -47,12 +50,22 @@ enum Messages {
     /// A pane that isn't on screen, or that the user acted on a moment ago, closed.
     static let paneClosed = "That pane closed."
 
+    /// Enter or Interrupt from an agent's row: the row's report is no longer the pane's.
+    static let agentMovedOn = "Not sent. The agent has moved on."
+    /// The same, right after another one for the same wait or turn.
+    static let keyJustSent = "Not sent again. This agent got a key a moment ago."
+    static func notReached(_ name: String) -> String { "Not sent. Can't reach \(name)." }
+    /// It left and no answer came.
+    static let unconfirmed = "Couldn't confirm. Check the pane."
+
     // MARK: Files
 
     /// The camera's photo couldn't be read or put aside for sending.
     static let photoLost = "Couldn't keep the photo. Take it again."
     /// The file Send Diagnostics shares couldn't be written: this device is out of room.
     static let diagnosticsNotWritten = "Couldn't write the diagnostics file. Free up some space on this \(DeviceWord.current), then try again."
+    /// The drafts in Compose couldn't be written: this device is out of room.
+    static let draftsNotSaved = "Couldn't save your drafts. Free up some space on this \(DeviceWord.current)."
     static let downloadFailed = "Couldn't download that file. Try again."
 
     // MARK: Rex

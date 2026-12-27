@@ -19,19 +19,24 @@ public struct TextContrast: Equatable, Sendable {
     ///   - increased: the system's Increase Contrast is on.
     public init(bg: String, fg: String, dark: Bool, increased: Bool = false) {
         let text = GlancePalette.rgb(fg)
-        // The hardest ground text sits on: a selected row over the background. The sidebar and
-        // the canvas are darker in a dark theme and lighter in a light one.
-        let ground = Self.over(text, GlancePalette.rgb(bg), GlancePalette.Mix.rowSelected(dark: dark))
-        let full = Self.ratio(text, ground)
-        func opacity(_ step: Double, atLeast least: Double) -> Double {
+        // The hardest ground text sits on: a selected row over the background, or, with strong
+        // colors, the background itself. The sidebar and the canvas are darker in a dark theme and
+        // lighter in a light one.
+        let plain = GlancePalette.rgb(bg)
+        let grounds = [Self.over(text, plain, GlancePalette.Mix.rowSelected(dark: dark)), plain]
+        func least(_ opacity: Double) -> Double {
+            grounds.map { Self.ratio(Self.over(text, $0, opacity), $0) }.min() ?? 1
+        }
+        let full = least(1)
+        func opacity(_ step: Double, atLeast lowest: Double) -> Double {
             // A foreground that is itself under the minimum is all there is.
             guard full > Self.minimum else { return 1 }
             let target = Self.minimum * pow(full / Self.minimum, step)
-            var lo = least, hi = 1.0
-            if Self.ratio(Self.over(text, ground, lo), ground) >= target { return lo }
+            var lo = lowest, hi = 1.0
+            if least(lo) >= target { return lo }
             for _ in 0..<12 {
                 let mid = (lo + hi) / 2
-                if Self.ratio(Self.over(text, ground, mid), ground) >= target { hi = mid } else { lo = mid }
+                if least(mid) >= target { hi = mid } else { lo = mid }
             }
             return hi
         }

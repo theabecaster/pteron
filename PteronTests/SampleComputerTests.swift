@@ -83,6 +83,33 @@ import Testing
         m.removeSample()
     }
 
+    /// A new tab and a split on the sample open in the folder of the pane they start from, as on
+    /// any computer. The shell moves out of its session's folder first: a new shell given no
+    /// folder starts there.
+    @Test func newShellsOnTheSampleOpenInThePanesFolder() async throws {
+        let (prefs, _) = try prefs()
+        prefs.sampleComputer = true
+        let m = model(prefs, start: true)
+        defer { m.removeSample() }
+        m.sceneVisible()
+        let s = try await synced(m)
+        for _ in 0..<200 where s.capabilities.catalog == nil { try await Task.sleep(for: .milliseconds(25)) }
+        let sid = s.sessions[0].id
+        let shell = try #require(s.views[sid]?.windows.first { $0.label == "dev" }?.orderedBlockIDs.last)
+        #expect(await s.folder(of: shell, in: sid) == "/Users/sample/code/web-app")
+        _ = try await s.control.blockCall("com.superlogical.terminal.write", session: sid, block: shell,
+                                          args: ["data": "cd ~/notes\r"])
+        #expect(await s.folder(of: shell, in: sid) == "/Users/sample/notes")
+
+        let tab = try #require(await s.newWindow(sid, from: shell))
+        let inTab = try #require(await Poll.until { s.views[sid]?.window(tab)?.orderedBlockIDs.first })
+        #expect(await s.folder(of: inTab, in: sid) == "/Users/sample/notes")
+
+        let split = try #require(await s.split(sid, anchor: shell, vertical: true))
+        _ = try #require(await Poll.until { s.blockInfo(session: sid, block: split) })
+        #expect(await s.folder(of: split, in: sid) == "/Users/sample/notes")
+    }
+
     /// The sample names no system the app knows: the sidebar draws the plain computer glyph,
     /// not a Mac's, and nothing made for a system (Beacon) is offered.
     @Test func theSampleIsAComputerOfNoKnownSystem() async throws {
@@ -119,6 +146,34 @@ import Testing
         #expect(SplitGeometry.legible(rects, canvas: duoOpen, fontSize: font))
         #expect(!SplitGeometry.legible(rects, canvas: folded, fontSize: font))
         m.removeSample()
+    }
+
+    /// Closing a tab or a pane of the sample offers Undo, and its button brings it back.
+    @Test func aCloseInTheSampleCanBeUndoneFromItsNotice() async throws {
+        let (prefs, _) = try prefs()
+        prefs.sampleComputer = true
+        let m = model(prefs, start: true)
+        m.sceneVisible()
+        let s = try await synced(m)
+        defer { Notice.shared.dismiss(); m.removeSample() }
+        let sid = s.sessions[0].id
+        let dev = try #require(s.views[sid]?.windows.first { $0.label == "dev" })
+        let pane = try #require(dev.allBlocks.first?.id)
+        func holds() -> Bool { s.views[sid]?.windows.contains { $0.allBlocks.contains { $0.id == pane } } ?? false }
+        func wait(_ condition: () -> Bool) async throws -> Bool {
+            for _ in 0..<200 where !condition() { try await Task.sleep(for: .milliseconds(25)) }
+            return condition()
+        }
+        #expect(try await wait { s.currentMeta(pane)?.foregroundPID != nil })
+        for tab in [true, false] {
+            if tab { await s.closeWindow(sid, dev.id) } else { await s.closeBlock(sid, pane) }
+            // The view without it comes after every event of the close.
+            #expect(try await wait { !holds() })
+            #expect(Notice.shared.message == (tab ? "Tab closed." : "Pane closed."))
+            #expect(Notice.shared.actionTitle == "Undo")
+            Notice.shared.runAction()
+            #expect(try await wait { holds() })
+        }
     }
 
     /// Agents mode names an agent by the app it reports, then the pane's title: the sample's

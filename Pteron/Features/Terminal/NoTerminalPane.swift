@@ -17,7 +17,7 @@ struct NoTerminalPane: View {
         VStack(spacing: 14) {
             Image(systemName: "macwindow")
                 .font(.system(size: 34))
-                .foregroundStyle(theme.fg.opacity(0.85))
+                .foregroundStyle(theme.text(0.85))
                 .accessibilityHidden(true)
             Text(Self.message)
                 .font(.subheadline)
