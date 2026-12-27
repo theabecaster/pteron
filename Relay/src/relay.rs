@@ -1,8 +1,8 @@
 //! The relay: watches the Rex server (found automatically, or the ones in the config), turns
 //! agent and notification events into pushes, and serves the client actions the iOS app calls:
 //! `helper_identity`, `register_push`, `unregister_push`, `push_presence`, `set_push_paused`,
-//! `helper_status`, `update_helper`, `send_test`, `port_share`, `port_owner`, `git_changes`,
-//! `git_diff`.
+//! `set_push_private`, `helper_status`, `update_helper`, `send_test`,
+//! `port_share`, `port_owner`, `git_changes`, `git_diff`.
 //!
 //! Any client of the Rex server can call these actions, so each one first asks who the server
 //! says the caller is (`auth::Requester`) and what that identity may do.
@@ -60,8 +60,8 @@ fn cooldown_left(last: Option<Instant>, now: Instant) -> Option<u64> {
 }
 
 /// The actions the helper answers. Only one of these names is repeated in a log line.
-const KNOWN_ACTIONS: [&str; 12] = [
-    "register_push", "unregister_push", "push_presence", "set_push_paused", "helper_identity", "helper_status", "update_helper", "send_test", "port_share", "port_owner", "git_changes",
+const KNOWN_ACTIONS: [&str; 13] = [
+    "register_push", "unregister_push", "push_presence", "set_push_paused", "set_push_private", "helper_identity", "helper_status", "update_helper", "send_test", "port_share", "port_owner", "git_changes",
     "git_diff",
 ];
 
@@ -94,6 +94,7 @@ pub fn actions() -> Value {
                     "device_name": {"type": "string"},
                     "device_id": {"type": "string", "description": "Short id the app also puts in its client label as \"#<id>\"."},
                     "paused": {"type": "boolean", "description": "Pause (true) or resume (false) notifications to this phone with this registration. Left out, a registration with the secret the helper already holds keeps its value and any other starts resumed."},
+                    "private": {"type": "boolean", "description": "Keep names and words out of the notifications to this phone (true) or not (false), as set_push_private does. Left out, it stays as it is."},
                     "setup_seal": {"type": "string", "description": concat!("From the ", crate::app_name!(), " setup that installed this helper: base64 of 32 bytes, made from its setup code for this registration.")},
                     "push_version": {"type": "integer", "description": "What the phone's app can take in a push. Left out: an app from before this."},
                     "token": {"type": "string", "description": "No longer used."}
@@ -130,6 +131,12 @@ pub fn actions() -> Value {
             "title": "Pause or Resume Notifications",
             "description": "Pause or resume notifications from this computer to the calling iPhone. Its registration stays as it is.",
             "args": {"type": "object", "properties": {"paused": {"type": "boolean"}}, "required": ["paused"]}
+        },
+        {
+            "name": "set_push_private", "kind": "client", "category": BEACON,
+            "title": "Keep Words Out of Notifications",
+            "description": "Send the calling iPhone notifications that only say that an agent waits or finished, without names or what it said.",
+            "args": {"type": "object", "properties": {"private": {"type": "boolean"}}, "required": ["private"]}
         },
         {
             "name": "helper_status", "kind": "client", "category": BEACON,
@@ -1310,7 +1317,7 @@ impl Relay {
         let ctx = context(&s, &intent.block).await;
         let msg = PushMessage::compose(&intent, &ctx);
         // The words of a push stay out of the log; a dry run shows them, that is what it is for.
-        if self.dry_run {
+        if self.dry_run && !self.store().devices.iter().any(|d| d.private) {
             info!("push {} [{}] \"{}\": {}", msg.category.as_str(), msg.interruption_level, msg.title, msg.body);
         } else {
             info!("push {} [{}]", msg.category.as_str(), msg.interruption_level);
@@ -1367,7 +1374,7 @@ impl Relay {
                     info!("the gateway refused {who}'s secret again; unregistering it until the phone registers again");
                     self.store().drop_secret(&d.device_id, &d.push_secret);
                     self.shares.device_gone(&d.device_id);
-                } else {
+                    } else {
                     info!("the gateway refused {who}'s secret; this push is dropped, the registration stays unless it happens again in a minute or more");
                 }
             }
@@ -1459,6 +1466,7 @@ impl Relay {
                 Ok(json!({"registered": self.registered(requester, identity)}))
             }
             "set_push_paused" => self.set_paused(args, requester, identity),
+            "set_push_private" => self.set_private(args, requester, identity),
             "helper_identity" => self.identify(s, args, requester, identity),
             "helper_status" => {
                 // A check the command line ran since the last look is part of the answer.
@@ -1466,7 +1474,8 @@ impl Relay {
                 let mut status = self.updater.status();
                 let own = self.own_device(requester, identity);
                 status["registered"] = json!(own.is_some());
-                status["paused"] = json!(own.is_some_and(|d| d.paused));
+                status["paused"] = json!(own.as_ref().is_some_and(|d| d.paused));
+                status["private"] = json!(own.is_some_and(|d| d.private));
                 let facts = self.host_facts().await;
                 status["notices"] = json!(facts.notices);
                 status["linger"] = json!(facts.linger);
@@ -1531,6 +1540,28 @@ impl Relay {
         Ok(json!({"paused": paused, "registered": true}))
     }
 
+    /// `set_push_private`: whether the requester's own phone gets notifications without names and
+    /// words (`PushMessage::private`), for the identity that registered it, as `set_paused`. It
+    /// counts from now on for every push, one that is held or under way too (`hand_over`).
+    fn set_private(&self, args: &Value, requester: &Requester, identity: &str) -> Result<Value, Value> {
+        let who = requester.who();
+        let Some(private) = args.bool("private") else { return Err(error("bad_request", "private must be true or false")) };
+        let known = requester.device_id().map_or(Ok(false), |id| {
+            let mut store = self.store();
+            if store.get(id).is_some_and(|d| d.owner == identity) { store.set_private(id, private) } else { Ok(false) }
+        });
+        let Ok(known) = known else {
+            info!("notifications for {who} stay as they are: it could not be saved");
+            return Err(not_saved());
+        };
+        if !known {
+            info!("no change of the notifications for {who}: no phone of theirs is registered here under that id");
+            return Err(error("not_registered", "This phone is not set up for notifications from this computer."));
+        }
+        info!("notifications {} names and words, by {who}", if private { "without" } else { "with" });
+        Ok(json!({"private": private, "registered": true}))
+    }
+
     /// When the gateway last accepted a notification from this helper for the requester's
     /// phone, in unix seconds. None before the first one since the helper started, and for
     /// a phone that was someone else's then.
@@ -1570,7 +1601,7 @@ impl Relay {
         let server = s.st.lock().unwrap().name.clone();
         let msg = PushMessage::test(&server);
         info!("test notification asked for by {who}");
-        let result = self.sender.send(&msg, &d).await;
+        let result = self.hand_over(&msg, &d).await;
         self.settle(&d, &result, now());
         match result {
             SendResult::Sent(_) => Ok(json!({"sent": true})),
@@ -1663,6 +1694,11 @@ impl Relay {
             Some(Value::Bool(p)) => Some(*p),
             Some(_) => return bad("paused must be true or false"),
         };
+        let private = match args.get("private") {
+            None | Some(Value::Null) => None,
+            Some(Value::Bool(p)) => Some(*p),
+            Some(_) => return bad("private must be true or false"),
+        };
         let mut d = Device::new(dev_id, &gateway, secret, env, identity);
         d.device_name = args.text("device_name");
         // Not a number from 0: as an app that sends none.
@@ -1693,6 +1729,8 @@ impl Relay {
                 ));
             }
             d.paused = paused.unwrap_or_else(|| store.get(dev_id).is_some_and(|old| old.paused && old.push_secret == secret));
+            // Never lost by saying nothing: words that got out can't be taken back.
+            d.private = private.unwrap_or_else(|| store.is_private(dev_id, identity));
             let new = store.first_sight(dev_id);
             let Ok(d) = store.register(d) else {
                 info!("no registration for {who}: it could not be saved");
@@ -2130,6 +2168,13 @@ impl Relay {
         stands
     }
 
+    /// The last step of every push, a test's too: whether the phone wants names and words in it is
+    /// read here, as it is now, not as it was when the push was begun.
+    async fn hand_over(&self, m: &PushMessage, d: &Device) -> SendResult {
+        let private = self.store().get(&d.device_id).map_or(d.private, |now| now.private);
+        self.sender.send(m, &Device { private, ..d.clone() }).await
+    }
+
     /// One push to one phone at `at`, through the rate limiter. This is the one place a push for
     /// a pane goes out from, so a question is checked with Rex here (`still_waits`): one that
     /// can't be is held, and one that waits no more is dropped. None then. A finish that would
@@ -2191,14 +2236,14 @@ impl Relay {
             info!("push {} to {who}: {}", m.category.as_str(), kind.as_str());
         }
         m.hold_if_desk = Self::hold_for(d, kind, on_server);
-        let mut result = self.sender.send(&m, d).await;
+        let mut result = self.hand_over(&m, d).await;
         if result == SendResult::Unnamed {
             if !self.still_finished(d, intent, &mut m).await {
                 self.limiter.lock().unwrap().refund(&d.device_id);
                 return None;
             }
             m.wait = None;
-            result = self.sender.send(&m, d).await;
+            result = self.hand_over(&m, d).await;
         }
         // Meanwhile the server may have got its name, and the question another report.
         let intent = &self.retold(intent);
@@ -2244,7 +2289,7 @@ impl Relay {
                 return Some(result);
             }
             m.hold_if_desk = None;
-            result = self.sender.send(&m, d).await;
+            result = self.hand_over(&m, d).await;
             self.settle(d, &result, t);
         }
         if matches!(result, SendResult::Sent(_)) {
@@ -2767,15 +2812,16 @@ mod tests {
     fn actions_declare_the_contract() {
         let a = actions();
         let names: Vec<&str> = a.as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["register_push", "helper_identity", "unregister_push", "push_presence", "set_push_paused", "helper_status", "update_helper", "send_test", "port_share", "port_owner", "git_changes", "git_diff"]);
+        assert_eq!(names, ["register_push", "helper_identity", "unregister_push", "push_presence", "set_push_paused", "set_push_private", "helper_status", "update_helper", "send_test", "port_share", "port_owner", "git_changes", "git_diff"]);
         let args = |i: usize| a[i]["args"]["properties"].as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>();
-        assert_eq!((args(8), args(9)), (vec!["block", "phone_ip", "port"], vec!["pid", "port"]));
-        assert!(a[8]["args"].get("required").is_none() && a[9]["args"].get("required").is_none());
-        assert_eq!((args(10), args(11)), (vec!["block", "list", "offset", "scope", "session"], vec!["comparison", "old_path", "path", "root", "scope"]));
+        assert_eq!((args(9), args(10)), (vec!["block", "phone_ip", "port"], vec!["pid", "port"]));
+        assert!(a[9]["args"].get("required").is_none() && a[10]["args"].get("required").is_none());
+        assert_eq!((args(11), args(12)), (vec!["block", "list", "offset", "scope", "session"], vec!["comparison", "old_path", "path", "root", "scope"]));
         assert_eq!(a[4], json!({"name": "set_push_paused", "kind": "client", "category": BEACON, "title": "Pause or Resume Notifications",
             "description": "Pause or resume notifications from this computer to the calling iPhone. Its registration stays as it is.",
             "args": {"type": "object", "properties": {"paused": {"type": "boolean"}}, "required": ["paused"]}}));
-        assert_eq!(a[7], json!({"name": "send_test", "kind": "client", "category": BEACON, "title": "Send a Test Notification",
+        assert_eq!(a[5]["args"], json!({"type": "object", "properties": {"private": {"type": "boolean"}}, "required": ["private"]}));
+        assert_eq!(a[8], json!({"name": "send_test", "kind": "client", "category": BEACON, "title": "Send a Test Notification",
             "description": "Send one notification to the calling iPhone, to show that notifications from this computer arrive.",
             "args": {"type": "object", "properties": {}}}));
         // Every declared action is one the helper answers, and the other way round.
@@ -2785,7 +2831,7 @@ mod tests {
         declared.sort_unstable();
         assert_eq!(known, declared);
         let args: Vec<&str> = a[0]["args"]["properties"].as_object().unwrap().keys().map(String::as_str).collect();
-        assert_eq!(args, ["device_id", "device_name", "environment", "gateway", "paused", "push_secret", "push_version", "setup_seal", "token"]);
+        assert_eq!(args, ["device_id", "device_name", "environment", "gateway", "paused", "private", "push_secret", "push_version", "setup_seal", "token"]);
         assert_eq!(a[0]["args"]["properties"]["paused"]["type"], "boolean");
         let args: Vec<&str> = a[1]["args"]["properties"].as_object().unwrap().keys().map(String::as_str).collect();
         assert_eq!(args, ["challenge", "device_id", "setup_challenge"]);
@@ -3053,6 +3099,7 @@ mod tests {
             ("unregister_push", json!({"device_id": "a1b2c3d4"})),
             ("push_presence", json!({"active": false})),
             ("set_push_paused", json!({"paused": true})),
+            ("set_push_private", json!({"private": true})),
             ("helper_identity", json!({"challenge": challenge, "device_id": "a1b2c3d4"})),
             ("helper_status", json!({})),
             ("update_helper", json!({})),
@@ -3141,7 +3188,7 @@ mod tests {
         assert_eq!(
             keys,
             ["can_update", "changes_possible", "checked_at", "devices", "failing_since", "last_error", "last_push_at", "latest_version", "linger", "manifest_expires_at", "min_version", "notices", "os",
-                "other_phones", "paused", "registered", "share_possible", "update_available", "update_required", "updating", "version"]
+                "other_phones", "paused", "private", "registered", "share_possible", "update_available", "update_required", "updating", "version"]
         );
         assert_eq!((status["registered"].as_bool(), status["version"].as_str()), (Some(true), Some(VERSION)));
 
@@ -5305,6 +5352,101 @@ mod tests {
             stopped(r).await;
             std::fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    // MARK: Notifications without names and words
+
+    #[tokio::test]
+    async fn a_private_phone_gets_no_words_in_any_push_and_the_others_get_theirs() {
+        let (r, _, seen, dir) = desk_relay("private", vec![canned(200, "{}")]).await;
+        let base = devices(&r)[0].gateway.clone();
+        r.store.lock().unwrap().register(phone("b1b2c3d4", &base)).unwrap();
+        let (s, alex) = (r.servers[0].clone(), app("a1b2c3d4", Some(ALEX)));
+        capture_log();
+        for bad in [json!({}), json!({"private": "yes"})] {
+            assert_eq!(r.act(&s, "set_push_private", &bad, &alex).await.0.unwrap_err()["code"], "bad_request");
+        }
+        for stranger in [app("a1b2c3d4", Some(SAM)), app("ffff0000", Some(ALEX))] {
+            assert_eq!(r.act(&s, "set_push_private", &json!({"private": true}), &stranger).await.0.unwrap_err()["code"], "not_registered");
+        }
+        assert_eq!(r.act(&s, "helper_status", &json!({}), &alex).await.0.unwrap()["private"], false);
+        assert_eq!(r.act(&s, "set_push_private", &json!({"private": true}), &alex).await.0.unwrap(), json!({"private": true, "registered": true}));
+        assert_eq!(r.act(&s, "helper_status", &json!({}), &alex).await.0.unwrap()["private"], true);
+        assert_eq!(r.act(&s, "helper_status", &json!({}), &app("b1b2c3d4", Some(ALEX))).await.0.unwrap()["private"], false);
+
+        let mut sent = 0;
+        for (n, (category, body)) in [(PushCategory::Blocked, "An agent needs you."), (PushCategory::Done, "An agent finished."), (PushCategory::Notice, "A program sent a notification.")].into_iter().enumerate() {
+            let mut i = desk_event(category, if category == PushCategory::Notice { "" } else { "claude" });
+            i.block.block_id = format!("block:{n}");
+            i.headline = Some("Secret plan".into());
+            i.fp = Some("d110a7daf17e741b".into());
+            i.at = Some(time(1));
+            let ctx = BlockContext { tab_label: Some("Secret tab".into()), session_label: Some("Secret session".into()), ..Default::default() };
+            r.deliver(&i, &PushMessage::compose(&i, &ctx), devices(&r), &[], &[], false, moment(0.0)).await;
+            sent += 2;
+            let all = bodies(&seen);
+            assert_eq!(all.len(), sent, "{category:?}");
+            let (private, other) = (&all[sent - 2]["payload"], &all[sent - 1]["payload"]);
+            assert_eq!(*private, json!({
+                "aps": {"alert": {"title": crate::app_name!(), "body": body}, "category": category.as_str(), "thread-id": DESK_SERVER,
+                    "interruption-level": other["aps"]["interruption-level"], "sound": other["aps"].get("sound")},
+                "server": DESK_SERVER, "session_id": "session:1", "block_id": format!("block:{n}"),
+            }).as_object().map(|o| {
+                let mut o = o.clone();
+                let aps = o["aps"].as_object_mut().unwrap();
+                aps.retain(|_, v| !v.is_null());
+                Value::Object(o)
+            }).unwrap());
+            assert!(other.to_string().contains("Which database?") && other.to_string().contains("Secret"));
+        }
+        // A test names no computer.
+        r.act(&s, "send_test", &json!({}), &alex).await.0.unwrap();
+        assert_eq!(bodies(&seen)[sent]["payload"]["aps"]["alert"], json!({"title": crate::app_name!(), "body": "Test notification."}));
+        let log = captured_log();
+        assert!(!log.contains("database") && !log.contains("Secret"), "{log}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_question_that_was_held_or_under_way_follows_the_phones_wish_of_now() {
+        let (r, _, seen, dir) = desk_relay("private-held", vec![canned(200, "{}")]).await;
+        let (s, alex) = (r.servers[0].clone(), app("a1b2c3d4", Some(ALEX)));
+        let i = desk_event(PushCategory::Blocked, "claude");
+        desk_push(&r, &i, true, &[], moment(0.0)).await;
+        assert_eq!(held(&r), 1);
+        // The phones as they were when another push was begun.
+        let before = devices(&r);
+        r.act(&s, "set_push_private", &json!({"private": true}), &alex).await.0.unwrap();
+        r.release(Some(SendKind::Away)).await;
+        let mut other = i.clone();
+        other.block.block_id = "block:b2".into();
+        r.deliver(&other, &PushMessage::compose(&other, &BlockContext::default()), before, &[], &[], false, Moment::now()).await;
+        assert_eq!(words(&seen), ["An agent needs you.", "An agent needs you."]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_registration_keeps_the_words_out_until_it_says_otherwise() {
+        let dir = temp("private-register");
+        let r = relay(&dir, true);
+        let with = |secret: &str, private: Value| {
+            let mut a = register_args();
+            a["push_secret"] = json!(secret);
+            a["private"] = private;
+            register(&r, &a, ALEX).map(|_| devices(&r)[0].private)
+        };
+        assert!(!register(&r, &register_args(), ALEX).map(|_| devices(&r)[0].private).unwrap(), "an app that knows nothing of it");
+        assert_eq!(with(SECRET, json!("yes")).unwrap_err()["code"], "bad_request");
+        assert!(with(SECRET, json!(true)).unwrap());
+        assert!(with(SECRET, Value::Null).unwrap());
+        assert!(with(NEW_SECRET, Value::Null).unwrap(), "a new secret");
+        // The gateway gave the phone up: it registers anew.
+        r.settle(&devices(&r)[0], &SendResult::Gone("gone".into()), 0.0);
+        assert!(devices(&r).is_empty());
+        assert!(with(SECRET, Value::Null).unwrap());
+        assert!(!with(SECRET, json!(false)).unwrap());
+        assert!(!with(&SECRET.replace('S', "T"), Value::Null).unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

@@ -171,9 +171,11 @@ impl Sender {
         put_presence(d, tag, ttl).await
     }
 
-    /// Sends `m` to `d`'s phone, as its app can use it (`PushMessage::for_version`).
+    /// Sends `m` to `d`'s phone, as its app can use it (`PushMessage::for_version`), and without
+    /// names and words when its user wants none (`PushMessage::private`). Every push goes through
+    /// here, whatever it is about, and so does what a dry run logs.
     pub async fn send(&self, m: &PushMessage, d: &Device) -> SendResult {
-        let m = &m.for_version(d.push_version);
+        let m = &if d.private { m.private() } else { m.for_version(d.push_version) };
         if self.reaches(d) {
             return post(m, d).await;
         }

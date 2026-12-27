@@ -44,6 +44,10 @@ pub struct Device {
     /// nothing, from before this field.
     #[serde(default)]
     pub push_version: u64,
+    /// True while the phone's user has names and words kept out of its notifications
+    /// (`set_push_private`, `PushMessage::private`).
+    #[serde(default)]
+    pub private: bool,
     #[serde(default)]
     pub registered_at: String,
     #[serde(default)]
@@ -120,6 +124,7 @@ impl Device {
             paused: false,
             presence_key: None,
             push_version: 0,
+            private: false,
             registered_at: now.clone(),
             updated_at: now,
         }
@@ -144,14 +149,18 @@ impl Device {
 }
 
 /// devices.json: the registered phones, one per device id. Next to it, seen_devices.json: every
-/// device id that ever registered, which outlives an unregister; and dropped_secrets.json: the
-/// hashes of secrets the gateway refused.
+/// device id that ever registered, which outlives an unregister; dropped_secrets.json: the
+/// hashes of secrets the gateway refused; and private_phones.json: the phones without a
+/// registration now whose last one was private.
 pub struct DeviceStore {
     pub path: PathBuf,
     pub devices: Vec<Device>,
     seen: SeenDevices,
     /// SHA-256 of secrets the gateway refused, oldest first. Never the secrets themselves.
     dropped: Vec<String>,
+    /// Phones that were private when their registration went, oldest first: a new one that says
+    /// nothing of it is private too, so no word gets out before the app has said it again.
+    were_private: Vec<Gone>,
     /// A dry run keeps the seen ids in memory only, so it doesn't use up a phone's notice.
     dry_run: bool,
     /// What devices.json looked like when this process last read or wrote it, to notice when
@@ -170,6 +179,8 @@ fn stamp(path: &Path) -> Option<Stamp> {
 /// The most refused secrets remembered. Past it the oldest goes: by then the phone has long
 /// had a new one.
 pub const DROPPED_LIMIT: usize = 256;
+/// The most phones without a registration that are remembered as private.
+const PRIVATE_LIMIT: usize = 256;
 
 /// A state file written by `write_json`, read through `read_secret` (on Windows one that others
 /// could read is made private first, and a link or a file of another user's is refused).
@@ -194,7 +205,7 @@ pub(crate) fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) {
 }
 
 /// `write_json` for a caller that acts on a failure. The failure is logged here either way.
-fn try_write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<(), String> {
+pub(crate) fn try_write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<(), String> {
     let write = || -> std::io::Result<()> {
         use std::io::Write;
         crate::platform::write_private_with(path, |f| {
@@ -209,6 +220,14 @@ fn try_write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<(), S
     })
 }
 
+/// A phone without a registration, and who had registered it.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Gone {
+    device_id: String,
+    owner: String,
+}
+
+const PRIVATE_FILE: &str = "private_phones.json";
 const SEEN_FILE: &str = "seen_devices.json";
 const DROPPED_FILE: &str = "dropped_secrets.json";
 
@@ -254,7 +273,8 @@ impl DeviceStore {
             .into_iter()
             .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
             .collect();
-        let mut store = DeviceStore { stamp: stamp(&path), path, devices, seen, dropped, dry_run };
+        let were_private = read_json(&path.with_file_name(PRIVATE_FILE));
+        let mut store = DeviceStore { stamp: stamp(&path), path, devices, seen, dropped, were_private, dry_run };
         if store.seen != on_disk {
             store.save_seen();
         }
@@ -284,21 +304,24 @@ impl DeviceStore {
         if now == self.stamp {
             return false;
         }
-        self.devices = usable_devices(&read_json::<Vec<Value>>(&self.path));
+        let before = std::mem::replace(&mut self.devices, usable_devices(&read_json::<Vec<Value>>(&self.path)));
         self.stamp = now;
+        self.keep_private(before);
         true
     }
 
     /// Drops registrations whose gateway `allowed` no longer takes (it left config.json).
     /// Returns how many went.
     pub fn keep_gateways(&mut self, allowed: impl Fn(&str) -> bool) -> usize {
-        let before = self.devices.len();
+        let before = self.devices.clone();
         self.devices.retain(|d| allowed(&d.gateway));
-        if self.devices.len() < before && !self.dry_run {
+        if self.devices.len() < before.len() && !self.dry_run {
             // A file that could not be written keeps them, and so does the helper.
             let _ = self.save();
         }
-        before - self.devices.len()
+        let gone = before.len() - self.devices.len();
+        self.keep_private(before);
+        gone
     }
 
     /// The registration of a device id, if it has one.
@@ -331,9 +354,11 @@ impl DeviceStore {
                 write_json(&self.path.with_file_name(DROPPED_FILE), &self.dropped);
             }
         }
-        let n = self.devices.len();
+        let before = self.devices.clone();
         self.devices.retain(|d| !(d.device_id == device_id && d.push_secret == secret));
-        self.devices.len() < n && self.save().is_ok()
+        let saved = self.devices.len() < before.len() && self.save().is_ok();
+        self.keep_private(before);
+        saved
     }
 
     /// An array of ids, oldest first.
@@ -364,16 +389,53 @@ impl DeviceStore {
         self.devices.retain(|o| o.device_id != d.device_id);
         self.devices.push(d.clone());
         self.save()?;
+        // Its registration says it from here on.
+        self.remember_private(&d.device_id, None);
         Ok(d)
+    }
+
+    /// Whether a registration of this phone by `owner` that doesn't say is private: as the one
+    /// it has, or as its last one was.
+    pub fn is_private(&self, device_id: &str, owner: &str) -> bool {
+        match self.get(device_id) {
+            Some(d) => d.private,
+            None => self.were_private.iter().any(|g| g.device_id == device_id && g.owner == owner),
+        }
+    }
+
+    /// Remembers which of the phones that were there `before` and are gone were private.
+    fn keep_private(&mut self, before: Vec<Device>) {
+        for d in before {
+            if self.get(&d.device_id).is_none() {
+                self.remember_private(&d.device_id, d.private.then_some(d.owner));
+            }
+        }
+    }
+
+    fn remember_private(&mut self, device_id: &str, owner: Option<String>) {
+        let before = self.were_private.clone();
+        note_private(&mut self.were_private, device_id, owner);
+        if self.were_private != before && !self.dry_run {
+            write_json(&self.path.with_file_name(PRIVATE_FILE), &self.were_private);
+        }
     }
 
     /// Pauses or resumes a registered phone and writes the file when the value changed. False
     /// when the device id has no registration. An error when the file could not be written:
     /// the phone then has the value it had.
     pub fn set_paused(&mut self, device_id: &str, paused: bool) -> Result<bool, String> {
+        self.set(device_id, |d| std::mem::replace(&mut d.paused, paused) != paused)
+    }
+
+    /// Keeps names and words out of a registered phone's notifications, or not, as `set_paused`.
+    pub fn set_private(&mut self, device_id: &str, private: bool) -> Result<bool, String> {
+        self.set(device_id, |d| std::mem::replace(&mut d.private, private) != private)
+    }
+
+    /// `change` says whether it changed anything.
+    fn set(&mut self, device_id: &str, change: impl FnOnce(&mut Device) -> bool) -> Result<bool, String> {
         let Some(d) = self.devices.iter_mut().find(|d| d.device_id == device_id) else { return Ok(false) };
-        if d.paused != paused {
-            d.paused = paused;
+        if change(d) {
             d.updated_at = now_iso();
             self.save()?;
         }
@@ -383,12 +445,13 @@ impl DeviceStore {
     /// Removes a phone's registration. False when it has none. An error when the file could
     /// not be written: the phone is then still registered.
     pub fn remove(&mut self, device_id: &str) -> Result<bool, String> {
-        let n = self.devices.len();
+        let before = self.devices.clone();
         self.devices.retain(|d| d.device_id != device_id);
-        if self.devices.len() == n {
+        if self.devices.len() == before.len() {
             return Ok(false);
         }
         self.save()?;
+        self.keep_private(before);
         Ok(true)
     }
 }
@@ -401,13 +464,26 @@ pub fn forget(path: &Path, device_id: &str) -> Result<bool, String> {
         return Err("a device id is 8 lowercase hex digits, as `rex-duo-helper status` and the log show it".into());
     }
     let mut devices = usable_devices(&read_json::<Vec<Value>>(path));
-    let n = devices.len();
-    devices.retain(|d| d.device_id != device_id);
-    if devices.len() == n {
-        return Ok(false);
+    let Some(i) = devices.iter().position(|d| d.device_id == device_id) else { return Ok(false) };
+    let d = devices.remove(i);
+    if d.private {
+        // A Beacon that runs notes the same when it sees the phone gone.
+        let file = path.with_file_name(PRIVATE_FILE);
+        let mut were_private = read_json(&file);
+        note_private(&mut were_private, device_id, Some(d.owner));
+        write_json(&file, &were_private);
     }
     write_json(path, &devices);
     Ok(true)
+}
+
+/// Lists a phone as private with who had registered it, last, or takes it off the list.
+fn note_private(list: &mut Vec<Gone>, device_id: &str, owner: Option<String>) {
+    list.retain(|g| g.device_id != device_id);
+    list.extend(owner.map(|owner| Gone { device_id: device_id.into(), owner }));
+    if list.len() > PRIVATE_LIMIT {
+        list.remove(0);
+    }
 }
 
 /// A connected client, as `client.list` reports it.
@@ -615,12 +691,53 @@ mod tests {
         DeviceStore::open(path.clone()).register(d).unwrap();
         let file = on_disk(&path);
         let keys: Vec<&str> = file[0].as_object().unwrap().keys().map(String::as_str).collect();
-        assert_eq!(keys, ["device_id", "device_name", "environment", "gateway", "owner", "paused", "push_secret", "push_version", "registered_at", "updated_at"]);
+        assert_eq!(keys, ["device_id", "device_name", "environment", "gateway", "owner", "paused", "private", "push_secret", "push_version", "registered_at", "updated_at"]);
         assert_eq!(file[0]["paused"], false);
         assert_eq!(file[0]["owner"], OWNER);
         assert_eq!(file[0]["gateway"], GATEWAY);
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         assert!(!path.with_extension("json.tmp").exists());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn private_is_stored_with_the_phone_and_outlives_its_registration() {
+        let path = temp_store("private");
+        let mut s = DeviceStore::open(path.clone());
+        s.register(phone("a1b2c3d4", 'a')).unwrap();
+        s.register(phone("ffff0000", 'b')).unwrap();
+        assert!(s.set_private("a1b2c3d4", true).unwrap());
+        assert!(!s.set_private("00000000", true).unwrap(), "no such phone");
+        let mut s = DeviceStore::open(path.clone());
+        assert!(s.get("a1b2c3d4").unwrap().private && !s.get("ffff0000").unwrap().private);
+        assert!(s.is_private("a1b2c3d4", OWNER) && !s.is_private("ffff0000", OWNER));
+        // The gateway refused its secret, or it was unregistered, and Beacon started again.
+        for way in 0..5 {
+            match way {
+                0 => assert!(s.drop_secret("a1b2c3d4", &secret('a'))),
+                1 => assert!(s.remove("a1b2c3d4").unwrap()),
+                2 => assert_eq!(s.keep_gateways(|_| false), 1),
+                // `forget`, with a Beacon that runs and with one that starts after it.
+                _ => assert!(forget(&path, "a1b2c3d4").unwrap()),
+            }
+            s.remove("ffff0000").unwrap();
+            if way == 3 {
+                assert!(s.sync());
+            } else {
+                s = DeviceStore::open(path.clone());
+            }
+            assert!(s.is_private("a1b2c3d4", OWNER) && !s.is_private("ffff0000", OWNER));
+            assert!(!s.is_private("a1b2c3d4", "tailscale:777"), "someone else's phone now");
+            s.register(Device { private: true, ..phone("a1b2c3d4", 'c') }).unwrap();
+        }
+        // What a registration says counts from then on.
+        s.register(phone("a1b2c3d4", 'd')).unwrap();
+        s.remove("a1b2c3d4").unwrap();
+        assert!(!s.is_private("a1b2c3d4", OWNER));
+        // An entry from before the field has words.
+        let mut old = serde_json::to_value(phone("a1b2c3d4", 'a')).unwrap();
+        old.as_object_mut().unwrap().remove("private");
+        assert!(!serde_json::from_value::<Device>(old).unwrap().private);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
