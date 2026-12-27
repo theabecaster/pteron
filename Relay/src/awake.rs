@@ -11,7 +11,7 @@ use crate::desk::Moment;
 use crate::idle::{Held, Supply};
 use crate::policy::StatusReport;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -41,14 +41,31 @@ struct Saved {
     by: Option<String>,
 }
 
-/// One status record that says `working`.
+/// A status record that said `working`, for as long as Rex has it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Work {
-    /// Its last report.
+    /// Its last report, or when this Beacon first saw it if that has no time. No later read of the
+    /// same report makes it younger.
     heard: Moment,
     /// When Rex last said that it still works (`QUIET`).
     asked: Option<Moment>,
+    /// It stopped, or what it does is not known now: since when, and for how many seconds the hold
+    /// goes on for it.
+    over: Option<(Moment, f64)>,
 }
+
+impl Work {
+    fn works(&self, now: Moment) -> bool {
+        self.over.is_none() && age(self.heard, now) < SILENT
+    }
+
+    fn grace_left(&self, now: Moment) -> f64 {
+        self.over.map_or(0.0, |(since, seconds)| (seconds - age(since, now)).max(0.0))
+    }
+}
+
+/// A hold and when it was taken: it ends `LEASE` later.
+pub type Hold = (Box<dyn Held>, Moment);
 
 /// An agent to ask Rex about: its server, pane and record, and its last report as it was then.
 #[derive(Clone, Debug, PartialEq)]
@@ -84,16 +101,23 @@ fn age(a: Moment, b: Moment) -> f64 {
     (b.wall - a.wall).max(mono)
 }
 
+/// Whether a hold taken at `at` has ended by itself.
+fn expired(at: Moment, now: Moment) -> bool {
+    age(at, now) >= LEASE.as_secs_f64()
+}
+
 pub struct Awake {
     /// None: nothing is read or written (a dry run).
     path: Option<PathBuf>,
     by: Option<String>,
     /// By server (`Server::key`, which no new name of the server changes), pane and record.
     works: HashMap<(String, String, String), Work>,
-    /// Since when, and for how many seconds, the hold goes on without a working agent.
-    grace: Option<(Moment, f64)>,
+    /// It was switched on, and the agents were not read since (`take_unread`).
+    unread: bool,
     supply: Supply,
-    hold: Option<Box<dyn Held>>,
+    /// How often the computer slept or woke: a supply read before that says nothing after it.
+    sleeps: u64,
+    hold: Option<Hold>,
     /// The system did not give the last hold, or ended it early.
     failed: bool,
 }
@@ -103,7 +127,7 @@ impl Awake {
         let path = dir.map(|d| d.join(FILE));
         let saved: Saved = path.as_deref().map(crate::devices::read_json).unwrap_or_default();
         let by = saved.by.filter(|by| !by.is_empty());
-        Awake { path, by, works: HashMap::new(), grace: None, supply: Supply::Unknown, hold: None, failed: false }
+        Awake { path, by, works: HashMap::new(), unread: false, supply: Supply::Unknown, sleeps: 0, hold: None, failed: false }
     }
 
     /// Who switched it on. None: it is off.
@@ -119,6 +143,7 @@ impl Awake {
             if let Some(path) = &self.path {
                 crate::devices::try_write_json(path, &Saved { by: by.clone() })?;
             }
+            self.unread = self.by.is_none();
             self.by = by;
         }
         if self.by.is_none() {
@@ -138,18 +163,37 @@ impl Awake {
         }
     }
 
+    /// True once after it was switched on: Rex told of some agents while it was off, which nobody
+    /// read then.
+    pub fn take_unread(&mut self) -> bool {
+        std::mem::take(&mut self.unread) && self.by.is_some()
+    }
+
     // MARK: What the agents say. Each answers whether to look at the hold now.
 
-    /// A report of a record.
+    /// A report of a record, as it came.
     pub fn report(&mut self, server: &str, pane: &str, rep: &StatusReport, now: Moment) -> bool {
         let before = self.state(now);
-        let key = (server.to_string(), pane.to_string(), rep.record_id.clone());
-        if rep.state == "working" {
-            self.works.insert(key, Work { heard: now, asked: None });
-        } else if self.works.remove(&key).is_some() {
-            self.linger(now, AFTER_WORK);
-        }
+        self.note(server, pane, rep, Some(now), now);
         self.state(now) != before
+    }
+
+    /// Notes a report that is as old as it says. Without a time that can be true it is of
+    /// `untimed`; None: it is the one that is known, or was first seen now.
+    fn note(&mut self, server: &str, pane: &str, rep: &StatusReport, untimed: Option<Moment>, now: Moment) {
+        let key = (server.to_string(), pane.to_string(), rep.record_id.clone());
+        if rep.state != "working" {
+            if let Some(w) = self.works.get_mut(&key).filter(|w| w.over.is_none()) {
+                w.over = Some((now, AFTER_WORK));
+            }
+            return;
+        }
+        let old = rep.told.map(|told| now.wall - told).filter(|old| *old >= 0.0);
+        let heard = old.map(|old| Moment { wall: now.wall - old, mono: now.mono.map(|m| m - old) }).or(untimed);
+        // Rex's times have no fraction here.
+        let known = self.works.get(&key).filter(|w| heard.is_none_or(|h| age(w.heard, now) <= age(h, now) + 1.0));
+        let work = known.map_or(Work { heard: heard.unwrap_or(now), asked: None, over: None }, |w| Work { over: None, ..*w });
+        self.works.insert(key, work);
     }
 
     /// Records that are gone from a pane.
@@ -161,33 +205,27 @@ impl Awake {
         self.drop_where(now, |(s, p, _)| s == server && p == pane)
     }
 
-    /// The connection to a server ended: what its agents do is not known any more.
+    /// The connection to a server ended: what its agents do is not known until they are read again.
     pub fn lost(&mut self, server: &str, now: Moment) -> bool {
-        if self.works.keys().any(|(s, ..)| s == server) {
-            self.linger(now, AFTER_LOSS);
+        let before = self.state(now);
+        for (_, w) in self.works.iter_mut().filter(|((s, ..), w)| s == server && w.works(now)) {
+            w.over = Some((now, AFTER_LOSS));
         }
-        self.drop_where(now, |(s, ..)| s == server)
+        self.state(now) != before
+    }
+
+    /// The panes a server has, after all of it was read: the agents of others closed unheard.
+    pub fn keep_panes(&mut self, server: &str, there: &HashSet<String>) {
+        self.works.retain(|(s, p, _), _| s != server || there.contains(p));
     }
 
     /// All records of a pane, as Rex gave them when it was asked. The ones in `newer` had an event
     /// meanwhile and are left as they are.
-    pub fn read(&mut self, server: &str, pane: &str, reports: &[StatusReport], newer: &[String], now: Moment) -> bool {
+    pub fn read(&mut self, server: &str, pane: &str, reports: &[StatusReport], newer: &HashSet<String>, now: Moment) -> bool {
         let before = self.state(now);
         self.works.retain(|(s, p, r), _| s != server || p != pane || newer.contains(r) || reports.iter().any(|rep| rep.record_id == *r));
         for rep in reports.iter().filter(|rep| !newer.contains(&rep.record_id)) {
-            let key = (server.to_string(), pane.to_string(), rep.record_id.clone());
-            if rep.state != "working" {
-                if self.works.remove(&key).is_some() {
-                    self.linger(now, AFTER_WORK);
-                }
-                continue;
-            }
-            // As old as Rex says: a Beacon that starts again does not make an agent that died
-            // long ago work for hours more.
-            let old = rep.told.map_or(0.0, |told| (now.wall - told).max(0.0));
-            let heard = Moment { wall: now.wall - old, mono: now.mono.map(|m| m - old) };
-            let known = self.works.get(&key).copied();
-            self.works.insert(key, known.filter(|w| age(w.heard, now) <= old + 1.0).unwrap_or(Work { heard, asked: None }));
+            self.note(server, pane, rep, None, now);
         }
         self.state(now) != before
     }
@@ -202,35 +240,33 @@ impl Awake {
     /// to be waited for. The same all the time while it is off.
     fn state(&self, now: Moment) -> (bool, bool) {
         let wanted = self.wanted(now);
-        (wanted, wanted && !self.works.is_empty())
+        (wanted, wanted && self.any_works(now))
     }
 
-    fn linger(&mut self, now: Moment, seconds: f64) {
-        if self.grace_left(now) < seconds {
-            self.grace = Some((now, seconds));
-        }
+    /// Whether an agent works as far as is known.
+    pub fn any_works(&self, now: Moment) -> bool {
+        self.works.values().any(|w| w.works(now))
     }
 
     fn grace_left(&self, now: Moment) -> f64 {
-        self.grace.map_or(0.0, |(since, seconds)| (seconds - age(since, now)).max(0.0))
+        self.works.values().map(|w| w.grace_left(now)).fold(0.0, f64::max)
     }
 
     /// It is on, and an agent works or stopped a moment ago.
     fn wanted(&self, now: Moment) -> bool {
-        self.by.is_some() && (self.works.values().any(|w| age(w.heard, now) < SILENT) || self.grace_left(now) > 0.0)
+        self.by.is_some() && (self.any_works(now) || self.grace_left(now) > 0.0)
     }
 
-    /// The agents Rex is to be asked about. Those silent for too long are dropped.
-    pub fn quiet(&mut self, now: Moment) -> Vec<Quiet> {
-        self.works.retain(|_, w| age(w.heard, now) < SILENT);
+    /// The agents Rex is to be asked about.
+    pub fn quiet(&self, now: Moment) -> Vec<Quiet> {
         if self.by.is_none() {
             return vec![];
         }
-        let due = self.works.iter().filter(|(_, w)| age(w.asked.unwrap_or(w.heard), now) >= QUIET);
+        let due = self.works.iter().filter(|(_, w)| w.works(now) && age(w.asked.unwrap_or(w.heard), now) >= QUIET);
         due.map(|((server, pane, record), w)| Quiet { server: server.clone(), pane: pane.clone(), record: record.clone(), heard: w.heard }).collect()
     }
 
-    /// What Rex said of one: it still works, or it does not count any more. One that was heard of
+    /// What Rex said of one: it still works, or it does not count until it is read again. One that was heard of
     /// meanwhile is left as it is.
     pub fn answered(&mut self, q: Quiet, works: bool, now: Moment) {
         let key = (q.server, q.pane, q.record);
@@ -238,11 +274,23 @@ impl Awake {
         if works {
             w.asked = Some(now);
         } else {
-            self.works.remove(&key);
+            w.over = Some((now, 0.0));
         }
     }
 
     // MARK: The hold
+
+    /// The computer goes to sleep or woke: the hold ends, and so does what was read of the power.
+    pub fn slept(&mut self) {
+        self.release();
+        self.supply = Supply::Unknown;
+        self.sleeps += 1;
+    }
+
+    /// To compare before and after the power is read (`slept`).
+    pub fn sleeps(&self) -> u64 {
+        self.sleeps
+    }
 
     /// Whether the power is to be read and a hold to be taken or renewed. When not, there is none
     /// from here on.
@@ -254,38 +302,40 @@ impl Awake {
         wanted
     }
 
-    /// Takes, renews or lets go of the hold, as the power is now. Returns after how long to look
-    /// again; None: when something happens.
-    pub fn settle(&mut self, supply: Supply, now: Moment, take: impl FnOnce() -> Option<Box<dyn Held>>) -> Option<Duration> {
+    /// Takes, renews or lets go of the hold, as the power was read now. `new` is the hold that was
+    /// taken with it, None when the system gave none. Returns after how long to look again; None:
+    /// when something happens.
+    pub fn settle(&mut self, supply: Supply, new: Option<Hold>, now: Moment) -> Option<Duration> {
         self.supply = supply;
         if !self.may_hold(now) {
             return None;
         }
         if supply == Supply::Mains {
-            let ended_early = self.hold.as_mut().is_some_and(|h| !h.holds());
-            // The new one is there before the old one goes.
-            let new = take();
-            self.failed = new.is_none() || ended_early || (self.failed && self.hold.is_none());
+            // The new one is there before the old one goes, so there is no moment without.
+            self.failed = new.is_none() || self.ended_early(now) || (self.failed && self.hold.is_none());
             self.hold = new;
         } else {
             self.release();
         }
-        let works = !self.works.is_empty();
         let left = Duration::from_secs_f64(self.grace_left(now) + 0.05);
-        Some(if works { RENEW } else { RENEW.min(left) })
+        Some(if self.any_works(now) { RENEW } else { RENEW.min(left) })
     }
 
     pub fn release(&mut self) {
         self.hold = None;
     }
 
-    /// The system refuses the hold.
-    pub fn failed(&mut self) -> bool {
-        self.failed || self.hold.as_mut().is_some_and(|h| !h.holds())
+    fn ended_early(&mut self, now: Moment) -> bool {
+        self.hold.as_mut().is_some_and(|(h, at)| !expired(*at, now) && !h.holds())
     }
 
-    pub fn holding(&mut self) -> bool {
-        self.hold.as_mut().is_some_and(|h| h.holds())
+    /// The system refuses the hold.
+    pub fn failed(&mut self, now: Moment) -> bool {
+        self.failed || self.ended_early(now)
+    }
+
+    pub fn holding(&mut self, now: Moment) -> bool {
+        self.hold.as_mut().is_some_and(|(h, at)| !expired(*at, now) && h.holds())
     }
 
     pub fn why(&self, now: Moment) -> Why {
@@ -331,10 +381,15 @@ mod tests {
         StatusReport { record_id: record.into(), state: state.into(), ..Default::default() }
     }
 
-    /// The system: how many holds there are, and whether it ends them early.
+    fn newer(records: &[&str]) -> HashSet<String> {
+        records.iter().map(|r| r.to_string()).collect()
+    }
+
+    /// The system: how many holds there are and were at once, and whether it ends them early.
     #[derive(Default, Clone)]
     struct Computer {
         holds: Arc<AtomicUsize>,
+        most: Arc<AtomicUsize>,
         ends_them: Arc<AtomicBool>,
     }
 
@@ -353,9 +408,15 @@ mod tests {
     }
 
     impl Computer {
-        fn hold(&self) -> Option<Box<dyn Held>> {
-            self.holds.fetch_add(1, Ordering::SeqCst);
-            Some(Box::new(TestHold(self.clone())))
+        fn hold(&self, at: Moment) -> Option<Hold> {
+            self.most.fetch_max(self.holds.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            Some((Box::new(TestHold(self.clone())), at))
+        }
+
+        /// One look with the power read, as the relay does it.
+        fn look(&self, a: &mut Awake, supply: Supply, now: Moment) -> Option<Duration> {
+            let new = (supply == Supply::Mains).then(|| self.hold(now)).flatten();
+            a.settle(supply, new, now)
         }
 
         fn held(&self) -> usize {
@@ -372,18 +433,19 @@ mod tests {
     #[test]
     fn it_holds_while_an_agent_works_and_ten_minutes_more() {
         let (mut a, c) = on();
-        assert_eq!((a.settle(Supply::Mains, at(0.0), || c.hold()), c.held()), (None, 0), "nobody works: no timer");
+        assert_eq!((c.look(&mut a, Supply::Mains, at(0.0)), c.held()), (None, 0), "nobody works: no timer");
         assert!(a.report("s", "p", &says("claude", "working"), at(1.0)), "look now");
         assert!(!a.report("s", "p", &says("claude", "working"), at(2.0)), "nothing new");
-        assert_eq!((a.settle(Supply::Mains, at(2.0), || c.hold()), c.held()), (Some(RENEW), 1));
-        assert_eq!((a.settle(Supply::Mains, at(62.0), || c.hold()), c.held()), (Some(RENEW), 1), "renewed: never two");
-        assert_eq!((a.holding(), a.failed(), a.why(at(62.0))), (true, false, Why::Working));
+        assert_eq!((c.look(&mut a, Supply::Mains, at(2.0)), c.held()), (Some(RENEW), 1));
+        assert_eq!((c.look(&mut a, Supply::Mains, at(62.0)), c.held()), (Some(RENEW), 1), "renewed");
+        assert_eq!(c.most.load(Ordering::SeqCst), 2, "the new one before the old one goes, so that there is always one");
+        assert_eq!((a.holding(at(62.0)), a.failed(at(62.0)), a.why(at(62.0))), (true, false, Why::Working));
         // It asks something: the phone has ten minutes.
         assert!(a.report("s", "p", &says("claude", "blocked"), at(100.0)), "its end is waited for");
-        assert_eq!((a.settle(Supply::Mains, at(100.0), || c.hold()), c.held()), (Some(RENEW), 1));
-        let left = a.settle(Supply::Mains, at(690.0), || c.hold()).unwrap();
+        assert_eq!((c.look(&mut a, Supply::Mains, at(100.0)), c.held()), (Some(RENEW), 1));
+        let left = c.look(&mut a, Supply::Mains, at(690.0)).unwrap();
         assert!(left > Duration::from_secs(10) && left < Duration::from_secs(11), "{left:?}");
-        assert_eq!((a.settle(Supply::Mains, at(700.5), || c.hold()), c.held(), a.why(at(700.5))), (None, 0, Why::Idle));
+        assert_eq!((c.look(&mut a, Supply::Mains, at(700.5)), c.held(), a.why(at(700.5))), (None, 0, Why::Idle));
         // An agent that was never seen at work, and one that ends, keep nothing awake.
         assert!(!a.report("s", "p", &says("codex", "blocked"), at(800.0)));
         assert!(a.report("s", "p", &says("codex", "working"), at(801.0)));
@@ -396,11 +458,11 @@ mod tests {
         let (mut a, c) = on();
         a.report("s", "p", &says("claude", "working"), at(0.0));
         for supply in [Supply::Battery, Supply::Unknown] {
-            a.settle(Supply::Mains, at(1.0), || c.hold());
+            c.look(&mut a, Supply::Mains, at(1.0));
             assert_eq!(c.held(), 1);
             // Looked at again: the plug may come back.
-            assert_eq!((a.settle(supply, at(61.0), || c.hold()), c.held(), a.why(at(61.0))), (Some(RENEW), 0, Why::Battery));
-            assert!(!a.failed());
+            assert_eq!((c.look(&mut a, supply, at(61.0)), c.held(), a.why(at(61.0))), (Some(RENEW), 0, Why::Battery));
+            assert!(!a.failed(at(61.0)));
         }
     }
 
@@ -412,16 +474,17 @@ mod tests {
         let mut a = Awake::load(Some(&dir));
         assert_eq!(a.by(), None, "off at first");
         a.report("s", "p", &says("claude", "working"), at(0.0));
-        assert_eq!((a.settle(Supply::Mains, at(0.0), || c.hold()), c.held()), (None, 0));
+        assert_eq!((c.look(&mut a, Supply::Mains, at(0.0)), c.held()), (None, 0));
         a.set(Some("tailscale:1")).unwrap();
+        assert!(a.take_unread() && !a.take_unread(), "the agents are read once");
         assert_eq!(Awake::load(Some(&dir)).by(), Some("tailscale:1"));
-        a.settle(Supply::Mains, at(1.0), || c.hold());
+        c.look(&mut a, Supply::Mains, at(1.0));
         assert_eq!(c.held(), 1);
         a.set(None).unwrap();
         assert_eq!((c.held(), Awake::load(Some(&dir)).by()), (0, None));
         // What can't be written changes nothing, unless nobody is left to hold it for.
         a.set(Some("tailscale:1")).unwrap();
-        a.settle(Supply::Mains, at(2.0), || c.hold());
+        c.look(&mut a, Supply::Mains, at(2.0));
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::write(&dir, "in the way").unwrap();
         assert!(a.set(None).is_err());
@@ -463,23 +526,23 @@ mod tests {
         let now = at(0.0);
         let told = |hours: f64| StatusReport { told: Some(now.wall - hours * HOUR), ..says("claude", "working") };
         let (mut a, _) = on();
-        assert!(!a.read("s", "p", &[told(12.0)], &[], now), "long dead");
+        assert!(!a.read("s", "p", &[told(12.0)], &newer(&[]), now), "long dead");
         assert!(a.quiet(now).is_empty());
-        assert!(a.read("s", "p", &[told(5.0)], &[], now));
+        assert!(a.read("s", "p", &[told(5.0)], &newer(&[]), now));
         assert_eq!(a.quiet(now).len(), 1, "asked about at once");
         let q = a.quiet(now).remove(0);
         a.answered(q, true, now);
         // Read again (the pane moved): what Rex said of it stands.
-        a.read("s", "p", &[told(5.0)], &[], at(1.0));
+        a.read("s", "p", &[told(5.0)], &newer(&[]), at(1.0));
         assert!(a.quiet(at(1.0)).is_empty());
         // A clock ahead of Rex's, or a Rex that gives no time.
-        a.read("s", "p", &[told(-3.0)], &[], now);
+        a.read("s", "p", &[told(-3.0)], &newer(&[]), now);
         assert!(a.quiet(at(QUIET - 1.0)).is_empty() && !a.quiet(at(QUIET)).is_empty());
         // Gone from the pane, and one an event came for meanwhile.
         a.report("s", "p", &says("new", "working"), at(2.0));
-        a.read("s", "p", &[], &["new".into()], at(3.0));
+        a.read("s", "p", &[], &newer(&["new"]), at(3.0));
         assert_eq!(a.works.len(), 1);
-        a.read("s", "p", &[], &[], at(4.0));
+        a.read("s", "p", &[], &newer(&[]), at(4.0));
         assert!(a.works.is_empty());
     }
 
@@ -492,7 +555,8 @@ mod tests {
         a.closed("s", "p", at(1.0));
         assert_eq!(a.works.len(), 2);
         assert!(!a.lost("s", at(2.0)), "another still works");
-        assert_eq!(a.works.keys().map(|(s, ..)| s.as_str()).collect::<Vec<_>>(), ["t"]);
+        let works = |a: &Awake| a.works.iter().filter(|(_, w)| w.works(at(2.0))).map(|((s, ..), _)| s.clone()).collect::<Vec<_>>();
+        assert_eq!(works(&a), ["t"]);
         assert!(a.closed("t", "p", at(3.0)), "the end of the wait is to be waited for");
         assert!(a.may_hold(at(61.0)), "Rex may only have restarted");
         assert!(!a.may_hold(at(62.5)));
@@ -501,6 +565,70 @@ mod tests {
         a.report("s", "p", &says("claude", "done"), at(100.0));
         a.lost("s", at(101.0));
         assert!(a.may_hold(at(699.0)) && !a.may_hold(at(701.0)));
+    }
+
+    #[test]
+    fn a_closed_pane_takes_only_its_own_wait_along() {
+        let (mut a, c) = on();
+        for pane in ["p", "q"] {
+            a.report("s", pane, &says("claude", "working"), at(0.0));
+        }
+        a.report("s", "q", &says("claude", "blocked"), at(1.0));
+        a.report("s", "p", &says("claude", "blocked"), at(100.0));
+        c.look(&mut a, Supply::Mains, at(100.0));
+        assert!(!a.closed("s", "p", at(101.0)), "the other question may still be answered");
+        assert!(a.may_hold(at(600.0)) && !a.may_hold(at(602.0)), "for its own ten minutes");
+        a.report("s", "q", &says("claude", "working"), at(700.0));
+        a.report("s", "q", &says("claude", "blocked"), at(701.0));
+        c.look(&mut a, Supply::Mains, at(701.0));
+        assert!(a.closed("s", "q", at(702.0)));
+        assert_eq!((a.may_hold(at(702.0)), c.held()), (false, 0));
+    }
+
+    #[test]
+    fn a_report_of_unknown_age_is_never_younger_than_when_it_was_first_seen() {
+        // No time, and one that can't be true.
+        for told in [None, Some(at(9.0 * 86_400.0).wall)] {
+            let (mut a, _) = on();
+            let rep = StatusReport { told, ..says("claude", "working") };
+            // Rex is lost and back every hour.
+            for hour in 0..12 {
+                let now = at(f64::from(hour) * HOUR);
+                a.read("s", "p", std::slice::from_ref(&rep), &newer(&[]), now);
+                assert!(a.may_hold(now));
+                let due = a.quiet(now);
+                assert_eq!(due.len(), usize::from(hour >= 2), "{hour}: Rex is asked, and once more when the agent was given up");
+                due.into_iter().for_each(|q| a.answered(q, false, now));
+                assert_eq!(a.may_hold(now), hour < 2);
+                a.lost("s", at(f64::from(hour) * HOUR + 60.0));
+            }
+            a.read("s", "p", std::slice::from_ref(&rep), &newer(&[]), at(SILENT));
+            assert!(!a.may_hold(at(SILENT)) && a.quiet(at(SILENT)).is_empty());
+            // Its next word counts, unless that says how old it is.
+            a.report("s", "p", &StatusReport { told: Some(at(0.0).wall), ..says("claude", "working") }, at(SILENT));
+            assert!(!a.may_hold(at(SILENT)));
+            a.report("s", "p", &says("claude", "working"), at(SILENT + 1.0));
+            assert!(a.may_hold(at(SILENT + 1.0)));
+            // A pane that closed while Rex was away.
+            a.keep_panes("s", &newer(&["q"]));
+            assert!(a.works.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_hold_ends_with_its_lease_and_with_the_computers_sleep() {
+        let (mut a, c) = on();
+        a.report("s", "p", &says("claude", "working"), at(0.0));
+        c.look(&mut a, Supply::Mains, at(0.0));
+        assert!(a.holding(at(119.0)) && !a.holding(at(120.0)), "not renewed in time");
+        assert!(!a.failed(at(120.0)), "that is no refusal");
+        c.look(&mut a, Supply::Mains, at(121.0));
+        assert!(a.holding(at(121.0)) && !a.failed(at(121.0)));
+        let before = a.sleeps();
+        a.slept();
+        assert_eq!((c.held(), a.holding(at(122.0)), a.why(at(122.0))), (0, false, Why::Battery));
+        assert_ne!(a.sleeps(), before);
+        assert!(a.may_hold(at(122.0)), "looked at again");
     }
 
     #[test]
@@ -519,20 +647,20 @@ mod tests {
     fn a_system_that_refuses_or_ends_the_hold_is_said_to_and_tried_again() {
         let (mut a, c) = on();
         a.report("s", "p", &says("claude", "working"), at(0.0));
-        assert_eq!(a.settle(Supply::Mains, at(0.0), || None), Some(RENEW));
-        assert!(a.failed() && !a.holding());
+        assert_eq!(a.settle(Supply::Mains, None, at(0.0)), Some(RENEW));
+        assert!(a.failed(at(0.0)) && !a.holding(at(0.0)));
         // A new one says nothing yet: it has to last until it is renewed.
-        a.settle(Supply::Mains, at(60.0), || c.hold());
-        assert!(a.failed() && a.holding());
-        a.settle(Supply::Mains, at(120.0), || c.hold());
-        assert!(!a.failed() && a.holding());
+        c.look(&mut a, Supply::Mains, at(60.0));
+        assert!(a.failed(at(60.0)) && a.holding(at(60.0)));
+        c.look(&mut a, Supply::Mains, at(120.0));
+        assert!(!a.failed(at(120.0)) && a.holding(at(120.0)));
         c.ends_them.store(true, Ordering::SeqCst);
-        assert!(a.failed() && !a.holding());
-        a.settle(Supply::Mains, at(180.0), || c.hold());
+        assert!(a.failed(at(121.0)) && !a.holding(at(121.0)));
+        c.look(&mut a, Supply::Mains, at(180.0));
         c.ends_them.store(false, Ordering::SeqCst);
-        assert!(a.failed());
+        assert!(a.failed(at(180.0)));
         a.set(None).unwrap();
-        assert!(!a.failed(), "switched off, it may be tried again");
+        assert!(!a.failed(at(181.0)), "switched off, it may be tried again");
     }
 
     #[test]

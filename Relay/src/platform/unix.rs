@@ -1364,9 +1364,11 @@ mod listeners {
 
 // MARK: Sleep and load
 
-/// What the computer runs on, from `/sys/class/power_supply`. Batteries of a mouse or a phone
-/// (`scope` is `Device`) don't count. Without a battery it is mains, a computer that lists
-/// nothing too; with one, only a source that is online makes it so.
+/// What the computer runs on, from all that `/sys/class/power_supply` lists. Batteries of a mouse
+/// or a phone (`scope` is `Device`) don't count. Without a battery it is mains, a computer that
+/// lists nothing too. With one, only a source that is online makes it so, and not while a battery
+/// drains all the same. A UPS counts as a battery whatever else there is, and an entry that can't
+/// be read leaves it unknown.
 #[cfg(target_os = "linux")]
 pub fn supply() -> crate::idle::Supply {
     supply_in(Path::new("/sys/class/power_supply"))
@@ -1380,18 +1382,37 @@ fn supply_in(dir: &Path) -> crate::idle::Supply {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Supply::Mains,
         Err(_) => return Supply::Unknown,
     };
-    let read = |p: &Path, name: &str| std::fs::read_to_string(p.join(name)).ok().map(|t| t.trim().to_string());
-    let mut battery = false;
-    for p in listed.flatten().map(|e| e.path()).filter(|p| read(p, "scope").as_deref() != Some("Device")) {
-        match read(&p, "type").as_deref() {
+    // None: it has no such file.
+    let read = |p: &Path, name: &str| match std::fs::read_to_string(p.join(name)) {
+        Ok(text) => Ok(Some(text.trim().to_string())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    };
+    let (mut battery, mut drains, mut mains) = (false, false, false);
+    let mut look = |p: &Path| -> std::io::Result<()> {
+        if read(p, "scope")?.as_deref() == Some("Device") {
+            return Ok(());
+        }
+        match read(p, "type")?.as_deref() {
             // An empty slot is none.
-            Some("Battery") => battery |= read(&p, "present").as_deref() != Some("0"),
-            Some("UPS") | None => battery = true,
-            Some(_) if read(&p, "online").is_some_and(|o| o != "0") => return Supply::Mains,
+            Some("Battery") if read(p, "present")?.as_deref() == Some("0") => {}
+            Some("Battery") => {
+                battery = true;
+                drains |= read(p, "status")?.as_deref() == Some("Discharging");
+            }
+            Some("UPS") => drains = true,
+            Some(kind) if kind == "Mains" || kind.starts_with("USB") => mains |= matches!(read(p, "online")?.as_deref(), Some("1" | "2")),
             Some(_) => {}
+            None => return Err(std::io::ErrorKind::NotFound.into()),
+        }
+        Ok(())
+    };
+    for entry in listed {
+        if entry.and_then(|e| look(&e.path())).is_err() {
+            return Supply::Unknown;
         }
     }
-    if battery { Supply::Battery } else { Supply::Mains }
+    if drains || (battery && !mains) { Supply::Battery } else { Supply::Mains }
 }
 
 /// Programs that hold off sleep for as long as they run. Each runs a `cat` that reads from
@@ -1437,8 +1458,8 @@ pub fn hold_awake() -> Option<Box<dyn crate::idle::Held>> {
     inhibit(inhibitors(), &[&timeout, Path::new(&lease), &cat])
 }
 
-/// Starts each of `programs` around the command `held`. Needs the runtime, which also takes
-/// care of the ones that ended.
+/// Starts each of `programs` around the command `held`. Needs the runtime, also from a thread for
+/// what blocks. It takes care of the ones that ended.
 #[cfg(any(target_os = "linux", test))]
 fn inhibit(programs: Vec<tokio::process::Command>, held: &[&Path]) -> Option<Box<dyn crate::idle::Held>> {
     use std::process::Stdio;
@@ -1488,7 +1509,7 @@ mod tests {
 
     #[test]
     fn a_computer_without_a_battery_runs_on_mains_and_one_in_doubt_on_its_battery() {
-        use crate::idle::Supply::{Battery, Mains};
+        use crate::idle::Supply::{Battery, Mains, Unknown};
         let dir = std::env::temp_dir().join(format!("relay-supply-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(supply_in(&dir), Mains, "no such list");
@@ -1507,12 +1528,27 @@ mod tests {
         assert_eq!(supply_in(&dir), Battery);
         put("ucsi-source-psy-1", &[("type", "USB"), ("online", "1")]);
         assert_eq!(supply_in(&dir), Mains);
-        std::fs::remove_dir_all(&dir).unwrap();
-        for unsure in [&[("type", "UPS")][..], &[]] {
-            put("odd", unsure);
-            assert_eq!(supply_in(&dir), Battery);
-            std::fs::remove_dir_all(&dir).unwrap();
+        // Whatever is listed first, a source that is online never hides these.
+        put("BAT0", &[("status", "Discharging")]);
+        assert_eq!(supply_in(&dir), Battery, "the source gives too little");
+        put("BAT0", &[("status", "Charging")]);
+        assert_eq!(supply_in(&dir), Mains);
+        put("ups", &[("type", "UPS")]);
+        assert_eq!(supply_in(&dir), Battery);
+        std::fs::remove_dir_all(dir.join("ups")).unwrap();
+        put("odd", &[]);
+        assert_eq!(supply_in(&dir), Unknown, "of no type");
+        // A folder can't be read as a file.
+        for file in ["scope", "type", "online"] {
+            std::fs::remove_dir_all(dir.join("odd")).unwrap();
+            put("odd", &[("type", "Mains")]);
+            let _ = std::fs::remove_file(dir.join("odd").join(file));
+            std::fs::create_dir(dir.join("odd").join(file)).unwrap();
+            assert_eq!(supply_in(&dir), Unknown, "{file}");
         }
+        std::fs::remove_dir_all(dir.join("BAT0")).unwrap();
+        assert_eq!(supply_in(&dir), Unknown, "without a battery too");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A stand-in for `systemd-inhibit` that notes when it and what it runs come and go.
@@ -1538,7 +1574,9 @@ mod tests {
             false
         };
         let command = || crate::tools::async_command(&stand_in).unwrap();
-        let mut held = inhibit(vec![command()], &[&held_open]).unwrap();
+        let (first, runs) = (command(), held_open.clone());
+        // As the relay does: not on Beacon's thread.
+        let mut held = tokio::task::spawn_blocking(move || inhibit(vec![first], &[&runs])).await.unwrap().unwrap();
         assert!(until("start", 1).await);
         assert!(held.holds() && said("end") == 0);
         drop(held);

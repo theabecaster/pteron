@@ -1,10 +1,9 @@
 //! How busy this computer is, in one word for `helper_status`: short of processor or memory, or
 //! not. A figure would mislead: a load of 8 is nothing on one computer and too much on another.
 //!
-//! Read when a phone asks and at no other time. The readings (`idle::Sense::load`) come from the
-//! kernel in microseconds, so they are taken on Beacon's one thread. Windows has no average, only
-//! counters that grow: there it is what passed between two readings, and the wait for a second
-//! one, when the last is too old, is a timer's.
+//! Read when a phone asks and at no other time, away from Beacon's one thread
+//! (`idle::Sense::load`). Windows has no average, only counters that grow: there it is what passed
+//! between two readings, and when the last is too old one more is taken after a short wait.
 
 use std::time::{Duration, Instant};
 

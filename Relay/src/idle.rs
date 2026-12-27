@@ -31,7 +31,7 @@ pub trait Sense: Send + Sync {
     fn watch_power(&self) -> Option<tokio::sync::mpsc::UnboundedReceiver<Power>> {
         None
     }
-    /// What the computer runs on.
+    /// What the computer runs on. This and the next three may block: not on Beacon's thread.
     fn supply(&self) -> Supply {
         Supply::Unknown
     }
@@ -387,8 +387,16 @@ mod mac {
 
     impl Drop for Assertion {
         fn drop(&mut self) {
+            let id = self.0;
             // Safe: an assertion this process made, released once.
-            unsafe { IOPMAssertionRelease(self.0) };
+            let release = move || {
+                unsafe { IOPMAssertionRelease(id) };
+            };
+            // It asks another process, so not on Beacon's thread.
+            match tokio::runtime::Handle::try_current() {
+                Ok(beacon) => drop(beacon.spawn_blocking(release)),
+                Err(_) => release(),
+            }
         }
     }
 

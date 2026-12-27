@@ -387,6 +387,8 @@ pub struct Relay {
     awake: Mutex<Awake>,
     /// Asks for a look at it now (`awake_watch`).
     awake_look: tokio::sync::Notify,
+    /// Whether this system has a way to stay awake, once that was looked up (`can_keep_awake`).
+    awake_can: tokio::sync::OnceCell<bool>,
     /// How busy the computer is (load.rs).
     meter: Mutex<Meter>,
     /// Desk presence (desk.rs, hold.rs, presence.rs).
@@ -501,6 +503,7 @@ impl Relay {
             changes: Changes::new(&o.state_dir),
             awake: Mutex::new(Awake::load((!o.dry_run).then_some(o.state_dir.as_path()))),
             awake_look: tokio::sync::Notify::new(),
+            awake_can: tokio::sync::OnceCell::new(),
             meter: Mutex::new(Meter::default()),
             desk: Mutex::new(Desk::default()),
             holds: Mutex::new(holds),
@@ -842,8 +845,9 @@ impl Relay {
                         debug!("[{}] session created: {}", s.host(), if label.is_empty() { id } else { &label });
                         s.st.lock().unwrap().sessions.insert(id.into(), label);
                         // One that was closed and is back brings agents that say nothing new.
-                        if s.is_here() {
-                            tokio::spawn(self.clone().read_session(s.clone(), id.into()));
+                        if s.is_here() && self.keeps_awake() {
+                            let (relay, s, id) = (self.clone(), s.clone(), id.to_string());
+                            tokio::spawn(async move { relay.read_session(&s, &id).await });
                         }
                     }
                 }
@@ -1102,7 +1106,7 @@ impl Relay {
             if !left && !moved && !asks && st.checked {
                 drop(st);
                 // A pane that was closed and is back has an agent that says nothing new.
-                if s.is_here() {
+                if s.is_here() && self.keeps_awake() {
                     let (relay, s, sid, b) = (self.clone(), s.clone(), sid.to_string(), b.to_string());
                     tokio::spawn(async move { relay.read_work(&s, &sid, &b).await });
                 }
@@ -1230,6 +1234,9 @@ impl Relay {
             if whole {
                 let there: HashSet<String> = st.homes.keys().chain(st.closing.keys()).cloned().collect();
                 seen.read_all(&at, st.checked.then_some(&there));
+                if st.checked {
+                    self.awake.lock().unwrap().keep_panes(&s.key(), &there);
+                }
             }
         }
         if news > 0 {
@@ -1361,7 +1368,7 @@ impl Relay {
         let ctx = context(&s, &intent.block).await;
         let msg = PushMessage::compose(&intent, &ctx);
         // The words of a push stay out of the log; a dry run shows them, that is what it is for.
-        if self.dry_run && !self.store().devices.iter().any(|d| d.private) {
+        if self.dry_run && !self.any_private() {
             info!("push {} [{}] \"{}\": {}", msg.category.as_str(), msg.interruption_level, msg.title, msg.body);
         } else {
             info!("push {} [{}]", msg.category.as_str(), msg.interruption_level);
@@ -1379,6 +1386,12 @@ impl Relay {
         let on_server = app_clients(&s).await.unwrap_or_default();
         let here = self.desk_here(&on_server);
         self.deliver(&intent, &msg, devices, &clients, &on_server, here, Moment::now()).await;
+    }
+
+    /// True when a registered phone wants no names and words.
+    fn any_private(&self) -> bool {
+        let store = self.store();
+        store.devices.iter().any(|d| store.is_private(&d.device_id, &d.owner))
     }
 
     /// True when phones are registered and each of them is paused.
@@ -1425,6 +1438,7 @@ impl Relay {
                 }
             }
             SendResult::Held(_) | SendResult::Unnamed => {}
+            SendResult::Unregistered => info!("nothing sent to {who}: it is not registered with that secret any more"),
             SendResult::Limited(why, _) | SendResult::Failed(why) | SendResult::Lost(Loss { why, .. }) => info!("push to {who} failed: {why}"),
         }
     }
@@ -1513,7 +1527,7 @@ impl Relay {
             }
             "set_push_paused" => self.set_paused(args, requester, identity),
             "set_push_private" => self.set_private(args, requester, identity),
-            "set_keep_awake" => self.set_keep_awake(s, args, &who, identity),
+            "set_keep_awake" => self.set_keep_awake(s, args, &who, identity).await,
             "helper_identity" => self.identify(s, args, requester, identity),
             "helper_status" => {
                 // A check the command line ran since the last look is part of the answer.
@@ -1522,16 +1536,17 @@ impl Relay {
                 let own = self.own_device(requester, identity);
                 status["registered"] = json!(own.is_some());
                 status["paused"] = json!(own.as_ref().is_some_and(|d| d.paused));
-                status["private"] = json!(own.is_some_and(|d| d.private));
+                status["private"] = json!(own.is_some_and(|d| self.store().is_private(&d.device_id, &d.owner)));
                 // What the computer does is for those it already sends its agents' news. A server
                 // on another computer is not what these two are about.
                 let theirs = s.is_here() && self.store().owns_any(identity);
-                let (facts, busy) = tokio::join!(self.host_facts(), async { if theirs { self.busy().await } else { None } });
-                if theirs {
-                    status["keep_awake"] = self.keep_awake();
-                }
-                if let Some(busy) = busy {
-                    status["load"] = json!({"busy": busy});
+                let computer = async { if theirs { Some(tokio::join!(self.keep_awake(), self.busy())) } else { None } };
+                let (facts, computer) = tokio::join!(self.host_facts(), computer);
+                if let Some((awake, busy)) = computer {
+                    status["keep_awake"] = awake;
+                    if let Some(busy) = busy {
+                        status["load"] = json!({"busy": busy});
+                    }
                 }
                 status["notices"] = json!(facts.notices);
                 status["linger"] = json!(facts.linger);
@@ -1598,16 +1613,17 @@ impl Relay {
 
     /// `set_push_private`: whether the requester's own phone gets notifications without names and
     /// words (`PushMessage::private`), for the identity that registered it, as `set_paused`. It
-    /// counts from now on for every push, one that is held or under way too (`hand_over`).
+    /// counts from now on for every push, one that is held or under way too (`hand_over`). When it
+    /// can't be saved the phone gets no words, whatever it asked for.
     fn set_private(&self, args: &Value, requester: &Requester, identity: &str) -> Result<Value, Value> {
         let who = requester.who();
         let Some(private) = args.bool("private") else { return Err(error("bad_request", "private must be true or false")) };
         let known = requester.device_id().map_or(Ok(false), |id| {
             let mut store = self.store();
-            if store.get(id).is_some_and(|d| d.owner == identity) { store.set_private(id, private) } else { Ok(false) }
+            if store.get(id).is_some_and(|d| d.owner == identity) { store.set_private(id, identity, private).map(|()| true) } else { Ok(false) }
         });
         let Ok(known) = known else {
-            info!("notifications for {who} stay as they are: it could not be saved");
+            info!("notifications for {who} go without names and words: what it asked for could not be saved");
             return Err(not_saved());
         };
         if !known {
@@ -1666,6 +1682,7 @@ impl Relay {
             SendResult::Gone(_) | SendResult::Unauthorized => {
                 Err(error("phone_gone", "This phone's notification address is no longer valid. Set up notifications on it again."))
             }
+            SendResult::Unregistered => Err(error("not_registered", "This phone is not set up for notifications from this computer.")),
             SendResult::Limited(..) => Err(error("limit_reached", "The notification service has sent as many notifications as it allows for now. Try again later.")),
             // A test carries no `hold_if_desk`, so no gateway holds it; one that did reached no phone.
             SendResult::Failed(_) | SendResult::Lost(_) | SendResult::Held(_) | SendResult::Unnamed => Err(error("no_connection", "The notification service could not be reached.")),
@@ -1785,8 +1802,11 @@ impl Relay {
                 ));
             }
             d.paused = paused.unwrap_or_else(|| store.get(dev_id).is_some_and(|old| old.paused && old.push_secret == secret));
-            // Never lost by saying nothing: words that got out can't be taken back.
-            d.private = private.unwrap_or_else(|| store.is_private(dev_id, identity));
+            // Left out, what the phone said last stands, also after its registration was gone.
+            if private.is_some_and(|private| store.set_private(dev_id, identity, private).is_err()) {
+                info!("no registration for {who}: what it asked for could not be saved");
+                return Err(not_saved());
+            }
             let new = store.first_sight(dev_id);
             let Ok(d) = store.register(d) else {
                 info!("no registration for {who}: it could not be saved");
@@ -1997,30 +2017,44 @@ impl Relay {
     /// What Rex gave for the agents of a pane when it was asked.
     fn work_read(&self, s: &Server, block: &str, reports: &[StatusReport], newer: &HashSet<String>) {
         if s.is_here() {
-            let newer: Vec<String> = newer.iter().cloned().collect();
-            self.agents_work(|a| a.read(&s.key(), block, reports, &newer, Moment::now()));
+            self.agents_work(|a| a.read(&s.key(), block, reports, newer, Moment::now()));
+        }
+    }
+
+    /// Whether it is switched on. While it is off Rex is asked nothing for it.
+    fn keeps_awake(&self) -> bool {
+        self.awake.lock().unwrap().by().is_some()
+    }
+
+    /// Reads which agents work in every session there is, as `read_session`.
+    async fn read_sessions(&self) {
+        for s in self.servers.iter().filter(|s| s.is_here()) {
+            let sessions: Vec<String> = s.st.lock().unwrap().sessions.keys().cloned().collect();
+            for sid in sessions {
+                self.read_session(s, &sid).await;
+            }
         }
     }
 
     /// Reads which agents of a session work that Rex told of anew. Its questions are left alone:
     /// they come by their events, as ever.
-    async fn read_session(self: Arc<Self>, s: Arc<Server>, sid: String) {
+    async fn read_session(&self, s: &Server, sid: &str) {
         let connection = s.st.lock().unwrap().connection;
         let Ok(view) = s.conn.call("session.view", json!({"session_id": sid})).await else { return };
         let panes: Vec<String> = parse_view(&view).blocks.into_keys().collect();
         {
             let mut st = s.st.lock().unwrap();
-            if st.connection != connection || !st.sessions.contains_key(&sid) {
+            if st.connection != connection || !st.sessions.contains_key(sid) {
                 return;
             }
             for b in &panes {
                 if !st.closing.contains_key(b) {
-                    st.homes.entry(b.clone()).or_insert_with(|| sid.clone());
+                    st.homes.entry(b.clone()).or_insert_with(|| sid.into());
                 }
             }
         }
         for b in panes {
-            self.read_work(&s, &sid, &b).await;
+            self.read_work(s, sid, &b).await;
         }
     }
 
@@ -2061,6 +2095,10 @@ impl Relay {
     /// renews or lets go of the hold. Returns when to look again (`Awake::settle`).
     async fn awake_tick(&self) -> Option<Duration> {
         self.awake_check();
+        let unread = self.awake.lock().unwrap().take_unread();
+        if unread {
+            let _ = tokio::time::timeout(QUIET_CHECK, self.read_sessions()).await;
+        }
         let quiet = self.awake.lock().unwrap().quiet(Moment::now());
         if !quiet.is_empty() {
             let asks = futures_util::future::join_all(quiet.into_iter().map(|q| async move {
@@ -2070,21 +2108,33 @@ impl Relay {
             }));
             asks.await;
         }
-        if !self.awake.lock().unwrap().may_hold(Moment::now()) {
-            return None;
-        }
-        // A battery may take a while to answer.
+        let (at, sleeps) = {
+            let (mut a, now) = (self.awake.lock().unwrap(), Moment::now());
+            if !a.may_hold(now) {
+                return None;
+            }
+            (now, a.sleeps())
+        };
+        // Both may take a while: a battery that answers late, a program that has to start.
         let sense = self.sense.clone();
-        let supply = tokio::task::spawn_blocking(move || sense.supply()).await.unwrap_or(Supply::Unknown);
+        let read = tokio::task::spawn_blocking(move || {
+            let supply = sense.supply();
+            (supply, if supply == Supply::Mains { sense.hold_awake() } else { None })
+        });
+        let (supply, new) = read.await.unwrap_or((Supply::Unknown, None));
         // Whoever it is on for may be gone since.
         self.awake_check();
         if self.stopping.load(Ordering::SeqCst) {
             return None;
         }
-        let mut a = self.awake.lock().unwrap();
-        let before = a.holding();
-        let wait = a.settle(supply, Moment::now(), || self.sense.hold_awake());
-        let holds = a.holding();
+        let (mut a, now) = (self.awake.lock().unwrap(), Moment::now());
+        if a.sleeps() != sleeps {
+            // The power may be another since: once more.
+            return Some(Duration::ZERO);
+        }
+        let before = a.holding(now);
+        let wait = a.settle(supply, new.map(|hold| (hold, at)), now);
+        let holds = a.holding(now);
         if holds != before {
             info!("{}", if holds { "keeping this computer awake: an agent works" } else { "no longer keeping this computer awake" });
         }
@@ -2096,13 +2146,13 @@ impl Relay {
     fn awake_check(&self) {
         let by = self.awake.lock().unwrap().by().map(String::from);
         let left = by.is_some_and(|by| !self.store().owns_any(&by));
-        let mut a = self.awake.lock().unwrap();
-        let before = a.holding();
+        let (mut a, now) = (self.awake.lock().unwrap(), Moment::now());
+        let before = a.holding(now);
         if left {
             info!("keeping this computer awake is off: whoever switched it on has no phone here any more");
             a.nobody();
         }
-        if !a.may_hold(Moment::now()) && before {
+        if !a.may_hold(now) && before {
             info!("no longer keeping this computer awake");
         }
     }
@@ -2119,14 +2169,15 @@ impl Relay {
 
     /// `set_keep_awake`: for anyone with a phone registered here. It is one switch for the
     /// computer, whoever turns it, and goes off with the last phone of whoever switched it on.
-    fn set_keep_awake(&self, s: &Server, args: &Value, who: &str, identity: &str) -> Result<Value, Value> {
+    async fn set_keep_awake(&self, s: &Server, args: &Value, who: &str, identity: &str) -> Result<Value, Value> {
         let Some(on) = args.bool("on") else { return Err(error("bad_request", "on must be true or false")) };
+        let can = !on || self.can_keep_awake().await;
         if !self.store().owns_any(identity) {
             info!("set_keep_awake from {who}: refused, no phone of theirs is registered here");
             return Err(error("not_registered", concat!("Only someone with a phone registered on this ", crate::beacon_name!(), " can change that.")));
         }
         // A server behind an address may be on another computer than this one.
-        if !s.is_here() || (on && !self.sense.can_hold_awake()) {
+        if !s.is_here() || !can {
             info!("set_keep_awake from {who}: not on this computer");
             return Err(error("not_available", "This computer can't be kept awake."));
         }
@@ -2146,20 +2197,33 @@ impl Relay {
         Ok(json!({"on": on}))
     }
 
-    /// `helper_status.keep_awake`.
-    fn keep_awake(&self) -> Value {
-        let mut a = self.awake.lock().unwrap();
-        let can = self.sense.can_hold_awake() && !a.failed();
-        json!({"can": can, "on": a.by().is_some(), "holding": a.holding(), "why": a.why(Moment::now()).as_str()})
+    /// Whether this system has a way to stay awake: looked up once.
+    async fn can_keep_awake(&self) -> bool {
+        let look = || {
+            let sense = self.sense.clone();
+            async { tokio::task::spawn_blocking(move || sense.can_hold_awake()).await.unwrap_or(false) }
+        };
+        *self.awake_can.get_or_init(look).await
     }
 
-    /// Whether this computer is short of processor or memory now. None: that can't be told.
+    /// `helper_status.keep_awake`.
+    async fn keep_awake(&self) -> Value {
+        let can = self.can_keep_awake().await;
+        let (mut a, now) = (self.awake.lock().unwrap(), Moment::now());
+        json!({"can": can && !a.failed(now), "on": a.by().is_some(), "holding": a.holding(now), "why": a.why(now).as_str()})
+    }
+
+    /// Whether this computer is short of processor or memory now. None: that can't be told, also
+    /// not with a second reading.
     async fn busy(&self) -> Option<bool> {
-        for _ in 0..3 {
-            let reading = self.meter.lock().unwrap().read(self.sense.load(), Instant::now());
-            match reading {
-                load::Reading::Is(busy) => return busy,
-                load::Reading::Again => tokio::time::sleep(load::SPAN).await,
+        for wait in [None, Some(load::SPAN)] {
+            if let Some(wait) = wait {
+                tokio::time::sleep(wait).await;
+            }
+            let sense = self.sense.clone();
+            let (sample, at) = tokio::task::spawn_blocking(move || (sense.load(), Instant::now())).await.ok()?;
+            if let load::Reading::Is(busy) = self.meter.lock().unwrap().read(sample, at) {
+                return busy;
             }
         }
         None
@@ -2410,11 +2474,15 @@ impl Relay {
         stands
     }
 
-    /// The last step of every push, a test's too: whether the phone wants names and words in it is
-    /// read here, as it is now, not as it was when the push was begun.
+    /// The last step of every push, a test's too. Whether the phone wants names and words in it is
+    /// read here for each single request, from its registration as it is then. Without one that
+    /// has this secret nothing is sent.
     async fn hand_over(&self, m: &PushMessage, d: &Device) -> SendResult {
-        let private = self.store().get(&d.device_id).map_or(d.private, |now| now.private);
-        self.sender.send(m, &Device { private, ..d.clone() }).await
+        let private = || {
+            let store = self.store();
+            store.get(&d.device_id).filter(|now| now.push_secret == d.push_secret).map(|now| store.is_private(&now.device_id, &now.owner))
+        };
+        self.sender.send(m, d, &private).await
     }
 
     /// One push to one phone at `at`, through the rate limiter. This is the one place a push for
@@ -2491,6 +2559,10 @@ impl Relay {
         let intent = &self.retold(intent);
         self.settle(d, &result, t);
         match &result {
+            SendResult::Unregistered => {
+                self.limiter.lock().unwrap().refund(&d.device_id);
+                return None;
+            }
             SendResult::Sent(_) | SendResult::Held(_) => self.holds.lock().unwrap().reached(&d.device_id, Moment::now()),
             SendResult::Lost(_) | SendResult::Limited(..) => {
                 let (maybe, after, limited) = match &result {
@@ -2796,7 +2868,8 @@ impl Relay {
 
     /// Watches the computer's sleep and wake, once. On "will sleep" the desk is away: what is
     /// held goes out, and this computer's leases are removed, before sleep is allowed,
-    /// `SLEEP_GRACE` at most. On wake the desk is looked at again.
+    /// `SLEEP_GRACE` at most. On wake the desk is looked at again. The computer is no longer kept
+    /// awake from either on, until the power was read again.
     fn watch_power(self: &Arc<Self>) {
         if self.power_watched.swap(true, Ordering::SeqCst) {
             return;
@@ -2808,6 +2881,7 @@ impl Relay {
                 let Some(r) = relay.upgrade() else { break };
                 match event {
                     Power::WillSleep(done) => {
+                        r.awake.lock().unwrap().slept();
                         if let Some(Edge::Left(why)) = r.desk.lock().unwrap().will_sleep() {
                             info!("desk away ({why})");
                         }
@@ -2821,6 +2895,9 @@ impl Relay {
                         let _ = done.try_send(());
                     }
                     Power::PoweredOn => {
+                        // A hold that was taken since is of no use either: the plug may be out.
+                        r.awake.lock().unwrap().slept();
+                        r.awake_look.notify_one();
                         r.desk.lock().unwrap().powered_on();
                         if !r.holds.lock().unwrap().parked().is_empty() {
                             r.hold_watch();
@@ -3126,6 +3203,19 @@ mod tests {
         /// How many holds there are now.
         holds: Arc<std::sync::atomic::AtomicUsize>,
         load: Mutex<load::Sample>,
+        /// How often the supply and the load were read.
+        supplies: std::sync::atomic::AtomicUsize,
+        loads: std::sync::atomic::AtomicUsize,
+        /// The next reading of the supply waits for this.
+        slow: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+        /// Beacon's thread, where nothing that may block is to run.
+        beacon: Mutex<Option<std::thread::ThreadId>>,
+    }
+
+    impl TestSense {
+        fn may_block(&self) {
+            assert_ne!(*self.beacon.lock().unwrap(), Some(std::thread::current().id()), "on Beacon's thread");
+        }
     }
 
     struct TestHold(Arc<std::sync::atomic::AtomicUsize>);
@@ -3162,19 +3252,30 @@ mod tests {
         }
 
         fn supply(&self) -> Supply {
-            self.supply.lock().unwrap().unwrap_or(Supply::Mains)
+            self.may_block();
+            let supply = self.supply.lock().unwrap().unwrap_or(Supply::Mains);
+            let slow = self.slow.lock().unwrap().take();
+            self.supplies.fetch_add(1, Ordering::SeqCst);
+            if let Some(slow) = slow {
+                slow.recv().unwrap();
+            }
+            supply
         }
 
         fn can_hold_awake(&self) -> bool {
+            self.may_block();
             !self.sleeps.load(Ordering::SeqCst)
         }
 
         fn hold_awake(&self) -> Option<Box<dyn crate::idle::Held>> {
+            self.may_block();
             self.holds.fetch_add(1, Ordering::SeqCst);
             Some(Box::new(TestHold(self.holds.clone())))
         }
 
         fn load(&self) -> load::Sample {
+            self.may_block();
+            self.loads.fetch_add(1, Ordering::SeqCst);
             *self.load.lock().unwrap()
         }
     }
@@ -3908,12 +4009,20 @@ mod tests {
     #[tokio::test]
     async fn a_phone_that_registered_again_meanwhile_is_kept() {
         let dir = temp("rereg");
-        let (base, _) = serve(vec![canned(410, r#"{"error":"unregistered"}"#)]).await;
+        let answered = Arc::new(tokio::sync::Notify::new());
+        let gone = crate::net::testing::Canned { after: Some(answered.clone()), ..canned(410, r#"{"error":"unregistered"}"#) };
+        let (base, seen) = serve(vec![gone]).await;
         let r = relay_with(&dir, false, Sender::Gateway, &[&base]);
         let old = phone("a1b2c3d4", &base);
+        r.store.lock().unwrap().register(old.clone()).unwrap();
         // The store already holds the phone's new secret when the old one is refused.
-        r.store.lock().unwrap().register(Device::new("a1b2c3d4", &base, NEW_SECRET, "sandbox", ALEX)).unwrap();
-        push_at(&r, &message("Hello"), vec![old.clone()], &[], 1000.0).await;
+        let again = async {
+            assert!(until(|| sent(&seen) == 1).await);
+            r.store.lock().unwrap().register(Device::new("a1b2c3d4", &base, NEW_SECRET, "sandbox", ALEX)).unwrap();
+            answered.notify_one();
+        };
+        let hello = message("Hello");
+        tokio::join!(push_at(&r, &hello, vec![old.clone()], &[], 1000.0), again);
         assert_eq!(devices(&r).len(), 1);
         assert_eq!(devices(&r)[0].push_secret, NEW_SECRET);
         assert!(r.store.lock().unwrap().is_dropped(&old.push_secret));
@@ -5702,6 +5811,55 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[tokio::test]
+    async fn a_second_request_of_one_push_follows_the_phones_wish_too() {
+        let answered = Arc::new(tokio::sync::Notify::new());
+        let refusal = crate::net::testing::Canned { after: Some(answered.clone()), ..canned(400, r#"{"error":"invalid_request"}"#) };
+        let (r, _, seen, dir) = desk_relay("private-again", vec![refusal, canned(200, "{}")]).await;
+        let (s, alex) = (r.servers[0].clone(), app("a1b2c3d4", Some(ALEX)));
+        let mut i = desk_event(PushCategory::Blocked, "claude");
+        i.fp = Some("d110a7daf17e741b".into());
+        let (relay, d, m) = (r.clone(), devices(&r)[0].clone(), PushMessage::compose(&i, &BlockContext::default()));
+        let push = tokio::spawn(async move { relay.hand_over(&m, &d).await });
+        assert!(until(|| sent(&seen) == 1).await);
+        r.act(&s, "set_push_private", &json!({"private": true}), &alex).await.0.unwrap();
+        answered.notify_one();
+        assert_eq!(push.await.unwrap(), SendResult::Sent(None));
+        assert_eq!(words(&seen), ["Which database?", "An agent needs you."]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_push_for_a_registration_that_is_gone_or_replaced_is_not_sent() {
+        let (r, _, seen, dir) = desk_relay("private-gone", vec![canned(200, "{}")]).await;
+        let (s, alex) = (r.servers[0].clone(), app("a1b2c3d4", Some(ALEX)));
+        let (before, i) = (devices(&r), desk_event(PushCategory::Blocked, "claude"));
+        r.act(&s, "set_push_private", &json!({"private": true}), &alex).await.0.unwrap();
+        r.act(&s, "unregister_push", &json!({"device_id": "a1b2c3d4"}), &alex).await.0.unwrap();
+        let push = async || r.deliver(&i, &PushMessage::compose(&i, &BlockContext::default()), before.clone(), &[], &[], false, Moment::now()).await;
+        push().await;
+        r.store.lock().unwrap().register(Device { push_secret: NEW_SECRET.into(), ..before[0].clone() }).unwrap();
+        push().await;
+        assert_eq!((sent(&seen), held(&r)), (0, 0));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_wish_that_cannot_be_saved_is_said_to_be_and_no_words_go_out() {
+        let (r, _, seen, dir) = desk_relay("private-unsaved", vec![canned(200, "{}")]).await;
+        let (s, alex) = (r.servers[0].clone(), app("a1b2c3d4", Some(ALEX)));
+        std::fs::create_dir_all(dir.join("private_phones.json").join("in the way")).unwrap();
+        assert_eq!(r.act(&s, "set_push_private", &json!({"private": true}), &alex).await.0.unwrap_err()["code"], "not_saved");
+        assert_eq!(r.act(&s, "helper_status", &json!({}), &alex).await.0.unwrap()["private"], true);
+        let mut args = register_args();
+        args["gateway"] = json!(devices(&r)[0].gateway);
+        args["private"] = json!(false);
+        assert_eq!(register(&r, &args, ALEX).unwrap_err()["code"], "not_saved");
+        desk_push(&r, &desk_event(PushCategory::Blocked, "claude"), false, &[], moment(0.0)).await;
+        assert_eq!(words(&seen), ["An agent needs you."]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn a_new_registration_keeps_the_words_out_until_it_says_otherwise() {
         let dir = temp("private-register");
@@ -5710,9 +5868,9 @@ mod tests {
             let mut a = register_args();
             a["push_secret"] = json!(secret);
             a["private"] = private;
-            register(&r, &a, ALEX).map(|_| devices(&r)[0].private)
+            register(&r, &a, ALEX).map(|_| r.any_private())
         };
-        assert!(!register(&r, &register_args(), ALEX).map(|_| devices(&r)[0].private).unwrap(), "an app that knows nothing of it");
+        assert!(!register(&r, &register_args(), ALEX).map(|_| r.any_private()).unwrap(), "an app that knows nothing of it");
         assert_eq!(with(SECRET, json!("yes")).unwrap_err()["code"], "bad_request");
         assert!(with(SECRET, json!(true)).unwrap());
         assert!(with(SECRET, Value::Null).unwrap());
@@ -5732,6 +5890,7 @@ mod tests {
     async fn only_someone_with_a_phone_here_sees_and_changes_what_the_computer_does() {
         let dir = temp("awake-who");
         let sense = Arc::new(TestSense::default());
+        *sense.beacon.lock().unwrap() = Some(std::thread::current().id());
         *sense.load.lock().unwrap() = load::Sample { cpu: Some(load::Cpu::Load(2.0)), memory_short: Some(false) };
         let r = relay_sensing(vec![], &dir, true, Sender::DryRun, &[GATEWAY], sense.clone());
         let (s, away) = (server(), server());
@@ -5768,6 +5927,9 @@ mod tests {
         // A system that can't, and a reading that fails.
         sense.sleeps.store(true, Ordering::SeqCst);
         *sense.load.lock().unwrap() = load::Sample::default();
+        let r = relay_sensing(vec![], &dir, true, Sender::DryRun, &[GATEWAY], sense.clone());
+        let status = async |s: &Server, who: &Requester| r.act(s, "helper_status", &json!({}), who).await.0.unwrap();
+        let set = async |s: &Server, on: Value, who: &Requester| r.act(s, "set_keep_awake", &json!({"on": on}), who).await.0.map_err(|e| e["code"].clone());
         assert_eq!(set(&s, json!(true), &sam).await, Err(json!("not_available")));
         assert_eq!(set(&s, json!(false), &sam).await, Ok(json!({"on": false})));
         let seen = status(&s, &sam).await;
@@ -5775,16 +5937,29 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// A Beacon on this computer's own socket, with the watch running and the switch on.
+    #[tokio::test(start_paused = true)]
+    async fn a_load_that_a_second_reading_cannot_tell_is_left_out() {
+        let dir = temp("load-twice");
+        let sense = Arc::new(TestSense::default());
+        *sense.load.lock().unwrap() = load::Sample { cpu: Some(load::Cpu::Times { busy: 5, all: 10 }), memory_short: Some(false) };
+        let r = relay_sensing(vec![], &dir, true, Sender::DryRun, &[GATEWAY], sense.clone());
+        let began = tokio::time::Instant::now();
+        assert_eq!(r.busy().await, None);
+        assert_eq!((sense.loads.load(Ordering::SeqCst), began.elapsed().as_millis() / 10), (2, load::SPAN.as_millis() / 10));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A Beacon on this computer's own socket, connected, with every agent read and the switch on.
+    /// Nothing looks at the hold but the test, or the watch it starts.
     #[cfg(unix)]
     async fn awake_relay(tag: &str, rex: &Arc<FakeRex>) -> (Arc<Relay>, Arc<TestSense>, PathBuf) {
         // Short: a socket's path has a limit.
         let dir = temp(tag);
         let sense = Arc::new(TestSense::default());
+        *sense.beacon.lock().unwrap() = Some(std::thread::current().id());
         let r = relay_sensing(vec![Some(rex.also_at(&dir.join("s")))], &dir, false, Sender::Gateway, &[GATEWAY], sense.clone());
         r.store.lock().unwrap().register(phone("a1b2c3d4", GATEWAY)).unwrap();
         r.awake.lock().unwrap().set(Some(ALEX)).unwrap();
-        tokio::spawn(r.clone().awake_watch());
         connected(&r).await;
         (r, sense, dir)
     }
@@ -5795,6 +5970,7 @@ mod tests {
         let (rex, _) = FakeRex::start().await;
         rex.set("block:1", "working", "");
         let (r, sense, dir) = awake_relay("aw", &rex).await;
+        let watch = tokio::spawn(r.clone().awake_watch());
         let holds = |n: usize| {
             let sense = sense.clone();
             async move { until(|| sense.holds.load(Ordering::SeqCst) == n).await }
@@ -5849,11 +6025,12 @@ mod tests {
 
         // It asks something: the phone has a while to answer. Then Beacon stops.
         rex.report("block:1", "blocked", "Which database?");
-        a_moment().await;
+        assert!(until(|| !r.awake.lock().unwrap().any_works(Moment::now())).await);
+        assert!(r.awake_tick().await.is_some());
         assert_eq!(sense.holds.load(Ordering::SeqCst), 1);
         r.stop();
         assert_eq!(sense.holds.load(Ordering::SeqCst), 0);
-        a_moment().await;
+        watch.await.unwrap();
         assert_eq!(sense.holds.load(Ordering::SeqCst), 0, "and nothing takes it again");
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -5868,11 +6045,102 @@ mod tests {
             rex.panes.lock().unwrap().insert("block:1".into(), vec![record]);
             *rex.process.lock().unwrap() = json!({"child": {"pid": 10}, "foreground": front});
             let (r, sense, dir) = awake_relay("aq", &rex).await;
-            a_moment().await;
+            assert!(r.awake.lock().unwrap().any_works(Moment::now()));
+            r.awake_tick().await;
+            assert_eq!(rex.asked("com.superlogical.terminal.process"), 1);
             assert_eq!(sense.holds.load(Ordering::SeqCst), holds, "{front}");
             stopped(r).await;
             std::fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sleep_ends_the_hold_and_the_power_is_read_anew_after_it() {
+        let (rex, _) = FakeRex::start().await;
+        rex.set("block:1", "working", "");
+        let (r, sense, dir) = awake_relay("as", &rex).await;
+        let holds = || sense.holds.load(Ordering::SeqCst);
+        let (power, events) = tokio::sync::mpsc::unbounded_channel();
+        *sense.power.lock().unwrap() = Some(events);
+        r.watch_power();
+        r.awake_tick().await;
+        assert_eq!(holds(), 1);
+        let (done, allowed) = std::sync::mpsc::sync_channel(1);
+        power.send(Power::WillSleep(done)).unwrap();
+        assert!(tokio::task::spawn_blocking(move || allowed.recv_timeout(Duration::from_secs(5))).await.unwrap().is_ok());
+        assert_eq!(holds(), 0);
+
+        // A look on the way to sleep takes it once more. The plug is pulled while it sleeps.
+        r.awake_tick().await;
+        assert_eq!(holds(), 1);
+        *sense.supply.lock().unwrap() = Some(Supply::Battery);
+        // What asked for a look before.
+        let _ = tokio::time::timeout(Duration::ZERO, r.awake_look.notified()).await;
+        power.send(Power::PoweredOn).unwrap();
+        assert!(tokio::time::timeout(Duration::from_secs(5), r.awake_look.notified()).await.is_ok(), "at once, not at the next minute");
+        assert_eq!(holds(), 0);
+        assert_eq!((r.awake_tick().await, holds()), (Some(awake::RENEW), 0));
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_happens_while_the_power_is_read_counts() {
+        let (rex, _) = FakeRex::start().await;
+        rex.set("block:1", "working", "");
+        let (r, sense, dir) = awake_relay("ar", &rex).await;
+        let (s, alex) = (r.servers[0].clone(), app("a1b2c3d4", Some(ALEX)));
+        for slept in [true, false] {
+            let (go, slow) = std::sync::mpsc::channel();
+            *sense.slow.lock().unwrap() = Some(slow);
+            let reads = sense.supplies.load(Ordering::SeqCst);
+            let look = tokio::spawn({
+                let r = r.clone();
+                async move { r.awake_tick().await }
+            });
+            assert!(until(|| sense.supplies.load(Ordering::SeqCst) > reads).await);
+            if slept {
+                r.awake.lock().unwrap().slept();
+            } else {
+                r.act(&s, "set_keep_awake", &json!({"on": false}), &alex).await.0.unwrap();
+            }
+            go.send(()).unwrap();
+            assert_eq!(look.await.unwrap(), slept.then_some(Duration::ZERO), "looked at again after sleep");
+            assert_eq!(sense.holds.load(Ordering::SeqCst), 0);
+        }
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rex_is_asked_nothing_more_while_it_is_off_and_once_when_it_is_switched_on() {
+        let (rex, _) = FakeRex::start().await;
+        rex.set("block:1", "working", "");
+        let (r, sense, dir) = awake_relay("ao", &rex).await;
+        let (s, alex) = (r.servers[0].clone(), app("a1b2c3d4", Some(ALEX)));
+        let set = async |on: bool| r.act(&s, "set_keep_awake", &json!({"on": on}), &alex).await.0.unwrap();
+        let asked = || (rex.asked("session.view"), rex.asked("com.superlogical.terminal.program_status"));
+        set(false).await;
+        let before = asked();
+        rex.event(json!({"type": "session_destroyed", "payload": {"session_id": "session:1"}}));
+        rex.event(json!({"type": "session_created", "payload": {"session": {"session_id": "session:1", "label": "work"}}}));
+        rex.says("session:1", "block_created", "block:1");
+        assert!(until(|| r.servers[0].st.lock().unwrap().homes.contains_key("block:1") && !r.awake.lock().unwrap().any_works(Moment::now())).await);
+        // Calls are answered in their order, so one of the events' would have been noted before.
+        s.conn.call("server.status", json!({})).await.unwrap();
+        assert_eq!(asked(), before);
+        set(true).await;
+        r.awake_tick().await;
+        assert_eq!(asked(), (before.0 + 2, before.1 + 1), "each session and each pane once");
+        assert_eq!(sense.holds.load(Ordering::SeqCst), 1, "its agent said nothing since");
+        set(true).await;
+        r.awake_tick().await;
+        assert_eq!(asked(), (before.0 + 2, before.1 + 1));
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
@@ -5884,10 +6152,11 @@ mod tests {
         r.store.lock().unwrap().register(phone("a1b2c3d4", GATEWAY)).unwrap();
         r.awake.lock().unwrap().set(Some(ALEX)).unwrap();
         rex.set("block:1", "working", "");
-        tokio::spawn(r.clone().awake_watch());
         connected(&r).await;
-        rex.report("block:1", "working", "");
-        a_moment().await;
+        rex.report("block:2", "working", "");
+        assert!(until(|| r.servers[0].st.lock().unwrap().homes.contains_key("block:2")).await, "heard");
+        assert!(!r.awake.lock().unwrap().any_works(Moment::now()));
+        assert_eq!(r.awake_tick().await, None);
         assert_eq!(sense.holds.load(Ordering::SeqCst), 0);
         stopped(r).await;
         std::fs::remove_dir_all(dir).unwrap();
@@ -5936,9 +6205,17 @@ mod tests {
         process: Mutex<Value>,
         out: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Value>>>,
         connections: std::sync::atomic::AtomicUsize,
+        /// Every method that was called.
+        calls: Mutex<Vec<String>>,
     }
 
     impl FakeRex {
+        /// How often this method was called.
+        #[cfg(unix)]
+        fn asked(&self, method: &str) -> usize {
+            self.calls.lock().unwrap().iter().filter(|m| *m == method).count()
+        }
+
         async fn start() -> (Arc<FakeRex>, Endpoint) {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let at = Endpoint::parse(&format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port())).unwrap();
@@ -5987,6 +6264,7 @@ mod tests {
                             json!({"type": "welcome", "client": {"id": "client:beacon"}, "limits": {"max_message_bytes": 100_000}})
                         } else {
                             let method = q.str("method").unwrap();
+                            self.calls.lock().unwrap().push(method.into());
                             let is = |of: &Mutex<Option<(&str, &str)>>| of.lock().unwrap().is_some_and(|(m, id)| method == m && q["payload"].to_string().contains(id));
                             if is(&self.silent) {
                                 self.unanswered.lock().unwrap().push(q.clone());

@@ -416,11 +416,12 @@ an inspecting network it may take more than one connection, above); nothing is k
 between. Idle: about 3.5 MB of memory and no CPU.
 
 Keeping the computer awake (step 11) has one timer a minute, and only while it is switched on and
-an agent works or stopped less than 10 minutes ago. Each time it reads the power, away from the
-one thread, and renews the hold. On Linux that starts the inhibitor programs anew. While it is off
-the agents' reports are only noted in memory. How busy the computer is (step 6) is read when a
-phone asks, from the kernel's counters in microseconds. Windows may need a second reading 250 ms
-later, which waits on a timer.
+an agent works or stopped less than 10 minutes ago. Each time it reads the power and renews the
+hold. On Linux that starts the inhibitor programs anew. While it is off the agents' reports are
+only noted in memory, and Rex is asked nothing for it; when it is switched on, the agents of every
+session on this computer are read once. How busy the computer is (step 6) is read when a phone
+asks. Windows may need one second reading 250 ms later, which waits on a timer. All these readings
+are made away from the one thread.
 
 A port share (step 8) adds one listener and at most one timer, set to the earlier of its two
 ends (30 minutes after its last connection closed, 10 minutes after its port stopped
@@ -906,10 +907,8 @@ is no longer on the list is dropped when Beacon starts.
 
 `devices.json` in the same folder holds the registered phones, one per `device_id`: the
 gateway's origin, the phone's push secret, its environment and name, `owner`, the identity
-that registered it, `paused` (true while the phone's user has notifications from this
-computer switched off; an entry without the field is not paused) and `private` (true while the
-phone wants no names and words in its notifications, step 5; an entry without the field gets
-them). It is written through a temporary file and readable by its owner only
+that registered it, and `paused` (true while the phone's user has notifications from this
+computer switched off; an entry without the field is not paused). It is written through a temporary file and readable by its owner only
 (mode 0600), because the secrets in it are what lets this Beacon push. An entry Beacon
 can't use (written by an older helper: an APNs token and no secret, or no owner) is dropped
 when the file is read; that phone registers again the next time its app connects.
@@ -939,9 +938,11 @@ What the gateway's answer to a push does:
   later"); any other push is lost, with a line in the log. A request has 10 seconds.
 - Any other refusal (`400`, `413`, Apple's verdict on the push itself): the push is lost.
 
-`private_phones.json` in the same folder lists the phones that were `private` when their
-registration went, with who had registered them (at most 256), so a new registration that doesn't
-say is private too. `awake.json` holds who switched on step 11 (`{"by": null}`: it is off).
+`private_phones.json` in the same folder holds what each phone said of names and words in its
+notifications (`private`, step 5), with who had registered it, for at most 256 phones. It is apart
+from `devices.json`, so it outlives a registration however that goes. A phone that is not listed
+gets them, unless the file could not be read once (`lost`): then it gets none until it asks for
+them. `awake.json` holds who switched on step 11 (`{"by": null}`: it is off).
 
 A phone whose registration was removed is not left without pushes in silence: its next
 `push_presence` or `helper_status` answers `"registered": false`, and registering the refused
@@ -1114,7 +1115,7 @@ Errors arrive as normal `client.perform` errors:
 | `bad_request` | A gateway that is not on the allowlist, a malformed secret, environment or device id, or a device id that is not the one at the end of the caller's label. |
 | `not_your_device` | That device id is registered to another identity. On the computer: `rex-duo-helper forget <device id>`. |
 | `secret_dropped` | The gateway already refused that secret. Mint a new one. |
-| `not_saved` | The registration could not be written to `devices.json`: `Pteron Beacon couldn't save that. Try again.` Nothing changed, in the file or in memory. `set_push_paused`, `set_push_private`, `set_keep_awake` and `unregister_push` answer the same way. |
+| `not_saved` | The registration could not be written to `devices.json`: `Pteron Beacon couldn't save that. Try again.` Nothing changed, in the file or in memory. `set_push_paused`, `set_push_private`, `set_keep_awake` and `unregister_push` answer the same way. What a phone said of `private` is the exception: when that can't be saved, its notifications go without words, whatever it asked for. |
 | `not_supported` | An app that predates the gateway (a `token`, no `push_secret`): `This Pteron Beacon needs a newer Pteron app.` |
 
 `not_found` or `client_unavailable` mean the relay left; `timeout` that it didn't answer.
@@ -1159,10 +1160,12 @@ whole, secret included, so resuming needs nothing from the gateway. The value is
 A phone that keeps what its notifications say to itself asks for that with
 `action: "set_push_private"` (from 0.11.0), `args: {"private": true}`, and `{"private": false}` to
 get the words back. Result `{"private": true|false, "registered": true}`, for the same callers and
-with the same errors as `set_push_paused`. It is kept per phone in `devices.json`. From then on
+with the same errors as `set_push_paused`. It is kept per phone in `private_phones.json`. After
+`not_saved` the phone gets no words until it could be saved. From then on
 every push to that phone goes in other words (step 7), a test, a notice and a question that is
-held or under way too: it is read right before each push is handed to the gateway
-(`Relay::hand_over`), so the words don't leave this computer. `helper_status` reports the value as
+held or under way too: it is read for each single request, once the gateway is reached and right
+before the push is written (`Relay::hand_over`), so the words don't leave this computer. A push
+whose phone is not registered with the same secret any more is not sent. `helper_status` reports the value as
 `private`.
 
 To remove the phone from this helper: `action: "unregister_push"`, `args: {"device_id": "a1b2c3d4"}`.
@@ -1239,7 +1242,8 @@ on this Beacon, paused or not, and only through a Rex server Beacon reaches on t
 | Linux | the same load, or less than 10 % of the memory is available |
 | Windows | the processors were busy for more than 90 % of the time since the last reading (250 ms to 5 minutes ago), or more than 90 % of the memory is used |
 
-`load` is left out when it can't be told. No figure is sent, and neither is in `status.json`.
+`load` is left out when it can't be told, on Windows also when a second reading 250 ms after the
+first says nothing. No figure is sent, and neither is in `status.json`.
 
 `action: "update_helper"`, no args. Only an identity that has a phone registered on this
 Beacon may call it; anyone else gets `refused`. Beacon checks now. Result `{"started":
@@ -1878,7 +1882,8 @@ to whoever switched it on, and goes off when that identity has no phone left her
 
 `helper_status.keep_awake`:
 
-- `can`: this system has a way to stay awake, and has not refused the last hold.
+- `can`: this system has a way to stay awake (looked up once, when it is first asked for), and has
+  not refused the last hold.
 - `on`: the switch.
 - `holding`: Beacon keeps the computer awake now.
 - `why`: `working` (an agent works, or stopped less than 10 minutes ago), `battery` (one does, but
@@ -1888,14 +1893,19 @@ The rules are in `awake.rs`:
 
 - An agent works while a status record of a pane on this computer says `working`. When it stops,
   the hold goes on for 10 minutes, so the phone can still answer it. A record that is removed, a pane or a
-  session that is closed counts no more at once. After a lost connection to Rex the hold goes on
+  session that is closed counts no more at once, and neither do its 10 minutes. After a lost connection to Rex the hold goes on
   for a minute, and the agents are read anew when it is back.
 - A record without news for 2 hours is asked about in Rex. It counts for 2 hours more when it
   still says `working` and the pane runs something else than its shell; without an answer it does
-  not. After 12 hours without news it never counts.
+  not, until it is read again. After 12 hours without news it never counts. Its age is that of its
+  report (`updated_at`). One without a time counts from when this Beacon first saw it, and a new
+  connection to Rex makes none younger.
 - Only on mains power. A battery, a UPS, and a supply that can't be read all count as battery. A
-  computer without a battery is on mains. The power is read once a minute.
-- The hold is a lease of 120 s, renewed every 60 s. It is let go at once when the switch is turned
+  computer without a battery is on mains. On Linux every supply is looked at, and a battery that
+  drains or a UPS counts whatever else is online. The power is read once a minute.
+- The hold is a lease of 120 s, renewed every 60 s: the new one is taken before the old one goes,
+  so there is no moment without. On a Mac it ends when the computer goes to sleep, and the power is
+  read anew when it wakes. It is let go at once when the switch is turned
   off, the last phone goes, or Beacon stops. If Beacon is killed, the system ends it.
 
 | System | Hold |
