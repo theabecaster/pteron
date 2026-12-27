@@ -84,7 +84,11 @@ pub fn describe(m: &PushMessage) -> String {
     if let Some(tags) = m.hold_if_desk.as_ref().filter(|t| !t.is_empty()) {
         h += &format!(" hold-if-desk={}", tags.len());
     }
-    format!("{h} payload={}", m.without_at().payload())
+    let mut payload = m.payload();
+    if let Some(fields) = payload.as_object_mut() {
+        fields.remove("at");
+    }
+    format!("{h} payload={payload}")
 }
 
 /// What the gateway's answer means for this phone.
@@ -163,7 +167,9 @@ impl Sender {
         put_presence(d, tag, ttl).await
     }
 
+    /// Sends `m` to `d`'s phone, as its app can use it (`PushMessage::for_version`).
     pub async fn send(&self, m: &PushMessage, d: &Device) -> SendResult {
+        let m = &m.for_version(d.push_version);
         if self.reaches(d) {
             return post(m, d).await;
         }
@@ -217,7 +223,8 @@ static PLAIN_AGAIN_LOGGED: AtomicBool = AtomicBool::new(false);
 /// waits in `Holds` and goes again; nothing else does). The one exception is a question that
 /// names its wait and gets a 400, since a gateway refuses a push with a field it doesn't know:
 ///
-/// 1. with `at`, it goes once more without it, and keeps its actions;
+/// 1. with `at`, it goes once more without it, and keeps its actions unless its record has no
+///    name (`PushMessage::without_at`);
 /// 2. refused again, or without `at` from the start, it goes once more as the question every
 ///    gateway takes, without `record`, `fp` and the category with actions. The phone then
 ///    shows it with no actions, which is better than not at all.
@@ -229,7 +236,11 @@ async fn post(m: &PushMessage, d: &Device) -> SendResult {
         if !UNTIMED_AGAIN_LOGGED.swap(true, Ordering::Relaxed) {
             info!("the gateway refused a question that names its report (400): sending such questions again without that");
         }
-        (status, result) = post_once(&m.without_at(), d).await;
+        let untimed = m.without_at();
+        (status, result) = post_once(&untimed, d).await;
+        if untimed.wait.is_none() {
+            return result;
+        }
     }
     if status != Some(400) || m.wait.is_none() {
         return result;
@@ -484,6 +495,29 @@ mod tests {
         let log = crate::util::testing::captured_log();
         assert!(log.contains("DRY-RUN push") && !log.contains("2026-12-26T10") && !log.contains("\"at\""), "{log}");
         assert!(log.matches("refused a question that names its report").count() <= 1, "{log}");
+    }
+
+    #[tokio::test]
+    async fn a_record_without_a_name_has_actions_only_on_a_phone_that_knows_them() {
+        crate::util::testing::capture_log();
+        let mut m = timed();
+        m.wait.as_mut().unwrap().record = String::new();
+        let sent = |seen: &std::sync::Mutex<Vec<crate::net::testing::Seen>>| -> Vec<Value> {
+            seen.lock().unwrap().iter().map(|q| serde_json::from_slice::<Value>(&q.body).unwrap()["payload"].clone()).collect()
+        };
+        let plain = question().without_wait().payload();
+        for (version, expected) in [(0, &plain), (1, &plain), (2, &m.payload())] {
+            let (base, seen) = serve(vec![canned(200, "{}")]).await;
+            let d = Device { push_version: version, ..phone(&base) };
+            assert_eq!(Sender::Gateway.send(&m, &d).await, SendResult::Sent(None));
+            assert_eq!(sent(&seen), [expected.clone()], "{version}");
+        }
+        // A gateway from before the time: once more, without the actions, and no third request.
+        let refusal = || canned(400, r#"{"error":"invalid_request"}"#);
+        let (base, seen) = serve(vec![refusal(), refusal(), canned(200, "{}")]).await;
+        let d = Device { push_version: 2, ..phone(&base) };
+        assert!(matches!(Sender::Gateway.send(&m, &d).await, SendResult::Failed(_)));
+        assert_eq!(sent(&seen), [m.payload(), plain]);
     }
 
     #[tokio::test]

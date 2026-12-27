@@ -40,6 +40,10 @@ pub struct Device {
     /// logged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presence_key: Option<String>,
+    /// What the phone's app can take in a push (`push::UNNAMED_RECORDS`). 0: an app that said
+    /// nothing, from before this field.
+    #[serde(default)]
+    pub push_version: u64,
     #[serde(default)]
     pub registered_at: String,
     #[serde(default)]
@@ -115,6 +119,7 @@ impl Device {
             push_secret: push_secret.into(),
             paused: false,
             presence_key: None,
+            push_version: 0,
             registered_at: now.clone(),
             updated_at: now,
         }
@@ -610,7 +615,7 @@ mod tests {
         DeviceStore::open(path.clone()).register(d).unwrap();
         let file = on_disk(&path);
         let keys: Vec<&str> = file[0].as_object().unwrap().keys().map(String::as_str).collect();
-        assert_eq!(keys, ["device_id", "device_name", "environment", "gateway", "owner", "paused", "push_secret", "registered_at", "updated_at"]);
+        assert_eq!(keys, ["device_id", "device_name", "environment", "gateway", "owner", "paused", "push_secret", "push_version", "registered_at", "updated_at"]);
         assert_eq!(file[0]["paused"], false);
         assert_eq!(file[0]["owner"], OWNER);
         assert_eq!(file[0]["gateway"], GATEWAY);

@@ -1036,7 +1036,7 @@ secret for this Beacon (`POST /v1/devices/{id}/secrets`). Then it gives that sec
   "action": "register_push",
   "args": {"gateway": "https://rexduo-push.keptday.workers.dev", "push_secret": "<43 characters>",
            "environment": "sandbox", "device_name": "Alex's iPhone", "device_id": "a1b2c3d4",
-           "presence_key": "<43 characters>"},
+           "presence_key": "<43 characters>", "push_version": 2},
   "timeout_ms": 5000}}
 ```
 
@@ -1050,6 +1050,9 @@ secret for this Beacon (`POST /v1/devices/{id}/secrets`). Then it gives that sec
   owner's own. Without it, or with something that is not such a key, this phone gets no desk
   presence across computers and is pushed to as before. Kept in devices.json, never logged;
   each registration sets it anew, so leaving it out takes it away.
+- `push_version`: optional, a number (from 0.11.0). What the phone's app can take in a push. 2: a
+  question whose record has no id (step 7). Left out, or not a number, it is 0. Each registration
+  sets it anew.
 - `device_id`: the id from step 1, 8 lowercase hex digits. The caller's label must end with
   ` #<device_id>`. Registrations are kept by it: a new secret for the same id replaces the old
   one, if the same identity asks.
@@ -1260,7 +1263,7 @@ every push. It has no `session_id`, `window_id` or `block_id`, and no collapse i
     tap on it as changed, though it is the same wait: open the pane to answer.
   - It is never logged, in a dry run either.
 - Only a question carries the three, with the category `AGENT_BLOCKED_ACT`, and only when it
-  can name its wait: the record's state is exactly `blocked`, and its id is not empty, at
+  can name its wait: the record's state is exactly `blocked`, and its id is at
   most 128 bytes and written as an identifier (ASCII letters, digits and `. _ : -`). The id
   is the reporting program's own and goes into the push as it is, so one that could be text
   is not sent; `fp` is a hash. Beside its title and body a push carries none of the
@@ -1268,8 +1271,12 @@ every push. It has no `session_id`, `window_id` or `block_id`, and no collapse i
   no `record`, `fp` or `at`, as every question was before 0.6.0, and the app shows no action
   on it. A question held at a desk, or sent at the end of the debounce window, goes with its
   own wait; one that 0.5.0 parked has none.
+- A pane's root record has an empty id, which alone tells no two questions apart. Its question
+  goes with `fp` and `at` and without `record`, and only to a phone that registered with
+  `push_version` 2 or more (step 3). Without an `at`, or to an older app, it is `AGENT_BLOCKED`.
 - A gateway refuses a push with a field it doesn't know (`400`). Beacon then sends the question
-  once more without `at`, which keeps the actions but leaves it checked by its words alone. If
+  once more without `at`, which keeps the actions but leaves it checked by its words alone (a
+  record without an id loses its actions then, and this is its last request). If
   that is refused too, or there was no `at`, it goes once more as `AGENT_BLOCKED` without
   `record` and `fp`, so the phone still gets the question, with no actions. Each of the two is
   said in the log once per run. So one send is at most three requests, one after the other,
