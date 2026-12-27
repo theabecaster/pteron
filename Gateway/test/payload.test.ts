@@ -96,6 +96,18 @@ const DONE = {
   collapse_id: "01a1-b1-e40c292c",
 };
 
+/** The same from a helper that names the report, for the app's Reply. */
+const DONE_ACT = {
+  ...DONE,
+  payload: {
+    ...DONE.payload,
+    aps: { ...DONE.payload.aps, category: "AGENT_DONE_ACT" },
+    record: "claude",
+    fp: "c3a1f0e29b7d4658",
+    at: "2026-12-26T10:00:00.123456Z",
+  },
+};
+
 /** A notice from the terminal: active, with a sound, no collapse id. Its body may be empty. */
 const NOTICE = {
   payload: {
@@ -130,6 +142,8 @@ describe("the payload the helper sends", () => {
     ["the longest report's time, with an offset", reportedAt("2026-12-06T03:41:07.516589412-05:00")],
     ["a record id of 128 characters", { ...BLOCKED_ACT, payload: { ...BLOCKED_ACT.payload, record: "é".repeat(128) } }],
     ["a finished agent", DONE],
+    ["a finished agent with the report it is about", DONE_ACT],
+    ["a finished agent whose record has no id", { ...DONE_ACT, payload: { ...DONE_ACT.payload, record: undefined } }],
     ["a notice", NOTICE],
     ["the longest title and body", LONGEST],
   ])("is passed on unchanged for %s", async (_name, body) => {
@@ -247,6 +261,7 @@ describe("anything else in a payload", () => {
     ["a category the app does not have", aps({ category: "OTHER" })],
     ["a category in another case", aps({ category: "agent_blocked" })],
     ["a category that only starts like one of them", aps({ category: "AGENT_BLOCKED_ACTION" })],
+    ["a category that only starts like the finished one", aps({ category: "AGENT_DONE_ACTION" })],
     ["an empty category", aps({ category: "" })],
     ["the interruption level critical", aps({ "interruption-level": "critical" })],
     ["an interruption level in another case", aps({ "interruption-level": "Passive" })],

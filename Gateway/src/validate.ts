@@ -145,8 +145,9 @@ type Rule = number | readonly string[] | RegExp;
  * A payload may hold these and nothing else, and every one of them is a string. The title
  * and body lengths are the ones the helper cuts its text to; the other fields are names and
  * ids. `record` and `fp` name the wait a blocked agent's push is about (the status record's
- * id and the wait's fingerprint), for the app's Enter and Interrupt; only a push of the
- * category `AGENT_BLOCKED_ACT` carries them. `at` is the time of that report as Rex wrote it
+ * id and the wait's fingerprint), for the app's Enter and Interrupt, or the report of a
+ * finished one, for its Reply; only a push of the category `AGENT_BLOCKED_ACT` or
+ * `AGENT_DONE_ACT` carries them. `at` is the time of that report as Rex wrote it
  * (RFC 3339), which tells the same words asked again from the first time; the app compares the
  * text and reads no time from it, so only its form is checked here. A helper may leave it out.
  */
@@ -164,7 +165,7 @@ const PAYLOAD_FIELDS: Record<string, Rule> = {
 const APS_FIELDS: Record<string, Rule> = {
   sound: ["default"],
   "thread-id": 256,
-  category: ["AGENT_BLOCKED", "AGENT_BLOCKED_ACT", "AGENT_DONE", "NOTICE"],
+  category: ["AGENT_BLOCKED", "AGENT_BLOCKED_ACT", "AGENT_DONE", "AGENT_DONE_ACT", "NOTICE"],
   "interruption-level": ["passive", "active", "time-sensitive"],
 };
 const ALERT_FIELDS: Record<string, Rule> = { title: 120, subtitle: 256, body: 1000 };
