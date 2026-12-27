@@ -83,24 +83,31 @@ import Testing
         m.removeSample()
     }
 
-    /// New Tab on the sample opens in the folder of the pane it starts from, as on any computer.
-    @Test func aNewTabOnTheSampleOpensInThePanesFolder() async throws {
+    /// A new tab and a split on the sample open in the folder of the pane they start from, as on
+    /// any computer. The shell moves out of its session's folder first: a new shell given no
+    /// folder starts there.
+    @Test func newShellsOnTheSampleOpenInThePanesFolder() async throws {
         let (prefs, _) = try prefs()
         prefs.sampleComputer = true
         let m = model(prefs, start: true)
+        defer { m.removeSample() }
         m.sceneVisible()
         let s = try await synced(m)
         for _ in 0..<200 where s.capabilities.catalog == nil { try await Task.sleep(for: .milliseconds(25)) }
         let sid = s.sessions[0].id
-        let from = try #require(s.currentPane(in: sid))
-        let folder = try #require(await s.folder(of: from, in: sid))
-        #expect(folder.hasSuffix("/code/web-app"))
-        let before = Set(s.views[sid]?.windows.map(\.id) ?? [])
-        await s.newWindow(sid, from: from)
-        let new = try #require(await Poll.until { s.views[sid]?.windows.first { !before.contains($0.id) } })
-        let pane = try #require(new.orderedBlockIDs.first)
-        #expect(await s.folder(of: pane, in: sid) == folder)
-        m.removeSample()
+        let shell = try #require(s.views[sid]?.windows.first { $0.label == "dev" }?.orderedBlockIDs.last)
+        #expect(await s.folder(of: shell, in: sid) == "/Users/sample/code/web-app")
+        _ = try await s.control.blockCall("com.superlogical.terminal.write", session: sid, block: shell,
+                                          args: ["data": "cd ~/notes\r"])
+        #expect(await s.folder(of: shell, in: sid) == "/Users/sample/notes")
+
+        let tab = try #require(await s.newWindow(sid, from: shell))
+        let inTab = try #require(await Poll.until { s.views[sid]?.window(tab)?.orderedBlockIDs.first })
+        #expect(await s.folder(of: inTab, in: sid) == "/Users/sample/notes")
+
+        let split = try #require(await s.split(sid, anchor: shell, vertical: true))
+        _ = try #require(await Poll.until { s.blockInfo(session: sid, block: split) })
+        #expect(await s.folder(of: split, in: sid) == "/Users/sample/notes")
     }
 
     /// The sample names no system the app knows: the sidebar draws the plain computer glyph,

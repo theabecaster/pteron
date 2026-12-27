@@ -147,7 +147,7 @@ struct SessionsList: View {
                     .modifier(SidebarStackRow(theme: theme))
                     .modifier(SidebarSwipe(id: row.id, leading: [
                         SwipeAction(title: "New Tab", symbol: "plus.square", tint: theme.accent) {
-                            Task { await server.newWindow(sid) }
+                            model.addTab(server, session: sid)
                         },
                     ], trailing: [
                         SwipeAction(title: "Close", symbol: "xmark", tint: theme.chrome.error) { actions.closing = target },
@@ -551,6 +551,7 @@ struct SessionRow: View, Equatable {
     let theme: TermTheme
     let actions: SidebarActions
     @Environment(Prefs.self) private var prefs
+    @Environment(AppModel.self) private var model
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.server === b.server && a.session == b.session && a.collapsed == b.collapsed && a.topGap == b.topGap
@@ -561,12 +562,12 @@ struct SessionRow: View, Equatable {
     var body: some View {
         let server = server, s = session, actions = actions
         let target = SidebarActions.Target(server: server, sessionID: s.id, label: s.label)
-        let newTab = { Task { await server.newWindow(s.id) } }
+        let newTab = { model.addTab(server, session: s.id) }
         SessionHeader(server: server, session: s, windows: windows, collapsed: collapsed, theme: theme,
                       toggle: { toggleFold(SidebarCollapse.session(server.id, s.id), prefs) },
-                      newTab: { _ = newTab() })
+                      newTab: newTab)
             .contextMenu {
-                Button { _ = newTab() } label: { Label("New Tab", systemImage: "plus.square") }
+                Button(action: newTab) { Label("New Tab", systemImage: "plus.square") }
                 Button { actions.rename(target, current: s.label) } label: { Label("Rename Session…", systemImage: "pencil") }
                 Button(role: .destructive) { actions.closing = target } label: { Label("Close Session", systemImage: "xmark") }
             }
@@ -628,8 +629,7 @@ struct TabRow: View, Equatable {
         .contextMenu {
             Button(action: rename) { Label("Rename Tab…", systemImage: "pencil") }
             Button {
-                let pane = ActivePane.of(w, phone: model.focusedPane[w.id])
-                Task { await server.newWindow(sid, from: pane) }
+                model.addTab(server, session: sid, from: ActivePane.of(w, phone: model.focusedPane[w.id]))
             } label: { Label("New Tab", systemImage: "plus.square") }
             TabRowMoveMenu(server: server, sessionID: sid, windowID: w.id)
             Button(role: .destructive, action: close) { Label("Close Tab", systemImage: "xmark") }

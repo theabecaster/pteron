@@ -74,4 +74,11 @@ extension AppModel {
               await Poll.until({ server.views[sid]?.window(wid) }) != nil, selection == shown else { return nil }
         return Selection(serverID: server.id, sessionID: sid, windowID: wid)
     }
+
+    /// New Tab in the sidebar: makes a tab as `newTab` does, but leaves what the phone shows as it
+    /// is. The pane and the tab on screen are those of the tap.
+    func addTab(_ server: ServerConnection, session sid: String, from pane: String? = nil) {
+        let pane = pane ?? server.currentPane(in: sid), shown = selection
+        Task { await server.newWindow(sid, from: pane, focus: { selection == shown }) }
+    }
 }

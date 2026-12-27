@@ -231,14 +231,48 @@ final class PanesServerTests: XCTestCase {
         XCTAssertEqual(rig.fake.calls("session.new_window").first?.bool("focus"), false)
     }
 
-    /// A folder that never comes holds the tab back for a moment only, then it opens as before.
-    func testNoAnswerOpensTheTabWithoutAFolder() async throws {
+    /// The sidebar's New Tab is the active one for someone who stayed, and pulls nobody back.
+    func testTheSidebarsNewTabIsFocusedOnlyForSomeoneWhoStayed() async throws {
         let rig = try await rigWithFolders()
         defer { rig.stop() }
         await rig.connect()
-        rig.fake.reply("\(Self.terminal).process", .none)
+        let shown = Selection(serverID: rig.server.id, sessionID: "session:1", windowID: "window:1")
+        rig.model.selection = shown
 
-        await rig.server.newWindow("session:1")
+        rig.model.addTab(rig.server, session: "session:1")
+        let first = await eventually { rig.fake.count("session.new_window") == 1 }
+        XCTAssertTrue(first)
+        XCTAssertEqual(rig.fake.calls("session.new_window").first?.bool("focus"), true)
+        XCTAssertEqual(rig.model.selection, shown, "the phone stays on its tab")
+
+        rig.fake.forget()
+        rig.fake.delay("\(Self.terminal).process", seconds: 0.3)
+        rig.model.addTab(rig.server, session: "session:1", from: "b")
+        let asked = await eventually { rig.fake.calls("\(Self.terminal).process").contains { $0.str("block_id") == "b" } }
+        XCTAssertTrue(asked)
+        rig.model.selection = Selection(serverID: rig.server.id, sessionID: "session:1", windowID: "window:2")
+        let second = await eventually { rig.fake.count("session.new_window") == 1 }
+        XCTAssertTrue(second)
+        XCTAssertEqual(rig.fake.calls("session.new_window").first?.bool("focus"), false)
+    }
+
+    /// A folder that is slow to come holds the tab back for a moment only (`PaneFolder.wait`), then
+    /// it opens as before. The answer that comes after that makes no second tab.
+    func testALateAnswerOpensOneTabWithoutAFolder() async throws {
+        let rig = try await rigWithFolders()
+        defer { rig.stop() }
+        await rig.connect()
+        // Late, not never: a wait for the answer itself then fails here instead of hanging.
+        rig.fake.delay("\(Self.terminal).process", seconds: 3)
+
+        let tapped = ContinuousClock.now
+        let done = Task { await rig.server.newWindow("session:1") }
+        let opened = await eventually(seconds: 2) { rig.fake.count("session.new_window") == 1 }
+        XCTAssertTrue(opened, "the tab waits for the folder longer than its limit")
+        XCTAssertEqual(rig.fake.count("\(Self.terminal).process"), 1, "the folder was asked for")
+        _ = await done.value
+        try await Task.sleep(until: tapped + .seconds(3.5), clock: .continuous)
+        XCTAssertEqual(rig.fake.count("session.new_window"), 1)
 
         let made = try XCTUnwrap(block(rig.fake.calls("session.new_window").first))
         XCTAssertEqual(made.str("flavor"), "\(Self.terminal).shell")

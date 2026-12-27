@@ -1498,6 +1498,7 @@ item is chosen.
 - The tab or pane shown is the one whose id Rex returns (`window_id`, the first of `block_ids`),
   never "one that wasn't there before". Someone who went to another tab meanwhile (for a split,
   another pane too) stays there, and a request that hadn't left yet is sent with `focus: false`.
+  The sidebar's New Tab leaves the phone's tab as it is and follows the same focus rule.
 
 ## Arrange
 
