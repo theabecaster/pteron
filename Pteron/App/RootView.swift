@@ -120,6 +120,7 @@ struct RootView: View {
                     PortsSheet(server: server, wait: portsWait).environment(model)
                 }
             }
+            .modifier(RunActionSheet())
             #if DEBUG
             .modifier(PortsSheetAtLaunch())
             .modifier(NewTaskAtLaunch())

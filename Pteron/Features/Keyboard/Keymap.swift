@@ -1,4 +1,5 @@
 import Foundation
+import GlanceModel
 import Observation
 import RexKit
 
@@ -444,6 +445,8 @@ final class KeymapStore {
     /// The configuration file's actions (`rex.action`), for the palette's rows. Read at open,
     /// never observed: a reload while the palette is open shows on its next rebuild.
     @ObservationIgnored private(set) var luaActions: [LuaAction] = []
+    /// A read answered, and `luaActions` is what it said.
+    @ObservationIgnored var actionsRead: (@MainActor () -> Void)?
 
     init(control: RexControl) {
         self.control = control
@@ -508,14 +511,8 @@ final class KeymapStore {
         loading = true
         changedMeanwhile = false
         defer { loading = false }
-        let actions = KeyActions.declared
         do {
-            let r = try await control.call("client.keymap", [
-                "actions": actions,
-                // The configuration file's actions only (about 2 KB): the palette's Lua rows.
-                "server_actions": "configured",
-                "defaults": [KeyDefaults.requestLayer],
-            ])
+            let r = try await ask()
             if let c = r.obj("config") {
                 hash = c.str("hash")
                 instance = c.str("instance_id")
@@ -523,9 +520,26 @@ final class KeymapStore {
             luaActions = LuaAction.list(in: r)
             apply(Self.bindings(in: r))
             isCurrent = !changedMeanwhile
+            if isCurrent { actionsRead?() }
         } catch {
             // Older server or no connection: keep what we have (the defaults at first).
         }
+    }
+
+    private func ask() async throws -> JSONObject {
+        try await control.call("client.keymap", [
+            "actions": KeyActions.declared,
+            // The configuration file's actions only (about 2 KB): the palette's Lua rows.
+            "server_actions": "configured",
+            "defaults": [KeyDefaults.requestLayer],
+        ])
+    }
+
+    /// The configuration file's actions as the server has them at this moment, with the file's hash.
+    /// Changes nothing here.
+    func readActions() async throws -> (actions: [LuaAction], hash: String?) {
+        let r = try await ask()
+        return (LuaAction.list(in: r), r.obj("config")?.str("hash"))
     }
 
     /// The single-key bindings in a `client.keymap` response, top of each key's stack first.
@@ -571,7 +585,5 @@ struct LuaAction: Equatable, Sendable {
     }
 
     /// `dev_layout` as `Dev Layout`, for an action that gives no title.
-    static func title(_ name: String) -> String {
-        name.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ").capitalized
-    }
+    static func title(_ name: String) -> String { ActionLink.title(name) }
 }

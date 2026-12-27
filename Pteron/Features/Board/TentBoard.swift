@@ -260,6 +260,7 @@ private struct TentDriver: View {
             .onChange(of: model.showSettings) { _, on in if on { tent.dismiss() } }
             .onChange(of: model.agentsShown) { _, on in if on { tent.dismiss() } }
             .onChange(of: model.showPairing) { _, on in if on { tent.dismiss() } }
+            .onChange(of: model.runAction != nil) { _, on in if on { tent.dismiss() } }
             .onChange(of: phase) { _, _ in updateAwake() }
             .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
                 lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
