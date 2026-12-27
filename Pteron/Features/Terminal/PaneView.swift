@@ -132,6 +132,7 @@ struct PaneHostView: UIViewRepresentable {
                 model?.compose.add(DraftItem(pieces: [.quote(text)]), to: key, show: .open)
             }
         }
+        if let model { host.messages = PaneMessages(model: model, server: server, sessionID: sessionID, blockID: blockID) }
         // A file viewer or a plugin's pane has no program to send a file to: no attach key, no drops.
         if block?.isShell != false { host.files = PaneFiles(server: server, sessionID: sessionID, blockID: blockID) }
         host.share = PaneShare(server: server, sessionID: sessionID, blockID: blockID)
@@ -637,6 +638,7 @@ struct ParkWatcher: View {
             .onChange(of: facts) { _, now in
                 pool.keep(selected: now.selected, servers: now.servers, sessions: now.sessions)
                 model.compose.prune()
+                model.messages.tidy()
             }
             // On a cellular network or a hotspot one pane less stays warm.
             .onChange(of: model.network?.snapshot.expensive ?? false, initial: true) { _, expensive in

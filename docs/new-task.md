@@ -19,7 +19,8 @@ Rex and the sample computer don't.
 
 - **Computer** is always there, a menu where another one can start a task. It opens on the pane's
   own. Where that one can't, or no tab is on screen and several can, it says Choose, and the rows
-  under it wait: a task never goes to a computer the person didn't have in view.
+  under it wait: a task never goes to a computer the person didn't have in view. The menu says how
+  busy each one is ([sidebar.md](sidebar.md), Which computer).
 - **Folder**: the one the pane on screen works in, waited for 3 s at most. Start waits for it. With
   no answer the row says Choose, since Home Folder could be the wrong one. The menu lists the
   folders tasks started in, then those of the open panes, 8 at most, then Home Folder. The panes

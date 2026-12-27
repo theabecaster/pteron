@@ -69,6 +69,21 @@ enum Messages {
     /// It left and no answer came.
     static let unconfirmed = "Couldn't confirm. Check the pane."
 
+    // MARK: Keep Awake
+
+    static func keepAwakeOn(_ name: String) -> String {
+        "\(capitalized(name)) stays awake while an agent works and it is plugged in. Closing a laptop's lid still puts it to sleep."
+    }
+    /// How the switch was turned: what to say, if anything.
+    static func keepAwake(_ change: ComputerReadings.Change, on: Bool, computer name: String) -> String? {
+        switch change {
+        case .done: on ? keepAwakeOn(name) : nil
+        case .failed: "Couldn't change Keep Awake on \(name). Try again."
+        case .unavailable: "Keep Awake isn't available on \(name) now."
+        case .unknown: "Couldn't confirm the change on \(name). Check Keep Awake there again."
+        }
+    }
+
     // MARK: Files
 
     /// The camera's photo couldn't be read or put aside for sending.
@@ -77,6 +92,8 @@ enum Messages {
     static let diagnosticsNotWritten = "Couldn't write the diagnostics file. Free up some space on this \(DeviceWord.current), then try again."
     /// The drafts in Compose couldn't be written: this device is out of room.
     static let draftsNotSaved = "Couldn't save your drafts. Free up some space on this \(DeviceWord.current)."
+    /// The same for the list of messages sent before.
+    static let messagesNotSaved = "Couldn't save your recent messages. Free up some space on this \(DeviceWord.current)."
     static let downloadFailed = "Couldn't download that file. Try again."
 
     /// Mark Up Page: the page loaded, or went on to another address, as its picture was taken.

@@ -6,7 +6,6 @@
 
 use crate::outbound::Outbound;
 use crate::rex::Io;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -128,12 +127,13 @@ impl Exchange {
     /// Connects, sends the request and reads the response head. Plain `http` only goes to this
     /// machine. The caller sets the time limit.
     pub async fn open(method: &str, url: &Url, headers: &[(&str, String)], body: Option<&[u8]>) -> Result<Exchange, String> {
-        Exchange::open_noting(method, url, headers, body, &AtomicBool::new(false)).await
+        Exchange::open_with(method, url, headers, &mut || Ok(body.map(<[u8]>::to_vec))).await
     }
 
-    /// `open`, which sets `began` just before the first byte of the request goes out. A request
-    /// that failed with it unset reached nobody; with it set, the other end may have acted on it.
-    pub async fn open_noting(method: &str, url: &Url, headers: &[(&str, String)], body: Option<&[u8]>, began: &AtomicBool) -> Result<Exchange, String> {
+    /// `open`, which asks for the body once it is connected, just before the first byte of the
+    /// request goes out. An error from it ends the exchange. A request that failed before it was
+    /// asked for reached nobody; after that, the other end may have acted on it.
+    pub async fn open_with(method: &str, url: &Url, headers: &[(&str, String)], body: &mut (dyn FnMut() -> Result<Option<Vec<u8>>, String> + Send)) -> Result<Exchange, String> {
         if !url.secure && !url.is_loopback() {
             return Err("refusing plain http".into());
         }
@@ -148,18 +148,18 @@ impl Exchange {
             }
             head += &format!("{name}: {value}\r\n");
         }
-        if let Some(b) = body {
-            head += &format!("Content-Length: {}\r\n", b.len());
-        }
-        head += "\r\n";
         let mut io: Box<dyn Io> = if url.secure {
             Box::new(outbound().connect(&url.host, url.port, b"http/1.1").await?)
         } else {
             Box::new(TcpStream::connect((url.host.as_str(), url.port)).await.map_err(|e| e.to_string())?)
         };
+        let body = body()?;
+        if let Some(b) = &body {
+            head += &format!("Content-Length: {}\r\n", b.len());
+        }
+        head += "\r\n";
         let mut out = head.into_bytes();
-        out.extend_from_slice(body.unwrap_or_default());
-        began.store(true, Ordering::Relaxed);
+        out.extend(body.unwrap_or_default());
         io.write_all(&out).await.map_err(|e| e.to_string())?;
         io.flush().await.map_err(|e| e.to_string())?;
 
@@ -322,10 +322,12 @@ pub mod testing {
         pub headers: String,
         pub body: Vec<u8>,
         pub chunked: bool,
+        /// The answer waits for this once the request was read.
+        pub after: Option<Arc<tokio::sync::Notify>>,
     }
 
     pub fn canned(status: u16, body: &str) -> Canned {
-        Canned { status, headers: String::new(), body: body.as_bytes().to_vec(), chunked: false }
+        Canned { status, headers: String::new(), body: body.as_bytes().to_vec(), chunked: false, after: None }
     }
 
     /// Starts the server. Returns its base URL (`http://127.0.0.1:<port>`) and the requests it
@@ -337,10 +339,8 @@ pub mod testing {
         let log = seen.clone();
         tokio::spawn(async move {
             let mut n = 0;
-            loop {
+            'next: loop {
                 let Ok((mut sock, _)) = listener.accept().await else { return };
-                let answer = answers[n.min(answers.len() - 1)].clone();
-                n += 1;
                 let mut buf = Vec::new();
                 let mut chunk = [0u8; 4096];
                 let (head_end, length) = loop {
@@ -353,7 +353,11 @@ pub mod testing {
                         break (i + 4, length);
                     }
                     let got = sock.read(&mut chunk).await.unwrap();
-                    assert!(got > 0, "request ended early");
+                    if got == 0 {
+                        // Connected, and then nothing was to be sent.
+                        assert!(buf.is_empty(), "request ended early");
+                        continue 'next;
+                    }
                     buf.extend_from_slice(&chunk[..got]);
                 };
                 while buf.len() < head_end + length {
@@ -361,6 +365,8 @@ pub mod testing {
                     assert!(got > 0, "request body ended early");
                     buf.extend_from_slice(&chunk[..got]);
                 }
+                let answer = answers[n.min(answers.len() - 1)].clone();
+                n += 1;
                 let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
                 let mut lines = head.lines();
                 let mut first = lines.next().unwrap().split(' ');
@@ -372,6 +378,9 @@ pub mod testing {
                 }
                 s.body = buf[head_end..].to_vec();
                 log.lock().unwrap().push(s);
+                if let Some(after) = &answer.after {
+                    after.notified().await;
+                }
                 let mut out = format!("HTTP/1.1 {} X\r\n{}", answer.status, answer.headers).into_bytes();
                 if answer.chunked {
                     out.extend_from_slice(b"Transfer-Encoding: chunked\r\n\r\n");

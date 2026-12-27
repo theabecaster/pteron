@@ -1125,6 +1125,8 @@ struct NotificationChoiceTests {
         var addressReleases = 0
         /// How long the person takes to answer iOS's question, in seconds.
         var answersAfter: TimeInterval = 0
+        /// The app is not in the background.
+        var front = true
 
         var system: PushRegistrar.System {
             PushRegistrar.System(permission: { self.permission },
@@ -1136,7 +1138,8 @@ struct NotificationChoiceTests {
                                  registerForNotifications: { self.addressRequests += 1 },
                                  unregisterForNotifications: { self.addressReleases += 1 },
                                  openSettings: { self.openedSettings += 1 },
-                                 deviceName: { "Test iPhone" })
+                                 deviceName: { "Test iPhone" },
+                                 inFront: { self.front })
         }
     }
 

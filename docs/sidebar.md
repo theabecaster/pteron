@@ -78,6 +78,19 @@ Sessions are what people look for, so their names are full contrast and semibold
   form that fits (`ViewThatFits`): words ("3 tabs", "2 waiting"), then glyphs and digits, then the
   pills alone, then the most urgent pill. They stay on one line.
 
+## Which computer
+
+With two or more connected computers, each row of the `+` menu has a second line: "3 agents working
+· 1 waiting · Busy", or "No agents working" (`ComputerLoad`). New Task's Computer menu has the same.
+The user decides: nothing is sorted, colored or chosen for them.
+
+- The counts are the app's own. While a computer's states aren't known there is no line, never "No
+  agents working".
+- "Busy" is its Beacon's word (`ComputerReadings`). It joins a line that is there and never makes
+  one, so no row moves when it comes. It is asked for when the sidebar or New Task comes into view,
+  when a computer connects, and when the menu opens, if it was last asked over 60 s ago,
+  answered or not; an answer over 5 minutes old isn't shown.
+
 ## Agents mode
 
 - The sidebar's top has a two-segment switch: **Sessions | Agents**. The Agents segment carries

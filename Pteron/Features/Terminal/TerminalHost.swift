@@ -222,6 +222,17 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// Reply in the edit menu: hands a cleaned quote to the pane's draft and opens compose. Nil
     /// where nothing can take it.
     var onQuote: ((String) -> Void)?
+    /// The messages sent before, for Compose's + (TerminalHost+Messages.swift). Nil where there is
+    /// no app around the pane.
+    var messages: PaneMessages? {
+        didSet {
+            showDraft()
+            messages?.list.observe { [weak self] in
+                self?.showsMessages()
+                return self != nil
+            }
+        }
+    }
     /// Writes a message: its bytes, then Return as a write of its own. Asks right before each
     /// write whether it may still go, and says once that it leaves and once what became of it.
     /// Tests put their own here.
