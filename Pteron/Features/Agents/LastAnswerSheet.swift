@@ -192,9 +192,10 @@ private struct AllowPane: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         VStack(spacing: 14) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
+            HStack(spacing: 10) {
                 ProgressView().controlSize(.small).accessibilityLabel("Allowing")
                 Text(text).font(.callout).foregroundStyle(theme.chrome.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             ZStack {
