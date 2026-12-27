@@ -33,7 +33,7 @@ Progress and notices).
   agent stops waiting). The same pane toasts at most once per 30 s.
 - No toast while the agent board shows (tent mode, [duo-layout.md](duo-layout.md)): it lists
   every waiting agent itself. A toast already up goes when the board comes.
-- It fades after 6 s and can be swiped up. A tap opens the pane (`AppModel.openPane`).
+- It fades after 6 s and can be swiped up. A tap opens the pane (`WindowModel.openPane`).
 
 Waiting alerts read `AgentNotifier.latest`, so posts in one main-actor turn collapse to the
 newest and nothing queues behind them (`WaitingSequenceTests`). Notices have their own rules
