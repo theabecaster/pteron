@@ -145,6 +145,7 @@ registration, each computer's secret and each helper's pinned key.
 | Beacon is older than the latest version | on | "Update available" (secondary) | Update | as healthy |
 | On and reachable, and Beacon has not taken this phone on this connection yet or has not said its version | on | spinner + "Connecting…" | none | Show Details, Reinstall Beacon, Remove Beacon… |
 | Off by the user | off | none | none | Show Details, Remove Beacon… |
+| Any state with a menu, where this phone may read agents' answers | as the state | as the state | as the state | Agent Access… too, after Show Details ([last-answer.md](last-answer.md)) |
 | Offline | as chosen | "Offline" (secondary) | none | none |
 | Turned off while it could not be reached, until its Beacon has heard | off | "Turns off when it's back" (secondary) | none | none |
 | Beacon not installed | off | "Turn on to install Beacon" (secondary) | none | none |

@@ -69,6 +69,8 @@ enum Messages {
         let what = count == 1 ? "Your reply" : "Your replies"
         return "\(what) \(unsure ? "may not have been" : count == 1 ? "wasn't" : "weren't") sent. \(count == 1 ? "Its pane is" : "Their panes are") closed."
     }
+    /// Text meant for one agent, and Compose holds a message for another in that pane.
+    static let composeForAnother = "Compose holds a message for another agent. Send it or clear it first."
     /// Enter or Interrupt from an agent's row: the row's report is no longer the pane's.
     static let agentMovedOn = "Not sent. The agent has moved on."
     /// The same, right after another one for the same wait or turn.

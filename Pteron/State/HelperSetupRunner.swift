@@ -580,6 +580,8 @@ final class HelperSetupCenter {
     #endif
     /// The block of the removal script's tab on each server where one runs.
     @ObservationIgnored private var removing: [UUID: String] = [:]
+    /// The tab on each server where a code that lets this phone read agents' answers is handed over.
+    @ObservationIgnored private var allowing: [UUID: (block: String, run: AllowRun)] = [:]
     /// The server whose unseen install is about to get its sheet back.
     @ObservationIgnored private var showing: UUID?
     /// The server whose install's sheet opens at the installer's output the next time it shows.
@@ -591,6 +593,9 @@ final class HelperSetupCenter {
         server.setupSignals = { [weak self, weak server] signal in
             guard let self, let server else { return }
             self.run(for: server.id)?.receive(signal)
+            if case .block(_, let block, let name, let payload) = signal, let tab = self.allowing[server.id], tab.block == block {
+                tab.run.receive(name, payload)
+            }
             // Tabs the app left on this computer are closed: a failed install's when the app was
             // killed with it open, and one whose close the server did not take.
             if case .ready = signal {
@@ -607,12 +612,13 @@ final class HelperSetupCenter {
     }
 
     /// The blocks of the tabs on a server that this app session still works with: its install's,
-    /// while it runs or while its failed run keeps the tab for "Show Details", and a running
-    /// removal's.
+    /// while it runs or while its failed run keeps the tab for "Show Details", a running
+    /// removal's, and the one that takes a code (`allowAnswers`).
     private func blocksInUse(on id: UUID) -> Set<String> {
         var blocks: Set<String> = []
         if let block = run(for: id)?.blockID { blocks.insert(block) }
         if let block = removing[id] { blocks.insert(block) }
+        if let tab = allowing[id] { blocks.insert(tab.block) }
         return blocks
     }
 
@@ -812,6 +818,45 @@ final class HelperSetupCenter {
         // next try on this computer.
         if let code { await tabs.handle(.exited(code: code), entry, on: server.id) }
         return code
+    }
+
+    // MARK: Reading agents' answers
+
+    /// Lets this phone read agents' answers on a server. A code goes to the Beacon there through a
+    /// tab of its own, as an install's does, which only someone who can run commands on that computer
+    /// can open; then the phone shows Beacon that it knows the code. The tab closes however it ends.
+    /// `opened` is told of it before anything is typed there, for the person to see it.
+    func allowAnswers(on server: ServerConnection, opened: @MainActor (AllowTab) -> Void) async -> AllowOutcome {
+        let id = server.id, control = server.control
+        guard control.state == .connected, !isRunning(id), removing[id] == nil, allowing[id] == nil,
+              let version = try? await control.call("server.version"),
+              let creators = try? await control.call("block_creator.list") else { return .failed }
+        guard case .target(let target) = SetupTarget.decide(platform: version.str("platform")),
+              SetupBlock.supported(version: version, creators: creators),
+              let command = target == .windows ? AllowCommand.windows : AllowCommand.script().map(AllowCommand.unix) else { return .unsupported }
+        // Again: an install or a removal may have begun meanwhile, and so may another of these.
+        guard !Task.isCancelled, !isRunning(id), removing[id] == nil, allowing[id] == nil,
+              let entry = await Self.openTab(command, on: server, theme: prefs.theme, shownSession: shownSession(server)) else { return .failed }
+        tabs.made(entry, on: id)
+        let code = SetupCode.make()
+        let run = AllowRun(code: code, isWindows: target == .windows) { method, args in
+            try await control.blockCall(method, session: entry.sessionID, block: entry.blockID, args: args)
+        }
+        allowing[id] = (entry.blockID, run)
+        opened(AllowTab(session: entry.sessionID, block: entry.blockID))
+        let seen = ContinuousClock.now + AllowCommand.shownFor
+        server.dropHiddenSessions()
+        // Its events are part of the gate on Windows.
+        _ = try? await control.call("session.attach", ["session_id": entry.sessionID])
+        let exit = await run.exitCode(within: AllowCommand.timeout)
+        var outcome = AllowOutcome.failed
+        if exit == 0, !Task.isCancelled, await push.allowAnswers(id, code: code) { outcome = .allowed }
+        // Beacon's answer to a command it doesn't know.
+        if exit == 2 { outcome = .unsupported }
+        try? await Task.sleep(until: seen, clock: .continuous)
+        allowing[id] = nil
+        await tabs.handle(.done, entry, on: id)
+        return outcome
     }
 
     /// Follows a script's tab until its program exits: its progress records go to the log, and

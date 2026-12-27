@@ -102,7 +102,9 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   docs/goto.md), RunAction (the card that asks before a Rex action from a control,
   a widget or a shortcut runs; docs/glance.md, Run Rex Action), Changes (a pane's Git changes, read by its computer's Beacon, and comments on their
   lines that go into its Compose; `State/ChangesChannel`, `State/ChangesReview`; docs/changes.md), NewTask (a folder, an agent
-  and a first message, started in a new tab; docs/new-task.md).
+  and a first message, started in a new tab; docs/new-task.md), Agents (an agent's last answer as text, read by
+  its computer's Beacon, and the permission for it; `State/LastAnswer`, `State/AnswerText`,
+  `State/AgentAccess`; docs/last-answer.md).
 - `Pteron/App`: entry point, `RootView` (sidebar and tab for the window and the fold), launch
   transition.
 - `Pteron/DesignSystem`: terminal themes, chrome colors derived from them, fonts, glass, the
@@ -279,6 +281,8 @@ is for users. Read the one for the area you touch:
   each row, and the manual device scripts.
 - [docs/changes.md](docs/changes.md): a pane's Git changes, the comments on them, and which agent
   they go to.
+- [docs/last-answer.md](docs/last-answer.md): an agent's last answer: when it is offered, the permission, how a wrong
+  or late one is kept out.
 - [docs/duo-layout.md](docs/duo-layout.md): sidebar, postures and the Duo's vertical bar.
 - [docs/tab-mode.md](docs/tab-mode.md): tab mode: the strip, the chips, the session popover,
   where the sidebar's things are, the crease, the dismissal wait.

@@ -296,6 +296,9 @@ final class ServerConnection: Identifiable {
     /// it. The pane goes on showing the first, so nothing draws again; a later full read gives the
     /// newest one, which is no new result either (`SeenResults`).
     @ObservationIgnored var resultRepeated: (@MainActor (_ block: String, _ shown: ResultRef, _ newest: ResultRef) -> Void)?
+    /// The newest report of a result that was said again, by pane and record, beside the one the pane
+    /// goes on showing. Observed, for the one screen that is about that very report.
+    var saidAgain: [String: [String: (shown: String, newest: String)]] = [:]
     /// A pane's statuses were heard or read, or its program ended (`PendingTasks`). AppModel sets it.
     @ObservationIgnored var paneNews: (@MainActor (ServerConnection, _ block: String, BlockMeta) -> Void)?
     /// New Task's look for agents on the latest connection it was made on (`agentLook()`).

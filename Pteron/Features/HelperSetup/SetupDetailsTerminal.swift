@@ -57,8 +57,8 @@ struct SetupDetailsTerminal: View {
     }
 
     /// The terminal host for one block, outside the tab's host pool: it belongs to this view and
-    /// lets go of its stream when the view goes.
-    private struct Mirror: UIViewRepresentable {
+    /// lets go of its stream when the view goes. Last Answer's permission shows its tab with it too.
+    struct Mirror: UIViewRepresentable {
         let server: ServerConnection
         let sessionID: String
         let blockID: String

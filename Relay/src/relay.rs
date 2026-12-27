@@ -8724,6 +8724,99 @@ mod tests {
         d.end().await;
     }
 
+    /// `fixtures/agents.json`: requests as the app's code made them, taken here from the code's
+    /// file to the answer, and every reply the app's tests read, as it is given here.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_app_and_beacon_say_the_same_of_agents_answers() {
+        let all: Value = serde_json::from_str(include_str!("../fixtures/agents.json")).unwrap();
+        let (from_app, said) = (&all["app"], &all["beacon"]);
+        let text = |k: &str| from_app[k].as_str().unwrap().to_string();
+        let d = Desk::new("contract").await;
+        let (r, s) = (&d.r, &d.r.servers[0]);
+        s.st.lock().unwrap().client_id = Some(text("helper"));
+        r.store().register(phone(&text("device"), GATEWAY)).unwrap();
+        let me = Requester { client_id: text("requester"), ..app(&text("device"), Some(ALEX)) };
+        let stranger = Requester { client_id: text("requester"), ..app("ffff0000", Some(ALEX)) };
+        let refusal = |action: &str, code: &str| said["refusals"][action].as_array().unwrap().iter().find(|e| e["code"] == code).cloned().unwrap();
+        let act = async |action: &str, args: &Value| r.act(s, action, args, &me).await.0;
+        let status = async |who: &Requester| {
+            let all = r.act(s, "helper_status", &json!({}), who).await.0.unwrap();
+            let kept = all.as_object().unwrap().iter().filter(|(k, _)| ["registered", "paused", "agents"].contains(&k.as_str()));
+            Value::Object(kept.map(|(k, v)| (k.clone(), v.clone())).collect())
+        };
+        let expected = |name: &str| {
+            let mut status = said["status"][name].clone();
+            if status.get("agents").is_some() {
+                assert_eq!(status["agents"]["answers"], said["answers"]["macos"]);
+                status["agents"]["answers"] = said["answers"][if cfg!(target_os = "macos") { "macos" } else { "linux" }].clone();
+            }
+            status
+        };
+        assert_eq!(status(&stranger).await, expected("a phone it doesn't know"));
+        assert_eq!(status(&me).await, expected("not allowed"));
+
+        // The code, in the file the app's script makes of it.
+        let (allow, asks) = (&from_app["allow"], from_app["asks"].as_array().unwrap());
+        assert_eq!(act("last_answer", &asks[0]["args"]).await, Err(refusal("last_answer", "not_allowed")));
+        assert_eq!(act("allow_agents", allow).await, Err(refusal("allow_agents", "not_allowed")));
+        let file = d.dir.join("typed");
+        crate::platform::write_private(&file, text("code").as_bytes()).unwrap();
+        let code = crate::setup::read_nonce_file(&file, crate::platform::user_id()).unwrap();
+        grants::store_code(&d.dir, &code, crate::platform::since_boot()).unwrap();
+        let mut bad = allow.clone();
+        bad["key"] = json!("AAAA");
+        assert_eq!(act("allow_agents", &bad).await, Err(refusal("allow_agents", "bad_request")));
+        assert_eq!(r.act(s, "allow_agents", allow, &stranger).await.0, Err(refusal("allow_agents", "not_registered")));
+        assert_eq!(r.act(&r.servers[1], "allow_agents", allow, &me).await.0, Err(refusal("allow_agents", "not_available")));
+        assert_eq!(act("allow_agents", allow).await, Ok(said["allowed"].clone()));
+        assert_eq!(status(&me).await, expected("allowed"));
+
+        // The app's signatures: taken, so there is only no such turn. One letter off, and they aren't.
+        for ask in asks {
+            let args = &ask["args"];
+            let ends = grants::Ends { helper: &text("helper"), requester: &me.client_id };
+            assert_eq!(grants::answer_message(&agents::Ask::parse(args).unwrap(), ends).as_deref(), ask["signed"].as_str());
+            assert_eq!(act("last_answer", args).await, Err(refusal("last_answer", "not_available")), "{args}");
+            for k in ["session", "block", "record", "at"] {
+                let mut other = args.clone();
+                other[k] = json!(format!("{}x", args[k].as_str().unwrap()));
+                assert_eq!(act("last_answer", &other).await, Err(refusal("last_answer", "not_allowed")), "{k}");
+            }
+        }
+
+        // Whole answers, also with the notifications off.
+        a_moment().await;
+        let key = grants::testing::Phone::kept(&crate::util::base64_decode(&text("phone_key")).unwrap());
+        assert_eq!(json!(key.key()), allow["key"]);
+        let ask = |at: f64| {
+            let mut args = json!({"session": "session:1", "block": "block:1", "record": "claude", "at": precisely(at)});
+            let ends = grants::Ends { helper: &text("helper"), requester: &me.client_id };
+            args["signature"] = json!(key.sign(&grants::answer_message(&agents::Ask::parse(&args).unwrap(), ends).unwrap()));
+            args
+        };
+        let first = d.turn(said["answer"]["written"].as_str().unwrap()).await;
+        assert_eq!(act("last_answer", &ask(first)).await, Ok(said["answer"]["reply"].clone()));
+        assert!(act("set_push_paused", &json!({"paused": true})).await.is_ok());
+        assert_eq!(status(&me).await, expected("allowed, notifications off"));
+        let long = |n: &str| said["long"]["unit"].as_str().unwrap().repeat(said["long"][n].as_u64().unwrap() as usize);
+        let second = d.turn(&long("written")).await;
+        assert_eq!(act("last_answer", &ask(second)).await, Ok(json!({"text": long("sent"), "cut": true})));
+
+        assert_eq!(act("last_answer", &json!({})).await, Err(refusal("last_answer", "bad_request")));
+        assert_eq!(r.act(s, "last_answer", &ask(second), &stranger).await.0, Err(refusal("last_answer", "not_registered")));
+        let mut other = d.status("done", second);
+        other["app"] = json!("aider");
+        d.rex.panes.lock().unwrap().insert("block:1".into(), vec![other]);
+        assert_eq!(act("last_answer", &ask(second)).await, Err(refusal("last_answer", "not_supported")));
+        let (code, message) = agents::Refusal::Busy.words();
+        assert_eq!(error(code, message), refusal("last_answer", "busy"));
+        assert_eq!((not_saved(), not_saved()), (refusal("allow_agents", "not_saved"), refusal("revoke_agents", "not_saved")));
+        assert_eq!(r.act(s, "revoke_agents", &json!({}), &stranger).await.0, Err(refusal("revoke_agents", "not_registered")));
+        assert_eq!(act("revoke_agents", &json!({})).await, Ok(said["revoked"].clone()));
+        d.end().await;
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn an_answer_is_the_turns_own_or_there_is_none() {

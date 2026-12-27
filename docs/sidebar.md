@@ -128,6 +128,8 @@ The user decides: nothing is sorted, colored or chosen for them.
     A server that gives no `updated_at` shows none.
 - Tapping an agent, or Return on a focused row, opens its tab with its pane shown. Swipe gives
   Interrupt, Enter (when waiting) and Show.
+- Touching and holding a finished agent's row offers Last Answer where its computer can read it
+  ([last-answer.md](last-answer.md)).
 - **Enter and Interrupt act on what the row showed.** They go through the guard the watch uses
   (`GlanceActions`; [glance.md](glance.md), Actions from the wrist), and type nothing once the
   agent has moved on: "Not sent. The agent has moved on." Success says nothing.

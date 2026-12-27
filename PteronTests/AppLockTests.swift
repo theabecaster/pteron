@@ -276,6 +276,45 @@ import UIKit
         #expect(!LockWindow.isUp && !window.accessibilityElementsHidden)
     }
 
+    /// With an agent's answer up: the cover is there before `willResignActive` returns, and so before iOS
+    /// takes the app switcher's picture, and VoiceOver can't reach the answer. Once locked, it is gone.
+    @Test func anAnswerIsCoveredBeforeTheAppSwitchersPicture() async throws {
+        let world = World()
+        let (model, window) = try hosted(world)
+        defer { window.isHidden = true }
+        model.lock.start()
+        model.lock.unlock()
+        await world.settle()
+        world.answer(.passed)
+        await world.settle()
+        let server = ServerConnection(config: ServerConfig(name: "desk", url: "https://desk-rex.tail1234.ts.net"),
+                                      prefs: model.prefs, notifier: model.notifier, deviceID: "a1b2c3d4")
+        model.answers.present(server, LastAnswerTests.place, LastAnswerDemo.parts("text"))
+        let text = try await Hosted.eventually { Hosted.views(AnswerUITextView.self, in: window).first { $0.window != nil } }
+        let look = try #require(model.answers.shown)
+        #expect(!LockWindow.isUp && text.window === window && !window.accessibilityElementsHidden)
+        try? await Task.sleep(for: .milliseconds(700))
+        try Hosted.draw(window.windowScene, to: "answer-shots", "lock-before")
+
+        NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
+        let cover = try #require(window.windowScene?.windows.compactMap { $0 as? LockWindow }.first { !$0.isHidden })
+        #expect(cover.windowLevel > window.windowLevel && cover.accessibilityViewIsModal && cover.alpha == 1)
+        #expect(cover.convert(cover.bounds, to: nil).contains(text.convert(text.bounds, to: nil)))
+        #expect(window.accessibilityElementsHidden, "the sheet is in this window")
+        try Hosted.draw(window.windowScene, to: "answer-shots", "lock-covered")
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        #expect(!LockWindow.isUp && !window.accessibilityElementsHidden)
+        guard case .shown = look.phase else { return #expect(Bool(false), "a short trip took it away") }
+
+        away(model.lock, world, 60)
+        #expect(model.lock.state == .locked && LockWindow.isUp && look.phase == .closed)
+        #expect(await Hosted.settle { window.rootViewController?.presentedViewController == nil })
+        await world.settle()
+        world.answer(.passed)
+        await world.settle()
+        #expect(!LockWindow.isUp)
+    }
+
     /// Left before the check began: iOS is never asked in the background.
     @Test func aCheckThatHadNotBegunWhenTheAppLeftAsksNothing() async {
         let world = World(), lock = AppLock(on: true, parts: world.parts)

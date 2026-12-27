@@ -247,7 +247,7 @@ final class ChangesModel {
         switch add(text, agent) {
         case .added: review.remove(sent)
         case .notReady: say("Couldn't add the comments. Try again in a moment.")
-        case .otherAgent: say("Compose holds a message for another agent. Send it or clear it first.")
+        case .otherAgent: say(Messages.composeForAnother)
         }
     }
 

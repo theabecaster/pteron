@@ -45,12 +45,13 @@ enum NotificationFix: Equatable, Sendable {
 
 /// An entry of a row's menu. A row lists only the ones that can work in its state.
 enum NotificationMenuItem: Equatable, Sendable {
-    case sendTest, showDetails, reinstall, remove, cancel
+    case sendTest, showDetails, agentAccess, reinstall, remove, cancel
 
     var title: String {
         switch self {
         case .sendTest: "Send Test Notification"
         case .showDetails: "Show Details"
+        case .agentAccess: "Agent Access…"
         case .reinstall: "Reinstall Beacon"
         case .remove: "Remove Beacon…"
         case .cancel: "Stop Install"
@@ -254,6 +255,8 @@ struct ComputerFacts: Equatable, Sendable {
     /// The app's release list names a newer version than this helper's, and this one may still
     /// run (`LatestRelease.standing`). One that may not is `tooOld`.
     var updateAvailable = false
+    /// This phone may read agents' answers there.
+    var readsAnswers = false
 }
 
 extension ComputerFacts {
@@ -313,7 +316,11 @@ struct ComputerStatus: Equatable, Sendable {
     /// stop Beacon), Repair, Update (whose fallback is the installer) and a Retry of an install
     /// or a removal.
     static func make(_ f: ComputerFacts) -> ComputerStatus {
-        let status = rowState(f)
+        var status = rowState(f)
+        // In any state in which something can be done there: it has nothing to do with notifications.
+        if f.readsAnswers, !status.menu.isEmpty {
+            status.menu.insert(.agentAccess, at: (status.menu.firstIndex(of: .showDetails) ?? -1) + 1)
+        }
         guard !f.installable else { return status }
         return status.withoutInstaller(retriesInstaller: f.removal == .failed || f.setup?.isFailure == true)
     }
@@ -421,7 +428,8 @@ struct ComputerStatus: Equatable, Sendable {
                 return connecting
             }
         }
-        return ComputerStatus(switchOn: true, line: line, fix: fix, menu: [.sendTest, .showDetails] + standard)
+        return ComputerStatus(switchOn: true, line: line, fix: fix,
+                              menu: [.sendTest, .showDetails] + standard)
     }
 }
 
@@ -768,6 +776,17 @@ enum NotificationCopy {
         Confirm(title: "Trust Beacon on \(name)?",
                 message: "Did you reinstall or remove Beacon on \(name)? If you did, trust it. If you didn't, don't: something else is answering for it. Cancel, then choose Reinstall Beacon.",
                 confirm: "Trust")
+    }
+
+    static let agentAccessTitle = "Agent Access"
+    static let agentAccessFooter = "This \(DeviceWord.current) can read agents' last answers on these computers. Tap a computer to remove access."
+
+    /// "Agent Access…": what this phone is allowed there, and the way to take it back. `failed`: the
+    /// last try changed nothing.
+    static func agentAccess(name: String, failed: Bool = false) -> Confirm {
+        Confirm(title: failed ? "Couldn't Remove Access" : agentAccessTitle,
+                message: "This \(DeviceWord.current) can \(failed ? "still " : "")read agents' last answers on \(name).",
+                confirm: failed ? "Try Again" : "Remove Access")
     }
 
     /// The title over the steps of "How", the button beside "Install Beacon by hand".

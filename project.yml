@@ -129,6 +129,18 @@ targets:
           - $(SRCROOT)/Relay/install-bootstrap.ps1
         outputFiles:
           - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/install-bootstrap.ps1
+      # What lets this phone read agents' answers on a Mac or Linux computer (docs/last-answer.md),
+      # the same way from Relay/allow-agents.sh.
+      - name: Copy the allow script
+        script: |
+          /bin/cp -f "$SCRIPT_INPUT_FILE_0" "$SCRIPT_OUTPUT_FILE_0"
+          /bin/chmod 0644 "$SCRIPT_OUTPUT_FILE_0"
+        shell: /bin/sh
+        basedOnDependencyAnalysis: false
+        inputFiles:
+          - $(SRCROOT)/Relay/allow-agents.sh
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/allow-agents.sh
     # Push from Beacon. Development signing keeps "development" (sandbox tokens);
     # exporting for App Store Connect switches it to production. Blocked-agent pushes use the
     # time-sensitive interruption level, which needs its own entitlement.

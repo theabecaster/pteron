@@ -545,10 +545,10 @@ struct ComputerReadingsTests {
         await w.eventually { push.readings.keepAwake(self.studio)?.on == true }
         #expect(push.readings.keepAwake(studio)?.on == true && c.count("helper_identity") == proofs + 1, "it proved its key first")
         #expect(c.paused && push.reconciler.relay(studio) == nil)
-        // It left before it proved its key: known only from the client list.
+        // Another came in its place: known only from the client list, as it can't prove the key.
+        c.key = Curve25519.Signing.PrivateKey()
         push.helperClientChanged(studio)
         await w.quiet()
-        c.key = Curve25519.Signing.PrivateKey()
         #expect(await !push.readings.read(studio), "another key")
         c.relay = "relay-3"
         #expect(await !push.readings.read(studio))

@@ -356,12 +356,16 @@ agent needs you or finished, and which pane to open.
 
 ## Reading an agent's last answer
 
-Beacon can give the phone the answer a finished agent ended with. Someone at the computer allows
-each phone once, by a command the app runs there (`rex-duo-helper allow-agents`). From then on
-Beacon notes which session file an agent uses when its turn begins and ends. It reads the file when
-the phone asks, sends the final answer to that phone through Rex, and keeps and logs none of it. It
-works for Claude Code, Codex (not on Windows), Pi and Qwen Code (on Linux only). When it is not
-certain which answer belongs to the turn, it gives none. How it works: `Relay/README.md`, step 12.
+A phone can ask Beacon for the answer an agent finished with, once it was allowed on that computer. Allow in
+the app opens a tab there, in which the app runs `rex-duo-helper allow-agents` and hands Beacon a code from
+the phone. From then on Beacon notes which session file an agent uses when its turn begins and ends. It reads
+the file only when that phone asks, sends the final answer to that phone through Rex, and keeps and logs none
+of it. The gateway has no part in it. It works for Claude Code, Codex (not on Windows), Pi and Qwen Code (on
+Linux only). When it is not certain which answer belongs to the turn, it gives none.
+
+To take it back: Settings → Notifications, the computer's menu, **Agent Access…**. Removing Beacon, or the
+computer from the app, ends it too. How Beacon does it: `Relay/README.md`, step 12. How the app does it:
+[last-answer.md](last-answer.md).
 
 ## Keeping the computer awake
 

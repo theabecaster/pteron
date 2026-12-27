@@ -118,6 +118,7 @@ extension ServerConnection {
             // A pane of a tab this iPhone is moving to another session: it goes on there.
             if type == "block_closed", let bid = p.str("block_id"), !transferring.contains(bid) {
                 closedBlockFreed(bid)
+                saidAgain[bid] = nil
                 ownerChanges.forget(block: bid)
                 typingAids.forget(block: bid)
                 forgetBlockAlerts(bid)
@@ -159,6 +160,7 @@ extension ServerConnection {
                 if let shown = m.statuses[id], agentsCurrent, !unreadStates.contains(bid), st.repeats(shown),
                    let was = shown.reportedAt, let now = st.reportedAt {
                     st.reportedAt = was
+                    if now != was { saidAgain[bid, default: [:]][id] = (was, now) }
                     if now != was { resultRepeated?(bid, ResultRef(record: id, at: was), ResultRef(record: id, at: now)) }
                 }
                 m.statuses[id] = st
