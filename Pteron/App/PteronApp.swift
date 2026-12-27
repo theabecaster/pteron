@@ -40,7 +40,7 @@ struct PteronApp: App {
 
     /// A launch argument asked for an offline screen instead of the app: `-replay <file>` (Debug
     /// and benchmark builds) or `-ghosttyDemo <path>` (Debug builds). Never in a shipped app.
-    private static var runsOffline: Bool {
+    fileprivate static var runsOffline: Bool {
         #if DEBUG || BENCH
         if ReplayConfig.current != nil { return true }
         #endif
@@ -50,49 +50,10 @@ struct PteronApp: App {
         return false
     }
 
-    /// The offline screen a launch argument asked for, if any.
-    @ViewBuilder private var offlineScreen: some View {
-        #if DEBUG || BENCH
-        if let replay = ReplayConfig.current {
-            // Offline replay through a real TerminalHost: `-replay <file>`.
-            ReplayScreen(config: replay).ignoresSafeArea()
-        }
-        #endif
-        #if DEBUG
-        if ReplayConfig.current == nil, let demo = GhosttyDemo.path {
-            // Offline replay of a capture file (development): `-ghosttyDemo <path>`.
-            GhosttyDemoScreen(path: demo).ignoresSafeArea()
-        }
-        #endif
-    }
-
     var body: some Scene {
-        WindowGroup {
-            if Self.runsOffline {
-                offlineScreen
-            } else if Self.isTestHost {
-                // Show nothing, so no real pane is ever opened.
-                Color.clear
-            } else {
-                RootView(launchHold: model.launchHold, composeSlots: model.compose.slots)
-                    .launchTransition()
-                    .agentToasts()
-                    .environment(model)
-                    .environment(prefs)
-                    // A view that appears is a scene on screen: the servers start here too, in
-                    // case no change of phase ever arrives (`sceneVisible` acts once). Not in a
-                    // launch the system made in the background, which builds the scene as well.
-                    .onAppear {
-                        if ScenePhases.appearedCounts(inBackground: UIApplication.shared.applicationState == .background) {
-                            model.sceneVisible()
-                        }
-                        appDelegate.attach(model)
-                    }
-                    // Links from the controls (`rexduo:`, navigation only). The test host and
-                    // the offline screens take none.
-                    .onOpenURL { model.openLink($0) }
-            }
-        }
+        WindowGroup(
+            makeContent: AppWindow(appDelegate: appDelegate, model: model, prefs: prefs).maker
+        )
         .commands {
             if !Self.isTestHost { AppShortcutCommands(model: model) }
         }
@@ -124,5 +85,61 @@ struct PteronApp: App {
         guard let style = screens.first?.traitCollection.userInterfaceStyle, style != .unspecified else { return }
         let scheme: ColorScheme = style == .light ? .light : .dark
         if prefs.systemScheme != scheme { prefs.systemScheme = scheme }
+    }
+}
+
+/// What a window shows. SwiftUI asks `WindowGroup` for it on its rendering thread at times, and a
+/// closure written in `PteronApp.body` belongs to the main actor, so Swift stops the app there.
+/// `maker` belongs to no actor and only hands over this value, made on the main thread; everything
+/// that needs the main actor is in `body`, which SwiftUI runs there.
+struct AppWindow: View {
+    let appDelegate: AppDelegate
+    let model: AppModel
+    let prefs: Prefs
+
+    /// For `WindowGroup`: safe on any thread. Its type doesn't take a closure of the main actor.
+    nonisolated var maker: @Sendable () -> AppWindow { { self } }
+
+    /// The offline screen a launch argument asked for, if any.
+    @ViewBuilder private var offlineScreen: some View {
+        #if DEBUG || BENCH
+        if let replay = ReplayConfig.current {
+            // Offline replay through a real TerminalHost: `-replay <file>`.
+            ReplayScreen(config: replay).ignoresSafeArea()
+        }
+        #endif
+        #if DEBUG
+        if ReplayConfig.current == nil, let demo = GhosttyDemo.path {
+            // Offline replay of a capture file (development): `-ghosttyDemo <path>`.
+            GhosttyDemoScreen(path: demo).ignoresSafeArea()
+        }
+        #endif
+    }
+
+    var body: some View {
+        if PteronApp.runsOffline {
+            offlineScreen
+        } else if PteronApp.isTestHost {
+            // Show nothing, so no real pane is ever opened.
+            Color.clear
+        } else {
+            RootView(launchHold: model.launchHold, composeSlots: model.compose.slots)
+                .launchTransition()
+                .agentToasts()
+                .environment(model)
+                .environment(prefs)
+                // A view that appears is a scene on screen: the servers start here too, in
+                // case no change of phase ever arrives (`sceneVisible` acts once). Not in a
+                // launch the system made in the background, which builds the scene as well.
+                .onAppear {
+                    if ScenePhases.appearedCounts(inBackground: UIApplication.shared.applicationState == .background) {
+                        model.sceneVisible()
+                    }
+                    appDelegate.attach(model)
+                }
+                // Links from the controls (`rexduo:`, navigation only). The test host and
+                // the offline screens take none.
+                .onOpenURL { model.openLink($0) }
+        }
     }
 }
