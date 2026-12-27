@@ -454,7 +454,7 @@ struct GlanceHomeView: View {
                     Capsule().fill(style.state(.waiting)).frame(width: 3).widgetAccentable()
                     Text(msg)
                         .font(.system(size: 12))
-                        .foregroundStyle(style.fg.opacity(0.85))
+                        .foregroundStyle(style.message)
                         .lineLimit(2)
                         .privacySensitive()
                     Spacer(minLength: 0)

@@ -107,13 +107,8 @@ enum GlanceSource {
         return s.connectionSerial > 0 || s.phase.problem != nil ? .stale : .never
     }
 
-    /// The status record `BlockMeta.topStatus` picks, with its id. Among records of one rank
-    /// the lowest id, so the same wait names the same record every time.
-    static func topRecord(_ meta: BlockMeta?) -> (id: String, status: ProgramStatus)? {
-        let rank = ["blocked": 5, "error": 4, "working": 3, "done": 2, "idle": 1]
-        return meta?.statuses.sorted { $0.key < $1.key }.max { (rank[$0.value.state] ?? 0) < (rank[$1.value.state] ?? 0) }
-            .map { ($0.key, $0.value) }
-    }
+    /// The status record the app's rows show (`BlockMeta.topRecord`), with its id.
+    static func topRecord(_ meta: BlockMeta?) -> (id: String, status: ProgramStatus)? { meta?.topRecord }
 
     /// The same record as `ActionGuard` compares it: what the snapshot's fingerprint is made
     /// from, and what an action from the watch is checked against.
@@ -127,8 +122,9 @@ enum GlanceSource {
     /// The themes chosen for Dark and Light Mode, as the widgets' colors.
     static func palette(_ prefs: Prefs) -> GlanceSnapshot.Palette {
         func entry(_ t: TermTheme) -> GlancePalette {
-            GlancePalette(appearance: t.isDark ? "dark" : "light", bg: t.background, fg: t.foreground, accent: t.cursor, ansi: t.ansi)
+            GlancePalette(appearance: t.isDark ? "dark" : "light", bg: t.background, fg: t.interfaceText, accent: t.interfaceAccent,
+                          ansi: t.interfaceANSI)
         }
-        return GlanceSnapshot.Palette(dark: entry(ThemeStore.theme(prefs.darkThemeID)), light: entry(ThemeStore.theme(prefs.lightThemeID)))
+        return GlanceSnapshot.Palette(dark: entry(prefs.theme(id: prefs.darkThemeID)), light: entry(prefs.theme(id: prefs.lightThemeID)))
     }
 }

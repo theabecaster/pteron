@@ -64,6 +64,150 @@ final class StreamInputTests: XCTestCase {
         XCTAssertEqual(notices, [])
     }
 
+    /// What became of a message is told once: compose puts it back when it never left.
+    func testThenAloneSaysOnceWhatBecameOfIt() async {
+        let link = FakeLink()
+        let (s, _) = stream(link)
+        var ends: [TerminalStream.Delivery] = []
+        link.held = [Self.write]
+        s.send(Array("message".utf8), thenAlone: [0x0d], ended: { ends.append($0) })
+        _ = await eventually { link.waitingCount == 1 }
+        link.release()
+        _ = await eventually { link.written.count == 2 && link.waitingCount == 1 }
+        XCTAssertEqual(ends, [], "the Return is still out")
+        link.release()
+        let delivered = await eventually { ends == [.delivered] }
+        XCTAssertTrue(delivered)
+        // Still waiting behind another write as the pane leaves the screen.
+        s.send(text: "a")
+        s.send(Array("later".utf8), thenAlone: [0x0d], ended: { ends.append($0) })
+        s.stop()
+        XCTAssertEqual(ends, [.delivered, .unsent])
+        // A stopped stream takes nothing, and says so.
+        XCTAssertFalse(s.send(Array("gone".utf8), thenAlone: [0x0d], ended: { ends.append($0) }))
+        XCTAssertEqual(ends, [.delivered, .unsent, .unsent])
+        _ = await eventually { link.waitingCount == 1 }
+        link.release()
+        await settle()
+        XCTAssertEqual(link.written, ["message", "\r", "a"])
+        XCTAssertEqual(ends.count, 3)
+    }
+
+    /// A Return whose message was refused would answer whatever the program shows.
+    func testAReturnDoesNotGoWhereItsMessageWasRefused() async {
+        let link = FakeLink()
+        let (s, _) = stream(link)
+        var ends: [TerminalStream.Delivery] = []
+        link.failures[Self.write] = [RexError(code: "not_found", message: "")]
+        s.send(Array("message".utf8), thenAlone: [0x0d], ended: { ends.append($0) })
+        let told = await eventually { ends == [.refused] }
+        XCTAssertTrue(told)
+        await settle()
+        XCTAssertEqual(link.written, ["message"])
+    }
+
+    /// The connection breaks after a piece left and before its answer: nobody knows, so nothing
+    /// more goes and nothing is offered again, whichever piece it was.
+    func testAMessageWhoseAnswerWasLostIsUnknown() async {
+        for answered in 0...1 {
+            let link = FakeLink()
+            let (s, _) = stream(link)
+            var ends: [TerminalStream.Delivery] = []
+            link.held = [Self.write]
+            s.send(Array("message".utf8), thenAlone: [0x0d], ended: { ends.append($0) })
+            for _ in 0..<answered {
+                _ = await eventually { link.waitingCount == 1 }
+                link.release()
+            }
+            _ = await eventually { link.written.count == answered + 1 && link.waitingCount == 1 }
+            s.send(text: "x")
+            link.held = []
+            link.disconnect()
+            let told = await eventually { ends == [.unknown] }
+            XCTAssertTrue(told, "\(answered) answered: \(ends)")
+            link.connect()
+            await settle()
+            XCTAssertEqual(link.written, answered == 0 ? ["message"] : ["message", "\r"])
+            XCTAssertEqual(ends, [.unknown])
+            XCTAssertEqual(notices, [], "the message's sender says it, once")
+        }
+    }
+
+    /// A message longer than one write is one message: whichever piece is refused, nothing
+    /// further of it goes, and what is typed after it does.
+    func testNothingOfALongMessageGoesAfterARefusedPiece() async {
+        for arrived in 0...2 {
+            let link = FakeLink()
+            link.maxMessageBytes = 1024
+            let (s, _) = stream(link)
+            let text = String(repeating: "m", count: s.writeBudget * 2 + 10)
+            var ends: [TerminalStream.Delivery] = []
+            link.held = [Self.write]
+            s.send(Array(text.utf8), thenAlone: [0x0d], ended: { ends.append($0) })
+            s.send(text: "x")
+            for _ in 0..<arrived {
+                _ = await eventually { link.waitingCount == 1 }
+                XCTAssertEqual(ends, [])
+                link.release()
+            }
+            _ = await eventually { link.written.count == arrived + 1 && link.waitingCount == 1 }
+            link.fail(RexError(code: "not_found", message: ""))
+            let told = await eventually { ends == [arrived == 0 ? .refused : .partial] && link.written.last == "x" }
+            XCTAssertTrue(told, "\(arrived) arrived: \(ends)")
+            XCTAssertEqual(link.written.count, arrived + 2, "the pieces that arrived, the refused one, and x")
+            XCTAssertFalse(link.written.contains("\r"))
+            link.release()
+        }
+    }
+
+    /// The pane leaves the screen while a piece is out: that piece's answer says what became of
+    /// the message, whose rest was dropped.
+    func testAMessageStoppedOnItsWayWaitsForThePieceThatIsOut() async {
+        for (failure, end) in [(nil, .partial), (RexError(code: "not_found", message: ""), .refused),
+                               (RexError.local("connection lost"), .unknown), (RexError.unsent("not connected"), .unsent)]
+            as [(RexError?, TerminalStream.Delivery)] {
+            let link = FakeLink()
+            let (s, _) = stream(link)
+            var ends: [TerminalStream.Delivery] = []
+            link.held = [Self.write]
+            s.send(Array("message".utf8), thenAlone: [0x0d], ended: { ends.append($0) })
+            _ = await eventually { link.waitingCount == 1 }
+            s.stop()
+            XCTAssertEqual(ends, [], "not known yet")
+            if let failure { link.fail(failure) } else { link.release() }
+            let told = await eventually { ends == [end] }
+            XCTAssertTrue(told, "\(end): \(ends)")
+            XCTAssertEqual(link.written, ["message"])
+        }
+    }
+
+    /// A Return that never left stays its message's, alone, and goes when it can.
+    func testAPieceThatNeverLeftGoesAgainAndIsNeverJoined() async {
+        let link = FakeLink()
+        let (s, _) = stream(link)
+        var ends: [TerminalStream.Delivery] = []
+        link.failures[Self.write] = [RexError.unsent("not connected")]
+        s.send(Array("message".utf8), thenAlone: [0x0d], ended: { ends.append($0) })
+        s.send(text: "x")
+        let told = await eventually { ends == [.delivered] && link.written.count == 3 }
+        XCTAssertTrue(told, "\(ends)")
+        XCTAssertEqual(link.written, ["message", "\r", "x"])
+    }
+
+    /// Whoever keeps the message hears before its first byte leaves, and not while it waits.
+    func testAMessageSaysOnceThatItLeaves() async {
+        let link = FakeLink(connected: false)
+        link.maxMessageBytes = 1024
+        let (s, _) = stream(link)
+        var written: [Int] = []
+        s.send([UInt8](repeating: 0x6d, count: s.writeBudget * 2), thenAlone: [0x0d], leaving: { written.append(link.written.count) })
+        await settle()
+        XCTAssertEqual(written, [], "it waits for a connection")
+        link.connect()
+        _ = await eventually { link.written.last == "\r" }
+        XCTAssertEqual(written, [0], "once, before the first write")
+    }
+
     func testTextActionTextKeepTheirOrderWithAWriteInFlight() async {
         let link = FakeLink()
         let (s, _) = stream(link)
@@ -558,6 +702,28 @@ final class StreamInputTests: XCTestCase {
         _ = await eventually { link.inputTrace.count == 3 }
         XCTAssertEqual(link.inputTrace, ["w:a", "w:C", "w:b"])
         XCTAssertEqual(asked, 1)
+        XCTAssertEqual(ended, [.delivered])
+    }
+
+    /// What is typed right after an Esc stays behind it for the settle time, so the program
+    /// doesn't read the two as Alt and a key.
+    func testSendOnceThatSettlesKeepsLaterKeysAwayFromIt() async {
+        let link = FakeLink()
+        let (s, _) = stream(link)
+        var wake: CheckedContinuation<Void, Never>?
+        s.sleep = { d in
+            guard d == .milliseconds(50) else { try? await Task.sleep(for: d); return }
+            await withCheckedContinuation { wake = $0 }
+        }
+        var ended: [TerminalStream.Delivery] = []
+        s.sendOnce(text: "\u{1b}", settle: .milliseconds(50)) { ended.append($0) }
+        s.send(text: "b")
+        _ = await eventually { wake != nil }
+        await settle()
+        XCTAssertEqual(link.inputTrace, ["w:\u{1b}"], "still settling")
+        wake?.resume()
+        _ = await eventually { link.inputTrace.count == 2 }
+        XCTAssertEqual(link.inputTrace, ["w:\u{1b}", "w:b"])
         XCTAssertEqual(ended, [.delivered])
     }
 

@@ -373,7 +373,8 @@ final class GoToCenter {
                 skipped += 1
                 continue
             }
-            model.perform(c)
+            // Not now: the person acted when they ran the action.
+            ActOrigin.$byPerson.withValue(false) { model.perform(c) }
         }
         if skipped > 0 { Notice.shared.show("Ran \(title). Some steps run only in the Rex app.", style: .neutral) }
     }

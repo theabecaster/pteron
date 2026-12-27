@@ -142,6 +142,26 @@ final class PaneParkTests: XCTestCase {
         XCTAssertTrue(host.stream.isParked)
     }
 
+    /// Every pane a window draws is on screen, not only the active one: an agent's row types into
+    /// it through its stream alone.
+    func testAnyPaneInAWindowIsOnScreen() throws {
+        let pool = parkingPool()
+        let prefs = Prefs(defaults: try XCTUnwrap(UserDefaults(suiteName: "PaneParkTests-\(UUID().uuidString)")))
+        let model = AppModel(prefs: prefs, connect: false)
+        model.palette.pool = pool
+        let server = ServerConnection(config: ServerConfig(name: "Desk", url: ""), prefs: prefs, notifier: model.notifier, deviceID: "a1b2c3d4")
+        let split = key(1, server: server.id)
+        let c = PaneHostView.Container(pooledHost(pool, split), key: split, pool: pool)
+        pool.attach(c)
+        XCTAssertFalse(model.isOnScreen("b1", server), "in no window yet")
+        window.addSubview(c)
+        XCTAssertTrue(model.isOnScreen("b1", server))
+        XCTAssertFalse(model.isOnScreen("b2", server))
+        c.removeFromSuperview()
+        pool.detach(c)
+        XCTAssertFalse(model.isOnScreen("b1", server))
+    }
+
     func testAPaneWithoutAPoolStopsAsBefore() {
         let control = RexControl(address: "", client: ClientInfo(name: "test", version: "0", label: "test"))
         let stream = TerminalStream(control: control, sessionID: "s", blockID: "b")

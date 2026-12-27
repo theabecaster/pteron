@@ -34,7 +34,9 @@ import Testing
         #expect(ThemeStore.all.count > 1)
         #expect(ThemeStore.all.contains { $0.isDark } && ThemeStore.all.contains { !$0.isDark })
         let p = try prefs()
-        for theme in ThemeStore.all {
+        let own = try ThemeImportTests.fixtures()
+        for theme in own { try p.addTheme(theme) }
+        for theme in ThemeStore.all + own {
             for slot in [ColorScheme.dark, .light] {
                 if slot == .dark { p.darkThemeID = theme.id } else { p.lightThemeID = theme.id }
                 let colors = GlanceColors.pick(GlanceSource.palette(p), system: slot)
@@ -53,16 +55,18 @@ import Testing
 
     /// Quiet text is readable in every theme on everything the app draws it on, stays quieter
     /// than the text it stands beside, and goes up with Increase Contrast.
-    @Test func quietTextIsReadableInEveryTheme() {
+    @Test func quietTextIsReadableInEveryTheme() throws {
         func rgb(_ c: Color, high: Bool = false) -> (color: TextContrast.RGB, alpha: Double) {
             let traits = UITraitCollection(accessibilityContrast: high ? .high : .normal)
             var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
             UIColor(c).resolvedColor(with: traits).getRed(&r, green: &g, blue: &b, alpha: &a)
             return ((Double(r), Double(g), Double(b)), Double(a))
         }
-        for theme in ThemeStore.all {
+        for theme in try ThemeStore.all + ThemeImportTests.fixtures() {
             let chrome = theme.chrome
             let row = rgb(chrome.rowSelected)
+            // A theme the user added may need nearly all the contrast it has for any text.
+            let ranks = !theme.isOwn || TextContrast(bg: theme.background, fg: theme.interfaceText, dark: theme.isDark).secondary < 0.9
             for (name, ground) in [("terminal", theme.bg), ("sidebar", chrome.sidebar), ("canvas", chrome.canvas)] {
                 let plain = rgb(ground).color
                 for (place, under) in [(name, plain), ("row on \(name)", TextContrast.over(row.color, plain, row.alpha))] {
@@ -73,6 +77,7 @@ import Testing
                     let note = "\(theme.id), \(place)"
                     let fg = contrast(theme.fg), second = contrast(chrome.secondary), third = contrast(chrome.tertiary)
                     #expect(third >= 4.45, "\(note): \(third)")
+                    guard ranks else { continue }
                     #expect(second > third && fg > second, "\(note): \(fg), \(second), \(third)")
                     #expect(contrast(chrome.tertiary, high: true) > third * 1.05, "\(note)")
                     #expect(contrast(chrome.secondary, high: true) > second * 1.05, "\(note)")
@@ -86,7 +91,9 @@ import Testing
     @Test func everyAgentKindHasTheSidebarsTintInEveryTheme() throws {
         let kinds: [AgentKind?] = [.claude, .codex, .gemini, .opencode, .amp, .aider, .cursor, nil]
         let p = try prefs()
-        for theme in ThemeStore.all {
+        let own = try ThemeImportTests.fixtures()
+        for theme in own { try p.addTheme(theme) }
+        for theme in ThemeStore.all + own {
             p.darkThemeID = theme.id
             let colors = GlanceColors.pick(GlanceSource.palette(p), system: .dark)
             for kind in kinds {

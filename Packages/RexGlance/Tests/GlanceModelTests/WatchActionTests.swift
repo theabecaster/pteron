@@ -18,12 +18,24 @@ import Testing
         ActionGuard.Current(record: record, state: state, kind: kind, message: message)
     }
 
-    // MARK: What is typed
+    // MARK: A working agent, from the app's own list
 
-    @Test func enterTypesReturnAndInterruptTypesControlC() {
-        #expect(Array(WatchAction.Kind.enter.text.utf8) == [0x0d])
-        #expect(Array(WatchAction.Kind.interrupt.text.utf8) == [0x03])
-        #expect(WatchAction.Kind.allCases == [.enter, .interrupt])
+    @Test func aWorkingAgentIsInterruptedOnlyWhileTheSameRecordWorks() {
+        var target = Self.target
+        target.fp = "working 0.1"
+        let interrupt = action(.interrupt, target: target)
+        // Its words change all the time.
+        for message in ["Reading", "Writing", nil] {
+            #expect(ActionGuard.allowsWhileWorking(interrupt, current: current(state: "working", kind: nil, message: message)))
+        }
+        for state in ["blocked", "idle", "done", "error"] {
+            #expect(!ActionGuard.allowsWhileWorking(interrupt, current: current(state: state)), "\(state)")
+        }
+        #expect(!ActionGuard.allowsWhileWorking(interrupt, current: current(record: "claude-2", state: "working")))
+        #expect(!ActionGuard.allowsWhileWorking(interrupt, current: nil))
+        #expect(!ActionGuard.allowsWhileWorking(action(.enter, target: target), current: current(state: "working")))
+        // The guard of the watch and the notifications passes no such target.
+        for state in ["working", "blocked"] { #expect(!ActionGuard.allows(interrupt, current: current(state: state))) }
     }
 
     // MARK: On the wire

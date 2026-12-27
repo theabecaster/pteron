@@ -550,8 +550,8 @@ struct TabRowLabel: View {
         switch a {
         case .claude: return Color(hex: "#d97757")
         case .codex: return theme.fg
-        case .gemini: return theme.ansiColor(4)
-        case .some: return theme.ansiColor(5)
+        case .gemini: return theme.agentColor(4)
+        case .some: return theme.agentColor(5)
         case nil: return theme.chrome.secondary
         }
     }

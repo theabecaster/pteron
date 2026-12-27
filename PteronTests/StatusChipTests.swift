@@ -32,9 +32,9 @@ struct StatusChipTests {
         }
     }
 
-    @Test func textMeetsAAInEveryTheme() {
+    @MainActor @Test func textMeetsAAInEveryTheme() throws {
         #expect(ThemeStore.all.count > 1)
-        for theme in ThemeStore.all {
+        for theme in try ThemeStore.all + ThemeImportTests.fixtures() {
             let chip = StatusChipStyle(theme: theme)
             #expect(contrast(chip.text, chip.fill) >= 4.5, "\(theme.id): \(contrast(chip.text, chip.fill))")
         }

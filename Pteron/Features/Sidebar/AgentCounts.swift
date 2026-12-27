@@ -75,7 +75,7 @@ struct StatusPill: View {
         .font(.caption2.weight(.semibold))
         .lineLimit(1)
         .padding(.horizontal, 7).padding(.vertical, 2)
-        .background(Capsule().fill(color.opacity(0.2)))
+        .background(Capsule().fill(theme.chrome.pill(color, 0.2)))
         .foregroundStyle(color)
         .fixedSize()
     }

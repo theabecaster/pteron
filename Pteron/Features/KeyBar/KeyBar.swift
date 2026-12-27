@@ -71,6 +71,8 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
     /// A vertical crease, in the terminal's window coordinates. Nil without one.
     var crease: CGRect? { didSet { if crease != oldValue { setNeedsLayout() } } }
 
+    /// Something waits in the pane's compose.
+    var hasDraft = false { didSet { if hasDraft != oldValue { showComposeState() } } }
     /// The compose card, shown above the capsules while `composeOpen`.
     let compose = ComposeCard()
     /// Compose is open for this bar's pane: the card shows and the bar is taller by its height.
@@ -79,8 +81,7 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
             guard composeOpen != oldValue else { return }
             compose.isHidden = !composeOpen
             compose.transform = .identity
-            composeCap?.active = composeOpen
-            composeCap?.accessibilityValue = composeOpen ? "Open" : nil
+            showComposeState()
             applySize()
         }
     }
@@ -504,6 +505,13 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
 
     @objc private func prefsChanged() { rebuild() }
 
+    /// ✎ has a pill while compose is open, and the accent color while a draft waits in a closed one.
+    private func showComposeState() {
+        composeCap?.active = composeOpen
+        composeCap?.waiting = hasDraft && !composeOpen
+        composeCap?.accessibilityValue = composeOpen ? "Open" : hasDraft ? "Draft" : nil
+    }
+
     func apply(theme: TermTheme) {
         self.theme = theme
         compose.apply(theme: theme)
@@ -532,8 +540,7 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
             leftCaps.append(cap)
         }
         composeCap = leftCaps[1]
-        composeCap?.active = composeOpen
-        composeCap?.accessibilityValue = composeOpen ? "Open" : nil
+        showComposeState()
         leftCaps.forEach(leftStack.addArrangedSubview)
 
         let setup = Prefs.shared.keyBarSetup
@@ -1121,6 +1128,8 @@ final class KeyCap: UIControl {
     var menuButton: UIButton?
     /// The key's mode is on (compose open): it shows a pill, as an active modifier does.
     var active = false { didSet { if active != oldValue { restyle() } } }
+    /// Something waits behind the key (a draft): its symbol takes the accent color.
+    var waiting = false { didSet { if waiting != oldValue { restyle() } } }
     var onTouchDown: (() -> Void)?
     var onFire: (() -> Void)?
     var onRepeat: (() -> Void)?
@@ -1273,7 +1282,7 @@ final class KeyCap: UIControl {
                 fg = theme.uiBG
             }
         } else {
-            fg = theme.uiFG
+            fg = waiting ? theme.uiCursor : theme.uiFG
             if active { fill = theme.uiFG.withAlphaComponent(theme.isDark ? 0.2 : 0.14) }
         }
         if isHighlighted {

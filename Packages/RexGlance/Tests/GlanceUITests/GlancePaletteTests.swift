@@ -1,3 +1,4 @@
+import Foundation
 import GlanceModel
 import SwiftUI
 import Testing
@@ -79,6 +80,29 @@ import Testing
         let short = GlancePalette(appearance: "light", bg: "#ffffff", fg: "#123456", accent: "#ff0000", ansi: ["#000000"])
         #expect(short.ansi(3) == "#123456" && !short.isDark)
         same(GlanceColors(short).blocked, hex("#123456"))
+    }
+
+    /// The watch's secondary text: 72% in every dark theme of Rex's, as it was, and as much more as
+    /// it takes in a theme the user added.
+    @Test func theWatchsSecondaryTextReadsOnItsGrounds() throws {
+        struct Theme: Decodable { var id, appearance, background, foreground, cursor: String; var ansi: [String] }
+        let root = (0..<5).reduce(URL(filePath: #filePath)) { url, _ in url.deletingLastPathComponent() }
+        let themes = try JSONDecoder().decode([Theme].self, from: Data(contentsOf: root.appending(path: "Pteron/Resources/themes.json")))
+        let dark = themes.filter { $0.appearance == "dark" }
+        #expect(dark.count > 20)
+        for t in dark {
+            let c = GlanceColors(GlancePalette(appearance: "dark", bg: t.background, fg: t.foreground, accent: t.cursor, ansi: t.ansi))
+            #expect(c.watchSecondary == 0.72, "\(t.id)")
+        }
+        for (bg, fg) in [("#000000", "#8f8f8f"), ("#0b0b0b", "#c6841b"), ("#c00000", "#00ff00")] {
+            let c = GlanceColors(GlancePalette(appearance: "dark", bg: bg, fg: fg, accent: fg, ansi: []))
+            #expect(c.watchGrounds.count == 3)
+            for ground in c.watchGrounds {
+                let text = TextContrast.over(GlancePalette.rgb(fg), ground, c.watchSecondary)
+                #expect(TextContrast.ratio(text, ground) >= 4.5, "\(fg) on \(bg)")
+            }
+        }
+        #expect(GlanceColors(GlancePalette(appearance: "dark", bg: "#000000", fg: "#8f8f8f", accent: "#8f8f8f", ansi: [])).watchSecondary > 0.72)
     }
 
     @Test func agentTintsByKind() {

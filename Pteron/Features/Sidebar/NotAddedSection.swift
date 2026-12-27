@@ -64,7 +64,7 @@ struct NotAddedRow: View {
                     .lineLimit(1)
                     .fixedSize()
                     .padding(.horizontal, 10).padding(.vertical, 4)
-                    .background(Capsule().fill(theme.accent.opacity(0.16)))
+                    .background(Capsule().fill(theme.chrome.pill(theme.accent, 0.16)))
                     .foregroundStyle(theme.accent)
                     .frame(minHeight: 36)
                     .contentShape(Rectangle())

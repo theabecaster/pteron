@@ -59,17 +59,20 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   `WindowsSetup` (installing Beacon on Windows: which installer a computer takes, the bootstrap's
   command, when the setup code may be typed there), `ConnectionDiagnostics` (the connection log's file and the file Send Diagnostics shares;
   docs/architecture.md, The connection log), `DiagnosticReports` (the system's crash and hang
-  reports, the newest 20), `PaneFolder` (the folder a new shell starts in),
-  `StartStagger` (which computer a launch starts first), `SessionState` (a session's top agent
+  reports, the newest 20), `PaneFolder` (the folder a new shell starts in), `Drafts/` (what waits
+  in the panes' Compose, on disk, and `ComposeIntake`, the one way to add to it;
+  docs/architecture.md, Drafts), `StartStagger` (which computer a launch starts first), `SessionState` (a session's top agent
   state, for the session pickers' rows),
   `TunnelProbe` (asks Tailscale's own service on the phone, for that log only),
   `GlanceWriter` (the snapshot's one writer), `GlanceBridge` (sends each written snapshot to the
   watch), `GlanceActions` (answers the watch's Enter and Interrupt: status read, guard, one
-  write), `NotificationActions` (the same two on a question's notification, through
+  write), `AgentReport` (what an agent's row showed, which its swipe's Enter and Interrupt are
+  held to), `CloseUndo` (which close the Undo notice may bring back; docs/goto.md), `NotificationActions` (the same two on a question's notification, through
   `GlanceActions`), `ReturnRead` (whether a return to the front reads a
   computer again; docs/architecture.md, Return to the front), `ScenePhases` (what each scene phase asks; servers
   start at the first one that shows the app), `CloseNext` (what shows when the tab on screen
-  closes; docs/architecture.md), `SampleComputer` (the sample computer's id, name and pairing
+  closes; docs/architecture.md), `ScreenAwake` (the one owner of the idle timer;
+  docs/architecture.md, Keeping the screen on), `SampleComputer` (the sample computer's id, name and pairing
   code; docs/architecture.md, The sample computer).
 - `Pteron/Features/<Feature>`: Sidebar (machines, sessions and tabs, folding, and the Agents
   mode; docs/sidebar.md), Tab (window screen, title bar gestures, split math, floating windows, and tab mode's strip:

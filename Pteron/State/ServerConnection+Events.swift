@@ -117,6 +117,7 @@ extension ServerConnection {
             if type == "window_created", let wid = p.str("window_id") { noteArrival(wid, in: sid) }
             // A pane of a tab this iPhone is moving to another session: it goes on there.
             if type == "block_closed", let bid = p.str("block_id"), !transferring.contains(bid) {
+                closedBlockFreed(bid)
                 ownerChanges.forget(block: bid)
                 typingAids.forget(block: bid)
                 forgetBlockAlerts(bid)
@@ -264,6 +265,7 @@ extension ServerConnection {
     func recover(dropped d: DroppedEvent) {
         switch d.recovery {
         case .block(let session, let bid, let name):
+            stateMayHaveChanged(bid)
             // Statuses, title and foreground: a dropped event is most often a large status.
             let sid = session ?? views.first { $0.value.windowContaining(block: bid) != nil }?.key
             if let sid, !hiddenSessions().contains(sid) { readDroppedBlock(sid, bid) }

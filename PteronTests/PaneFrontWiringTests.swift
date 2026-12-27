@@ -111,4 +111,62 @@ final class PaneFrontWiringTests: XCTestCase {
         window.rootViewController = nil
         host.evict()
     }
+
+    /// A pane under a cover SwiftUI presents, as the root's are.
+    private struct CoveredPane: View {
+        @Environment(AppModel.self) private var model
+        let server: ServerConnection
+
+        var body: some View {
+            PaneView(server: server, sessionID: "work", blockID: "b0", active: false, onFocus: {})
+                .fullScreenCover(isPresented: Binding(get: { model.showPairing }, set: { model.showPairing = $0 })) { Color.blue }
+        }
+    }
+
+    /// Whatever is presented over a pane, by SwiftUI or by UIKit, over all of it or part, the
+    /// screen's owner hears that the pane is out of view, and that it is back (`ScreenAwake`).
+    func testAnythingPresentedTakesThePaneOutOfView() async throws {
+        let model = AppModel(prefs: prefs, connect: false)
+        let server = ServerConnection(config: ServerConfig(name: "desk", url: "https://desk-rex.tail1234.ts.net"),
+                                      prefs: prefs, notifier: model.notifier, deviceID: "a1b2c3d4")
+        model.servers.append(server)
+        let pool = TerminalHostPool()
+        let pane = CoveredPane(server: server)
+        let root = UIHostingController(rootView: pane.environment(model).environment(prefs).environment(pool))
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        func seen() -> Bool { model.awake.inView == [.init(server: server.id, block: "b0")] }
+        func hidden() -> Bool { model.awake.inView.isEmpty }
+        await wait("the pane to come into view, active or not") { seen() }
+
+        model.showPairing = true
+        await wait("SwiftUI to present the cover") { root.presentedViewController != nil }
+        await wait("a SwiftUI cover to hide it") { hidden() }
+        model.showPairing = false
+        await wait("the pane to be back after the cover") { seen() }
+
+        for style in [UIModalPresentationStyle.pageSheet, .fullScreen] {
+            await wait("the last cover to be gone") { root.presentedViewController == nil }
+            let over = UIViewController()
+            over.modalPresentationStyle = style
+            root.present(over, animated: false)
+            await wait("UIKit style \(style.rawValue) to hide it") { hidden() }
+            over.dismiss(animated: false)
+            await wait("the pane to be back after style \(style.rawValue)") { seen() }
+        }
+
+        model.goTo = GoToModel(scope: .anything, target: nil, center: nil, anchor: nil)
+        await wait("the palette to hide it") { hidden() }
+        model.goTo = nil
+        await wait("the pane to be back after the palette") { seen() }
+        pool.setCovered(true)
+        XCTAssertTrue(hidden(), "the board")
+        pool.setCovered(false)
+        XCTAssertTrue(seen())
+
+        // The tab was left.
+        window.rootViewController = nil
+        await wait("the pane to leave the screen") { hidden() }
+        pool.host(for: TerminalHostPool.Key(server: server.id, session: "work", block: "b0"))?.evict()
+    }
 }

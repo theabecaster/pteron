@@ -72,6 +72,22 @@ jobs:
           trap 'xcrun simctl delete "$SIM" >/dev/null 2>&1' EXIT
           xcodebuild test -project Pteron.xcodeproj -scheme Pteron -destination "id=$SIM" \
             -derivedDataPath build/dd -quiet -resultBundlePath build/tests.xcresult
+      # The watch app's own tests (its rows, and the rules for Enter and Interrupt), on a watch
+      # simulator made for this run. They run also when an app test failed, to show both at once.
+      - name: Watch tests
+        if: success() || failure()
+        run: |
+          [ -d Pteron.xcodeproj ] || exit 0
+          RUNTIMES=$(xcrun simctl list runtimes -j)
+          RUNTIME=$(echo "$RUNTIMES" | jq -r '[.runtimes[] | select(.platform == "watchOS" and .isAvailable and (.version | startswith("27.2")))] | first | .identifier // empty')
+          [ -n "$RUNTIME" ] || { echo "no watchOS 27.2 simulator runtime on this image"; exit 1; }
+          DEVICE=$(echo "$RUNTIMES" | jq -r --arg r "$RUNTIME" '[.runtimes[] | select(.identifier == $r) | .supportedDeviceTypes[]] | last | .identifier // empty')
+          [ -n "$DEVICE" ] || { echo "no watch device type for $RUNTIME"; exit 1; }
+          SIM=$(xcrun simctl create "ci-pteron-watch-$GITHUB_RUN_ID" "$DEVICE" "$RUNTIME")
+          echo "simulator $SIM: $DEVICE on $RUNTIME"
+          trap 'xcrun simctl delete "$SIM" >/dev/null 2>&1' EXIT
+          xcodebuild test -project Pteron.xcodeproj -scheme PteronWatch -destination "id=$SIM" \
+            -derivedDataPath build/dd-watch -quiet
       # -quiet names a failing test but not what failed in it: each failure's message, from the
       # result bundle, with the test's time. A Swift Testing test with arguments keeps its
       # messages a level down, under each argument.

@@ -20,7 +20,7 @@ struct StatusChipStyle {
 
     init(theme: TermTheme) {
         text = theme.uiFG
-        fill = Self.mix(theme.uiBG, theme.uiFG, by: Self.tint)
+        fill = Self.mix(theme.uiBG, theme.uiWash, by: Self.tint)
         rim = theme.uiFG.withAlphaComponent(Self.rimAlpha)
     }
 

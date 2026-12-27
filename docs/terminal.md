@@ -667,6 +667,8 @@ call's response before you send the second").
     `rm x⏎` again could run it twice, worse than a visible lost keystroke. It is dropped with
     everything queued behind it (typed assuming it arrived), with a notice ("The connection
     dropped while sending. Check the pane before typing that again.").
+  A message of Compose is never joined with other text, and what fails for one of its writes
+  ends all of it (Compose, One fate).
 - **`stop()` and `park()` drop the queue**: a closed or left pane must not get old keys when
   opened again. `restart()` leaves it to the fence, whose new snapshot drops it.
 - **UTF-8 only.** `data` is a JSON string, so invalid UTF-8 can't be typed. `send` drops such a
@@ -941,19 +943,29 @@ and paths stay as typed. Only a tap on ✎ opens it.
   name it goes by or else the program in front, and the pane's folder with home as ~ ("Message
   Claude Code ~/pteron"). Read when compose opens and when the field takes the keyboard.
 - **Send** (↑, or ⌘Return on a hardware keyboard), enabled while the field has text, writes the
-  message through the pane's one input queue (`TerminalStream.send`) as the program takes a
-  paste: bracketed (`ESC [200~ … ESC [201~`) when it asked for bracketed paste (agents and modern
-  shells do), so it arrives whole and the following Return is a Return; plain text otherwise.
-  Return (CR) goes as its own write after the message's write was answered
-  (`TerminalStream.send(_:thenAlone:)`), so a program reading a quick burst as a paste can't
-  swallow it. Single-line text to a shell without bracketed paste is the text and CR. A message
-  with a line end to a program without bracketed paste would run each line, so it is asked about
-  first, as such a paste is (`PasteConfirmation`). An input method's composition is committed
-  first. Emoji, CJK and long text (10,000 characters) go as one write of their UTF-8 bytes. The
+  message through the pane's one input queue (`TerminalStream.send`) as the program takes a paste:
+  bracketed (`ESC [200~ … ESC [201~`) when it asked for bracketed paste (agents and modern shells
+  do), so it arrives whole and the following Return is a Return; plain text otherwise. Return (CR)
+  goes as its own write after the message's write was answered
+  (`TerminalStream.send(_:thenAlone:leaving:ended:)`), so a program reading a quick burst as a paste
+  can't swallow it. Single-line text to a shell without bracketed paste is the text and CR. A
+  message with a line end to a program without bracketed paste would run each line, so it is asked
+  about first, as such a paste is (`PasteConfirmation`). An input method's composition is committed
+  first. Emoji, CJK and long text go as their UTF-8 bytes, in one write up to 64 KiB (Input). The
   text is sent as typed, whatever the program shows (a permission prompt, a menu).
 - **The catch-up fence** applies as to any key: the message and its Return are held together and
-  go as one write only over an exact screen. If the fence drops them, the message returns to the
-  field (if empty) and compose reopens with it, so it is never lost (`composeInputDropped`).
+  go as one write only over an exact screen.
+- **One fate.** The text, in as many writes as it takes, and its Return are one message, and the
+  stream says once what became of it (`TerminalStream.Delivery`):
+  - nothing of it arrived (dropped by the fence or with the queue before it left, or its first
+    write refused): it is the pane's draft again and compose reopens with it, never sent by
+    itself. Where something newer is in the field by then, the message waits behind it
+    (`ComposeSlot.unsent`) and comes back once the field is empty;
+  - the connection broke before an answer: nobody knows whether it ran. It doesn't come back, and
+    the notice says to check the pane;
+  - a piece arrived and a later one was refused or dropped: nothing further of it goes, above all
+    not the Return, which would answer whatever is on screen. It doesn't come back, and the notice
+    says that only a part was sent (the fence's "Nothing was sent" is left out).
 - **After a send** the field is empty and compose closes exactly as ✎ closes it: the terminal
   takes the keyboard back in the same key bar, no flicker, and the panes get one resize back to
   the keyboard-up grid. A send waiting for a paste confirmation closes compose only once it goes;
@@ -984,9 +996,17 @@ and paths stay as typed. Only a tap on ✎ opens it.
   arrive before the message that follows them.
 - **Open until closed.** Compose stays open for its pane across tab and pane switches until a
   send, ✎ or the handle closes it. Each pane has its own (`ComposeSlot`), open or not, with its
-  draft, kept in memory while the app runs in `TerminalHostPool`, so a parked or evicted pane
-  keeps it. A draft stays with its pane's session or computer; a pane closing or a connection
-  dropping does nothing to it.
+  draft, kept outside the pane's view and on disk, so a parked or evicted pane keeps it and so
+  does an app that was closed (docs/architecture.md, Drafts). After a launch compose is closed. A
+  draft goes with its pane's session or computer; a pane closing or a connection dropping does
+  nothing to it.
+- **A draft waiting in a closed compose** shows as ✎ in the accent color (VoiceOver: "Draft").
+  Nothing is drawn on the pane.
+- **Adding to a draft.** Whatever isn't the person's own typing goes through `ComposeIntake.add`,
+  which only ever adds at the end, after a blank line (`DraftInsert`), and never sends. The field
+  on screen is edited in place, so undo and what an input method is composing stay
+  (`composeAppend`). It can open compose with the keyboard (`showCompose`); for a pane that isn't
+  on screen, compose is open and the keyboard is owed when the pane is.
 - **New Task** puts its message here until the agent has it ([new-task.md](new-task.md)): the draft
   then goes, unless it was edited, and never while compose is open (`ComposeSlot.wasDelivered`).
 - **Closing.** A send, ✎ again, or the handle dragged down. The handle is a 30 pt strip across the

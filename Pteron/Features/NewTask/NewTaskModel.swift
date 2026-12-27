@@ -280,7 +280,7 @@ extension AppModel {
                      show: @escaping @MainActor () -> Bool) {
         let key = TerminalHostPool.Key(server: server.id, session: made.session, block: made.block)
         tasks.started(message, passed: passed, server: server.id, block: made.block,
-                      slot: palette.pool?.composeSlots.slot(for: key) ?? ComposeSlot())
+                      slot: compose.slots.slot(for: key))
         // What the pane said before its request was answered.
         if let meta = server.currentMeta(made.block) { tasks.heard(server: server.id, block: made.block, meta) }
         let shows = show()
