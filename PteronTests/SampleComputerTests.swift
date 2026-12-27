@@ -442,6 +442,7 @@ import UIKit
         #expect(BoardSource.machines([s], since: [:], results: m.results)[0].agents.filter(\.isNew).map(\.blockID) == [asks.blockID])
 
         for (name, scheme) in [("light", ColorScheme.light), ("dark", .dark)] {
+            m.prefs.systemScheme = scheme
             let theme = m.prefs.theme(for: scheme)
             let sidebar = SidebarView(mode: .constant(.agents), onSelect: { _ in }).environment(m).environment(m.prefs)
                 .background(theme.chrome.sidebar)
