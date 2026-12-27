@@ -29,7 +29,10 @@ and `PteronShare/Views` to draw them), and
 
 ## Data flow
 
-1. `PteronApp` owns `Prefs` and `AppModel` as `@State` and injects both with `.environment`.
+1. `PteronApp` owns `Prefs` and `AppModel` as `@State`; `AppWindow`, what a window shows, injects
+   both with `.environment`. `WindowGroup` gets `AppWindow.maker`, never a closure written in
+   `PteronApp.body`: SwiftUI calls it on its rendering thread at times, where a closure of the
+   main actor stops the app.
 2. `AppModel` builds a `ServerConnection` per configured server (Settings → Computers). Each owns
    one `RexControl`, a `KeymapStore` and its `ServerCapabilities` (what that server can do;
    [rex-protocol.md](rex-protocol.md), API revisions). None connects until a scene shows
@@ -65,7 +68,7 @@ Four things from outside put a tab on screen, and all end in `AppModel.openReque
 
 - a tapped push: `AppDelegate` → `AppModel.open(_ route:)` ([notifications.md](notifications.md));
 - a tapped toast: `AppModel.openPane`;
-- a link from a control: `OpenLinkIntent` (run in the app) opens the URL → `PteronApp`'s
+- a link from a control: `OpenLinkIntent` (run in the app) opens the URL → `AppWindow`'s
   `onOpenURL` → `AppModel.openLink` → `openWaiting()`, with the rules in `OpenWaiting`
   ([glance.md](glance.md)). `rexduo://open` only brings the app forward;
 - a link from a widget's row: `onOpenURL` → `AppModel.openLink` → `openPane(link:)`, with the

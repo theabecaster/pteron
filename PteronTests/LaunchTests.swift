@@ -110,4 +110,18 @@ import Testing
         m.sceneVisible()
         #expect(m.servers.isEmpty && m.glance.mode == .off)
     }
+
+    /// SwiftUI asks for a window's content on its rendering thread at times. A closure of the main
+    /// actor stops the app there.
+    @Test func aWindowsContentIsMadeOnAnyThread() async throws {
+        let (m, _) = try model()
+        let make = AppWindow(appDelegate: AppDelegate(), model: m, prefs: m.prefs).maker
+        let made = await withCheckedContinuation { done in
+            DispatchQueue.global().async {
+                dispatchPrecondition(condition: .notOnQueue(.main))
+                done.resume(returning: make())
+            }
+        }
+        #expect(made.model === m)
+    }
 }
