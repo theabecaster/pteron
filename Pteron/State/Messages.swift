@@ -50,6 +50,9 @@ enum Messages {
     /// A pane that isn't on screen, or that the user acted on a moment ago, closed.
     static let paneClosed = "That pane closed."
 
+    /// Jump to Waiting or Next Agent with nowhere to go.
+    static let noNextAgent = "No agent is waiting, and nothing new has finished."
+
     /// Enter or Interrupt from an agent's row: the row's report is no longer the pane's.
     static let agentMovedOn = "Not sent. The agent has moved on."
     /// The same, right after another one for the same wait or turn.

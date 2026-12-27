@@ -306,6 +306,8 @@ enum RexCommand: Equatable {
     case addComputer
     case nextTab, previousTab, goToTab(Int), nextPane, previousPane
     case toggleZoom, clear, toggleSidebar, toggleAgents, tabOverview, jumpToWaiting
+    /// The next agent that waits, failed or finished (`NextAgent`; `client.agents.next`, the app's own).
+    case nextAgent
     /// The pane shown before this one, or the one Navigate Back left (`client.navigate.back`,
     /// `client.navigate.forward`; `NavHistory`).
     case navigateBack, navigateForward
@@ -1697,9 +1699,9 @@ final class AppModel {
         }
     }
 
-    /// In a test launch (`-autoOpen <label>`) a link jumps only to agents in the session with that
+    /// In a test launch (`-autoOpen <label>`) a link and Next Agent jump only to agents in the session with that
     /// label, so a test never opens, focuses or resizes a pane in anyone's real session.
-    private static func mayJump(to key: AgentKey, on server: ServerConnection) -> Bool {
+    static func mayJump(to key: AgentKey, on server: ServerConnection) -> Bool {
         mayOpen(session: key.sessionID, on: server)
     }
 

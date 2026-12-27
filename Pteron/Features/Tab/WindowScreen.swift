@@ -1000,7 +1000,7 @@ struct WindowScreen: View {
         case .minimizeFloat: minimizeFloat()
         case .minimizeAllFloats: minimizeAllFloats()
         case .goTo(let scope): openGoTo(scope, w)
-        case .newSession, .toggleSidebar, .toggleAgents, .jumpToWaiting, .fontBigger, .fontSmaller, .fontReset, .settings,
+        case .newSession, .toggleSidebar, .toggleAgents, .jumpToWaiting, .nextAgent, .fontBigger, .fontSmaller, .fontReset, .settings,
              .nextSession, .previousSession, .renameSession, .closeSession, .closeOtherTabs, .addComputer,
              .navigateBack, .navigateForward, .undoClose: break
         }
@@ -1200,6 +1200,7 @@ struct WindowScreen: View {
                     Button { runFirstSection(a) } label: { Label(a.title, systemImage: a.symbol) }
                 }
             }
+            Section { NextAgentMenuItem() }
             Section {
                 if canZoom(w, p) {
                     Button { toggleZoom() } label: {

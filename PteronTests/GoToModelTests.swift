@@ -241,6 +241,25 @@ final class GoToModelTests: XCTestCase {
         XCTAssertEqual(copy(m, target: t).items.first { $0.title == "Clear Terminal" }?.destructive, true)
     }
 
+    /// Next Agent has a row only while it has a stop, and Jump to Waiting then has one too.
+    func testNextAgentShowsWhileItHasAStop() throws {
+        let m = model()
+        let s = agents(m)
+        func titles(waiting: Int, next: Bool) -> [String] {
+            var c = GoToSource.Copy()
+            GoToCommands.add(m.servers, target: nil, waitingCount: waiting, nextAgent: next, into: &c)
+            return c.items.map(\.title).filter { $0 == "Next Agent" || $0 == "Jump to Waiting" }
+        }
+        XCTAssertEqual(titles(waiting: 0, next: false), [])
+        XCTAssertEqual(titles(waiting: 1, next: false), ["Jump to Waiting"])
+        XCTAssertEqual(titles(waiting: 0, next: true), ["Jump to Waiting", "Next Agent"])
+        XCTAssertEqual(NextAgent.stops(m).map(\.id), ["b1"])
+        guard case .command(let c)? = AppAction.resolve("client.agents.next", nil) else { return XCTFail("no action") }
+        XCTAssertEqual(c, .nextAgent)
+        XCTAssertFalse(c.isWindowCommand)
+        _ = s
+    }
+
     func testCopyModeShowsDimmedOnlyWhereTheKeymapBindsIt() throws {
         let m = model()
         let s = server(m)

@@ -526,6 +526,7 @@ struct RootView: View {
             sidebar.resolve(inline: inline)
             _ = sidebar.perform(r.command)
         case .jumpToWaiting: jumpToWaiting()
+        case .nextAgent: goTo(NextAgent.pick(model))
         case .undoClose:
             guard model.undoCloseServer != nil else { Haptic.bump(); return }
             Haptic.tap()
@@ -596,14 +597,19 @@ struct RootView: View {
         sidebar.reveal()
     }
 
+    /// The agent waiting longest; with none waiting, the next new result.
     private func jumpToWaiting() {
-        guard let first = Waiting.all(model.servers).first else {
+        goTo(Waiting.all(model.servers).first ?? NextAgent.pick(model))
+    }
+
+    private func goTo(_ agent: Waiting.Item?) {
+        guard let agent else {
             Haptic.bump()
-            Notice.shared.show("No agent is waiting for you.")
+            Notice.shared.show(Messages.noNextAgent)
             return
         }
         Haptic.selection()
-        show(Waiting.prepare(model, first))
+        show(Waiting.prepare(model, agent))
     }
 
     private var activeServer: ServerConnection? {

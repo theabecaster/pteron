@@ -318,6 +318,77 @@ import Testing
         #expect(await rig.dots() == ["b1"])
     }
 
+    // MARK: Next Agent
+
+    @Test func nextAgentGoesToTheOneWaitingLongestThenFailedThenFinished() async throws {
+        let rig = try Rig()
+        let m = rig.model, s = rig.server
+        m.servers = [s]
+        m.results.read(s)
+        m.firstSeenWaiting = { ["b2": Date(timeIntervalSince1970: 20), "b3": Date(timeIntervalSince1970: 10)] }
+        func next() async -> String? {
+            for _ in 0..<5 { await Task.yield() }
+            return NextAgent.pick(m)?.id
+        }
+        #expect(await next() == nil)
+        rig.set("b1", "done", "2026-12-27T10:00:00Z")
+        rig.set("b2", "done", "2026-12-27T09:00:00.25Z")
+        rig.set("b3", "error", "2026-12-27T11:00:00Z")
+        for _ in 0..<5 { await Task.yield() }
+        #expect(NextAgent.stops(m).map(\.id) == ["b3", "b2", "b1"])
+        rig.set("b2", "blocked", "1")
+        #expect(await next() == "b2")
+        rig.set("b3", "blocked", "1")
+        #expect(await next() == "b3")
+
+        // Not to a pane on screen, nor one whose state isn't known, nor one that has exited.
+        let tab = Selection(serverID: s.id, sessionID: "s1", windowID: "w2")
+        m.selection = tab
+        m.awake.panes = .init(tab: tab, blocks: ["b3"])
+        #expect(await next() == "b2")
+        var gone = try #require(s.meta["b2"])
+        gone.exited = true
+        s.meta["b2"] = gone
+        #expect(await next() == "b1")
+
+        // Changed a moment ago, before the list shows it; then closed.
+        s.handleBlockEvent(sessionID: "s1", [
+            "block_id": "b1", "name": "program_status_changed",
+            "payload": ["id": "", "record": ["state": "working", "app": "claude"] as JSONObject] as JSONObject])
+        #expect(NextAgent.stops(m).map(\.id) == ["b1"])
+        #expect(await next() == nil)
+        s.applyPendingMeta()
+        rig.set("b1", "done", "2026-12-27T12:00:00Z")
+        #expect(await next() == "b1")
+        rig.show(["b2", "b3"])
+        #expect(await next() == nil)
+        rig.show(["b1", "b2", "b3"])
+        #expect(await next() == "b1")
+        s.phase = .offline(ConnectionProblem(kind: .notAnswering, detail: "test"))
+        #expect(await next() == nil)
+    }
+
+    @Test func aResultThatWasSeenIsNoStop() async throws {
+        let rig = try Rig()
+        rig.model.servers = [rig.server]
+        rig.model.results.read(rig.server)
+        rig.set("b1", "done", "1")
+        for _ in 0..<5 { await Task.yield() }
+        #expect(NextAgent.stops(rig.model).map(\.id) == ["b1"])
+        rig.model.results.look([.init(server: Rig.id, block: "b1")], due: [])
+        #expect(NextAgent.stops(rig.model).isEmpty)
+    }
+
+    @Test func reportTimesAreReadAsEachSystemWritesThem() throws {
+        let utc = try #require(NextAgent.date("2026-12-06T08:41:07Z"))
+        #expect(NextAgent.date("2026-12-06T03:41:07-05:00") == utc)
+        let windows = try #require(NextAgent.date("2026-12-06T03:41:07.5165894-05:00"))
+        #expect(abs(windows.timeIntervalSince(utc) - 0.5165894) < 0.0001)
+        #expect(NextAgent.date("yesterday") == nil)
+        #expect(NextAgent.precedes(.init(why: .waits, since: nil), .init(why: .finished, since: utc)))
+        #expect(NextAgent.precedes(.init(why: .finished, since: utc), .init(why: .finished, since: nil)))
+    }
+
     // MARK: What is kept
 
     private func file() -> URL {

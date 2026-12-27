@@ -146,7 +146,8 @@ enum GoToCommands {
     }
 
     /// `history`: whether Navigate Back and Navigate Forward have somewhere to go (`NavHistory`).
-    static func add(_ servers: [ServerConnection], target: GoToTarget?, waitingCount: Int,
+    /// `nextAgent`: whether Next Agent has somewhere to go.
+    static func add(_ servers: [ServerConnection], target: GoToTarget?, waitingCount: Int, nextAgent: Bool = false,
                     navigation: NavigationStyle = .sidebar, pane: GoToPaneState = .init(),
                     history: NavAvailability = .init(), into copy: inout GoToSource.Copy) {
         let targetServer = target.flatMap { t in servers.first { $0.id == t.serverID } }
@@ -166,7 +167,7 @@ enum GoToCommands {
         }
         func applies(_ c: RexCommand) -> Bool {
             Self.applies(c, target: target, server: targetServer, window: window, block: block, tabs: view?.windows ?? [],
-                         support: support, waitingCount: waitingCount, servers: servers, findOpen: pane.findOpen,
+                         support: support, waitingCount: waitingCount, nextAgent: nextAgent, servers: servers, findOpen: pane.findOpen,
                          history: history)
         }
         func paneApplies(_ p: PaneKeyAction) -> Bool {
@@ -317,7 +318,7 @@ enum GoToCommands {
 
     /// Whether an app command applies now, as its menu item would show.
     static func applies(_ c: RexCommand, target: GoToTarget?, server: ServerConnection?, window: WindowInfo?,
-                        block: BlockInfo?, tabs: [WindowInfo], support: PaneSupport, waitingCount: Int,
+                        block: BlockInfo?, tabs: [WindowInfo], support: PaneSupport, waitingCount: Int, nextAgent: Bool = false,
                         servers: [ServerConnection] = [], findOpen: Bool = false,
                         history: NavAvailability = .init()) -> Bool {
         // Go to Anything… and Change Session… switch the palette's scope, with a tab or without.
@@ -352,7 +353,8 @@ enum GoToCommands {
             }
         }
         switch c {
-        case .jumpToWaiting: return waitingCount > 0
+        case .jumpToWaiting: return waitingCount > 0 || nextAgent
+        case .nextAgent: return nextAgent
         case .undoClose:
             // As `AppModel.undoCloseServer`: the target's computer, else any that can.
             guard let server else { return servers.contains { $0.canUndoClose } }
@@ -391,6 +393,7 @@ enum GoToCommands {
         case .settings: "gearshape"
         case .toggleSidebar: "sidebar.left"
         case .jumpToWaiting: "bell"
+        case .nextAgent: "arrow.forward.circle"
         case .undoClose: "arrow.uturn.backward"
         case .navigateBack: "chevron.backward"
         case .navigateForward: "chevron.forward"

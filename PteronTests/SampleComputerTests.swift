@@ -1,7 +1,9 @@
 import Foundation
 import GlanceModel
 @_spi(Sample) import RexKit
+import SwiftUI
 import Testing
+import UIKit
 @testable import Pteron
 
 /// The sample computer in the app (docs/architecture.md, The sample computer): never saved as a
@@ -415,6 +417,37 @@ import Testing
     }
 
     // MARK: Watch-out: localhost links
+
+    /// What the sample's agents had done at the start is no news; one that finishes while its pane
+    /// isn't on screen gets the dot, in the sidebar as the app draws it. The picture goes to the
+    /// test host's temporary folder, as `new-results.png`.
+    @Test func anAgentThatFinishesUnseenGetsTheDot() async throws {
+        let (prefs, _) = try prefs()
+        prefs.sampleComputer = true
+        let m = model(prefs, start: true)
+        defer { m.removeSample() }
+        m.sceneVisible()
+        let s = try await synced(m)
+        func new() -> [AgentKey] { s.agentKeys.filter { m.results.isNew($0, on: s) } }
+        _ = try #require(await Poll.until { s.agentStatesKnown && m.results.computers[s.id] != nil ? true : nil })
+        #expect(s.agentKeys.contains { $0.state == "done" && $0.result != nil })
+        #expect(new().isEmpty)
+
+        let asks = try #require(s.agentKeys.first { $0.why == "permission" })
+        _ = try await s.control.blockCall("com.superlogical.terminal.write", session: asks.sessionID, block: asks.blockID,
+                                          args: ["data": "1"])
+        _ = try #require(await Poll.until { new().map(\.blockID) == [asks.blockID] ? true : nil })
+        #expect(s.agentKeys.filter { $0.state == "done" }.count == 2, "the other one was done before")
+
+        let window = Hosted.window(SidebarView(mode: .constant(.agents), onSelect: { _ in }).environment(m).environment(m.prefs)
+            .background(m.prefs.theme(for: .dark).chrome.sidebar))
+        defer { window.isHidden = true }
+        try await Task.sleep(for: .seconds(1))
+        let picture = UIGraphicsImageRenderer(bounds: window.bounds).pngData { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        try picture.write(to: FileManager.default.temporaryDirectory.appendingPathComponent("new-results.png"))
+    }
 
     /// A tapped `localhost` link in a sample pane dials nothing and leaves the app for nothing:
     /// a notice says the sample has no pages.

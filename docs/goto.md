@@ -151,7 +151,8 @@ wins); the keys below are the defaults the app sends, which are the Mac's.
 | View | Increase, Decrease, Reset Font Size | ⌘= ⌘- ⌘0 | always |
 | View | Show/Hide Sidebar | ⌘/ | sidebar mode |
 | View | Show/Hide Agents | ⌘. | always |
-| View | Jump to Waiting (the app's own) | ⌥⌘. | an agent waits |
+| View | Jump to Waiting (the app's own) | ⌥⌘. | an agent waits, or Next Agent has a stop |
+| View | Next Agent (the app's own) | | an agent waits off screen, or finished or failed since you last looked |
 
 The app's wording wins where the Mac's breaks it: "…" where a question follows (Rename Tab…,
 Rename Session…), Show/Hide for the Mac's Toggle (Toggle Sidebar, Toggle Activity), Send Key to
@@ -197,6 +198,22 @@ Not here, with the reason:
   and is never sent later; a key-bound action keeps the input queue's rules. After 1.5 s without an answer
   "Running Dev Layout…" shows on the notice job lane, for about 6 s at most.
 - A place that closed meanwhile says "That tab closed." and leaves the recents.
+
+## Next Agent
+
+`NextAgent` goes to the agent waiting longest; with none waiting, to one that failed, then to one
+that finished, the oldest first and only results you haven't looked at
+([sidebar.md](sidebar.md), New results). It runs from here, from the pane menu, where it shows only
+while there is a stop, and from a key the user's init.lua binds to `client.agents.next`. Nothing
+moves without that tap or key.
+
+- It skips the panes on screen, exited ones, and those whose state isn't read on this connection.
+  At the tap each stop is checked once more against what was last heard, so one that changed or
+  closed gives way to the next.
+- Finished agents are ordered by the time in their reports, each by its own computer's clock.
+- **Jump to Waiting** goes to a waiting agent as before, also one on screen. With nobody waiting it
+  goes where Next Agent does. With neither, both say "No agent is waiting, and nothing new has
+  finished." The waiting pill, the Control Center control and its link are for waiting agents only.
 
 ## Move Tab to Session
 

@@ -673,8 +673,8 @@ step, and `AppModel.openWaiting` feeds it every 0.1 s:
   keyboard shortcut and the magic tap keep their own order (`Waiting.all`), so just after a
   cold launch they can pick a different agent than the control does.
 - **With nobody waiting, no servers, or the 10 s run out**, nothing happens: no notice and no
-  haptic. The app is just open. (The pill's and the shortcut's "No agent is waiting for you."
-  is unchanged.)
+  haptic. The app is just open. (The shortcut goes on to a new result then, and says so
+  when there is none; [goto.md](goto.md), Next Agent.)
 - A second `waiting` link replaces a wait that is still running.
 
 ### A pane link

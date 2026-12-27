@@ -48,7 +48,7 @@ extension RexCommand {
     /// Commands that act on the tab on screen. The visible WindowScreen runs these; RootView runs the rest.
     var isWindowCommand: Bool {
         switch self {
-        case .newSession, .toggleSidebar, .toggleAgents, .jumpToWaiting, .fontBigger, .fontSmaller, .fontReset, .settings,
+        case .newSession, .toggleSidebar, .toggleAgents, .jumpToWaiting, .nextAgent, .fontBigger, .fontSmaller, .fontReset, .settings,
              .nextSession, .previousSession, .renameSession, .closeSession, .closeOtherTabs, .addComputer,
              .navigateBack, .navigateForward, .undoClose: return false
         default: return true
