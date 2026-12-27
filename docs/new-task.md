@@ -83,7 +83,7 @@ agent started here asks for permission as it does by default.
 | Claude Code | `claude <message>` | Answered after its trust screen (2.1.358) |
 | Codex | `codex <message>` | The same (0.177.4) |
 | OpenCode | `opencode --prompt <message>` | Sent (1.18.23) |
-| Cursor, Gemini CLI, Amp, Aider | the program alone | Not proven: the message waits in Compose |
+| Cursor, Gemini CLI, Amp, Aider, Pi, Qwen Code | the program alone | Not proven: the message waits in Compose |
 
 `TaskMessage` prepares it: a leading `-` gets a space before it, so it is no option; a single word
 gets a space after it, so it is no command of the program ("update"); control characters other than

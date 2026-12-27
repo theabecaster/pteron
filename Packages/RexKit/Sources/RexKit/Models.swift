@@ -395,7 +395,9 @@ public enum AgentInterrupt {
 
     /// Esc for the agents with a full-screen prompt: it stops a turn or turns a question down, and
     /// never quits one, where Ctrl-C is also their quit key. Ctrl-C for aider and for a program
-    /// the app doesn't know, which may take Esc for a typed character.
+    /// the app doesn't know, which may take Esc for a typed character. Pi works on after a Ctrl-C.
+    /// Qwen Code stops on both, but quits on a second Ctrl-C within a second; its Esc only stops it
+    /// while nothing is typed in its field.
     ///
     /// Nil where no single key does it: OpenCode and Amp want Esc twice while they work, and the
     /// second could land on whatever came after the first.
@@ -403,33 +405,37 @@ public enum AgentInterrupt {
         switch kind {
         case nil, .aider: controlC
         case .opencode, .amp: working ? nil : escape
-        case .claude, .codex, .gemini, .cursor: escape
+        case .claude, .codex, .gemini, .cursor, .pi, .qwen: escape
         }
     }
 }
 
 public enum AgentKind: String, Sendable, CaseIterable {
-    case claude, codex, gemini, opencode, amp, aider, cursor
+    case claude, codex, gemini, opencode, amp, aider, cursor, pi, qwen
 
     /// Programs by their whole name, as the foreground process or an OSC 7501 app gives it.
     static let programs: [String: AgentKind] = [
         "claude": .claude, "claude-code": .claude, "codex": .codex, "codex-cli": .codex,
         "gemini": .gemini, "gemini-cli": .gemini, "opencode": .opencode, "amp": .amp,
         "aider": .aider, "aider-chat": .aider, "cursor-agent": .cursor,
+        "pi": .pi, "pi-coding-agent": .pi, "qwen": .qwen, "qwen-code": .qwen,
     ]
 
     /// The agent a program is, by its whole name, without a script extension: "claude" and
-    /// "cli.js" of `claude-code` are Claude, "claude-notes" is not.
+    /// "cli.js" of `claude-code` are Claude, "claude-notes" is not. Neither is "pi.py" Pi: a script
+    /// of that name, or of Qwen's, is somebody's own.
     public static func fromProgram(_ name: String) -> AgentKind? {
         var l = name.trimmingCharacters(in: .whitespaces).lowercased()
         for ext in [".js", ".mjs", ".cjs", ".py", ".exe"] where l.hasSuffix(ext) {
             l.removeLast(ext.count)
+            if ext != ".exe", l == "pi" || l == "qwen" { return nil }
         }
         return programs[l]
     }
 
     /// The agent an OSC 7501 app names. Agents name themselves there, so their own longer names
-    /// count too ("claude-code", "Claude Code", "gemini-cli").
+    /// count too ("claude-code", "Claude Code", "gemini-cli"). Pi and Qwen Code by their whole names
+    /// alone: "pi-hole" is another program.
     public static func fromApp(_ app: String) -> AgentKind? {
         if let k = fromProgram(app) { return k }
         let l = app.trimmingCharacters(in: .whitespaces).lowercased()
@@ -485,6 +491,8 @@ public enum AgentKind: String, Sendable, CaseIterable {
         case .amp: return "Amp"
         case .aider: return "Aider"
         case .cursor: return "Cursor"
+        case .pi: return "Pi"
+        case .qwen: return "Qwen Code"
         }
     }
 

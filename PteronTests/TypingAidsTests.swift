@@ -102,6 +102,8 @@ struct TypingAidsTests {
         Pane(what: "Claude Code over ssh, its status in", source: "ssh", foreground: AgentDetectTests.ssh,
              title: "✳ Fix the tests", app: "claude-code"),
         Pane(what: "an unknown program with an agent's status", source: "old server", foreground: nil, title: nil, app: "codex"),
+        Pane(what: "Pi by its status", source: "captured", foreground: AgentDetectTests.node, title: "π - api", app: "pi"),
+        Pane(what: "Qwen Code by its status", source: "captured", foreground: AgentDetectTests.node, title: "api", app: "qwen-code"),
     ] }
 
     @Test(arguments: agents.indices)

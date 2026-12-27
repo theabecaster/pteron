@@ -129,6 +129,7 @@ import Testing
         let cases: [(app: String?, known: AgentKind?, key: String)] = [
             ("claude", nil, "\u{1b}"), ("codex", nil, "\u{1b}"), ("opencode", nil, "\u{1b}"), ("aider", nil, "\u{03}"),
             ("aider", .claude, "\u{03}"), (nil, .claude, "\u{1b}"), ("installer", nil, "\u{03}"), (nil, nil, "\u{03}"),
+            ("pi", nil, "\u{1b}"), ("qwen-code", nil, "\u{1b}"), (nil, .pi, "\u{1b}"),
         ]
         for c in cases {
             let channel = FakeChannel()

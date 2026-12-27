@@ -370,9 +370,10 @@ an agent's row in the app, which also check what the row showed and can interrup
 **What Interrupt sends** is one key, picked in one place (RexKit's `AgentInterrupt`) for the watch,
 a notification and the sidebar:
 
-- Esc (`0x1b`) for Claude Code, Codex, Gemini CLI, OpenCode, Amp and Cursor. It turns the question
+- Esc (`0x1b`) for Claude Code, Codex, Gemini CLI, OpenCode, Amp, Cursor, Pi and Qwen Code. It turns the question
   down or stops the turn. Ctrl-C is also the quit key in most of them, so one that lands late could
-  close the agent.
+  close the agent. Pi doesn't stop on Ctrl-C at all. Qwen Code does, but a second one within a
+  second quits it; its Esc leaves a turn running while text stands in its field.
 - Ctrl-C (`0x03`) for aider and for any program the app doesn't know: an installer that waits at a
   password would take Esc for a typed character.
 - Never two keys. OpenCode and Amp want Esc twice while they work, and the second could land on

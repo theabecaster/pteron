@@ -29,11 +29,12 @@ import UIKit
     }
 
     @Test func everyKindHasAMarkOrKeepsItsSymbol() {
-        // A mark only for a kind the app knows, and every kind but Amp (a wordmark only) has one.
+        // A mark only for a kind the app knows, and every kind but Amp (a wordmark only), Pi
+        // and Qwen Code has one.
         #expect(Set(AgentKind.allCases.map(\.rawValue)).isSuperset(of: AgentGlyph.marked))
         for kind in AgentKind.allCases {
             let name = AgentGlyph.name(agent: kind)
-            if kind == .amp {
+            if [.amp, .pi, .qwen].contains(kind) {
                 #expect(name == kind.symbol)
             } else {
                 #expect(name == "agent.\(kind.rawValue)")
@@ -51,7 +52,7 @@ import UIKit
                 let ink = AgentGlyph.ink(agent: kind, theme)
                 switch kind {
                 case .claude: #expect(ink == Color(hex: "#d97757"), "\(theme.id)")
-                case .amp, nil: #expect(ink == TabRowLabel.tint(kind, theme), "\(theme.id)")
+                case .amp, .pi, .qwen, nil: #expect(ink == TabRowLabel.tint(kind, theme), "\(theme.id)")
                 default: #expect(ink == theme.fg, "\(kind?.rawValue ?? "") in \(theme.id)")
                 }
             }
