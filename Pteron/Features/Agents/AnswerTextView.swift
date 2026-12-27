@@ -74,7 +74,9 @@ enum AnswerLayout {
             paragraph.tailIndent = -code
             paragraph.tabStops = [NSTextTab(textAlignment: .left, location: lists)]
             paragraph.defaultTabInterval = step * 2
-            paragraph.lineSpacing = isCode ? 1 : 3
+            paragraph.lineSpacing = isCode ? 0 : 3
+            // Whole points, so the fills of two lines of code meet with no seam.
+            if isCode { paragraph.minimumLineHeight = ceil(font(.body, size, code: true).lineHeight + 1) }
             paragraph.paragraphSpacingBefore = before
             paragraph.paragraphSpacing = after
             if let marker = block.marker, !isCode {
@@ -287,7 +289,8 @@ private final class CodeFragment: NSTextLayoutFragment {
     private var box: CGRect {
         guard let first = textLineFragments.first, let last = textLineFragments.last else { return .null }
         let top = first.typographicBounds.minY - (edge.contains(.first) ? AnswerLayout.codePadding : 0)
-        let bottom = last.typographicBounds.maxY + (edge.contains(.last) ? AnswerLayout.codePadding : 0)
+        let bottom = edge.contains(.last) ? last.typographicBounds.maxY + AnswerLayout.codePadding
+            : max(last.typographicBounds.maxY, layoutFragmentFrame.height)
         return CGRect(x: -layoutFragmentFrame.minX, y: top, width: width, height: bottom - top)
     }
 
