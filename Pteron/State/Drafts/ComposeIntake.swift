@@ -9,6 +9,9 @@ final class ComposeIntake {
     enum Show {
         /// The draft only.
         case quietly
+        /// Compose is open when the person gets to the pane. One that is on screen now stays as
+        /// it is: they may be typing in it.
+        case whenReached
         /// Compose opens with the keyboard, now or when the pane is on screen.
         case open
     }
@@ -65,6 +68,8 @@ final class ComposeIntake {
     /// The same for the drafts that aren't kept: nothing on disk says that they were there.
     private var takenHere: [UUID] = []
     static let takenLimit = 64
+    /// Those of them the drafts on disk hold: from then on their source may let go of them.
+    private(set) var saved: Set<UUID> = []
 
     /// Adds `item` to the pane's draft. An item it has already added changes nothing. False when
     /// its files don't fit or can't be read: then nothing was added, and they are still the
@@ -97,6 +102,10 @@ final class ComposeIntake {
             if slot.kept { changed() }
         }
         FileStaging.discard(item.files)
+        if show == .whenReached, host?.window == nil {
+            slot.open = true
+            host?.applyComposeSlot()
+        }
         guard show == .open else { return true }
         if host?.showCompose() == true { return true }
         // The pane is not on screen, or not the active one yet: Compose is open when it is, and
@@ -149,6 +158,7 @@ final class ComposeIntake {
             defer { loading = nil }
             guard let read = await store.load() else { return }
             loaded = true
+            saved = Set(read.drafts.taken)
             taken = Array((read.drafts.taken + taken).suffix(Self.takenLimit))
             slots.restore(read.drafts.entries)
             let handed = early
@@ -162,6 +172,12 @@ final class ComposeIntake {
             // The app ended while they were on their way: nobody knows whether they ran.
             if !read.left.isEmpty { say(Messages.sentUnknown) }
         }
+    }
+
+    /// Whether items can be added now, once a read that is under way has ended.
+    func ready() async -> Bool {
+        await loading?.value
+        return loaded
     }
 
     /// The computers, their sessions or what is known of them changed.
@@ -180,10 +196,11 @@ final class ComposeIntake {
         saving = nil
         unsaved = false
         number += 1
-        let ended = self.ended, gone = slots.unneeded
+        let ended = self.ended, gone = slots.unneeded, taken = self.taken
         if await store.save(SavedDrafts(entries: slots.saved, taken: taken), number: number, ended: ended, gone: gone) {
             self.ended.removeAll { ended.contains($0) }
             slots.removed(gone)
+            saved = Set(taken)
             failures = 0
         } else {
             unsaved = true

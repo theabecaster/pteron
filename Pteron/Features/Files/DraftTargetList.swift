@@ -38,15 +38,18 @@ struct DraftTargetList: View {
     /// False when the agent can't take it any more. A notice says why, on this sheet.
     let choose: (DraftTarget) -> Bool
     let cancel: () -> Void
+    /// Lets go of what waits for an agent, where it waits: the button's words, and what it does.
+    let delete: (title: String, run: () -> Void)?
     @State private var shown: [DraftTarget]
 
     init(server: ServerConnection, theme: TermTheme, agents: @escaping () -> [DraftTarget],
-         choose: @escaping (DraftTarget) -> Bool, cancel: @escaping () -> Void) {
+         choose: @escaping (DraftTarget) -> Bool, cancel: @escaping () -> Void, delete: (title: String, run: () -> Void)? = nil) {
         self.server = server
         self.theme = theme
         self.agents = agents
         self.choose = choose
         self.cancel = cancel
+        self.delete = delete
         _shown = State(initialValue: agents())
     }
 
@@ -75,6 +78,9 @@ struct DraftTargetList: View {
                     Text("No agents are running on \(server.config.name).")
                         .foregroundStyle(theme.chrome.secondary)
                         .settingsRows(theme)
+                }
+                if let delete {
+                    Section { Button(delete.title, role: .destructive, action: delete.run) }.settingsRows(theme)
                 }
             }
             .scrollContentBackground(.hidden)
