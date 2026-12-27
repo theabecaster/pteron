@@ -558,11 +558,11 @@ import UserNotifications
             defer { w.server.control.disconnect() }
             let channel: ActionChannel = live ? LiveActionChannel(w.server)
                 : OneShotActionChannel(address: w.address, client: ClientInfo(name: "t", version: "0", label: "t")) { activity }
-            async let look = channel.look(session: target.session, block: target.block)
+            let look = Task { @MainActor in await channel.look(session: target.session, block: target.block) }
             // The look has begun, and its answers are still to come.
             await Task.yield()
             activity.noteTyped(in: target.block)
-            #expect(await look != nil)
+            #expect(await look.value != nil)
             #expect(await channel.write("text", session: target.session, block: target.block, within: 60) { true } == .refused, "live \(live)")
             #expect(typed(w).isEmpty)
             channel.close()
