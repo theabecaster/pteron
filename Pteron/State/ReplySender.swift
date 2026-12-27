@@ -26,12 +26,14 @@ final class ReplySender {
     }
 
     /// Why a reply is a draft now.
-    enum Kept: Equatable, Sendable { case movedOn, gone, unreachable, unsure, noPrompt, written, command, answered, tooLong, locked }
+    enum Kept: Equatable, Sendable { case movedOn, gone, unreachable, unsure, noPrompt, written, cleared, command, answered, tooLong, locked }
 
     /// How far one reply is, for the moment the system's time ends.
     @MainActor
     final class Progress {
         fileprivate(set) var saved = false
+        /// The keys left that clear the field for the reply.
+        fileprivate(set) var cleared = false
         fileprivate(set) var left = false
         private(set) var told = false
 
@@ -39,7 +41,7 @@ final class ReplySender {
         /// whatever is heard later.
         func tell() -> Outcome {
             told = true
-            return left ? .unknown : saved ? .kept(.unreachable) : .lost
+            return left ? .unknown : saved ? .kept(cleared ? .cleared : .unreachable) : .lost
         }
     }
 
@@ -98,7 +100,7 @@ final class ReplySender {
             .answered
         } else {
             await actions.reply(text, id: id.uuidString, to: target, mayWrite: mayWrite,
-                                leaving: { progress.left = true }, found: { agent = $0 })
+                                leaving: { progress.left = true }, clearing: { progress.cleared = true }, found: { agent = $0 })
         }
         let became: SavedReply.End = switch end {
         // Told already that it may not have been sent: the copy that was promised stays.
@@ -119,6 +121,7 @@ final class ReplySender {
         case .unsure: return .kept(.unsure)
         case .noPrompt: return .kept(.noPrompt)
         case .written: return .kept(.written)
+        case .cleared: return .kept(.cleared)
         case .command: return .kept(.command)
         case .answered: return .kept(.answered)
         case .locked: return .kept(.locked)
