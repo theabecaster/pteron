@@ -144,7 +144,7 @@ extension TerminalHost {
                 self.stream.whenCurrent { [weak self] in self?.lastComposeSend = nil }
             }
             self.composeWrite(bytes, [0x0d])
-            self.onUse?()
+            self.used()
             self.keyBar.consumedModifiers()
             // Cleared once it went: a message still waiting for its confirmation stays.
             self.composeSlot.text = ""

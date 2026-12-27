@@ -215,7 +215,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     }
     /// Counts what the user did to the pane (a tap, a long press, the hide key): a keyboard
     /// that waits for a click comes only if nothing else was done since.
-    private var userActs = 0 { didSet { onUse?() } }
+    private var userActs = 0 { didSet { used() } }
     /// The keyboard that waits for a click's answer comes only if the answer took at most
     /// this long. Tests shorten it.
     var clickKeyboardLimit: TimeInterval = 2
@@ -298,6 +298,12 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     var onKeyPress: (() -> Void)?
     /// Called when the person uses the pane: input they sent, a tap, a long press, an action.
     var onUse: (() -> Void)?
+    /// Client actions a server's answer asked for run now (`performQueued`): what they send is
+    /// not the person's.
+    private var runsQueued = false
+    /// Told each time `inView` changes.
+    var onInView: ((Bool) -> Void)?
+    private var toldInView = false
     /// The keyboard the palette owes this pane, taken once (`TerminalHostPool.owe`): whether
     /// quietly, or nil when none is owed here.
     var takeOwedKeyboard: ((_ asked: CFTimeInterval) -> Bool?)?
@@ -1125,8 +1131,13 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         term.stopKeyRepeat()
     }
 
+    /// The person used the pane. Runs for every key typed.
+    func used() {
+        if !runsQueued { onUse?() }
+    }
+
     private func perform(_ action: AppAction, press: KeyInput.Press?) {
-        onUse?()
+        used()
         switch action {
         case .command(.find(let step)):
             // This pane's own find.
@@ -1168,9 +1179,12 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     }
 
     /// Performs the client actions an action asked for (`rex.client.queue`), as their keys would.
-    /// Returns how many it skipped: names it doesn't know, and server actions.
+    /// Returns how many it skipped: names it doesn't know, and server actions. The person acted when
+    /// they ran the action, not now: the answer may be late.
     @discardableResult
-    private func performQueued(_ queued: [JSONObject]) -> Int {
+    func performQueued(_ queued: [JSONObject]) -> Int {
+        runsQueued = true
+        defer { runsQueued = false }
         var skipped = 0
         for q in queued {
             guard let n = q.str("action"), let a = AppAction.resolve(n, q.obj("args"), panes: keymap?.panes ?? .none) else {
@@ -1178,7 +1192,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                 continue
             }
             if case .server = a { skipped += 1; continue }
-            perform(a, press: nil)
+            ActOrigin.$byPerson.withValue(false) { perform(a, press: nil) }
         }
         return skipped
     }
@@ -1196,6 +1210,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// doesn't have.
     func runFromPalette(_ name: String, args: JSONObject?, title: String,
                         ended: @escaping @MainActor (Bool) -> Void, skipped: @escaping @MainActor (Int) -> Void) {
+        used()
         stream.perform(action: name, args: args, origin: .palette, title: title, ended: ended) { [weak self] queued in
             skipped(self?.performQueued(queued) ?? 0)
         }
@@ -1237,8 +1252,14 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     /// The same for the program's focus, with one difference: a pane out of its window for a
     /// moment (a fold) is still on screen to its program (`leftScreen`).
-    var hasProgramFocus: Bool {
-        PaneFront(active: isActive, onScreen: !leftScreen && !isParked, appActive: appActive,
+    var hasProgramFocus: Bool { isFront(active: isActive, appActive: appActive) }
+
+    /// On screen with nothing lying over it, by the same rule: the active pane or another of its
+    /// splits, whether or not the app is in front.
+    var inView: Bool { isFront(active: true, appActive: true) }
+
+    private func isFront(active: Bool, appActive: Bool) -> Bool {
+        PaneFront(active: active, onScreen: !leftScreen && !isParked, appActive: appActive,
                   underBoard: covered, underSheet: dimmed || underGuide, underPalette: underPalette).isFront
     }
 
@@ -1256,6 +1277,10 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         let came = front && !term.programFocus.front
         term.setProgramFocus(front)
         if came { onCameToFront?() }
+        if inView != toldInView {
+            toldInView.toggle()
+            onInView?(toldInView)
+        }
     }
 
     /// Another pane came to the front (`TerminalHostPool`). A pane that is out of its window
@@ -2781,7 +2806,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         stream.send(bytes)
         EchoProbe.active?.cost(.mainSend, since: began)  // PERF
         keyBar.consumedModifiers()
-        onUse?()
+        used()
     }
 
     /// A mouse, wheel or focus report, or the keys of a tap: dropped while the stream catches

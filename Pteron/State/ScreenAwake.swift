@@ -46,6 +46,13 @@ struct AgentAwake {
     }
 }
 
+/// Whether a person asked for what runs now. False while the app carries out what a server's answer
+/// asked for (`rex.client.queue`), and in every task started there, so an answer that comes late
+/// never counts as something the person did (`ScreenAwake.chose`).
+enum ActOrigin {
+    @TaskLocal static var byPerson = true
+}
+
 /// The one owner of the system's idle timer: the screen stays on while any reason holds. Only
 /// the benchmark's probe sets the timer beside it (`PerfProbe`).
 @MainActor
@@ -64,8 +71,16 @@ final class ScreenAwake {
         var blocks: Set<String>
     }
 
-    /// Written by `WindowScreen`, read by `AwakeWatcher`.
+    struct Pane: Hashable {
+        var server: UUID
+        var block: String
+    }
+
+    /// The tab's layout. Written by `WindowScreen`, read by `AwakeWatcher`.
     var panes: Panes?
+    /// The panes on screen with nothing of the app over them, as each pane says it itself
+    /// (`TerminalHost.inView`).
+    private(set) var inView: Set<Pane> = []
 
     @ObservationIgnored private var reasons: Set<Reason> = []
     @ObservationIgnored private var agent = AgentAwake()
@@ -75,11 +90,20 @@ final class ScreenAwake {
     @ObservationIgnored private var wake: Task<Void, Never>?
     @ObservationIgnored private let clock: () -> TimeInterval
     @ObservationIgnored private let write: (Bool) -> Void
+    @ObservationIgnored private let sleep: @Sendable (TimeInterval) async -> Void
 
     init(clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
-         write: @escaping (Bool) -> Void = { UIApplication.shared.isIdleTimerDisabled = $0 }) {
+         write: @escaping (Bool) -> Void = { UIApplication.shared.isIdleTimerDisabled = $0 },
+         sleep: @escaping @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }) {
         self.clock = clock
         self.write = write
+        self.sleep = sleep
+    }
+
+    /// A pane came into view or left it: it went off screen, or something came over it.
+    func pane(_ pane: Pane, inView on: Bool) {
+        guard inView.contains(pane) != on else { return }
+        if on { inView.insert(pane) } else { inView.remove(pane) }
     }
 
     func want(_ reason: Reason, _ on: Bool) {
@@ -93,6 +117,11 @@ final class ScreenAwake {
     func acted() {
         agent.acted(now: clock())
         if !reasons.contains(.agent) { refresh() }
+    }
+
+    /// The person chose what shows: a tab, a pane, zoom. Nothing when a server's answer did.
+    func chose() {
+        if ActOrigin.byPerson { acted() }
     }
 
     func update(phase: ScenePhase, lowPower: Bool, working: Bool) {
@@ -111,8 +140,8 @@ final class ScreenAwake {
         let now = clock(), end = agent.end(now: now)
         want(.agent, end != nil)
         guard let end else { return }
-        wake = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(end - now + 0.05))
+        wake = Task { [weak self, sleep] in
+            await sleep(end - now + 0.05)
             if !Task.isCancelled { self?.refresh() }
         }
     }
@@ -135,16 +164,16 @@ struct AwakeWatcher: View {
     }
 
     /// Whether a pane in view holds a working agent, on a real computer whose agent states are
-    /// known and read since the latest connect. Not while something of the app covers the tab.
+    /// known and read since the latest connect. Not under anything of the app's (`inView`), and not
+    /// once the pane's program has exited, whatever its agent last said.
     static func working(_ model: AppModel) -> Bool {
-        guard !model.boardShown, !model.showSettings, !model.showPairing, !model.agentsShown, model.portsShown == nil,
-              model.goTo == nil, model.guide == nil,
-              let panes = model.awake.panes, panes.tab == model.selection,
+        guard let panes = model.awake.panes, panes.tab == model.selection,
               let server = model.server(panes.tab.serverID), !server.isSample, server.agentStatesKnown else { return false }
-        let unread = server.unreadStates
+        let unread = server.unreadStates, inView = model.awake.inView
         return server.agentKeys.contains {
-            $0.state == "working" && $0.sessionID == panes.tab.sessionID && $0.windowID == panes.tab.windowID
-                && panes.blocks.contains($0.blockID) && !unread.contains($0.blockID)
+            $0.state == "working" && !$0.exited && $0.sessionID == panes.tab.sessionID && $0.windowID == panes.tab.windowID
+                && panes.blocks.contains($0.blockID) && inView.contains(.init(server: server.id, block: $0.blockID))
+                && !unread.contains($0.blockID)
         }
     }
 

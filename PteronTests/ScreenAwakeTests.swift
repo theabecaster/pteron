@@ -102,25 +102,55 @@ struct ScreenAwakeTests {
         #expect(rig.writes == [true, false, true])
     }
 
-    @Test func theTimerIsGivenBackByItselfAndNotBeforeAKeyTypedMeanwhileAllows() async throws {
-        let rig = Rig(), awake = owner(rig)
-        awake.update(phase: .active, lowPower: false, working: true)
-        rig.now = 899.9
-        awake.update(phase: .active, lowPower: false, working: true)
-        // Typed just before the end: the wake finds a new end.
-        awake.acted()
-        rig.now = 900.1
-        try await Task.sleep(for: .seconds(0.5))
-        #expect(rig.writes == [true])
+    /// Sleeps only the test ends, in the order they began.
+    @MainActor private final class Sleeper {
+        private(set) var asked: [TimeInterval] = []
+        private var sleeping: [CheckedContinuation<Void, Never>] = []
 
-        rig.now = 1799.8
+        func sleep(_ seconds: TimeInterval) async {
+            asked.append(seconds)
+            await withCheckedContinuation { sleeping.append($0) }
+        }
+
+        /// Until the `n`-th sleep has begun.
+        func began(_ n: Int) async {
+            for _ in 0..<1000 where asked.count < n { await Task.yield() }
+        }
+
+        /// Ends every sleep and lets what waited for them run.
+        func wake() async {
+            for s in sleeping { s.resume() }
+            sleeping = []
+            for _ in 0..<20 { await Task.yield() }
+        }
+    }
+
+    @Test func aKeyTypedMeanwhileMovesTheEndAndTheTimerIsStillGivenBack() async throws {
+        let rig = Rig(), sleeper = Sleeper()
+        let awake = ScreenAwake(clock: { rig.now }, write: { rig.writes.append($0) }, sleep: { await sleeper.sleep($0) })
         awake.update(phase: .active, lowPower: false, working: true)
-        rig.now = 1800
-        for _ in 0..<100 where rig.writes.count < 2 { try await Task.sleep(for: .milliseconds(50)) }
+        await sleeper.began(1)
+        // A key only notes the time: no new sleep.
+        rig.now = 600
+        awake.acted()
+        #expect(sleeper.asked == [900.05])
+
+        // The first wake finds the end moved, and sleeps again until then.
+        rig.now = 900.05
+        await sleeper.wake()
+        await sleeper.began(2)
+        #expect(rig.writes == [true])
+        #expect(sleeper.asked.count == 2 && abs((sleeper.asked.last ?? 0) - 600) < 0.001)
+
+        // Nothing else tells the owner anything: the second wake alone gives the timer back.
+        rig.now = 1500.05
+        await sleeper.wake()
         #expect(rig.writes == [true, false])
         awake.acted()
         #expect(rig.writes == [true, false, true])
+        await sleeper.began(3)
         awake.update(phase: .background, lowPower: false, working: false)
+        await sleeper.wake()
     }
 
     // MARK: Which agents count
@@ -150,19 +180,21 @@ struct ScreenAwakeTests {
         let tab = Selection(serverID: s.id, sessionID: "s1", windowID: "w1")
         m.selection = tab
         m.awake.panes = .init(tab: tab, blocks: ["b1", "b2"])
+        for b in ["b1", "b2"] { m.awake.pane(.init(server: s.id, block: b), inView: true) }
         return (m, s)
     }
 
     @Test func onlyAnAgentInViewCounts() throws {
-        let (m, _) = try fixture()
+        let (m, s) = try fixture()
         let tab = try #require(m.selection)
         #expect(AwakeWatcher.working(m))
         m.awake.panes = .init(tab: tab, blocks: ["b1"])
         #expect(!AwakeWatcher.working(m), "a hidden split or a minimized float")
         m.awake.panes = .init(tab: tab, blocks: ["b1", "b2"])
-        m.showSettings = true
+        m.awake.pane(.init(server: s.id, block: "b2"), inView: false)
         #expect(!AwakeWatcher.working(m), "covered")
-        m.showSettings = false
+        m.awake.pane(.init(server: s.id, block: "b2"), inView: true)
+        #expect(AwakeWatcher.working(m))
         m.selection = Selection(serverID: tab.serverID, sessionID: "s1", windowID: "w2")
         #expect(!AwakeWatcher.working(m), "the tab left")
     }
@@ -189,6 +221,14 @@ struct ScreenAwakeTests {
         s.waking = false
         s.agentsWereRead()
         #expect(s.agentStatesKnown && s.unreadStates == ["b2"])
+        #expect(!AwakeWatcher.working(m))
+    }
+
+    @Test func aPaneWhoseProgramExitedDoesNotCount() async throws {
+        let (m, s) = try fixture()
+        s.handleBlockEvent(sessionID: "s1", ["block_id": "b2", "name": "child_exited", "payload": ["exit_code": 0] as JSONObject])
+        for _ in 0..<100 where AwakeWatcher.working(m) { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(s.agentKeys.first { $0.blockID == "b2" }?.state == "working", "its record still says so")
         #expect(!AwakeWatcher.working(m))
     }
 
@@ -219,5 +259,47 @@ struct ScreenAwakeTests {
         #expect(uses == 1)
         host.engineSendReport([0x1b])
         #expect(uses == 1, "a focus report is nobody's act")
+    }
+
+    /// A key ran an action of the configuration file, and its answer, which asks the app for
+    /// actions of its own, comes ten minutes later: the end stays 15 minutes after the key.
+    @Test func aLateAnswerRenewsNothing() async throws {
+        let (m, s) = try fixture()
+        let rig = Rig()
+        let awake = owner(rig)
+        m.awake = awake
+        awake.update(phase: .active, lowPower: false, working: true)
+        let host = TerminalHost(stream: TerminalStream(control: s.control, sessionID: "s1", blockID: "b2"), sizing: .mirror,
+                                fontSize: 12, theme: ThemeStore.fallback)
+        host.onUse = { awake.acted() }
+        host.onCommand = { m.perform($0) }
+        rig.now = 100
+        host.runFromPalette("dev-layout", args: nil, title: "Dev Layout", ended: { _ in }, skipped: { _ in })
+
+        rig.now = 700
+        #expect(host.performQueued([["action": "pane.send_key", "args": ["key": "ctrl+c"] as JSONObject],
+                                    ["action": "client.tab.next"]]) == 0)
+        // The command runs a turn later, and what it starts may take longer still.
+        let request = try #require(m.lastCommand)
+        #expect(request.command == .nextTab && !request.byPerson)
+        await ActOrigin.$byPerson.withValue(request.byPerson) {
+            Task { @MainActor in
+                m.select(s, session: "s1", window: "w1")
+                m.focusedPane["w1"] = "b2"
+            }
+        }.value
+
+        rig.now = 999
+        awake.update(phase: .active, lowPower: false, working: true)
+        #expect(rig.writes == [true])
+        rig.now = 1000
+        awake.update(phase: .active, lowPower: false, working: true)
+        #expect(rig.writes == [true, false], "15 minutes after the key")
+
+        m.perform(.nextTab)
+        #expect(m.lastCommand?.byPerson == true)
+        host.engineSend([0x61])
+        #expect(rig.writes == [true, false, true], "the next key is the person's")
+        awake.update(phase: .background, lowPower: false, working: false)
     }
 }

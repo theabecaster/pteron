@@ -310,6 +310,18 @@ final class ServerEventsTests: XCTestCase {
         }
     }
 
+    /// A program that exited while the phone was away: no event says so, the read does.
+    func testAProgramThatExitedWhileAwayIsKnownFromTheRead() async throws {
+        let rig = try await Rig(revision: 47)
+        rig.fake.reply("\(Self.terminal).process", ["last_exit": ["exit_code": 0] as JSONObject])
+        await rig.connect()
+        XCTAssertEqual(rig.server.meta["block:1a"]?.exited, true)
+        let key = rig.server.currentAgentKeys().first { $0.blockID == "block:1a" }
+        XCTAssertEqual(key?.state, "working")
+        XCTAssertEqual(key?.exited, true)
+        rig.stop()
+    }
+
     // MARK: Panes of other creators
 
     private nonisolated static func viewer(ui: [String]?) -> JSONObject {

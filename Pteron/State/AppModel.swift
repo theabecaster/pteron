@@ -327,12 +327,16 @@ enum FindStep: Equatable {
 struct CommandRequest: Equatable {
     let id = UUID()
     let command: RexCommand
+    /// It runs a turn later, so it carries who asked (`ActOrigin`).
+    let byPerson = ActOrigin.byPerson
 }
 
 /// A request to put a tab on screen (a tapped push or toast). RootView shows it.
 struct OpenRequest: Equatable {
     let id = UUID()
     let selection: Selection
+    /// As in `CommandRequest`.
+    let byPerson = ActOrigin.byPerson
 }
 
 @MainActor
@@ -389,7 +393,7 @@ final class AppModel {
     var focusedPane: [String: String] = [:] {
         didSet {
             noteVisit()
-            awake.acted()
+            awake.chose()
         }
     }
     /// The panes this phone showed, for Navigate Back and Forward (`NavHistory`). Not saved: a
@@ -1095,7 +1099,7 @@ final class AppModel {
     func select(_ server: ServerConnection, session: String, window: String, block: String? = nil,
                 byUser: Bool = true) {
         let tap = Self.isTap(from: selection?.serverID, to: server.id, byUser: byUser)
-        if byUser { awake.acted() }
+        if byUser { awake.chose() }
         selection = Selection(serverID: server.id, sessionID: session, windowID: window)
         if let block { focusedPane[window] = block }
         // The sample is no computer the reconnect budget knows.

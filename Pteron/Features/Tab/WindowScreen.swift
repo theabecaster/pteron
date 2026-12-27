@@ -209,9 +209,8 @@ struct WindowScreen: View {
         .onReceive(NotificationCenter.default.publisher(for: PadHold.ended)) { _ in
             if keyboardUp != liveKeyboard.up { keyboardUp = liveKeyboard.up }
         }
-        // All Tabs covers them.
         .onChange(of: ScreenAwake.Panes(tab: Selection(serverID: server.id, sessionID: sessionID, windowID: windowID),
-                                        blocks: showOverview ? [] : window.map { visiblePanes($0, p) } ?? []),
+                                        blocks: window.map { visiblePanes($0, p) } ?? []),
                   initial: true) { _, panes in model.awake.panes = panes }
         .onChange(of: bookFits, initial: true) { _, fits in onBookFits(fits) }
         .onChange(of: window.flatMap { activeBlock($0) }, initial: true) { _, b in noteTiled(b) }
@@ -470,6 +469,8 @@ struct WindowScreen: View {
         guard let w = window, canZoom(w) else { Haptic.bump(); return }
         let st = PhoneState.shared
         Haptic.zoom()
+        // Unzooming brings other panes into view.
+        model.awake.chose()
         withAnimation(.snappy(duration: 0.25)) {
             if st.zoomed.contains(windowID) {
                 st.zoomed.remove(windowID)

@@ -190,14 +190,16 @@ empty. Only the benchmark's probe sets it as well.
 
 - **The board** in tent mode (docs/duo-layout.md, Tent mode).
 - **A working agent the person can see** (`AgentAwake`). `WindowScreen` reports the panes in view
-  (`VisiblePanes.inTab`), and `AwakeWatcher`, a view of no size in the root, looks for a working
-  agent among them: on a real computer, with its states known (`agentStatesKnown`) and the pane
-  not in `unreadStates`. A hidden split, a minimized float, or a tab under the drawer, the
-  palette, All Tabs or one of the root's sheets doesn't count.
+  (`VisiblePanes.inTab`), and each pane's host says whether it is on screen with nothing over it
+  (`TerminalHost.inView`, by the rule of `PaneFront`): the board, the palette, the setup guide, and
+  any sheet, cover, alert or menu, whoever presents it. `AwakeWatcher`, a view of no size in the
+  root, looks for a working agent among the panes in both: on a real computer, with its states
+  known (`agentStatesKnown`), the pane not in `unreadStates` and its program not exited. A hidden
+  split, a minimized float or a tab under the drawer doesn't count.
   - It lasts at most 15 minutes since the person last acted: the app came back from the
-    background, they showed a tab or a pane, or they used the pane (typed, tapped, ran an
-    action). An agent that starts again, or the app moving to another tab by itself, renews
-    nothing.
+    background, they showed a tab or a pane, zoomed, or used the pane (typed, tapped, ran an
+    action). An agent that starts again, the app moving to another tab by itself, or what a
+    server's answer asks the app to do (`rex.client.queue`; `ActOrigin`) renews nothing.
   - When the agent stops, or its state is no longer known, the screen stays on 60 s more, inside
     the same 15 minutes. Then iOS's own Auto-Lock runs.
   - Low Power Mode and leaving the app end it at once.
