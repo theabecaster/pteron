@@ -1035,6 +1035,33 @@ final class StreamFenceTests: XCTestCase {
         XCTAssertEqual(link.written, [])
     }
 
+    /// A message held by the fence hears what became of it: dropped, or written.
+    func testAHeldMessageSaysWhatBecameOfIt() async {
+        let link = FakeLink()
+        let (s, _, _) = stream(link)
+        var ends: [TerminalStream.Delivery] = []
+        let say: @MainActor (TerminalStream.Delivery) -> Void = { ends.append($0) }
+        s.start()
+        s.send(Array("early".utf8), thenAlone: [0x0d], ended: say)
+        XCTAssertEqual(ends, [.unsent], "a pane with no screen yet: dropped at once")
+        await catchUp(s, link)
+        // Output during the catch-up: another screen.
+        var socket = await dropAndWaitForResume(link, s)
+        s.send(Array("stale".utf8), thenAlone: [0x0d], ended: say)
+        XCTAssertEqual(ends, [.unsent])
+        socket.push(FakeLink.welcome() + Array("out".utf8))
+        _ = await eventually { !s.isFenced }
+        XCTAssertEqual(ends, [.unsent, .unsent])
+        // The same screen: it goes, and says so once it was written.
+        socket = await dropAndWaitForResume(link, s)
+        s.send(Array("held".utf8), thenAlone: [0x0d], ended: say)
+        socket.push(FakeLink.welcome())
+        let written = await eventually { ends.count == 3 }
+        XCTAssertTrue(written)
+        XCTAssertEqual(ends.last, .delivered)
+        XCTAssertEqual(link.written, ["held\r"])
+    }
+
     // MARK: A key that would leave in its own turn (`StreamLink.start`)
 
     /// Behind the fence no request starts, in the key's turn or later; when the fence comes

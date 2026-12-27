@@ -733,8 +733,14 @@ public final class TerminalStream {
             return true
         }
         // Held keys go out through the same queue as any typed key.
-        fence.onFlush = { [weak self] bytes in self?.enqueueText(bytes) }
-        fence.onDiscarded = { [weak self] in self?.onInputDropped?() }
+        fence.onFlush = { [weak self] bytes in
+            self?.enqueueText(bytes)
+            self?.followHeld()
+        }
+        fence.onDiscarded = { [weak self] in
+            self?.onInputDropped?()
+            self?.endHeld()
+        }
         fence.onDropped = { [weak self] why in
             guard let self else { return }
             self.echoCleared(.fence)
@@ -2052,6 +2058,8 @@ public final class TerminalStream {
         /// Set for input that goes once or not at all (`sendOnce`): told how it ended, always,
         /// and never reported through `onActionFailed`.
         var once: (@MainActor (Delivery) -> Void)?
+        /// Belongs to the text right before it: where that text is refused, this doesn't go either.
+        var follows = false
         let run: @MainActor () async throws -> Void
     }
     private enum Fate { case unsent, refused, unknown }
@@ -2118,18 +2126,63 @@ public final class TerminalStream {
     /// message and its Return, so a program reads the two apart. Behind the fence both are held
     /// together, as typed keys are, and go as one write only if the screen was exact. Returns
     /// false when they were dropped.
+    ///
+    /// `ended` is told once what became of it, now or much later: `.unsent` when it was dropped
+    /// here (the fence, a queue that was emptied, a stream that stopped), so nothing of it is on
+    /// its way any more. A connection lost between the two writes ends as `.unsent` too, with
+    /// the text at the program's prompt and no Return.
     @discardableResult
-    public func send(_ bytes: [UInt8], thenAlone after: [UInt8]) -> Bool {
-        guard !after.isEmpty else { return send(bytes) }
-        guard !fence.isUp else { return send(bytes + after) }
-        guard !stopped, let tail = String(bytes: after, encoding: .utf8), send(bytes) else { return false }
+    public func send(_ bytes: [UInt8], thenAlone after: [UInt8],
+                     ended: @escaping @MainActor (Delivery) -> Void = { _ in }) -> Bool {
+        guard !stopped, let tail = String(bytes: after, encoding: .utf8) else {
+            onInputDropped?()
+            ended(.unsent)
+            return false
+        }
+        if fence.isUp {
+            // First: a fence that holds nothing any more drops it at once (`onDiscarded`).
+            heldEnds.append(ended)
+            guard send(bytes + after) else {
+                endHeld()
+                return false
+            }
+            return true
+        }
+        guard send(bytes) else {
+            ended(.unsent)
+            return false
+        }
         var work = Work(action: nil) { [link, write = writeRequest(tail)] in
             _ = try await link.call(write.method, write.payload)
         }
         // Like a key: never sent twice, and no notice of its own.
-        work.once = { _ in }
+        work.once = ended
+        work.follows = true
         enqueue(work, kind: EchoInputClassifier.boundary(after))
         return true
+    }
+
+    /// Who waits to hear what became of a message the fence holds (`send(_:thenAlone:ended:)`).
+    private var heldEnds: [@MainActor (Delivery) -> Void] = []
+
+    /// The fence dropped what it held.
+    private func endHeld() {
+        let ends = heldEnds
+        heldEnds = []
+        for end in ends { end(.unsent) }
+    }
+
+    /// The fence let what it held through: whoever waits hears once the write is answered. An
+    /// item of the queue behind it that asks the server nothing, and is dropped with it.
+    private func followHeld() {
+        let ends = heldEnds
+        heldEnds = []
+        guard !ends.isEmpty else { return }
+        var work = Work(action: nil) {}
+        work.once = { delivery in for end in ends { end(delivery) } }
+        work.follows = true
+        inputQueue.append(.work(work, through: noteInput(EchoInputClassifier.action)))
+        pump()
     }
 
     /// Bytes for the program that describe a place or a state of the screen, not a key: a
@@ -2327,6 +2380,11 @@ public final class TerminalStream {
         case .unsent, .refused:
             // Dropped: text writes go silently, so the guesses for them go too.
             echoCleared(.refused, through: seq(item))
+            // A Return must not go without its message: it would answer whatever is on screen.
+            if case .text = item, case .work(let next, _)? = inputQueue.first, next.follows {
+                inputQueue.removeFirst()
+                next.once?(.refused)
+            }
             if case .work(let work, _) = item, let action = work.action {
                 onActionFailed?(Self.unsent(failure) ? .actionNotSent(action: action, title: work.title)
                                                      : .actionRefused(action: action, title: work.title, code: Self.code(failure)))

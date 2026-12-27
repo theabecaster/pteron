@@ -64,6 +64,48 @@ final class StreamInputTests: XCTestCase {
         XCTAssertEqual(notices, [])
     }
 
+    /// What became of a message is told once: compose puts it back when it never left.
+    func testThenAloneSaysOnceWhatBecameOfIt() async {
+        let link = FakeLink()
+        let (s, _) = stream(link)
+        var ends: [TerminalStream.Delivery] = []
+        link.held = [Self.write]
+        s.send(Array("message".utf8), thenAlone: [0x0d]) { ends.append($0) }
+        _ = await eventually { link.waitingCount == 1 }
+        link.release()
+        _ = await eventually { link.written.count == 2 && link.waitingCount == 1 }
+        XCTAssertEqual(ends, [], "the Return is still out")
+        link.release()
+        let delivered = await eventually { ends == [.delivered] }
+        XCTAssertTrue(delivered)
+        // Still waiting behind another write as the pane leaves the screen.
+        s.send(text: "a")
+        s.send(Array("later".utf8), thenAlone: [0x0d]) { ends.append($0) }
+        s.stop()
+        XCTAssertEqual(ends, [.delivered, .unsent])
+        // A stopped stream takes nothing, and says so.
+        XCTAssertFalse(s.send(Array("gone".utf8), thenAlone: [0x0d]) { ends.append($0) })
+        XCTAssertEqual(ends, [.delivered, .unsent, .unsent])
+        _ = await eventually { link.waitingCount == 1 }
+        link.release()
+        await settle()
+        XCTAssertEqual(link.written, ["message", "\r", "a"])
+        XCTAssertEqual(ends.count, 3)
+    }
+
+    /// A Return whose message was refused would answer whatever the program shows.
+    func testAReturnDoesNotGoWhereItsMessageWasRefused() async {
+        let link = FakeLink()
+        let (s, _) = stream(link)
+        var ends: [TerminalStream.Delivery] = []
+        link.failures[Self.write] = [RexError(code: "not_found", message: "")]
+        s.send(Array("message".utf8), thenAlone: [0x0d]) { ends.append($0) }
+        let told = await eventually { ends == [.refused] }
+        XCTAssertTrue(told)
+        await settle()
+        XCTAssertEqual(link.written, ["message"])
+    }
+
     func testTextActionTextKeepTheirOrderWithAWriteInFlight() async {
         let link = FakeLink()
         let (s, _) = stream(link)
