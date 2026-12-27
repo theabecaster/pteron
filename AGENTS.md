@@ -45,10 +45,11 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   everything decided from it. Foundation only, so it tests on macOS. `GlanceUI` holds what the
   widgets draw with (colors, the ring, type): SwiftUI only.
 - `PteronWidgets`: the app extension with the agents widget (Home Screen sizes and Lock Screen
-  accessories), which only reads the snapshot, and the controls ("Open Pteron", "Jump to
-  Waiting") for Control Center, the Lock Screen and the Action button, which only open the app
-  with a link; `OpenLinkIntent.swift` there is compiled into the app as well, where the system
-  runs it. `Views/` is compiled into the app's tests too, which draw every size and state.
+  accessories), which only reads the snapshot, the widget of a Rex action, and the controls
+  ("Open Pteron", "Jump to Waiting", "Run Rex Action") for Control Center, the Lock Screen and the
+  Action button, which only open the app with a link; `OpenLinkIntent.swift` and
+  `ActionEntity.swift` there are compiled into the app as well, where the system runs them.
+  `Views/` is compiled into the app's tests too, which draw every size and state.
 - `PteronShare`: the share extension: what another app shares goes into the App Group for the agent
   the person picks, and the app puts it in that agent's draft (docs/architecture.md, Share to
   Pteron). It connects to nothing. `Views/`, `ShareKind.swift` and `ShareLoader.swift` are compiled into the app's tests.
@@ -98,7 +99,8 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   notice for a link a program asks to open, decided by `State/LinkCenter`, and the in-app page of a
   sign-in that comes back to the computer; docs/terminal.md, Links a program opens), GoTo (Go to
   Anything, Change Session and the command palette, and the questions of actions the phone ran;
-  docs/goto.md), Changes (a pane's Git changes, read by its computer's Beacon, and comments on their
+  docs/goto.md), RunAction (the card that asks before a Rex action from a control,
+  a widget or a shortcut runs; docs/glance.md, Run Rex Action), Changes (a pane's Git changes, read by its computer's Beacon, and comments on their
   lines that go into its Compose; `State/ChangesChannel`, `State/ChangesReview`; docs/changes.md), NewTask (a folder, an agent
   and a first message, started in a new tab; docs/new-task.md).
 - `Pteron/App`: entry point, `RootView` (sidebar and tab for the window and the fold), launch

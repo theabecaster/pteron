@@ -172,7 +172,8 @@ The agents widget can't reach Rex, so the app tells it what it knows through one
   `GlanceWriter` (owned by `AppModel`) builds it on the main actor and `SnapshotFileWriter`, an
   actor, writes it. Every write carries a number, and one that arrives after a newer one has
   landed is dropped. The extension only reads. A later writer (a watch, a notification
-  extension) gets a file of its own.
+  extension) gets a file of its own. So has the list of Rex actions a control can be given,
+  `glance/actions.json`, whose writer is `ActionListWriter` (glance.md, Run Rex Action).
 - **When.** `GlanceWatcher`, a zero-size view beside `WaitingWatcher`, reads only what is
   already coalesced (`waitingAgentIDs`, each server's `agentKeys`, its link, the two themes) and
   tells the writer that something changed. `WriteThrottle` turns that into writes and into
@@ -210,7 +211,8 @@ Require Face ID) works too, but it leaves the widgets, the watch and the notific
   clipboard write, VoiceOver's announcements (`UIAccessibility.announce`), toasts, and every
   hold on the idle timer.
 - **Links.** A tapped notification or pane link goes to its place under the cover. What asks or
-  adds something (a pairing link, the sample computer) waits in `AppLock.whenOpen`, and so does the draft of
+  adds something (a pairing link, the sample computer, a Rex action's card; [glance.md](glance.md),
+  Run Rex Action) waits in `AppLock.whenOpen`, and so does the draft of
   a reply that wasn't sent, which opens in Compose.
 - **Outside the app** `AppModel+Lock.swift` connects the setting to the snapshot
   ([glance.md](glance.md), Privacy) and to the notifications ([notifications.md](notifications.md),

@@ -466,6 +466,20 @@ final class AppModel {
     var boardShown = false
     /// The palette while it is open (Go to Anything, Change Session, the commands); nil closed.
     var goTo: GoToModel?
+    /// The card that asks about an action a control, a widget or a shortcut named. `openAction` shows it.
+    var runAction: RunActionModel?
+    /// A link to an action that waits for the screen to be free.
+    @ObservationIgnored var actionHeld: Task<Void, Never>?
+    /// The latest card, and every earlier one whose run goes on.
+    @ObservationIgnored var actionCards: [RunActionModel] = []
+    /// How runs without a card ended while the app was not in front, to be said there.
+    @ObservationIgnored var actionNews: [RunActionModel.Outcome] = []
+    /// Whether the app is active. Tests put their own.
+    @ObservationIgnored var appActive: @MainActor () -> Bool = { UIApplication.shared.applicationState == .active }
+    /// Whether something is on the screen that the card can't come over. Tests put their own.
+    @ObservationIgnored lazy var actionCovered: @MainActor () -> Bool = { [weak self] in self?.screenTaken ?? true }
+    /// Writes the list of actions a control can be given.
+    @ObservationIgnored let actionList: ActionListWriter
     /// Opens, runs and closes the palette, and keeps what outlives it: the runs a server's
     /// question may belong to, the questions waiting their turn, the keyboard hold.
     @ObservationIgnored private(set) lazy var palette = GoToCenter(model: self)
@@ -622,6 +636,7 @@ final class AppModel {
         messages = RecentMessages(store: kept ? MessageStore(folder: files.drafts) : nil)
         share = ShareIntake(files: kept ? ShareFiles { ShareBox.shared() } : nil, compose: compose)
         results = SeenResults(store: kept ? SeenResultsStore(file: files.results) : nil)
+        actionList = ActionListWriter(store: kept ? files.actions : nil, reload: GlanceReload.actions)
         // One fetcher for the release list: the installs use it, and so does the one check that
         // tells every computer's row which Beacon version is the latest.
         let fetcher = HelperReleaseFetcher.standard()
@@ -644,7 +659,7 @@ final class AppModel {
         helperSetup.servers = { [weak self] in self?.servers.filter { !$0.isSample } ?? [] }
         helperSetup.sheetIsUp = { [weak self] in
             self?.showSettings == true || self?.showPairing == true || self?.agentsShown == true
-                || self?.portsShown != nil || self?.newTask != nil
+                || self?.portsShown != nil || self?.newTask != nil || self?.runAction != nil
         }
         helperSetup.shownSession = { [weak self] server in
             guard let self else { return nil }
@@ -681,6 +696,7 @@ final class AppModel {
         messages.servers = { [weak self] in self.map { Set($0.servers.map(\.id)) } }
         connectShare()
         connectResults()
+        connectActionList()
         self.glance.source = { [weak self] in
             guard let self else { return [] }
             var only: String?
@@ -788,6 +804,8 @@ final class AppModel {
         laterTurns = []
         waitingToStart = []
         for s in servers { startServer(s) }
+        // One that was removed takes its actions with it.
+        actionList.changed()
     }
 
     /// How long a removed computer's connection waits for its clean-ups.
@@ -856,6 +874,7 @@ final class AppModel {
             guard let self, let sel = self.selection ?? self.prefs.lastSelection, sel.serverID == s?.id else { return nil }
             return sel.sessionID
         }
+        s.keymap.actionsRead = { [weak self] in self?.actionList.changed() }
         palette.attach(s)
         s.prompts.onPerform = { [weak self, weak s] request in
             guard let self, let s else { return .unknownAction }
@@ -1538,12 +1557,13 @@ final class AppModel {
         inBackground = true
         suspension.began()
         // Before the connections hear of it: from then on nothing is known of their agents.
-        let list = BackgroundTask(name: "share_targets") {}, written = share.write()
+        let targets = BackgroundTask(name: "share_targets") {}, written = share.write()
         Task {
             await written.value
-            list.end()
+            targets.end()
         }
         links.clear()
+        leftAction()
         tidy.enteredBackground()
         for s in servers { s.enteredBackground() }
         // The seconds in front don't run on through the background.
@@ -1566,6 +1586,12 @@ final class AppModel {
         Task {
             await results.flush()
             seen.end()
+        }
+        // The widget has the app's colors, which may have changed.
+        let list = actionList.isOn ? BackgroundTask(name: "action_list") {} : nil
+        Task {
+            await actionList.flush()
+            list?.end()
         }
     }
 
@@ -1617,14 +1643,16 @@ final class AppModel {
 
     // MARK: Links (controls)
 
-    /// A `rexduo:` link from a control or a widget: `DeepLink` lists them, and `PaneLink` is the
-    /// one that names a pane. Links only navigate, and a URL of another scheme does nothing. A
-    /// link that arrives before the app's first screen is up waits for `releaseLinks()`, as a
-    /// tapped push waits in `AppDelegate`.
+    /// A `rexduo:` link from a control or a widget: `DeepLink` lists them, `PaneLink` is the one
+    /// that names a pane, and `ActionLink` the one that asks about an action. Links only
+    /// navigate, and a URL of another scheme does nothing. A link that arrives before the app's
+    /// first screen is up waits for `releaseLinks()`, as a tapped push waits in `AppDelegate`.
     func openLink(_ url: URL) {
         let link: Link
         if let pane = PaneLink(url) {
             link = .pane(pane)
+        } else if let action = ActionLink(url) {
+            link = .action(action)
         } else if let plain = DeepLink(url) {
             link = .plain(plain)
         } else {
@@ -1638,6 +1666,7 @@ final class AppModel {
         // every one for a link to whoever waits.
         switch link {
         case .pane(let pane): if let id = UUID(uuidString: pane.server) { startNow(id) }
+        case .action(let action): if let id = UUID(uuidString: action.server) { startNow(id) }
         case .plain(.waiting): startAllWaiting()
         case .plain(.sample): startNow(SampleComputer.id)
         case .plain: break
@@ -1654,11 +1683,13 @@ final class AppModel {
     enum Link: Equatable {
         case plain(DeepLink)
         case pane(PaneLink)
+        case action(ActionLink)
 
         var name: String {
             switch self {
             case .plain(let l): l.rawValue
             case .pane: PaneLink.host
+            case .action: ActionLink.host
             }
         }
     }
@@ -1682,7 +1713,7 @@ final class AppModel {
             break
         case .plain(.pair):
             // Only onto the bare app: a sheet or a cover that is up stays, and the link is dropped.
-            guard !showSettings, !showPairing, !agentsShown, portsShown == nil, newTask == nil, helperSetup.active == nil else { return }
+            guard !showSettings, !showPairing, !agentsShown, portsShown == nil, newTask == nil, runAction == nil, helperSetup.active == nil else { return }
             pairingStart = nil
             showPairing = true
             // Straight to pairing: the guide steps aside for this run (a cancel lands on the
@@ -1693,10 +1724,13 @@ final class AppModel {
             if hasSample { return exploreSample() }
             // The card a scan of the code in the app gives, so adding it stays the person's tap,
             // with the same rule for what is up as `pair`.
-            guard !showSettings, !showPairing, !agentsShown, portsShown == nil, newTask == nil, helperSetup.active == nil else { return }
+            guard !showSettings, !showPairing, !agentsShown, portsShown == nil, newTask == nil, runAction == nil, helperSetup.active == nil else { return }
             prepareSamplePairing()
             showPairing = true
             guide = nil
+        case .action(let action):
+            // The card names a computer and an action, and has a button that runs it.
+            lock.whenOpen(.link) { [weak self] in self?.openAction(action) }
         case .pane(let pane):
             // One link at a time; a new one replaces it.
             jump?.cancel()

@@ -1,4 +1,5 @@
 import Foundation
+import GlanceModel
 import RexKit
 import Testing
 @testable import Pteron
@@ -284,7 +285,9 @@ struct MessageLogTests {
         await drafts.flush()
         let results = folder.appendingPathComponent("results.json")
         await SeenResultsStore(file: results).save([server: ComputerResults()])
-        let files = [file, folder.appendingPathComponent("drafts.json"), results]
+        let glance = GlanceStore(directory: folder)
+        try glance.write(ActionList(computers: [.init(id: server.uuidString, name: "Studio", actions: [("deploy", "Deploy")])], palette: .standard, previous: nil))
+        let files = [file, folder.appendingPathComponent("drafts.json"), results, folder.appendingPathComponent("glance/actions.json")]
         let before = try files.map { try Data(contentsOf: $0) }
 
         func suite() throws -> UserDefaults {
@@ -295,7 +298,7 @@ struct MessageLogTests {
         let launch = try suite(), prefs = Prefs(defaults: try suite())
         for (key, value) in arguments { launch.set(value, forKey: key) }
         prefs.sampleComputer = true
-        let model = AppModel(prefs: prefs, connect: true, files: LaunchFiles(defaults: launch, testHost: false, drafts: folder, results: results))
+        let model = AppModel(prefs: prefs, connect: true, files: LaunchFiles(defaults: launch, testHost: false, drafts: folder, results: results, actions: { glance }))
         model.startServer = { _ in }
         model.sceneVisible()
         await model.compose.flush()
@@ -305,7 +308,9 @@ struct MessageLogTests {
         model.messages.sent("more", to: server)
         await model.compose.flush()
         await model.messages.flush()
+        await model.actionList.flush()
         if arguments.isEmpty {
+            #expect(glance.actions()?.rows.isEmpty == true, "and the actions of a computer that is gone go")
             #expect(model.messages.log.kept.map(\.text) == ["kept"], "the person's own launch has them")
             #expect(try Data(contentsOf: files[0]) != before[0] && Data(contentsOf: files[1]) != before[1])
         } else {
