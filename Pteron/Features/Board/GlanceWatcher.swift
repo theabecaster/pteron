@@ -92,7 +92,7 @@ enum GlanceSource {
                     session: key.sessionID, window: key.windowID, block: key.blockID, kind: kind?.rawValue,
                     name: kind?.displayName ?? status?.app ?? "Program", symbol: kind?.symbol ?? "cpu",
                     why: status?.waitingFor, place: place, record: record?.id ?? "",
-                    msg: status?.text.flatMap { $0.isEmpty ? nil : $0 }, fp: current(meta)?.fingerprint,
+                    msg: status?.text.flatMap { $0.isEmpty ? nil : $0 }, fp: current(meta)?.fingerprint, at: status?.reportedAt,
                     firstSeen: since[key.blockID]))
             }
             return GlanceInput.Machine(id: s.id.uuidString, name: s.config.name, link: link(s), known: s.connectionSerial > 0,
@@ -118,7 +118,10 @@ enum GlanceSource {
     /// The same record as `ActionGuard` compares it: what the snapshot's fingerprint is made
     /// from, and what an action from the watch is checked against.
     static func current(_ meta: BlockMeta?) -> ActionGuard.Current? {
-        topRecord(meta).map { ActionGuard.Current(record: $0.id, state: $0.status.state, kind: $0.status.waitingFor, message: $0.status.text) }
+        topRecord(meta).map {
+            ActionGuard.Current(record: $0.id, state: $0.status.state, kind: $0.status.waitingFor, message: $0.status.text,
+                                at: $0.status.reportedAt)
+        }
     }
 
     /// The themes chosen for Dark and Light Mode, as the widgets' colors.

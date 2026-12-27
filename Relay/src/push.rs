@@ -1,8 +1,8 @@
 //! Turns a push intent into the APNs payload the app reads (`server`, `session_id`,
 //! `window_id`, `block_id`, categories, thread and collapse ids, and for a question the wait
-//! it is about: `record` and `fp`).
+//! it is about: `record`, `fp` and `at`).
 
-use crate::policy::{BlockRef, PushCategory, PushIntent};
+use crate::policy::{is_report_time, BlockRef, PushCategory, PushIntent};
 use serde_json::{json, Value};
 
 /// Names the relay looks up for a block, to make a push readable.
@@ -16,11 +16,13 @@ pub struct BlockContext {
 
 /// The wait a question's push is about, which lets the app answer it from the notification
 /// (Enter, Interrupt): the status record's id and the wait's fingerprint
-/// (`policy::fingerprint`). The app types only while the pane still shows this wait.
+/// (`policy::fingerprint`), and the time of its newest report as Rex wrote it, which tells it
+/// from the same words asked again. The app types only while the pane still shows this wait.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Wait {
     pub record: String,
     pub fp: String,
+    pub at: Option<String>,
 }
 
 /// The category of a question that names its wait. The app gives it the two actions;
@@ -39,14 +41,20 @@ impl Wait {
     /// written as an identifier: ASCII letters, digits and `. _ : -`. The id is the reporting
     /// program's own and goes into the push as it is, so one that reads like text (a space,
     /// any other character) is not sent: a push carries no words but its title and body.
+    /// A report whose time can't be sent (`StatusReport::at`) can't be named either: without
+    /// it the app could not tell this question from the same words asked again. A Rex that
+    /// gives no time at all is older, and its questions are told apart by their words alone.
     pub fn of(i: &PushIntent) -> Option<Wait> {
         if i.category != PushCategory::Blocked {
             return None;
         }
         let (record, fp) = (i.record_id.as_deref()?, i.fp.as_deref()?);
+        if i.at.as_deref().is_some_and(|at| !is_report_time(at)) {
+            return None;
+        }
         let identifier = record.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_:".contains(&b));
         let fits = !record.is_empty() && record.len() <= MAX_RECORD_BYTES && identifier;
-        fits.then(|| Wait { record: record.into(), fp: fp.into() })
+        fits.then(|| Wait { record: record.into(), fp: fp.into(), at: i.at.clone() })
     }
 }
 
@@ -83,8 +91,13 @@ impl PushMessage {
         }
     }
 
-    /// The same push without the wait: the category without actions and no `record` or `fp`,
-    /// which is the payload every gateway takes.
+    /// The same push without the time of the report, for a gateway from before `at`.
+    pub fn without_at(&self) -> PushMessage {
+        PushMessage { wait: self.wait.clone().map(|w| Wait { at: None, ..w }), ..self.clone() }
+    }
+
+    /// The same push without the wait: the category without actions and no `record`, `fp` or
+    /// `at`, which is the payload every gateway takes.
     pub fn without_wait(&self) -> PushMessage {
         PushMessage { wait: None, ..self.clone() }
     }
@@ -137,6 +150,9 @@ impl PushMessage {
         if let Some(w) = &self.wait {
             p["record"] = json!(w.record);
             p["fp"] = json!(w.fp);
+            if let Some(at) = &w.at {
+                p["at"] = json!(at);
+            }
         }
         p
     }
@@ -409,6 +425,38 @@ mod tests {
     }
 
     #[test]
+    fn a_question_names_its_report_beside_the_wait_and_nothing_else_does() {
+        let mut i = PushIntent::new(PushCategory::Blocked, block());
+        i.record_id = Some("claude".into());
+        i.fp = Some(crate::policy::fingerprint("blocked", None, None));
+        let payload = |i: &PushIntent| PushMessage::compose(i, &BlockContext::default()).payload();
+        // An older Rex gives no time: the actions stay, and no `at` is made up.
+        let without = payload(&i);
+        assert_eq!((&without["aps"]["category"], without.get("at")), (&json!(BLOCKED_ACT), None));
+        for at in ["2026-12-26T10:00:00.123456Z", "2026-12-06T03:41:07.516589412-05:00"] {
+            i.at = Some(at.into());
+            let mut p = payload(&i);
+            assert_eq!(p.as_object_mut().unwrap().remove("at"), Some(json!(at)));
+            assert_eq!(p, without, "and nothing else changes");
+        }
+        let m = PushMessage::compose(&i, &BlockContext::default());
+        assert_eq!(m.without_at().payload(), without);
+        assert!(m.without_wait().payload().get("at").is_none());
+        // Without a record or a fingerprint there is no wait to name, and so no report of it.
+        for plain in [PushIntent { record_id: None, ..i.clone() }, PushIntent { fp: None, ..i.clone() }, PushIntent { category: PushCategory::Done, ..i.clone() }] {
+            let p = payload(&plain);
+            assert!(p.get("at").is_none() && p.get("record").is_none() && p.get("fp").is_none());
+        }
+        // A time that is there and can't be sent: no actions, rather than ones that could
+        // answer the same words asked again.
+        for at in ["", "soon", "2026-12-26 10:00:00Z"] {
+            i.at = Some(at.into());
+            let p = payload(&i);
+            assert_eq!((&p["aps"]["category"], p.get("record"), p.get("fp"), p.get("at")), (&json!("AGENT_BLOCKED"), None, None, None), "{at:?}");
+        }
+    }
+
+    #[test]
     fn a_question_that_cannot_name_its_wait_has_no_actions() {
         let fp = crate::policy::fingerprint("blocked", None, None);
         let question = |record: Option<&str>, fp: Option<&str>| {
@@ -421,7 +469,7 @@ mod tests {
         let longest = "r".repeat(MAX_RECORD_BYTES);
         for record in ["claude", "claude-code.2", "agent_1:main", "A", longest.as_str()] {
             let m = question(Some(record), Some(&fp));
-            assert_eq!(m.wait, Some(Wait { record: record.into(), fp: fp.clone() }), "{record:?}");
+            assert_eq!(m.wait, Some(Wait { record: record.into(), fp: fp.clone(), at: None }), "{record:?}");
             assert_eq!((&m.payload()["record"], &m.payload()["fp"]), (&json!(record), &json!(fp)));
         }
         // No fingerprint (a question parked by an earlier version), no record id, an empty

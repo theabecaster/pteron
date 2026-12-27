@@ -135,6 +135,7 @@ extension ServerConnection {
         let name = p.str("name") ?? ""
         let e = p.obj("payload") ?? [:]
         var m = pendingMeta[bid] ?? meta[bid] ?? BlockMeta()
+        let before = m
         // Another creator's pane (a file viewer, a plugin) has a title and a folder, and no
         // program the app may take for an agent.
         if let creator = p.str("creator_name") { m.isShell = BlockCall.isShell(creator: creator) }
@@ -184,6 +185,7 @@ extension ServerConnection {
         if !fields.isEmpty {
             for read in metaReads.keys { metaReads[read]?[bid, default: []].formUnion(fields) }
         }
+        if fields.contains(.statuses) { statusesChanged(bid, from: before, to: m) }
         pendingMeta[bid] = m
         scheduleFlush(after: Self.coalesce)
         // An event changes one reporter: a pane whose records weren't read is read, after this

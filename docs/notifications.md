@@ -688,8 +688,9 @@ Seen ids are kept in `seen_devices.json`, so it is once per phone.
 
 Pushes carry `server` (the Tailscale URL as entered in the app), `session_id`, `window_id` and
 `block_id`, so a tap can open the pane. A question's push of the category `AGENT_BLOCKED_ACT`
-also carries `record` (the id of the status record that reports the wait) and `fp` (the wait's
-fingerprint, 16 hex characters), so an action can answer it. The gateway sets the APNs topic, the
+also carries `record` (the id of the status record that reports the wait), `fp` (the wait's
+fingerprint, 16 hex characters) and, from Beacon 0.10.0, `at` (the time of its newest report, as
+Rex wrote it), so an action can answer it and no other. The gateway sets the APNs topic, the
 bundle id `dev.abrahamgonzalez.rexduo`. The full payload is in Relay/README.md, step 7.
 
 ## The app's side
@@ -830,12 +831,18 @@ is no setting, prompt, sound or haptic for them.
 - **The fingerprint** is Beacon's `policy::fingerprint` and the app's `ActionGuard.fingerprint`,
   one function written twice (Relay/README.md, step 7). `Relay/fixtures/fingerprints.json` holds
   the cases; `cargo test` and the RexGlance tests both read it.
+- **The same words asked again.** The fingerprint is the same for both questions. The app
+  refuses an old one when the push names its report in `at`, the record's `updated_at` as Rex
+  wrote it ([glance.md](glance.md), Actions from the wrist). The gateway takes `at` as an
+  optional field (Gateway/README.md), and Beacon sends it from 0.10.0. A push from an older
+  Beacon is checked by the words alone: one that outlived its question, because the next
+  one's push was held or didn't arrive, can still answer the same words asked again.
 - **What a tap does** (`NotificationActions`, `State/NotificationActions.swift`).
   `NotificationDelegate` hands it the response, and tells iOS the response was handled only once
   all of the following has ended, inside a background task.
   1. `PushAction.target` builds the wait from the payload: the server is found as a tapped push
      finds it (`PushRoute.matches`), and `session_id`, `block_id`, `record` and `fp` are taken as
-     they are. An address that fits none of the app's servers, or more than one, is refused: an
+     they are, and `at` when the push has one. An address that fits none of the app's servers, or more than one, is refused: an
      action never guesses where to type.
   2. `GlanceActions.handle` reads the pane's status now, guards and types once, as for the
      watch ([glance.md](glance.md), Actions from the wrist), so an agent that moved on after the

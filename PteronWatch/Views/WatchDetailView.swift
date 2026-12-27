@@ -149,6 +149,9 @@ struct WatchDetailBody: View {
             // With the wrist down nothing can be tapped, and nothing is offered.
             if let target = row.target, !wristDown, state.canAct(on: target) {
                 WatchActionButtons(name: row.name, style: style, asking: Self.asked, confirmed: confirmed)
+                    // Another wait takes the place of this one: a question that is up goes, so
+                    // its button never answers what the person had not seen when they tapped.
+                    .id(target)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

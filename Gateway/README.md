@@ -137,11 +137,14 @@ field is a string, and a field that is not in this table is refused with `400`:
 | `session_id`, `window_id`, `block_id` | ids the app opens | 256 characters each |
 | `record` | optional: the id of the status record a question is about | 1 to 128 characters, none a control character |
 | `fp` | optional: the fingerprint of that wait | exactly 16 lowercase hex characters |
+| `at` | optional: the time of that report (`updated_at`), as Rex wrote it | an RFC 3339 time with `T`, up to 9 fraction digits, and `Z` or an offset, so at most 35 characters |
 
 `record` and `fp` come with the category `AGENT_BLOCKED_ACT`, on which the app offers Enter and
 Interrupt (docs/notifications.md, Answering from a notification). The gateway only checks
 their form. A helper from before them sends neither and the category `AGENT_BLOCKED`, which
-stays valid.
+stays valid. `at` lets the app tell the same words asked again from the first time; a helper that
+doesn't know it leaves it out, and its pushes stay valid too. The app only compares the text, so
+the gateway checks its form and not whether the date exists.
 
 It reaches Apple as `JSON.stringify` of the parsed `payload`: same keys, order and values,
 compact, which is what the helper sends. The 4096-byte limit applies to that text.

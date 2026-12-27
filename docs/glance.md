@@ -98,9 +98,9 @@ sources and fails on a line that breaks one of these:
   no secret (a test lists every key the file may have). `id` is the server's id in the app, a
   random UUID. The file never syncs and stays on the phone.
 - **Version rule.** `v` changes only for a breaking change. A field added later keeps `v` and
-  is optional: `seq` and a machine's `seen` are such fields, and the file as first specified,
-  without them, is a test fixture that must keep decoding. A reader ignores fields it doesn't
-  know, takes a `link` word it doesn't know as `stale`, and shows its placeholder for a higher
+  is optional: `seq`, a machine's `seen` and an agent's `fp` and `at` are such fields, and the
+  file as first specified, without them, is a test fixture that must keep decoding. A reader
+  ignores fields it doesn't know, takes a `link` word it doesn't know as `stale`, and shows its placeholder for a higher
   `v`, a missing file or one that isn't a snapshot.
 - **`kind` and `symbol`.** An agent's glyph is drawn by its `kind`: its maker's mark, a custom
   symbol (`AgentGlyph` in GlanceUI; the marks and their sources are in `Brand/agents/README.md`).
@@ -273,7 +273,7 @@ watch:  WatchSession (delegate) ─▶ WatchInbox decides ─▶ the watch's gla
 
   | | |
   |---|---|
-  | A change in who waits | `updateApplicationContext` at once, and the next no sooner than 30 s after the last delivery |
+  | A change in who waits, or another report of a wait (`at`) | `updateApplicationContext` at once, and the next no sooner than 30 s after the last delivery |
   | Any other change (counts, a link, a color) | no sooner than 60 s after the last delivery |
   | Nothing new to show | nothing |
   | While the app watches and nothing changes | the 15 min restamp, so "as of" doesn't age |
@@ -360,19 +360,25 @@ phone:  WCSessionLink ─▶ GlanceBridge ─▶ GlanceActions: read the status 
 ```
 
 - **A tap only asks.** Each button opens a question ("Send Enter to Claude?", "Interrupt
-  Claude?"); only the question's own button sends. There is no swipe action, no Double Tap and
+  Claude?"); only the question's own button sends. It goes away when the row's wait becomes
+  another one (`Target`), so it never answers what came after it. There is no swipe action, no Double Tap and
   no shortcut, and nothing is offered with the wrist down.
 - **What travels:** a `WatchAction` (GlanceModel): the tap's own id, the kind, and the wait it
-  answers (`Target`: the server's id, session, pane, the status record's id, and the wait's
-  fingerprint). The fingerprint (`ActionGuard.fingerprint`, the snapshot's optional `fp`) is a
-  hash of the record's state, kind and whole message, written by the phone from the record as
-  the server gave it. A row offers actions only when it is current and has a record id and a
+  answers (`Target`: the server's id, session, pane, the status record's id, the wait's
+  fingerprint, and its newest report). The fingerprint (`ActionGuard.fingerprint`, the
+  snapshot's optional `fp`) is a hash of the record's state, kind and whole message, written by
+  the phone from the record as the server gave it. A row offers actions only when it is current and has a record id and a
   fingerprint.
+- **The report** (`at`, optional, in the snapshot and the `Target`) tells the same words asked
+  twice apart. It is the record's `updated_at`, the time Rex took the report, as the server wrote
+  it. It is a name: it is only compared for being the same text, never read as a time or held
+  against the phone's or the watch's clock.
 - **On the phone, `GlanceActions`** (`Pteron/State/GlanceActions.swift`) does three things, in
   order:
   1. reads the pane's status records from the server, now;
-  2. `ActionGuard.allows`: the pane's top record is still `blocked`, has the same id, and gives
-     the same fingerprint. Anything else types nothing;
+  2. `ActionGuard.allows`: the pane's top record is still `blocked`, has the same id, gives
+     the same fingerprint, and is the very report the action names (`at`). Anything else types
+     nothing;
   3. types once. A write that left is never sent again, and a tap that reaches the phone twice
      is answered from memory.
 
@@ -380,6 +386,22 @@ phone:  WCSessionLink ─▶ GlanceBridge ─▶ GlanceActions: read the status 
   15 s after a write left for it, another action for the same wait types nothing and the
   watch hears `changed` ([notifications.md](notifications.md), Answering from a
   notification).
+- **Another report with the same words** is the wait told again (a refresh) or a new question.
+  `updated_at` changes for both and Rex says nothing else, so an action for an earlier report is
+  refused as `changed`. A refresh that the app hears is written to the snapshot 2 s later
+  (`ServerConnection.waitReported`), as is one that a read finds, and goes to the watch like a change in who waits, which makes
+  the wait answerable there again. One that comes while the app is suspended is refused until
+  the app has been open. Agents seldom do it: in a Beacon log of 848 reports of a waiting
+  Claude Code, one repeated the one before it.
+- **What can still go wrong:**
+  - An action without `at` is checked by the words alone, as before 1.0.2: from an older watch
+    app, from a push of a Beacon before 0.10.0 ([notifications.md](notifications.md)), or for a
+    server that gives no `updated_at`.
+  - Rex has no write that depends on the status. A question that changes between the read and
+    the write is seen only on the server's own connection, when the event reaches the phone
+    before the text leaves; the text is dropped then, as `changed`.
+  - A new question with the same words, tapped on the watch within the 15 s after an answer, is
+    refused as `changed`, and the watch offers no action for it again until its next report.
 - **Which connection it uses:**
 
   | The phone's app | Status read | The write |

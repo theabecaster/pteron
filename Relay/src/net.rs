@@ -2,40 +2,25 @@
 //! `POST` to the push gateway, and `GET`s of release files. One request per connection
 //! (`Connection: close`), no redirects (the caller decides which ones to follow), no
 //! compression. Built on tokio, rustls and `httparse`, which the WebSocket client already uses.
+//! outbound.rs makes the connections, through a proxy where this computer has one.
 
+use crate::outbound::Outbound;
 use crate::rex::Io;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-/// TLS settings for the gateway, release downloads and remote Rex servers, built on first use
-/// (most helpers only ever talk to a local socket and push rarely).
-pub fn tls_config(alpn: &[u8]) -> Arc<rustls::ClientConfig> {
-    static ROOTS: OnceLock<Arc<rustls::RootCertStore>> = OnceLock::new();
-    let roots = ROOTS.get_or_init(|| {
-        let mut r = rustls::RootCertStore::empty();
-        r.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        Arc::new(r)
-    });
-    let mut cfg = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .with_safe_default_protocol_versions()
-        .expect("TLS versions")
-        .with_root_certificates(roots.clone())
-        .with_no_client_auth();
-    cfg.alpn_protocols = vec![alpn.to_vec()];
-    Arc::new(cfg)
+/// How every connection to another computer is made. One for the whole program, so that what
+/// it learned (a proxy that doesn't work, this computer's certificates) holds for the next.
+fn outbound() -> &'static Outbound {
+    static OUTBOUND: OnceLock<Outbound> = OnceLock::new();
+    OUTBOUND.get_or_init(Outbound::default)
 }
 
-pub async fn tls_connect(
-    host: &str,
-    port: u16,
-    alpn: &[u8],
-) -> Result<tokio_rustls::client::TlsStream<TcpStream>, String> {
-    let tcp = TcpStream::connect((host, port)).await.map_err(|e| e.to_string())?;
-    let _ = tcp.set_nodelay(true);
-    let name = rustls::pki_types::ServerName::try_from(host.to_string()).map_err(|e| e.to_string())?;
-    tokio_rustls::TlsConnector::from(tls_config(alpn)).connect(name, tcp).await.map_err(|e| e.to_string())
+/// TLS to a Rex server: never through a proxy.
+pub async fn tls_connect(host: &str, port: u16, alpn: &[u8]) -> Result<tokio_rustls::client::TlsStream<TcpStream>, String> {
+    outbound().direct(host, port, alpn).await
 }
 
 /// An `http://` or `https://` address, split up. Strict on purpose: no user name, no IPv6
@@ -168,7 +153,7 @@ impl Exchange {
         }
         head += "\r\n";
         let mut io: Box<dyn Io> = if url.secure {
-            Box::new(tls_connect(&url.host, url.port, b"http/1.1").await?)
+            Box::new(outbound().connect(&url.host, url.port, b"http/1.1").await?)
         } else {
             Box::new(TcpStream::connect((url.host.as_str(), url.port)).await.map_err(|e| e.to_string())?)
         };

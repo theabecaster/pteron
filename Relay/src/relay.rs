@@ -18,7 +18,7 @@ use crate::idle::{Power, Sense};
 use crate::notice;
 use crate::policy::{BlockRef, Decision, PushCategory, PushIntent, PushPolicy, RateLimiter, RelayEvent, StatusReport};
 use crate::presence::{hold_tags, shows_desk, LeaseAnswer, Leases, PresenceKey};
-use crate::push::{BlockContext, PushMessage};
+use crate::push::{BlockContext, PushMessage, Wait};
 use crate::rex::{self, Conn, Identity};
 use crate::seen::Seen;
 use crate::share::{self, Refusal, Shares};
@@ -363,12 +363,19 @@ impl Relay {
         if let Some(n) = o.name.filter(|n| !n.is_empty()) {
             identity.name = n;
         }
+        // A dry run holds in memory only, so it never touches what the real helper holds.
+        let mut holds = Holds::load((!o.dry_run).then_some(o.state_dir.as_path()));
+        if let Some(cap) = o.hold_cap {
+            holds.set_cap(cap);
+        }
+        let mut policy = PushPolicy::new(o.debounce);
+        policy.restore(holds.oldest_first());
         Arc::new(Relay {
             servers: watch
                 .into_iter()
                 .map(|f| Arc::new(Server { conn: Conn::default(), fixed: f, st: Mutex::new(ServerState::default()) }))
                 .collect(),
-            policy: Mutex::new(PushPolicy::new(o.debounce)),
+            policy: Mutex::new(policy),
             limiter: Mutex::new(RateLimiter::new(o.burst, o.per_minute)),
             store: Mutex::new(store),
             notices: Mutex::new(notice::NoticeLimiter::default()),
@@ -396,14 +403,7 @@ impl Relay {
             #[cfg(test)]
             shares: Shares::new(share::Net::testing()),
             desk: Mutex::new(Desk::default()),
-            // A dry run holds in memory only, so it never touches what the real helper holds.
-            holds: Mutex::new({
-                let mut h = Holds::load((!o.dry_run).then_some(o.state_dir.as_path()));
-                if let Some(cap) = o.hold_cap {
-                    h.set_cap(cap);
-                }
-                h
-            }),
+            holds: Mutex::new(holds),
             seen: Mutex::new(Seen::load((!o.dry_run).then_some(o.state_dir.as_path()))),
             leases: Mutex::new(Leases::default()),
             lease_running: AtomicBool::new(false),
@@ -892,6 +892,7 @@ impl Relay {
                         let mut policy = self.policy.lock().unwrap();
                         if known && !policy.knows(b, &rep.record_id) {
                             policy.note(b, rep);
+                            self.holds.lock().unwrap().retold(b, |i| policy.retell(i));
                             return;
                         }
                     }
@@ -977,6 +978,7 @@ impl Relay {
                         ask.push(rep);
                     }
                 }
+                self.holds.lock().unwrap().retold(&r, |i| policy.retell(i));
             }
             for rep in ask {
                 news += 1;
@@ -1002,7 +1004,19 @@ impl Relay {
 
     fn decide(self: &Arc<Self>, e: RelayEvent) {
         self.unhold(&e);
-        let d = self.policy.lock().unwrap().decide(e, now());
+        let asking = match &e {
+            RelayEvent::Status(b, rep) if rep.fp.is_some() => Some(b.clone()),
+            _ => None,
+        };
+        let d = {
+            let mut policy = self.policy.lock().unwrap();
+            let d = policy.decide(e, now());
+            // The same question told again: where it is held, it names this report.
+            if let Some(b) = asking {
+                self.holds.lock().unwrap().retold(&b, |i| policy.retell(i));
+            }
+            d
+        };
         match d {
             Decision::Push(i) => {
                 tokio::spawn(self.clone().dispatch(i));
@@ -1677,6 +1691,7 @@ impl Relay {
                 self.keep(&d, intent, false, at);
                 continue;
             }
+            let intent = &self.retold(intent);
             let verdict = self.holds.lock().unwrap().decide(&d.device_id, intent, here, at);
             match verdict {
                 Verdict::Send(kind, collapse) => {
@@ -1715,7 +1730,7 @@ impl Relay {
             return;
         }
         // The answer may have come while the push was under way, or the server got its name.
-        let intent = self.renamed(intent.clone());
+        let intent = self.retold(intent);
         if !self.policy.lock().unwrap().waits(&intent) {
             return;
         }
@@ -1754,8 +1769,12 @@ impl Relay {
             info!("push {} to {who}: {}", m.category.as_str(), kind.as_str());
         }
         let mut m = m.clone();
+        // The words are the ones it was composed with; the report is the newest of that wait.
+        m.wait = Wait::of(&self.retold(intent));
         m.hold_if_desk = Self::hold_for(d, kind, on_server);
         let mut result = self.sender.send(&m, d).await;
+        // Meanwhile the server may have got its name, and the question another report.
+        let intent = &self.retold(intent);
         self.settle(d, &result, t);
         match &result {
             SendResult::Sent(_) | SendResult::Held(_) => self.holds.lock().unwrap().reached(&d.device_id, Moment::now()),
@@ -1795,6 +1814,7 @@ impl Relay {
             // No more may be held: it goes now, and nowhere may hold it.
             info!("push blocked to {who}: too many questions held");
             m.hold_if_desk = None;
+            m.wait = Wait::of(intent);
             result = self.sender.send(&m, d).await;
             self.settle(d, &result, t);
         }
@@ -1802,7 +1822,7 @@ impl Relay {
             if kind == SendKind::Probe {
                 info!("push blocked to {who}: {}", kind.as_str());
             }
-            self.holds.lock().unwrap().sent(&d.device_id, intent, m.collapse_id.as_deref(), t);
+            self.holds.lock().unwrap().sent(&d.device_id, &self.renamed(intent.clone()), m.collapse_id.as_deref(), t);
         }
         result
     }
@@ -1912,6 +1932,7 @@ impl Relay {
         };
         let b = &p.intent.block;
         let args = json!({"session_id": b.session_id, "block_id": b.block_id, "args": {}});
+        let before = self.retold(&p.intent).at;
         let Ok(now) = s.conn.call("com.superlogical.terminal.program_status", args).await else {
             debug!("still holding a question: its pane can't be read");
             return false;
@@ -1920,12 +1941,24 @@ impl Relay {
             .arr("records")
             .into_iter()
             .filter_map(|rec| StatusReport::from_event(&json!({"id": rec.str("id").unwrap_or(""), "record": rec})))
-            .any(|rep| rep.record_id == p.record() && rep.fp.is_some() && (p.intent.fp.is_none() || rep.fp == p.intent.fp));
-        if !waits {
-            self.holds.lock().unwrap().refused(&p.device_id, &p.intent);
+            .find(|rep| rep.record_id == p.record() && rep.fp.is_some() && (p.intent.fp.is_none() || rep.fp == p.intent.fp));
+        let Some(rep) = waits else {
+            self.holds.lock().unwrap().refused(&p.device_id, &self.renamed(p.intent.clone()));
             info!("no longer holding a question: the agent no longer waits with it");
+            return false;
+        };
+        // An event that came meanwhile says more than an answer that may be older.
+        let asked = self.retold(&p.intent);
+        // Other words with the same fingerprint (a title) are not what this question shows.
+        if asked.at == before && rep.words() == asked.words() {
+            let mut policy = self.policy.lock().unwrap();
+            self.holds.lock().unwrap().retold(&asked.block, |i| {
+                if i.same(&asked) {
+                    policy.reread(i, rep.at.as_deref());
+                }
+            });
         }
-        waits
+        true
     }
 
     /// Sends held questions, each composed afresh with its pane's names, so that nowhere may
@@ -1955,9 +1988,7 @@ impl Relay {
                 None => (BlockContext::default(), vec![]),
             };
             // An answer that came while the others went out took it off the list.
-            if !self.holds.lock().unwrap().holds(&p) {
-                continue;
-            }
+            let Some(p) = self.holds.lock().unwrap().held(&p) else { continue };
             let m = again(&p, &ctx);
             self.send_one(&d, &p.intent, &m, kind, &on_server, at).await;
         }
@@ -1991,7 +2022,7 @@ impl Relay {
             // held and does not keep the others waiting.
             let others = self.holds.lock().unwrap().remote_of(&p.device_id, &server);
             let mut asks = None;
-            for q in std::iter::once(p.clone()).chain(others.into_iter().filter(|q| q.intent != p.intent)) {
+            for q in std::iter::once(p.clone()).chain(others.into_iter().filter(|q| !q.intent.same(&p.intent))) {
                 if self.may_go(&q, asked_on.as_deref()).await {
                     asks = Some(q);
                     break;
@@ -2002,9 +2033,7 @@ impl Relay {
                 Some(s) => (context(&s, &p.intent.block).await, app_clients(&s).await.unwrap_or_default()),
                 None => (BlockContext::default(), vec![]),
             };
-            if !self.holds.lock().unwrap().holds(&p) {
-                continue;
-            }
+            let Some(p) = self.holds.lock().unwrap().held(&p) else { continue };
             let m = again(&p, &ctx);
             if let SendResult::Sent(_) = self.send_one(&d, &p.intent, &m, SendKind::Probe, &on_server, at).await {
                 let rest = self.holds.lock().unwrap().remote_of(&p.device_id, &server);
@@ -2050,6 +2079,14 @@ impl Relay {
         if let Some(s) = self.server_named(&i.block.server) {
             i.block.server = s.st.lock().unwrap().name.clone();
         }
+        i
+    }
+
+    /// A push as it is sent or kept now: under its server's name, and a question with the time
+    /// of the newest report of its wait.
+    fn retold(&self, i: &PushIntent) -> PushIntent {
+        let mut i = self.renamed(i.clone());
+        self.policy.lock().unwrap().retell(&mut i);
         i
     }
 
@@ -3405,13 +3442,14 @@ mod tests {
         text.len() == 16 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     }
 
-    const PAYLOAD_FIELDS: [(&str, Rule); 6] = [
+    const PAYLOAD_FIELDS: [(&str, Rule); 7] = [
         ("server", Rule::Max(512)),
         ("session_id", Rule::Max(256)),
         ("window_id", Rule::Max(256)),
         ("block_id", Rule::Max(256)),
         ("record", Rule::Form(record_form)),
         ("fp", Rule::Form(fp_form)),
+        ("at", Rule::Form(crate::policy::is_report_time)),
     ];
     const APS_FIELDS: [(&str, Rule); 4] = [
         ("sound", Rule::OneOf(&["default"])),
@@ -3502,6 +3540,8 @@ mod tests {
         assert_eq!(with(&["aps", "category"], json!("AGENT_BLOCKED_ACT")), None);
         assert_eq!(with(&["record"], json!("claude")), None);
         assert_eq!(with(&["fp"], json!("d110a7daf17e741b")), None);
+        assert_eq!(with(&["at"], json!("2026-12-26T10:00:00Z")), None);
+        assert!(with(&["at"], json!("now")).is_some());
         for record in [json!(""), json!("r".repeat(129)), json!("cla\nude"), json!(7)] {
             assert!(with(&["record"], record.clone()).is_some(), "{record}");
         }
@@ -4370,6 +4410,7 @@ mod tests {
         q.agent = Some("🦖".repeat(200));
         q.text = Some("🦖".repeat(5000));
         q.fp = Some(crate::policy::fingerprint("blocked", None, q.text.as_deref()));
+        q.at = Some("2026-12-06T03:41:07.516589412-05:00".into());
         let ctx = BlockContext { window_id: Some(format!("window:{}", "w".repeat(249))), tab_label: Some("🦖".repeat(200)), block_label: None, session_label: Some("🦖".repeat(256)) };
         let size = |m: &PushMessage| m.payload().to_string().len();
         let mut largest = 0;
@@ -4382,6 +4423,7 @@ mod tests {
                 assert_eq!(gateway_problem(&crate::gateway::push_body(&m, 1000.0), 1000), None);
                 assert_eq!((p["server"].as_str().unwrap().len(), p["session_id"].as_str().unwrap().len(), p["window_id"].as_str().unwrap().len(), p["block_id"].as_str().unwrap().len()), (512, 256, 256, 256));
                 assert_eq!((p["aps"]["alert"]["title"].as_str().unwrap().chars().count(), p["aps"]["alert"]["subtitle"].as_str().unwrap().chars().count()), (120, 256));
+                assert_eq!(p["at"].as_str().unwrap().len(), 35);
                 assert_eq!((p["record"].as_str().unwrap().len(), p["fp"].as_str().unwrap().len(), &p["aps"]["category"]), (128, 16, &json!("AGENT_BLOCKED_ACT")));
                 assert!(!p["aps"]["alert"]["body"].as_str().unwrap().is_empty());
             }
@@ -5010,8 +5052,223 @@ mod tests {
         /// The same, and Rex tells Beacon.
         fn report(&self, pane: &str, state: &str, msg: &str) {
             let record = self.set(pane, state, msg);
+            self.tell(pane, record);
+        }
+
+        /// The same, with the second of the report's time.
+        fn report_at(&self, pane: &str, state: &str, msg: &str, s: u32) {
+            let mut record = self.set(pane, state, msg);
+            record["updated_at"] = json!(time(s));
+            self.panes.lock().unwrap().insert(pane.into(), vec![record.clone()]);
+            self.tell(pane, record);
+        }
+
+        fn tell(&self, pane: &str, record: Value) {
             self.event(json!({"type": "session_event", "payload": {"session_id": "session:1", "event": {"type": "block_event",
                 "payload": {"block_id": pane, "name": "program_status_changed", "payload": {"id": "claude", "record": record}}}}}));
+        }
+    }
+
+    fn time(s: u32) -> String {
+        format!("2026-12-26T10:00:{s:02}.5Z")
+    }
+
+    /// The report each push that went out names, by its second.
+    fn times(seen: &SeenLog) -> Vec<Option<String>> {
+        bodies(seen).iter().map(|b| b["payload"]["at"].as_str().map(|t| t[17..19].to_string())).collect()
+    }
+
+    /// Whether a held question names the report of the second `s`.
+    fn held_at(r: &Relay, s: u32) -> bool {
+        r.holds.lock().unwrap().parked().iter().any(|p| p.intent.at == Some(time(s)))
+    }
+
+    #[tokio::test]
+    async fn a_question_kept_goes_with_its_newest_report_and_a_later_one_sends_nothing() {
+        let dir = temp("retold");
+        let (base, seen) = serve(vec![canned(500, "boom"), canned(200, "{}")]).await;
+        let (rex, at) = FakeRex::start().await;
+        let r = beacon(&dir, &at, &base).await;
+        rex.report_at("block:1", "blocked", "Which database?", 1);
+        assert!(until(|| held(&r) == 1).await);
+        rex.report_at("block:1", "blocked", "Which database?", 2);
+        assert!(until(|| held_at(&r, 2)).await);
+        a_moment().await;
+        assert_eq!(sent(&seen), 1, "a repeat is no news");
+        // A restart, and a report meanwhile that no event told of.
+        stopped(r).await;
+        let mut record = rex.set("block:1", "blocked", "Which database?");
+        record["updated_at"] = json!(time(3));
+        rex.panes.lock().unwrap().insert("block:1".into(), vec![record]);
+        let r = beacon(&dir, &at, &base).await;
+        assert_eq!(requests(&seen, 2).await, 2);
+        assert!(until(|| held(&r) == 0).await);
+        assert_eq!(times(&seen), [Some("01".into()), Some("03".into())]);
+        let retry = &bodies(&seen)[1];
+        assert!(retry["payload"]["aps"].get("sound").is_none(), "still the question the phone may have");
+        assert_eq!(gateway_problem(retry, now() as i64), None);
+        // Told again after the push left: nothing more goes out.
+        rex.report_at("block:1", "blocked", "Which database?", 4);
+        a_moment().await;
+        assert_eq!((sent(&seen), held(&r)), (2, 0));
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_report_during_a_send_is_the_one_the_question_waits_with() {
+        let dir = temp("retold-in-flight");
+        let (rex, at) = FakeRex::start().await;
+        // The gateway takes the push, waits until the question was told again, then says 500.
+        let gateway = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", gateway.local_addr().unwrap());
+        let r = beacon(&dir, &at, &base).await;
+        rex.report_at("block:1", "blocked", "Which database?", 1);
+        let again = async {
+            rex.report_at("block:1", "blocked", "Which database?", 2);
+            a_moment().await;
+        };
+        answers_after(&gateway, again, "500 Oops").await;
+        assert!(until(|| held(&r) == 1).await);
+        assert!(held_at(&r, 2) && r.holds.lock().unwrap().parked()[0].maybe);
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A gateway that takes one push and answers it only after `meanwhile`.
+    async fn answers_after(gateway: &tokio::net::TcpListener, meanwhile: impl std::future::Future<Output = ()>, status: &str) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut io, _) = gateway.accept().await.unwrap();
+        meanwhile.await;
+        let _ = io.read(&mut [0; 65536]).await;
+        io.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n").as_bytes()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_server_that_gets_its_name_during_a_send_ends_the_hold_all_the_same() {
+        let dir = temp("renamed-in-flight");
+        let (rex, at) = FakeRex::start().await;
+        *rex.tailscale.lock().unwrap() = None;
+        let gateway = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let r = beacon(&dir, &at, &format!("http://{}", gateway.local_addr().unwrap())).await;
+        rex.report_at("block:1", "blocked", "Which database?", 1);
+        answers_after(&gateway, async {}, "503 No").await;
+        assert!(until(|| held(&r) == 1).await);
+        r.holds.lock().unwrap().no_wait("a1b2c3d4");
+        let named = async {
+            *rex.tailscale.lock().unwrap() = Some(DESK_SERVER.into());
+            rex.event(json!({"type": "tailscale_status_changed", "payload": {}}));
+            assert!(until(|| r.servers[0].st.lock().unwrap().name == DESK_SERVER).await);
+        };
+        answers_after(&gateway, named, "200 OK").await;
+        assert!(until(|| held(&r) == 0).await, "it went, under whatever name");
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_held_question_is_not_given_the_time_of_the_same_words_asked_again() {
+        let (r, _, _, dir) = desk_relay("retold-again", vec![canned(503, "")]).await;
+        let hear = |msg: &str, s: u32| {
+            let record = json!({"state": "blocked", "app": "claude", "msg": msg, "updated_at": time(s)});
+            r.heard(&r.servers[0], RelayEvent::Status(desk_event(PushCategory::Blocked, "").block, StatusReport::from_event(&json!({"id": "claude", "record": record})).unwrap()));
+        };
+        // The gateway fails: held until the wait after that is over.
+        hear("Allow?", 1);
+        assert!(until(|| held(&r) == 1).await);
+        hear("Allow?", 2);
+        assert!(held_at(&r, 2));
+        // Another question, then the first one's words again, all within the debounce window.
+        hear("Run it?", 3);
+        hear("Allow?", 4);
+        assert!(held_at(&r, 2), "that is another wait, which goes by itself when the window ends");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_report_no_event_told_of_is_found_when_the_pane_is_read() {
+        let dir = temp("retold-read");
+        let (base, seen) = serve(vec![canned(503, ""), canned(200, "{}")]).await;
+        let (rex, at) = FakeRex::start().await;
+        let r = beacon(&dir, &at, &base).await;
+        rex.report_at("block:1", "blocked", "Which database?", 1);
+        assert!(until(|| held(&r) == 1).await);
+        rex.panes.lock().unwrap().get_mut("block:1").unwrap()[0]["updated_at"] = json!(time(2));
+        r.holds.lock().unwrap().no_wait("a1b2c3d4");
+        assert_eq!(requests(&seen, 2).await, 2);
+        assert_eq!(times(&seen), [Some("01".into()), Some("02".into())]);
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_restored_question_on_its_way_does_not_take_the_same_words_asked_again_with_it() {
+        let (r, _, _, dir) = desk_relay("restored-in-flight", vec![canned(200, "{}")]).await;
+        let gateway = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", gateway.local_addr().unwrap());
+        r.store.lock().unwrap().register(phone("a1b2c3d4", &base)).unwrap();
+        let report = |state: &str, s: u32| {
+            let record = json!({"state": state, "app": "claude", "msg": "Which database?", "updated_at": time(s)});
+            StatusReport::from_event(&json!({"id": "claude", "record": record})).unwrap()
+        };
+        let mut q = desk_question("claude", "Which database?");
+        q.at = Some(time(1));
+        desk_push(&r, &q, true, &[], moment(0.0)).await;
+        drop(r);
+        // Started again, and Rex is not back yet when the question's cap is over.
+        let r = restarted(&dir, &base);
+        let due = r.holds.lock().unwrap().due(moment(HOLD_CAP_TEST), |_| false);
+        assert_eq!(due.len(), 1);
+        // On its way, the agent is heard to go on and to ask the same again, at the desk.
+        let meanwhile = async {
+            r.heard(&r.servers[0], RelayEvent::Status(q.block.clone(), report("working", 2)));
+            assert_eq!(held(&r), 0);
+            let Decision::Push(again) = r.policy.lock().unwrap().decide(RelayEvent::Status(q.block.clone(), report("blocked", 3)), now()) else { panic!("a new question") };
+            assert_eq!(r.holds.lock().unwrap().decide("a1b2c3d4", &again, true, Moment::now()), Verdict::Park);
+        };
+        tokio::join!(r.send_held(due, &[]), answers_after(&gateway, meanwhile, "200 OK"));
+        assert_eq!(r.holds.lock().unwrap().delivered().len(), 1, "the first went");
+        assert!(held(&r) == 1 && held_at(&r, 3), "the second still has to go");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_push_on_its_way_takes_a_repeat_but_never_the_same_words_asked_again() {
+        let (r, _, seen, dir) = desk_relay("retold-fresh", vec![canned(200, "{}")]).await;
+        let report = |state: &str, s: u32| {
+            let record = json!({"state": state, "app": "claude", "msg": "Allow?", "updated_at": time(s)});
+            RelayEvent::Status(desk_event(PushCategory::Blocked, "").block, StatusReport::from_event(&json!({"id": "claude", "record": record})).unwrap())
+        };
+        let tell = |state: &str, s: u32| r.policy.lock().unwrap().decide(report(state, s), T0 + f64::from(s));
+        let Decision::Push(q) = tell("blocked", 1) else { panic!("a question is pushed") };
+        // Its names are still being looked up when the agent reports again.
+        assert_eq!(tell("blocked", 2), Decision::Drop("repeat report"));
+        desk_push(&r, &q, false, &[], moment(2.0)).await;
+        // Another phone's copy goes after the answer came and the same words were asked again.
+        tell("working", 3);
+        tell("blocked", 4);
+        desk_push(&r, &q, false, &[], moment(4.0)).await;
+        assert_eq!(times(&seen), [Some("02".into()), Some("01".into())]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_question_held_at_a_desk_here_or_elsewhere_goes_with_its_newest_report() {
+        for (n, here) in [true, false].into_iter().enumerate() {
+            let answers = if here { vec![canned(200, "{}")] } else { vec![canned(202, HELD), canned(200, "{}")] };
+            let (r, _, seen, dir) = keyed_relay(&format!("retold-desk-{n}"), answers).await;
+            let mut q = desk_question("claude", "Which database?");
+            q.at = Some(time(1));
+            desk_push_on(&r, &q, here, &[], &desk_clients(), Moment::now()).await;
+            assert!(held_at(&r, 1));
+            let again = StatusReport { record_id: "claude".into(), state: "blocked".into(), msg: q.text.clone(), fp: q.fp.clone(), at: Some(time(2)), ..Default::default() };
+            r.seen.lock().unwrap().saw("", "block:b1", "claude", q.fp.as_deref().unwrap());
+            r.heard(&r.servers[0], RelayEvent::Status(q.block.clone(), again));
+            r.release(Some(SendKind::Cap)).await;
+            assert_eq!(held(&r), 0);
+            assert_eq!(times(&seen).last().unwrap().as_deref(), Some("02"));
+            assert_eq!(sent(&seen), if here { 1 } else { 2 });
+            std::fs::remove_dir_all(dir).unwrap();
         }
     }
 

@@ -1,14 +1,2 @@
-- Version 1.0.1.
-- Links a program asks to open show a notice with the site and Open. Sign-ins started on the computer work from here.
-- Rex's file viewer, file browser and plugin panes show in the app.
-- A split tab in a very short window no longer closes the app.
-- The first pane shows sooner after an install.
-- Coming back after a quick glance away no longer reloads every computer.
-- Text typed as the connection drops is sent whole or not at all, and a later correction no longer deletes other text.
-- A removed computer disconnects right away.
-- The keyboard makes room for the sidebar, and comes back after a slow moment.
-- Closing a tab from All Tabs asks first when an agent runs in it.
-- Grey text is easier to read, and follows Increase Contrast.
-- Compose and the setup screens follow the largest text sizes.
-- Add Computer says what is wrong with an address and offers Try Again.
-- Command-comma opens Pteron's Settings, except sometimes the first time after a launch.
+- Version 1.0.2.
+- Enter and Interrupt from the watch or an old notification no longer answer a newer question that uses the same words.
