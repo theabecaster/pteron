@@ -1025,6 +1025,9 @@ and paths stay as typed. Only a tap on ✎ opens it.
     without an answer, the message isn't listed.
   - **A new pane** is read when its view arrives, whatever events came first, and its statuses once
     more when an event came during that read (`loadNewMeta`): what isn't known isn't listed.
+- **A reply from a finished agent's notification** that isn't known to be sent is a draft here, behind one
+  that is there already, and ✎ shows it as any draft. A tap on the notification that says so opens the
+  pane with Compose. One that may have arrived has a line over it that says so ([notifications.md](notifications.md), Replying from a notification).
 - **Open until closed.** Compose stays open for its pane across tab and pane switches until a
   send, ✎ or the handle closes it. Each pane has its own (`ComposeSlot`), open or not, with its
   draft, kept outside the pane's view and on disk, so a parked or evicted pane keeps it and so

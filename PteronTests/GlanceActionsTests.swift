@@ -48,14 +48,32 @@ import Testing
         var known: AgentKind?
         func kind(block: String) -> AgentKind? { known }
 
+        /// What each look at the pane finds, in turn; the last one stays.
+        var looks: [PaneLook?] = []
+        func look(session: String, block: String) async -> PaneLook? {
+            calls.append("look")
+            if silent.contains("look") { await hang() }
+            return looks.count > 1 ? looks.removeFirst() : looks.first ?? nil
+        }
+
+        /// Runs before the write asks whether it may.
+        var beforeWrite: (() -> Void)?
+        /// Runs once the computer has the text, before the app hears of it.
+        var afterWrite: (() -> Void)?
+        /// The answers to the writes, in turn; then `delivery`.
+        var deliveries: [TerminalStream.Delivery] = []
+
         func write(_ text: String, session: String, block: String, within limit: TimeInterval,
-                   mayWrite: @escaping @MainActor () -> Bool) async -> TerminalStream.Delivery {
+                   mayWrite: @escaping @MainActor () -> Bool, leaving: @escaping @MainActor () -> Void) async -> TerminalStream.Delivery {
+            beforeWrite?()
             // As the real connections do: asked as the last thing before the text leaves.
             guard mayWrite() else { return .unsent }
+            leaving()
             calls.append("write")
             written.append(text)
+            afterWrite?()
             if silent.contains("write") { await hang() }
-            return delivery
+            return deliveries.isEmpty ? delivery : deliveries.removeFirst()
         }
 
         func close() { calls.append("close") }
@@ -155,7 +173,7 @@ import Testing
         #expect(channel.written.isEmpty && channel.calls == ["status", "close"])
         // The one call both real connections make: refused, it sends nothing and reaches no server.
         let control = RexControl(address: "https://unused.example.ts.net", client: ClientInfo(name: "t", version: "0", label: "t"))
-        #expect(await ActionCalls.write(control, "\r", session: "session:1", block: "block:1a", mayWrite: { false }) == .unsent)
+        #expect(await ActionCalls.write(control, "\r", session: "session:1", block: "block:1a", mayWrite: { false }, leaving: {}) == .unsent)
         #expect(control.state != .connected)
     }
 
@@ -553,10 +571,12 @@ import Testing
             parts.readLimit = 60
             parts.leaveLimit = 60
             parts.answerLimit = 120
+            parts.lookLimit = 60
+            parts.replyLimit = 600
             let a = GlanceActions(parts: parts)
             a.enabled = { true }
             a.only = { only }
-            a.channel = { [model] in model.actionChannel($0) }
+            a.channel = { [model] in model.actionChannel(to: $0) }
             return a
         }
 
@@ -570,7 +590,7 @@ import Testing
         // A launch the system made in the background: no scene, so nothing may connect.
         for step in ScenePhases.steps(for: .background, initial: true) where step == .sceneVisible { w.model.sceneVisible() }
         #expect(!w.model.mayConnect)
-        #expect(w.model.actionChannel(w.action()) is OneShotActionChannel)
+        #expect(w.model.actionChannel(to: w.action().target) is OneShotActionChannel)
         let result = await w.actions().handle(w.action(.enter))
         #expect(result == .sent)
         // No server was started, and the server's own connection was never asked for anything.
@@ -660,7 +680,7 @@ import Testing
         // In front: a scene has shown and the app is not in the background.
         w.model.startServer = { _ in }
         w.model.sceneVisible()
-        #expect(w.model.actionChannel(w.action()) is LiveActionChannel)
+        #expect(w.model.actionChannel(to: w.action().target) is LiveActionChannel)
         w.fake.forget()
         let hellos = w.fake.helloCount
 
@@ -732,7 +752,7 @@ import Testing
 
         // In the background the same server is not trusted to be up: a short connection.
         w.model.enteredBackground()
-        #expect(w.model.actionChannel(w.action()) is OneShotActionChannel)
+        #expect(w.model.actionChannel(to: w.action().target) is OneShotActionChannel)
     }
 
     @Test func anActionForAServerTheAppDoesNotHaveHasNoChannel() async throws {
@@ -740,7 +760,7 @@ import Testing
         defer { w.fake.stop() }
         var action = w.action()
         action.target.server = UUID().uuidString
-        #expect(w.model.actionChannel(action) == nil)
+        #expect(w.model.actionChannel(to: action.target) == nil)
         #expect(await w.actions().handle(action) == .changed)
         #expect(w.methods.isEmpty)
     }

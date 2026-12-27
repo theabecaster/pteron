@@ -556,6 +556,12 @@ final class AppModel {
     @ObservationIgnored let bridge: GlanceBridge
     /// Answers an action from the watch: Enter or Interrupt for one waiting agent.
     @ObservationIgnored let actions = GlanceActions()
+    /// Sends a reply from a finished agent's notification.
+    @ObservationIgnored private(set) lazy var replies = ReplySender(compose: compose, actions: actions, holding: { [weak self] server, block in
+        self?.server(server)?.session(holding: block)
+    }, answered: { [weak self] server, block, result in
+        await self?.results.answered(result, in: .init(server: server, block: block))
+    })
     /// The tasks whose message may not have arrived yet, and the messages that came back.
     @ObservationIgnored let tasks = PendingTasks()
     /// Opens computers' dev servers on the phone, one browser at a time.
@@ -1419,9 +1425,12 @@ final class AppModel {
             (self?.servers ?? []).map { s in
                 let known = s.agentsCurrent && s.control.state == .connected
                 return NotificationTidy.Server(url: s.config.url, hostName: s.hostName,
-                                               waiting: known ? Set(s.agentKeys.filter { $0.state == "blocked" }.map(\.blockID)) : nil)
+                                               waiting: known ? Set(s.agentKeys.filter { $0.state == "blocked" }.map(\.blockID)) : nil,
+                                               drafts: self?.compose.unopened(server: s.id),
+                                               panes: known ? Set(s.views.values.flatMap(\.windows).flatMap(\.allBlocks).map(\.id)) : nil)
             }
         }
+        compose.draftsChanged = { [weak self] in self?.tidy.request() }
     }
 
     /// Hands the watch's actions to `actions` and tells it how to reach a pane. Only a launch
@@ -1431,7 +1440,7 @@ final class AppModel {
         guard case .live(let label) = mode else { return }
         actions.enabled = { true }
         actions.only = { label }
-        actions.channel = { [weak self] in self?.actionChannel($0) }
+        actions.channel = { [weak self] in self?.actionChannel(to: $0) }
         bridge.answer = { [actions] data in
             // The app may be in the background: the system gives the time to answer.
             let task = BackgroundTask(name: "watch_action") {}
@@ -1470,8 +1479,8 @@ final class AppModel {
     /// app's. It starts nothing: with the app in front and the server's connection up, that
     /// connection; otherwise (the system woke the app for this) one short connection, labelled
     /// without the device id, as the one that reads who a computer is.
-    func actionChannel(_ action: WatchAction) -> ActionChannel? {
-        guard let server = servers.first(where: { $0.id.uuidString == action.target.server }) else { return nil }
+    func actionChannel(to target: WatchAction.Target) -> ActionChannel? {
+        guard let server = servers.first(where: { $0.id.uuidString == target.server }) else { return nil }
         // An action for a computer that waits its turn at a launch: it waits no longer. Not in
         // the background, where nothing starts: the short connection below serves there.
         if !inBackground { startNow(server.id) }
@@ -1484,7 +1493,11 @@ final class AppModel {
         // A computer that has stopped answering, or a tunnel that looks down: no socket is
         // opened for the action, and it is answered as one that couldn't reach the computer.
         if server.control.dormant || reconnect.breakerOpen { return UnreachableActionChannel() }
-        return OneShotActionChannel(address: server.config.url, client: previewClient)
+        return OneShotActionChannel(address: server.config.url, client: previewClient) { [weak self, weak server] in
+            // A server that was replaced meanwhile counts anew.
+            guard let server, self?.server(server.id) === server else { return nil }
+            return server.control.inputActivity
+        }
     }
 
     /// A short connection's client: labelled without the device id.
@@ -1550,6 +1563,9 @@ final class AppModel {
         while true {
             if let s = servers.first(where: { route.matches(serverURL: $0.config.url, hostName: $0.hostName) }),
                openPane(s, session: route.sessionID, window: route.windowID, block: route.blockID) {
+                if route.compose, let block = route.blockID {
+                    compose.open(.init(server: s.id, session: s.session(holding: block) ?? route.sessionID, block: block))
+                }
                 return true
             }
             guard Date() < end else { return false }

@@ -196,6 +196,21 @@ struct StatusTests {
         return ProgramStatus(o)
     }
 
+    /// Who reported is kept for a result only: a working agent that repeats itself redraws nothing.
+    @Test func aResultNamesTheProcessThatReportedIt() {
+        func status(_ state: String, _ owner: Any?) -> ProgramStatus {
+            var o: JSONObject = ["state": state]
+            o["owner"] = owner
+            return ProgramStatus(o)
+        }
+        let owner: JSONObject = ["pid": 71, "name": "claude"]
+        #expect(status("done", owner).owner == .init(pid: 71, name: "claude") && status("error", owner).owner?.pid == 71)
+        #expect(status("working", owner).owner == nil && status("blocked", owner).owner == nil)
+        for bad in [nil, ["pid": 71] as JSONObject, ["name": "claude"] as JSONObject, ["pid": 71, "name": ""] as JSONObject] as [JSONObject?] {
+            #expect(status("done", bad).owner == nil)
+        }
+    }
+
     @Test func aBlockedRecordNamesItsReportAsTheServerWroteIt() {
         // Rex for Windows writes the computer's offset: the text is kept and never read as a time.
         #expect(asked("2026-12-06T03:41:07.5165894-05:00").reportedAt == "2026-12-06T03:41:07.5165894-05:00")

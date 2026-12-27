@@ -36,6 +36,9 @@ enum Messages {
     /// It left, and the connection dropped before the answer: it may have run.
     static let sentUnknown = "The connection dropped while sending. Check the pane before trying again."
 
+    /// Compose's line over a reply from a notification of which nobody knows whether it arrived.
+    static let maybeInPane = "This may already be in the pane. Check before sending."
+
     /// A long message's first part arrived and the rest was dropped or refused, its Return with it.
     static let sentPartly = "Only part of the message was sent. Check the pane before trying again."
 

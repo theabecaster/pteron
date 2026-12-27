@@ -17,6 +17,9 @@ struct ComposeDraft: Codable, Equatable, Sendable {
     /// What was shared from other apps and is part of it now, by the ids it was on disk under
     /// before (`ComposeSlot.arrive`): the drafts on disk may still name those. Nil for none.
     var joined: [UUID]?
+    /// A reply from a notification (`ReplySender`) that may stand in the pane already, or was sent
+    /// there. Compose says so. Nil for any other.
+    var maybeTyped: Bool?
 
     var isEmpty: Bool { text.isEmpty && files.isEmpty }
 }

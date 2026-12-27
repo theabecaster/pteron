@@ -21,6 +21,10 @@ final class ComposeIntake {
 
     private let store: DraftStore?
     private var loading: Task<Void, Never>?
+    /// The app has shown since its launch. Until then a notice would be seen by nobody, and one
+    /// that is due waits (`unsaid`).
+    private var shown = false
+    private var unsaid = false
     /// The drafts on disk were read, or none are kept.
     private var loaded: Bool
     /// What was handed over before that. It is added after: an item may be among those already
@@ -50,7 +54,7 @@ final class ComposeIntake {
         slots = ComposeSlots(keptIn: store?.files)
         slots.changed = { [weak self] in self?.changed() }
         slots.leaves = { [weak self] message in
-            // Where the mark couldn't be made the drafts are gone from disk: written again soon.
+            // Without a mark the drafts on disk still offer it: written again soon.
             if self?.store?.leaves(message.id, files: message.files.flatMap { [$0.id, $0.original].compactMap(\.self) } + (message.joined ?? [])) == false { self?.changed() }
         }
         slots.ended = { [weak self] id in
@@ -58,6 +62,7 @@ final class ComposeIntake {
             self.ended.append(id)
             self.changed()
         }
+        slots.opened = { [weak self] in self?.draftsChanged?() }
     }
 
     /// The items added last, newest last.
@@ -229,26 +234,105 @@ final class ComposeIntake {
         return .added
     }
 
+    // MARK: Replies from notifications
+
+    /// The replies taken, newest last, and those of them that an earlier launch took.
+    private var replies: [SavedReply] = []
+    private var earlier: [SavedReply] = []
+    /// How long a reply of an earlier launch holds back another to the same result: the longest one
+    /// may take, and then as long as in one launch (`GlanceActions.Parts`).
+    static let replyHold: TimeInterval = 40
+    /// Which drafts there are, or which of them the person has seen, changed. Set by `AppModel`.
+    var draftsChanged: (() -> Void)?
+    private var ids: Set<UUID> = []
+
+    /// The drafts of a computer that Compose hasn't opened with. Nil until the drafts were read.
+    func unopened(server: UUID) -> Set<UUID>? { loaded ? slots.unopened(server: server) : nil }
+
+    enum Held {
+        /// On disk, beside its pane's draft. `replyEnded` says what became of it.
+        case held(ComposeSlot, ComposeDraft)
+        /// It was taken before, by an earlier launch: how it ended, nil when that isn't known.
+        case taken(SavedReply.End?)
+        /// It couldn't be written.
+        case notSaved
+    }
+
+    /// Takes a reply that is to be sent without the pane on screen, and returns once it is on disk
+    /// as one that may have been typed, with its text as a draft: iOS may end the app at any moment
+    /// after. The same `id` is held once, also after a relaunch. Without this nothing may be typed.
+    func hold(_ text: String, id: UUID, answering wait: String, for key: TerminalHostPool.Key, now: Date) async -> Held {
+        read()
+        await loading?.value
+        guard loaded else { return .notSaved }
+        if let known = replies.first(where: { $0.id == id }) { return .taken(known.end) }
+        let slot = slots.slot(for: key)
+        // Nothing of the sample computer is ever written.
+        guard slot.kept || store == nil else { return .notSaved }
+        replies = (replies + [SavedReply(id: id, wait: wait, at: now)]).suffix(Self.takenLimit)
+        let message = ComposeDraft(id: id, text: text, edited: now, maybeTyped: true)
+        slot.startReply(message)
+        changed()
+        guard await flush() else {
+            replyEnded(message, .kept, in: slot)
+            return .notSaved
+        }
+        return .held(slot, message)
+    }
+
+    /// What became of a held reply. Written with the next `flush`.
+    func replyEnded(_ message: ComposeDraft, _ end: SavedReply.End, in slot: ComposeSlot) {
+        if let i = replies.firstIndex(where: { $0.id == message.id }) { replies[i].end = end }
+        slot.replyEnded(message, end)
+        changed()
+    }
+
+    /// An earlier launch may have typed a reply to the same result a moment ago.
+    func answeredEarlier(_ wait: String, now: Date) -> Bool {
+        earlier.contains { $0.wait == wait && $0.end != .kept && abs(now.timeIntervalSince($0.at)) < Self.replyHold }
+    }
+
+    /// Tells of a change to the drafts there are, not of every letter.
+    private func tellDrafts() {
+        guard slots.ids != ids else { return }
+        ids = slots.ids
+        draftsChanged?()
+    }
+
     // MARK: On disk
 
     /// Reads the drafts, once. Called whenever the app shows: a launch before the phone's first
     /// unlock can't read them, and tries again then. Once they are read it writes what a full
     /// disk refused before.
     func load() {
-        guard let store, loading == nil else { return }
+        shown = true
+        if unsaid {
+            unsaid = false
+            say(Messages.sentUnknown)
+        }
+        guard store != nil, loading == nil else { return }
         guard !loaded else {
             // Tries again as from the start, without a second notice.
             failures = min(failures, 1)
             if failures > 0 { schedule(after: .zero) }
             return
         }
+        read()
+    }
+
+    private func read() {
+        guard let store, loading == nil, !loaded else { return }
         loading = Task {
             defer { loading = nil }
             guard let read = await store.load() else { return }
             loaded = true
             received = Set(read.drafts.shared ?? [])
             taken = Array((read.drafts.taken + taken).suffix(Self.takenLimit))
+            earlier = read.drafts.replies ?? []
+            replies = earlier
             slots.restore(read.drafts.entries)
+            ids = slots.ids
+            draftsChanged?()
             let handed = early
             early = []
             // Nobody is left to take back files that don't fit.
@@ -258,7 +342,8 @@ final class ComposeIntake {
             ended += read.left
             if unsaved || read.stale { changed() }
             // The app ended while they were on their way: nobody knows whether they ran.
-            if !read.left.isEmpty { say(Messages.sentUnknown) }
+            guard !read.left.isEmpty else { return }
+            if shown { say(Messages.sentUnknown) } else { unsaid = true }
         }
     }
 
@@ -290,8 +375,10 @@ final class ComposeIntake {
         saving = nil
         unsaved = false
         number += 1
+        tellDrafts()
         let ended = self.ended, gone = slots.unneeded
-        let drafts = SavedDrafts(entries: slots.saved, taken: taken, shared: received.isEmpty ? nil : Array(received))
+        let drafts = SavedDrafts(entries: slots.saved, taken: taken, shared: received.isEmpty ? nil : Array(received),
+                                 replies: replies.isEmpty ? nil : replies)
         if await store.save(drafts, number: number, ended: ended, gone: gone) {
             self.ended.removeAll { ended.contains($0) }
             slots.removed(gone)

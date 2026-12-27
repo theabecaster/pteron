@@ -160,6 +160,8 @@ struct PushRoute: Equatable, Sendable {
     var sessionID: String
     var windowID: String?
     var blockID: String?
+    /// The pane opens with Compose: a reply that wasn't sent waits there.
+    var compose = false
 
     init(server: String, sessionID: String, windowID: String? = nil, blockID: String? = nil) {
         self.server = server

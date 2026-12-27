@@ -26,10 +26,14 @@ enum NotificationTidy {
         /// The panes whose agent waits for the person now. Nil while that is not known: the
         /// server is not connected, or its agents' states have not all been read since.
         var waiting: Set<String>?
+        /// Its drafts that the person hasn't seen in Compose. Nil until they were read.
+        var drafts: Set<UUID>?
+        /// The panes it has now. Nil while they aren't all known.
+        var panes: Set<String>?
     }
 
     /// The categories of a push about an agent's state (docs/notifications.md).
-    static let agentCategories: Set<String> = [PushAction.plain, PushAction.category, "AGENT_DONE"]
+    static let agentCategories: Set<String> = [PushAction.plain, PushAction.category, PushAction.finishedPlain, PushAction.finished]
 
     /// The identifiers to remove, in the order given:
     ///
@@ -38,6 +42,11 @@ enum NotificationTidy {
     /// - for a server that is not in the app, both kinds, but only while every server of the
     ///   app is known, since a server that has not yet said its name can't be ruled out.
     ///
+    /// A notification that says a reply waits as a draft (`PushAction.replyKept`) goes once that very
+    /// draft was opened, sent or emptied, whatever the agent does and whatever else is written there.
+    /// Where the pane is gone the draft may have gone with it, unseen: the notification stays, as it
+    /// is the last that holds the person's words.
+    ///
     /// Anything that can't be told stays: no server or pane in the payload, a server whose
     /// states are not known.
     static func stale(_ delivered: [Delivered], servers: [Server]) -> [String] {
@@ -45,11 +54,16 @@ enum NotificationTidy {
     }
 
     private static func isStale(_ n: Delivered, servers: [Server]) -> Bool {
-        guard agentCategories.contains(n.category), !PushTest.isTest(threadID: n.threadID),
+        let kept = n.category == PushAction.replyKept
+        guard kept || agentCategories.contains(n.category), !PushTest.isTest(threadID: n.threadID),
               let server = n.server, PushRoute.host(server) != nil else { return false }
         let route = PushRoute(server: server, sessionID: "")
         let from = servers.filter { route.matches(serverURL: $0.url, hostName: $0.hostName) }
         guard !from.isEmpty else { return servers.allSatisfy { $0.waiting != nil } }
+        if kept {
+            guard let id = PushAction.replyID(n.identifier), let block = n.blockID else { return false }
+            return from.allSatisfy { $0.drafts?.contains(id) == false && $0.panes?.contains(block) == true }
+        }
         guard let block = n.blockID, !block.isEmpty else { return false }
         return from.allSatisfy { $0.waiting.map { !$0.contains(block) } ?? false }
     }

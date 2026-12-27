@@ -417,8 +417,9 @@ Unless an entry says otherwise, these also work in the benchmark's `BENCH` Relea
   `-replayRate max|<bytes/s>` the pace (default: a timed file's own delays), `-replayDelay
   <seconds>` the wait before the first output of a file with no snapshot (default 1), and
   `-replayFontSize <points>` the font.
-- `-replayKeys bar|compose[:draft]`: the replay's pane takes the keyboard a second in, and with
-  `compose` opens Compose with that draft, to look at the key bar and the compose card without a
+- `-replayKeys bar|compose[:draft]|reply:<draft>`: the replay's pane takes the keyboard a second in, and with
+  `compose` opens Compose with that draft (`reply`: with a reply from a notification that may have
+  arrived, and the line over it), to look at the key bar and the compose card without a
   computer.
 - `-perfLog <name>`: measure the pane into `Documents/perf/<name>.json` (`PerfProbe`); with it,
   `-perfIdle <seconds>` and `-perfScroll <seconds>` add an idle phase and a scripted fling through

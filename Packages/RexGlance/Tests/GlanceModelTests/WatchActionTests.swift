@@ -324,4 +324,24 @@ import Testing
         state.finish(id: "a", .sent)
         #expect(state.phase == .done(.enter, .noPhone))
     }
+
+    /// A reply reaches only the result its notification showed.
+    @Test func aReplyPassesOnlyForTheVeryReportItNames() {
+        func current(_ state: String = "done", record: String = "", message: String? = "Done.", at: String? = "1") -> ActionGuard.Current {
+            ActionGuard.Current(record: record, state: state, kind: nil, message: message, at: at)
+        }
+        func target(_ state: String = "done", at: String? = "1") -> WatchAction.Target {
+            WatchAction.Target(server: "s", session: "a", block: "b", record: "",
+                               fp: ActionGuard.fingerprint(state: state, kind: nil, message: "Done."), at: at)
+        }
+        #expect(ReplyGuard.allows(target(), current: current()))
+        #expect(ReplyGuard.allows(target("error"), current: current("error")))
+        for other in [current(at: "2"), current(at: nil), current("error"), current("working"), current(record: "r"), current(message: "Done"), nil] {
+            #expect(!ReplyGuard.allows(target(), current: other))
+        }
+        // Without its report the same words said twice can't be told apart.
+        #expect(!ReplyGuard.allows(target(at: nil), current: current(at: nil)) && !ReplyGuard.allows(target(at: ""), current: current(at: "")))
+        // A question is never replied to, also when all else fits.
+        #expect(!ReplyGuard.allows(target("blocked"), current: current("blocked")))
+    }
 }

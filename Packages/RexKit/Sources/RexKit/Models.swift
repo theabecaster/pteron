@@ -291,10 +291,26 @@ public struct ProgramStatus: Equatable, Sendable {
     /// Nil for a record in any other state, so a working agent that repeats itself is still the
     /// same status and redraws nothing, and when the server gives no time.
     public var reportedAt: String?
+    /// The process that was in front when a done or error record was reported. Nil for any other
+    /// state, and when the server names none.
+    public var owner: Owner?
+
+    public struct Owner: Equatable, Sendable {
+        public var pid: Int
+        public var name: String
+
+        public init(pid: Int, name: String) {
+            self.pid = pid
+            self.name = name
+        }
+    }
 
     public init(_ o: JSONObject) {
         state = o.str("state") ?? "idle"
         reportedAt = state == "blocked" || Self.isResult(state) ? o.str("updated_at").flatMap { $0.isEmpty ? nil : $0 } : nil
+        if Self.isResult(state), let by = o.obj("owner"), let pid = by.int("pid"), let name = by.str("name"), !name.isEmpty {
+            owner = Owner(pid: pid, name: name)
+        }
         app = o.str("effective_app") ?? o.str("app")
         text = o.str("msg")
         label = o.str("title")

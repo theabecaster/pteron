@@ -21,6 +21,28 @@ struct SavedDrafts: Codable, Equatable, Sendable {
     /// The items shared from other apps that are in a draft, or were, and still in the App Group
     /// (`ComposeIntake.received`). Nil for none.
     var shared: [UUID]?
+    /// The replies taken from notifications, newest last. Nil: written before there were any.
+    var replies: [SavedReply]?
+}
+
+/// A reply taken from a finished agent's notification (`ReplySender`). It is on disk before
+/// anything goes to the computer, so a later launch knows that it may have been typed.
+struct SavedReply: Codable, Equatable, Sendable {
+    enum End: String, Codable, Sendable {
+        case sent
+        /// Nothing was typed.
+        case kept
+        /// Some of it was typed, or may have been.
+        case unsure
+    }
+
+    /// Names the tap and its text (`ReplySender.id`), and the text's draft.
+    var id: UUID
+    /// The result it answers (`GlanceActions.waitKey`).
+    var wait: String
+    var at: Date
+    /// Nil while it is under way, and for good when the app ended meanwhile.
+    var end: End?
 }
 
 /// Keeps the drafts in Application Support, so they outlive the app. An actor: the drafts are
@@ -157,16 +179,15 @@ actor DraftStore {
     /// Marks a message as sent, in the turn its first byte leaves and before it does. The one
     /// thing done on the caller's thread: it makes one small file, and a wait here would let the
     /// screen change between the check for it and the write. Where even that fails (a full
-    /// disk), the drafts file goes instead, so nothing sent is offered again, and this returns
-    /// false: the drafts that are left have to be written again.
+    /// disk) the message goes all the same and this returns false: the drafts have to be written
+    /// again without it. Should the app end before that, it is offered once more. The file stays,
+    /// as it holds the other drafts, and replies that must not be typed twice.
     nonisolated func leaves(_ id: UUID, files: [UUID] = []) -> Bool {
         let path = mark(id).path, names = Data(files.map(\.uuidString).joined(separator: "\n").utf8)
         if FileManager.default.createFile(atPath: path, contents: names) { return true }
         // The first message ever sent: no folder yet.
         try? Self.make(folder)
-        if FileManager.default.createFile(atPath: path, contents: names) { return true }
-        try? FileManager.default.removeItem(at: file)
-        return false
+        return FileManager.default.createFile(atPath: path, contents: names)
     }
 
     private static func copies(in entries: [SavedDrafts.Entry]) -> Set<UUID> { Set(entries.flatMap(\.drafts).flatMap(\.files).map(\.id)) }

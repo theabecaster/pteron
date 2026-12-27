@@ -704,6 +704,39 @@ enum NotificationCopy {
     /// The same, and another action answered this wait a moment ago, so nothing was typed.
     static let actionAnswered = "Already answered a moment ago. Open \(Brand.appName) if it's still waiting."
 
+    /// A reply to a finished agent that wasn't sent, and why. The text is a draft in the pane. It is
+    /// here too, as the draft goes with its session.
+    static func replyKept(_ why: ReplySender.Kept, text: String) -> String {
+        let draft = "Your reply is a draft in its pane: “\(text)”"
+        return switch why {
+        case .movedOn: "Not sent: the agent has moved on. \(draft)"
+        // The pane may be closed, and its draft with it.
+        case .gone: "Not sent: the agent is gone. Your reply: “\(text)”"
+        case .unreachable: "Not sent: the computer couldn't be reached. \(draft)"
+        case .unsure: "Not sent: couldn't check that the agent is still there. \(draft)"
+        case .noPrompt: "Not sent: couldn't find where this agent takes a message. \(draft)"
+        case .written: "Not sent: something else is already typed in the pane. \(draft)"
+        case .command: "Not sent: the agent would take it as a command or a mention. \(draft)"
+        case .answered: "Not sent: the agent just got another message. \(draft)"
+        case .tooLong: "Not sent: it's too long for a notification. \(draft)"
+        }
+    }
+    /// The same, without a draft: this notification is all that holds the text.
+    static func replyLost(_ text: String) -> String { "Not sent. Your reply: “\(text)”" }
+    static let replyEmpty = "Not sent: the reply was empty."
+    /// The text arrived, and Return was held back.
+    static func replyTyped(_ text: String) -> String {
+        "Your reply was typed but not sent. Check the pane. A copy is a draft there: “\(text)”"
+    }
+    /// It left, and nobody knows whether it arrived.
+    static func replyUnknown(_ text: String) -> String {
+        "Your reply may not have been sent. Check the pane before sending it again. A copy is a draft there: “\(text)”"
+    }
+    /// The app ended before any of this was known, maybe before there was a draft.
+    static func replyCutOff(_ text: String) -> String {
+        "Your reply may not have been sent. Check the pane before sending it again. Your reply: “\(text)”"
+    }
+
     struct Confirm: Equatable, Sendable {
         var title: String
         var message: String

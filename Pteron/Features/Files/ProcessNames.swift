@@ -33,6 +33,14 @@ enum ProcessNames {
         return fg.str("name") ?? ""
     }
 
+    /// The program whose folder holds its versions, for a path that ends in one:
+    /// `.local/share/claude/versions/2.1.329` is claude.
+    static func versioned(_ path: String) -> String? {
+        let parts = path.split(separator: "/")
+        guard parts.count >= 3, parts[parts.count - 2] == "versions", parts[parts.count - 1].first?.isNumber == true else { return nil }
+        return String(parts[parts.count - 3])
+    }
+
     /// A script's file name, except for a generic entry point (`index.js`, `cli.js`, `main.js`,
     /// Python's `__main__.py` for `python -m`), which is named by the package that holds it:
     /// `cursor-agent/versions/<v>/index.js` is cursor-agent, `@anthropic-ai/claude-code/cli.js` is

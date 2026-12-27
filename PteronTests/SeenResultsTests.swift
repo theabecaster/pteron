@@ -602,6 +602,25 @@ import Testing
         #expect(await second.dots() == ["b1"])
     }
 
+    /// A reply from a notification, in a launch the system made for it: nothing was read, and the
+    /// app may end right after.
+    @Test func aResultAnsweredInTheBackgroundIsSeenByTheNextLaunch() async throws {
+        let url = file()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let first = try Rig(store: SeenResultsStore(file: url), results: ["b1": ("done", "1")])
+        #expect(await loaded(first))
+        await first.results.flush()
+
+        let background = try Rig(store: SeenResultsStore(file: url), unread: ["b1"])
+        await background.results.answered(ResultRef(record: "", at: "2"), in: .init(server: Rig.id, block: "b1"))
+
+        for (at, dots) in [("2", []), ("3", ["b1"])] as [(String, Set<String>)] {
+            let next = try Rig(store: SeenResultsStore(file: url), results: ["b1": ("done", at)])
+            #expect(await loaded(next))
+            #expect(await Set(next.dots()) == dots, "\(at)")
+        }
+    }
+
     /// An agent that says its result again every few seconds, once it was seen, doesn't write the
     /// file each time; what a person sees still does, soon.
     @Test func aRepeatedResultDoesNotWriteTheFileEachTime() async throws {

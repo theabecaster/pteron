@@ -74,8 +74,9 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   write), `AgentReport` (what an agent's row showed, which its swipe's Enter and Interrupt are
   held to), `SeenResults` (which finished agents the person has looked at; docs/architecture.md,
   Results seen), `NextAgent` (where Next Agent goes; docs/goto.md), `CloseUndo` (which close the Undo notice may bring back; docs/goto.md), `NotificationActions` (the same two on a question's notification, through
-  `GlanceActions`), `ReturnRead` (whether a return to the front reads a
-  computer again; docs/architecture.md, Return to the front), `ScenePhases` (what each scene phase asks; servers
+  `GlanceActions`, and Reply on a finished one's), `ReplySender` (a reply's one fate: a draft on disk, then
+  `GlanceActions.reply`), `PaneLook` (what a reply is checked against), `AgentPrompt` (an agent's own message field on its screen),
+  `ReturnRead` (whether a return to the front reads a computer again; docs/architecture.md, Return to the front), `ScenePhases` (what each scene phase asks; servers
   start at the first one that shows the app), `CloseNext` (what shows when the tab on screen
   closes; docs/architecture.md), `ScreenAwake` (the one owner of the idle timer;
   docs/architecture.md, Keeping the screen on), `SampleComputer` (the sample computer's id, name and pairing
