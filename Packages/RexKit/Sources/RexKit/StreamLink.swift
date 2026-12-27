@@ -180,7 +180,7 @@ extension RexControl: StreamLink {
 
 @MainActor
 final class URLSessionStreamSocket: StreamSocket {
-    private let task: URLSessionWebSocketTask
+    let task: URLSessionWebSocketTask
 
     init(_ task: URLSessionWebSocketTask) { self.task = task }
 
