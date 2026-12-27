@@ -1,0 +1,204 @@
+{
+ "about": "What the app and Beacon say to each other about agents' answers (Relay/README.md, step 12). The app's code made the first part and Beacon's the second; the tests of both check both. The code and the key are for these tests only.",
+ "app": {
+  "code": "80118558142b0a3d7958e7f1d98dda5293095a838b53a2282e48850acf667d24",
+  "phone_key": "8PHy8/T19vf4+fr7/P3+/+Dh4uPk5ebn6Onq6+zt7u8=",
+  "device": "abcd1234",
+  "helper": "relay-1",
+  "requester": "app-client-1",
+  "allow": {
+   "allow": [
+    "answers"
+   ],
+   "key": "84WE7uq7ZlmWE4KUtSYgwYGf0vAVtBfoZSys/Bz9cqs=",
+   "seal": "mxpAS58sooMc59VBdWqzTBRaexyAhiKnSVWxwC1OVPY="
+  },
+  "asks": [
+   {
+    "args": {
+     "at": "2026-12-27T10:00:00.5Z",
+     "block": "block:1",
+     "record": "",
+     "session": "session:1",
+     "signature": "Ow2gygigp7jgVRXV2Q4VrgIm8CXyf1xoIjku6F+a/vF+JLsj/wHIfmA6KFzaWtpWP3GeUhmiymqTYJV/jBDbAg=="
+    },
+    "signed": "rexduo-agents-answer-v1\nrelay-1\napp-client-1\nsession:1\nblock:1\nroot\n2026-12-27T10:00:00.5Z"
+   },
+   {
+    "args": {
+     "at": "2026-12-27T05:00:00.5165894-05:00",
+     "block": "block:1",
+     "record": "claude",
+     "session": "session:1",
+     "signature": "+EwN0N4fuk3rst0W2q4mhyjkzt+sSOS8eHf5+1FO6o0THTYlv6WYfbnNwpG/t7/acLsgSTem74NsMZ5u5iudAw=="
+    },
+    "signed": "rexduo-agents-answer-v1\nrelay-1\napp-client-1\nsession:1\nblock:1\nid:claude\n2026-12-27T05:00:00.5165894-05:00"
+   },
+   {
+    "args": {
+     "at": "2026-12-27T10:00:00Z",
+     "block": "block:1",
+     "record": "root",
+     "session": "session:1",
+     "signature": "N+44EcJk85wbiekQjIM8BgeEQA+n09K9gT99ALFQPczXeP+v9lhFWYKg1WqfPLbuDe3CJOEpvZxTII+UHWrkDA=="
+    },
+    "signed": "rexduo-agents-answer-v1\nrelay-1\napp-client-1\nsession:1\nblock:1\nid:root\n2026-12-27T10:00:00Z"
+   },
+   {
+    "args": {
+     "at": "2026-12-27T10:00:00Z",
+     "block": "block:1",
+     "record": "agent/é 漢",
+     "session": "session:1",
+     "signature": "6ZEcINmeZ17J9nTib14Ny1XdElRt3lz9aXctfitSh62jmh1ljXTSw2uOZ+PQ5vJpZ9WGMln6O2SvoQXCfL1NDw=="
+    },
+    "signed": "rexduo-agents-answer-v1\nrelay-1\napp-client-1\nsession:1\nblock:1\nid:agent/é 漢\n2026-12-27T10:00:00Z"
+   }
+  ]
+ },
+ "beacon": {
+  "answers": {
+   "macos": [
+    "claude",
+    "codex",
+    "pi"
+   ],
+   "linux": [
+    "claude",
+    "codex",
+    "pi",
+    "qwen-code"
+   ],
+   "windows": [
+    "claude",
+    "pi"
+   ]
+  },
+  "status": {
+   "a phone it doesn't know": {
+    "registered": false,
+    "paused": false
+   },
+   "not allowed": {
+    "registered": true,
+    "paused": false,
+    "agents": {
+     "allowed": [],
+     "answers": [
+      "claude",
+      "codex",
+      "pi"
+     ]
+    }
+   },
+   "allowed": {
+    "registered": true,
+    "paused": false,
+    "agents": {
+     "allowed": [
+      "answers"
+     ],
+     "answers": [
+      "claude",
+      "codex",
+      "pi"
+     ]
+    }
+   },
+   "allowed, notifications off": {
+    "registered": true,
+    "paused": true,
+    "agents": {
+     "allowed": [
+      "answers"
+     ],
+     "answers": [
+      "claude",
+      "codex",
+      "pi"
+     ]
+    }
+   }
+  },
+  "allowed": {
+   "allowed": [
+    "answers"
+   ]
+  },
+  "revoked": {
+   "allowed": []
+  },
+  "answer": {
+   "written": "## Done\r\n\n- \u001b[1mTwo\u001b[0m tests\n\t`a == b` é 漢 👩‍👧",
+   "reply": {
+    "text": "## Done\n\n- [1mTwo[0m tests\n\t`a == b` é 漢 👩‍👧",
+    "cut": false
+   }
+  },
+  "long": {
+   "unit": "é",
+   "written": 40000,
+   "sent": 32768
+  },
+  "refusals": {
+   "allow_agents": [
+    {
+     "code": "bad_request",
+     "message": "key must be the base64 of 32 bytes"
+    },
+    {
+     "code": "not_registered",
+     "message": "Only an iPhone registered with this Pteron Beacon can ask that."
+    },
+    {
+     "code": "not_allowed",
+     "message": "The code from this computer didn't match, or it is too old. Try again."
+    },
+    {
+     "code": "not_available",
+     "message": "This isn't available for this computer."
+    },
+    {
+     "code": "not_saved",
+     "message": "Pteron Beacon couldn't save that. Try again."
+    }
+   ],
+   "revoke_agents": [
+    {
+     "code": "not_registered",
+     "message": "Only an iPhone registered with this Pteron Beacon can ask that."
+    },
+    {
+     "code": "not_saved",
+     "message": "Pteron Beacon couldn't save that. Try again."
+    }
+   ],
+   "last_answer": [
+    {
+     "code": "bad_request",
+     "message": "An argument is missing or wrong."
+    },
+    {
+     "code": "not_registered",
+     "message": "Only an iPhone registered with this Pteron Beacon can ask that."
+    },
+    {
+     "code": "not_allowed",
+     "message": "This iPhone isn't allowed to read answers on this computer."
+    },
+    {
+     "code": "not_supported",
+     "message": "Pteron Beacon can't read this agent's answers."
+    },
+    {
+     "code": "not_available",
+     "message": "The answer can't be read. Open the pane to see it."
+    },
+    {
+     "code": "busy",
+     "message": "Another answer is being read. Try again."
+    }
+   ]
+  }
+ }
+}

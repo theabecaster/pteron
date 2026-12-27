@@ -138,6 +138,11 @@ pub mod testing {
             Phone(Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap())
         }
 
+        /// The one whose private key the app keeps as `raw`.
+        pub fn kept(raw: &[u8]) -> Phone {
+            Phone(Ed25519KeyPair::from_seed_unchecked(raw).unwrap())
+        }
+
         pub fn key(&self) -> String {
             base64(self.0.public_key().as_ref())
         }
