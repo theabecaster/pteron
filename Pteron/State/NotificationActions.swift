@@ -36,7 +36,7 @@ enum PushAction {
     /// The wait a push names, on the server it came from. Nil when the payload names no wait
     /// (no session, pane, record or fingerprint), when its server is not one of the app's,
     /// and when its address fits more than one of them: an action never guesses where to type.
-    /// `at`, the report the push is about, is optional: Beacon sends none so far.
+    /// `at`, the report the push is about, is optional: a Beacon before 0.10.0 sends none.
     static func target(_ info: [String: String], servers: [Server]) -> WatchAction.Target? {
         func text(_ key: String) -> String? { info[key].flatMap { $0.isEmpty ? nil : $0 } }
         guard let address = text("server"), let session = text("session_id"), let block = text("block_id"),

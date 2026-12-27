@@ -834,8 +834,8 @@ is no setting, prompt, sound or haptic for them.
 - **The same words asked again.** The fingerprint is the same for both questions. The app
   refuses an old one when the push names its report in `at`, the record's `updated_at` as Rex
   wrote it ([glance.md](glance.md), Actions from the wrist). The gateway takes `at` as an
-  optional field (Gateway/README.md), and no Beacon sends it yet. Until one does, a
-  notification is checked by the words alone: one that outlived its question, because the next
+  optional field (Gateway/README.md), and Beacon sends it from 0.10.0. A push from an older
+  Beacon is checked by the words alone: one that outlived its question, because the next
   one's push was held or didn't arrive, can still answer the same words asked again.
 - **What a tap does** (`NotificationActions`, `State/NotificationActions.swift`).
   `NotificationDelegate` hands it the response, and tells iOS the response was handled only once

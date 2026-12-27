@@ -394,9 +394,9 @@ phone:  WCSessionLink ─▶ GlanceBridge ─▶ GlanceActions: read the status 
   the app has been open. Agents seldom do it: in a Beacon log of 848 reports of a waiting
   Claude Code, one repeated the one before it.
 - **What can still go wrong:**
-  - An action without `at` is checked by the words alone, as before 1.0.1: from an older watch
-    app, from every push so far ([notifications.md](notifications.md)), or for a server that
-    gives no `updated_at`.
+  - An action without `at` is checked by the words alone, as before 1.0.2: from an older watch
+    app, from a push of a Beacon before 0.10.0 ([notifications.md](notifications.md)), or for a
+    server that gives no `updated_at`.
   - Rex has no write that depends on the status. A question that changes between the read and
     the write is seen only on the server's own connection, when the event reaches the phone
     before the text leaves; the text is dropped then, as `changed`.
