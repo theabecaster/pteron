@@ -272,7 +272,7 @@ import Testing
         #expect(model[client.upperBound...].prefix(400).contains("PushIdentity.previewLabel("))
         // The root view of a launch made in the background starts no server either.
         let app = try #require(try Self.sources(["Pteron/App/PteronApp.swift"]).first).text
-        #expect(app.contains("if ScenePhases.appearedCounts(inBackground: UIApplication.shared.applicationState == .background) {\n                            model.sceneVisible()"))
+        #expect(app.contains("if ScenePhases.appearedCounts(inBackground: UIApplication.shared.applicationState == .background) {\n                        model.sceneVisible()"))
         #expect(app.components(separatedBy: "model.sceneVisible()").count == 3)
         // Nor does it write a snapshot: nothing new is known.
         let watcher = try #require(try Self.sources(["Pteron/Features/Board/GlanceWatcher.swift"]).first).text
