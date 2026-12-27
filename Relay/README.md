@@ -1221,7 +1221,8 @@ every push. It has no `session_id`, `window_id` or `block_id`, and no collapse i
   "window_id": "window:<uuid>",
   "block_id": "block:<uuid>",
   "record": "claude",
-  "fp": "d110a7daf17e741b"
+  "fp": "d110a7daf17e741b",
+  "at": "2026-12-26T10:00:00.123456Z"
 }
 ```
 
@@ -1239,19 +1240,40 @@ every push. It has no `session_id`, `window_id` or `block_id`, and no collapse i
   value apart from an empty one. The app makes the same from the record it reads before it
   types (`ActionGuard.fingerprint`), and types only when the two are equal;
   `fixtures/fingerprints.json` holds the cases both are tested against.
-- Only a question carries the two, with the category `AGENT_BLOCKED_ACT`, and only when it
+- `at` (from 0.10.0) names the newest report of that wait: the record's `updated_at`, the time
+  Rex took the report, as Rex wrote it. The fingerprint is the same when an agent asks the same
+  words again; `at` is not, so an old notification can't answer the newer question. It is text
+  to compare, never read as a time.
+  - An older Rex gives no `updated_at`: the question goes without `at` and keeps its actions,
+    checked by its words alone. One that is there but not in the form the gateway takes
+    (`policy::is_report_time`, the rule of `Gateway/src/validate.ts`) can't be sent as it is, so
+    that question goes as `AGENT_BLOCKED`, without actions.
+  - An agent may report the same wait again. A question that has not left yet (its names are
+    being looked up, the debounce window, a desk, a retry) takes over the time of each such
+    report (`PushPolicy::retell`, `Holds::retold`). It never takes the time of a new wait with
+    the same words: `PushPolicy` counts the waits. A question of `parked.json` is counted anew
+    at a restart, before anything asked since. If the first report of its record then has its
+    words and its fingerprint, that is taken for the same wait.
+  - A report that comes after the push left sends nothing, since a second push would be noise.
+    The notification then names an earlier report than the pane shows, and the app refuses a
+    tap on it as changed, though it is the same wait: open the pane to answer.
+  - It is never logged, in a dry run either.
+- Only a question carries the three, with the category `AGENT_BLOCKED_ACT`, and only when it
   can name its wait: the record's state is exactly `blocked`, and its id is not empty, at
   most 128 bytes and written as an identifier (ASCII letters, digits and `. _ : -`). The id
   is the reporting program's own and goes into the push as it is, so one that could be text
   is not sent; `fp` is a hash. Beside its title and body a push carries none of the
   record's words. Any other question is `AGENT_BLOCKED` with
-  no `record` and no `fp`, as every question was before 0.6.0, and the app shows no action
+  no `record`, `fp` or `at`, as every question was before 0.6.0, and the app shows no action
   on it. A question held at a desk, or sent at the end of the debounce window, goes with its
   own wait; one that 0.5.0 parked has none.
-- A gateway from before these fields refuses such a question whole (`400`). Beacon then
-  sends it once more as `AGENT_BLOCKED` without `record` and `fp`, so the phone still gets
-  the question, with no actions. It says so in its log once per run. That is the only case
-  in which a push is sent twice; any other answer stands, and so does the second request's.
+- A gateway refuses a push with a field it doesn't know (`400`). Beacon then sends the question
+  once more without `at`, which keeps the actions but leaves it checked by its words alone. If
+  that is refused too, or there was no `at`, it goes once more as `AGENT_BLOCKED` without
+  `record` and `fp`, so the phone still gets the question, with no actions. Each of the two is
+  said in the log once per run. So one send is at most three requests, one after the other,
+  and this is the only case in which a push is sent again at once; any other answer stands, and
+  so does the last request's.
 - The payload is at most 4096 bytes, Apple's limit. The title is cut to 120 characters and
   the body to 1000; a body that would still take the payload over the limit (wide
   characters, or ones JSON escapes) is cut further, and no other field is.
@@ -1727,8 +1749,8 @@ shows the server.
 
 - **Only while the agent waits.** It is dropped as any held question is, is replaced by a newer
   question of its pane, and is dropped an hour after it was asked. Right before it goes, Beacon
-  reads its pane and compares record and fingerprint: only that very question goes, and without
-  an answer from Rex it stays held.
+  reads its pane and compares record and fingerprint: only that very question goes, with the
+  report the pane shows now (`at`), and without an answer from Rex it stays held.
 - **The wait is the phone's**, not the question's (`Holds::failed`): 15 s after the first
   failure, doubled each time up to 5 minutes, each up to half as long again at random, or what
   `Retry-After` asks (and up to half as long again). One question is tried when it is over; if that fails the

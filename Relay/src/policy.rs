@@ -27,13 +27,22 @@ pub struct StatusReport {
     /// It is made from the record's `state`, `kind` and `msg` as Rex gave them, not from the
     /// trimmed fields above, because that is what the app compares it with.
     pub fp: Option<String>,
+    /// The time Rex took this report (`updated_at`), as Rex wrote it, for a record that has a
+    /// fingerprint. None when an older Rex gives none, and empty when what it gives is not of
+    /// the form the gateway passes on (`is_report_time`): such a report can't be named.
+    pub at: Option<String>,
 }
 
 /// The `app` of the status record `setup.sh` writes.
 pub const SETUP_APP: &str = "rexduo-setup";
 
 impl StatusReport {
-    /// Parses `{id, record: {state, kind, app, effective_app, title, msg}}`.
+    /// What a question shows of the report: its message, or its title without one.
+    pub fn words(&self) -> &str {
+        self.msg.as_deref().or(self.title.as_deref()).unwrap_or("")
+    }
+
+    /// Parses `{id, record: {state, kind, app, effective_app, title, msg, updated_at}}`.
     pub fn from_event(e: &Value) -> Option<Self> {
         let rec = e.obj("record")?;
         // The helper's own installer reports its steps as a program status, for Rex's sidebar
@@ -45,6 +54,10 @@ impl StatusReport {
         Some(StatusReport {
             record_id: e.str("id").or_else(|| rec.str("id")).unwrap_or("").to_string(),
             fp: (raw_state == "blocked").then(|| fingerprint(raw_state, rec.str("kind"), rec.str("msg"))),
+            at: rec
+                .get("updated_at")
+                .filter(|t| raw_state == "blocked" && !t.is_null())
+                .map(|t| t.as_str().filter(|t| is_report_time(t)).unwrap_or("").into()),
             state: rec.text("state")?,
             kind: rec.text("kind"),
             app: rec.text("effective_app").or_else(|| rec.text("app")),
@@ -74,6 +87,27 @@ pub fn fingerprint(state: &str, kind: Option<&str>, message: Option<&str>) -> St
         add(&[0xff]);
     }
     format!("{hash:016x}")
+}
+
+/// Whether `text` is a report's time as the gateway passes one on (`at` in
+/// Gateway/src/validate.ts): `2026-12-26T10:00:00`, then up to nine digits of a second's
+/// fraction, then `Z` or an offset like `-05:00`. Only the form counts, as there: the time is a
+/// name for the report, compared as text by the app and read by nobody.
+pub fn is_report_time(text: &str) -> bool {
+    fn like<'a>(t: &'a [u8], form: &[u8]) -> Option<&'a [u8]> {
+        let (head, rest) = t.split_at_checked(form.len())?;
+        let fits = head.iter().zip(form).all(|(b, f)| if *f == b'0' { b.is_ascii_digit() } else { b == f });
+        fits.then_some(rest)
+    }
+    let Some(mut rest) = like(text.as_bytes(), b"0000-00-00T00:00:00") else { return false };
+    if let Some(fraction) = rest.strip_prefix(b".") {
+        let digits = fraction.iter().take_while(|b| b.is_ascii_digit()).count();
+        if !(1..=9).contains(&digits) {
+            return false;
+        }
+        rest = &fraction[digits..];
+    }
+    rest == b"Z" || [&b"+00:00"[..], b"-00:00"].iter().any(|form| like(rest, form).is_some_and(<[u8]>::is_empty))
 }
 
 /// What the relay reacts to, already reduced from Rex events.
@@ -119,9 +153,39 @@ pub struct PushIntent {
     /// id so the app can answer it. A question parked by an earlier version has none.
     #[serde(default)]
     pub fp: Option<String>,
+    /// The time of the newest report of this question (`StatusReport::at`), which goes into
+    /// its push too. A question reported again keeps its place and takes the new time.
+    #[serde(default)]
+    pub at: Option<String>,
+    /// Which wait this is, as `PushPolicy` counts them, or 0 for a push that is about
+    /// none. One read back after a restart is counted anew (`PushPolicy::restore`). It tells the same words asked again from a repeated report.
+    #[serde(skip)]
+    pub wait: u64,
 }
 
 impl PushIntent {
+    /// The same of a question's push as `StatusReport::words` of its report.
+    pub fn words(&self) -> &str {
+        self.text.as_deref().or(self.headline.as_deref()).unwrap_or("")
+    }
+
+    /// Whether both are the same question: equal in all but which report of it they name, and
+    /// of one wait, as far as both can say which. The same words asked again are another.
+    pub fn same(&self, other: &PushIntent) -> bool {
+        // Named one by one, so that a field added later has to be decided on here.
+        let PushIntent { category, block, state, record_id, blocked_kind, agent, headline, text, fp, at: _, wait } = self;
+        *category == other.category
+            && *block == other.block
+            && *state == other.state
+            && *record_id == other.record_id
+            && *blocked_kind == other.blocked_kind
+            && *agent == other.agent
+            && *headline == other.headline
+            && *text == other.text
+            && *fp == other.fp
+            && (*wait == other.wait || *wait == 0 || other.wait == 0)
+    }
+
     pub fn new(category: PushCategory, block: BlockRef) -> Self {
         PushIntent {
             category,
@@ -133,6 +197,8 @@ impl PushIntent {
             headline: None,
             text: None,
             fp: None,
+            at: None,
+            wait: 0,
         }
     }
 }
@@ -144,6 +210,22 @@ pub enum Decision {
     /// Suppressed for now; call `due` at this time, which may release a trailing push.
     Deferred(f64),
     Drop(&'static str),
+}
+
+/// The newest report of a waiting record.
+struct Asked {
+    wait: u64,
+    /// The words it shows (`StatusReport::words`). The fingerprint knows no title.
+    words: String,
+    fp: Option<String>,
+    at: Option<String>,
+}
+
+impl Asked {
+    /// Whether the question `i` is about this wait.
+    fn is(&self, i: &PushIntent) -> bool {
+        i.fp.is_some() && self.fp == i.fp && (i.wait == 0 || i.wait == self.wait)
+    }
 }
 
 struct Pending {
@@ -161,6 +243,8 @@ pub struct PushPolicy {
     pub debounce: f64,
     last_state: HashMap<String, String>, // record key -> state
     last_msg: HashMap<String, String>,   // record key -> blocked text
+    asked: HashMap<String, Asked>,       // record key -> its wait, while blocked
+    waits: u64,                          // how many waits there were so far
     last_push: HashMap<String, f64>,     // block key + category/state -> time
     pending: HashMap<String, Pending>,   // block key -> trailing blocked push
 }
@@ -179,6 +263,8 @@ impl PushPolicy {
             debounce,
             last_state: HashMap::new(),
             last_msg: HashMap::new(),
+            asked: HashMap::new(),
+            waits: 0,
             last_push: HashMap::new(),
             pending: HashMap::new(),
         }
@@ -215,6 +301,7 @@ impl PushPolicy {
                 let prefix = format!("{bkey}|");
                 self.last_state.retain(|k, _| !k.starts_with(&prefix));
                 self.last_msg.retain(|k, _| !k.starts_with(&prefix));
+                self.asked.retain(|k, _| !k.starts_with(&prefix));
                 self.last_push.retain(|k, _| !k.starts_with(&prefix));
                 self.pending.remove(&bkey);
                 Decision::Drop("block closed")
@@ -229,9 +316,7 @@ impl PushPolicy {
 
         match rep.state.as_str() {
             "blocked" => {
-                let text = rep.msg.clone().or_else(|| rep.title.clone()).unwrap_or_default();
-                let prev_text = self.last_msg.insert(rkey.clone(), text.clone());
-                if prev.as_deref() == Some("blocked") && prev_text.as_deref() == Some(text.as_str()) {
+                if self.asks(&rkey, &rep) && prev.as_deref() == Some("blocked") {
                     return Decision::Drop("repeat report");
                 }
                 let intent = PushIntent {
@@ -244,6 +329,8 @@ impl PushPolicy {
                     headline: rep.title,
                     text: rep.msg,
                     fp: rep.fp,
+                    at: rep.at,
+                    wait: self.asked.get(&rkey).map_or(0, |a| a.wait),
                 };
                 let pkey = format!("{bkey}|blocked");
                 if let Some(&t) = self.last_push.get(&pkey) {
@@ -259,7 +346,7 @@ impl PushPolicy {
             }
             "done" | "error" => {
                 self.cancel_pending(&rkey, &bkey);
-                self.last_msg.remove(&rkey);
+                self.waits_no_more(&rkey);
                 if prev.as_deref() == Some(rep.state.as_str()) {
                     return Decision::Drop("repeat report");
                 }
@@ -280,22 +367,88 @@ impl PushPolicy {
                     headline: rep.title,
                     text: rep.msg,
                     fp: None,
+                    at: None,
+                    wait: 0,
                 })
             }
             _ => {
                 // idle, working, unknown
                 self.cancel_pending(&rkey, &bkey);
-                self.last_msg.remove(&rkey);
+                self.waits_no_more(&rkey);
                 Decision::Drop("not notable")
             }
+        }
+    }
+
+    /// Takes over what a blocked record says. Returns whether its words are the ones it
+    /// waited with already. A report that also has the same fingerprint is the same wait told
+    /// again, and so is the first one of a record after a restart when it has the words and the
+    /// fingerprint of the question restored for it; any other begins a new one.
+    fn asks(&mut self, rkey: &str, rep: &StatusReport) -> bool {
+        let words = rep.words().to_string();
+        let same_words = self.last_msg.insert(rkey.into(), words.clone()).as_ref() == Some(&words);
+        match self.asked.get_mut(rkey).filter(|a| a.words == words && a.fp == rep.fp) {
+            Some(asked) => asked.at = rep.at.clone(),
+            None => {
+                self.waits += 1;
+                self.asked.insert(rkey.into(), Asked { wait: self.waits, words, fp: rep.fp.clone(), at: rep.at.clone() });
+            }
+        }
+        same_words
+    }
+
+    /// Counts the waits of the questions held before a restart, given in the order they were
+    /// asked, so that whatever is asked from now on comes after them. Copies of one question for
+    /// several phones are one wait. Nothing is known of their records' states by this.
+    pub fn restore<'a>(&mut self, held: impl Iterator<Item = &'a mut PushIntent>) {
+        for i in held {
+            let key = record_key(&i.block, i.record_id.as_deref().unwrap_or(""));
+            i.wait = match self.asked.get(&key).filter(|a| a.fp == i.fp && a.words == i.words()) {
+                Some(a) => a.wait,
+                None => {
+                    self.waits += 1;
+                    self.asked.insert(key, Asked { wait: self.waits, words: i.words().into(), fp: i.fp.clone(), at: i.at.clone() });
+                    self.waits
+                }
+            };
+        }
+    }
+
+    fn waits_no_more(&mut self, rkey: &str) {
+        self.last_msg.remove(rkey);
+        self.asked.remove(rkey);
+    }
+
+    /// Gives a question the time of the newest report of its wait. One whose wait is over
+    /// keeps the time it has, so that it can't be taken for the same words asked again. One
+    /// that can't say which wait it is (`PushIntent::wait`) is taken for this one from now on.
+    pub fn retell(&self, i: &mut PushIntent) {
+        let key = record_key(&i.block, i.record_id.as_deref().unwrap_or(""));
+        if let Some(a) = self.asked.get(&key).filter(|a| a.is(i)) {
+            i.at = a.at.clone();
+            i.wait = a.wait;
+        }
+    }
+
+    /// The pane of the question `i` was read, and it waits with it in the report `at`: the
+    /// newest one of its wait, unless the record has begun another since.
+    pub fn reread(&mut self, i: &mut PushIntent, at: Option<&str>) {
+        let key = record_key(&i.block, i.record_id.as_deref().unwrap_or(""));
+        match self.asked.get_mut(&key) {
+            Some(a) if a.is(i) => {
+                a.at = at.map(Into::into);
+                i.at = a.at.clone();
+                i.wait = a.wait;
+            }
+            Some(_) => {}
+            None => i.at = at.map(Into::into),
         }
     }
 
     /// Whether the agent still waits with the question `i` is about, as its last report said.
     pub fn waits(&self, i: &PushIntent) -> bool {
         let key = record_key(&i.block, i.record_id.as_deref().unwrap_or(""));
-        let text = i.text.as_deref().or(i.headline.as_deref()).unwrap_or("");
-        self.last_state.get(&key).map(String::as_str) == Some("blocked") && self.last_msg.get(&key).map(String::as_str) == Some(text)
+        self.last_state.get(&key).map(String::as_str) == Some("blocked") && self.last_msg.get(&key).map(String::as_str) == Some(i.words())
     }
 
     /// Whether this record has reported anything since Beacon started.
@@ -308,10 +461,10 @@ impl PushPolicy {
         let rkey = record_key(r, &rep.record_id);
         self.last_state.insert(rkey.clone(), rep.state.clone());
         if rep.state == "blocked" {
-            self.last_msg.insert(rkey, rep.msg.clone().or_else(|| rep.title.clone()).unwrap_or_default());
+            self.asks(&rkey, rep);
         } else {
             self.cancel_pending(&rkey, &block_key(r));
-            self.last_msg.remove(&rkey);
+            self.waits_no_more(&rkey);
         }
     }
 
@@ -319,7 +472,7 @@ impl PushPolicy {
     pub fn keep_records(&mut self, r: &BlockRef, there: &[&str]) {
         let prefix = format!("{}|", block_key(r));
         let gone: Vec<String> =
-            self.last_state.keys().filter(|k| k.strip_prefix(&prefix).is_some_and(|id| !there.contains(&id))).cloned().collect();
+            self.last_state.keys().chain(self.asked.keys()).filter(|k| k.strip_prefix(&prefix).is_some_and(|id| !there.contains(&id))).cloned().collect();
         for key in gone {
             self.forget_record(&key);
         }
@@ -338,6 +491,7 @@ impl PushPolicy {
         }
         moved(&mut self.last_state, old, new);
         moved(&mut self.last_msg, old, new);
+        moved(&mut self.asked, old, new);
         moved(&mut self.last_push, old, new);
         moved(&mut self.pending, old, new);
         for p in self.pending.values_mut().filter(|p| p.intent.block.server == old) {
@@ -369,7 +523,7 @@ impl PushPolicy {
 
     fn forget_record(&mut self, rkey: &str) {
         self.last_state.remove(rkey);
-        self.last_msg.remove(rkey);
+        self.waits_no_more(rkey);
         self.pending.retain(|_, p| p.record_key != rkey);
     }
 }
@@ -430,6 +584,7 @@ mod tests {
                 title: None,
                 msg: msg.map(Into::into),
                 fp: (state == "blocked").then(|| fingerprint(state, Some("question"), msg)),
+                at: None,
             },
         )
     }
@@ -661,12 +816,142 @@ mod tests {
         assert_eq!(r.kind.as_deref(), Some("permission"));
         assert_eq!(r.msg.as_deref(), Some("Allow?"));
         assert!(StatusReport::from_event(&json!({"id": ""})).is_none());
-        // Rex for Windows writes the time with the computer's offset instead of `Z`. The time
-        // is not read: the record is the same report.
+        assert_eq!(r.at.as_deref(), Some("2026-11-16T00:00:00Z"));
+        // Rex for Windows writes the time with the computer's offset instead of `Z`. It is
+        // taken as it is, and is no part of the fingerprint.
         let windows = json!({"id": "", "reason": "report",
                              "record": {"state": "blocked", "kind": "permission", "app": "claude",
                                         "effective_app": "claude", "msg": "Allow?", "updated_at": "2026-12-06T03:41:07.5165894-05:00"}});
         let w = StatusReport::from_event(&windows).unwrap();
+        assert_eq!(w.at.as_deref(), Some("2026-12-06T03:41:07.5165894-05:00"));
         assert_eq!((w.state, w.kind, w.msg, w.fp), (r.state, r.kind, r.msg, r.fp));
+    }
+
+    #[test]
+    fn a_reports_time_is_taken_only_in_the_gateways_form() {
+        let time = |state: &str, at: Value| StatusReport::from_event(&json!({"id": "claude", "record": {"state": state, "updated_at": at}})).unwrap().at;
+        // The cases of Gateway/test/payload.test.ts.
+        for good in ["2026-12-26T10:00:00Z", "2026-12-26T10:00:00.123456Z", "2026-12-26T10:00:00.1Z", "2026-12-06T03:41:07.516589412-05:00", "2026-12-06T03:41:07+14:00"] {
+            assert!(is_report_time(good), "{good}");
+            assert_eq!(time("blocked", json!(good)).as_deref(), Some(good), "as Rex wrote it");
+        }
+        let long = format!("2026-12-26T10:00:00.{}Z", "1".repeat(500));
+        for bad in [
+            "", "yesterday", "2026-12-26T10:00:00", "2026-12-26 10:00:00Z", "2026-12-26t10:00:00z", "2026-12-26T10:00:00.Z", "2026-12-26T10:00:00.",
+            "2026-12-26T10:00:00.1234567890Z", &long, "2026-12-26T10:00:00Z Which DB?", "2026-12-26T10:00:00Z\n", " 2026-12-26T10:00:00Z",
+            "2026-12-26T10:00:00-0500", "2026-12-26T10:00:00+05:000", "2026-12-26T10:00:00é", "２026-12-26T10:00:00Z", "2026-12-26T10:00",
+        ] {
+            assert!(!is_report_time(bad), "{bad:?}");
+            assert_eq!(time("blocked", json!(bad)).as_deref(), Some(""), "{bad:?} is there and can't be sent");
+        }
+        assert_eq!(time("blocked", json!(1798279200)).as_deref(), Some(""));
+        // A Rex that gives none, and records that don't wait.
+        assert_eq!(time("blocked", Value::Null), None);
+        assert_eq!(StatusReport::from_event(&json!({"id": "claude", "record": {"state": "blocked"}})).unwrap().at, None);
+        assert_eq!(time("done", json!("2026-12-26T10:00:00Z")), None);
+    }
+
+    /// A report of the record `claude` at the second `s`.
+    fn report(state: &str, msg: &str, s: u32) -> StatusReport {
+        let record = json!({"state": state, "app": "claude", "msg": msg, "updated_at": format!("2026-12-26T10:00:{s:02}Z")});
+        StatusReport::from_event(&json!({"id": "claude", "record": record})).unwrap()
+    }
+
+    fn told(p: &PushPolicy, i: &PushIntent) -> String {
+        let mut i = i.clone();
+        p.retell(&mut i);
+        i.at.unwrap_or_default().trim_start_matches("2026-12-26T10:00:").into()
+    }
+
+    #[test]
+    fn a_question_takes_the_newest_report_of_its_own_wait_only() {
+        let mut p = PushPolicy::new(30.0);
+        let b = || block("block:b1");
+        let first = intent(p.decide(RelayEvent::Status(b(), report("blocked", "Allow?", 1)), T0)).unwrap();
+        assert_eq!(told(&p, &first), "01Z");
+        // Told again, by an event or by a read of the pane: no push, a new time.
+        assert_eq!(p.decide(RelayEvent::Status(b(), report("blocked", "Allow?", 2)), at(2.0)), Decision::Drop("repeat report"));
+        assert_eq!(told(&p, &first), "02Z");
+        p.note(&b(), &report("blocked", "Allow?", 3));
+        assert_eq!(told(&p, &first), "03Z");
+        // The server's new name changes nothing.
+        p.rename_server("https://rex.example.ts.net", "https://new.example.ts.net");
+        let mut renamed = first.clone();
+        renamed.block.server = "https://new.example.ts.net".into();
+        assert_eq!((told(&p, &renamed), told(&p, &first)), ("03Z".into(), "01Z".into()));
+        p.rename_server("https://new.example.ts.net", "https://rex.example.ts.net");
+
+        // Answered, and the same words asked again: another wait. The first question's push,
+        // if it is still on its way, must not be taken for it.
+        p.decide(RelayEvent::Status(b(), report("working", "", 4)), at(4.0));
+        assert_eq!(told(&p, &first), "01Z", "over: it keeps what it has");
+        p.decide(RelayEvent::Status(b(), report("blocked", "Allow?", 5)), at(5.0));
+        assert_eq!(told(&p, &first), "01Z");
+        // The second is held back by the debounce; it goes with its own newest report.
+        p.decide(RelayEvent::Status(b(), report("blocked", "Allow?", 6)), at(6.0));
+        let second = p.due(at(30.0)).remove(0);
+        assert!(!second.same(&first), "another question, with the same words");
+        assert_eq!((second.at.as_deref(), told(&p, &second)), (Some("2026-12-26T10:00:05Z"), "06Z".into()));
+        // One without a count: the words decide.
+        let restored: PushIntent = serde_json::from_value(serde_json::to_value(&first).unwrap()).unwrap();
+        assert_eq!((restored.wait, told(&p, &restored)), (0, "06Z".into()));
+        assert!(restored.same(&first) && restored.same(&second));
+        // Other words, another fingerprint, a removed record, a closed pane.
+        p.decide(RelayEvent::Status(b(), report("blocked", "Run it?", 7)), at(40.0));
+        assert_eq!((told(&p, &second), told(&p, &restored)), ("05Z".into(), "01Z".into()));
+        for gone in [RelayEvent::StatusRemoved(b(), vec!["claude".into()]), RelayEvent::BlockClosed(b())] {
+            p.note(&b(), &report("blocked", "Allow?", 8));
+            assert_eq!(told(&p, &restored), "08Z");
+            p.decide(gone, at(50.0));
+            assert_eq!(told(&p, &restored), "01Z");
+        }
+        assert!(p.asked.is_empty());
+    }
+
+    #[test]
+    fn a_question_held_before_a_restart_comes_before_whatever_is_asked_since() {
+        let b = || block("block:b1");
+        let ask = |id: &str, msg: &str| {
+            let mut i = PushIntent::new(PushCategory::Blocked, b());
+            i.record_id = Some(id.into());
+            i.text = Some(msg.into());
+            i.fp = Some(fingerprint("blocked", None, Some(msg)));
+            i.at = Some("old".into());
+            i
+        };
+        let restored = || {
+            let mut p = PushPolicy::new(30.0);
+            // Two phones hold the first question; a third one's is of another agent in the pane.
+            let mut held = [ask("claude", "Allow?"), ask("claude", "Allow?"), ask("codex", "Run it?")];
+            p.restore(held.iter_mut());
+            assert_eq!(held.iter().map(|i| i.wait).collect::<Vec<_>>(), [1, 1, 2]);
+            assert!(!p.knows(&b(), "claude") && !p.waits(&held[0]), "nothing is known of the record itself");
+            (p, held)
+        };
+        // Told again: the same wait, by whichever way it is heard of.
+        let (mut p, held) = restored();
+        p.note(&b(), &report("blocked", "Allow?", 1));
+        assert_eq!((told(&p, &held[0]), told(&p, &held[2])), ("01Z".into(), "old".into()));
+        let (mut p, held) = restored();
+        let again = intent(p.decide(RelayEvent::Status(b(), report("blocked", "Allow?", 1)), T0)).unwrap();
+        assert_eq!((again.wait, told(&p, &held[0])), (1, "01Z".into()));
+        // Without a message the title is what the phone shows, and no part of the fingerprint:
+        // another title is another question.
+        let mut p = PushPolicy::new(30.0);
+        let titled = |title: &str| StatusReport { record_id: "claude".into(), state: "blocked".into(), title: Some(title.into()), fp: Some("aa".into()), at: Some("new".into()), ..Default::default() };
+        let mut old = PushIntent { text: None, headline: Some("Delete staging?".into()), fp: Some("aa".into()), ..ask("claude", "") };
+        p.restore(std::iter::once(&mut old));
+        p.note(&b(), &titled("Delete production?"));
+        assert_eq!(told(&p, &old), "old");
+        // Answered and asked again, or gone when the pane was read: another wait, a later one.
+        for gone in [0, 1] {
+            let (mut p, held) = restored();
+            match gone {
+                0 => drop(p.decide(RelayEvent::Status(b(), report("working", "", 1)), T0)),
+                _ => p.keep_records(&b(), &["codex"]),
+            }
+            let again = intent(p.decide(RelayEvent::Status(b(), report("blocked", "Allow?", 2)), at(1.0))).unwrap();
+            assert_eq!((again.wait, told(&p, &held[0])), (3, "old".into()));
+        }
     }
 }

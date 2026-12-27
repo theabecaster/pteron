@@ -118,6 +118,11 @@ impl Parked {
         record(&self.intent)
     }
 
+    /// Whether this question was asked after `i`, as the policy counted.
+    fn asked_after(&self, i: &PushIntent) -> bool {
+        self.intent.wait > i.wait
+    }
+
     fn is(&self, device_id: &str, b: &BlockRef) -> bool {
         self.device_id == device_id && same_block(&self.intent.block, b)
     }
@@ -230,6 +235,13 @@ impl Holds {
         self.cap = cap;
     }
 
+    /// The held questions in the order they were asked, for `PushPolicy::restore`.
+    pub fn oldest_first(&mut self) -> impl Iterator<Item = &mut PushIntent> {
+        let mut all: Vec<&mut Parked> = self.parked.iter_mut().collect();
+        all.sort_by(|a, b| a.parked_at.total_cmp(&b.parked_at));
+        all.into_iter().map(|p| &mut p.intent)
+    }
+
     pub fn parked(&self) -> &[Parked] {
         &self.parked
     }
@@ -317,7 +329,8 @@ impl Holds {
         let b = &intent.block;
         let n = self.parked.len();
         if intent.category == PushCategory::Blocked {
-            self.parked.retain(|p| !p.is(device_id, b));
+            // A question asked while this one was on its way still has to go.
+            self.parked.retain(|p| !p.is(device_id, b) || p.asked_after(intent));
         }
         if self.parked.len() != n {
             self.save_parked();
@@ -393,9 +406,15 @@ impl Holds {
         let b = &intent.block;
         self.asked.insert((device_id.to_string(), b.server.clone()), now);
         if let Some(i) = self.parked.iter().position(|p| p.is(device_id, b)) {
+            if self.parked[i].asked_after(intent) {
+                return true;
+            }
             if self.parked[i].record() == record(intent) {
-                self.parked[i].maybe &= self.parked[i].intent == *intent;
-                self.parked[i].intent = intent.clone();
+                // The same question stays as it is: it has its newest report's time (`retold`).
+                if !self.parked[i].intent.same(intent) {
+                    self.parked[i].maybe = false;
+                    self.parked[i].intent = intent.clone();
+                }
             } else {
                 self.parked[i] = Parked { device_id: device_id.into(), intent: intent.clone(), parked_at: now.wall, mono: now.mono, remote: true, later: false, maybe: false };
             }
@@ -418,12 +437,12 @@ impl Holds {
         let new = Parked { device_id: device_id.into(), intent: intent.clone(), parked_at: now.wall, mono: now.mono, remote: false, later: true, maybe };
         let full = self.parked.len() >= PARKED_LIMIT;
         match self.parked.iter_mut().find(|p| p.is(device_id, &intent.block)) {
-            Some(p) if p.intent == *intent => {
+            Some(p) if p.intent.same(intent) => {
                 p.later = true;
                 p.remote = false;
                 p.maybe |= maybe;
             }
-            Some(p) if p.parked_at > now.wall => return true,
+            Some(p) if p.asked_after(intent) || p.parked_at > now.wall => return true,
             Some(p) => *p = new,
             None if full => return false,
             None => self.parked.push(new),
@@ -434,7 +453,7 @@ impl Holds {
 
     /// A held question went out and nobody said what came of it.
     pub fn maybe_sent(&mut self, device_id: &str, intent: &PushIntent) {
-        if let Some(p) = self.parked.iter_mut().find(|p| !p.maybe && p.device_id == device_id && p.intent == *intent) {
+        if let Some(p) = self.parked.iter_mut().find(|p| !p.maybe && p.device_id == device_id && p.intent.same(intent)) {
             p.maybe = true;
             self.save_parked();
         }
@@ -443,7 +462,7 @@ impl Holds {
     /// The gateway refused this question for what it is, so it is not held any more.
     pub fn refused(&mut self, device_id: &str, intent: &PushIntent) {
         let n = self.parked.len();
-        self.parked.retain(|p| !(p.device_id == device_id && p.intent == *intent));
+        self.parked.retain(|p| !(p.device_id == device_id && p.intent.same(intent)));
         if self.parked.len() != n {
             self.save_parked();
         }
@@ -478,9 +497,23 @@ impl Holds {
         self.quiet.remove(device_id);
     }
 
-    /// Whether this phone's question is still held.
-    pub fn holds(&self, p: &Parked) -> bool {
-        self.parked.iter().any(|q| q.device_id == p.device_id && q.intent == p.intent)
+    /// This phone's question as it is held now, or None when it isn't any more.
+    pub fn held(&self, p: &Parked) -> Option<Parked> {
+        self.parked.iter().find(|q| q.device_id == p.device_id && q.intent.same(&p.intent)).cloned()
+    }
+
+    /// An agent of this pane reported: `tell` gives each question held for the pane the time of
+    /// the newest report of its wait (`PushPolicy::retell`). Nothing is sent for it.
+    pub fn retold(&mut self, b: &BlockRef, mut tell: impl FnMut(&mut PushIntent)) {
+        let mut news = false;
+        for p in self.parked.iter_mut().filter(|p| same_block(&p.intent.block, b)) {
+            let before = p.intent.at.clone();
+            tell(&mut p.intent);
+            news |= p.intent.at != before;
+        }
+        if news {
+            self.save_parked();
+        }
     }
 
     /// The seconds this phone's held questions still wait, or None.
@@ -628,6 +661,80 @@ mod tests {
 
     fn blocked(record: &str, text: &str) -> PushIntent {
         event(PushCategory::Blocked, record, text)
+    }
+
+    #[test]
+    fn a_held_question_told_again_names_the_newest_report_and_stays_the_same_question() {
+        let dir = std::env::temp_dir().join(format!("retold-{}-{}", std::process::id(), crate::util::now()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut q = blocked("r1", "Allow?");
+        q.fp = Some("aa".into());
+        q.at = Some("one".into());
+        let mut h = Holds::load(Some(&dir));
+        assert!(h.park_later(PHONE, &q, false, at(0.0)) && h.park_remote(OTHER, &q, at(0.0)));
+        let copy = h.parked()[0].clone();
+        let b = block("block:b1");
+        // Another pane's report changes nothing.
+        h.retold(&block("block:b2"), |i| i.at = Some("two".into()));
+        assert!(h.parked().iter().all(|p| p.intent.at.as_deref() == Some("one")));
+        h.retold(&b, |i| i.at = Some("two".into()));
+        assert!(h.parked().iter().all(|p| p.intent.at.as_deref() == Some("two")));
+        assert_eq!(Holds::load(Some(&dir)).parked()[0].intent.at.as_deref(), Some("two"), "a restart keeps it");
+        // What was under way with the earlier report is still that question.
+        assert_eq!(h.held(&copy).unwrap().intent.at.as_deref(), Some("two"));
+        h.maybe_sent(PHONE, &q);
+        assert!(h.parked()[0].maybe);
+        assert!(h.park_later(PHONE, &q, false, at(5.0)) && h.park_remote(PHONE, &q, at(5.0)));
+        let p = &h.parked()[0];
+        assert_eq!((h.parked().len(), p.maybe, p.parked_at, p.intent.at.as_deref()), (2, true, T0, Some("two")));
+        h.refused(PHONE, &q);
+        assert!(h.held(&copy).is_none() && h.parked().len() == 1);
+        // A question held by an earlier version has no time.
+        let mut old = serde_json::to_value(&q).unwrap();
+        old.as_object_mut().unwrap().remove("at");
+        assert_eq!(serde_json::from_value::<PushIntent>(old).unwrap().at, None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_question_asked_while_an_earlier_one_was_on_its_way_stays_held() {
+        let mut h = Holds::load(None);
+        let ask = |text: &str, wait: u64| PushIntent { wait, ..blocked("r1", text) };
+        let (first, second) = (ask("Q1", 1), ask("Q2", 2));
+        // At the desk; the first goes out at its cap, and the second is asked meanwhile.
+        assert_eq!(h.decide(PHONE, &first, true, at(0.0)), Verdict::Park);
+        assert_eq!(h.decide(PHONE, &second, true, at(600.0)), Verdict::Updated);
+        h.sent(PHONE, &first, None, T0 + 601.0);
+        assert_eq!(h.parked().iter().map(|p| p.intent.text.as_deref()).collect::<Vec<_>>(), [Some("Q2")]);
+        // The gateway holds the first for a desk elsewhere: the second stays in its place.
+        assert!(h.park_remote(PHONE, &first, at(602.0)));
+        assert_eq!(h.parked()[0].intent.text.as_deref(), Some("Q2"));
+        h.sent(PHONE, &second, None, T0 + 603.0);
+        assert!(h.parked().is_empty());
+        // The same words asked again are another question: what comes of the first late is not
+        // about them, and they take its place where it is still held.
+        let again = PushIntent { at: Some("three".into()), wait: 3, ..first.clone() };
+        assert_eq!(h.decide(PHONE, &again, true, at(650.0)), Verdict::Park);
+        let copy = h.parked()[0].clone();
+        assert!(h.park_later(PHONE, &first, true, at(660.0)));
+        h.maybe_sent(PHONE, &first);
+        h.refused(PHONE, &first);
+        h.sent(PHONE, &first, None, T0 + 661.0);
+        assert_eq!(h.parked(), [copy]);
+        h.sent(PHONE, &again, None, T0 + 662.0);
+        for park in [Holds::park_remote, |h: &mut Holds, d: &str, i: &PushIntent, at: Moment| h.park_later(d, i, false, at)] {
+            assert_eq!(h.decide(PHONE, &first, true, at(670.0)), Verdict::Park);
+            let old = h.parked()[0].clone();
+            assert!(park(&mut h, PHONE, &again, at(671.0)));
+            assert_eq!((h.parked().len(), h.parked()[0].intent.at.as_deref()), (1, Some("three")));
+            assert!(h.held(&old).is_none());
+            h.sent(PHONE, &again, None, T0 + 672.0);
+            assert!(h.parked().is_empty());
+        }
+        // A newer one that goes at once ends the hold of the older.
+        assert_eq!(h.decide(PHONE, &first, true, at(700.0)), Verdict::Park);
+        h.sent(PHONE, &second, None, T0 + 701.0);
+        assert!(h.parked().is_empty());
     }
 
     fn done(record: &str) -> PushIntent {

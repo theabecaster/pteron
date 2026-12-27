@@ -688,8 +688,9 @@ Seen ids are kept in `seen_devices.json`, so it is once per phone.
 
 Pushes carry `server` (the Tailscale URL as entered in the app), `session_id`, `window_id` and
 `block_id`, so a tap can open the pane. A question's push of the category `AGENT_BLOCKED_ACT`
-also carries `record` (the id of the status record that reports the wait) and `fp` (the wait's
-fingerprint, 16 hex characters), so an action can answer it. The gateway sets the APNs topic, the
+also carries `record` (the id of the status record that reports the wait), `fp` (the wait's
+fingerprint, 16 hex characters) and, from Beacon 0.10.0, `at` (the time of its newest report, as
+Rex wrote it), so an action can answer it and no other. The gateway sets the APNs topic, the
 bundle id `dev.abrahamgonzalez.rexduo`. The full payload is in Relay/README.md, step 7.
 
 ## The app's side
