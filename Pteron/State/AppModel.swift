@@ -32,6 +32,8 @@ final class Notice {
     struct Action {
         var title: String
         var run: @MainActor () -> Void
+
+        static func copy(_ text: String) -> Action { Action(title: "Copy") { UIPasteboard.general.string = text } }
     }
 
     /// A job in the lane (`beginJob`).
@@ -674,6 +676,8 @@ final class AppModel {
             guard let self else { return nil }
             return (Set(self.servers.map(\.id)), { id in self.server(id).flatMap(Self.draftPlace) })
         }
+        compose.inFront = { UIApplication.shared.applicationState == .active }
+        compose.whenOpen = { [lock = self.lock] in lock.whenOpen(.reply, $0) }
         messages.servers = { [weak self] in self.map { Set($0.servers.map(\.id)) } }
         connectShare()
         connectResults()
@@ -1387,7 +1391,8 @@ final class AppModel {
     static func draftPlace(_ s: ServerConnection) -> ComposeSlots.Place? {
         guard s.phase == .online, s.synced else { return nil }
         let sessions = Set(s.sessions.map(\.id))
-        return .init(sessions: sessions, whole: sessions.isSubset(of: s.views.keys)) { s.session(holding: $0) }
+        // A pane that this phone is moving is in no session for a moment.
+        return .init(sessions: sessions, whole: sessions.isSubset(of: s.views.keys) && s.transferring.isEmpty) { s.session(holding: $0) }
     }
 
     /// Back in the foreground: reconnect where needed and resync every server with its real state.

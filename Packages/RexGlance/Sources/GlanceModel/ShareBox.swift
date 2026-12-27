@@ -62,6 +62,12 @@ public struct ShareBox: Sendable {
         try JSONEncoder().encode(targets).write(to: targetsFile, options: Self.options)
     }
 
+    /// Removes the list. False when it is still there.
+    public func removeTargets() -> Bool {
+        do { try FileManager.default.removeItem(at: targetsFile) } catch CocoaError.fileNoSuchFile { return true } catch { return false }
+        return true
+    }
+
     // MARK: Putting an item in (the extension)
 
     /// An empty folder for the item `id`.

@@ -399,7 +399,10 @@ import UserNotifications
         var told = 0
         rig.compose.draftsChanged = { told += 1 }
         #expect(rig.compose.unopened(server: Self.key.server) == [id])
+        // For the next visit, as a share leaves it: nobody has seen it yet.
         slot.open = true
+        #expect(rig.compose.unopened(server: Self.key.server) == [id] && told == 0)
+        slot.onScreen = true
         #expect(rig.compose.unopened(server: Self.key.server) == [] && told == 1)
         slot.open = false
 
@@ -487,6 +490,31 @@ import UserNotifications
         let unknown = Rig(channel: Self.channel([nil]))
         await unknown.handle(Self.reply())
         #expect(draft(unknown) == Self.words && unknown.compose.slots.slot(for: Self.key).draft.recipient == nil)
+    }
+
+    /// The session closed before the person saw the reply: it isn't dropped until one notice with
+    /// Copy has told of it, in the open app.
+    @Test func aReplyWhosePaneIsGoneIsToldOfOnceBeforeItGoes() async {
+        let rig = Rig(channel: Self.channel(), locked: true)
+        var front = false, held: (@MainActor () -> Void)?, told: [(text: String, action: Notice.Action)] = []
+        rig.compose.inFront = { front }
+        rig.compose.whenOpen = { held = $0 }
+        rig.compose.tell = { told.append(($0, $1)) }
+        await rig.handle(Self.reply())
+        rig.compose.load()
+        rig.compose.places = { ([Self.key.server], { _ in .init(sessions: ["session:2"], whole: true) { _ in nil } }) }
+        rig.compose.prune()
+        held?()
+        #expect(told.isEmpty && draft(rig) == Self.words, "the app isn't in front")
+        front = true
+        rig.compose.prune()
+        #expect(told.isEmpty && draft(rig) == Self.words, "under the cover")
+        held?()
+        #expect(told.map(\.text) == ["Your reply wasn't sent. Its pane is closed."] && told.first?.action.title == "Copy")
+        #expect(rig.compose.slots.count == 0)
+        rig.compose.prune()
+        held?()
+        #expect(told.count == 1)
     }
 
     /// Emptied by hand, a draft is another one, also when only files come next. What was shared into

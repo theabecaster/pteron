@@ -53,6 +53,22 @@ final class ShareModel {
     var now = Date()
     @ObservationIgnored var add: () -> Void = {}
     @ObservationIgnored var cancel: () -> Void = {}
+    /// The list as it is on disk now.
+    @ObservationIgnored var readList: @MainActor () async -> ShareTargets? = { nil }
+
+    private var showsNames: Bool { targets != nil && targets?.picksInApp != true }
+
+    /// Require Face ID may have been turned on while the sheet is up: then the names and what was
+    /// picked go, for the list as it is now. True when no name shows any more. Else nothing changes.
+    @discardableResult
+    func askAgain() async -> Bool {
+        guard showsNames else { return true }
+        let now = await readList()
+        guard now == nil || now?.picksInApp == true else { return false }
+        targets = now
+        selected = nil
+        return true
+    }
 
     var canAdd: Bool { phase == .ready && (selected != nil || picksInApp) && !messageTooLong }
     var picksInApp: Bool { targets?.picksInApp == true && hint == nil }
@@ -91,6 +107,7 @@ final class ShareModel {
     var addedText: String? {
         guard case .added(let row) = phase else { return nil }
         guard let row else { return "Saved. Open \(Brand.appName) to choose where it goes." }
+        guard showsNames else { return "Added to a draft. Open \(Brand.appName) to send it." }
         return "Added to \(row.name)'s draft\(row.place.isEmpty ? "" : " (\(row.place))"). Open \(Brand.appName) to send it."
     }
 }

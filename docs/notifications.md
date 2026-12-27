@@ -828,7 +828,7 @@ that say nothing true any more, with `removeDeliveredNotifications`. It shows an
 
 - Only `AGENT_BLOCKED`, `AGENT_BLOCKED_ACT`, `AGENT_DONE`, `AGENT_DONE_ACT` and `AGENT_REPLY_KEPT` are
   ever removed. A `NOTICE` is its only copy and always stays, and so does the test notification.
-- `AGENT_REPLY_KEPT` holds a reply that waits as a draft: it goes once that draft was opened, sent or
+- `AGENT_REPLY_KEPT` holds a reply that waits as a draft: it goes once that draft was seen, sent or
   emptied, whatever the agent does, and only while its pane is there. When the pane or its session is
   gone the draft may be gone with it, so the notification, the last copy of the person's words, stays.
 - On a server whose agents' states have all been read on a live connection
@@ -1030,7 +1030,7 @@ phone only. What is typed goes to that agent as a message with Return, without o
 
   | What happened | Where the text is |
   |---|---|
-  | nothing was typed | a draft in the pane; a tap opens it in Compose (`AGENT_REPLY_KEPT`, which goes once that very draft was opened, sent or emptied) |
+  | nothing was typed | a draft in the pane; a tap opens it in Compose (`AGENT_REPLY_KEPT`, which goes once that very draft was seen, sent or emptied) |
   | nothing was typed, and there is no pane or no room on disk to keep it | in the notification |
   | typed, Return held back | in the agent's input as far as is known, and a copy as a draft |
   | nobody knows | a copy as a draft; the notification says to check the pane first |

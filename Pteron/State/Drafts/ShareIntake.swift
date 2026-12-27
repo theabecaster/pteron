@@ -42,6 +42,8 @@ final class ShareIntake {
     var recent: () -> [String] = { [] }
     /// The list names nobody.
     var redacts: () -> Bool = { false }
+    /// It should name nobody, and the names from before couldn't be removed from the disk.
+    private(set) var namesLeft = false
     /// Runs something now, or once the lock's cover is gone: nothing is added and nothing is said
     /// under it. One that waits does for all.
     var whenOpen: @MainActor (@escaping @MainActor () -> Void) -> Void = { $0() }
@@ -95,7 +97,17 @@ final class ShareIntake {
     /// A computer's agents or panes were read, or one of them changed.
     func check() {
         guard files != nil, lookDue || !waiting.isEmpty else { return }
+        // One at a time waits for the cover to go, and what is under way may (`opened`).
+        guard work == nil else {
+            again = true
+            return
+        }
         whenOpen { [weak self] in self?.start() }
+    }
+
+    /// Returns once no cover is over the app: it may have come while something was read or written.
+    private func opened() async {
+        await withCheckedContinuation { go in whenOpen { go.resume() } }
     }
 
     private func start() {
@@ -231,6 +243,7 @@ final class ShareIntake {
         }
         if !added.isEmpty { news.append(Messages.shared(added)) }
         guard !news.isEmpty else { return }
+        await opened()
         // One notice for all of it: another would take the place of the first.
         say(news.joined(separator: " "), gone.map(choose) ?? showing(full.map { [$0] } ?? added))
         if expired { await files.expiryTold() }
@@ -242,7 +255,7 @@ final class ShareIntake {
         // Asked again after each wait: the pane may have closed, or the person deleted the item
         // or picked another agent for it.
         return await compose.addShared(item.id, item.texts.map(DraftPiece.text) + copies.files.map(DraftPiece.file),
-                                       takeOut: copies.takeOut) { [weak self] in
+                                       takeOut: copies.takeOut, opened: opened) { [weak self] in
             guard let self, self.waiting.contains(where: { $0.id == item.id && $0.target == item.target }),
                   case .here(let key) = self.placeNow(item) else { return nil }
             return key
@@ -301,7 +314,7 @@ final class ShareIntake {
         let now = files == nil ? [] : self.machines(), redacted = self.redacts(), tabs = self.recent(), number = self.number
         return Task { [files] in
             guard let files else { return }
-            await files.write(now, recent: tabs, number: number, always: always, redacted: redacted)
+            namesLeft = await !files.write(now, recent: tabs, number: number, always: always, redacted: redacted)
         }
     }
 }
@@ -318,6 +331,7 @@ extension Messages {
     }
     static var sharedPickNotSaved: String { "Couldn't save that on this \(DeviceWord.current). Free up some space, then choose again." }
     static var sharedNotDeleted: String { "Couldn't delete that on this \(DeviceWord.current). Free up some space, then try again." }
+    static var sharedNamesLeft: String { "The share sheet still shows your agents' names. Free up some space on this \(DeviceWord.current), then open \(Brand.appName) again." }
     static let sharedNobody = "No computer is connected. Try again once one is."
     static func sharedGone(_ item: SharedItem, _ why: ShareIntake.Gone) -> String {
         let name = item.target?.name ?? "The agent"

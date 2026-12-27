@@ -97,6 +97,21 @@ import UIKit
         #expect(m.addedText == "Saved. Open \(Brand.appName) to choose where it goes.")
     }
 
+    /// Require Face ID was turned on beside the open sheet: the names and the choice go, and what
+    /// was added just before names nobody.
+    @Test func anOpenSheetLosesItsNames() async {
+        let m = model("picked"), list = m.targets
+        m.readList = { list }
+        #expect(await !m.askAgain() && m.selected != nil && m.canAdd)
+        let row = m.selected
+        m.readList = { list?.redacted() }
+        #expect(await m.askAgain() && m.selected == nil && m.picksInApp && m.canAdd)
+        m.phase = .added(row)
+        #expect(m.addedText == "Added to a draft. Open \(Brand.appName) to send it.")
+        let other = model("picked")
+        #expect(await other.askAgain() && other.targets == nil && !other.canAdd, "the list is gone")
+    }
+
     /// The inbox was full, or another sheet was adding: the same sheet can be used again.
     @Test func addWorksAgainAfterWhatPasses() {
         for problem in [ShareProblem.full, .busy] {

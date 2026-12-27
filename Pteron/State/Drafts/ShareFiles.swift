@@ -26,17 +26,26 @@ actor ShareFiles {
 
     /// Writes the agents as they are now. `number`: a list that comes after a newer one is dropped.
     /// `redacted`: without a name. `always` false: only if it shows something else than the last one, or that one is old.
-    func write(_ machines: [ShareTargets.Machine], recent: [String], number: Int, always: Bool = true, redacted: Bool = false, now: Date = Date()) {
-        guard let box, number > newest else { return }
+    /// False when `redacted` and the names from before are still on disk.
+    @discardableResult
+    func write(_ machines: [ShareTargets.Machine], recent: [String], number: Int, always: Bool = true, redacted: Bool = false, now: Date = Date()) -> Bool {
+        guard let box, number > newest else { return true }
         newest = number
         let previous: ShareTargets?
         if let list { previous = list } else { previous = box.targets() }
         let named = ShareTargets(machines: machines, recent: recent, previous: previous, now: now)
         // The finished one, with what it carries over from the file before.
         let next = redacted ? named.redacted() : named
-        if !always, let previous, next.shows(previous), abs(now.timeIntervalSince(previous.asOf)) < Self.refresh { return }
-        guard (try? box.write(next)) != nil else { return }
+        if !always, let previous, next.shows(previous), abs(now.timeIntervalSince(previous.asOf)) < Self.refresh { return true }
+        guard (try? box.write(next)) != nil else {
+            // A full disk. Without a list the sheet says to open the app.
+            guard redacted else { return true }
+            guard box.removeTargets() else { return false }
+            list = .some(nil)
+            return true
+        }
         list = .some(next)
+        return true
     }
 
     /// What waits, oldest first, once what is over its time has gone. `ids`: of all that is there,

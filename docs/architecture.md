@@ -220,7 +220,11 @@ as they are.
   nothing either, and its text is kept as a draft.
 - **Share to Pteron** (below): the list the share sheet reads is written again at once, without a name
   (`ShareTargets.redacted`). The sheet lists nobody and says to choose in Pteron. What is shared waits until
-  the cover is gone (`ShareIntake.whenOpen`), and then the person picks its agent in the app.
+  the cover is gone (`ShareIntake.whenOpen`), and then the person picks its agent in the app. An item under
+  way when a cover comes joins the draft, and is told of, once the cover is gone. A sheet that is open
+  meanwhile reads the list again when it comes to the front and at Add, and drops its names
+  (`ShareModel.askAgain`). Where the list can't be written the old one is deleted, and if that fails too the app
+  says that the sheet still shows names.
 - **Off,** `AppLock` observes nothing, makes no window and asks iOS nothing at a launch. The test
   host's model never has it.
 
@@ -330,7 +334,10 @@ the slots (`ComposeSlots`, one per pane) and is the one way for anything but typ
   days after its last change, from the file too at the next launch. A session counts as gone only
   when the computer's sessions and all their panes were read on this connection and there is at
   least one session: an empty or partial list deletes nothing (`ComposeSlots.keep`). A pane found in
-  another session takes its draft along.
+  another session takes its draft along. A reply from a notification that the person hasn't seen in Compose
+  stays although its pane or session is gone: once the app is open, one notice says that it wasn't sent, with
+  Copy, and then it goes (`ComposeIntake.prune`). Seen is a draft only while Compose is open in the pane in
+  front with nothing over it (`ComposeSlot.onScreen`), not when Compose is to open at the next visit.
 - **Recent Messages** (`RecentMessages`, `MessageStore`) is `messages.json` beside `drafts.json`, with
   the same protection and out of backups the same way. It is written whole after each change, read
   when the drafts are, and never written over while it can't be read. One from a newer app, or larger

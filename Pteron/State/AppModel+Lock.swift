@@ -23,6 +23,7 @@ extension AppModel {
         push.textHidingChanged()
         await glance.redactionChanged()
         await share.write().value
+        if on, share.namesLeft { lock.whenOpen(.list) { Notice.shared.show(Messages.sharedNamesLeft) } }
         if on { await tidy.clearWords() }
         return true
     }

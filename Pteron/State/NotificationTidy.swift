@@ -65,7 +65,7 @@ enum NotificationTidy {
     ///   app is known, since a server that has not yet said its name can't be ruled out.
     ///
     /// A notification that says a reply waits as a draft (`PushAction.replyKept`) goes once that very
-    /// draft was opened, sent or emptied, whatever the agent does and whatever else is written there.
+    /// draft was seen in Compose, sent or emptied, whatever the agent does and whatever else is written there.
     /// Where the pane is gone the draft may have gone with it, unseen: the notification stays, as it
     /// is the last that holds the person's words.
     ///

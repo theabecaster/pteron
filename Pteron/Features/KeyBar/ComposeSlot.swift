@@ -8,15 +8,25 @@ final class ComposeSlot {
     var open = false {
         didSet {
             dropDelivered()
-            if open, !oldValue { opened = draft.id }
+            noteSeen()
         }
     }
-    /// The draft Compose last opened with: the person has seen that one.
+    /// The pane is the one in front, with nothing over it. Set by its host. `open` alone may be for the
+    /// next visit.
+    var onScreen = false {
+        didSet { noteSeen() }
+    }
+    private func noteSeen() { if open, onScreen { opened = draft.id } }
+    /// The draft Compose last showed on screen: the person has seen that one.
     private var opened: UUID? {
         didSet { if opened != oldValue { table?.opened?() } }
     }
     var draft = ComposeDraft() {
-        didSet { if draft != oldValue { changed() } }
+        didSet {
+            guard draft != oldValue else { return }
+            noteSeen()
+            changed()
+        }
     }
     /// Messages that never left, oldest first, while the draft holds something newer: each comes
     /// back into it once it is empty (`takeUnsent`), so none replaces another.
@@ -195,6 +205,19 @@ final class ComposeSlot {
     /// Those of them the person hasn't seen in Compose.
     fileprivate var unopened: Set<UUID> { Set(saved.map(\.id).filter { $0 != opened }) }
 
+    /// Those of `replies` the person hasn't seen, and whether one is still on its way.
+    fileprivate func unseen(_ replies: Set<UUID>) -> (ended: [ComposeDraft], onItsWay: Bool) {
+        (([draft] + unsent).filter { !$0.isEmpty && replies.contains($0.id) && $0.id != opened },
+         waiting.contains { replies.contains($0.id) })
+    }
+
+    fileprivate func remove(_ gone: Set<UUID>) {
+        unsent.removeAll { gone.contains($0.id) }
+        guard gone.contains(draft.id) else { return }
+        draft = draft.next
+        takeUnsent()
+    }
+
     private func changed() {
         shown?()
         table?.changed(self)
@@ -256,7 +279,7 @@ final class ComposeSlots {
     /// A message of a kept draft is about to leave, and what became of it is known.
     var leaves: ((ComposeDraft) -> Void)?
     var ended: ((UUID) -> Void)?
-    /// Compose opened with a draft.
+    /// Compose showed a draft on screen.
     var opened: (() -> Void)?
 
     var count: Int { slots.count }
@@ -291,7 +314,11 @@ final class ComposeSlots {
     /// Lets the drafts go whose computer was removed or whose session closed, and moves those
     /// whose tab changed sessions. `place` is nil for a computer that isn't connected and read:
     /// what it holds is not known, so nothing of it goes. An empty list says no more than none.
-    func keep(servers: Set<UUID>, place: (UUID) -> Place?) {
+    /// `replies`: drafts from notifications. Those the person hasn't seen outlast their pane, and are
+    /// returned once it is gone (`remove`).
+    @discardableResult
+    func keep(servers: Set<UUID>, replies: Set<UUID> = [], place: (UUID) -> Place?) -> [ComposeDraft] {
+        var lost: [ComposeDraft] = []
         for key in Array(slots.keys) {
             guard servers.contains(key.server) else {
                 drop(key)
@@ -302,10 +329,17 @@ final class ComposeSlots {
                 var new = key
                 new.session = session
                 rekey(key, to: new)
-            } else if now.whole, !now.sessions.contains(key.session) {
-                drop(key)
+            } else if now.whole {
+                let unseen = slots[key]?.unseen(replies) ?? ([], false)
+                lost += unseen.ended
+                if unseen.ended.isEmpty, !unseen.onItsWay, !now.sessions.contains(key.session) { drop(key) }
             }
         }
+        return lost
+    }
+
+    func remove(_ drafts: Set<UUID>) {
+        for slot in slots.values { slot.remove(drafts) }
     }
 
     private func drop(_ key: TerminalHostPool.Key) {
@@ -321,7 +355,7 @@ final class ComposeSlots {
         changed?()
     }
 
-    /// The drafts of a computer's panes that Compose hasn't opened with.
+    /// The drafts of a computer's panes that Compose hasn't shown on screen.
     func unopened(server: UUID) -> Set<UUID> {
         slots.reduce(into: []) { if $1.key.server == server { $0.formUnion($1.value.unopened) } }
     }

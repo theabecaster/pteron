@@ -208,7 +208,9 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             guard composeSlot !== oldValue else { return }
             composeSlot.shown = oldValue.shown
             oldValue.shown = nil
+            oldValue.onScreen = false
             applyComposeSlot()
+            composeSlot.onScreen = isFrontPane
         }
     }
     /// The agent or program in the pane and its folder, for compose's placeholder. Read when
@@ -1318,6 +1320,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         let came = front && !term.programFocus.front
         term.setProgramFocus(front)
         if came { onCameToFront?() }
+        composeSlot.onScreen = isFrontPane
         if inView != toldInView {
             toldInView.toggle()
             onInView?(toldInView)
@@ -1880,6 +1883,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        composeSlot.onScreen = isFrontPane
         if window == nil {
             stopKeyRepeats()
             // Off screen: no new size is claimed for a pane nobody sees. A fold brings it back

@@ -229,7 +229,8 @@ pub mod testing {
     #[cfg(unix)]
     pub fn write_program(path: &std::path::Path, text: &str) {
         use std::io::Write;
-        let mut child = std::process::Command::new("/bin/sh")
+        let mut child = crate::tools::command("/bin/sh")
+            .unwrap()
             .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
             .arg(path)
             .stdin(std::process::Stdio::piped())

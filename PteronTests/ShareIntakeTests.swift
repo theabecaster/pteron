@@ -549,6 +549,57 @@ import Testing
         #expect(compose.slots.slot(for: .init(server: key.server, session: "s", block: "c")).text == "see this" && box.items().isEmpty)
     }
 
+    /// The list without names can't be written: the one with names goes, or the app knows that it stays.
+    @Test func namesDontStayWhenTheListCantBeWritten() async throws {
+        let (intake, _) = launch { _ in .unknown }
+        let here = row(), folder = root.appendingPathComponent("share"), list = folder.appendingPathComponent("targets.json")
+        intake.machines = { [key] in [.init(id: key.server.uuidString, name: "desk", rows: [here])] }
+        await intake.write().value
+        intake.redacts = { true }
+        let files = FileManager.default
+        try files.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        await intake.write().value
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+        #expect(intake.namesLeft && box.targets()?.rows.count == 1)
+        // A folder in its place can be removed and not written over.
+        try files.removeItem(at: list)
+        try files.createDirectory(at: list.appendingPathComponent("x"), withIntermediateDirectories: true)
+        await intake.write().value
+        #expect(!intake.namesLeft && !files.fileExists(atPath: list.path))
+        await intake.write().value
+        #expect(box.targets()?.picksInApp == true)
+    }
+
+    /// The cover came while the item was read and written: it joins the draft, and is told of, only
+    /// once the cover is gone.
+    @Test func anItemUnderWayWaitsForTheCoverToGo() async throws {
+        let item = try share("see this")
+        let (intake, compose) = launch { [key] _ in .here(key) }
+        var covered = false, asked = 0, held: [@MainActor () -> Void] = []
+        intake.whenOpen = { if covered { held.append($0) } else { $0() } }
+        intake.place = { [key] _, _ in
+            asked += 1
+            if asked == 1 { covered = true }
+            return .here(key)
+        }
+        intake.look()
+        for _ in 0..<500 where held.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        intake.check()
+        let slot = compose.slots.slot(for: key)
+        #expect(held.count == 1 && slot.text.isEmpty && said.isEmpty && box.items() == [item])
+        // It goes, and is back before the notice.
+        slot.shown = { covered = true }
+        covered = false
+        held.first?()
+        for _ in 0..<500 where held.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(held.count == 2 && slot.text == "see this" && said.isEmpty)
+        slot.shown = nil
+        covered = false
+        held.last?()
+        await done(intake)
+        #expect(said.map(\.text) == ["The text is in Claude's draft."])
+    }
+
     @Test func theListIsWrittenAsItWasAtTheCall() async throws {
         let (intake, _) = launch { _ in .unknown }
         var rows: [ShareTargets.Row]? = [row()]

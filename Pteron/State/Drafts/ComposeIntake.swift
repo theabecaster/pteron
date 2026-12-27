@@ -146,8 +146,9 @@ final class ComposeIntake {
     /// App Group, and only then is it in the pane's draft: so nothing of it can be sent while it
     /// could be added again, whenever the app ends. `place` says which pane it goes to, or none;
     /// asked again after the write, in one turn with the rest. Where it isn't added, nothing of it
-    /// is left on disk either. The files in `pieces` stay the caller's.
-    func addShared(_ id: UUID, _ pieces: [DraftPiece], takeOut: () -> Bool, to place: () -> TerminalHostPool.Key?) async -> Shared {
+    /// is left on disk either. The files in `pieces` stay the caller's. `opened` returns once the
+    /// person can see the app: until then it is on disk only.
+    func addShared(_ id: UUID, _ pieces: [DraftPiece], takeOut: () -> Bool, opened: @MainActor () async -> Void = {}, to place: () -> TerminalHostPool.Key?) async -> Shared {
         guard await ready(), !received.contains(id), let key = place() else { return .gone }
         let slot = slots.slot(for: key), copies: [DraftFile]
         do { copies = try take(DraftItem(pieces: pieces).files, into: slot) } catch { return .refused(error) }
@@ -155,7 +156,9 @@ final class ComposeIntake {
         received.insert(id)
         slot.arrive(shared)
         changed()
-        let written = await flush(), now = written ? place() : nil
+        let written = await flush()
+        await opened()
+        let now = written ? place() : nil
         let there = now.map { slots.slot(for: $0) === slot } ?? false
         guard let now, there, takeOut() else {
             received.remove(id)
@@ -242,11 +245,16 @@ final class ComposeIntake {
     /// How long a reply of an earlier launch holds back another to the same result: the longest one
     /// may take, and then as long as in one launch (`GlanceActions.Parts`).
     static let replyHold: TimeInterval = 40
+    /// For what is said of a reply whose pane is gone: whether the app is in front, and what runs its
+    /// argument now, or once the lock's cover is gone. Set by `AppModel`.
+    var inFront: () -> Bool = { true }
+    var whenOpen: @MainActor (@escaping @MainActor () -> Void) -> Void = { $0() }
+    var tell: @MainActor (String, Notice.Action) -> Void = { Notice.shared.show($0, style: .neutral, action: $1) }
     /// Which drafts there are, or which of them the person has seen, changed. Set by `AppModel`.
     var draftsChanged: (() -> Void)?
     private var ids: Set<UUID> = []
 
-    /// The drafts of a computer that Compose hasn't opened with. Nil until the drafts were read.
+    /// The drafts of a computer that Compose hasn't shown on screen. Nil until the drafts were read.
     func unopened(server: UUID) -> Set<UUID>? { loaded ? slots.unopened(server: server) : nil }
 
     enum Held {
@@ -286,6 +294,7 @@ final class ComposeIntake {
         if let i = replies.firstIndex(where: { $0.id == message.id }) { replies[i].end = end }
         slot.replyEnded(message, end, for: agent)
         changed()
+        if end != .sent { prune() }
     }
 
     /// An earlier launch may have typed a reply to the same result a moment ago.
@@ -316,6 +325,7 @@ final class ComposeIntake {
             // Tries again as from the start, without a second notice.
             failures = min(failures, 1)
             if failures > 0 { schedule(after: .zero) }
+            prune()
             return
         }
         read()
@@ -356,8 +366,25 @@ final class ComposeIntake {
 
     /// The computers, their sessions or what is known of them changed.
     func prune() {
-        guard let now = places() else { return }
-        slots.keep(servers: now.servers, place: now.place)
+        guard !lost().isEmpty, shown else { return }
+        whenOpen { [weak self] in self?.tellLost() }
+    }
+
+    /// Lets go what belongs to nothing any more. What it returns is kept: replies the person never saw
+    /// in Compose, whose pane is gone.
+    private func lost() -> [ComposeDraft] {
+        guard let now = places() else { return [] }
+        return slots.keep(servers: now.servers, replies: Set(replies.filter { $0.end != .sent }.map(\.id)), place: now.place)
+    }
+
+    /// Says once that they weren't sent, with their text to copy. Then they go.
+    private func tellLost() {
+        guard inFront() else { return }
+        let gone = lost()
+        guard !gone.isEmpty else { return }
+        tell(Messages.replyPaneClosed(gone.count, unsure: gone.contains { $0.maybeTyped == true }), .copy(gone.map(\.text).joined(separator: "\n\n")))
+        slots.remove(Set(gone.map(\.id)))
+        _ = lost()
     }
 
     /// Writes what isn't on disk yet, now. The caller holds a background task meanwhile. False

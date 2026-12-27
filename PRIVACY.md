@@ -48,7 +48,9 @@ leaves it as it is. The messages are left out of backups and never reach us.
 From version 1.0.2, a reply you type in a finished agent's notification is saved on your device in the same
 way before it is sent. Once it is known to be sent, that copy is deleted. If it isn't, the copy stays as an
 unsent message, and a notification on your device can show your words until you open the message or clear the
-notification. Replies are not added to the recent messages. The app also keeps a random-looking number for each of
+notification. If its pane is closed by then, the app tells you once, offers to copy it, and deletes it. A reply
+sent directly from a notification is not added to the recent messages. One that was kept and that you then
+send from the app is treated like any other message there. The app also keeps a random-looking number for each of
 the last 64 replies, with the time and which result it answered, so that none is sent twice.
 
 What you share to Pteron from another app is saved on your device, left out of backups, until the app

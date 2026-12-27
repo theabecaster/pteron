@@ -19,6 +19,10 @@ final class ShareViewController: UIViewController {
         super.viewDidLoad()
         model.add = { [weak self] in self?.add() }
         model.cancel = { [weak self] in self?.cancel() }
+        model.readList = { await Task.detached(priority: .userInitiated) { ShareBox.shared()?.targets() }.value }
+        for name in [Notification.Name.NSExtensionHostWillEnterForeground, .NSExtensionHostDidBecomeActive] {
+            NotificationCenter.default.addObserver(self, selector: #selector(cameToFront), name: name, object: nil)
+        }
         let host = UIHostingController(rootView: ShareScreen(model: model))
         addChild(host)
         host.view.frame = view.bounds
@@ -26,6 +30,10 @@ final class ShareViewController: UIViewController {
         view.addSubview(host.view)
         host.didMove(toParent: self)
         loading = Task { [weak self] in await self?.load() }
+    }
+
+    @objc private func cameToFront() {
+        Task { await model.askAgain() }
     }
 
     /// Also when the sheet was dragged away: what wasn't added leaves no copy.
@@ -77,6 +85,12 @@ final class ShareViewController: UIViewController {
         model.trouble = nil
         model.phase = .adding(row)
         Task {
+            // The person picks in the app instead, and taps Add again.
+            if await model.askAgain(), row != nil {
+                model.phase = .ready
+                if view.window == nil { discard() }
+                return
+            }
             do {
                 try await Task.detached(priority: .userInitiated) { try box.commit(item, in: folder) }.value
             } catch {
@@ -87,6 +101,7 @@ final class ShareViewController: UIViewController {
             self.folder = nil
             // For the app beside the share sheet; one that isn't running looks when it opens.
             notify_post(ShareBox.addedNote)
+            await model.askAgain()
             model.phase = .added(row)
             UIAccessibility.post(notification: .announcement, argument: model.addedText)
             try? await Task.sleep(for: .seconds(UIAccessibility.isVoiceOverRunning ? 3.5 : 1.2))
