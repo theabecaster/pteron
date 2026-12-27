@@ -91,6 +91,8 @@ struct FolderSaveCancelTests {
         let notice = Notice(), blocks = Blocks()
         let o = opener(notice, blocks)
         o.exportFolder("/home/u/big", machine: "studio", to: .files, over: nil)
+        // The first one is there before the second, so it is the one let go below.
+        #expect(await eventually { blocks.waiting == 1 })
         o.cancel()
         o.exportFolder("/home/u/small", machine: "studio", to: .files, over: nil)
         #expect(await eventually { blocks.waiting == 2 })
