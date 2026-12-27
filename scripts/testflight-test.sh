@@ -1,0 +1,85 @@
+#!/bin/zsh
+# Tests scripts/testflight.sh against a stand-in for scripts/asc.mjs: nothing reaches App Store
+# Connect, and no key is needed. Usage: scripts/testflight-test.sh
+set -u
+HERE=${0:A:h}
+T=$(mktemp -d) || exit 1
+trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/scripts" "$T/bin"
+cp "$HERE/testflight.sh" "$T/scripts/"
+printf '    MARKETING_VERSION: "9.9.9"\n' > "$T/project.yml"
+echo "What is new" > "$T/notes.txt"
+echo "ASC_ISS=test" > "$T/env"
+printf '#!/bin/sh\nexit 0\n' > "$T/bin/sleep"
+chmod +x "$T/bin/sleep"
+
+# Answers as App Store Connect does, from the state in FAKE_*, and logs every call that writes.
+cat > "$T/scripts/asc.mjs" <<'JS'
+import fs from 'node:fs';
+const [method, path] = process.argv.slice(2);
+const e = process.env;
+const say = (code, body) => { console.log(code); console.log(body ? JSON.stringify(body) : ''); process.exit(0); };
+const fail = (code, what) => say(code, { errors: [{ code: what, detail: 'stand-in' }] });
+if (method !== 'GET') fs.appendFileSync(e.CALLS, `${method} ${path}\n`);
+if (e.FAKE_BROKEN && path.includes(e.FAKE_BROKEN)) fail(500, 'UNEXPECTED_ERROR');
+if (path.includes('/betaAppReviewSubmission?'))
+  say(200, { data: e.FAKE_REVIEW ? { attributes: { betaReviewState: e.FAKE_REVIEW } } : null });
+if (path.includes('/buildBetaDetail?'))
+  say(200, { data: { id: 'DETAIL', attributes: { autoNotifyEnabled: e.FAKE_NOTIFY !== 'off' } } });
+if (path.includes('filter[betaGroups]'))
+  say(200, { data: e.FAKE_IN_GROUP ? [{ id: 'ID', attributes: { version: '42' } }] : [] });
+if (path.includes('filter[preReleaseVersion.version]=9.9.9'))
+  say(200, { data: [{ id: 'ID', attributes: { version: '42' } }] });
+if (path.includes('filter[version]=42'))
+  say(200, { data: [{ id: 'ID', attributes: { version: '42', processingState: e.FAKE_STATE || 'VALID' } }] });
+if (path.includes('/betaBuildLocalizations?')) say(200, { data: [{ id: 'LOC' }] });
+if (method === 'POST' && path === '/v1/betaAppReviewSubmissions')
+  e.FAKE_REFUSAL ? fail(422, e.FAKE_REFUSAL) : say(201, { data: {} });
+if (method === 'PATCH') say(200, { data: {} });
+if (method === 'POST' && path === '/v1/builds/ID/relationships/betaGroups') say(204);
+fail(404, 'NOT_FOUND');
+JS
+
+NOTES='PATCH /v1/betaBuildLocalizations/LOC'
+SUBMIT='POST /v1/betaAppReviewSubmissions'
+GROUP='POST /v1/builds/ID/relationships/betaGroups'
+FAILED=0
+# check NAME EXIT TEXT CALLS [VAR=value …] -- ARGUMENTS: runs the script and compares its exit
+# status, the calls that write (joined by "; ") and a text its output must hold.
+check() {
+  local name=$1 want=$2 text=$3 calls=$4 out rc got; shift 4
+  local -a vars; while [[ $1 != -- ]]; do vars+=("$1"); shift; done; shift
+  : > "$T/calls"
+  out=$(env -u GITHUB_ACTIONS -u GITHUB_STEP_SUMMARY PATH="$T/bin:$PATH" ASC_ENV="$T/env" CALLS="$T/calls" \
+    "${vars[@]}" zsh "$T/scripts/testflight.sh" "$T/notes.txt" "$@" 2>&1); rc=$?
+  got=${(j:; :)${(f)"$(<"$T/calls")"}}
+  if [[ $rc == $want && $got == $calls && $out == *"$text"* ]]; then
+    echo "ok: $name"
+  else
+    FAILED=1
+    print -r -- "FAILED: $name: exit $rc (want $want), calls [$got] (want [$calls]), text \"$text\"
+$out"
+  fi
+}
+UPLOADED=(--skip-upload --build 42)
+BUSY=FAKE_REFUSAL=ENTITY_UNPROCESSABLE.ANOTHER_BUILD_IN_REVIEW
+
+check "submits and joins the group without waiting" 0 "done: build 42" "$NOTES; $SUBMIT; $GROUP" -- $UPLOADED
+check "the newest build is found by itself" 0 "done: build 42" "$NOTES; $SUBMIT; $GROUP" -- --newest
+check "an earlier review is no failure" 0 "-f submit=true" "$NOTES; $SUBMIT" $BUSY -- $UPLOADED
+check "on GitHub it is a notice" 0 "::notice title=" "$NOTES; $SUBMIT" $BUSY GITHUB_ACTIONS=true \
+  GITHUB_STEP_SUMMARY="$T/summary" -- $UPLOADED
+grep -q "submit=true" "$T/summary" || { echo "FAILED: no text in the run's summary"; FAILED=1; }
+check "another refusal fails" 1 "BETA_CONTRACT_MISSING" "$NOTES; $SUBMIT" \
+  FAKE_REFUSAL=ENTITY_UNPROCESSABLE.BETA_CONTRACT_MISSING -- $UPLOADED
+check "a waiting build only joins the group" 0 "done" "$NOTES; $GROUP" FAKE_REVIEW=WAITING_FOR_REVIEW -- $UPLOADED
+check "a build in the group is left there" 0 "done" "$NOTES" FAKE_REVIEW=APPROVED FAKE_IN_GROUP=1 -- --newest
+check "a rejected build fails" 1 "rejected" "$NOTES" FAKE_REVIEW=REJECTED -- $UPLOADED
+check "an invalid build fails" 1 "is INVALID" "" FAKE_STATE=INVALID -- $UPLOADED
+check "an unreadable review state fails" 1 "review state" "$NOTES" FAKE_BROKEN=/betaAppReviewSubmission\? -- $UPLOADED
+check "a group that keeps refusing fails" 1 "could not add" \
+  "$NOTES; $SUBMIT; $GROUP; $GROUP; $GROUP; $GROUP; $GROUP" FAKE_BROKEN=relationships/betaGroups -- $UPLOADED
+check "the notification is turned on" 0 "done" "$NOTES; PATCH /v1/buildBetaDetails/DETAIL; $SUBMIT; $GROUP" \
+  FAKE_NOTIFY=off -- $UPLOADED
+check "--newest refuses a build number" 1 "leave out --build" "" -- --newest --build 42
+exit $FAILED

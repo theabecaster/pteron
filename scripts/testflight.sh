@@ -1,12 +1,15 @@
 #!/bin/zsh
 # Ships this checkout to TestFlight: copies it to the build Mac, archives and uploads there, waits
 # for App Store Connect to process the build, sets its "What to Test" text, submits it to Beta App
-# Review, waits for approval and adds it to the testers' group. See docs/release.md, TestFlight.
+# Review and adds it to the testers' group. It doesn't wait for the approval: TestFlight gives the
+# build to the group by itself then. When Apple still reviews an earlier build of the version, it
+# says so and exits 0: a later run submits the newest build. See docs/release.md, TestFlight.
 #
-# Usage: scripts/testflight.sh <notes-file> [--build N] [--skip-upload] [--dry-run]
+# Usage: scripts/testflight.sh <notes-file> [--build N] [--skip-upload | --newest] [--dry-run]
 #   notes-file     the "What to Test" text, read once at the start (at most 4000 characters)
 #   --build N      the build number (default: date +%y%m%d%H%M); higher than the last upload
 #   --skip-upload  don't sync or archive: carry on with build N, already uploaded (needs --build)
+#   --newest       like --skip-upload, with the newest uploaded build of project.yml's version
 #   --dry-run      print the steps and check the setup with read-only App Store Connect calls;
 #                  nothing is copied, built, uploaded or changed
 #
@@ -33,24 +36,27 @@ unset _TESTFLIGHT_REPO _TESTFLIGHT_COPY
 set -u -o pipefail
 
 usage() {
-  echo "usage: scripts/testflight.sh <notes-file> [--build N] [--skip-upload] [--dry-run]" >&2
+  echo "usage: scripts/testflight.sh <notes-file> [--build N] [--skip-upload | --newest] [--dry-run]" >&2
   exit 2
 }
 die() { echo "testflight.sh: $*" >&2; exit 1; }
 say() { print -r -- "$(date +%H:%M:%S) $*"; }
 
-NOTES_FILE="" BUILD="" SKIP_UPLOAD=0 DRY=0
+NOTES_FILE="" BUILD="" SKIP_UPLOAD=0 NEWEST=0 DRY=0
 while (( $# )); do
   case $1 in
     --build) (( $# >= 2 )) || usage; BUILD=$2; shift 2 ;;
     --skip-upload) SKIP_UPLOAD=1; shift ;;
+    --newest) NEWEST=1; shift ;;
     --dry-run) DRY=1; shift ;;
     -*) usage ;;
     *) [[ -z $NOTES_FILE ]] || usage; NOTES_FILE=$1; shift ;;
   esac
 done
 [[ -n $NOTES_FILE ]] || usage
-(( SKIP_UPLOAD )) && [[ -z $BUILD ]] && die "--skip-upload needs --build with the uploaded build number"
+(( NEWEST )) && [[ -n $BUILD ]] && die "--newest finds the build number itself; leave out --build"
+(( NEWEST )) && SKIP_UPLOAD=1
+(( SKIP_UPLOAD && ! NEWEST )) && [[ -z $BUILD ]] && die "--skip-upload needs --build with the uploaded build number"
 BUILD=${BUILD:-$(date +%y%m%d%H%M)}
 [[ $BUILD =~ '^[0-9]+(\.[0-9]+){0,2}$' ]] || die "build number '$BUILD' is not like 42 or 1.2.3"
 
@@ -94,11 +100,25 @@ build_state() {
   asc GET "/v1/builds?filter[app]=$APP_ID&filter[version]=$BUILD&fields[builds]=processingState,version&limit=1" \
     | json 'd.data?.[0] ? d.data[0].id+" "+d.data[0].attributes.processingState : ""'
 }
-# The build's Beta App Review state, or nothing when it has not been submitted.
+# The build's Beta App Review state, or nothing when it has not been submitted (Apple answers 200
+# with no data then, so an error is a real one).
 review_state() {
-  asc GET "/v1/builds/$1/betaAppReviewSubmission?fields[betaAppReviewSubmissions]=betaReviewState" 2>/dev/null \
-    | json 'd.data?.attributes?.betaReviewState' 2>/dev/null
+  asc GET "/v1/builds/$1/betaAppReviewSubmission?fields[betaAppReviewSubmissions]=betaReviewState" \
+    | json 'd.data?.attributes?.betaReviewState'
 }
+# Whether the build is in the testers' group: its number, or nothing.
+in_group() {
+  asc GET "/v1/builds?filter[app]=$APP_ID&filter[id]=$1&filter[betaGroups]=$GROUP_ID&fields[builds]=version" \
+    | json 'd.data[0]?.attributes.version'
+}
+
+if (( NEWEST )); then
+  VERSION=$(sed -n 's/^ *MARKETING_VERSION: *"\([0-9.]*\)".*/\1/p' project.yml)
+  [[ -n $VERSION ]] || die "no MARKETING_VERSION in project.yml"
+  BUILD=$(asc GET "/v1/builds?filter[app]=$APP_ID&filter[preReleaseVersion.version]=$VERSION&filter[expired]=false&sort=-uploadedDate&limit=1&fields[builds]=version" \
+    | json 'd.data[0]?.attributes.version') || die "could not look up the newest build of $VERSION"
+  [[ -n $BUILD ]] || die "App Store Connect has no build of $VERSION"
+fi
 
 SHIP="sudo launchctl asuser \$(id -u) sudo -u \$USER zsh -lc '~/rexduo-build/scripts/ship-macdesk.sh $BUILD'"
 
@@ -124,7 +144,7 @@ if (( DRY )); then
   fi
   say "would poll build $BUILD every 30 s until VALID (up to 45 min)"
   say "would set whatsNew (${#NOTES} characters from $NOTES_FILE)"
-  say "would submit for Beta App Review and poll every 60 s until APPROVED (up to 2 h)"
+  say "would submit for Beta App Review, or stop there if Apple still reviews an earlier build"
   say "would add the build to group $GROUP_ID (5 tries, 30 s apart)"
   exit 0
 fi
@@ -168,39 +188,43 @@ else
 fi
 say "notes set"
 
-# A run with --skip-upload may find the build already submitted.
-# Apple reviews one build of a version at a time, so this one waits (up to 2 hours) while an earlier
-# one is in review. Any other refusal ends the run.
-RS=$(review_state $ID)
-if [[ -z $RS ]]; then
-  SUBMITTED=0
-  for i in {1..120}; do
-    if ERR=$(asc POST /v1/betaAppReviewSubmissions "{\"data\":{\"type\":\"betaAppReviewSubmissions\",\"relationships\":{\"build\":{\"data\":{\"type\":\"builds\",\"id\":\"$ID\"}}}}}" 2>&1 >/dev/null); then
-      SUBMITTED=1; break
-    fi
-    print -r -- "$ERR" >&2
-    [[ ${ERR:l} == *another*build* ]] || die "could not submit build $BUILD for Beta App Review"
-    say "waiting for an earlier build's review"
-    sleep 60
-  done
-  (( SUBMITTED )) || die "an earlier build was in review for 2 hours; rerun with --skip-upload --build $BUILD"
-  say "submitted for Beta App Review"
+# Off by hand in App Store Connect, the approved build would wait for someone to press Notify Testers.
+DETAIL=$(asc GET "/v1/builds/$ID/buildBetaDetail?fields[buildBetaDetails]=autoNotifyEnabled" \
+  | json 'd.data.id+" "+d.data.attributes.autoNotifyEnabled') || die "could not read the build's beta details"
+if [[ ${DETAIL#* } != true ]]; then
+  asc PATCH "/v1/buildBetaDetails/${DETAIL%% *}" "{\"data\":{\"type\":\"buildBetaDetails\",\"id\":\"${DETAIL%% *}\",\"attributes\":{\"autoNotifyEnabled\":true}}}" >/dev/null \
+    || die "could not turn on the testers' automatic notification"
 fi
-for i in {1..120}; do
-  RS=$(review_state $ID)
-  say "review $i: ${RS:-unknown}"
-  [[ $RS == APPROVED ]] && break
-  [[ $RS == REJECTED ]] && die "Beta App Review rejected build $BUILD"
-  sleep 60
-done
-[[ $RS == APPROVED ]] || die "build $BUILD was not approved in 2 hours; rerun with --skip-upload --build $BUILD"
 
-# The group sometimes refuses a build for a while after approval.
+# A run with --skip-upload or --newest may find the build already submitted.
+RS=$(review_state $ID) || die "could not read the review state of build $BUILD"
+[[ $RS == REJECTED ]] && die "Beta App Review rejected build $BUILD"
+if [[ -z $RS ]]; then
+  if ERR=$(asc POST /v1/betaAppReviewSubmissions "{\"data\":{\"type\":\"betaAppReviewSubmissions\",\"relationships\":{\"build\":{\"data\":{\"type\":\"builds\",\"id\":\"$ID\"}}}}}" 2>&1 >/dev/null); then
+    say "submitted for Beta App Review"
+  elif [[ $ERR == *ANOTHER_BUILD_IN_REVIEW* ]]; then
+    # Apple reviews one build of a version at a time. That is no fault, and waiting here could take
+    # a day: the next push submits its own, newer build. Only the last push needs the command.
+    MSG="Build $BUILD is uploaded but not submitted: Apple still reviews an earlier build of this version. The next push to dev submits its own build. If none follows, run this once that review is over: gh workflow run testflight.yml --ref dev -f submit=true"
+    say "$MSG"
+    [[ -z ${GITHUB_ACTIONS:-} ]] || print -r -- "::notice title=Not with the testers yet::$MSG"
+    [[ -z ${GITHUB_STEP_SUMMARY:-} ]] || print -r -- "$MSG" >> "$GITHUB_STEP_SUMMARY"
+    exit 0
+  else
+    print -r -- "$ERR" >&2
+    die "could not submit build $BUILD for Beta App Review"
+  fi
+else
+  say "already submitted: $RS"
+fi
+
+# A submitted build can join the group before its approval. The group sometimes refuses a build for
+# a while.
 for i in {1..5}; do
   # From the build's side: the group's side has answered 404 for half an hour for an approved build.
-  if asc POST "/v1/builds/$ID/relationships/betaGroups" "{\"data\":[{\"type\":\"betaGroups\",\"id\":\"$GROUP_ID\"}]}" >/dev/null; then
-    say "added to the group"
-    say "done: build $BUILD ($ID)"
+  if [[ -n $(in_group $ID) ]] || asc POST "/v1/builds/$ID/relationships/betaGroups" "{\"data\":[{\"type\":\"betaGroups\",\"id\":\"$GROUP_ID\"}]}" >/dev/null; then
+    say "in the testers' group"
+    say "done: build $BUILD ($ID); the testers get it once Apple approves it"
     exit 0
   fi
   sleep 30

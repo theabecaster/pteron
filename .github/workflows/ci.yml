@@ -95,6 +95,10 @@ jobs:
         run: swift test --package-path Packages/RexKit
       - name: RexGlance tests
         run: swift test --package-path Packages/RexGlance
+      # The TestFlight script against a stand-in for App Store Connect: it needs zsh and node only,
+      # which this image has.
+      - name: TestFlight script's tests
+        run: scripts/testflight-test.sh
 
   watch:
     runs-on: xcode-27
