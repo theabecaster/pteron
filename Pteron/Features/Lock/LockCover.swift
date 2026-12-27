@@ -122,8 +122,9 @@ final class LockCover {
 
 /// The cover's window. `ScreenInspector` never takes it for the app's own.
 final class LockWindow: UIWindow {
-    /// Above the keyboard's window, which UIKit puts at 10,000,000.
-    static let level = UIWindow.Level(rawValue: 20_000_000)
+    /// The highest UIKit allows, which the keyboard's window has too: the one shown last is on top,
+    /// and that is the cover.
+    static let level = UIWindow.Level(rawValue: 10_000_000)
 
     let screenView: LockScreenView
 

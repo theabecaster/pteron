@@ -977,7 +977,7 @@ import UserNotifications
         await rig.actions.handle(Self.response())
         #expect(rig.channel?.written == [])
         let r = try #require(rig.seen.replaced.first ?? rig.seen.posted.first)
-        #expect((r.title, r.subtitle, r.body) == ("Pteron", "", NotificationCopy.actionLocked))
+        #expect((r.title, r.subtitle, r.body) == (Brand.appName, "", NotificationCopy.actionLocked))
         #expect(Set(r.info.keys) == ["server", "session_id", "window_id", "block_id"])
         #expect(NotificationTidy.namesNothing(title: r.title, subtitle: r.subtitle, body: r.body))
     }

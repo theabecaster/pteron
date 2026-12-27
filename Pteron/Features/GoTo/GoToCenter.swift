@@ -11,8 +11,9 @@ import UIKit
 /// report from the hand-back, before the key bar was back above the keys.
 @MainActor
 final class PadHold {
-    /// The root's keyboard pad, and under `-simulateDuo` the simulated keyboard's height.
-    enum Channel: Hashable { case pad, sim }
+    /// The root's keyboard pad, the part of it Compose's card takes, and under `-simulateDuo` the
+    /// simulated keyboard's height.
+    enum Channel: Hashable { case pad, card, sim }
 
     /// The hold ended: views that kept a value read the live one again.
     static let ended = Notification.Name("GoToPadHold.ended")
