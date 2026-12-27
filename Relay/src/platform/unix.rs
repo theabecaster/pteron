@@ -1554,15 +1554,13 @@ mod tests {
     /// A stand-in for `systemd-inhibit` that notes when it and what it runs come and go.
     #[tokio::test]
     async fn an_inhibitor_ends_when_it_is_let_go_and_when_beacon_is_gone() {
-        use crate::idle::Held;
+        use crate::{idle::Held, util::testing::write_program};
         let dir = std::env::temp_dir().join(format!("relay-inhibit-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (stand_in, held_open, log) = (dir.join("inhibit"), dir.join("cat"), dir.join("log"));
-        std::fs::write(&stand_in, "#!/bin/sh\n\"$@\"\nexit 0\n").unwrap();
+        write_program(&stand_in, "#!/bin/sh\n\"$@\"\nexit 0\n");
         // What it runs ends by its input alone, also when the inhibitor itself is killed.
-        std::fs::write(&held_open, format!("#!/bin/sh\necho start >> '{0}'\n/bin/cat\necho end >> '{0}'\n", log.display())).unwrap();
-        make_executable(&stand_in).unwrap();
-        make_executable(&held_open).unwrap();
+        write_program(&held_open, &format!("#!/bin/sh\necho start >> '{0}'\n/bin/cat\necho end >> '{0}'\n", log.display()));
         let said = |what: &str| std::fs::read_to_string(&log).unwrap_or_default().matches(what).count();
         let until = async |what: &str, n: usize| {
             for _ in 0..500 {
