@@ -209,9 +209,10 @@ the slots (`ComposeSlots`, one per pane) and is the one way for anything but typ
   `drafts.json` is deleted and written again without the message. The mark goes with the first
   write after the message's fate is known.
 - **A draft goes** when it was sent, when its computer is removed, when its session is gone, or 30
-  days after its last change, from the file too at the next launch. A session counts as gone only when the computer's sessions and all
-  their panes were read on this connection and there is at least one session: an empty or partial
-  list deletes nothing (`ComposeSlots.keep`). A pane found in another session takes its draft along.
+  days after its last change, from the file too at the next launch. A session counts as gone only
+  when the computer's sessions and all their panes were read on this connection and there is at
+  least one session: an empty or partial list deletes nothing (`ComposeSlots.keep`). A pane found in
+  another session takes its draft along.
 
 ## Offline
 

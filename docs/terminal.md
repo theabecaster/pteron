@@ -943,14 +943,14 @@ and paths stay as typed. Only a tap on ✎ opens it.
   name it goes by or else the program in front, and the pane's folder with home as ~ ("Message
   Claude Code ~/pteron"). Read when compose opens and when the field takes the keyboard.
 - **Send** (↑, or ⌘Return on a hardware keyboard), enabled while the field has text, writes the
-  message through the pane's one input queue (`TerminalStream.send`) as the program takes a
-  paste: bracketed (`ESC [200~ … ESC [201~`) when it asked for bracketed paste (agents and modern
-  shells do), so it arrives whole and the following Return is a Return; plain text otherwise.
-  Return (CR) goes as its own write after the message's write was answered
-  (`TerminalStream.send(_:thenAlone:leaving:ended:)`), so a program reading a quick burst as a
-  paste can't swallow it. Single-line text to a shell without bracketed paste is the text and CR. A message
-  with a line end to a program without bracketed paste would run each line, so it is asked about
-  first, as such a paste is (`PasteConfirmation`). An input method's composition is committed
+  message through the pane's one input queue (`TerminalStream.send`) as the program takes a paste:
+  bracketed (`ESC [200~ … ESC [201~`) when it asked for bracketed paste (agents and modern shells
+  do), so it arrives whole and the following Return is a Return; plain text otherwise. Return (CR)
+  goes as its own write after the message's write was answered
+  (`TerminalStream.send(_:thenAlone:leaving:ended:)`), so a program reading a quick burst as a paste
+  can't swallow it. Single-line text to a shell without bracketed paste is the text and CR. A
+  message with a line end to a program without bracketed paste would run each line, so it is asked
+  about first, as such a paste is (`PasteConfirmation`). An input method's composition is committed
   first. Emoji, CJK and long text go as their UTF-8 bytes, in one write up to 64 KiB (Input). The
   text is sent as typed, whatever the program shows (a permission prompt, a menu).
 - **The catch-up fence** applies as to any key: the message and its Return are held together and

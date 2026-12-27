@@ -25,14 +25,14 @@ Manual device script: [terminal-checklist.md](terminal-checklist.md), "Selection
   selection, no mouse-tracking program) shows Paste.
 - Pointer (mouse, trackpad) drags select directly, with no loupe, handles or haptics.
 - **Reply**, right after Copy, only in a pane with an agent: puts the selection at the end of the
-  pane's draft as a quote (`> ` on each line, then an empty line with the cursor) and opens
-  Compose with the keyboard ([terminal.md](terminal.md), Compose). A second Reply adds a second
-  quote. The text is read once, off the main thread, and quoted only if the selection is still the
-  one tapped on; over 64 KB it asks for less. `QuoteCleaner` takes the
-  agent's drawing off first: frames, rules, its mark before a message and the indent all lines
-  share. `❯`, `›` and `•` go only from the first line and only at the pane's left edge, because
-  Codex also draws list items as `•`. Tables, trees, diffs and code stay as they are. Line breaks an
-  agent made itself stay too: nothing marks them.
+  pane's draft as a quote (`> ` on each line, then an empty line with the cursor) and opens Compose
+  with the keyboard ([terminal.md](terminal.md), Compose). A second Reply adds a second quote. The
+  text is read once, off the main thread, and quoted only if the selection is still the one tapped
+  on; over 64 KB it asks for less. `QuoteCleaner` takes the agent's drawing off first: frames,
+  rules, its mark before a message and the indent all lines share. `❯`, `›` and `•` go only from the
+  first line and only at the pane's left edge, because Codex also draws list items as `•`. Tables,
+  trees, diffs and code stay as they are. Line breaks an agent made itself stay too: nothing marks
+  them.
 - **Share…**, the edit menu's last item whenever there is a selection, sends the selection as
   plain text through the share sheet, formatted off the main thread, then cleared once the sheet
   is up ([terminal.md](terminal.md), Share).
