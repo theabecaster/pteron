@@ -95,6 +95,40 @@ final class ReviewCommentTests: XCTestCase {
         XCTAssertNotNil(ReviewComment(path: "x", stamp: "1", diff: d, rows: 3...3, text: ""))
     }
 
+    /// Thousands of like lines, and the one that tells them apart at the end: comparing the lines
+    /// again from each start would take millions of steps.
+    func testAPlaceIsFoundInOnePass() {
+        let wanted = Array(repeating: 0, count: 2500) + [1]
+        for (all, place) in [(Array(repeating: 0, count: 5000), nil), (Array(repeating: 0, count: 4000) + [1], 1500),
+                             (wanted + wanted, nil), ([2] + wanted + [2], 1)] as [([Int], Int?)] {
+            var steps = 0
+            let found = OnlyPlace.find(wanted, in: all) { a, b in
+                steps += 1
+                return a == b
+            }
+            XCTAssertEqual(found, place)
+            XCTAssertLessThanOrEqual(steps, 3 * (wanted.count + all.count))
+        }
+    }
+
+    /// Against comparing at every start, on short runs of two letters: overlaps and all.
+    func testThePlaceIsTheOnlyOne() {
+        func words(_ n: Int) -> [[Int]] { (0..<(1 << n)).map { bits in (0..<n).map { bits >> $0 & 1 } } }
+        for wanted in (1...4).flatMap(words) {
+            for all in words(8) {
+                let starts = (0...(all.count - wanted.count)).filter { Array(all[$0..<($0 + wanted.count)]) == wanted }
+                XCTAssertEqual(OnlyPlace.find(wanted, in: all, same: ==), starts.count == 1 ? starts[0] : nil)
+            }
+        }
+    }
+
+    func testACommentIsReadBackAsItWas() throws {
+        let c = try comment(diff(base), 4...5).refreshed(diff: nil, stamp: nil)
+        let back = try JSONDecoder().decode(ReviewComment.self, from: JSONEncoder().encode(c))
+        XCTAssertEqual(back, c)
+        XCTAssertEqual(try back.refreshed(diff: diff(["+import x"] + base), stamp: "2").state, .current, "with the lines around it")
+    }
+
     // MARK: The message
 
     func testTheMessage() throws {

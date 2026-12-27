@@ -57,11 +57,30 @@ final class GitChangesTests: XCTestCase {
         XCTAssertTrue(try all.append(XCTUnwrap(ChangeList(o, offset: 7))))
         XCTAssertEqual(all.files.count, 9)
         XCTAssertNil(all.nextArguments(session: "session:s", block: "block:b"))
-        // The computer lists no more than it can: the total says how many there are.
         o["truncated"] = true
         XCTAssertNil(ChangeList(o, offset: 7))
-        o["total"] = 2000
-        XCTAssertNotNil(ChangeList(o, offset: 7))
+    }
+
+    /// The computer lists the first 1,000 and says how many there are: a list that ends sooner, or
+    /// goes on after them, lacks files or never ends.
+    func testALongListEndsAtItsThousandthFile() throws {
+        var o = try object(list)
+        func page(_ files: Int, total: Int, next: Int?, truncated: Bool) {
+            o["files"] = (0..<files).map { ["path": "f\($0)", "kind": "new"] as JSONObject }
+            (o["total"], o["next"], o["truncated"]) = (total, next as Any? ?? NSNull(), truncated)
+        }
+        page(2, total: 2000, next: nil, truncated: true)
+        XCTAssertNil(ChangeList(o, offset: 7), "nine files are not the first thousand")
+        XCTAssertNotNil(ChangeList(o, offset: 998))
+        XCTAssertNil(ChangeList(o, offset: 999))
+        page(2, total: 2000, next: nil, truncated: false)
+        XCTAssertNil(ChangeList(o, offset: 998), "it doesn't say that files are missing")
+        page(2, total: 1000, next: nil, truncated: false)
+        XCTAssertNotNil(ChangeList(o, offset: 998))
+        page(2, total: 2000, next: 1000, truncated: true)
+        XCTAssertNil(ChangeList(o, offset: 998), "nothing follows the last one")
+        page(2, total: 2000, next: 999, truncated: true)
+        XCTAssertNotNil(ChangeList(o, offset: 997))
     }
 
     func testTwoFilesAreNeverTakenForOne() throws {

@@ -2,10 +2,10 @@ import Foundation
 
 /// A comment on lines of a file's diff. It keeps the lines it was made on, so it always says what
 /// it is about, whatever happens to the file after.
-public struct ReviewComment: Identifiable, Equatable, Sendable {
+public struct ReviewComment: Identifiable, Equatable, Codable, Sendable {
     /// How the comment stands to the file as it was last read. `now` is that version's stamp, or
     /// nil when the file had no changes left.
-    public enum State: Equatable, Sendable {
+    public enum State: Equatable, Codable, Sendable {
         /// Its lines are in the diff, exactly and only once.
         case current
         /// They are not. It stays out of the message until the user keeps it.
@@ -85,15 +85,9 @@ public struct ReviewComment: Identifiable, Equatable, Sendable {
     private func find(in diff: ParsedDiff) -> ClosedRange<Int>? {
         guard diff.isComplete else { return nil }
         let wanted = before + lines + after
-        guard wanted.contains(where: { $0.kind == .added || $0.kind == .removed }),
-              wanted.count <= diff.lines.count else { return nil }
-        var found: Int?
-        for start in 0...(diff.lines.count - wanted.count)
-        where zip(wanted, diff.lines[start...]).allSatisfy({ $0.isSame(as: $1) }) {
-            guard found == nil else { return nil }
-            found = start
-        }
-        guard let found else { return nil }
+        // An inexact line is not even known to be the same as itself.
+        guard wanted.contains(where: { $0.kind == .added || $0.kind == .removed }), !wanted.contains(where: \.isInexact),
+              let found = OnlyPlace.find(wanted, in: diff.lines, same: { $0.isSame(as: $1) }) else { return nil }
         let first = found + before.count
         return first...(first + lines.count - 1)
     }
@@ -103,6 +97,35 @@ public struct ReviewComment: Identifiable, Equatable, Sendable {
         guard state == .current, let first = diff.lines.firstIndex(of: lines[0]),
               diff.lines[first...].starts(with: lines) else { return nil }
         return first...(first + lines.count - 1)
+    }
+}
+
+/// Finds a run of lines in others in one pass (Knuth, Morris and Pratt), so a selection of thousands
+/// of like lines takes no longer than any other: it is looked for on the main thread.
+enum OnlyPlace {
+    /// Where `wanted` starts in `all`. Nil when it is nowhere, or in two places, which may overlap.
+    /// Each line of `wanted` must be the same as itself; one of `all` need not be.
+    static func find<Line>(_ wanted: [Line], in all: [Line], same: (Line, Line) -> Bool) -> Int? {
+        guard !wanted.isEmpty, wanted.count <= all.count else { return nil }
+        // For each end in `wanted`: how many of its first lines also end there.
+        var back = [0], matched = 0
+        back.reserveCapacity(wanted.count)
+        for line in wanted.dropFirst() {
+            while matched > 0, !same(wanted[matched], line) { matched = back[matched - 1] }
+            if same(wanted[matched], line) { matched += 1 }
+            back.append(matched)
+        }
+        var found: Int?
+        matched = 0
+        for (i, line) in all.enumerated() {
+            while matched > 0, matched == wanted.count || !same(wanted[matched], line) { matched = back[matched - 1] }
+            if same(wanted[matched], line) { matched += 1 }
+            if matched == wanted.count {
+                guard found == nil else { return nil }
+                found = i + 1 - wanted.count
+            }
+        }
+        return found
     }
 }
 

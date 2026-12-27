@@ -1,7 +1,7 @@
 import Foundation
 
 /// What a pane's Git changes are compared with.
-public enum ChangesScope: String, Sendable {
+public enum ChangesScope: String, Codable, Sendable {
     /// The last commit with the files on disk.
     case uncommitted
     /// Where the branch left its base with the files on disk.
@@ -9,7 +9,7 @@ public enum ChangesScope: String, Sendable {
 }
 
 /// What happened to a file.
-public enum ChangeKind: String, Sendable {
+public enum ChangeKind: String, Codable, Sendable {
     case modified, new, deleted, renamed, conflict, submodule, link, type
     /// Staged, but the file on disk is as in the last commit.
     case stagedOnly = "staged_only"
@@ -22,7 +22,7 @@ public enum ChangeKind: String, Sendable {
 }
 
 /// One file of a `ChangeList`.
-public struct ChangedFile: Equatable, Sendable, Identifiable {
+public struct ChangedFile: Equatable, Codable, Sendable, Identifiable {
     /// Relative to the list's `root`, with `/` between folders.
     public var path: String
     /// Where a renamed file was.
@@ -80,6 +80,8 @@ public struct ChangedFile: Equatable, Sendable, Identifiable {
 /// (`git_changes`), one page after the other.
 public struct ChangeList: Equatable, Sendable {
     public static let action = "git_changes"
+    /// The most files the computer lists.
+    static let longest = 1000
 
     /// The top folder of the working tree.
     public var root: String
@@ -132,9 +134,9 @@ public struct ChangeList: Equatable, Sendable {
         hasUntracked = o.bool("untracked") ?? true
         submodules = o["submodules"] as? [String] ?? []
         // Every file is on some page: the next starts where this one ends, and the last one ends
-        // at the total, or before it when the computer lists no more.
-        let end = offset + files.count
-        guard next.map({ $0 == end && !files.isEmpty }) ?? (isTruncated ? end < total : end == total) else { return nil }
+        // at the total, or at the most the computer lists.
+        let end = offset + files.count, listed = min(total, Self.longest)
+        guard isTruncated == (total > Self.longest), next.map({ $0 == end && !files.isEmpty && end < listed }) ?? (end == listed) else { return nil }
     }
 
     /// Adds the page that was asked for with `nextArguments`. False, and nothing changes, when it

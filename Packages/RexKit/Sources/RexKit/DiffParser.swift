@@ -1,8 +1,8 @@
 import Foundation
 
 /// One line of a file's diff, as the app shows it.
-public struct DiffLine: Equatable, Sendable {
-    public enum Kind: Sendable {
+public struct DiffLine: Equatable, Codable, Sendable {
+    public enum Kind: String, Codable, Sendable {
         /// The `@@` line a group of changes starts with. `text` is the whole line.
         case hunk
         case context
@@ -60,8 +60,8 @@ public struct DiffLine: Equatable, Sendable {
 
     /// The same line of code, wherever it stands now. An inexact line is never known to be the same.
     func isSame(as other: DiffLine) -> Bool {
-        kind == other.kind && hasReturn == other.hasReturn && endsWithoutNewline == other.endsWithoutNewline && !isInexact && !other.isInexact && text == other.text
-            && text.utf8.elementsEqual(other.text.utf8)  // `==` also takes two spellings of é for one
+        kind == other.kind && hasReturn == other.hasReturn && endsWithoutNewline == other.endsWithoutNewline && !isInexact && !other.isInexact
+            && text.utf8.count == other.text.utf8.count && text.utf8.elementsEqual(other.text.utf8)  // `==` also takes two spellings of é for one
     }
 }
 
