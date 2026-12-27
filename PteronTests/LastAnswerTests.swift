@@ -236,7 +236,7 @@ struct LastAnswerTests {
                                       notifier: model.notifier, deviceID: "a1b2c3d4")
         server.sessions = [SessionEntry(id: "s1", label: "s1")]
         server.views = ["s1": SessionView(["revision": 1, "session_id": "s1", "active_window_id": "w1", "windows": [
-            ["window_id": "w1", "blocks": [["block_id": "b1", "creator_name": "com.superlogical.terminal"] as JSONObject]] as JSONObject,
+            ["window_id": "w1", "layers": [["kind": "tiled", "blocks": [["block_id": "b1", "creator_name": "com.superlogical.terminal"] as JSONObject]] as JSONObject]] as JSONObject,
         ]])]
         set(server, "done", Self.place.at)
         server.phase = .online
@@ -258,6 +258,8 @@ struct LastAnswerTests {
         #expect(server.answerPlace(session: "s1", block: "b1") == nil)
         for (state, at, id) in [("working", Self.place.at, "claude"), ("done", "2026-12-27T10:05:00Z", "claude"),
                                 ("error", Self.place.at, "claude"), ("done", Self.place.at, "other")] {
+            set(server, "done", Self.place.at)
+            #expect(server.standing(of: Self.place) == .same)
             set(server, state, at, id: id)
             #expect(server.standing(of: Self.place) == .moved, "\(state) \(at) \(id)")
         }
