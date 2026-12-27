@@ -470,30 +470,28 @@ struct WindowScreen: View {
         }
     }
 
-    /// Splits `anchor` (default: the active pane), then shows the new pane.
+    /// Splits `anchor` (default: the active pane), then shows the new pane, unless the person went
+    /// to another tab or pane meanwhile.
     private func split(vertical: Bool, before: Bool = false, anchor a: String? = nil) {
         guard let w = window, let anchor = a ?? activeBlock(w) else { return }
-        let existing = Set(w.orderedBlockIDs)
         let server = server, sid = sessionID, wid = windowID
+        let shown = model.selection, active = activeBlock(w)
+        let stayed: @MainActor () -> Bool = { model.selection == shown && window.flatMap { activeBlock($0) } == active }
         Haptic.tap()
         Task {
-            await server.split(sid, anchor: anchor, vertical: vertical, before: before)
-            guard let new = await Poll.until({ server.views[sid]?.window(wid)?.orderedBlockIDs.first { !existing.contains($0) } }),
-                  let w = window else { return }
+            guard let new = await server.split(sid, anchor: anchor, vertical: vertical, before: before, focus: stayed),
+                  let w = await Poll.until({ server.views[sid]?.window(wid).flatMap { $0.block(new) == nil ? nil : $0 } }),
+                  stayed() else { return }
             pick(w, new, forward: true)
         }
     }
 
-    /// Opens a tab in this session and shows it once it exists.
+    /// Opens a tab in this session and shows it once it exists (`AppModel.newTab`).
     private func newTab() {
-        let before = Set(view?.windows.map(\.id) ?? [])
-        let server = server, sid = sessionID, open = onOpen
+        let model = model, server = server, sid = sessionID, open = onOpen, pane = window.flatMap { activeBlock($0) }
         Haptic.tap()
         Task {
-            await server.newWindow(sid)
-            if let wid = await Poll.until({ server.views[sid]?.windows.first { !before.contains($0.id) }?.id }) {
-                open(Selection(serverID: server.id, sessionID: sid, windowID: wid))
-            }
+            if let sel = await model.newTab(server, session: sid, from: pane) { open(sel) }
         }
     }
 
@@ -1593,6 +1591,7 @@ struct PaneDots: View {
 
 /// Every tab on the server as cards with a live text preview, like Safari's tab overview.
 struct TabOverview: View {
+    @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var scheme
     @Environment(Prefs.self) private var prefs
     @Environment(\.dismiss) private var dismiss
@@ -1654,13 +1653,9 @@ struct TabOverview: View {
     /// Opens a tab in that session and goes straight to it.
     private func newTab(in sid: String) {
         Haptic.tap()
-        let before = Set(server.views[sid]?.windows.map(\.id) ?? [])
-        let server = server, open = onOpen
+        let model = model, server = server, open = onOpen
         Task {
-            await server.newWindow(sid)
-            if let wid = await Poll.until({ server.views[sid]?.windows.first { !before.contains($0.id) }?.id }) {
-                open(Selection(serverID: server.id, sessionID: sid, windowID: wid))
-            }
+            if let sel = await model.newTab(server, session: sid) { open(sel) }
         }
     }
 }

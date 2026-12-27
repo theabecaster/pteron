@@ -127,11 +127,11 @@ final class SampleWorld {
         let pane: SamplePane
         switch spec {
         case .shell(let opening):
-            pane = SamplePane(id: pid, world: self) { SampleShell(cwd: cwd, opening: opening) }
+            pane = SamplePane(id: pid, world: self, cwd: cwd) { SampleShell(cwd: cwd, opening: opening) }
         case .agent(let make):
-            pane = SamplePane(id: pid, world: self, program: make)
+            pane = SamplePane(id: pid, world: self, cwd: cwd, program: make)
         case .log(let process, let title, let lines):
-            pane = SamplePane(id: pid, world: self) { SampleLog(process: process, title: title, lines: lines) }
+            pane = SamplePane(id: pid, world: self, cwd: cwd) { SampleLog(process: process, title: title, lines: lines) }
         }
         panes[pid] = pane
         return pid
@@ -420,7 +420,9 @@ final class SampleWorld {
         case "title":
             return ["title": pane.title]
         case "process":
-            return ["foreground": Self.foreground(pane.process, pane: pane.id)]
+            var process = Self.foreground(pane.process, pane: pane.id)
+            process["cwd"] = SampleFiles.absolute(pane.cwd)
+            return ["foreground": process]
         case "program_status":
             return ["records": pane.status.map { [$0.record] } ?? []]
         case "input_mode":
@@ -463,8 +465,10 @@ final class SampleWorld {
 
     // MARK: Layout
 
-    private func newShell(in s: Session) -> String {
-        makePane(.shell(opening: []), cwd: s.cwd)
+    /// A shell in the folder the request names (`cwd`), else in the session's.
+    private func newShell(in s: Session, _ p: JSONObject = [:]) -> String {
+        let cwd = p.obj("layout")?.obj("block")?.obj("options")?.str("cwd")
+        return makePane(.shell(opening: []), cwd: cwd.map { SampleFiles.resolve($0, from: "~") } ?? s.cwd)
     }
 
     private func layout(_ method: String, _ p: JSONObject) throws -> JSONObject {
@@ -508,7 +512,7 @@ final class SampleWorld {
 
         case "session.new_window":
             let s = try session(p)
-            let block = newShell(in: s)
+            let block = newShell(in: s, p)
             let w = Window(id: id("window"), label: p.str("window_label") ?? "", layout: .leaf(block))
             s.windows.append(w)
             var events: [(String, JSONObject)] = [("block_created", ["block_id": block]), ("window_created", ["window_id": w.id])]
@@ -549,14 +553,14 @@ final class SampleWorld {
             guard let anchor = p.str("anchor_id") ?? p.str("anchor_block_id"), let w = s.window(containing: anchor) else {
                 throw SampleWire.Failure.notFound("anchor")
             }
-            let block = newShell(in: s)
+            let block = newShell(in: s, p)
             let ratio = min(max(p.dbl("ratio") ?? 0.5, 0.05), 0.95)
             w.layout = w.layout?.inserting(block, at: anchor, direction: p.str("direction") ?? "horizontal",
                                            before: p.str("side") == "before", ratio: ratio, splitID: id("split"))
             w.zoomed = nil
             if p.bool("focus") ?? true { w.focused = block }
             changed(s, [("block_created", ["block_id": block])])
-            return ["block_id": block, "window_id": w.id, "revision": s.revision]
+            return ["anchor_id": anchor, "block_ids": [block], "revision": s.revision]
 
         case "block.close":
             let s = try session(p)

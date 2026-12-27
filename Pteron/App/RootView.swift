@@ -621,13 +621,9 @@ struct RootView: View {
     private func newTabOffscreen() {
         guard let s = model.selection.flatMap({ model.server($0.serverID) }) ?? activeServer,
               let sid = model.selection?.sessionID ?? s.sessions.first?.id else { Haptic.bump(); return }
-        let before = Set(s.views[sid]?.windows.map(\.id) ?? [])
         Haptic.tap()
         Task {
-            await s.newWindow(sid)
-            if let wid = await Poll.until({ s.views[sid]?.windows.first { !before.contains($0.id) }?.id }) {
-                show(Selection(serverID: s.id, sessionID: sid, windowID: wid))
-            }
+            if let sel = await model.newTab(s, session: sid) { show(sel) }
         }
     }
 
