@@ -198,7 +198,8 @@ struct LastAnswerTests {
         #expect(try access("a phone it doesn't know") == nil)
         #expect(try access("not allowed") == AgentAccess(readable: ["claude", "codex", "pi"], allowed: false))
         for name in ["allowed", "allowed, notifications off"] { #expect(try access(name) == AgentAccess(readable: ["claude", "codex", "pi"], allowed: true)) }
-        #expect(AgentAccess.isAllowed(try #require(beacon.obj("allowed"))) && !AgentAccess.isAllowed(try #require(beacon.obj("revoked"))))
+        let allowed = try #require(beacon.obj("allowed")), revoked = try #require(beacon.obj("revoked"))
+        #expect(AgentAccess.isAllowed(allowed) && !AgentAccess.isAllowed(revoked))
 
         // Whole answers, through the same envelope as in the app.
         let reply = try #require(beacon.obj("answer")?.obj("reply")), text = try #require(reply.str("text"))

@@ -143,8 +143,8 @@ final class LastAnswer {
         guard case .permission = phase else { return }
         phase = .allowing(tab: nil)
         work = Task {
-            let outcome = await parts.allow { [weak self] tab in
-                if let self, self.phase == .allowing(tab: nil) { self.phase = .allowing(tab: tab) }
+            let outcome = await parts.allow { tab in
+                if self.phase == .allowing(tab: nil) { self.phase = .allowing(tab: tab) }
             }
             guard !Task.isCancelled else { return }
             phase = switch outcome {
