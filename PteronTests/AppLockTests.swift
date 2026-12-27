@@ -226,6 +226,40 @@ import UIKit
         #expect(!LockWindow.isUp && !window.accessibilityElementsHidden && field.isFirstResponder)
     }
 
+    /// A launch: SwiftUI shows the app's window after the cover is up.
+    @Test func aWindowThatComesUnderTheLockIsHiddenFromVoiceOverToo() async throws {
+        let world = World()
+        let (model, first) = try hosted(world)
+        defer { first.isHidden = true }
+        model.lockCover.update()
+        let window = UIWindow(windowScene: try #require(first.windowScene))
+        defer { window.isHidden = true }
+        window.rootViewController = UIViewController()
+        window.makeKeyAndVisible()
+        #expect(window.accessibilityElementsHidden && !window.isKeyWindow)
+
+        model.lock.unlock()
+        await world.settle()
+        world.answer(.passed)
+        await world.settle()
+        #expect(!LockWindow.isUp && !window.accessibilityElementsHidden)
+    }
+
+    /// Left before the check began: iOS is never asked in the background.
+    @Test func aCheckThatHadNotBegunWhenTheAppLeftAsksNothing() async {
+        let world = World(), lock = AppLock(on: true, parts: world.parts)
+        lock.becameActive()
+        lock.resigned()
+        lock.enteredBackground()
+        await world.settle()
+        #expect(world.asked.isEmpty)
+        lock.willEnterForeground()
+        lock.becameActive()
+        await world.settle()
+        #expect(world.asked.count == 1)
+        world.answer(.refused)
+    }
+
     @Test func theCoverAloneTakesNoKeyboard() async throws {
         let world = World()
         let (model, window) = try hosted(world)

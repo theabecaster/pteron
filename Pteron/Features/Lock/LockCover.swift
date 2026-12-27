@@ -19,6 +19,7 @@ final class LockCover {
     /// The app's own text field that had the keyboard, to give it back.
     private weak var field: UIResponder?
     private var keyObserver: NSObjectProtocol?
+    private var showObserver: NSObjectProtocol?
 
     init(model: AppModel) { self.model = model }
 
@@ -41,6 +42,12 @@ final class LockCover {
             w.isHidden = false
             w.layoutIfNeeded()
         }
+        quiet()
+    }
+
+    /// Hides the app's windows from VoiceOver.
+    private func quiet() {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         for w in scenes.flatMap(\.windows) where !(w is LockWindow) && !w.accessibilityElementsHidden {
             w.accessibilityElementsHidden = true
             quieted.append(w)
@@ -70,6 +77,12 @@ final class LockCover {
                 cover.makeKey()
             }
         }
+        // That window also shows only then, and VoiceOver must not read it either.
+        showObserver = NotificationCenter.default.addObserver(forName: UIWindow.didBecomeVisibleNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                if let self, self.holding { self.quiet() }
+            }
+        }
     }
 
     private func lift() {
@@ -77,6 +90,8 @@ final class LockCover {
         let app = ScreenInspector.keyWindow
         if let keyObserver { NotificationCenter.default.removeObserver(keyObserver) }
         keyObserver = nil
+        if let showObserver { NotificationCenter.default.removeObserver(showObserver) }
+        showObserver = nil
         UIView.performWithoutAnimation {
             model.palette.pool?.setKeyBarsHidden(false)
             for w in windows {

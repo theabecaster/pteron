@@ -233,8 +233,9 @@ final class AppLock {
     /// Asks for Face ID, Touch ID or the passcode, one check at a time.
     func unlock() {
         guard state == .locked, checking == nil else { return }
+        let mine = claim()
         Task {
-            guard let answer = await check("Unlock \(Brand.appName)") else { return }
+            guard let answer = await check("Unlock \(Brand.appName)", as: mine) else { return }
             let missing = answer == .noPasscode
             if needsPasscode != missing {
                 needsPasscode = missing
@@ -247,7 +248,7 @@ final class AppLock {
     /// Turns the setting's lock on or off, once the person has shown it is them. The caller
     /// keeps the setting itself, and only when this says `.passed`.
     func turn(on: Bool) async -> Answer {
-        guard checking == nil, let answer = await check(on ? "Turn on Require \(method.name)" : "Turn off Require \(method.name)")
+        guard checking == nil, let answer = await check(on ? "Turn on Require \(method.name)" : "Turn off Require \(method.name)", as: claim())
         else { return .refused }
         guard answer == .passed else { return answer }
         apply { $0.turned(on: on) }
@@ -260,11 +261,16 @@ final class AppLock {
         return .passed
     }
 
-    /// Nil when the app left meanwhile: that answer counts for nothing.
-    private func check(_ reason: String) async -> Answer? {
+    /// A new check's number. Taken in the turn that asks, so a second tap in it asks nothing.
+    private func claim() -> Int {
         checks += 1
-        let mine = checks
-        checking = mine
+        checking = checks
+        return checks
+    }
+
+    /// Nil when the app left meanwhile: that answer counts for nothing.
+    private func check(_ reason: String, as mine: Int) async -> Answer? {
+        guard checking == mine else { return nil }
         let answer = await parts.check(reason)
         guard checking == mine else { return nil }
         checking = nil
