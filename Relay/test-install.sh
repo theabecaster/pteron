@@ -1259,11 +1259,12 @@ EOF
   [[ ! -e "$box/elsewhere" ]] && cmp -s "$(installed)" "$x86" || fail "the environment moved the install"
   grep -q "^install --setup-nonce-file " "$H/helper.log" || fail "a REX_SERVER that is no address was passed on: $(cat "$H/helper.log")"
   ok "a REX_SERVER that is not a unix or https address is left out"
-  new_home
-  SERVER="unix:/tmp/zz-test/server.sock"
-  run "$box/linux.sh" "${good[@]}"
-  ends 0 "the short form of a unix address is taken"
-  grep -qF -- "--server $SERVER " "$H/helper.log" || fail "the short form of a unix address was left out: $(cat "$H/helper.log")"
+  for SERVER in "unix:/tmp/zz-test/server.sock" "UNIX:/tmp/zz-test/server.sock" "Unix:///tmp/zz-test/server.sock"; do
+    new_home
+    run "$box/linux.sh" "${good[@]}"
+    ends 0 "the address $SERVER is taken"
+    grep -qF -- "--server $SERVER " "$H/helper.log" || fail "the address $SERVER was left out: $(cat "$H/helper.log")"
+  done
   SERVER="unix://tmp/zz-test/server.sock"
   new_home
   run "$box/linux.sh" "${good[@]}"

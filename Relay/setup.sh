@@ -580,7 +580,7 @@ account() {
   SERVER="${REX_SERVER:-}"
   case "$SERVER" in
     *[[:cntrl:]]*) SERVER="" ;;
-    unix:///* | unix:/[!/]* | https://?*) if [ ${#SERVER} -gt 512 ]; then SERVER=""; fi ;;
+    [Uu][Nn][Ii][Xx]:///* | [Uu][Nn][Ii][Xx]:/[!/]* | https://?*) if [ ${#SERVER} -gt 512 ]; then SERVER=""; fi ;;
     *) SERVER="" ;;
   esac
 }
