@@ -270,7 +270,7 @@ final class NewTaskModel: Identifiable {
         problem = nil
         let path = path, message = TaskMessage.clean(message)
         let serial = server.connectionSerial, shown = model.selection, slowAfter = slowAfter
-        run = Task {
+        run = Task { [self] in
             if let path, case .no(let why) = await server.checkFolder(path) { return failed(why) }
             // The session is picked from every folder read, not from those read so far.
             if scan?.serial != server.connectionSerial { readFolders() }

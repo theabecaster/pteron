@@ -145,12 +145,12 @@ private struct NewTaskField: UIViewRepresentable {
 
     final class Field: ComposeField {
         let empty = UILabel()
-        private var focused = false
+        private var tookKeyboard = false
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            guard window != nil, !focused else { return }
-            focused = true
+            guard window != nil, !tookKeyboard else { return }
+            tookKeyboard = true
             DispatchQueue.main.async { [weak self] in _ = self?.becomeFirstResponder() }
         }
 

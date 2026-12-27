@@ -205,7 +205,7 @@ extension ServerConnection {
 /// share it: a folder that answered isn't asked again, nor one whose answer is still out.
 @MainActor
 final class AgentLook {
-    static let folders = ["~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "~/.opencode/bin"]
+    nonisolated static let folders = ["~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "~/.opencode/bin"]
 
     let serial: Int
     private(set) var agents: Set<AgentKind> = []
