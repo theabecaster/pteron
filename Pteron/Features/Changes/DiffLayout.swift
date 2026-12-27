@@ -173,10 +173,11 @@ struct DiffLayout: Sendable {
             if !part.isEmpty, let string = CFAttributedStringCreate(nil, String(part) as CFString, attributes) {
                 x += CGFloat(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(string), nil, nil, nil))
             }
-            // A hair past a stop is on it.
-            let n = max(1, (((x / stop + 0.01).rounded(.down) + 1) * stop - x) / advance)
-            out += String(repeating: " ", count: Int(n.rounded()))
-            x += n.rounded() * advance
+            var n = ((stop - x.truncatingRemainder(dividingBy: stop)) / advance).rounded()
+            // Less than half a space before a stop is on it: one space would end past it.
+            if n < 1 { n = CGFloat(tab) }
+            out += String(repeating: " ", count: Int(n))
+            x += n * advance
         }
         return out
     }
