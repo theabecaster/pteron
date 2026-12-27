@@ -558,6 +558,9 @@ public final class TerminalStream {
     let fence = CatchUpFence()
     /// The screen may be behind the program: typed input is held and everything else dropped.
     public var isFenced: Bool { fence.isUp }
+    /// Moves each time the fence goes up, so whoever watched the screen for a while can tell that
+    /// it was current all along.
+    public var fenceCount: Int { fence.epoch }
     /// Tells the user that the fence dropped input (`.paneChanged`, or `.stillReconnecting` when
     /// the stream was not back in time or the pane had no screen yet): nothing failed, so the app
     /// shows it in its neutral style. Without one, `onActionFailed` gets it.

@@ -282,20 +282,30 @@ public struct ProgramStatus: Equatable, Sendable {
     public var label: String?
     public var waitingFor: String?
     public var progress: Int?
-    /// When the report of a blocked record arrived (`updated_at`): the server's own text, which
-    /// names the report. It is only ever compared for being the same text, never with a clock.
-    /// Nil for a record that isn't blocked, so a working agent that repeats itself is still the
+    /// When the report of a blocked, done or error record arrived (`updated_at`): the server's own
+    /// text, which names the report: which wait it is, or which result. It is compared for being
+    /// the same text, and read as a time only to put results in order (`NextAgent`).
+    /// Nil for a record in any other state, so a working agent that repeats itself is still the
     /// same status and redraws nothing, and when the server gives no time.
     public var reportedAt: String?
 
     public init(_ o: JSONObject) {
         state = o.str("state") ?? "idle"
-        reportedAt = state == "blocked" ? o.str("updated_at").flatMap { $0.isEmpty ? nil : $0 } : nil
+        reportedAt = state == "blocked" || Self.isResult(state) ? o.str("updated_at").flatMap { $0.isEmpty ? nil : $0 } : nil
         app = o.str("effective_app") ?? o.str("app")
         text = o.str("msg")
         label = o.str("title")
         waitingFor = o.str("kind")
         progress = o.int("progress")
+    }
+
+    /// The agent came to an end of its own: it finished or failed.
+    public static func isResult(_ state: String) -> Bool { state == "done" || state == "error" }
+
+    /// Whether this reports the result `earlier` does, said again: the same state and words. True
+    /// only of two reports known to follow each other with nothing between them.
+    public func repeats(_ earlier: ProgramStatus) -> Bool {
+        Self.isResult(state) && state == earlier.state && text == earlier.text && waitingFor == earlier.waitingFor
     }
 
     /// How urgent a state is: blocked 5, error 4, working 3, done 2, idle 1, any other (or none) 0.

@@ -153,7 +153,14 @@ extension ServerConnection {
             let id = e.str("id") ?? ""
             let prev = m.statuses[id]?.state
             if let rec = e.obj("record") {
-                let st = ProgramStatus(rec)
+                var st = ProgramStatus(rec)
+                // Every report since the last full read was heard, so nothing came between the two:
+                // it is the same result. Otherwise the report's own time tells.
+                if let shown = m.statuses[id], agentsCurrent, !unreadStates.contains(bid), st.repeats(shown),
+                   let was = shown.reportedAt, let now = st.reportedAt {
+                    st.reportedAt = was
+                    if now != was { resultRepeated?(bid, ResultRef(record: id, at: was), ResultRef(record: id, at: now)) }
+                }
                 m.statuses[id] = st
                 if st.state == "blocked", prev != "blocked" { notifyBlocked(sid, bid, st, m) }
             }

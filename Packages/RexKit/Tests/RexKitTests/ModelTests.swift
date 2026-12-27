@@ -204,6 +204,20 @@ struct StatusTests {
         // A working agent that repeats itself is still the same status, and redraws nothing.
         #expect(asked("1", state: "working").reportedAt == nil)
         #expect(asked("1", state: "working") == asked("2", state: "working"))
+        #expect(asked("1", state: "idle").reportedAt == nil)
+    }
+
+    @Test func aResultNamesItsReportAndKnowsItsRepeat() {
+        for state in ["done", "error"] {
+            let first = asked("1", state: state), again = asked("2", state: state)
+            #expect(first.reportedAt == "1")
+            #expect(asked(nil, state: state).reportedAt == nil)
+            #expect(again != first && again.repeats(first))
+            #expect(!ProgramStatus(["state": state, "msg": "Other words", "updated_at": "2"]).repeats(first))
+        }
+        #expect(!asked("2", state: "error").repeats(asked("1", state: "done")))
+        // A wait said twice is two waits (`aBlockedRecordNamesItsReportAsTheServerWroteIt`).
+        #expect(!asked("2").repeats(asked("1")) && !asked("2", state: "working").repeats(asked("1", state: "working")))
     }
 
     @Test func waitingWhyIsNilWhenTheTopIsntBlocked() {

@@ -813,6 +813,54 @@ final class ServerEventsTests: XCTestCase {
         XCTAssertEqual(told, 1)
     }
 
+    /// The same result said again changes nothing the lists read, whatever its time. One that comes
+    /// after more work, or after reports may have been missed, is another result.
+    func testAResultSaidAgainIsTheSameOneOnlyWhileNothingWasMissed() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        await rig.connect()
+        let s = rig.server
+        var told: [[String]] = []
+        s.resultRepeated = { told.append([$0, $1.at, $2.at]) }
+        func report(_ state: String, _ at: String, _ words: String = "All tests pass") {
+            s.handleBlockEvent(sessionID: "session:2", [
+                "block_id": "block:2a", "name": "program_status_changed",
+                "payload": ["id": "", "record": ["id": "", "app": "claude", "state": state, "msg": words,
+                                                 "updated_at": at] as JSONObject] as JSONObject])
+        }
+        func shown() -> String? {
+            s.applyPendingMeta()
+            return s.currentAgentKeys().first { $0.blockID == "block:2a" }?.result?.at
+        }
+        report("done", "1")
+        XCTAssertEqual(shown(), "1")
+        let keys = s.currentAgentKeys(), meta = s.meta["block:2a"]
+        report("done", "2")
+        report("done", "3")
+        XCTAssertEqual(shown(), "1")
+        XCTAssertEqual(s.currentAgentKeys(), keys)
+        XCTAssertEqual(s.meta["block:2a"], meta, "nothing draws again")
+        XCTAssertEqual(told, [["block:2a", "1", "2"], ["block:2a", "1", "3"]])
+
+        // It worked in between, too briefly for any row to show it.
+        report("working", "4")
+        report("done", "5")
+        XCTAssertEqual(shown(), "5")
+        // Other words are another result.
+        report("done", "6", "Pushed")
+        XCTAssertEqual(shown(), "6")
+        // Between these two anything may have been missed.
+        s.agentsWentStale()
+        report("done", "7", "Pushed")
+        XCTAssertEqual(shown(), "7")
+        XCTAssertEqual(told.count, 2)
+        // Working and waiting agents show no result.
+        report("working", "8")
+        XCTAssertNil(shown())
+        report("blocked", "9")
+        XCTAssertNil(shown())
+    }
+
     /// A pane with two reporters whose read failed after a reconnect: an event changes one of
     /// them, so the other's old wait would come back with it. The pane stays out of the pickers
     /// until a read of its records answers, which the event asks for; then both show as they are.
