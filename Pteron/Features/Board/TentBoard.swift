@@ -187,7 +187,12 @@ final class TentModel {
 
     /// Asks the detector again, with the hinge and the layout as they are now.
     func evaluate() {
+        #if DEBUG
+        // `-simulateTent` on a real window: no hinge observer, so nothing fills in the probe.
+        let full = input.fills ?? (TentSimulation.sequence != nil || probe.fillsScreen)
+        #else
         let full = input.fills ?? probe.fillsScreen
+        #endif
         let now = Date()
         let until = detector.update(.init(hasDivision: input.hasDivision, fillsScreen: full, angle: angle), now: now)
         if until != holdUntil { holdUntil = until }
@@ -224,8 +229,6 @@ private struct TentDriver: View {
 
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var phase
-    /// This code turned the idle timer off, and turns it back on.
-    @State private var keepsAwake = false
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
 
     var body: some View {
@@ -271,10 +274,7 @@ private struct TentDriver: View {
             .onDisappear {
                 pool.onKeyPress = nil
                 // The screen may sleep again, whatever happens to this view.
-                if keepsAwake {
-                    keepsAwake = false
-                    UIApplication.shared.isIdleTimerDisabled = false
-                }
+                model.awake.want(.board, false)
             }
             #if DEBUG
             .task {
@@ -319,12 +319,9 @@ private struct TentDriver: View {
     }
 
     /// The screen stays awake while the board shows, except in Low Power Mode or when the app
-    /// isn't active. Turned back on only by the code that turned it off.
+    /// isn't active.
     private func updateAwake() {
-        let want = BoardAwake.keepsAwake(shown: tent.presence.shown, lowPower: lowPower, active: phase == .active)
-        guard want != keepsAwake else { return }
-        keepsAwake = want
-        UIApplication.shared.isIdleTimerDisabled = want
+        model.awake.want(.board, BoardAwake.keepsAwake(shown: tent.presence.shown, lowPower: lowPower, active: phase == .active))
     }
 }
 

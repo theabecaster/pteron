@@ -58,6 +58,12 @@ final class Notice {
         case progress(String, Double, Action)
     }
     @ObservationIgnored private var slot = Slot.empty
+    /// One plain notice, whatever it says: another may say the same.
+    struct PlainID: Equatable {
+        fileprivate let raw: Int
+    }
+    /// The last plain notice shown.
+    @ObservationIgnored private(set) var lastPlain = PlainID(raw: 0)
     /// Progress that came while a plain notice was up; it shows when that notice hides.
     @ObservationIgnored private var heldProgress: (text: String, fraction: Double, cancel: Action)?
 
@@ -89,6 +95,7 @@ final class Notice {
 
     func show(_ text: String, style: Style = .error, action: Action? = nil) {
         slot = .plain(text, style, action)
+        lastPlain = PlainID(raw: lastPlain.raw + 1)
         heldProgress = nil
         hide?.cancel()
         // Long enough to reach a button.
@@ -137,6 +144,13 @@ final class Notice {
     /// so its progress shows at once.
     func withdraw(_ text: String) {
         guard case .plain(let t, _, _) = slot, t == text else { return }
+        hide?.cancel()
+        plainHid()
+    }
+
+    /// The same for one notice and no other with its words.
+    func withdraw(_ id: PlainID) {
+        guard case .plain = slot, id == lastPlain else { return }
         hide?.cancel()
         plainHid()
     }
@@ -327,12 +341,16 @@ enum FindStep: Equatable {
 struct CommandRequest: Equatable {
     let id = UUID()
     let command: RexCommand
+    /// It runs a turn later, so it carries who asked (`ActOrigin`).
+    let byPerson = ActOrigin.byPerson
 }
 
 /// A request to put a tab on screen (a tapped push or toast). RootView shows it.
 struct OpenRequest: Equatable {
     let id = UUID()
     let selection: Selection
+    /// As in `CommandRequest`.
+    let byPerson = ActOrigin.byPerson
 }
 
 @MainActor
@@ -387,7 +405,10 @@ final class AppModel {
     }()
     /// The pane shown when only one pane fits (compact width), per window.
     var focusedPane: [String: String] = [:] {
-        didSet { noteVisit() }
+        didSet {
+            noteVisit()
+            awake.chose()
+        }
     }
     /// The panes this phone showed, for Navigate Back and Forward (`NavHistory`). Not saved: a
     /// launch starts it empty, as the Mac's server does after a restart.
@@ -421,6 +442,8 @@ final class AppModel {
         portsShown = id
     }
 
+    /// Keeps the screen on: the one owner of the idle timer. Tests put their own.
+    @ObservationIgnored var awake = ScreenAwake()
     /// The agent board covers the tab (`TentBoard`). Toasts stay away meanwhile.
     var boardShown = false
     /// The palette while it is open (Go to Anything, Change Session, the commands); nil closed.
@@ -430,6 +453,9 @@ final class AppModel {
     @ObservationIgnored private(set) lazy var palette = GoToCenter(model: self)
     /// The "Pair via QR Code" scanner, opened from the screen shown when there are no servers.
     var showPairing = false
+    /// A full-screen cover of the root's is up: pairing or an install. The panes under it get no
+    /// sign of it from UIKit (`TerminalHost.underCover`), so a new cover there goes in here.
+    var coverShown: Bool { showPairing || helperSetup.active != nil }
     /// The setup guide while it covers the app (`OnboardingCover`), and where it starts: the
     /// welcome on a first run, the checklist from Setup Guide. Nil the rest of the time.
     var guide: OnboardingStart?
@@ -518,6 +544,8 @@ final class AppModel {
     @ObservationIgnored let forward = PortForward()
     /// The fs blocks folder transfers make, one per transfer (`TreeBlocks`).
     @ObservationIgnored let treeBlocks = TreeBlocks()
+    /// The panes' drafts, and the one way for anything but typing to add to them.
+    @ObservationIgnored let compose: ComposeIntake
     /// What a row of each machine's ports list does: open, copy its link, show its pane, stop.
     @ObservationIgnored private(set) lazy var ports = PortActions(model: self)
     /// Links that programs in a pane ask to open, each a short notice with Open.
@@ -545,6 +573,9 @@ final class AppModel {
         parts.wroteDemo = bridge.wroteDemo
         #endif
         self.glance = glance ?? GlanceWriter(mode: mode, parts: parts) { GlanceStore.shared() }
+        // The drafts of the app's own launches only, as the snapshot: a test launch must not
+        // touch what waits to be sent.
+        compose = ComposeIntake(store: mode == .live(only: nil) ? DraftStore(folder: DraftStore.standardFolder) : nil)
         // One fetcher for the release list: the installs use it, and so does the one check that
         // tells every computer's row which Beacon version is the latest.
         let fetcher = HelperReleaseFetcher.standard()
@@ -595,6 +626,10 @@ final class AppModel {
             if open { self?.probeTunnel() }
         }
         connectTidy()
+        compose.places = { [weak self] in
+            guard let self else { return nil }
+            return (Set(self.servers.map(\.id)), { id in self.server(id).flatMap(Self.draftPlace) })
+        }
         self.glance.source = { [weak self] in
             guard let self else { return [] }
             var only: String?
@@ -737,6 +772,9 @@ final class AppModel {
     /// What every computer's connection tells the model, the sample's too.
     private func wire(_ s: ServerConnection) {
         s.agentsKnown = { [weak self] in self?.tidy.request() }
+        s.undoAsked = { [weak self] s, token in
+            Task { await self?.undoClose(on: s, token: token) }
+        }
         s.waitReported = { [weak self] in
             // As `GlanceWatcher`: a launch in the background writes nothing.
             if let self, self.mayConnect { self.glance.changed(newWaiting: false) }
@@ -865,6 +903,7 @@ final class AppModel {
         NSLog("SCENE_VISIBLE servers=%d", servers.count)
         #endif
         startInTurns()
+        compose.load()
         #if DEBUG
         // `-glanceDemo <scenario>`: a made-up snapshot for the widgets, written once.
         Task { await glance.writeDemo() }
@@ -1090,6 +1129,7 @@ final class AppModel {
     func select(_ server: ServerConnection, session: String, window: String, block: String? = nil,
                 byUser: Bool = true) {
         let tap = Self.isTap(from: selection?.serverID, to: server.id, byUser: byUser)
+        if byUser { awake.chose() }
         selection = Selection(serverID: server.id, sessionID: session, windowID: window)
         if let block { focusedPane[window] = block }
         // The sample is no computer the reconnect budget knows.
@@ -1165,6 +1205,20 @@ final class AppModel {
     /// session that comes back is attached as a new one: the tab waits for it, 5 s at most.
     func undoClose() async {
         guard let s = undoCloseServer else { return }
+        await undoClose(on: s)
+    }
+
+    /// Undo on the notice of a close: brings that close back, on its own computer, while it is
+    /// still the one the server would undo.
+    private func undoClose(on s: ServerConnection, token: CloseUndo.Token) async {
+        guard s.isNewestClose(token) else {
+            Notice.shared.show("Nothing to undo.")
+            return
+        }
+        await undoClose(on: s)
+    }
+
+    private func undoClose(on s: ServerConnection) async {
         guard let place = await s.undoClose() else { return }
         palette.pool?.dropClosedPanes(server: s.id)
         let end = Date().addingTimeInterval(5)
@@ -1267,6 +1321,14 @@ final class AppModel {
         byUser && old != new
     }
 
+    /// What a computer says about where its panes are, for their drafts; nil until its sessions
+    /// have been read on this connection.
+    private static func draftPlace(_ s: ServerConnection) -> ComposeSlots.Place? {
+        guard s.phase == .online, s.synced else { return nil }
+        let sessions = Set(s.sessions.map(\.id))
+        return .init(sessions: sessions, whole: sessions.isSubset(of: s.views.keys)) { s.session(holding: $0) }
+    }
+
     /// Back in the foreground: reconnect where needed and resync every server with its real state.
     func foregroundResumed() {
         let fromBackground = inBackground
@@ -1282,6 +1344,7 @@ final class AppModel {
         push.becameActive()
         glance.becameActive()
         tidy.becameActive()
+        compose.load()
         checkTunnel()
     }
 
@@ -1313,6 +1376,30 @@ final class AppModel {
         }
         // After `init`, off the launch path.
         Task { [bridge] in bridge.listen() }
+    }
+
+    /// Enter or Interrupt from an agent's row, for the report its swipe showed (`AgentRowGuard`). Only
+    /// over the computer's live connection. Says why when nothing was typed.
+    func act(_ kind: WatchAction.Kind, on key: AgentKey, showing report: AgentReport, server: ServerConnection) async {
+        let block = key.blockID, serial = server.connectionSerial
+        let channel = LiveActionChannel(server) { [weak self, unowned server] in
+            AgentRowGuard.refusal(report, block: block, on: server, serial: serial, only: LaunchTab.autoOpen,
+                              onScreen: self?.isOnScreen(block, server) ?? false)
+        }
+        let target = report.target(server: server.id, session: key.sessionID, block: block)
+        let answer = await actions.takeFromApp(WatchAction(id: UUID().uuidString, kind: kind, target: target),
+                                               working: !report.waits, through: channel)
+        if let text = AgentRowGuard.notice(answer, connected: server.control.state == .connected, computer: server.config.name) {
+            Notice.shared.show(text, style: .neutral)
+        }
+    }
+
+    /// A pane on screen shows the block: the tab's active one, or any other its layout draws (a
+    /// split, a floating window). A pane that zoom or paging hides is not on screen.
+    func isOnScreen(_ block: String, _ server: ServerConnection) -> Bool {
+        if palette.pool?.isShown(server: server.id, block: block) == true { return true }
+        guard let c = current, c.server === server else { return false }
+        return ActivePane.of(c.window, phone: focusedPane[c.window.id]) == block
     }
 
     /// The way to the pane an action from the watch names. Nil: the server is not one of the
@@ -1369,6 +1456,11 @@ final class AppModel {
         Task {
             await glance.flush()
             task?.end()
+        }
+        let drafts = BackgroundTask(name: "drafts") {}
+        Task {
+            await compose.flush()
+            drafts.end()
         }
     }
 

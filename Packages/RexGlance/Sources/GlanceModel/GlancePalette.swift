@@ -49,6 +49,10 @@ public struct GlancePalette: Codable, Equatable, Sendable {
         public static func sidebar(dark: Bool) -> Double { dark ? 0.18 : 0.04 }
         /// A selected row: the foreground's opacity over what is under it.
         public static func rowSelected(dark: Bool) -> Double { dark ? 0.12 : 0.10 }
+        /// The wash at the top of a widget: a state's color or the accent over the canvas.
+        public static func glow(dark: Bool) -> Double { dark ? 0.16 : 0.1 }
+        /// An agent's message in a widget: the foreground's opacity.
+        public static let message = 0.85
     }
 
     /// Red, green and blue from `#rgb` or `#rrggbb`, each 0...1. Black for anything else.

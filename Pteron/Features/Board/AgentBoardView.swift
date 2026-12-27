@@ -327,7 +327,7 @@ private struct BoardTile: View {
         if lines > 0, let m = agent.message, !m.isEmpty {
             Text(m)
                 .font(.system(size: pt * scale))
-                .foregroundStyle(theme.fg.opacity(0.8))
+                .foregroundStyle(theme.text(0.8))
                 .lineLimit(lines)
                 .multilineTextAlignment(.leading)
         }
@@ -369,7 +369,7 @@ private struct BoardTile: View {
                 if let m = agent.message, !m.isEmpty {
                     Text(m)
                         .font(.system(size: 20 * scale))
-                        .foregroundStyle(theme.fg.opacity(0.8))
+                        .foregroundStyle(theme.text(0.8))
                         .lineLimit(4)
                         .multilineTextAlignment(.center)
                         .padding(.top, 6)

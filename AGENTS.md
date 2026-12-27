@@ -59,16 +59,20 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   `WindowsSetup` (installing Beacon on Windows: which installer a computer takes, the bootstrap's
   command, when the setup code may be typed there), `ConnectionDiagnostics` (the connection log's file and the file Send Diagnostics shares;
   docs/architecture.md, The connection log), `DiagnosticReports` (the system's crash and hang
-  reports, the newest 20), `StartStagger` (which computer a launch starts first), `SessionState` (a session's top agent
+  reports, the newest 20), `PaneFolder` (the folder a new shell starts in), `Drafts/` (what waits
+  in the panes' Compose, on disk, and `ComposeIntake`, the one way to add to it;
+  docs/architecture.md, Drafts), `StartStagger` (which computer a launch starts first), `SessionState` (a session's top agent
   state, for the session pickers' rows),
   `TunnelProbe` (asks Tailscale's own service on the phone, for that log only),
   `GlanceWriter` (the snapshot's one writer), `GlanceBridge` (sends each written snapshot to the
   watch), `GlanceActions` (answers the watch's Enter and Interrupt: status read, guard, one
-  write), `NotificationActions` (the same two on a question's notification, through
+  write), `AgentReport` (what an agent's row showed, which its swipe's Enter and Interrupt are
+  held to), `CloseUndo` (which close the Undo notice may bring back; docs/goto.md), `NotificationActions` (the same two on a question's notification, through
   `GlanceActions`), `ReturnRead` (whether a return to the front reads a
   computer again; docs/architecture.md, Return to the front), `ScenePhases` (what each scene phase asks; servers
   start at the first one that shows the app), `CloseNext` (what shows when the tab on screen
-  closes; docs/architecture.md), `SampleComputer` (the sample computer's id, name and pairing
+  closes; docs/architecture.md), `ScreenAwake` (the one owner of the idle timer;
+  docs/architecture.md, Keeping the screen on), `SampleComputer` (the sample computer's id, name and pairing
   code; docs/architecture.md, The sample computer).
 - `Pteron/Features/<Feature>`: Sidebar (machines, sessions and tabs, folding, and the Agents
   mode; docs/sidebar.md), Tab (window screen, title bar gestures, split math, floating windows, and tab mode's strip:
@@ -101,7 +105,8 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   documents), the launch art and its outline, the glyph, and `make-launch-art.swift`, which
   writes the launch image and `Pteron/App/LaunchArt.swift` from them.
 - `scripts/`: `check-brand.sh` (no earlier product name outside the places that must keep
-  one), the Ghostty build and checks, the benchmark (`bench/`), release through a build Mac.
+  one), the Ghostty build and checks, the benchmark (`bench/`), the App Store art (`store/`;
+  docs/release.md, Store art), release through a build Mac.
 - Glossary: Rex's *window* is a tab in the UI, *block* is a pane. Code keeps Rex's names
   (`WindowInfo`, `blockID`) to match the server's `/llms.txt`; user-facing text says tab and pane.
 
@@ -154,8 +159,8 @@ cargo test --manifest-path Relay/Cargo.toml       # helper: push policy, payload
 - Releases (device installs, TestFlight, Beacon's packaging): [docs/release.md](docs/release.md).
   Every push to `dev` that passes CI goes to TestFlight and its testers by itself, so push only
   what is ready for them and update `docs/whats-new.txt` with it.
-- CI (`.github/workflows/ci.yml`) runs RexKit, RexGlance and app tests on GitHub's `xcode-27` runner
-  (job `build`), the brand check and `cargo test` on Linux (job `helper`), and `cargo test` and
+- CI (`.github/workflows/ci.yml`) runs the app tests (job `build`), the RexKit and RexGlance tests
+  (`packages`) and the watch app's (`watch`) on GitHub's `xcode-27` runners, the brand check and `cargo test` on Linux (job `helper`), and `cargo test` and
   install.ps1's test on Windows (job `helper-windows`), for pushes to main and dev and pull requests.
   Fork pull requests run only after the owner approves them. The owner and their agents may merge
   straight to dev (admin bypass) after building and testing locally; don't wait on CI.

@@ -45,6 +45,9 @@ import Testing
             return records
         }
 
+        var known: AgentKind?
+        func kind(block: String) -> AgentKind? { known }
+
         func write(_ text: String, session: String, block: String, within limit: TimeInterval,
                    mayWrite: @escaping @MainActor () -> Bool) async -> TerminalStream.Delivery {
             // As the real connections do: asked as the last thing before the text leaves.
@@ -99,10 +102,22 @@ import Testing
         #expect(channel.written == ["\r"])
     }
 
-    @Test func interruptTypesControlC() async {
-        let channel = FakeChannel()
-        #expect(await actions(channel).handle(Self.action(.interrupt)) == .sent)
-        #expect(channel.written == ["\u{03}"])
+    @Test func interruptTypesTheKeyOfTheAgentThatWaits() async {
+        // The agent the record names, else the one the app knows in the pane, else none: a
+        // program nobody knows (an installer at a prompt) gets Control-C, not a typed Esc.
+        let cases: [(app: String?, known: AgentKind?, key: String)] = [
+            ("claude", nil, "\u{1b}"), ("codex", nil, "\u{1b}"), ("opencode", nil, "\u{1b}"), ("aider", nil, "\u{03}"),
+            ("aider", .claude, "\u{03}"), (nil, .claude, "\u{1b}"), ("installer", nil, "\u{03}"), (nil, nil, "\u{03}"),
+        ]
+        for c in cases {
+            let channel = FakeChannel()
+            var record = Self.waiting
+            record["app"] = c.app
+            channel.records = ["claude": ProgramStatus(record)]
+            channel.known = c.known
+            #expect(await actions(channel).handle(Self.action(.interrupt)) == .sent)
+            #expect(channel.written == [c.key], "\(c)")
+        }
     }
 
     @Test func aCallerWhoseTimeRanOutStopsTheWriteAfterTheRead() async {
@@ -466,6 +481,35 @@ import Testing
         #expect(silent.written.isEmpty)
     }
 
+    // MARK: From an agent's row
+
+    @Test func aRowsActionWorksWhereMessagesAreOffAndSharesTheirHold() async {
+        // A launch that takes nothing from the watch still takes what the person taps in the app.
+        let channel = FakeChannel()
+        let a = actions(nil, enabled: false, clock: TestClock())
+        #expect(await a.takeFromApp(Self.action(), working: false, through: channel) == .fresh(.sent))
+        #expect(await a.handle(Self.action()) == .changed)
+        // The wait was just answered from the row: the watch types nothing more, and the reverse.
+        let shared = FakeChannel()
+        let b = actions(shared, clock: TestClock())
+        #expect(await b.takeFromApp(Self.action(), working: false, through: shared) == .fresh(.sent))
+        #expect(await b.take(Self.action()) == .answered)
+        #expect(shared.written == ["\r"])
+    }
+
+    @Test func aRowsInterruptStopsAWorkingAgentButNeverAQuestionThatCameMeanwhile() async {
+        var target = Self.target
+        target.fp = "working 0.1"
+        for (state, app, result, written) in [("working", "claude", WatchActionResult.sent, ["\u{1b}"]), ("blocked", "claude", .changed, []),
+                                              ("done", "claude", .changed, []), ("working", "opencode", .changed, [])] {
+            let channel = FakeChannel()
+            channel.records = ["claude": ProgramStatus(["id": "claude", "app": app, "state": state, "msg": "Editing"])]
+            let answer = await actions(nil).takeFromApp(Self.action(.interrupt, target: target), working: true, through: channel)
+            #expect(answer == .fresh(result), "\(state) \(app)")
+            #expect(channel.written == written, "\(state) \(app)")
+        }
+    }
+
     // MARK: Against a server
 
     /// A server whose one pane waits, with every request recorded.
@@ -636,7 +680,7 @@ import Testing
         stream.send(text: "typed first")
         let result = await w.actions().handle(w.action(.interrupt))
         #expect(result == .sent)
-        #expect(w.writes.compactMap { $0.obj("args")?.str("data") } == ["typed first", "\u{03}"])
+        #expect(w.writes.compactMap { $0.obj("args")?.str("data") } == ["typed first", "\u{1b}"])
         #expect(w.fake.helloCount == hellos)
 
         // While it waits behind what was typed, that answers the question and the agent asks the

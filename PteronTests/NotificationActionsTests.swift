@@ -62,6 +62,8 @@ import UserNotifications
             return records
         }
 
+        func kind(block: String) -> AgentKind? { nil }
+
         /// The status read answers now, with the records as they are now.
         func answerRead() {
             reading?.resume()
@@ -330,10 +332,10 @@ import UserNotifications
         #expect(rig.seen.log == ["begin", "channel \(Self.serverID)", "remove", "end"])
     }
 
-    @Test func interruptTypesControlC() async {
+    @Test func interruptTypesTheAgentsKey() async {
         let rig = Rig()
         await rig.actions.handle(Self.response(.interrupt))
-        #expect(rig.channel?.written == ["\u{03}"])
+        #expect(rig.channel?.written == ["\u{1b}"])
         #expect(rig.seen.removed == [["1a-e40c292c"]])
     }
 
@@ -605,7 +607,7 @@ import UserNotifications
         // Enter and Interrupt on one notification are two actions.
         rig.clock.advance(90)
         await rig.actions.handle(Self.response(.interrupt))
-        #expect(rig.channel?.written == ["\r", "\r", "\u{03}"])
+        #expect(rig.channel?.written == ["\r", "\r", "\u{1b}"])
     }
 
     // MARK: A launch in the background: the wait for the app's model

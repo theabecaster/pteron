@@ -16,7 +16,12 @@ private func b(_ s: String) -> [UInt8] { Array(s.utf8) }
 /// and keys typed with the bar's modifiers.
 @MainActor
 struct ComposeTests {
-    private final class Writes { var all: [(bytes: [UInt8], then: [UInt8])] = [] }
+    private final class Writes {
+        var all: [(bytes: [UInt8], then: [UInt8])] = []
+        /// Says that the newest write leaves, and what became of it, as the stream does.
+        var leave: (@MainActor () -> Void)?
+        var end: (@MainActor (TerminalStream.Delivery) -> Void)?
+    }
 
     private func makeHost(_ setup: String = "") -> (TerminalHost, Writes, Spy) {
         let control = RexControl(address: "", client: ClientInfo(name: "test", version: "0", label: "test"))
@@ -27,7 +32,11 @@ struct ComposeTests {
             host.term.core.sync()
         }
         let writes = Writes()
-        host.composeWrite = { writes.all.append(($0, $1)) }
+        host.composeWrite = { bytes, then, leaving, ended in
+            writes.all.append((bytes, then))
+            writes.leave = leaving
+            writes.end = ended
+        }
         let spy = Spy()
         host.term.engineDelegate = spy
         return (host, writes, spy)
@@ -73,14 +82,12 @@ struct ComposeTests {
     }
 
     @Test func aSendTheFenceDroppedOpensComposeAgainWithIt() {
-        let (host, _, _) = makeHost()
+        let (host, writes, _) = makeHost()
         host.openCompose()
         type(host, "keep me")
         host.sendCompose()
         #expect(!host.composeSlot.open)
-        // As if the send had gone behind the fence and the fence dropped it.
-        host.lastComposeSend = ("keep me", CACurrentMediaTime())
-        host.composeInputDropped()
+        writes.end?(.unsent)
         #expect(host.composeSlot.open && host.keyBar.composeOpen, "open again")
         #expect(host.keyBar.compose.field.text == "keep me" && host.composeSlot.text == "keep me")
     }
@@ -133,21 +140,148 @@ struct ComposeTests {
     }
 
     @Test func aMessageTheFenceDroppedComesBackIntoAnEmptyField() {
-        let (host, _, _) = makeHost()
-        host.lastComposeSend = ("keep me", CACurrentMediaTime())
-        host.composeInputDropped()
+        let (host, writes, _) = makeHost()
+        type(host, "keep me")
+        host.sendCompose()
+        #expect(host.keyBar.compose.field.text.isEmpty)
+        writes.end?(.unsent)
         #expect(host.keyBar.compose.field.text == "keep me")
         #expect(host.composeSlot.text == "keep me")
-        // Never over a new draft, and only once.
+        writes.end = nil
+        // All of it was refused: nothing arrived.
+        host.sendCompose()
+        writes.leave?()
+        writes.end?(.refused)
+        #expect(host.composeSlot.text == "keep me")
+    }
+
+    /// It arrived, may have, or did in part: it doesn't come back, and where the pane has to be
+    /// looked at the notice says so.
+    @Test func aMessageThatLeftNeverComesBack() {
+        let (host, writes, _) = makeHost()
+        for (end, words) in [(TerminalStream.Delivery.delivered, nil), (.unknown, Messages.sentUnknown),
+                             (.partial, Messages.sentPartly)] as [(TerminalStream.Delivery, String?)] {
+            Notice.shared.show("before", style: .neutral)
+            type(host, "gone")
+            host.sendCompose()
+            writes.leave?()
+            writes.end?(end)
+            #expect(host.composeSlot.text.isEmpty && host.composeSlot.unsent.isEmpty)
+            #expect(!host.composeSlot.open)
+            #expect(Notice.shared.message == words ?? "before")
+        }
+    }
+
+    /// Several messages that never left stay several, and come back oldest first.
+    @Test func messagesThatNeverLeftComeBackOneByOne() {
+        let (host, writes, _) = makeHost()
+        var ends: [(@MainActor (TerminalStream.Delivery) -> Void)?] = []
+        for text in ["one", "two"] {
+            type(host, text)
+            host.sendCompose()
+            ends.append(writes.end)
+        }
         type(host, "new")
-        host.lastComposeSend = ("old", CACurrentMediaTime())
-        host.composeInputDropped()
-        #expect(host.keyBar.compose.field.text == "new")
-        // Too long ago: nothing.
-        type(host, "")
-        host.lastComposeSend = ("old", CACurrentMediaTime() - TerminalHost.composeRestoreWindow - 1)
-        host.composeInputDropped()
-        #expect(host.keyBar.compose.field.text.isEmpty)
+        for end in ends { end?(.unsent) }
+        #expect(host.composeSlot.text == "new" && host.composeSlot.unsent.map(\.text) == ["one", "two"])
+        for next in ["one", "two", ""] {
+            host.sendCompose()
+            #expect(host.composeSlot.text == next)
+        }
+        #expect(writes.all.map(\.bytes) == ["one", "two", "new", "one", "two"].map(b))
+    }
+
+    /// Neither the message nor what was typed since is lost or changed: the message waits until
+    /// the field is free.
+    @Test func aMessageThatNeverLeftWaitsBehindANewerDraft() {
+        let (host, writes, _) = makeHost()
+        type(host, "old")
+        host.sendCompose()
+        let end = writes.end
+        type(host, "new")
+        end?(.unsent)
+        #expect(host.keyBar.compose.field.text == "new" && host.composeSlot.text == "new")
+        host.sendCompose()
+        #expect(writes.all.last?.bytes == b("new"), "sent alone")
+        #expect(host.keyBar.compose.field.text == "old" && host.composeSlot.text == "old")
+        #expect(writes.all.count == 2, "and it is never sent by itself")
+    }
+
+    /// The real stream drops it inside the write: a pane with no screen yet.
+    @Test func aMessageDroppedInsideItsWriteIsThereAgain() {
+        let control = RexControl(address: "", client: ClientInfo(name: "test", version: "0", label: "test"))
+        let host = TerminalHost(stream: TerminalStream(control: control, sessionID: "s", blockID: "b"), sizing: .mirror,
+                                fontSize: 12, theme: ThemeStore.fallback)
+        host.stream.start()
+        defer { host.stream.stop() }
+        #expect(host.stream.isFenced)
+        host.openCompose()
+        type(host, "keep me")
+        host.sendCompose()
+        #expect(host.composeSlot.text == "keep me" && host.keyBar.compose.field.text == "keep me")
+        #expect(host.composeSlot.open)
+    }
+
+    // MARK: Adding to a draft
+
+    @Test func anItemIsAddedAtTheEndInPlaceAndOnce() {
+        let (host, writes, _) = makeHost()
+        let intake = ComposeIntake(), pool = TerminalHostPool(composeSlots: intake.slots)
+        intake.pool = pool
+        let key = TerminalHostPool.Key(server: UUID(), session: "s", block: "b")
+        host.composeSlot = intake.slots.slot(for: key)
+        pool.add(host, for: key)
+        type(host, "my words")
+        host.keyBar.compose.field.selectedRange = NSRange(location: 2, length: 0)
+        let item = DraftItem(pieces: [.quote("a\nb")])
+        intake.add(item, to: key, show: .quietly)
+        let text = "my words\n\n> a\n> b\n\n"
+        #expect(host.keyBar.compose.field.text == text && host.composeSlot.text == text)
+        #expect(host.keyBar.compose.field.selectedRange == NSRange(location: (text as NSString).length, length: 0))
+        #expect(!host.composeSlot.open)
+        intake.add(item, to: key, show: .open)
+        #expect(host.composeSlot.text == text, "the same item only once")
+        #expect(host.composeSlot.open && host.keyBar.composeOpen)
+        #expect(writes.all.isEmpty)
+    }
+
+    @Test func anItemKeepsWhatAnInputMethodComposes() {
+        let (host, _, _) = makeHost()
+        let field = host.keyBar.compose.field
+        type(host, "abc ")
+        field.selectedRange = NSRange(location: 4, length: 0)
+        field.setMarkedText("にほ", selectedRange: NSRange(location: 2, length: 0))
+        host.composeAppend("\n\n> q\n\n")
+        #expect(field.markedTextRange == nil)
+        #expect(field.text == "abc にほ\n\n> q\n\n" && host.composeSlot.text == field.text)
+    }
+
+    /// No terminal for the pane yet: the draft is there, open, and its keyboard is owed.
+    @Test func anItemForAPaneNotOnScreenOpensComposeWhenItIs() {
+        let intake = ComposeIntake(), pool = TerminalHostPool(composeSlots: intake.slots)
+        intake.pool = pool
+        let key = TerminalHostPool.Key(server: UUID(), session: "s", block: "b")
+        intake.add(DraftItem(pieces: [.text("look")]), to: key, show: .open)
+        #expect(intake.slots.slot(for: key).open)
+        #expect(pool.takeOwed(key) == false, "the keyboard, shown")
+        let (host, _, _) = makeHost()
+        host.composeSlot = intake.slots.slot(for: key)
+        #expect(host.keyBar.composeOpen && host.keyBar.compose.field.text == "look")
+    }
+
+    /// A pane has one slot, whichever session its tab is in: asked for under another session, or
+    /// told that the tab moved, it is the same one.
+    @Test func aMovedTabTakesItsDraftAlong() {
+        let slots = ComposeSlots(), server = UUID()
+        let a = TerminalHostPool.Key(server: server, session: "a", block: "b")
+        let c = TerminalHostPool.Key(server: server, session: "c", block: "b")
+        let slot = slots.slot(for: a)
+        slot.text = "one"
+        #expect(slots.slot(for: c) === slot && slots.count == 1)
+        slots.rekey(c, to: a)
+        #expect(slots.slot(for: a) === slot && slots.count == 1 && slot.text == "one")
+        // The same pane id on another computer is another pane.
+        #expect(slots.slot(for: .init(server: UUID(), session: "a", block: "b")).text.isEmpty)
     }
 
     @Test func eachPaneKeepsItsDraftAndWhetherComposeIsOpen() {
@@ -169,8 +303,8 @@ struct ComposeTests {
         #expect(!next.keyBar.composeOpen)
         #expect(next.keyBar.compose.field.text.isEmpty)
         // A pane whose session closed lets its draft go.
-        slots.drop { $0.block == "a" }
-        #expect(slots.slot(for: a).text.isEmpty)
+        slots.keep(servers: [a.server]) { _ in .init(sessions: ["another"], whole: true) { _ in nil } }
+        #expect(slots.count == 0 && slots.slot(for: a).text.isEmpty)
     }
 
     /// Compose's text follows the text size; at the default size and below, the card is the one
@@ -330,7 +464,7 @@ struct ComposeHandleTests {
         let control = RexControl(address: "", client: ClientInfo(name: "test", version: "0", label: "test"))
         let host = TerminalHost(stream: TerminalStream(control: control, sessionID: "s", blockID: "b"), sizing: .mirror,
                                 fontSize: 12, theme: ThemeStore.fallback)
-        host.composeWrite = { _, _ in }
+        host.composeWrite = { _, _, _, _ in }
         host.openCompose()
         let card = host.keyBar.compose
         card.fit(compact: compact, category: .large)

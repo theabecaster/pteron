@@ -183,7 +183,7 @@ struct PortRowFace: View {
             VStack(alignment: .leading, spacing: 0) {
                 Text(title)
                     .font(.system(size: 14 * scale))
-                    .foregroundStyle(theme.fg.opacity(0.8))
+                    .foregroundStyle(theme.text(0.8))
                     .lineLimit(SidebarMetrics.lines(typeSize))
                 // The state follows the address on its line, so a narrow list cuts the state
                 // and never the address. At the accessibility sizes one line would cut the
@@ -271,7 +271,7 @@ struct RestartQuestion: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(PortRestartCopy.confirm(command))
                 .font(.system(.caption, design: .monospaced))
-                .foregroundStyle(theme.fg.opacity(0.9))
+                .foregroundStyle(theme.text(0.9))
                 // The whole command, on as many lines as it takes (`RestartCommand.limit`
                 // bounds them): a command with a part left out can't be confirmed.
                 .lineLimit(nil)

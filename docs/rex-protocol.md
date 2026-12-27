@@ -327,6 +327,12 @@ Back and Forward keep the phone's own history (docs/goto.md). Why, from probes:
   [sidebar.md](sidebar.md), Reorder), and for floating windows `set_layer_state` (raise with
   `focus`, Minimize, show again; [terminal.md](terminal.md), Floating windows). The phone never
   sends `resize_layer`, `raise_layer`, `close_layer` or `float_block`.
+- A new tab or split sends its shell with `options: {cwd}` when the terminal creator's shell flavor
+  lists `cwd` in its `options_schema` for the server's own host (`ServerCapabilities.hasOption`):
+  option objects are closed, so an older server may refuse one it doesn't know. The folder is
+  `foreground.cwd` from `terminal.process`, else the first of `ancestors` with one, else
+  `child.cwd` (`PaneFolder`). A `cwd` that is empty, missing, not a folder or not allowed starts
+  the shell in the home folder; the call doesn't fail.
 - Floating layers come in the view: `layers[]` back to front, the tiled one first. A floating
   layer's `bounds` and its layout's rects are window fractions; `state: "minimized"` isn't
   drawn. An unknown `kind` is drawn as floating, an unknown `state` as normal, a null

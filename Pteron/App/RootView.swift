@@ -39,7 +39,7 @@ struct RootView: View {
     /// Whether the tab on screen would be in book mode with the sidebar collapsed. Nil with no tab.
     @State private var bookFits: Bool?
     /// Keeps each pane's terminal alive while a fold or unfold rebuilds the layout.
-    @State private var hostPool = TerminalHostPool()
+    @State private var hostPool: TerminalHostPool
     /// Where the resize handles reach over the panes (`HandleStrips`).
     @State private var handleStrips = HandleStrips()
     /// Tab mode's rename alert and close confirmations, which the sidebar's list shows itself.
@@ -61,7 +61,9 @@ struct RootView: View {
 
     /// `launchHold`: a cold launch's first window, with a tab to show (`AppModel.launchHold`). A
     /// narrow window's drawer starts closed, decided here so the first frame already has it.
-    init(launchHold: Bool = false) {
+    /// `composeSlots`: the panes' drafts, which `AppModel` keeps.
+    init(launchHold: Bool = false, composeSlots: ComposeSlots = ComposeSlots()) {
+        _hostPool = State(initialValue: TerminalHostPool(composeSlots: composeSlots))
         _sidebar = State(initialValue: SidebarState(launchHold: launchHold))
     }
 
@@ -80,6 +82,7 @@ struct RootView: View {
             .background(CommandListener { handle($0) })
             .background(WaitingWatcher())
             .background(GlanceWatcher())
+            .background(AwakeWatcher(drawer: drawerShown))
             .background(VerticalBarObserver { e, column in
                 if barEdge != e { barEdge = e }
                 if barColumn != column { barColumn = column }
@@ -117,7 +120,9 @@ struct RootView: View {
             .onChange(of: model.autoSelectInputs) { _, _ in
                 model.autoSelect()
             }
-            .onChange(of: model.openRequest) { _, r in if let r { show(r.selection) } }
+            .onChange(of: model.openRequest) { _, r in
+                if let r { ActOrigin.$byPerson.withValue(r.byPerson) { show(r.selection) } }
+            }
             // The mode the sidebar had last time, and saved when it changes.
             .onChange(of: sidebar.mode) { _, m in if prefs.sidebarMode != m { prefs.sidebarMode = m } }
             // `open`, not what shows: book mode concerns only the inline sidebar, which shows `open`.
@@ -205,7 +210,7 @@ struct RootView: View {
                     .environment(\.horizontalSizeClass, sim.horizontal)
                     .environment(\.verticalSizeClass, sim.vertical)
                     .overlay(alignment: .topLeading) {
-                        if let d = sim.division {
+                        if let d = sim.division, !DuoSimulation.plain {
                             Path { p in
                                 if d.isVertical {
                                     p.move(to: CGPoint(x: d.frame.midX, y: 0))
@@ -219,7 +224,7 @@ struct RootView: View {
                             .allowsHitTesting(false)
                         }
                     }
-                    .border(Color.gray)
+                    .border(DuoSimulation.plain ? .clear : .gray)
                 Spacer(minLength: 0)
             }
         }
@@ -413,6 +418,7 @@ struct RootView: View {
     private func connectPalette() {
         let center = model.palette
         center.pool = hostPool
+        model.compose.pool = hostPool
         center.padHold.apply[.pad] = { pad in if keyboardPad != pad { keyboardPad = pad } }
         #if DEBUG
         center.padHold.apply[.sim] = { h in if simKeyboard != h { simKeyboard = h } }
@@ -621,13 +627,9 @@ struct RootView: View {
     private func newTabOffscreen() {
         guard let s = model.selection.flatMap({ model.server($0.serverID) }) ?? activeServer,
               let sid = model.selection?.sessionID ?? s.sessions.first?.id else { Haptic.bump(); return }
-        let before = Set(s.views[sid]?.windows.map(\.id) ?? [])
         Haptic.tap()
         Task {
-            await s.newWindow(sid)
-            if let wid = await Poll.until({ s.views[sid]?.windows.first { !before.contains($0.id) }?.id }) {
-                show(Selection(serverID: s.id, sessionID: sid, windowID: wid))
-            }
+            if let sel = await model.newTab(s, session: sid) { show(sel) }
         }
     }
 

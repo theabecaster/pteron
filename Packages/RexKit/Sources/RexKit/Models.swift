@@ -327,8 +327,15 @@ public struct BlockMeta: Equatable, Sendable {
     public init() {}
 
     /// The most important status among the records (blocked > error > working > done > idle).
-    public var topStatus: ProgramStatus? {
-        statuses.values.max { ProgramStatus.rank($0.state) < ProgramStatus.rank($1.state) }
+    public var topStatus: ProgramStatus? { topRecord?.status }
+
+    /// `topStatus` with its record's id. Among records of one rank the lowest id, so what a row
+    /// shows and what an action on it is checked against are the same record every time.
+    public var topRecord: (id: String, status: ProgramStatus)? {
+        statuses.max {
+            let a = ProgramStatus.rank($0.value.state), b = ProgramStatus.rank($1.value.state)
+            return a == b ? $0.key > $1.key : a < b
+        }.map { ($0.key, $0.value) }
     }
 
     /// What the pane waits for ("permission", "question", "auth"), when its top status is
@@ -354,6 +361,26 @@ public struct BlockMeta: Equatable, Sendable {
     /// An agent runs in this pane, of a kind the app knows or any other that reports its status:
     /// what a close asks about.
     public var hasAgent: Bool { agentKind != nil || topStatus != nil }
+}
+
+/// The key Interrupt types: it stops what the agent does and keeps the agent open.
+public enum AgentInterrupt {
+    public static let escape = "\u{1b}"
+    public static let controlC = "\u{03}"
+
+    /// Esc for the agents with a full-screen prompt: it stops a turn or turns a question down, and
+    /// never quits one, where Ctrl-C is also their quit key. Ctrl-C for aider and for a program
+    /// the app doesn't know, which may take Esc for a typed character.
+    ///
+    /// Nil where no single key does it: OpenCode and Amp want Esc twice while they work, and the
+    /// second could land on whatever came after the first.
+    public static func key(for kind: AgentKind?, working: Bool) -> String? {
+        switch kind {
+        case nil, .aider: controlC
+        case .opencode, .amp: working ? nil : escape
+        case .claude, .codex, .gemini, .cursor: escape
+        }
+    }
 }
 
 public enum AgentKind: String, Sendable, CaseIterable {

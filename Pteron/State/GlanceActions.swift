@@ -9,6 +9,8 @@ protocol ActionChannel: AnyObject {
     func label(session: String) async -> String?
     /// The pane's status records, by id, read from the server now. Nil when it couldn't be read.
     func statuses(session: String, block: String) async -> [String: ProgramStatus]?
+    /// The agent the app knows in the pane, for a record that names none. Nil when it knows none.
+    func kind(block: String) -> AgentKind?
     /// Types `text`, once. `limit`: how long it may wait to leave before it is dropped.
     /// `mayWrite` is asked as the last thing before the text is handed over: false types
     /// nothing and answers `.unsent`.
@@ -18,8 +20,8 @@ protocol ActionChannel: AnyObject {
     func close()
 }
 
-/// Answers an action from the watch: Enter or Interrupt for one waiting agent (docs/glance.md,
-/// Actions from the wrist). Owned by `AppModel`; `GlanceBridge` hands it each message.
+/// Answers an action from the watch, a notification or an agent's row: Enter or Interrupt
+/// for one agent (docs/glance.md, Actions from the wrist). Owned by `AppModel`; `GlanceBridge` hands it each message.
 ///
 /// For each action, in order:
 /// 1. it reads the pane's status from the server, now;
@@ -106,6 +108,25 @@ final class GlanceActions {
     /// time has run out (a notification's action in the background) stops a run that is
     /// still reading.
     func take(_ action: WatchAction, mayWrite: @escaping @MainActor () -> Bool = { true }) async -> Answer {
+        await take(action, from: .message, mayWrite: mayWrite)
+    }
+
+    /// An action the person took in this app, on an agent's row: the same reading, guard and one
+    /// write, and the same hold after another action for that wait. `enabled` and `only` are
+    /// about messages from outside; `channel` holds this one to what the row showed. `working`:
+    /// an Interrupt for an agent that works, not one that waits.
+    func takeFromApp(_ action: WatchAction, working: Bool, through channel: ActionChannel) async -> Answer {
+        await take(action, from: .app(channel, working: working), mayWrite: { true })
+    }
+
+    /// Who asks for an action.
+    private enum Sender {
+        /// The watch, or a notification.
+        case message
+        case app(ActionChannel, working: Bool)
+    }
+
+    private func take(_ action: WatchAction, from sender: Sender, mayWrite: @escaping @MainActor () -> Bool) async -> Answer {
         // The same tap again: never typed twice. One still on its way may have typed.
         if let known = answers[action.id] { return .repeated(known ?? .unconfirmed) }
         remember(action.id)
@@ -128,7 +149,7 @@ final class GlanceActions {
             return .answered
         }
         running[key] = (action.target.at, [])
-        let result = await run(action, mayWrite: mayWrite)
+        let result = await run(action, from: sender, mayWrite: mayWrite)
         answers[action.id] = .some(result)
         if Self.left(result) { answered[key] = parts.now() }
         for waiting in running.removeValue(forKey: key)?.waiting ?? [] { waiting.resume(returning: result) }
@@ -158,35 +179,65 @@ final class GlanceActions {
         if order.count > Self.memory { answers[order.removeFirst()] = nil }
     }
 
-    private func run(_ action: WatchAction, mayWrite: @escaping @MainActor () -> Bool) async -> WatchActionResult {
-        guard enabled() else { return .changed }
-        guard let channel = channel(action) else { return .changed }
+    private func run(_ action: WatchAction, from sender: Sender, mayWrite: @escaping @MainActor () -> Bool) async -> WatchActionResult {
+        let channel: ActionChannel
+        var label: String?
+        var working = false
+        switch sender {
+        case .message:
+            guard enabled(), let way = self.channel(action) else { return .changed }
+            channel = way
+            label = only()
+        case .app(let way, let works):
+            channel = way
+            working = works
+        }
         defer { channel.close() }
         let target = action.target
         let limit = parts.readLimit
-        if let label = only() {
+        if let label {
             let found = await within(limit) { await channel.label(session: target.session) }
             guard let found else { return .unreachable }
             guard found == label else { return .changed }
         }
         let read = await within(limit) { await channel.statuses(session: target.session, block: target.block) }
         guard let statuses = read else { return .unreachable }
-        guard ActionGuard.allows(action, current: Self.current(statuses)) else { return .changed }
+        let current = Self.current(statuses)
+        guard working ? ActionGuard.allowsWhileWorking(action, current: current) : ActionGuard.allows(action, current: current),
+              let text = Self.text(action.kind, Self.top(statuses)?.status.app, channel.kind(block: target.block), working: working)
+        else { return .changed }
         guard mayWrite() else { return .unreachable }
         // From here on nothing is tried twice.
         let leave = parts.leaveLimit
         let delivery = await within(parts.answerLimit) {
-            await channel.write(action.kind.text, session: target.session, block: target.block, within: leave, mayWrite: mayWrite)
+            await channel.write(text, session: target.session, block: target.block, within: leave, mayWrite: mayWrite)
         }
         switch delivery {
         case .delivered: return .sent
         case .unsent: return .unreachable
         case .refused: return .changed
-        case .unknown, nil: return .unconfirmed
+        case .unknown, .partial, nil: return .unconfirmed
         }
     }
 
-    /// The pane's top status record, as the snapshot's writer picks it (`GlanceSource.topRecord`).
+    /// What an action types into an agent's pane. Interrupt's key is the agent's: the
+    /// one the record just read names, else the one the app knows in the pane. Nil when no one
+    /// key does it.
+    static func text(_ kind: WatchAction.Kind, _ app: String?, _ known: AgentKind?, working: Bool) -> String? {
+        switch kind {
+        case .enter: "\r"
+        case .interrupt: AgentInterrupt.key(for: app.flatMap(AgentKind.fromApp) ?? known, working: working)
+        }
+    }
+
+    /// The pane's top status record, as the snapshot's writer picks it.
+    private static func top(_ statuses: [String: ProgramStatus]) -> (id: String, status: ProgramStatus)? {
+        var meta = BlockMeta()
+        meta.statuses = statuses
+        return GlanceSource.topRecord(meta)
+    }
+
+    /// The same record as the guard compares it.
     static func current(_ statuses: [String: ProgramStatus]) -> ActionGuard.Current? {
         var meta = BlockMeta()
         meta.statuses = statuses
@@ -227,13 +278,18 @@ final class GlanceActions {
 @MainActor
 final class LiveActionChannel: ActionChannel {
     private let server: ServerConnection
+    /// For an action from an agent's row: why it may not be typed now, nil when it may
+    /// (`AgentRowGuard.refusal`). Asked before and after the read, and right before the write, in
+    /// place of comparing the records: a working agent's words change all the time.
+    private let refusal: (@MainActor () -> TerminalStream.Delivery?)?
     /// The pane's top record as `statuses` read it, which is what the action was allowed for,
     /// and the count of the pane's news when that read was sent.
     private var read: ActionGuard.Current?
     private var news: Int?
 
-    init(_ server: ServerConnection) {
+    init(_ server: ServerConnection, refusal: (@MainActor () -> TerminalStream.Delivery?)? = nil) {
         self.server = server
+        self.refusal = refusal
     }
 
     func label(session: String) async -> String? {
@@ -241,8 +297,12 @@ final class LiveActionChannel: ActionChannel {
     }
 
     func statuses(session: String, block: String) async -> [String: ProgramStatus]? {
+        // Refused: no status, which the guard refuses too. Out of reach: no answer.
+        if let no = refusal?() { return no == .refused ? [:] : nil }
         news = server.statusNews[block]
         let statuses = await ActionCalls.statuses(server.control, session: current(session, block), block: block)
+        if let statuses { server.actionRead(block, statuses) }
+        if let no = refusal?() { return no == .refused ? [:] : nil }
         read = statuses.flatMap(GlanceActions.current)
         return statuses
     }
@@ -253,6 +313,11 @@ final class LiveActionChannel: ActionChannel {
         server.session(holding: block) ?? session
     }
 
+    func kind(block: String) -> AgentKind? { server.currentMeta(block)?.agentKind }
+
+    /// How long typing on the phone stays behind an Esc (`TerminalStream.sendOnce`).
+    static let escapeSettle = Duration.milliseconds(50)
+
     func write(_ text: String, session: String, block: String, within limit: TimeInterval,
                mayWrite: @escaping @MainActor () -> Bool) async -> TerminalStream.Delivery {
         // An event may bring another report after the read, the longer the more the text waits
@@ -260,6 +325,11 @@ final class LiveActionChannel: ActionChannel {
         // event that only catches up with the read is no news.
         var movedOn = false
         let still: @MainActor () -> Bool = { [self] in
+            if let refusal {
+                let no = refusal()
+                movedOn = no == .refused
+                return no == nil && mayWrite()
+            }
             movedOn = server.statusNews[block] != news && GlanceSource.current(server.currentMeta(block)) != read
             return !movedOn && mayWrite()
         }
@@ -269,7 +339,8 @@ final class LiveActionChannel: ActionChannel {
         }
         guard still() else { return movedOn ? .refused : .unsent }
         return await withCheckedContinuation { done in
-            stream.sendOnce(text: text, within: .milliseconds(Int(limit * 1000)), still: still) {
+            stream.sendOnce(text: text, within: .milliseconds(Int(limit * 1000)), still: still,
+                            settle: text == AgentInterrupt.escape ? Self.escapeSettle : .zero) {
                 done.resume(returning: movedOn ? .refused : $0)
             }
         }
@@ -347,6 +418,8 @@ final class OneShotActionChannel: ActionChannel {
         return await ActionCalls.statuses(control, session: session, block: block)
     }
 
+    func kind(block: String) -> AgentKind? { nil }
+
     func write(_ text: String, session: String, block: String, within limit: TimeInterval,
                mayWrite: @escaping @MainActor () -> Bool) async -> TerminalStream.Delivery {
         guard await attached(session) == true else { return .unsent }
@@ -367,6 +440,8 @@ final class UnreachableActionChannel: ActionChannel {
     func label(session: String) async -> String? { nil }
 
     func statuses(session: String, block: String) async -> [String: ProgramStatus]? { nil }
+
+    func kind(block: String) -> AgentKind? { nil }
 
     func write(_ text: String, session: String, block: String, within limit: TimeInterval,
                mayWrite: @escaping @MainActor () -> Bool) async -> TerminalStream.Delivery { .unsent }

@@ -133,6 +133,12 @@ final class ServerCapabilities {
         catalog?.hasFlavor(flavor, host: host) ?? false
     }
 
+    /// Whether a new block of a flavor (full name) on `host` takes an option. False while the list
+    /// is unknown.
+    func hasOption(_ option: String, flavor: String, host: String?) -> Bool {
+        catalog?.option(option, flavor: flavor, host: host) ?? false
+    }
+
     func blockMethods(creator: String, host: String?) -> Set<String>? {
         catalog?.blockMethods(creator: creator, host: host)
     }

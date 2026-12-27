@@ -183,7 +183,7 @@ struct HelperSetupSheet: View {
         SetupCard(theme: theme) {
             Image(systemName: error == .notificationsOff ? "bell.slash" : "exclamationmark.triangle")
                 .font(.system(size: 34))
-                .foregroundStyle(error == .notificationsOff ? theme.fg.opacity(0.85) : theme.chrome.error)
+                .foregroundStyle(error == .notificationsOff ? theme.text(0.85) : theme.chrome.error)
                 .frame(width: 56, height: 44)
                 .padding(.bottom, 14)
                 .accessibilityHidden(true)

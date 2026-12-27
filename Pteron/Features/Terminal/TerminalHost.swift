@@ -197,25 +197,36 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private var fencesRaised = 0
 
     // Compose (TerminalHost+Compose.swift).
-    /// This pane's compose: open or not, and the draft. The pane's slot in `TerminalHostPool`,
-    /// so it outlives the host while the app runs; a host of its own where there is no pool.
-    var composeSlot = ComposeSlot() { didSet { applyComposeSlot() } }
+    /// This pane's compose: open or not, and the draft. The pane's slot in `ComposeSlots`, so it
+    /// outlives the host; one of its own where there is no pool.
+    var composeSlot = ComposeSlot() {
+        didSet {
+            guard composeSlot !== oldValue else { return }
+            composeSlot.shown = oldValue.shown
+            oldValue.shown = nil
+            applyComposeSlot()
+        }
+    }
     /// The agent or program in the pane and its folder, for compose's placeholder. Read when
     /// compose opens.
     var composeContext: (@MainActor () -> (agent: AgentKind?, program: String?, pwd: String?))?
     /// The terminal is taking the keyboard back from compose's field for a moment: it must not
     /// hand it straight back.
     var composeYielding = false
-    /// The message compose sent last, and when: put back in an empty field if the stream drops
-    /// input soon after (`composeInputDropped`).
-    var lastComposeSend: (text: String, at: CFTimeInterval)?
-    /// Writes a message: its bytes, then Return as a write of its own. Tests put their own here.
-    lazy var composeWrite: ([UInt8], [UInt8]) -> Void = { [weak self] bytes, then in
-        self?.stream.send(bytes, thenAlone: then)
+    /// Reply in the edit menu: hands a cleaned quote to the pane's draft and opens compose. Nil
+    /// where nothing can take it.
+    var onQuote: ((String) -> Void)?
+    /// Writes a message: its bytes, then Return as a write of its own, and says once that it
+    /// leaves and once what became of it. Tests put their own here.
+    lazy var composeWrite: ([UInt8], [UInt8], _ leaving: @escaping @MainActor () -> Void,
+                            _ ended: @escaping @MainActor (TerminalStream.Delivery) -> Void) -> Void = {
+        [weak self] bytes, then, leaving, ended in
+        guard let self else { return ended(.unsent) }
+        self.stream.send(bytes, thenAlone: then, leaving: leaving, ended: ended)
     }
     /// Counts what the user did to the pane (a tap, a long press, the hide key): a keyboard
     /// that waits for a click comes only if nothing else was done since.
-    private var userActs = 0
+    private var userActs = 0 { didSet { used() } }
     /// The keyboard that waits for a click's answer comes only if the answer took at most
     /// this long. Tests shorten it.
     var clickKeyboardLimit: TimeInterval = 2
@@ -282,6 +293,10 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// The palette lies over the pane. `PaneHostView` sets it together with `isActive` and
     /// then calls `refreshProgramFocus`, so the two changing at once are one change.
     var underPalette = false
+    /// A cover SwiftUI presents full screen lies over the pane (`AppModel.coverShown`,
+    /// `tabCovered`): nothing under it is dimmed or leaves its window, so UIKit says nothing.
+    /// `PaneHostView` sets it as it does `underPalette`.
+    var underCover = false
     /// The setup guide lies over the app (`AppModel.guide`), as `PaneHostView` last said.
     private(set) var underGuide = false
     /// The drawer is over the pane and put its keyboard away (`setUnderDrawer`).
@@ -296,6 +311,14 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private var uncoverRelayout: DispatchWorkItem?
     /// Called for every hardware key press that reaches the pane.
     var onKeyPress: (() -> Void)?
+    /// Called when the person uses the pane: input they sent, a tap, a long press, an action.
+    var onUse: (() -> Void)?
+    /// Client actions a server's answer asked for run now (`performQueued`): what they send is
+    /// not the person's.
+    private var runsQueued = false
+    /// Told each time `inView` changes.
+    var onInView: ((Bool) -> Void)?
+    private var toldInView = false
     /// The keyboard the palette owes this pane, taken once (`TerminalHostPool.owe`): whether
     /// quietly, or nil when none is owed here.
     var takeOwedKeyboard: ((_ asked: CFTimeInterval) -> Bool?)?
@@ -623,7 +646,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     }
 
     /// Clears the selection and its handles.
-    private func clearSelection() {
+    func clearSelection() {
         term.clearSelectedRange()
         selectionUI.selectionCleared()
         updateJumpButton()
@@ -885,6 +908,12 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                 self.clearSelection()
             })
         }
+        // An agent's pane: answer what is selected. A shell has nobody to answer.
+        if term.hasActiveSelection, onQuote != nil, composeContext?().agent != nil {
+            items.append(UIAction(title: "Reply", image: UIImage(systemName: "arrowshape.turn.up.left")) { [weak self] _ in
+                self?.quoteSelection()
+            })
+        }
         // A selection that names a file: Open brings it from the pane's computer into Quick Look.
         // Only a small one is read as text here, on the main thread (`PathGuess.isSmall`).
         if term.hasActiveSelection, files?.canOpen == true, let e = term.core.selectionExtent,
@@ -1123,7 +1152,13 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         term.stopKeyRepeat()
     }
 
+    /// The person used the pane. Runs for every key typed.
+    func used() {
+        if !runsQueued { onUse?() }
+    }
+
     private func perform(_ action: AppAction, press: KeyInput.Press?) {
+        used()
         switch action {
         case .command(.find(let step)):
             // This pane's own find.
@@ -1165,9 +1200,12 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     }
 
     /// Performs the client actions an action asked for (`rex.client.queue`), as their keys would.
-    /// Returns how many it skipped: names it doesn't know, and server actions.
+    /// Returns how many it skipped: names it doesn't know, and server actions. The person acted when
+    /// they ran the action, not now: the answer may be late.
     @discardableResult
-    private func performQueued(_ queued: [JSONObject]) -> Int {
+    func performQueued(_ queued: [JSONObject]) -> Int {
+        runsQueued = true
+        defer { runsQueued = false }
         var skipped = 0
         for q in queued {
             guard let n = q.str("action"), let a = AppAction.resolve(n, q.obj("args"), panes: keymap?.panes ?? .none) else {
@@ -1175,7 +1213,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                 continue
             }
             if case .server = a { skipped += 1; continue }
-            perform(a, press: nil)
+            ActOrigin.$byPerson.withValue(false) { perform(a, press: nil) }
         }
         return skipped
     }
@@ -1193,6 +1231,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// doesn't have.
     func runFromPalette(_ name: String, args: JSONObject?, title: String,
                         ended: @escaping @MainActor (Bool) -> Void, skipped: @escaping @MainActor (Int) -> Void) {
+        used()
         stream.perform(action: name, args: args, origin: .palette, title: title, ended: ended) { [weak self] queued in
             skipped(self?.performQueued(queued) ?? 0)
         }
@@ -1234,9 +1273,15 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     /// The same for the program's focus, with one difference: a pane out of its window for a
     /// moment (a fold) is still on screen to its program (`leftScreen`).
-    var hasProgramFocus: Bool {
-        PaneFront(active: isActive, onScreen: !leftScreen && !isParked, appActive: appActive,
-                  underBoard: covered, underSheet: dimmed || underGuide, underPalette: underPalette).isFront
+    var hasProgramFocus: Bool { isFront(active: isActive, appActive: appActive) }
+
+    /// On screen with nothing lying over it, by the same rule: the active pane or another of its
+    /// splits, whether or not the app is in front.
+    var inView: Bool { isFront(active: true, appActive: true) }
+
+    private func isFront(active: Bool, appActive: Bool) -> Bool {
+        PaneFront(active: active, onScreen: !leftScreen && !isParked, appActive: appActive,
+                  underBoard: covered, underSheet: dimmed || underGuide || underCover, underPalette: underPalette).isFront
     }
 
     /// Tells the engine whether this is the front pane now; a program that asked for focus
@@ -1253,6 +1298,10 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         let came = front && !term.programFocus.front
         term.setProgramFocus(front)
         if came { onCameToFront?() }
+        if inView != toldInView {
+            toldInView.toggle()
+            onInView?(toldInView)
+        }
     }
 
     /// Another pane came to the front (`TerminalHostPool`). A pane that is out of its window
@@ -1368,7 +1417,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     }
 
     /// A tap on the pane: the keyboard comes up, also after the hide key.
-    private func showKeyboard() {
+    func showKeyboard() {
         userHidKeyboard = false
         // Compose's field already has it: the keyboard is up.
         guard !composeHoldsKeyboard else { return }
@@ -1393,7 +1442,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     }
 
     /// UIKit dims the tint of everything under a sheet, an alert or a menu, and tells each view:
-    /// the one sign a view gets that it has been covered. A covered pane gives up the keyboard,
+    /// the one sign a view gets that it has been covered. Under SwiftUI's full-screen cover there
+    /// is none (`underCover`). A covered pane gives up the keyboard,
     /// so neither a hardware key nor the software keyboard types into it behind the cover, and
     /// takes it back when the cover goes.
     override func tintColorDidChange() {
@@ -2778,6 +2828,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         stream.send(bytes)
         EchoProbe.active?.cost(.mainSend, since: began)  // PERF
         keyBar.consumedModifiers()
+        used()
     }
 
     /// A mouse, wheel or focus report, or the keys of a tap: dropped while the stream catches

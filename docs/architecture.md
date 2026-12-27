@@ -10,7 +10,7 @@ The app and its extensions use `Packages/RexGlance`, which uses nothing of ours.
 | `Packages/RexKit` | sockets, RPC, JSON → models, terminal byte stream | import UIKit or SwiftUI, read settings |
 | `Pteron/State` | `AppModel`, one `ServerConnection` per server, `Prefs`, `AgentNotifier`, `PushRegistrar` and its `PushReconciler` | build views |
 | `Pteron/Features` | screens, and UIKit where the terminal needs it | talk to `RexControl` for session changes (go through `ServerConnection`) |
-| `Pteron/DesignSystem` | `TermTheme`, chrome colors, fonts | hold state |
+| `Pteron/DesignSystem` | `TermTheme`, chrome colors, fonts, reading a theme file (`ThemeImport`) and making its colors readable in the interface | hold state |
 | `Packages/RexGlance` (`GlanceModel`) | what the app shares with its extensions: the links that open the app (`DeepLink`, `PaneLink`), the snapshot of the agents and everything decided from it (`GlanceSnapshot`, `GlanceSummary`, `GlanceSince`, `GlanceFreshness`, `GlanceDigest`, `WriteThrottle`, `GlanceStore`) | import anything but Foundation (no RexKit, no SwiftUI) |
 | `Packages/RexGlance` (`GlanceUI`) | what the widgets draw with: colors from a snapshot's palette, the ring, the type | import anything but SwiftUI and `GlanceModel` (no WidgetKit, no UIKit, so a watch target can use it) |
 | `PteronWatch`, `PteronWatchWidgets` (watch app and its extension) | the agents on the wrist: the snapshot the phone sent, the complications, and Enter or Interrupt for a waiting agent, sent to the phone after a confirmation ([glance.md](glance.md), The watch) | import RexKit, app code or the engine; connect to anything; send the phone anything but a confirmed action |
@@ -181,6 +181,62 @@ The agents widget can't reach Rex, so the app tells it what it knows through one
   `WatchInbox` is the one writer of the watch's own copy. Nothing comes back.
 - **Off** in the test host and in every test launch (`GlanceWriter.Mode`), so made-up or
   throwaway state never replaces what the widgets know.
+
+## Keeping the screen on
+
+`ScreenAwake` (`State/ScreenAwake.swift`, one, in `AppModel`) is the only owner of iOS's idle
+timer: a set of reasons, and the timer is written only when the set becomes empty or stops being
+empty. Only the benchmark's probe sets it as well.
+
+- **The board** in tent mode (docs/duo-layout.md, Tent mode).
+- **A working agent the person can see** (`AgentAwake`). `WindowScreen` reports the panes in view
+  (`VisiblePanes.inTab`), and each pane's host says whether it is on screen with nothing over it
+  (`TerminalHost.inView`, by the rule of `PaneFront`): the board, the palette, the setup guide, and
+  any sheet, cover, alert or menu, whoever presents it. UIKit tells a pane of all but a
+  `fullScreenCover`, so the app's own say so themselves: `AppModel.coverShown` for the root's,
+  `tabCovered` for the tab overview. `AwakeWatcher`, a view of no size in the
+  root, looks for a working agent among the panes in both: on a real computer, with its states
+  known (`agentStatesKnown`), the pane not in `unreadStates` and its program not exited. A hidden
+  split, a minimized float or a tab under the drawer doesn't count.
+  - It lasts at most 15 minutes since the person last acted: the app came back from the
+    background, they showed a tab or a pane, zoomed, or used the pane (typed, tapped, ran an
+    action). An agent that starts again, the app moving to another tab by itself, or what a
+    server's answer asks the app to do (`rex.client.queue`; `ActOrigin`) renews nothing.
+  - When the agent stops, or its state is no longer known, the screen stays on 60 s more, inside
+    the same 15 minutes. Then iOS's own Auto-Lock runs.
+  - Low Power Mode and leaving the app end it at once.
+
+## Drafts
+
+`State/Drafts` keeps what waits in the panes' Compose. `ComposeIntake`, owned by `AppModel`, holds
+the slots (`ComposeSlots`, one per pane) and is the one way for anything but typing to add to one
+(docs/terminal.md, Compose).
+
+- **On disk** (`DraftStore`): `Application Support/Drafts/drafts.json`, written whole, 0.5 s after
+  a change and as the app leaves the front, protected until the phone's first unlock and left out
+  of backups. It is read once, off the main thread, when the app first shows; what
+  `ComposeIntake.add` gets before that waits for it. A file that can't be read yet is tried again
+  at the next return and never written over; one from a newer app, or a damaged one, is moved
+  aside and goes after 30 days. Nothing of a draft is logged. Test launches and the sample
+  computer save nothing.
+- **A write that fails** (a full disk) is said once and tried again after 2, 10 and 60 s, then at
+  the next change or return to the app.
+- **Nothing is replaced.** Where two drafts meet (one read from disk and one typed before that, a
+  message that never left and what was typed since), the second waits behind the first and comes
+  back once the field is empty, one at a time.
+- **Sent once.** A message that waits to leave (behind other input, or for a connection) is still
+  a draft on disk. In the turn its first byte leaves, and before it does, `DraftStore.leaves`
+  makes an empty file named by the draft's id. This mark wins over `drafts.json`, which may be
+  half a second old: a launch that finds one never offers that draft again, and says that nobody
+  knows whether it was sent. It is made on the main thread, the one such access, because the
+  message may leave only over the screen that was just checked. If it can't be made,
+  `drafts.json` is deleted and written again without the message. The mark goes with the first
+  write after the message's fate is known.
+- **A draft goes** when it was sent, when its computer is removed, when its session is gone, or 30
+  days after its last change, from the file too at the next launch. A session counts as gone only
+  when the computer's sessions and all their panes were read on this connection and there is at
+  least one session: an empty or partial list deletes nothing (`ComposeSlots.keep`). A pane found in
+  another session takes its draft along.
 
 ## Offline
 

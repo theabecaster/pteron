@@ -814,9 +814,10 @@ actions; iOS groups by the payload's `thread-id`.
 
 ### Answering from a notification
 
-A question's notification has two actions, Enter and Interrupt: Return (`\r`) or Control-C
-(`0x03`) typed into the agent's pane, as from the watch ([glance.md](glance.md), Actions from the
-wrist). iOS shows them when the notification is expanded or long-pressed, and nowhere else. There
+A question's notification has two actions, Enter and Interrupt: Return (`\r`), or the
+key that stops the agent and keeps it open (Esc for the agents the app knows but aider, Ctrl-C for
+aider and any other program), typed into the agent's pane, as from the watch
+([glance.md](glance.md), Actions from the wrist). iOS shows them when the notification is expanded or long-pressed, and nowhere else. There
 is no setting, prompt, sound or haptic for them.
 
 - **Which notifications have them.** The category `AGENT_BLOCKED_ACT`

@@ -79,6 +79,19 @@ final class Prefs {
     /// The theme in Dark Mode. Its key predates the light theme.
     var darkThemeID: String { didSet { d.set(darkThemeID, forKey: "themeID") } }
     var lightThemeID: String { didSet { d.set(lightThemeID, forKey: "lightThemeID") } }
+    /// The themes the user added, newest first. `addTheme`, `renameTheme` and `deleteTheme` change it.
+    private(set) var ownThemes: [TermTheme] {
+        didSet {
+            ownThemesByID = Self.byID(ownThemes)
+            if let data = try? JSONEncoder().encode(ownThemes) { d.set(data, forKey: "ownThemes") }
+        }
+    }
+    /// The same by id: every pane asks for its theme on each update.
+    private var ownThemesByID: [String: TermTheme]
+    private static func byID(_ themes: [TermTheme]) -> [String: TermTheme] {
+        Dictionary(themes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+    static let ownThemesLimit = 50
     var fontSize: Double { didSet { d.set(fontSize, forKey: "fontSize") } }
     /// The key bar's middle capsule: its sections, keys and shortcut groups (`KeyBarSetup`).
     var keyBarSetup: KeyBarSetup {
@@ -170,6 +183,8 @@ final class Prefs {
     // The agent board has no switch: it always shows while the phone stands as a tent, after the
     // hinge has held for a second (`TentDetector`), comes back 60 s after the last touch
     // (`BoardPresence`), and keeps the screen awake except in Low Power Mode (`BoardAwake`).
+    // Nor has the screen beside a working agent: it stays on while an agent in view works and 60 s
+    // after, at most 15 min in all since the person last acted, never in Low Power Mode (`AgentAwake`).
     // Predicted echo has no setting. It runs only while a computer's smoothed write round trip
     // (α 1/8, from the writes typing already makes) is over 60 ms after 5 samples, or after two
     // writes of 250 ms within 10 s; it stops at 40 ms or less once nothing is pending
@@ -217,6 +232,9 @@ final class Prefs {
     // become JPEG; a screenshot or a PNG stays PNG at full size up to 3,000 px, a photo becomes
     // JPEG at 0.85 with its long side at most 2,048 px, and a prepared image weighs at most about
     // 5 MB (`ImagePrep`). Videos and files picked in Files go as they are.
+    // Drafts have no settings: they are kept on this device until sent, saved 0.5 s after a
+    // change and as the app leaves the front (`ComposeIntake.saveDelay`), and go with their
+    // computer or session, or 30 days after the last change (`DraftStore.life`).
     // The tab strip has no settings beyond `navigation`: what it shows follows its width
     // (`StripLayout`). Parts a finger taps are 44 pt wide or more and chips sit 6 pt apart; the
     // strip is compact where its full form would leave the chips under 144 pt; a chip that
@@ -259,6 +277,9 @@ final class Prefs {
         Self.migrate(d)
         darkThemeID = d.string(forKey: "themeID") ?? Self.defaultDarkTheme
         lightThemeID = d.string(forKey: "lightThemeID") ?? Self.defaultLightTheme
+        let own = d.data(forKey: "ownThemes").flatMap { try? JSONDecoder().decode([TermTheme].self, from: $0) } ?? []
+        ownThemes = own
+        ownThemesByID = Self.byID(own)
         fontSize = d.object(forKey: "fontSize") as? Double ?? Self.defaultFontSize
         keyBarSetup = d.data(forKey: "keyBarSetup").flatMap { try? JSONDecoder().decode(KeyBarSetup.self, from: $0) }?
             .normalized() ?? .standard
@@ -357,7 +378,31 @@ final class Prefs {
     }
 
     /// The terminal theme for the system's Light or Dark Mode.
-    var theme: TermTheme { ThemeStore.theme(systemScheme == .light ? lightThemeID : darkThemeID) }
+    var theme: TermTheme { theme(id: systemScheme == .light ? lightThemeID : darkThemeID) }
+
+    /// A theme by its saved id, one the user added or one of Rex's.
+    func theme(id: String) -> TermTheme {
+        if id.hasPrefix(TermTheme.ownPrefix), let own = ownThemesByID[id] { return own }
+        return ThemeStore.theme(id)
+    }
+
+    func addTheme(_ theme: TermTheme) throws {
+        guard ownThemes.count < Self.ownThemesLimit else { throw ThemeImport.Failure.full }
+        ownThemes.insert(theme, at: 0)
+    }
+
+    /// Keeps the old name when the new one is empty.
+    func renameTheme(_ id: String, _ typed: String) {
+        guard let name = ThemeImport.name(typed), let i = ownThemes.firstIndex(where: { $0.id == id }) else { return }
+        ownThemes[i].name = name
+    }
+
+    /// A mode that used the theme goes back to its default.
+    func deleteTheme(_ id: String) {
+        if darkThemeID == id { darkThemeID = Self.defaultDarkTheme }
+        if lightThemeID == id { lightThemeID = Self.defaultLightTheme }
+        ownThemes.removeAll { $0.id == id }
+    }
 
     /// The same as `theme`. Callers pass their view's color scheme, which the root forces to the
     /// theme's own, so it can't tell which mode the system is in.

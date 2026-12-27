@@ -73,6 +73,23 @@ final class SampleControlTests: XCTestCase {
         XCTAssertEqual(version.str("platform"), "unknown")
     }
 
+    /// A new shell starts in the folder it is given, and in the home folder when that isn't one.
+    func testANewShellStartsInTheFolderNamed() async throws {
+        let c = try await h.connect()
+        let sid = try h.tab("web-app", "filters").sessionID
+        func opened(in folder: String) async throws -> String? {
+            let made = try await c.call("session.new_window", ["session_id": sid, "layout": [
+                "block": ["flavor": "com.superlogical.terminal.shell", "options": ["cwd": folder] as JSONObject] as JSONObject] as JSONObject])
+            let block = try XCTUnwrap((made["block_ids"] as? [String])?.first)
+            return try await c.blockCall("com.superlogical.terminal.process", session: sid, block: block).obj("foreground")?.str("cwd")
+        }
+        let notes = SampleFiles.absolute("~/notes")
+        let there = try await opened(in: notes)
+        XCTAssertEqual(there, notes)
+        let gone = try await opened(in: "/no/such/folder")
+        XCTAssertEqual(gone, SampleFiles.home)
+    }
+
     /// Every layout change answers once, bumps the session's revision, says so in an event, and
     /// the events of a connection are numbered with no gap.
     func testLayoutOpsUpdateViewRevisionAndSeq() async throws {
@@ -99,7 +116,7 @@ final class SampleControlTests: XCTestCase {
 
         let split = try await c.call("session.new_split", ["session_id": sid, "anchor_id": first, "direction": "vertical",
                                                           "side": "after", "ratio": 0.5, "focus": true, "layout": "auto"])
-        let second = try XCTUnwrap(split.str("block_id"))
+        let second = try XCTUnwrap((split["block_ids"] as? [String])?.first)
         v = try await changed("new_split")
         XCTAssertEqual(v.window(win)?.orderedBlockIDs, [first, second])
         XCTAssertEqual(v.window(win)?.layout?.splits.first?.direction, "vertical")
@@ -146,6 +163,7 @@ final class SampleControlTests: XCTestCase {
         XCTAssertEqual(undone.str("block_id"), first)
         v = try await changed("undo_close")
         XCTAssertEqual(v.window(web.windowID)?.orderedBlockIDs, [web.blockIDs[0], first])
+        XCTAssertFalse(h.types().contains("block_closed"), "a pane held for Undo is not freed")
 
         try await c.call("session.close_window", ["session_id": sid, "window_id": win, "undoable_for_secs": 0])
         v = try await changed("close_window")

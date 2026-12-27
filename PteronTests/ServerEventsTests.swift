@@ -279,6 +279,82 @@ final class ServerEventsTests: XCTestCase {
         }
     }
 
+    /// Undo on a notice brings back the close the notice names, or there is no notice.
+    func testTheUndoNoticeStandsOnlyForTheNewestCloseTheServerKeeps() async throws {
+        func rig(_ revision: Int = 33, pid: Int? = 7) async throws -> Rig {
+            Notice.shared.dismiss()
+            let rig = try await Rig(revision: revision)
+            var fg: JSONObject = ["name": "zsh"]
+            fg["pid"] = pid
+            rig.fake.reply("\(Self.terminal).process", ["foreground": fg])
+            for m in ["block.close", "session.close_window", "session.destroy"] { rig.fake.reply(m, [:]) }
+            await rig.connect()
+            return rig
+        }
+        func offered() -> String? { Notice.shared.actionTitle == "Undo" ? Notice.shared.message : nil }
+        defer { Notice.shared.dismiss() }
+
+        let one = try await rig()
+        let s = one.server
+        var asked: [CloseUndo.Token] = []
+        s.undoAsked = { _, token in asked.append(token) }
+        await s.closeBlock("session:1", "block:1b")
+        XCTAssertEqual(offered(), "Pane closed.")
+        Notice.shared.runAction()
+        let first = try XCTUnwrap(asked.first)
+        XCTAssertTrue(s.isNewestClose(first))
+        await s.closeWindow("session:1", "window:1")
+        XCTAssertEqual(offered(), "Tab closed.")
+        XCTAssertFalse(s.isNewestClose(first), "an earlier close is not the one the server would undo")
+        // The next close retires the notice before it leaves, and several closes offer nothing.
+        await s.closeBlocks("session:1", ["block:1a", "block:1b"])
+        XCTAssertNil(offered())
+        await s.closeWindows("session:1", ["window:1", "window:9"])
+        XCTAssertNil(offered())
+        XCTAssertEqual(one.fake.count("session.close_window"), 3)
+        // One other tab or pane is a single close.
+        await s.closeBlocks("session:1", ["block:1b"])
+        XCTAssertEqual(offered(), "Pane closed.")
+        // The server frees the pane: an undo would bring back an older close.
+        s.handle(event: ["type": "session_event", "payload": ["session_id": "session:1", "event": [
+            "type": "block_closed", "payload": ["block_id": "block:1b"] as JSONObject] as JSONObject] as JSONObject])
+        XCTAssertNil(offered())
+        await s.destroySession("session:2")
+        XCTAssertEqual(offered(), "Session closed.")
+        // Undo Close by key or palette takes the notice with it.
+        one.fake.reply("client.undo_close", .error(code: "not_found", status: 404))
+        _ = await s.undoClose()
+        XCTAssertNil(offered())
+        await s.closeWindow("session:1", "window:1")
+        XCTAssertEqual(offered(), "Tab closed.")
+        one.stop()
+        XCTAssertNil(offered(), "another connection has closes of its own")
+
+        // Two computers say the same: the first one's end leaves the other's notice.
+        let a = try await rig(), b = try await rig()
+        await a.server.closeWindow("session:1", "window:1")
+        await b.server.closeWindow("session:1", "window:1")
+        a.stop()
+        XCTAssertEqual(offered(), "Tab closed.")
+        b.stop()
+        XCTAssertNil(offered())
+
+        // A server that can't undo, a pane not known to have started, a close that was refused.
+        for (revision, pid) in [(19, 7), (33, nil)] as [(Int, Int?)] {
+            let r = try await rig(revision, pid: pid)
+            await r.server.closeBlock("session:1", "block:1b")
+            await r.server.closeWindow("session:1", "window:1")
+            await r.server.destroySession("session:2")
+            XCTAssertNil(offered(), "revision \(revision)")
+            r.stop()
+        }
+        let refused = try await rig()
+        refused.fake.reply("block.close", .error(code: "internal", status: 500))
+        await refused.server.closeBlock("session:1", "block:1b")
+        XCTAssertNil(offered())
+        refused.stop()
+    }
+
     func testEveryServerRevisionGivesTheSameModel() async throws {
         var baseline: String?
         var baselineMethods: Set<String>?
@@ -308,6 +384,18 @@ final class ServerEventsTests: XCTestCase {
             XCTAssertNil(rig.server.lastError, name)
             rig.stop()
         }
+    }
+
+    /// A program that exited while the phone was away: no event says so, the read does.
+    func testAProgramThatExitedWhileAwayIsKnownFromTheRead() async throws {
+        let rig = try await Rig(revision: 47)
+        rig.fake.reply("\(Self.terminal).process", ["last_exit": ["exit_code": 0] as JSONObject])
+        await rig.connect()
+        XCTAssertEqual(rig.server.meta["block:1a"]?.exited, true)
+        let key = rig.server.currentAgentKeys().first { $0.blockID == "block:1a" }
+        XCTAssertEqual(key?.state, "working")
+        XCTAssertEqual(key?.exited, true)
+        rig.stop()
     }
 
     // MARK: Panes of other creators
@@ -341,7 +429,7 @@ final class ServerEventsTests: XCTestCase {
             XCTAssertTrue(s.sharesAllOutput(session: "session:1", block: "block:v"))
             XCTAssertFalse(s.sharesAllOutput(session: "session:1", block: "block:o"))
 
-            await s.write("session:1", "block:v", "j")
+            _ = try await s.paneCall("\(Self.terminal).write", session: "session:1", block: "block:v", args: ["data": "j"])
             _ = await s.preview("session:1", "block:v")
             let none = await s.preview("session:1", "block:o")
             XCTAssertNil(none)

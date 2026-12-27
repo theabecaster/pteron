@@ -161,6 +161,8 @@ extension ServerConnection {
     /// and at most one notice. A block that is gone already (`not_found`) is what was asked.
     func closeBlocks(_ sid: String, _ ids: [String]) async {
         guard !ids.isEmpty else { return }
+        // Several closes are several undos, so only a single one offers it.
+        let undo = beginClose(sid, ids)
         let results = await control.callInOrder(ids.map { ("block.close", personsClose(["session_id": sid, "block_id": $0])) })
         var failure: Error?
         for case .failure(let e) in results where (e as? RexError)?.code != "not_found" {
@@ -169,6 +171,7 @@ extension ServerConnection {
         }
         refreshView(sid)
         if let failure { Notice.shared.show("Couldn't close the panes. \(reason(failure))") }
+        if ids.count == 1, case .success? = results.first { offerUndo(undo, "Pane closed.") }
     }
 
     // MARK: Order

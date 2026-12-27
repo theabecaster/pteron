@@ -46,7 +46,8 @@ final class SampleWorld {
         func window(containing block: String) -> Window? { windows.first { $0.blocks.contains(block) } }
     }
 
-    /// What `client.undo_close` can bring back, for a minute.
+    /// What `client.undo_close` can bring back, for a minute. As in Rex, `block_closed` says that a
+    /// block was freed, so a close that is held here sends none.
     private enum Closed {
         case block(session: String, window: String, block: String, layout: SampleLayout)
         case window(session: String, Window, index: Int)
@@ -127,11 +128,11 @@ final class SampleWorld {
         let pane: SamplePane
         switch spec {
         case .shell(let opening):
-            pane = SamplePane(id: pid, world: self) { SampleShell(cwd: cwd, opening: opening) }
+            pane = SamplePane(id: pid, world: self, cwd: cwd) { SampleShell(cwd: cwd, opening: opening) }
         case .agent(let make):
-            pane = SamplePane(id: pid, world: self, program: make)
+            pane = SamplePane(id: pid, world: self, cwd: cwd, program: make)
         case .log(let process, let title, let lines):
-            pane = SamplePane(id: pid, world: self) { SampleLog(process: process, title: title, lines: lines) }
+            pane = SamplePane(id: pid, world: self, cwd: cwd) { SampleLog(process: process, title: title, lines: lines) }
         }
         panes[pid] = pane
         return pid
@@ -420,7 +421,9 @@ final class SampleWorld {
         case "title":
             return ["title": pane.title]
         case "process":
-            return ["foreground": Self.foreground(pane.process, pane: pane.id)]
+            var process = Self.foreground(pane.process, pane: pane.id)
+            process["cwd"] = SampleFiles.absolute(pane.cwd)
+            return ["foreground": process]
         case "program_status":
             return ["records": pane.status.map { [$0.record] } ?? []]
         case "input_mode":
@@ -463,8 +466,10 @@ final class SampleWorld {
 
     // MARK: Layout
 
-    private func newShell(in s: Session) -> String {
-        makePane(.shell(opening: []), cwd: s.cwd)
+    /// A shell in the folder the request names (`cwd`), else in the session's.
+    private func newShell(in s: Session, _ p: JSONObject = [:]) -> String {
+        let cwd = p.obj("layout")?.obj("block")?.obj("options")?.str("cwd")
+        return makePane(.shell(opening: []), cwd: cwd.map { SampleFiles.resolve($0, from: "~") } ?? s.cwd)
     }
 
     private func layout(_ method: String, _ p: JSONObject) throws -> JSONObject {
@@ -508,7 +513,7 @@ final class SampleWorld {
 
         case "session.new_window":
             let s = try session(p)
-            let block = newShell(in: s)
+            let block = newShell(in: s, p)
             let w = Window(id: id("window"), label: p.str("window_label") ?? "", layout: .leaf(block))
             s.windows.append(w)
             var events: [(String, JSONObject)] = [("block_created", ["block_id": block]), ("window_created", ["window_id": w.id])]
@@ -523,10 +528,11 @@ final class SampleWorld {
             let s = try session(p)
             let w = try window(s, p)
             let index = s.windows.firstIndex { $0 === w } ?? 0
-            var events = w.blocks.map { ("block_closed", ["block_id": $0] as JSONObject) }
+            let held = (p.int("undoable_for_secs") ?? 0) > 0
+            var events = held ? [] : w.blocks.map { ("block_closed", ["block_id": $0] as JSONObject) }
             events += removeWindow(w, from: s)
             closeStreams(w.blocks)
-            if (p.int("undoable_for_secs") ?? 0) > 0 { remember(.window(session: s.id, w, index: index)) }
+            if held { remember(.window(session: s.id, w, index: index)) }
             changed(s, events)
             return ["revision": s.revision]
 
@@ -549,31 +555,32 @@ final class SampleWorld {
             guard let anchor = p.str("anchor_id") ?? p.str("anchor_block_id"), let w = s.window(containing: anchor) else {
                 throw SampleWire.Failure.notFound("anchor")
             }
-            let block = newShell(in: s)
+            let block = newShell(in: s, p)
             let ratio = min(max(p.dbl("ratio") ?? 0.5, 0.05), 0.95)
             w.layout = w.layout?.inserting(block, at: anchor, direction: p.str("direction") ?? "horizontal",
                                            before: p.str("side") == "before", ratio: ratio, splitID: id("split"))
             w.zoomed = nil
             if p.bool("focus") ?? true { w.focused = block }
             changed(s, [("block_created", ["block_id": block])])
-            return ["block_id": block, "window_id": w.id, "revision": s.revision]
+            return ["anchor_id": anchor, "block_ids": [block], "revision": s.revision]
 
         case "block.close":
             let s = try session(p)
             guard let block = p.str("block_id"), let w = s.window(containing: block), let before = w.layout else {
                 throw SampleWire.Failure.notFound("block")
             }
-            var events: [(String, JSONObject)] = [("block_closed", ["block_id": block])]
+            let held = (p.int("undoable_for_secs") ?? 0) > 0
+            var events: [(String, JSONObject)] = held ? [] : [("block_closed", ["block_id": block])]
             let index = s.windows.firstIndex { $0 === w } ?? 0
             if let left = before.removing(block) {
                 w.layout = left
                 if w.focused == block { w.focused = left.leaves.first }
                 if w.zoomed == block { w.zoomed = nil }
-                if (p.int("undoable_for_secs") ?? 0) > 0 { remember(.block(session: s.id, window: w.id, block: block, layout: before)) }
+                if held { remember(.block(session: s.id, window: w.id, block: block, layout: before)) }
             } else {
                 // The tab's last pane: the tab closes with it, and comes back whole.
                 events += removeWindow(w, from: s)
-                if (p.int("undoable_for_secs") ?? 0) > 0 { remember(.window(session: s.id, w, index: index)) }
+                if held { remember(.window(session: s.id, w, index: index)) }
             }
             closeStreams([block])
             changed(s, events)

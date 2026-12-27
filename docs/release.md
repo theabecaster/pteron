@@ -229,6 +229,49 @@ https://testflight.apple.com/join/zf8heFAX. A store release needs, beyond a Test
   effective date.
 - **Support URL.** `SUPPORT.md` at the repository root.
 
+### Store art
+
+The header, the search image, the screenshots and the previews are built by one command from the app
+itself, showing the sample computer. Nothing it makes is committed, and it uploads nothing.
+
+```sh
+scripts/store/make.sh --capture <Pteron.app>   # photograph and film the app, then build and check
+scripts/store/make.sh                          # build and check again from the captures already there
+scripts/store/compose.py iphone/03             # draw one picture again while editing it
+```
+
+- `<Pteron.app>` is a Debug simulator build
+  (`build/dd/Build/Products/Debug-iphonesimulator/Pteron.app`). The captures run on a build Mac (`STORE_HOST`, default
+  macdesk; `local` for this Mac), inside one of its shared slots, on simulators made for the run and
+  deleted after it: about 25 minutes. That Mac needs the iPhone Duo's simulator runtime too.
+- This Mac needs Python with Pillow, ffmpeg and Google Chrome, which draws the pages.
+- The art lands in `build/store/out`: `header.png`, `universal.png`, `search.png`, a folder each for
+  `iphone`, `ipad`, `duo` and `watch`, and `preview-iphone.mp4` and `preview-ipad.mp4`.
+
+For a new version:
+
+1. `scripts/store/captures.json`: add or change what is photographed. Each entry is a tab of the
+   sample computer with a theme, a text size and debug arguments ([debug-args.md](debug-args.md)).
+2. `scripts/store/shots.json`: the pictures. Each has a size, a backdrop and the items on it in
+   canvas pixels, back to front: `text` (the caption), `screen` (a capture, or a `crop` of it),
+   `bird` (the icon's art from `Brand/`), `glow` and `shape`. Pictures are numbered in store order;
+   the first three iPhone ones matter most.
+3. `scripts/store/recordings.json`: the previews' clips, their cuts and captions.
+4. Run `make.sh` and look at every picture at full size and as small as the store shows it.
+
+`scripts/store/check.py` fails on a wrong size, an alpha channel, more than 10 pictures in a set, a
+preview outside Apple's limits, or a caption with a claim, a price, an address, a dash or another
+company's name.
+
+- **Watch pictures are given files** in `scripts/store/watch` (422x514, the app's plain screens). New
+  ones need a watchOS simulator runtime, which the build Macs don't have: run the watch app with
+  `-glanceDemo sample` ([glance.md](glance.md), The watch) and save its screenshots there.
+- The Duo simulator can't unfold, so its inner screen is photographed in an iPad simulator with
+  `-simulateDuo unfolded`, without the empty strip where the system's bar would be.
+- The sample computer has no ports and takes no files, so the store art shows neither.
+- Screenshots and previews change only with a new version of the app. The header and the search
+  image can change at any time.
+
 ## Pteron Beacon (Mac, Linux and Windows)
 
 ```sh

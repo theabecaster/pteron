@@ -231,6 +231,29 @@ struct StatusTests {
         #expect(m.hasAgent)
     }
 
+    /// Of two records of one rank the same one shows every time, whatever order they came in.
+    @Test func topStatusOfEqualRecordsIsTheLowestIDs() {
+        for n in 0..<20 {
+            var m = BlockMeta()
+            for id in ["b\(n)", "a\(n)", "c\(n)"] { m.statuses[id] = ProgramStatus(["state": "blocked", "msg": id]) }
+            #expect(m.topRecord?.id == "a\(n)" && m.topStatus?.text == "a\(n)")
+        }
+    }
+
+    @Test func interruptIsOneKeyThatKeepsTheAgentOpen() {
+        for working in [true, false] {
+            for kind in [AgentKind.claude, .codex, .gemini, .cursor] {
+                #expect(AgentInterrupt.key(for: kind, working: working) == "\u{1b}")
+            }
+            for kind in [AgentKind.aider, nil] { #expect(AgentInterrupt.key(for: kind, working: working) == "\u{03}") }
+        }
+        // They want Esc twice while they work, and the second could land on something else.
+        for kind in [AgentKind.opencode, .amp] {
+            #expect(AgentInterrupt.key(for: kind, working: false) == "\u{1b}")
+            #expect(AgentInterrupt.key(for: kind, working: true) == nil)
+        }
+    }
+
     @Test func agentKindFromStatusThenProcessThenTitle() {
         var m = BlockMeta()
         m.title = "Gemini - api"

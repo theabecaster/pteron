@@ -8,7 +8,8 @@ import RexKit
 ///
 /// The list reads only `agentKeys`, which change when an agent comes, goes or changes state. Each
 /// row is equatable and its label reads its own block's box, so a title or status line change in
-/// one pane re-renders that row alone, and nothing re-sorts.
+/// one pane re-renders that row alone, and nothing re-sorts. It also reads each row's report,
+/// which changes only when a question or a state does.
 struct AgentsList: View {
     @Environment(AppModel.self) private var model
     let theme: TermTheme
@@ -30,7 +31,8 @@ struct AgentsList: View {
                 MachineHeader(server: g.server, windows: [], sessionCount: g.server.sessions.count, collapsed: false, foldable: false, theme: theme) {}
                     .padding(.top, i == 0 ? 4 : machineGap)
                     .modifier(SidebarRowStyle(theme: theme))
-                ForEach(g.keys) { key in
+                ForEach(g.keys.map { ReportedAgent(key: $0, report: g.server.reports.value($0.blockID)) }) { row in
+                    let key = row.key
                     let selected = selection == Selection(serverID: g.server.id, sessionID: key.sessionID, windowID: key.windowID)
                         && (model.focusedPane[key.windowID].map { $0 == key.blockID } ?? true)
                     AgentRow(server: g.server, key: key, dim: g.server.phase.problem != nil, theme: theme, actions: actions)
@@ -38,21 +40,24 @@ struct AgentsList: View {
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             // No confirmation, unlike the watch's: the swipe is already a deliberate
                             // second step, the row shows which agent it is, and Esc only interrupts,
-                            // as the Interrupt key does on the Mac.
-                            if key.state == "blocked" || key.state == "working" {
-                                Button { AgentRow.send(g.server, key, "\u{1b}", interrupt: true) } label: {
-                                    Label("Interrupt", systemImage: "escape")
+                            // as the Interrupt key does on the Mac. Both act on the report this
+                            // row shows, and type nothing for another.
+                            if let report = row.report {
+                                if AgentInterrupt.key(for: key.kind, working: !report.waits) != nil {
+                                    Button { AgentRow.act(.interrupt, g.server, key, report, model) } label: {
+                                        Label("Interrupt", systemImage: "escape")
+                                    }
+                                    .tint(theme.systemTint(theme.chrome.error))
                                 }
-                                .tint(theme.chrome.error)
-                            }
-                            if key.state == "blocked" {
-                                Button { AgentRow.send(g.server, key, "\r") } label: { Label("Enter", systemImage: "return") }
-                                    .tint(theme.chrome.blocked)
+                                if report.waits {
+                                    Button { AgentRow.act(.enter, g.server, key, report, model) } label: { Label("Enter", systemImage: "return") }
+                                        .tint(theme.systemTint(theme.chrome.blocked))
+                                }
                             }
                             Button { AgentRow.open(g.server, key, model, actions) } label: {
                                 Label("Show", systemImage: "arrow.up.forward.square")
                             }
-                            .tint(theme.accent)
+                            .tint(theme.systemTint(theme.accent))
                         }
                         .accessibilityAddTraits(selected ? .isSelected : [])
                         .modifier(SidebarRowStyle(theme: theme, selected: selected,
@@ -73,6 +78,19 @@ struct AgentsList: View {
         .environment(\.defaultMinListRowHeight, 30)
         .refreshable { await model.refresh() }
     }
+}
+
+/// A row of the list: an agent and the report it shows. The report is part of its identity, so
+/// a new one makes a new row, and a swipe left open on the old one closes with it.
+struct ReportedAgent: Identifiable {
+    struct ID: Hashable {
+        var block: String
+        var report: AgentReport?
+    }
+
+    var key: AgentKey
+    var report: AgentReport?
+    var id: ID { ID(block: key.blockID, report: report) }
 }
 
 /// One agent. Tap, or Return on a focused row, opens its tab with its pane in view.
@@ -111,10 +129,10 @@ struct AgentRow: View, Equatable {
         actions.onSelect(Selection(serverID: server.id, sessionID: key.sessionID, windowID: key.windowID))
     }
 
-    /// Types into the agent's pane: Esc stops its turn, Return answers.
-    static func send(_ server: ServerConnection, _ key: AgentKey, _ text: String, interrupt: Bool = false) {
-        if interrupt { Haptic.interrupt() } else { Haptic.tap() }
-        Task { await server.write(key.sessionID, key.blockID, text) }
+    /// Enter answers the agent, Interrupt stops it, while its report is still the one shown.
+    static func act(_ kind: WatchAction.Kind, _ server: ServerConnection, _ key: AgentKey, _ report: AgentReport, _ model: AppModel) {
+        if kind == .interrupt { Haptic.interrupt() } else { Haptic.tap() }
+        Task { await model.act(kind, on: key, showing: report, server: server) }
     }
 }
 
@@ -157,7 +175,7 @@ struct AgentRowLabel: View {
                     .lineLimit(1)
                     .foregroundStyle(theme.chrome.secondary)
                 if let t = status?.text, !t.isEmpty {
-                    Text(t).font(.caption).lineLimit(2).foregroundStyle(theme.fg.opacity(0.8))
+                    Text(t).font(.caption).lineLimit(2).foregroundStyle(theme.text(0.8))
                 }
                 if !place.isEmpty {
                     Text(place).font(.caption2).lineLimit(1).foregroundStyle(theme.chrome.tertiary)
@@ -221,7 +239,7 @@ struct AgentRowLabel: View {
             .font(.caption2.weight(.semibold))
             .lineLimit(1)
             .padding(.horizontal, 7).padding(.vertical, 2)
-            .background(Capsule().fill(color.opacity(0.18)))
+            .background(Capsule().fill(theme.chrome.pill(color, 0.18)))
             .foregroundStyle(color)
             .fixedSize()
     }

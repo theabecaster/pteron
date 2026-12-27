@@ -54,6 +54,7 @@ struct PaneHostView: UIViewRepresentable {
     @Environment(\.division) private var division
     @Environment(\.rootOrigin) private var rootOrigin
     @Environment(\.handleStrips) private var handleStrips
+    @Environment(\.tabCovered) private var tabCovered
 
     private var commandHandler: ((RexCommand) -> Void)? {
         if let onCommand { return onCommand }
@@ -122,7 +123,14 @@ struct PaneHostView: UIViewRepresentable {
             let meta = server?.meta[blockID]
             return (agent: meta?.agentKind, program: meta?.foreground, pwd: meta?.pwd)
         }
-        if let pool { host.composeSlot = pool.composeSlots.slot(for: key) }
+        if let pool {
+            host.composeSlot = pool.composeSlots.slot(for: key)
+            // The key the pane has at the tap: its tab may have moved.
+            host.onQuote = { [weak model, weak pool, weak host] text in
+                guard let host, let key = pool?.key(of: host) else { return }
+                model?.compose.add(DraftItem(pieces: [.quote(text)]), to: key, show: .open)
+            }
+        }
         // A file viewer or a plugin's pane has no program to send a file to: no attach key, no drops.
         if block?.isShell != false { host.files = PaneFiles(server: server, sessionID: sessionID, blockID: blockID) }
         host.share = PaneShare(server: server, sessionID: sessionID, blockID: blockID)
@@ -138,6 +146,10 @@ struct PaneHostView: UIViewRepresentable {
         host.ports?.outside = { [weak model, weak server, blockID] port in
             guard let model, let server else { return nil }
             return model.ports.outside(server, block: blockID, port: port)
+        }
+        host.onUse = { [weak model] in model?.awake.acted() }
+        host.onInView = { [weak model, id = server.id, blockID] on in
+            model?.awake.pane(.init(server: id, block: blockID), inView: on)
         }
         if let center = model?.palette {
             host.onServerRun = { [weak center, weak server] name, title in
@@ -174,6 +186,7 @@ struct PaneHostView: UIViewRepresentable {
         // Under the palette no pane is the front pane (`PaneFront`). Set before `isActive`
         // and told after it, so a palette that closes onto another pane is one change.
         host.underPalette = model?.goTo != nil
+        host.underCover = tabCovered || model?.coverShown == true
         // Before `isActive` too, so a pane under the setup guide never asks for the keyboard.
         host.setUnderGuide(model?.guide != nil)
         host.isActive = active
@@ -265,9 +278,9 @@ final class TerminalHostPool {
     }
 
     @ObservationIgnored private var hosts: [Key: TerminalHost] = [:]
-    /// Each pane's compose, open or not, and its draft: kept while the app runs, whether or not
-    /// the pane's host is (`ComposeSlot`).
-    @ObservationIgnored let composeSlots = ComposeSlots()
+    /// Each pane's compose, open or not, and its draft, whether or not the pane has a host
+    /// (`ComposeIntake`'s).
+    @ObservationIgnored let composeSlots: ComposeSlots
     @ObservationIgnored private var containers: [Key: [Weak]] = [:]
     /// The parked panes, oldest first.
     @ObservationIgnored private(set) var parked: [Key] = []
@@ -294,7 +307,8 @@ final class TerminalHostPool {
     @ObservationIgnored private var backgroundedAt: CFTimeInterval?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
-    init() {
+    init(composeSlots: ComposeSlots = ComposeSlots()) {
+        self.composeSlots = composeSlots
         let center = NotificationCenter.default
         func observe(_ name: Notification.Name, _ body: @escaping @MainActor (TerminalHostPool) -> Void) {
             // Never removed: the pool lives as long as the app's root, and the closure holds it weakly.
@@ -311,6 +325,9 @@ final class TerminalHostPool {
         observe(ProcessInfo.thermalStateDidChangeNotification) { $0.settleWarm() }
         observe(UIApplication.willEnterForegroundNotification) { $0.cameBack() }
     }
+
+    /// Where a pane's host is now.
+    func key(of host: TerminalHost) -> Key? { hosts.first { $0.value === host }?.key }
 
     /// Back in the foreground: after long enough away, the parked panes are let go.
     func cameBack() {
@@ -407,10 +424,6 @@ final class TerminalHostPool {
         evictParked { key in
             ParkPolicy.isStale(server: key.server, session: key.session, selected: selected, servers: servers, sessions: sessions)
         }
-        // A draft goes with its computer or its session; leaving one for another keeps it.
-        composeSlots.drop { key in
-            ParkPolicy.isStale(server: key.server, session: key.session, selected: nil, servers: servers, sessions: sessions)
-        }
     }
 
     private func didPark(_ key: Key) {
@@ -428,6 +441,13 @@ final class TerminalHostPool {
     }
 
     func host(for key: Key) -> TerminalHost? { hosts[key] }
+
+    /// Whether a container in a window shows the block, in whichever session its tab is.
+    func isShown(server: UUID, block: String) -> Bool {
+        containers.keys.contains { key in
+            key.server == server && key.block == block && live(key).contains { $0.window != nil }
+        }
+    }
 
     /// The pane is on screen again, as when its container joins a window. For tests of what a
     /// pane keeps across a park, which have no view hierarchy to put it back into.
@@ -594,18 +614,23 @@ struct ParkWatcher: View {
         var servers: Set<UUID>
         /// The sessions of each server that is online.
         var sessions: [UUID: Set<String>]
+        /// The servers whose sessions and tabs were read on this connection: a session missing
+        /// there is gone, and its drafts go (`ComposeIntake.prune`).
+        var synced: Set<UUID>
     }
 
     var body: some View {
         let facts = Facts(selected: model.selection?.serverID, servers: Set(model.servers.map(\.id)),
                           sessions: Dictionary(model.servers.filter { $0.phase == .online }.map { ($0.id, Set($0.sessions.map(\.id))) },
-                                               uniquingKeysWith: { a, _ in a }))
+                                               uniquingKeysWith: { a, _ in a }),
+                          synced: Set(model.servers.filter(\.synced).map(\.id)))
         Color.clear
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
             .onChange(of: facts) { _, now in
                 pool.keep(selected: now.selected, servers: now.servers, sessions: now.sessions)
+                model.compose.prune()
             }
             // On a cellular network or a hotspot one pane less stays warm.
             .onChange(of: model.network?.snapshot.expensive ?? false, initial: true) { _, expensive in
