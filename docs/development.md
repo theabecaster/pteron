@@ -107,12 +107,14 @@ covers the layers, the data flow and where new code goes. The other documents:
 
 ## CI
 
-`.github/workflows/ci.yml` runs three jobs, all on GitHub's own machines. The owner's Macs are not
+`.github/workflows/ci.yml` runs five jobs side by side, all on GitHub's own machines. The owner's Macs are not
 used.
 
-- `build`: RexKit and RexGlance tests, the engine build and the app tests, on GitHub's `xcode-27`
+- `build`: the engine build and the app tests, on GitHub's `xcode-27`
   macOS runner (Xcode 27.2), for every push to main or dev, pull request and manual run. The built engine
   is cached, keyed on its pins and patches, so it builds again only when they change.
+- `packages`: the RexKit and RexGlance tests, on the same kind of runner.
+- `watch`: the watch app's tests, on a watchOS simulator there.
 - `helper`: the brand check and `cargo test` on GitHub's Linux runner.
 - `helper-windows`: `cargo test` and the self-test of Windows's installer
   (`Relay/tests-setup/install-ps1-test.ps1`, under Windows PowerShell 5.1) on GitHub's Windows
