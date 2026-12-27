@@ -23,12 +23,19 @@ struct DiffLayout: Sendable {
     let rowHeight: CGFloat
     let ascent: CGFloat
     /// Where each line starts, and after the last one the end.
-    let tops: [CGFloat]
-    /// Where the rows of a wrapped line that isn't plain start, in UTF-16 units of `shown`. A plain
-    /// line wraps every `columns` characters.
-    private let breaks: [Int: [Int]]
+    private(set) var tops: [CGFloat]
+    /// The room for comments under a line, by line.
+    private(set) var notes: [Int: CGFloat] = [:]
+    /// The lines that aren't plain, as they are drawn. A plain line wraps every `columns` characters.
+    private let wrapped: [Int: Wrapped]
     /// Both line endings are in the diff, so CR LF is shown.
-    private let showsReturns: Bool
+    let showsReturns: Bool
+
+    private struct Wrapped {
+        var text: String
+        /// Where its rows start, in UTF-16 units.
+        var starts: [Int]
+    }
 
     var height: CGFloat { tops.last ?? 0 }
 
@@ -51,29 +58,43 @@ struct DiffLayout: Sendable {
 
         let room = CGFloat(columns) * advance
         let attributes = Self.attributes(font)
-        var tops: [CGFloat] = [0], breaks: [Int: [Int]] = [:], y: CGFloat = 0
+        var tops: [CGFloat] = [0], wrapped: [Int: Wrapped] = [:], y: CGFloat = 0
         tops.reserveCapacity(lines.count + 1)
         for (i, line) in lines.enumerated() {
             if i % 128 == 0, Task.isCancelled { return nil }
-            let text = Self.shown(line, showsReturns: showsReturns)
             let rows: Int
-            if Self.isGrid(line, showsReturns: showsReturns) {
-                rows = max(1, (text.utf8.count + columns - 1) / columns)
+            if isGrid(line) {
+                rows = max(1, (Self.expandTabs(line.text).utf8.count + columns - 1) / columns)
             } else {
+                let text = Self.shown(line, showsReturns: showsReturns, advance: advance, attributes: attributes)
                 let starts = Self.wrap(text, room: room, attributes: attributes)
                 rows = starts.count
-                if rows > 1 { breaks[i] = starts }
+                wrapped[i] = Wrapped(text: text, starts: starts)
             }
             y += CGFloat(rows) * rowHeight + 2 * Self.padding(line)
             tops.append(y)
         }
         self.tops = tops
-        self.breaks = breaks
+        self.wrapped = wrapped
+    }
+
+    /// The same lines with this much room for comments under them.
+    func with(notes: [Int: CGFloat]) -> DiffLayout {
+        var new = self
+        new.notes = notes
+        var y: CGFloat = 0
+        for i in lines.indices {
+            y += textHeight(of: i) + (notes[i] ?? 0)
+            new.tops[i + 1] = y
+        }
+        return new
     }
 
     // MARK: Reading it
 
     func height(of i: Int) -> CGFloat { tops[i + 1] - tops[i] }
+    /// Without the comments under it.
+    func textHeight(of i: Int) -> CGFloat { height(of: i) - (notes[i] ?? 0) }
 
     /// The line at `y`, the nearest one when `y` is outside. Nil in an empty diff.
     func line(at y: CGFloat) -> Int? {
@@ -88,16 +109,10 @@ struct DiffLayout: Sendable {
 
     /// The text of line `i` as it is drawn, one string per row.
     func rows(of i: Int) -> [String] {
-        let text = Self.shown(lines[i], showsReturns: showsReturns)
+        let text = wrapped[i]?.text ?? Self.expandTabs(lines[i].text)
         let units = text.utf16
-        let starts: [Int]
-        if let known = breaks[i] {
-            starts = known
-        } else if Self.isGrid(lines[i], showsReturns: showsReturns), units.count > columns {
-            starts = Array(stride(from: 0, to: units.count, by: columns))
-        } else {
-            return [text]
-        }
+        let starts = wrapped[i]?.starts ?? Array(stride(from: 0, to: units.count, by: columns))
+        guard starts.count > 1 else { return [text] }
         // Walks on from the last index: from the start each time, a long line would cost its square.
         var from = units.startIndex
         return starts.indices.map { r in
@@ -110,38 +125,56 @@ struct DiffLayout: Sendable {
     // MARK: Text
 
     /// The line with tabs as spaces, hidden characters visible, and cut when it is very long.
-    static func shown(_ line: DiffLine, showsReturns: Bool = false) -> String {
+    private static func shown(_ line: DiffLine, showsReturns: Bool, advance: CGFloat, attributes: CFDictionary) -> String {
         var text = line.text
-        if line.isCut {
-            var end = text.utf16.index(text.startIndex, offsetBy: DiffLine.longest)
-            // Not inside a character.
-            end = text.rangeOfComposedCharacterSequence(at: end).lowerBound
-            text = text[..<end] + "…"
-        }
+        if line.isCut { text = start(of: line) + "…" }
         if !line.isPlain { text = VisibleText.clean(text) }
-        if text.utf8.contains(0x09) { text = expandTabs(text) }
+        if text.utf8.contains(0x09) {
+            text = line.isPlain ? expandTabs(text) : expandTabs(text, advance: advance, attributes: attributes)
+        }
         if showsReturns, line.hasReturn { text += "␍" }
         return text
     }
 
+    /// What the app shows of a very long line.
+    static func start(of line: DiffLine) -> String {
+        guard line.isCut else { return line.text }
+        let end = line.text.utf16.index(line.text.startIndex, offsetBy: DiffLine.longest)
+        // Not inside a character.
+        return String(line.text[..<line.text.rangeOfComposedCharacterSequence(at: end).lowerBound])
+    }
+
     /// Whether every character of the shown text is one column of the font.
-    private static func isGrid(_ line: DiffLine, showsReturns: Bool) -> Bool {
+    func isGrid(_ line: DiffLine) -> Bool {
         line.isPlain && !line.isCut && !(showsReturns && line.hasReturn)
     }
 
-    /// Spaces up to the next tab stop. After wide characters the stop is a column or so off; the
-    /// wrapping measures the result, so it holds either way.
+    /// Spaces up to the next tab stop, in text where every character is one column.
     private static func expandTabs(_ text: String) -> String {
-        var out = "", column = 0
-        for c in text {
-            if c == "\t" {
-                let n = tab - column % tab
-                out += String(repeating: " ", count: n)
-                column += n
-            } else {
-                out.append(c)
-                column += 1
+        guard text.utf8.contains(0x09) else { return text }
+        var out: [UInt8] = []
+        for c in text.utf8 {
+            if c == 0x09 { out.append(contentsOf: repeatElement(0x20, count: tab - out.count % tab)) } else { out.append(c) }
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    /// The same where characters have other widths (漢, an emoji): as many spaces as end nearest to
+    /// the stop, by how wide the text before them is drawn.
+    private static func expandTabs(_ text: String, advance: CGFloat, attributes: CFDictionary) -> String {
+        let parts = text.split(separator: "\t", omittingEmptySubsequences: false)
+        let stop = CGFloat(tab) * advance
+        var out = "", x: CGFloat = 0
+        for (i, part) in parts.enumerated() {
+            out += part
+            guard i < parts.count - 1 else { break }
+            if !part.isEmpty, let string = CFAttributedStringCreate(nil, String(part) as CFString, attributes) {
+                x += CGFloat(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(string), nil, nil, nil))
             }
+            // A hair past a stop is on it.
+            let n = max(1, (((x / stop + 0.01).rounded(.down) + 1) * stop - x) / advance)
+            out += String(repeating: " ", count: Int(n.rounded()))
+            x += n.rounded() * advance
         }
         return out
     }

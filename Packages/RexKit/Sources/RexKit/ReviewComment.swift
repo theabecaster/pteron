@@ -25,6 +25,9 @@ public struct ReviewComment: Identifiable, Equatable, Sendable {
     public private(set) var lines: [DiffLine]
     private var before: [DiffLine]
     private var after: [DiffLine]
+    /// The lines with those around them were in that version once. If not, a later version that
+    /// has them once may have the other copy.
+    private var isOnlyOne = false
     public private(set) var state = State.current
     public var text: String
 
@@ -46,6 +49,7 @@ public struct ReviewComment: Identifiable, Equatable, Sendable {
         lines = Array(all[rows])
         before = all[..<rows.lowerBound].suffix(Self.surrounding).reversed().prefix { $0.kind != .hunk }.reversed()
         after = Array(all[(rows.upperBound + 1)...].prefix(Self.surrounding).prefix { $0.kind != .hunk })
+        isOnlyOne = find(in: diff) == rows
     }
 
     /// Whether the message to the agent has it.
@@ -65,7 +69,7 @@ public struct ReviewComment: Identifiable, Equatable, Sendable {
         var c = self
         if now == stamp {
             c.state = .current
-        } else if let diff, let now, let rows = find(in: diff) {
+        } else if isOnlyOne, let diff, let now, let rows = find(in: diff) {
             c.take(rows, of: diff)
             c.stamp = now
             c.state = .current
@@ -76,11 +80,13 @@ public struct ReviewComment: Identifiable, Equatable, Sendable {
     }
 
     /// The one place the lines and those around them are in `diff`. A cut diff proves nothing: the
-    /// part that is missing may hold them a second time.
+    /// part that is missing may hold them a second time. Nor do lines without a change among them:
+    /// a diff leaves out what didn't change, so the file may hold them again.
     private func find(in diff: ParsedDiff) -> ClosedRange<Int>? {
         guard diff.isComplete else { return nil }
         let wanted = before + lines + after
-        guard wanted.count <= diff.lines.count else { return nil }
+        guard wanted.contains(where: { $0.kind == .added || $0.kind == .removed }),
+              wanted.count <= diff.lines.count else { return nil }
         var found: Int?
         for start in 0...(diff.lines.count - wanted.count)
         where zip(wanted, diff.lines[start...]).allSatisfy({ $0.isSame(as: $1) }) {

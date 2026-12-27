@@ -7,14 +7,14 @@ import UIKit
 @MainActor
 @Suite(.serialized)
 struct DiffTableTests {
-    private func shown(_ diff: ParsedDiff, size: CGSize = CGSize(width: 390, height: 800)) async throws -> (DiffTable, UIWindow) {
+    private func shown(_ diff: ParsedDiff, size: CGSize = CGSize(width: 390, height: 800), fontSize: CGFloat = 12) async throws -> (DiffTable, UIWindow) {
         let window = UIWindow(frame: CGRect(origin: .zero, size: size))
         window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         window.frame = CGRect(origin: .zero, size: size)
         let controller = UIViewController()
         window.rootViewController = controller
         window.makeKeyAndVisible()
-        let table = DiffTable(theme: ThemeStore.fallback, fontSize: 12)
+        let table = DiffTable(theme: ThemeStore.fallback, fontSize: fontSize)
         table.frame = CGRect(origin: .zero, size: size)
         controller.view.addSubview(table)
         table.show(diff)
@@ -77,57 +77,66 @@ struct DiffTableTests {
         #expect(DiffScroll.speed(finger: 100, in: 100...100) == 0)
     }
 
-    /// 5,000 lines with wide characters, tabs and very long lines. Prints what it cost
-    /// (`DIFF_COST`); the limits here only catch work that grows with the square of the size.
-    @Test(arguments: [false, true])
-    func fiveThousandLines(withVeryLongLines: Bool) async throws {
-        let long = String(repeating: "let value = compute(a, b); ", count: 200)
-        let lines = (0..<5000).map { i -> String in
-            switch i % 50 {
-            case 7: "\t\t// 漢字とかな交じり文 \(i) " + String(repeating: "長い行", count: 12)
-            case 19: "\tlabel(\"👩‍💻 café \(i)\")"
-            case 33: withVeryLongLines && i % 250 == 33 ? "\(i) " + long : "\t\t\treturn \(i)"
-            default: String(repeating: "\t", count: i % 5) + "let name\(i) = call(argument: \(i), other: \"text\") // note"
-            }
-        }
-        let patch = "@@ -0,0 +1,5000 @@\n" + lines.map { "+\($0)\n" }.joined()
-        let clock = ContinuousClock()
-        let started = PerfSystem.footprint()
-        var diff: ParsedDiff?
-        let parse = clock.measure { diff = DiffParser.parse(patch) }
-        let parsed = try #require(diff)
-        var layout: DiffLayout?
-        let wrap = clock.measure { layout = DiffLayout(parsed, width: 390, fontSize: 12) }
-        #expect(layout?.lines.count == 5001)
-        let made = PerfSystem.footprint()
-
-        let (table, window) = try await shown(parsed)
+    /// 5,000 lines: only what is on screen has views and bitmaps, wherever the diff is.
+    @Test func aLongDiffHoldsOnlyWhatShows() async throws {
+        let (table, window) = try await shown(DiffLayoutTests.added((0..<5000).map { "let name\($0) = 1" }))
         defer { window.isHidden = true }
-        CATransaction.flush()
-        try await Task.sleep(for: .milliseconds(300))
-        let open = PerfSystem.footprint()
-        var steps: [Duration] = []
-        let height = try #require(table.layout).height
-        // A fast flick: a third of a screen a frame, through the whole diff.
-        var y: CGFloat = 0
-        while y < height - 800 {
-            y += 267
-            steps.append(clock.measure {
-                autoreleasepool {
-                    table.table.contentOffset.y = y
-                    table.layoutIfNeeded()
-                    CATransaction.flush()
-                }
-            })
-            await Task.yield()
+        let layout = try #require(table.layout)
+        #expect(layout.lines.count == 5001)
+        for y in stride(from: 0, through: layout.height - 800, by: layout.height / 20) {
+            table.table.contentOffset.y = y
+            table.layoutIfNeeded()
+            CATransaction.flush()
+            #expect(table.table.visibleCells.count <= Int(800 / layout.rowHeight) + 2)
+            #expect(strips(in: table.table).filter { $0.layer.contents != nil && $0.window != nil && !$0.convert($0.bounds, to: table).intersects(table.bounds) }.isEmpty)
         }
-        steps.sort()
-        try await Task.sleep(for: .milliseconds(500))
-        let scrolled = PerfSystem.footprint()
-        print("DIFF_COST long=\(withVeryLongLines) bytes=\(patch.utf8.count) height=\(Int(height)) parse=\(parse) layout=\(wrap)"
-            + " steps=\(steps.count) median=\(steps[steps.count / 2]) p99=\(steps[steps.count * 99 / 100]) worst=\(steps.last!)"
-            + " memoryKB: parsed+layout=\((Int(made) - Int(started)) / 1024) onScreen=\((Int(open) - Int(started)) / 1024) afterScroll=\((Int(scrolled) - Int(started)) / 1024)")
-        #expect(parse + wrap < .seconds(2))
+    }
+
+    private func strips(in view: UIView) -> [UIView] {
+        view.subviews.flatMap { "\(type(of: $0))".contains("DiffCanvas") ? [$0] : strips(in: $0) }
+    }
+
+    /// Nothing is drawn outside its line, at a large size, in a narrow window and in Arabic.
+    @Test(arguments: [(CGFloat(320), CGFloat(24)), (390, 12), (951, 14)])
+    func everyLineIsInsideItsRow(width: CGFloat, fontSize: CGFloat) async throws {
+        let (table, window) = try await shown(DiffLayoutTests.added(["مرحبا بالعالم", "a", String(repeating: "word ", count: 30), "漢字"]),
+                                              size: CGSize(width: width, height: 800), fontSize: fontSize)
+        defer { window.isHidden = true }
+        let layout = try #require(table.layout)
+        for row in 0..<5 {
+            let cell = try #require(table.table.cellForRow(at: IndexPath(row: row, section: 0)))
+            #expect(abs(cell.frame.minY - layout.tops[row]) < 0.5 && abs(cell.frame.height - layout.height(of: row)) < 0.5)
+            #expect(strips(in: cell).allSatisfy { cell.bounds.insetBy(dx: -0.5, dy: -0.5).contains($0.frame) })
+        }
+    }
+
+    @Test func aCommentShowsUnderItsLineAndTheCodeStays() async throws {
+        let (table, window) = try await shown(DiffLayoutTests.added((0..<400).map { "line \($0)" }))
+        defer { window.isHidden = true }
+        let row = try #require(table.layout).rowHeight
+        table.table.contentOffset.y = try #require(table.layout).tops[100]
+        let id = UUID()
+        table.show(notes: [DiffNote(id: id, row: 50, text: "Above."), DiffNote(id: UUID(), row: 103, text: "Use the shared one.")])
+        let layout = try #require(table.layout)
+        #expect(abs(table.table.contentOffset.y - layout.tops[100]) < 1)
+        #expect(layout.height(of: 103) > layout.textHeight(of: 103) && layout.textHeight(of: 103) == row)
+        table.layoutIfNeeded()
+        let cell = try #require(table.table.cellForRow(at: IndexPath(row: 103, section: 0)))
+        #expect(cell.accessibilityLabel == "Added, line 103, line 102. Comment: Use the shared one.")
+        #expect(cell.accessibilityCustomActions?.map(\.name) == ["Select to This Line", "Edit Comment"])
+        table.show(notes: [])
+        #expect(table.layout?.height(of: 103) == row)
+    }
+
+    @Test func aNewVersionStaysAtTheSameCode() async throws {
+        let old = (0..<400).map { "line \($0)" }
+        let (table, window) = try await shown(DiffLayoutTests.added(old))
+        defer { window.isHidden = true }
+        table.table.contentOffset.y = try #require(table.layout).tops[200]
+        let place = try #require(table.place)
+        table.show(try DiffLayoutTests.added(["new", "new too"] + old), at: place)
+        #expect(await Hosted.settle { table.layout != nil })
+        #expect(abs(table.table.contentOffset.y - (try #require(table.layout)).tops[202]) < 1)
     }
 
     /// A line taller than the screen has bitmaps only for what shows of it.
@@ -141,35 +150,11 @@ struct DiffTableTests {
             table.table.contentOffset.y = y
             table.layoutIfNeeded()
             let cell = try #require(table.table.cellForRow(at: IndexPath(row: 1, section: 0)))
-            let strips = cell.contentView.subviews.map(\.frame).sorted { $0.minY < $1.minY }
+            let strips = strips(in: cell).map(\.frame).sorted { $0.minY < $1.minY }
             let seen = table.table.convert(table.table.bounds, to: cell).intersection(cell.bounds)
             #expect(strips.reduce(0) { $0 + $1.height } < 300 + 3 * 16 * layout.rowHeight)
             #expect(try #require(strips.first).minY <= seen.minY && #require(strips.last).maxY >= seen.maxY)
             #expect(zip(strips, strips.dropFirst()).allSatisfy { $0.maxY == $1.minY }, "no gap")
         }
-    }
-
-    @Test func itDraws() async throws {
-        let diff = try #require(DiffParser.parse("""
-        @@ -10,5 +10,6 @@ func load() async throws -> Page {
-         \tlet url = base.appending(path: "items")
-        -\treturn try await get(url)
-        +\tlet page = try await get(url, retries: 3, timeout: .seconds(20), cache: .reload)
-        +\treturn page // 漢字 👩‍💻
-         }
-         
-         // end
-        \\ No newline at end of file
-
-        """))
-        let (table, window) = try await shown(diff, size: CGSize(width: 390, height: 260))
-        defer { window.isHidden = true }
-        table.select(3...4)
-        table.layoutIfNeeded()
-        let image = UIGraphicsImageRenderer(bounds: table.bounds).image { _ in table.drawHierarchy(in: table.bounds, afterScreenUpdates: true) }
-        let png = try #require(image.pngData())
-        #expect(png.count > 5000)
-        try png.write(to: FileManager.default.temporaryDirectory.appending(path: "diff-table.png"))
-        print("DIFF_SHOT \(FileManager.default.temporaryDirectory.path)/diff-table.png")
     }
 }

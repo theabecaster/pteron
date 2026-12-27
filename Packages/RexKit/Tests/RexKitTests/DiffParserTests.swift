@@ -27,8 +27,10 @@ final class DiffParserTests: XCTestCase {
     func testLineEndingsAndAMissingNewline() throws {
         let d = try XCTUnwrap(DiffParser.parse("@@ -1,2 +1,2 @@\n a\r\n-b\r\n\\ No newline at end of file\n+b\n\\ No newline at end of file\n"))
         XCTAssertEqual(d.lines.map(\.kind), [.hunk, .context, .removed, .noNewline, .added, .noNewline])
-        XCTAssertEqual(d.lines.map(\.text)[1...2], ["a", "b"])
-        XCTAssertEqual(d.lines.map(\.hasReturn), [false, true, true, false, false, false])
+        XCTAssertEqual(d.lines.map(\.text)[1...2], ["a", "b\r"], "the last CR is a character: no LF follows it")
+        XCTAssertEqual(d.lines.map(\.hasReturn), [false, true, false, false, false, false])
+        XCTAssertEqual(d.lines.map(\.endsWithoutNewline), [false, false, true, false, true, false])
+        XCTAssertFalse(d.lines[2].isPlain, "it is drawn as a mark")
     }
 
     func testAPatchThatDoesNotAddUpIsRefused() {
@@ -84,6 +86,8 @@ final class DiffParserTests: XCTestCase {
         XCTAssertEqual(d.rows(from: 2, to: 3), 2...2)
         XCTAssertEqual(d.rows(from: 4, to: -5), 1...4)
         XCTAssertEqual(d.rows(from: 7, to: 9), 7...7, "an inexact line stops it")
+        XCTAssertEqual(d.rows(from: 1, to: 3), 1...2)
+        XCTAssertEqual(d.rows(from: 4, to: 3), 4...4)
         XCTAssertNil(d.rows(from: 0, to: 2))
         XCTAssertNil(d.rows(from: 50, to: 2))
     }

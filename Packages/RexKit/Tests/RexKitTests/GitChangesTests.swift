@@ -44,16 +44,32 @@ final class GitChangesTests: XCTestCase {
         let ask = try XCTUnwrap(all.nextArguments(session: "session:s", block: "block:b"))
         XCTAssertEqual(JSONCodec.encode(ask),
                        #"{"block":"block:b","list":"b1d2","offset":7,"scope":"uncommitted","session":"session:s"}"#)
+        let one = ["path": "zy", "kind": "new"] as JSONObject
         var o = try object(list)
-        o["files"] = [["path": "zz", "kind": "new"] as JSONObject]
-        XCTAssertFalse(try all.append(XCTUnwrap(ChangeList(o))), "it would ask for the same page forever")
+        o["files"] = [one]
+        XCTAssertNil(ChangeList(o, offset: 7), "it would ask for the same page forever")
         o["next"] = NSNull()
+        XCTAssertNil(ChangeList(o, offset: 7), "eight of nine files are not the list")
+        o["files"] = [one, ["path": "zz", "kind": "new"] as JSONObject]
         o["list"] = "other"
-        XCTAssertFalse(try all.append(XCTUnwrap(ChangeList(o))))
+        XCTAssertFalse(try all.append(XCTUnwrap(ChangeList(o, offset: 7))))
         o["list"] = "b1d2"
-        XCTAssertTrue(try all.append(XCTUnwrap(ChangeList(o))))
-        XCTAssertEqual(all.files.count, 8)
+        XCTAssertTrue(try all.append(XCTUnwrap(ChangeList(o, offset: 7))))
+        XCTAssertEqual(all.files.count, 9)
         XCTAssertNil(all.nextArguments(session: "session:s", block: "block:b"))
+        // The computer lists no more than it can: the total says how many there are.
+        o["truncated"] = true
+        XCTAssertNil(ChangeList(o, offset: 7))
+        o["total"] = 2000
+        XCTAssertNotNil(ChangeList(o, offset: 7))
+    }
+
+    func testTwoFilesAreNeverTakenForOne() throws {
+        var o = try object(list)
+        o["files"] = ["caf\u{e9}.ts", "cafe\u{301}.ts"].map { ["path": $0, "kind": "new"] as JSONObject }
+            + [1, 2].map { _ in ["path": "a\u{FFFD}", "path_exact": false, "kind": "new"] as JSONObject }
+        (o["next"], o["total"]) = (NSNull(), 4)
+        XCTAssertEqual(try Set(XCTUnwrap(ChangeList(o)).files.map(\.id)).count, 4)
     }
 
     func testAFileIsAskedForAsItWasListed() throws {

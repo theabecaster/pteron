@@ -24,24 +24,28 @@ public struct DiffLine: Equatable, Sendable {
     public var text: String
     /// The line ends in CR LF. Kept apart, so a change of line endings alone can be told.
     public var hasReturn: Bool
+    /// The line ends its file without a newline; a `noNewline` row says so below it.
+    public var endsWithoutNewline: Bool
     /// Only printable ASCII and tabs, so every character is one column wide.
     public var isPlain: Bool
     /// The line can't be told exactly: bytes in it that are no text became U+FFFD, or the computer
     /// cut the patch inside its hunk.
     public var isInexact: Bool
+    /// Longer than the app shows.
+    public var isCut: Bool
 
-    public init(kind: Kind, old: Int? = nil, new: Int? = nil, text: String, hasReturn: Bool = false, isInexact: Bool = false) {
+    public init(kind: Kind, old: Int? = nil, new: Int? = nil, text: String, hasReturn: Bool = false,
+                endsWithoutNewline: Bool = false, isInexact: Bool = false) {
         self.kind = kind
         self.old = old
         self.new = new
         self.text = text
         self.hasReturn = hasReturn
+        self.endsWithoutNewline = endsWithoutNewline
         isPlain = text.utf8.allSatisfy { $0 == 0x09 || (0x20...0x7e).contains($0) }
         self.isInexact = isInexact
+        isCut = text.utf16.count > Self.longest
     }
-
-    /// Longer than the app shows.
-    public var isCut: Bool { text.utf16.count > Self.longest }
 
     /// Whether a comment may be made on the line: only on code the user saw whole and as it is.
     public var canComment: Bool {
@@ -56,36 +60,55 @@ public struct DiffLine: Equatable, Sendable {
 
     /// The same line of code, wherever it stands now. An inexact line is never known to be the same.
     func isSame(as other: DiffLine) -> Bool {
-        kind == other.kind && hasReturn == other.hasReturn && !isInexact && !other.isInexact && text == other.text
+        kind == other.kind && hasReturn == other.hasReturn && endsWithoutNewline == other.endsWithoutNewline && !isInexact && !other.isInexact && text == other.text
             && text.utf8.elementsEqual(other.text.utf8)  // `==` also takes two spellings of é for one
     }
 }
 
 /// A file's diff, read into lines.
 public struct ParsedDiff: Equatable, Sendable {
-    public var lines: [DiffLine]
+    public let lines: [DiffLine]
     /// False when the computer cut the patch: there is more than `lines` shows.
     public var isComplete: Bool
+    /// The stretches of lines one selection may take, in order. Known ahead: a drag asks for every
+    /// frame, and must not walk through thousands of lines each time.
+    private let runs: [ClosedRange<Int>]
 
     public init(lines: [DiffLine], isComplete: Bool = true) {
         self.lines = lines
         self.isComplete = isComplete
+        var runs: [ClosedRange<Int>] = [], first: Int?, last = 0
+        for (row, line) in lines.enumerated() {
+            if line.canComment {
+                first = first ?? row
+                last = row
+            } else if line.kind != .noNewline, let start = first {
+                runs.append(start...last)
+                first = nil
+            }
+        }
+        if let first { runs.append(first...last) }
+        self.runs = runs
     }
 
     /// The rows a selection takes that starts at row `anchor` and is dragged to `target`: up to the
     /// first row that can't take a comment, so it stays inside one hunk. Nil when it can't start there.
     public func rows(from anchor: Int, to target: Int) -> ClosedRange<Int>? {
         guard lines.indices.contains(anchor), lines[anchor].canComment else { return nil }
-        let end = min(max(target, 0), lines.count - 1)
-        var last = anchor
-        for row in stride(from: anchor, through: end, by: end < anchor ? -1 : 1) {
-            if lines[row].canComment {
-                last = row
-            } else if lines[row].kind != .noNewline {
-                break
-            }
+        var low = 0, high = runs.count - 1
+        while low < high {
+            let mid = (low + high + 1) / 2
+            if runs[mid].lowerBound <= anchor { low = mid } else { high = mid - 1 }
         }
-        return min(anchor, last)...max(anchor, last)
+        var end = min(max(target, runs[low].lowerBound), runs[low].upperBound)
+        while !lines[end].canComment { end += end < anchor ? 1 : -1 }  // Off the note between two lines.
+        return min(anchor, end)...max(anchor, end)
+    }
+
+    /// Where a line of an earlier version is now: the same line nearest to where it was. Nil when
+    /// it is gone. Good for keeping a place on screen, not for a comment (`ReviewComment`).
+    public func row(like line: DiffLine, near row: Int) -> Int? {
+        lines.indices.lazy.filter { lines[$0].isSame(as: line) }.min { abs($0 - row) < abs($1 - row) }
     }
 }
 
@@ -109,7 +132,11 @@ public enum DiffParser {
             at = end + 1
 
             if raw.first == 0x5c, !inHeader {  // "\ No newline at end of file"
-                guard let above = lines.last?.kind, above != .hunk, above != .noNewline else { return nil }
+                guard let above = lines.last, above.kind != .hunk, above.kind != .noNewline else { return nil }
+                // Without a newline there is no CR LF: the CR is the file's last character.
+                lines[lines.count - 1] = DiffLine(kind: above.kind, old: above.old, new: above.new,
+                                                  text: above.hasReturn ? above.text + "\r" : above.text,
+                                                  endsWithoutNewline: true, isInexact: above.isInexact)
                 lines.append(DiffLine(kind: .noNewline, text: "No newline at end of file"))
                 continue
             }

@@ -46,6 +46,25 @@ final class ReviewCommentTests: XCTestCase {
         XCTAssertEqual(try c.refreshed(diff: diff(base + base), stamp: "2").state, .changed(now: "2"))
     }
 
+    /// The commented copy is gone and the other one is left: the comment must not move to it.
+    func testTheOtherCopyIsNotTheLines() throws {
+        let c = try comment(diff(base + [" x"] + base), 4...4)
+        XCTAssertEqual(try c.refreshed(diff: diff(base), stamp: "2").state, .changed(now: "2"))
+        XCTAssertEqual(try c.refreshed(diff: diff(base + [" x"] + base), stamp: "1").state, .current)
+    }
+
+    func testLinesWithNoChangeNearThemMayBeThereAgain() throws {
+        let far = (0..<6).map { " same\($0)" }
+        let c = try comment(diff(far + ["+new"]), 2...2)
+        XCTAssertEqual(try c.refreshed(diff: diff(far + ["+other"]), stamp: "2").state, .changed(now: "2"))
+    }
+
+    func testALostNewlineIsAChange() throws {
+        let c = try comment(diff(["+a", "+b"]), 2...2)
+        let now = try XCTUnwrap(DiffParser.parse("@@ -0,0 +1,2 @@\n+a\n+b\n\\ No newline at end of file\n"))
+        XCTAssertEqual(c.refreshed(diff: now, stamp: "2").state, .changed(now: "2"))
+    }
+
     func testACutDiffIsNoProof() throws {
         let c = try comment(diff(base), 4...5)
         var cut = try diff(["+x"] + base)

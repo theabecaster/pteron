@@ -20,7 +20,8 @@ struct DiffLayoutTests {
         let attributes = DiffLayout.attributes(RexFont.ui(l.fontSize))
         for (i, line) in l.lines.enumerated() {
             let rows = l.rows(of: i)
-            #expect(rows.joined() == DiffLayout.shown(line))
+            let shown = line.isCut ? DiffLayout.start(of: line) + "…" : VisibleText.clean(line.text)
+            #expect(rows.joined().filter { $0 != " " } == shown.filter { $0 != " " && $0 != "\t" }, "all of it, but for how wide the tabs are")
             #expect(abs(l.height(of: i) - CGFloat(rows.count) * l.rowHeight - 2 * DiffLayout.padding(line)) < 0.01)
             for row in rows {
                 let string = CFAttributedStringCreate(nil, row as CFString, attributes)!
@@ -54,6 +55,26 @@ struct DiffLayoutTests {
         #expect((1...4).map { l.rows(of: $0)[0] } == ["    a", "ab  c", "abcd    e", "é   x"])
     }
 
+    /// After characters of other widths a tab still ends where the plain lines above it do.
+    @Test(arguments: ["漢\tx", "漢字\tx", "👩‍💻\tx", "aé漢\tx", "漢字かな\tx"])
+    func tabsAfterWideCharactersEndAtAStop(text: String) throws {
+        let l = try layout([text])
+        let row = l.rows(of: 1)[0], font = RexFont.ui(12)
+        let string = CFAttributedStringCreate(nil, String(row.dropLast()) as CFString, DiffLayout.attributes(font))!
+        let wide = CGFloat(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(string), nil, nil, nil))
+        let stop = DiffLayout.advance(font) * CGFloat(DiffLayout.tab), off = wide.remainder(dividingBy: stop)
+        #expect(abs(off) <= DiffLayout.advance(font) / 2 + 0.01, "a space is the smallest step")
+        #expect(row.dropLast().last == " ")
+    }
+
+    @Test func commentsTakeRoomUnderTheirLine() throws {
+        let plain = try layout(["a", "b", "c"]), l = plain.with(notes: [2: 40])
+        #expect(l.textHeight(of: 2) == plain.height(of: 2) && l.height(of: 2) == plain.height(of: 2) + 40)
+        #expect(l.tops[2] == plain.tops[2] && l.tops[3] == plain.tops[3] + 40)
+        #expect(l.line(at: l.tops[3] - 1) == 2)
+        #expect(l.with(notes: [:]).tops == plain.tops)
+    }
+
     @Test func hiddenCharactersShow() throws {
         let l = try layout(["a\u{202E}b\u{200B}c👩‍💻"])
         #expect(l.rows(of: 1) == ["a\u{FFFD}b\u{FFFD}c👩‍💻"])
@@ -63,6 +84,8 @@ struct DiffLayoutTests {
     @Test func aVeryLongLineIsCutBetweenCharacters() throws {
         let l = try layout([String(repeating: "x", count: DiffLine.longest - 1) + "👩‍💻yy"])
         #expect(l.rows(of: 1).joined() == String(repeating: "x", count: DiffLine.longest - 1) + "…")
+        #expect(DiffSpeech.label(l.lines[1]).hasSuffix("x, the rest isn't shown"))
+        #expect(DiffSpeech.label(l.lines[1]).count < DiffLine.longest + 60)
     }
 
     @Test func lineEndingsShowOnlyWhenTheyDiffer() throws {
@@ -71,6 +94,7 @@ struct DiffLayoutTests {
         #expect(DiffLayout(same, width: 390, fontSize: 12)?.rows(of: 1) == ["a"])
         #expect(DiffLayout(mixed, width: 390, fontSize: 12)?.rows(of: 1) == ["a␍"])
         #expect(DiffLayout(mixed, width: 390, fontSize: 12)?.rows(of: 2) == ["a"])
+        #expect(DiffSpeech.label(mixed.lines[1], showsReturns: true) == "Removed, line 1, a, ends with a carriage return")
     }
 
     @Test func theLineAtAHeight() throws {

@@ -41,8 +41,21 @@ public struct ChangedFile: Equatable, Sendable, Identifiable {
     public var oldMode: String?
     public var newMode: String?
 
-    /// A file can be listed twice: staged one way and changed another.
-    public var id: [String] { [path, kind.rawValue] }
+    /// Where the file is in its list, when `path` only resembles its name: two such names can
+    /// read the same.
+    fileprivate(set) var place: Int?
+
+    /// Which file it is: by the bytes of its name, since Swift takes two spellings of é for one
+    /// and a file system may not.
+    public struct ID: Hashable, Sendable {
+        var path: Data
+        var kind: ChangeKind
+        var place: Int?
+    }
+    public var id: ID { ID(path: Self.key(path), kind: kind, place: place) }
+
+    /// What to know a file by, for the same reason.
+    public static func key(_ path: String) -> Data { Data(path.utf8) }
 
     /// Whether `git_diff` can be asked about it.
     public var canOpen: Bool { isPathExact && kind != .repository }
@@ -84,6 +97,8 @@ public struct ChangeList: Equatable, Sendable {
     public var total: Int
     public var added: Int
     public var removed: Int
+    /// Where this page starts in the whole list.
+    private var offset: Int
     /// Where the next page starts. Nil after the last one.
     public private(set) var next: Int?
     /// There are more files than the computer lists.
@@ -94,12 +109,15 @@ public struct ChangeList: Equatable, Sendable {
     public var submodules: [String]
 
     /// Nil when the reply can't be read whole: a list that lacks a file would hide a change.
-    public init?(_ o: JSONObject) {
+    /// - Parameter offset: where the page starts that was asked for.
+    public init?(_ o: JSONObject, offset: Int = 0) {
         guard let root = o.str("root"), let scope = o.str("scope").flatMap(ChangesScope.init(rawValue:)),
               let comparison = o.str("comparison"), let list = o.str("list"), let total = o.int("total"),
               let raw = o["files"] as? [Any] else { return nil }
         files = raw.compactMap { ($0 as? JSONObject).flatMap(ChangedFile.init) }
         guard files.count == raw.count else { return nil }
+        for i in files.indices where !files[i].isPathExact { files[i].place = offset + i }
+        self.offset = offset
         self.root = root
         self.scope = scope
         self.comparison = comparison
@@ -113,13 +131,17 @@ public struct ChangeList: Equatable, Sendable {
         isTruncated = o.bool("truncated") ?? false
         hasUntracked = o.bool("untracked") ?? true
         submodules = o["submodules"] as? [String] ?? []
+        // Every file is on some page: the next starts where this one ends, and the last one ends
+        // at the total, or before it when the computer lists no more.
+        let end = offset + files.count
+        guard next.map({ $0 == end && !files.isEmpty }) ?? (isTruncated ? end < total : end == total) else { return nil }
     }
 
     /// Adds the page that was asked for with `nextArguments`. False, and nothing changes, when it
-    /// is of another list or doesn't move on.
+    /// is of another list or doesn't follow.
     public mutating func append(_ page: ChangeList) -> Bool {
-        guard let next, page.list == list, page.comparison == comparison, !page.files.isEmpty,
-              page.next.map({ $0 > next }) ?? true else { return false }
+        guard let next, page.offset == next, page.list == list, page.comparison == comparison,
+              page.total == total, page.isTruncated == isTruncated else { return false }
         files += page.files
         self.next = page.next
         return true

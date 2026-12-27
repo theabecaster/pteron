@@ -3,7 +3,7 @@ import XCTest
 
 final class VisibleTextTests: XCTestCase {
     func testEachHiddenCharacterShows() {
-        let hidden = Array(0x202A...0x202E) + Array(0x2066...0x2069) + Array(0x200B...0x200F) + [0x2028, 0x2029, 0xFEFF, 0x1B, 0x0A, 0xE0041]
+        let hidden = Array(0x202A...0x202E) + Array(0x2066...0x2069) + Array(0x200B...0x200F) + [0x2028, 0x2029, 0xFEFF, 0x1B, 0x0A, 0xE0041, 0x34F, 0xFE00, 0xFE0F, 0x3164]
         for value in hidden {
             let c = String(Unicode.Scalar(UInt32(value))!)
             XCTAssertEqual(VisibleText.clean("a\(c)b.ts"), "a\u{FFFD}b.ts", String(value, radix: 16))
@@ -18,7 +18,7 @@ final class VisibleTextTests: XCTestCase {
     }
 
     func testAJoinerStaysOnlyInsideAnEmoji() {
-        for emoji in ["👩‍💻", "👩🏽‍💻", "❤️‍🔥", "👨‍👩‍👧", "🤷‍♀️"] { XCTAssertEqual(VisibleText.clean(emoji), emoji) }
+        for emoji in ["👩‍💻", "👩🏽‍💻", "❤️‍🔥", "👨‍👩‍👧", "🤷‍♀️", "1️⃣", "✔︎"] { XCTAssertEqual(VisibleText.clean(emoji), emoji) }
         XCTAssertEqual(VisibleText.clean("a\u{200D}b"), "a\u{FFFD}b")
         XCTAssertEqual(VisibleText.clean("1\u{200D}2"), "1\u{FFFD}2")
         XCTAssertEqual(VisibleText.clean("👩\u{200D}"), "👩\u{FFFD}")
