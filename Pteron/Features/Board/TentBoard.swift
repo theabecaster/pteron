@@ -187,7 +187,12 @@ final class TentModel {
 
     /// Asks the detector again, with the hinge and the layout as they are now.
     func evaluate() {
+        #if DEBUG
+        // `-simulateTent` on a real window: no hinge observer, so nothing fills in the probe.
+        let full = input.fills ?? (TentSimulation.sequence != nil || probe.fillsScreen)
+        #else
         let full = input.fills ?? probe.fillsScreen
+        #endif
         let now = Date()
         let until = detector.update(.init(hasDivision: input.hasDivision, fillsScreen: full, angle: angle), now: now)
         if until != holdUntil { holdUntil = until }

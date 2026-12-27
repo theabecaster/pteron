@@ -158,6 +158,8 @@ where an entry says otherwise; `-autoOpen` and `-sizing` also work in the benchm
     `-focus none`. Run base, branch, base again: what differs between the two base runs is noise
     (the sidebar's pulsing status dots, the simulator's clock and home indicator). A new posture
     goes into this table and so into the matrix.
+- `-simulateDuoPlain YES` with `-simulateDuo`: draw no fold line and no border, for the store
+  screenshots (`scripts/store`).
 - Fit mode's log (Debug): every `terminal.resize` logs `FIT_RESIZE <block> <cols>x<rows>`, to
   count what a fold costs; `-simulateDuo unfolded,book -simulateDuoEvery 0.2` flips faster than
   book mode settles and should log none. Each take before a resize logs `FIT_OWN <block>` (the
