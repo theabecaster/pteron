@@ -21,9 +21,11 @@ struct SavedDrafts: Codable, Equatable, Sendable {
 /// Keeps the drafts in Application Support, so they outlive the app. An actor: the drafts are
 /// read and written off the main thread, one at a time. Nothing of a draft is ever logged.
 ///
-/// A message that leaves gets a mark of its own, an empty file named by its draft's id
+/// A message that leaves gets a mark of its own, a small file named by its draft's id
 /// (`leaves`), because the drafts on disk may be half a second old and still hold it as unsent.
-/// The mark wins over them: a draft with one may have been sent, and is never offered again.
+/// The mark wins over them: a draft with one may have been sent, and is never offered again. It
+/// names the message's files too: one that went by itself is still in its draft on disk, and is
+/// taken out of there with the text left as it is.
 actor DraftStore {
     /// A draft nobody touched for this long goes (`Prefs`, Fixed choices).
     static let life: TimeInterval = 30 * 24 * 3600
@@ -59,9 +61,13 @@ actor DraftStore {
     /// The drafts on disk. Nil when they are there and can't be read now (before the phone's
     /// first unlock): nothing is written then, and the next call tries again.
     func load(now: Date = Date()) -> Read? {
-        var saved = SavedDrafts(), names: [String] = []
+        var saved = SavedDrafts(), names: [String] = [], sent: Set<UUID> = []
         do {
             names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            for name in names where name.hasPrefix(Self.markPrefix) {
+                let mark = try Data(contentsOf: folder.appendingPathComponent(name))
+                sent.formUnion(String(decoding: mark, as: UTF8.self).split(separator: "\n").compactMap { UUID(uuidString: String($0)) })
+            }
             let data = try Data(contentsOf: file)
             struct Version: Decodable { var version: Int }
             let version = try? JSONDecoder().decode(Version.self, from: data).version
@@ -80,7 +86,10 @@ actor DraftStore {
         let left = names.compactMap { $0.hasPrefix(Self.markPrefix) ? UUID(uuidString: String($0.dropFirst(Self.markPrefix.count))) : nil }
         let onDisk = saved.entries
         for i in saved.entries.indices {
-            saved.entries[i].drafts.removeAll { left.contains($0.id) || now.timeIntervalSince($0.edited) > Self.life }
+            for j in saved.entries[i].drafts.indices {
+                saved.entries[i].drafts[j].files.removeAll { sent.contains($0.id) || $0.original.map(sent.contains) == true }
+            }
+            saved.entries[i].drafts.removeAll { left.contains($0.id) || $0.isEmpty || now.timeIntervalSince($0.edited) > Self.life }
         }
         saved.entries.removeAll { $0.drafts.isEmpty }
         loaded = true
@@ -131,16 +140,16 @@ actor DraftStore {
     }
 
     /// Marks a message as sent, in the turn its first byte leaves and before it does. The one
-    /// thing done on the caller's thread: it makes one empty file, and a wait here would let the
+    /// thing done on the caller's thread: it makes one small file, and a wait here would let the
     /// screen change between the check for it and the write. Where even that fails (a full
     /// disk), the drafts file goes instead, so nothing sent is offered again, and this returns
     /// false: the drafts that are left have to be written again.
-    nonisolated func leaves(_ id: UUID) -> Bool {
-        let path = mark(id).path
-        if FileManager.default.createFile(atPath: path, contents: nil) { return true }
+    nonisolated func leaves(_ id: UUID, files: [UUID] = []) -> Bool {
+        let path = mark(id).path, names = Data(files.map(\.uuidString).joined(separator: "\n").utf8)
+        if FileManager.default.createFile(atPath: path, contents: names) { return true }
         // The first message ever sent: no folder yet.
         try? Self.make(folder)
-        if FileManager.default.createFile(atPath: path, contents: nil) { return true }
+        if FileManager.default.createFile(atPath: path, contents: names) { return true }
         try? FileManager.default.removeItem(at: file)
         return false
     }

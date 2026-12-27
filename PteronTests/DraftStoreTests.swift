@@ -300,10 +300,16 @@ struct DraftStoreTests {
             first.add(DraftItem(pieces: [.text("look"), .file(try file("a.txt"))]), to: key, show: .quietly)
             await first.flush()
             let slot = first.slots.slot(for: key)
+            // Made ready to go since the last write, which names the copy before it.
+            let ready = try #require(DraftFile(FileStaging.stage(data: Data("y".utf8), as: "a.txt", in: slot.folder)))
+            #expect(slot.change(file: slot.draft.files[0].id) { old in
+                let original = old.id
+                old = ready
+                old.original = original
+            })
             let message = alone ? try #require(slot.startSend(file: slot.draft.files[0].id)) : slot.startSend()
-            await first.flush()
+            // No write between the last one and this, nor after it.
             slot.sendLeaves(message)
-            // No write after this one.
             try await Task.sleep(for: .milliseconds(20))
             let next = await relaunched().slots.slot(for: key)
             #expect(next.draft.files.isEmpty && next.unsent.isEmpty && next.text == (alone ? "look" : ""))
@@ -418,5 +424,12 @@ struct DraftStoreTests {
         await app.flush()
         #expect(!FileManager.default.fileExists(atPath: folder.path))
         #expect(await relaunched().slots.count == 0)
+        // Nor does a later write of another computer's draft say that it was used.
+        let item = DraftItem(pieces: [.text("t")])
+        #expect(app.add(item, to: sample, show: .quietly) && app.add(item, to: sample, show: .quietly))
+        #expect(slot.text == "last\n\nt", "once")
+        app.slots.slot(for: key).text = "mine"
+        await app.flush()
+        #expect(try !onDisk().contains(item.id.uuidString))
     }
 }

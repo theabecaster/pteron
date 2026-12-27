@@ -218,16 +218,23 @@ extension TerminalHost {
         guard !draft.isEmpty, !covered else { return }
         // Its files are on the computer, now and not only when ↑ was drawn.
         guard draft.files.isEmpty || files?.drafts.isReady(draft.files) == true else { return showDraft() }
+        // What the person sees in front as they tap.
+        let seen = files?.programShown
         guard let text = files?.message(draft) ?? (draft.files.isEmpty ? draft.text : nil) else { return }
         let decision = draft.files.isEmpty ? nil : files?.insertDecision
+        // Why it can't go to what is in front now; nil while it can.
+        let refusal: @MainActor () -> String? = { [weak self] in
+            guard let self else { return Messages.otherProgram }
+            guard let files = self.files, let seen else { return nil }
+            if let why = files.refusal(seen, withFiles: decision != nil) { return why }
+            // The same program may take text in another way by now: the paths would be in the wrong form.
+            return decision != nil && files.insertDecision != decision ? Messages.otherProgram : nil
+        }
         let deliver: @MainActor () -> Void = { [weak self] in
             // What was added while the question was up was not part of the answer.
             guard let self, self.composeSlot.draft == draft else { return }
-            // Nor was another program: the paths would go into an ssh, or in the wrong form.
-            if let decision, self.files?.insertDecision != decision {
-                return Notice.shared.show("Another program is in front now, so nothing was sent. Check the pane, then send again.",
-                                          style: .neutral)
-            }
+            // Nor was another program.
+            if let why = refusal() { return Notice.shared.show(why, style: .neutral) }
             guard draft.files.isEmpty || self.files?.drafts.isReady(draft.files) == true else { return self.showDraft() }
             let bytes = self.term.messageBytes(text)
             guard !bytes.isEmpty else { return }
@@ -237,13 +244,19 @@ extension TerminalHost {
             let slot = self.composeSlot
             let message = slot.startSend()
             self.closeCompose()
-            self.composeWrite(bytes, [0x0d], { slot.sendLeaves(message) }, { [weak self] delivery in
+            // It may wait behind other input, a connection or the fence: asked again as it leaves.
+            let turned = TurnedDown()
+            self.composeWrite(bytes, [0x0d], {
+                turned.why = refusal()
+                return turned.why == nil
+            }, { slot.sendLeaves(message) }, { [weak self] delivery in
                 // The slot outlives the pane's view, and so does what has to be said.
                 if slot.sendEnded(message, delivery) { self?.composeCameBack(in: slot) }
                 switch delivery {
                 case .unknown: Notice.shared.show(Messages.sentUnknown)
                 case .partial: Notice.shared.show(Messages.sentPartly)
-                case .delivered, .unsent, .refused: break
+                case .unsent: if let why = turned.why { Notice.shared.show(why, style: .neutral) }
+                case .delivered, .refused: break
                 }
             })
             slot.takeUnsent()

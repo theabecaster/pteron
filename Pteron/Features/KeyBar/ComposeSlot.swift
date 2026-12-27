@@ -100,7 +100,7 @@ final class ComposeSlot {
     /// The first byte of `message` is about to leave. From here on it may have been sent, so it
     /// is neither in memory nor offered from disk any more (`DraftStore.leaves`).
     func sendLeaves(_ message: ComposeDraft) {
-        if kept { table?.leaves?(message.id) }
+        if kept { table?.leaves?(message) }
         left.append(message)
         waiting.removeAll { $0.id == message.id }
     }
@@ -192,7 +192,7 @@ final class ComposeSlots {
     /// A draft, or where it belongs, changed.
     var changed: (() -> Void)?
     /// A message of a kept draft is about to leave, and what became of it is known.
-    var leaves: ((UUID) -> Void)?
+    var leaves: ((ComposeDraft) -> Void)?
     var ended: ((UUID) -> Void)?
 
     var count: Int { slots.count }

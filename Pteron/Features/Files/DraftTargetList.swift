@@ -1,5 +1,31 @@
 import RexKit
 import SwiftUI
+import UIKit
+
+/// An agent as Send To lists it: the row, and which run of a program it is.
+struct DraftTarget: Identifiable {
+    var key: AgentKey
+    var front: FrontProgram
+    var id: String { key.id }
+}
+
+/// Send To on screen.
+final class DraftTargetScreen: UIHostingController<AnyView> {
+    /// It went away without a pick.
+    var onGone: (() -> Void)?
+    #if DEBUG
+    /// Takes the first agent, for `-portsTest`'s `pick` (testing, PortsTest.swift): no one can tap
+    /// a list there. Held by the sheet alone, as what it would send is.
+    var pickFirst: (() -> Void)?
+    #endif
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        guard isBeingDismissed else { return }
+        onGone?()
+        onGone = nil
+    }
+}
 
 /// Send To: a computer's agents, the best guess first and checked, to pick whose draft something
 /// goes into. A tap picks; nothing is sent. The rows stay as they were when it opened, so none
@@ -8,14 +34,14 @@ struct DraftTargetList: View {
     let server: ServerConnection
     let theme: TermTheme
     /// The agents now, best guess first.
-    let agents: () -> [AgentKey]
+    let agents: () -> [DraftTarget]
     /// False when the agent can't take it any more. A notice says why, on this sheet.
-    let choose: (AgentKey) -> Bool
+    let choose: (DraftTarget) -> Bool
     let cancel: () -> Void
-    @State private var shown: [AgentKey]
+    @State private var shown: [DraftTarget]
 
-    init(server: ServerConnection, theme: TermTheme, agents: @escaping () -> [AgentKey],
-         choose: @escaping (AgentKey) -> Bool, cancel: @escaping () -> Void) {
+    init(server: ServerConnection, theme: TermTheme, agents: @escaping () -> [DraftTarget],
+         choose: @escaping (DraftTarget) -> Bool, cancel: @escaping () -> Void) {
         self.server = server
         self.theme = theme
         self.agents = agents
@@ -27,14 +53,14 @@ struct DraftTargetList: View {
     var body: some View {
         NavigationStack {
             List {
-                ForEach(shown) { key in
+                ForEach(shown) { target in
                     Button {
-                        if !choose(key) { shown = agents() }
+                        if !choose(target) { shown = agents() }
                     } label: {
                         HStack(spacing: 12) {
-                            AgentRowLabel(server: server, key: key, theme: theme)
+                            AgentRowLabel(server: server, key: target.key, theme: theme)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                            if key.id == shown.first?.id {
+                            if target.id == shown.first?.id {
                                 Image(systemName: "checkmark").foregroundStyle(theme.accent).accessibilityHidden(true)
                             }
                         }
@@ -42,7 +68,7 @@ struct DraftTargetList: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityAddTraits(key.id == shown.first?.id ? .isSelected : [])
+                    .accessibilityAddTraits(target.id == shown.first?.id ? .isSelected : [])
                 }
                 .settingsRows(theme)
                 if shown.isEmpty {

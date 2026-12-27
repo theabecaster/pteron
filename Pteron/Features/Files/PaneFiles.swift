@@ -643,32 +643,67 @@ final class PaneFiles {
         let plan = try await Task.detached(priority: .userInitiated) {
             try TarPlan.build([TarPlan.Root(url: file, name: name)], inside: landing)
         }.value
-        let sessionID = self.sessionID
-        let dest = try await keeper.with(server, session: sessionID) { blockID in
-            let tunnels = server.makeTunnelSession()
-            defer { tunnels?.invalidate() }
-            if job.cancelled { throw FsUploader.Failure.cancelled }
-            let up = FsUploader(control: server.control, sessionID: sessionID, blockID: blockID) { ticket in
-                try await server.openTunnel(ticket: ticket, in: tunnels)
-            }
-            job.stop = { up.cancel() }
-            defer { job.stop = nil }
-            return try await up.send(plan, to: ServerConnection.treeLanding) { sent, total in
-                progress(total > 0 ? Double(sent) / Double(total) : 1)
+        let dest = try await inPanesSession { sessionID, begins in
+            try await keeper.with(server, session: sessionID) { blockID in
+                if job.cancelled { throw FsUploader.Failure.cancelled }
+                // The tab moved while the block was made: nothing goes through the session it left.
+                try begins()
+                let tunnels = server.makeTunnelSession()
+                defer { tunnels?.invalidate() }
+                let up = FsUploader(control: server.control, sessionID: sessionID, blockID: blockID) { ticket in
+                    try await server.openTunnel(ticket: ticket, in: tunnels)
+                }
+                job.stop = { up.cancel() }
+                defer { job.stop = nil }
+                return try await up.send(plan, to: ServerConnection.treeLanding) { sent, total in
+                    progress(total > 0 ? Double(sent) / Double(total) : 1)
+                }
             }
         }
         return dest + "/" + landing + "/" + name
     }
 
+    /// One try of a transfer through a session.
+    @MainActor
+    private final class Try {
+        var begun = false
+    }
+
+    /// Runs `body` with the session the pane is in now. It calls `begins` right before anything
+    /// goes: where the pane's tab changed sessions by then, or the session it left was gone
+    /// already, `body` runs again with the new one.
+    func inPanesSession<T>(_ body: @MainActor (_ session: String, _ begins: @escaping @MainActor () throws -> Void) async throws -> T) async throws -> T {
+        while true {
+            let session = sessionID, this = Try()
+            do {
+                return try await body(session) {
+                    guard self.sessionID == session else { throw RexError.local("the pane moved") }
+                    this.begun = true
+                }
+            } catch {
+                guard sessionID != session, !this.begun, error as? FsUploader.Failure != .cancelled else { throw error }
+            }
+        }
+    }
+
     /// The capsule's Insert, where the computer only takes files that it types the path of: a copy
     /// goes as any file sent to the pane, and the draft's own leaves the draft with it. It is back
     /// there only when nothing of it was typed.
+    /// It goes only to the program the person saw in front at the tap, looked at again as it
+    /// leaves, and to none that runs somewhere else: Rex types the computer's own path.
     func insert(_ file: DraftFile, of slot: ComposeSlot) {
+        let seen = programShown
+        let refusal: @MainActor () -> String? = { [weak self] in
+            guard let self else { return Messages.otherProgram }
+            if let why = self.refusal(seen, withFiles: true) { return why }
+            return seen.name.flatMap { ProcessNames.isRemoteWrapper($0) ? Messages.cantInsert(into: $0) : nil }
+        }
+        if let why = refusal() { return Notice.shared.show(why, style: .neutral) }
         guard let copy = try? FileStaging.stage(copying: slot.url(of: file), as: file.name) else {
             return Notice.shared.show("Couldn't read \(file.name) on this \(DeviceWord.current).")
         }
         guard let message = slot.startSend(file: file.id) else { return FileStaging.discard([copy]) }
-        sendAsFiles([copy], for: .init(leaves: { slot.sendLeaves(message) },
+        sendAsFiles([copy], for: .init(refusal: refusal, leaves: { slot.sendLeaves(message) },
                                        ended: { _ = slot.sendEnded(message, $0, joins: true) }))
     }
 
@@ -697,9 +732,23 @@ final class PaneFiles {
 
     // MARK: Browse and insert
 
-    /// What an insert into this pane would do now (`PathInsert.decide`).
+    /// The program in front as the app shows it, which may be a moment behind.
+    var programShown: FrontProgram { FrontProgram(server.meta[blockID]) }
+
+    /// Why nothing may be typed for the program the person saw in front: another is there by the
+    /// newest word of it, or, for files, that isn't known now. Nil when it is there. A message of
+    /// text alone goes over an exact screen too (the catch-up fence), before all is read again.
+    func refusal(_ seen: FrontProgram, withFiles: Bool) -> String? {
+        if withFiles, !server.programsKnown { return Messages.stillReconnecting }
+        return FrontProgram(server.currentMeta(blockID)) == seen ? nil : Messages.otherProgram
+    }
+
+    /// What an insert into this pane would do now (`PathInsert.decide`), by the newest word of
+    /// what is in front.
     var insertDecision: PathInsert.Decision {
-        PathInsert.decide(foreground: server.meta[blockID]?.foreground, bracketedPaste: bracketedPaste(),
+        // Read for whoever draws from this: what is on its way to the screen isn't observed.
+        let shown = server.meta[blockID]
+        return PathInsert.decide(foreground: (server.currentMeta(blockID) ?? shown)?.foreground, bracketedPaste: bracketedPaste(),
                           windows: server.platform?.hasPrefix("windows") == true)
     }
 

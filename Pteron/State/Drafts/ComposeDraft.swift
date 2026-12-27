@@ -22,6 +22,8 @@ struct DraftFile: Codable, Equatable, Identifiable, Sendable {
     var id: UUID
     var name: String
     var size: Int64
+    /// The copy it was made from (`ImagePrep`): the drafts on disk may still name that one.
+    var original: UUID?
     /// It is what goes: an image without its location, in a form agents read.
     var prepared = false
     /// Its location couldn't be removed, and the person hasn't said that it may go anyway.

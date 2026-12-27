@@ -18,7 +18,9 @@ private func b(_ s: String) -> [UInt8] { Array(s.utf8) }
 struct ComposeTests {
     private final class Writes {
         var all: [(bytes: [UInt8], then: [UInt8])] = []
-        /// Says that the newest write leaves, and what became of it, as the stream does.
+        /// Asks whether the newest write may leave, says that it does, and what became of it, as
+        /// the stream does.
+        var still: (@MainActor () -> Bool)?
         var leave: (@MainActor () -> Void)?
         var end: (@MainActor (TerminalStream.Delivery) -> Void)?
     }
@@ -32,8 +34,9 @@ struct ComposeTests {
             host.term.core.sync()
         }
         let writes = Writes()
-        host.composeWrite = { bytes, then, leaving, ended in
+        host.composeWrite = { bytes, then, still, leaving, ended in
             writes.all.append((bytes, then))
+            writes.still = still
             writes.leave = leaving
             writes.end = ended
         }
@@ -234,6 +237,8 @@ struct ComposeTests {
         var meta = BlockMeta()
         meta.foreground = program
         server.meta["b"] = meta
+        server.phase = .online
+        server.synced = true
         let files = PaneFiles(server: server, sessionID: "s", blockID: "b")
         files.drafts.prepare = { file, _ in .ready(file) }
         files.drafts.expensive = { false }
@@ -310,6 +315,63 @@ struct ComposeTests {
         }
         #expect(writes.all.last?.bytes == b("echo\r\r/tmp/pteron-1/a\\ b.png"))
         Notice.shared.dismiss()
+    }
+
+    /// The message waits behind other input: as its turn comes, the very program that was in front
+    /// at the tap has to be there still, by the newest word of it. Both agents here take the same
+    /// text in the same way.
+    @Test func aWaitingMessageGoesToNoOtherProgram() async throws {
+        let (host, writes, model) = try fileHost(program: "claude")
+        defer { withExtendedLifetime(model) {}; Notice.shared.dismiss() }
+        let server = try #require(host.files?.server)
+        var seen = BlockMeta()
+        seen.foreground = "claude"
+        seen.foregroundPID = 1
+        var codex = seen, again = seen, gone = seen
+        codex.foreground = "codex"
+        again.foregroundPID = 2
+        gone.exited = true
+        try addFile("a.png", to: host)
+        for withFile in [true, false] {
+            if !withFile { host.composeSlot.draft.files = [] }
+            for other in [codex, again, gone] {
+                server.pendingMeta = [:]
+                server.meta["b"] = seen
+                if !host.composeSlot.open { host.openCompose() }
+                #expect(withFile ? await ready(host) : true)
+                type(host, "look")
+                Notice.shared.dismiss()
+                host.sendCompose()
+                #expect(writes.still?() == true, "nothing changed")
+                // Heard, and not on screen yet.
+                server.pendingMeta["b"] = other
+                #expect(writes.still?() == false)
+                writes.end?(.unsent)
+                #expect(host.composeSlot.text == "look" && host.composeSlot.draft.files.count == (withFile ? 1 : 0))
+                #expect(host.composeSlot.open && Notice.shared.message == Messages.otherProgram)
+            }
+        }
+        // Changed before the tap, and the screen hadn't said so.
+        let sent = writes.all.count
+        host.sendCompose()
+        #expect(writes.all.count == sent && host.composeSlot.text == "look")
+    }
+
+    /// Paths go only where the program in front is known now; text goes over an exact screen.
+    @Test func filesWaitForTheComputerToBeReadAgain() async throws {
+        let (host, writes, model) = try fileHost(program: "claude")
+        defer { withExtendedLifetime(model) {}; Notice.shared.dismiss() }
+        try addFile("a.png", to: host)
+        host.openCompose()
+        #expect(await ready(host))
+        host.files?.server.synced = false
+        host.sendCompose()
+        #expect(writes.all.isEmpty && host.composeSlot.draft.files.count == 1)
+        #expect(Notice.shared.message == Messages.stillReconnecting)
+        host.composeSlot.draft.files = []
+        type(host, "text")
+        host.sendCompose()
+        #expect(writes.all.count == 1 && writes.still?() == true)
     }
 
     @Test func theCapsuleSitsBetweenAttachAndSend() {
@@ -573,7 +635,7 @@ struct ComposeHandleTests {
         let control = RexControl(address: "", client: ClientInfo(name: "test", version: "0", label: "test"))
         let host = TerminalHost(stream: TerminalStream(control: control, sessionID: "s", blockID: "b"), sizing: .mirror,
                                 fontSize: 12, theme: ThemeStore.fallback)
-        host.composeWrite = { _, _, _, _ in }
+        host.composeWrite = { _, _, _, _, _ in }
         host.openCompose()
         let card = host.keyBar.compose
         card.fit(compact: compact, category: .large)

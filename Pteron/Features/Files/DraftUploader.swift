@@ -108,6 +108,7 @@ final class DraftUploader {
             return
         }
         new.prepared = true
+        new.original = f.id
         if case .locationKept = result { new.locationKept = true }
         job.file = new.id
         slot.change(file: f.id) { $0 = new }

@@ -10,8 +10,8 @@ import RexKit
 @MainActor
 final class FileSender {
     private let control: RexControl
-    /// The session the pane is in now: read as each upload starts, a Try Again's too.
-    var sessionID: String
+    /// The session the pane is in now: read as each upload starts, and each new try of one.
+    var sessionID: String { didSet { uploader?.sessionID = sessionID } }
     let blockID: String
     /// Where the send goes, in words ("Claude", "studio"), read when it starts.
     var target: () -> String = { "this computer" }
@@ -59,6 +59,9 @@ final class FileSender {
     /// (`TerminalStream.send(_:thenAlone:)`). It has the files itself, so its copies go when the
     /// send ends in any way, and no notice offers Try Again.
     struct Owner {
+        /// Why the files can't go into the pane now, for a notice; nil while they can. Asked as
+        /// the send starts, after every wait and question, and until its last byte leaves.
+        var refusal: @MainActor () -> String? = { nil }
         /// The first byte is about to leave.
         var leaves: @MainActor () -> Void
         /// Once, always.
@@ -146,6 +149,12 @@ final class FileSender {
             owner?.ended(.unsent)
             return
         }
+        if let why = owner?.refusal() {
+            claimed = false
+            FileStaging.discard(files)
+            owner?.ended(.unsent)
+            return notice.show(why, style: .neutral)
+        }
         let names = files.map(\.name)
         let to = target()
         clearCancelNote()
@@ -168,6 +177,7 @@ final class FileSender {
         Self.logDigests(files)
         #endif
         owner?.leaves()
+        let turned = TurnedDown()
         Task { @MainActor in
             defer {
                 self.uploader = nil
@@ -177,6 +187,10 @@ final class FileSender {
             do {
                 try await up.send(items, progress: { sent, total in
                     self.progress(names, to: to, sent: sent, total: total, cancel: cancel)
+                    // The computer types the paths once the last byte is there: none has been yet.
+                    guard sent < total, turned.why == nil, let why = owner?.refusal() else { return }
+                    turned.why = why
+                    up.cancel()
                 })
                 FileStaging.discard(files)
                 owner?.ended(.delivered)
@@ -184,6 +198,7 @@ final class FileSender {
                 UIAccessibility.post(notification: .announcement, argument: SendTarget.done(names, to: to))
             } catch let f as FileUploader.Failure {
                 self.failed(f, files: files, to: to, over: view, for: owner)
+                if f == .cancelled, let why = turned.why { self.notice.show(why, style: .neutral) }
             } catch {
                 self.failed(.lost(error.localizedDescription), files: files, to: to, over: view, for: owner)
             }

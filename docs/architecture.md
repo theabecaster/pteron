@@ -230,7 +230,8 @@ the slots (`ComposeSlots`, one per pane) and is the one way for anything but typ
   back once the field is empty, one at a time.
 - **Sent once.** A message that waits to leave (behind other input, or for a connection) is still
   a draft on disk. In the turn its first byte leaves, and before it does, `DraftStore.leaves`
-  makes an empty file named by the draft's id. This mark wins over `drafts.json`, which may be
+  makes a small file named by the draft's id, with the ids of its files in it, so one that went by
+  itself (Insert) leaves the draft it is still in there. This mark wins over `drafts.json`, which may be
   half a second old: a launch that finds one never offers that draft again, and says that nobody
   knows whether it was sent. It is made on the main thread, the one such access, because the
   message may leave only over the screen that was just checked. If it can't be made,

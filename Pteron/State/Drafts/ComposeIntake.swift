@@ -49,9 +49,9 @@ final class ComposeIntake {
         loaded = store == nil
         slots = ComposeSlots(keptIn: store?.files)
         slots.changed = { [weak self] in self?.changed() }
-        slots.leaves = { [weak self] id in
+        slots.leaves = { [weak self] message in
             // Where the mark couldn't be made the drafts are gone from disk: written again soon.
-            if self?.store?.leaves(id) == false { self?.changed() }
+            if self?.store?.leaves(message.id, files: message.files.flatMap { [$0.id, $0.original].compactMap(\.self) }) == false { self?.changed() }
         }
         slots.ended = { [weak self] id in
             guard let self, self.store != nil else { return }
@@ -62,6 +62,8 @@ final class ComposeIntake {
 
     /// The items added last, newest last.
     private(set) var taken: [UUID] = []
+    /// The same for the drafts that aren't kept: nothing on disk says that they were there.
+    private var takenHere: [UUID] = []
     static let takenLimit = 64
 
     /// Adds `item` to the pane's draft. An item it has already added changes nothing. False when
@@ -75,9 +77,13 @@ final class ComposeIntake {
         }
         let slot = slots.slot(for: key)
         let host = pool?.host(for: key)
-        if !taken.contains(item.id) {
+        if !taken.contains(item.id), !takenHere.contains(item.id) {
             guard let copies = take(item.files, into: slot) else { return false }
-            taken = (taken + [item.id]).suffix(Self.takenLimit)
+            if slot.kept || store == nil {
+                taken = (taken + [item.id]).suffix(Self.takenLimit)
+            } else {
+                takenHere = (takenHere + [item.id]).suffix(Self.takenLimit)
+            }
             let suffix = DraftInsert.suffix(for: item.pieces, after: slot.text)
             // In the field on screen in place: the cursor's text, undo and an input method stay.
             if let host { host.composeAppend(suffix) } else { slot.text += suffix }
