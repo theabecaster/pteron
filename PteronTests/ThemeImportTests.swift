@@ -359,7 +359,7 @@ import WidgetKit
             for label in hides { #expect(element(label) == nil, "\(label)") }
             let swatch = try #require(element(tap.name))
             #expect(!swatch.accessibilityTraits.contains(.selected))
-            #expect(swatch.accessibilityActivate())
+            #expect(swatch.accessibilityActivate(), "\(tap.name): \(type(of: swatch)), traits \(swatch.accessibilityTraits.rawValue)")
             let selected = await Hosted.settle { element(tap.name)?.accessibilityTraits.contains(.selected) == true }
             #expect(selected && p.darkThemeID == tap.id, "\(tap.name)")
         }

@@ -503,7 +503,6 @@ struct ThemePicker: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityElement(children: .ignore)
         .accessibilityLabel(t.name)
         .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
     }
