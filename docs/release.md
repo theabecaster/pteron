@@ -174,11 +174,13 @@ entitlement" (or the data protection one) means Xcode could not: set the group a
 capabilities in the developer portal by hand (Identifiers → App Groups, then each App ID's App
 Groups and Data Protection). A simulator build doesn't check any of this.
 
-The app's own App ID also carries **Fonts** (in the App Store Connect API `FONT_INSTALLATION`), for
-the panes' font ([architecture.md](architecture.md), The panes' font). `Pteron/Pteron.entitlements`
-asks for `app-usage` alone ("Use Installed Fonts"), not `system-installation` ("Install Fonts").
-Without it the font picker offers only iOS's own fonts. Turning a capability on or off makes the
-profiles of that App ID invalid; the next archive with `-allowProvisioningUpdates` makes new ones.
+The app's own App ID also carries **Fonts**, for the panes' font
+([architecture.md](architecture.md), The panes' font). It is set in the developer portal:
+Identifiers, the app's App ID, "Fonts". The App Store Connect API has no type for it.
+`Pteron/Pteron.entitlements` asks for `app-usage` alone ("Use Installed Fonts"), not
+`system-installation` ("Install Fonts"). Without it the font picker offers only iOS's own fonts.
+Turning it on or off makes the App Store profile of that App ID invalid, until the next signed
+archive with `-allowProvisioningUpdates` makes a new one.
 
 ### The watch app
 
