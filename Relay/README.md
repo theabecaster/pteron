@@ -1191,7 +1191,7 @@ anyone else gets `false`. A `token` argument is ignored; alone it removes nothin
  "os": "macOS 15.5", "devices": 2, "other_phones": 1, "last_push_at": 1794950000, "paused": false,
  "share_possible": true, "changes_possible": true, "private": false,
  "keep_awake": {"can": true, "on": true, "holding": true, "why": "working"}, "load": {"busy": false},
- "agents": {"allowed": ["answers"], "answers": ["claude", "codex", "pi", "qwen-code"]}}
+ "agents": {"allowed": ["answers"], "answers": ["claude", "codex", "pi"]}}
 ```
 
 `latest_version`, `min_version` and `checked_at` are null until Beacon has checked.
@@ -1934,8 +1934,10 @@ The log says when the switch is turned and when the hold begins and ends, and na
 ### 12. The last answer of an agent (`allow_agents`, `revoke_agents`, `last_answer`)
 
 When an agent's turn ends, a phone may ask for the answer it ended with, as text. Beacon reads it
-from the end of the file in which the agent keeps its session. It reads only then, takes only the
-final answer (no thoughts, no tool calls, none of their output), and keeps and logs nothing of it.
+from the end of the file in which the agent keeps its session. It reads the file only then, takes
+only the final answer (no thoughts, no tool calls, none of their output), and keeps and logs nothing
+of it. While a phone is allowed to ask, Beacon also looks up which file that is, and how long, when a
+turn begins and ends. While none is, it looks at nothing.
 
 **Who may ask.** Any program that reaches Rex can call Beacon, and an iPhone's name and device id
 are its own word. So someone at the computer allows a phone once, and the phone then proves with a
@@ -1943,7 +1945,7 @@ key of its own that it is the one (`agents/grants.rs`):
 
 1. The app makes 32 random bytes, the code, and runs `rex-duo-helper allow-agents` in a pane, with
    the code in a private file as for `install` (step 2). The code lasts 10 minutes and is used once
-   (`agents_code.json`, mode 0600).
+   (`agents_code.json`, mode 0600). It ends early when Beacon starts again or the clock is set.
 2. The app makes an Ed25519 key pair, whose private half never leaves the phone, and calls
    `allow_agents` with `{"allow": ["answers"], "key", "seal"}`. `key` is the public half (base64 of
    32 bytes). `seal` is the base64 of HMAC-SHA256, keyed with the code's 32 bytes, over these
@@ -1961,7 +1963,9 @@ Both client ids are the Rex server's (`client.list`), so a request that another 
 use to it. `revoke_agents` (no arguments) takes back everything the calling phone was allowed. So
 does the end of its registration, however it ends, and a registration by another identity. A new
 push secret of the same phone does not: the key is what was allowed. A tagged device of the
-tailnet can't be allowed.
+tailnet can't be allowed. Taking it back is done once `agents.json` is written. Until then nobody is
+served, Beacon tries again each minute, and `revoke_agents`, `unregister_push` and `register_push`
+answer `not_saved`.
 
 | Code | Meaning |
 |---|---|
@@ -1976,32 +1980,43 @@ tailnet can't be allowed.
 **When there is an answer.** Never on a guess (`agents/mod.rs`). All of this has to hold:
 
 - Beacon itself heard Rex tell of the turn's start (`working`) and of its end (`done` at `at`),
-  without a lost connection in between, and the record still says the same.
-- The process that Rex names for the record is this user's, runs in that pane on this computer,
-  and started before the turn.
+  each within 2 seconds, without a lost connection in between, and the record still says the same.
+- The process that Rex names for the record is this user's and runs in that pane on this computer.
 - That process says which session it has open: in its resume record (OSC 7577,
   `program_resume_records`; one that Rex only worked out does not count), or Qwen Code in the file
-  `<session>.runtime.json`.
-- The session has exactly one file, in the agent's usual folder. It is a regular file of this user,
-  and neither it nor a folder on the way is a link. (The agent's own folder may be one.)
-- The newest turn in the file ended well, and its answer was written in the turn and at most 5 seconds
-  before its end. A row Beacon doesn't know, damaged or half written, ends the search. Only the
-  last 2 MiB are read.
-- After the file is read, the record, the process, its session, the registration and what the
-  phone was allowed are all as before.
+  `<session>.runtime.json`, which has to name the process by its id and its start.
+- The process (its id, its start as the system keeps it, its program), its session and the
+  session's file are taken down when the turn begins. They are the same when it ends, and before
+  and after the file is read. The file may be missing when the turn begins: an agent makes it with
+  the first message.
+- No other agent that Beacon saw at work has the same session open.
+- The session has exactly one file, in the agent's usual folder (Qwen Code: beside its note). It is
+  a regular file of this user, and neither it nor a folder on the way is a link. (The agent's own
+  folder may be one.) A folder that can't be read, or a search that takes too long, ends it.
+- The newest turn in the file ended well. Its answer was written after the file was measured at the
+  turn's start, in the turn, and at most 5 seconds before its end. A row Beacon doesn't know,
+  damaged, half written, of a helper agent or of another session ends the search. Only the last
+  2 MiB are read.
+- The computer's clock was not set by more than 2 seconds since the turn began. Beacon compares it
+  with the clock that counts from the system's start.
+- After the file is read, the record, the registration and what the phone was allowed are as before.
+
+So there is no answer for a turn that began before the phone was allowed, before Beacon started or
+before its connection to Rex did: the next whole turn has one.
 
 | Agent | `app` | Its files | Systems |
 |---|---|---|---|
 | Claude Code | `claude` | `~/.claude/projects/*/<session>.jsonl` | all |
 | Codex | `codex` | `~/.codex/sessions/*/*/*/rollout-*-<session>.jsonl` | macOS, Linux (it tells Rex of no session on Windows) |
 | Pi | `pi` | `~/.pi/agent/sessions/*/*_<session>.jsonl` | all |
-| Qwen Code | `qwen-code` | `~/.qwen/projects/*/chats/<session>.jsonl` | all |
+| Qwen Code | `qwen-code` | `~/.qwen/projects/*/chats/<session>.jsonl` | Linux (elsewhere its note leaves out when the process started, so an earlier one with the same id can't be ruled out) |
 
-An agent with its folder elsewhere (`CLAUDE_CONFIG_DIR`, `CODEX_HOME` and the like) gets
+Codex tells Rex of a new session only once the first message is saved, so the first turn of one has
+no answer. An agent with its folder elsewhere (`CLAUDE_CONFIG_DIR`, `CODEX_HOME` and the like) gets
 `not_available`. The formats of Codex, Pi and Qwen Code are in their source. Claude Code's is not
-documented, so an update of it may end its answers until Beacon follows; it can't bring a wrong
-one. OpenCode tells of a finished turn only with an experiment switched on, Crush keeps its
-sessions in a database, and the others keep no session that can be tied to a pane without a hook.
+documented, so an update of it may end its answers until Beacon follows. OpenCode tells of a
+finished turn only with an experiment switched on, Crush keeps its sessions in a database, and the
+others keep no session that can be tied to a pane without a hook.
 
 ## Desk presence
 
