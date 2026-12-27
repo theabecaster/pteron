@@ -221,6 +221,23 @@ final class NavigationSwitchTests: XCTestCase {
         return host.convert(host.bounds, to: window).minX
     }
 
+    /// The palette opens over a pane on screen. The pane says it is covered inside SwiftUI's
+    /// update of its view; written to observed state right there, that update never ended.
+    func testThePaletteOpensOverAPaneOnScreen() async throws {
+        let (model, s) = model()
+        model.selection = Selection(serverID: s.id, sessionID: "work", windowID: "w0")
+        showRoot(model)
+        await settle(12)
+        XCTAssertFalse(model.awake.inView.isEmpty, "the pane is in view")
+        model.palette.open(.anything, target: model.palette.currentTarget())
+        await settle(12)
+        XCTAssertNotNil(model.goTo)
+        XCTAssertTrue(model.awake.inView.isEmpty, "under the palette")
+        model.palette.close()
+        await settle(12)
+        XCTAssertFalse(model.awake.inView.isEmpty, "back in view")
+    }
+
     /// Sidebar, tabs, sidebar: nothing that happens in tab mode touches the sidebar. A tab
     /// shown, Toggle Sidebar and cmd+. leave it open beside the tab and in Sessions mode, and
     /// cmd+. opens the Agents sheet instead.

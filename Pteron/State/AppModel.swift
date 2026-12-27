@@ -1450,7 +1450,8 @@ final class AppModel {
                 guard let self, let server = self.server(look.pane.server),
                       // As last heard: the row may not show it yet.
                       server.currentMeta(look.pane.block)?.result == look.result else { return false }
-                return self.results.due(in: ResultLooker.panes(self), on: [server]).contains(look)
+                return self.awake.inViewNow.contains(look.pane)
+                    && self.results.due(in: ResultLooker.panes(self), on: [server]).contains(look)
                     && VisiblePanes.onScreen().contains(look.pane.block)
             })
     }

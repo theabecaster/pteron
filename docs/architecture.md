@@ -242,7 +242,9 @@ empty. Only the benchmark's probe sets it as well.
   (`TerminalHost.inView`, by the rule of `PaneFront`): the board, the palette, the setup guide, and
   any sheet, cover, alert or menu, whoever presents it. UIKit tells a pane of all but a
   `fullScreenCover`, so the app's own say so themselves: `AppModel.coverShown` for the root's,
-  `tabCovered` for the tab overview. `AwakeWatcher`, a view of no size in the
+  `tabCovered` for the tab overview. A pane says so inside SwiftUI's update of its view, where a
+  write to observed state can hang the app, so the views hear of it one main turn later
+  (`ScreenAwake.inView`); a decision asks `inViewNow`. `AwakeWatcher`, a view of no size in the
   root, looks for a working agent among the panes in both: on a real computer, with its states
   known (`agentStatesKnown`), the pane not in `unreadStates` and its program not exited. A hidden
   split, a minimized float or a tab under the drawer doesn't count.
