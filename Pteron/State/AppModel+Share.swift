@@ -65,6 +65,7 @@ extension AppModel {
         let list = DraftTargetList(
             server: server, theme: prefs.theme,
             agents: { [weak self] in self?.ports.draftTargets(server, port: item.target.block) ?? [] },
+            isNew: { [weak self] in self?.results.isNew($0, on: server) ?? false },
             choose: { [weak self] agent in
                 guard let self, self.ports.isThere(agent, on: server),
                       let row = Self.shareMachine(server).rows?.first(where: { $0.block == agent.key.blockID }) else { return false }
