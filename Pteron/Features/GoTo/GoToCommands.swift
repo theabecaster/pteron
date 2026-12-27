@@ -299,6 +299,16 @@ enum GoToCommands {
 
         // The target pane's block actions, only where its creator lists the method.
         if let s = targetServer, s.phase == .online, let block {
+            for a in s.blockActions(block) {
+                order += 1
+                var fields: [GoToItem.Field] = []
+                if let k = a.keywords { fields.append(.init(text: k, weight: 0.7)) }
+                if let d = a.details { fields.append(.init(text: d, weight: 0.5)) }
+                add(GoToItem(id: .command("block:" + a.name), kind: .command, title: a.title, subtitle: a.details ?? "Pane",
+                             fields: fields, order: order, symbol: "list.bullet",
+                             keyLabel: KeyLabel.for(action: a.name, in: s.keymap, creator: creator), category: a.category ?? "Pane"),
+                    .server(serverID: s.id, name: a.name, args: nil, title: a.title, onTarget: true))
+            }
             for (name, title) in KeyActions.blockTitles.sorted(by: { $0.key < $1.key }) {
                 let prefix = block.creator + "."
                 guard name.hasPrefix(prefix),

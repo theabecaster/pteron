@@ -116,6 +116,34 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         }
     }
 
+    /// What a pane that isn't a shell can do: the key bar's Actions key.
+    var blockActions: PaneBlockActions? {
+        didSet {
+            blockActions?.onChange = { [weak self] in self?.refreshBlockActions() }
+            keyBar.actionsMenu = { [weak self] in self?.blockActions?.menu() ?? UIMenu() }
+            stream.onCopied = { [weak self] in self?.paneCopied($0) }
+            refreshBlockActions()
+        }
+    }
+
+    private func refreshBlockActions() { keyBar.actionsAvailable = blockActions?.actions.isEmpty == false }
+
+    /// Such a pane copied text (Copy Path), under the rule for a shell's (`GhosttyClipboard`).
+    /// Picked from the menu a moment ago, it may answer while the menu still lies over the pane.
+    private func paneCopied(_ text: String) {
+        guard isActive, !isFrontPane, let ran = blockActions?.lastRun, Date().timeIntervalSince(ran) < 5 else {
+            term.core.clipboard.offer(text)
+            return
+        }
+        Task { [weak self] in
+            for _ in 0..<10 {
+                try? await Task.sleep(for: .milliseconds(100))
+                if self?.isFrontPane != false { break }
+            }
+            self?.term.core.clipboard.offer(text)
+        }
+    }
+
     /// Sharing this pane's output: Share… in the edit menu and Share ▸ in the pane menu. Nil
     /// where the pane has no server (a replay).
     var share: PaneShare? {

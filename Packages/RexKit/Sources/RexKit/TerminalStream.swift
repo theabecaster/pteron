@@ -404,6 +404,9 @@ public final class TerminalStream {
     /// Called when a key-bound server action fails, or when typed input was dropped because the
     /// connection broke while it was being sent (see `send`). The app words it (`Notice`).
     public var onActionFailed: (@MainActor (Notice) -> Void)?
+    /// This pane, which is no shell, copied text (`clipboard_written`). A shell's copy is in its
+    /// output (OSC 52), which the client's own terminal reads.
+    public var onCopied: (@MainActor (String) -> Void)?
 
     /// What went wrong with input or an action, for the app to put in words. RexKit holds no
     /// user-facing text: it says what happened, and the app says it to the user.

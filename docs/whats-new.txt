@@ -22,3 +22,4 @@
 - Last Answer: read what an agent last wrote as plain text, and reply to it. Needs Pteron Beacon 0.12.0.
 - Keep Awake: a computer stays awake while its agents work, and you see which one is busy when you choose where to start. Needs Pteron Beacon 0.12.0.
 - When a Rex action asks a question, you can answer it on your phone too.
+- Panes from Rex plugins have an Actions key above the keyboard with everything they can do. Needs Rex 1.1.

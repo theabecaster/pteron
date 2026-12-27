@@ -190,6 +190,9 @@ extension ServerConnection {
         case "ports_changed":
             receivePorts(session: sid, bid, e)
             return
+        case "clipboard_written":
+            if !m.isShell, let text = e.str("text") { control.stream(block: bid)?.onCopied?(text) }
+            return
         default:
             return
         }

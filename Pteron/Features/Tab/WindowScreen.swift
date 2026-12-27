@@ -1231,6 +1231,7 @@ struct WindowScreen: View {
                 if server.blockInfo(session: sessionID, block: block)?.isShell != false {
                     Button { Task { await server.clear(sessionID, block) } } label: { Label("Clear Terminal", systemImage: "eraser") }
                 }
+                PaneActionsMenuItem(server: server, sessionID: sessionID, block: block) { host(block)?.blockActions?.run($0) }
                 Button { rename() } label: { Label("Rename Tab…", systemImage: "pencil") }
             }
             Section {

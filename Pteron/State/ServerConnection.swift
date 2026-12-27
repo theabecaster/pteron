@@ -1374,7 +1374,7 @@ final class ServerConnection: Identifiable {
                 return
             }
             self.capabilities.creatorsLoaded(r, serial: serial)
-            if let catalog = self.capabilities.catalog { self.keymap.creators = Set(catalog.creators.map(\.name)) }
+            if let catalog = self.capabilities.catalog { self.keymap.know(catalog) }
             // The panes' ports are read once the server is known to list them.
             self.refreshPortRows()
             self.fillAllPorts()

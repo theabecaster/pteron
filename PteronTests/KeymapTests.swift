@@ -86,13 +86,13 @@ struct BlockTypeBindingTests {
         let s = store([["keys": ["n"], "action": rename], ["keys": ["n"], "action": "client.tab.new"], ["keys": ["m"], "action": "ask"]])
         #expect(runs(s, n, in: shell) == rename, "no list yet: as the server says")
         let before = s.generation
-        s.creators = [browser, shell]
+        s.know(CreatorCatalog(creators: [CreatorInfo(name: browser), CreatorInfo(name: shell)]))
         #expect(s.generation > before, "a pane's kept key commands are made again")
         #expect(runs(s, n, in: shell) == "client.tab.new")
         #expect(runs(s, n, in: browser) == rename)
         let m = KeyInput.Press(usage: 16, flags: [], characters: "m", charactersIgnoringModifiers: "m")
         #expect(runs(s, m, in: shell) == "ask" && runs(s, m, in: browser) == "ask")
-        s.creators = [shell]
+        s.know(CreatorCatalog(creators: [CreatorInfo(name: shell)]))
         #expect(runs(s, n, in: shell) == rename, "an action of no listed creator stays the server's to judge")
     }
 

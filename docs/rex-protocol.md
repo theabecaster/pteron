@@ -309,6 +309,23 @@ plugin is unloaded. Checked at revisions 24, 40 and 47: `size`, `resize`, `write
 answer `method_not_found`. The viewer and the browser draw nothing until their first `resize`,
 one to the size they already have included, so fit mode always sends it to them.
 
+## Actions of a block
+
+`block_creator.list` names what a creator's blocks can do, in `api.methods.<method>`: an `action`
+object (`title`, `description`, `category`, `keywords`; revision 69), or an `actions` list whose
+entries have a `name` of their own and maybe fixed `args`. A plugin's method may have both, one
+saying the other again. `CreatorInfo.actions` reads both and lists each once, with cleaned titles;
+an entry with no title is skipped, and so is everything of a creator whose `availability` is
+`unavailable`. Rex's own `close` and `shortcuts` are left out.
+
+They run as `client.action {action: "<creator>.<name>", block_id, origin}` with no `args`. An action
+whose method requires an argument (`input_schema.required`) then makes the pane ask for it, from the
+server's own revision 75 (`RexAPI.paneQuestions`). Before that it is refused, so it isn't listed;
+the list itself looks the same on both sides, and no method's schema says so.
+
+A block that copies sends `block_event` `clipboard_written` with `text`. The app takes it for blocks
+that aren't shells only: a shell's copy is in its output too (OSC 52).
+
 ## Pairing codes
 
 - `rex server tailscale pair` shows the server's https address and nothing else, which is what the

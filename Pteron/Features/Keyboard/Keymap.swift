@@ -459,9 +459,17 @@ final class KeymapStore {
 
     /// The creators the server lists (`ServerConnection.loadCreators`). Below revision 69 a binding
     /// for one type of block isn't marked: its action's creator says whose it is.
-    @ObservationIgnored var creators: Set<String> = [] {
+    @ObservationIgnored private(set) var creators: Set<String> = [] {
         didSet { if creators != oldValue { apply(unmarked) } }
     }
+    /// The titles of their blocks' actions, for what the app says about a key that ran one.
+    @ObservationIgnored private var blockTitles: [String: String] = [:]
+
+    func know(_ catalog: CreatorCatalog) {
+        blockTitles = Dictionary(catalog.creators.flatMap(\.actions).map { ($0.name, $0.title) }, uniquingKeysWith: { a, _ in a })
+        creators = Set(catalog.creators.map(\.name))
+    }
+
     /// The bindings as last read, before `creators` marked them.
     @ObservationIgnored private var unmarked: [KeyBinding] = []
 
@@ -480,7 +488,7 @@ final class KeymapStore {
     /// the app's own; else the name itself.
     func title(forAction name: String) -> String {
         if let a = luaActions.first(where: { $0.name == name }) { return a.title }
-        if let t = KeyActions.blockTitles[name] ?? KeyActions.byName[name]?.title { return t }
+        if let t = KeyActions.blockTitles[name] ?? KeyActions.byName[name]?.title ?? blockTitles[name] { return t }
         return name
     }
 
