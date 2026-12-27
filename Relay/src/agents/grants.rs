@@ -329,6 +329,7 @@ mod tests {
         assert!(!check("a1b2c3d4", "tailscale:2", ANSWERS, "m", mine.sign("m")));
         assert!(!check("ffff0000", "tailscale:1", ANSWERS, "m", mine.sign("m")));
         assert!(!check("a1b2c3d4", "tailscale:1", ANSWERS, "m", "".into()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
