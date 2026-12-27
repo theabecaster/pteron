@@ -144,6 +144,105 @@ final class PanesServerTests: XCTestCase {
         Notice.shared.actionSeconds = 6.0
     }
 
+    // MARK: New tabs and splits in the current folder
+
+    /// The creator list of a server whose shell takes `cwd`.
+    private static var takesFolder: JSONObject {
+        ["creators": [["name": terminal, "host_id": "host-a", "flavors": [[
+            "flavor": "\(terminal).shell", "options_schema": ["properties": ["cwd": [:] as JSONObject] as JSONObject] as JSONObject,
+        ] as JSONObject]] as JSONObject]]
+    }
+
+    private func block(_ payload: JSONObject?) -> JSONObject? { payload?.obj("layout")?.obj("block") }
+
+    private func rigWithFolders() async throws -> Rig {
+        let rig = try await Rig()
+        rig.fake.reply("block_creator.list", Self.takesFolder)
+        rig.fake.reply("session.new_window", ["window_id": "window:9"])
+        rig.fake.reply("session.new_split", ["block_id": "block:p"])
+        rig.fake.reply("\(Self.terminal).process", ["foreground": ["name": "zsh", "cwd": "/work/app"] as JSONObject])
+        return rig
+    }
+
+    func testANewTabAndASplitOpenInThePanesFolder() async throws {
+        let rig = try await rigWithFolders()
+        defer { rig.stop() }
+        await rig.connect()
+
+        await rig.server.newWindow("session:1")
+        await rig.server.newWindow("session:1", from: "b")
+        await rig.server.split("session:1", anchor: "x", vertical: true)
+
+        let asked = rig.fake.calls("\(Self.terminal).process").compactMap { $0.str("block_id") }
+        XCTAssertEqual(Array(asked.prefix(3)), ["a", "b", "x"], "the active tab's focused pane, the named one, the anchor")
+        for call in rig.fake.calls("session.new_window") + rig.fake.calls("session.new_split") {
+            XCTAssertEqual(block(call)?.obj("options")?.str("cwd"), "/work/app")
+        }
+        XCTAssertEqual(rig.fake.count("session.new_window"), 2)
+        XCTAssertEqual(rig.fake.count("session.new_split"), 1)
+    }
+
+    /// The pane is the one at the tap, whatever becomes current while its folder is asked for.
+    func testMovingOnDuringTheWaitKeepsThePaneOfTheTap() async throws {
+        let rig = try await rigWithFolders()
+        defer { rig.stop() }
+        await rig.connect()
+        rig.hooks.set { r in
+            guard r.method == "\(PanesServerTests.terminal).process" else { return nil }
+            return .result(["foreground": ["name": "zsh", "cwd": "/work/\(r.payload.str("block_id") ?? "")"] as JSONObject])
+        }
+        rig.fake.delay("\(Self.terminal).process", seconds: 0.3)
+
+        let done = Task { await rig.server.newWindow("session:1") }
+        _ = await eventually { rig.fake.count("\(Self.terminal).process") == 1 }
+        rig.server.views["session:1"]?.activeWindowID = "window:2"
+        XCTAssertEqual(rig.server.currentPane(in: "session:1"), "x")
+        await done.value
+
+        XCTAssertEqual(block(rig.fake.calls("session.new_window").first)?.obj("options")?.str("cwd"), "/work/a")
+    }
+
+    /// A folder that never comes holds the tab back for a moment only, then it opens as before.
+    func testNoAnswerOpensTheTabWithoutAFolder() async throws {
+        let rig = try await rigWithFolders()
+        defer { rig.stop() }
+        await rig.connect()
+        rig.fake.reply("\(Self.terminal).process", .none)
+
+        await rig.server.newWindow("session:1")
+
+        let made = try XCTUnwrap(block(rig.fake.calls("session.new_window").first))
+        XCTAssertEqual(made.str("flavor"), "\(Self.terminal).shell")
+        XCTAssertNil(made["options"])
+    }
+
+    /// A server that lists no `cwd` may refuse it, and another host's folder isn't here: neither
+    /// is asked, and the request is the one the app always sent.
+    func testNoFolderForAnOlderServerOrAnotherHost() async throws {
+        let older = try await rigWithFolders()
+        defer { older.stop() }
+        older.fake.reply("block_creator.list", ["creators": [JSONObject]()])
+        await older.connect()
+        await older.server.newWindow("session:1")
+        XCTAssertNil(try XCTUnwrap(block(older.fake.calls("session.new_window").first))["options"])
+
+        let away = try await rigWithFolders()
+        defer { away.stop() }
+        var view = away.store.view("session:2")
+        var remote = Store.window("window:3", focused: "y", single: "y")
+        var layer = remote.arr("layers")[0]
+        var pane = Store.block("y")
+        pane["host_id"] = "host-b"
+        layer["blocks"] = [pane]
+        remote["layers"] = [layer]
+        view["windows"] = [remote]
+        away.store.setView("session:2", view)
+        await away.connect()
+        await away.server.newWindow("session:2")
+        XCTAssertNil(try XCTUnwrap(block(away.fake.calls("session.new_window").first))["options"])
+        XCTAssertEqual(away.fake.count("\(Self.terminal).process"), 0)
+    }
+
     // MARK: Move to New Tab
 
     func testMoveToNewTabSendsTheMoveTheCloseAndThePlaceInOrderWithNoPoll() async throws {

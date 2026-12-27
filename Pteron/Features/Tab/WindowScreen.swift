@@ -487,10 +487,10 @@ struct WindowScreen: View {
     /// Opens a tab in this session and shows it once it exists.
     private func newTab() {
         let before = Set(view?.windows.map(\.id) ?? [])
-        let server = server, sid = sessionID, open = onOpen
+        let server = server, sid = sessionID, open = onOpen, pane = window.flatMap { activeBlock($0) }
         Haptic.tap()
         Task {
-            await server.newWindow(sid)
+            await server.newWindow(sid, from: pane)
             if let wid = await Poll.until({ server.views[sid]?.windows.first { !before.contains($0.id) }?.id }) {
                 open(Selection(serverID: server.id, sessionID: sid, windowID: wid))
             }

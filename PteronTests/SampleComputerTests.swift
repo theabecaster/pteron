@@ -83,6 +83,26 @@ import Testing
         m.removeSample()
     }
 
+    /// New Tab on the sample opens in the folder of the pane it starts from, as on any computer.
+    @Test func aNewTabOnTheSampleOpensInThePanesFolder() async throws {
+        let (prefs, _) = try prefs()
+        prefs.sampleComputer = true
+        let m = model(prefs, start: true)
+        m.sceneVisible()
+        let s = try await synced(m)
+        for _ in 0..<200 where s.capabilities.catalog == nil { try await Task.sleep(for: .milliseconds(25)) }
+        let sid = s.sessions[0].id
+        let from = try #require(s.currentPane(in: sid))
+        let folder = try #require(await s.folder(of: from, in: sid))
+        #expect(folder.hasSuffix("/code/web-app"))
+        let before = Set(s.views[sid]?.windows.map(\.id) ?? [])
+        await s.newWindow(sid, from: from)
+        let new = try #require(await Poll.until { s.views[sid]?.windows.first { !before.contains($0.id) } })
+        let pane = try #require(new.orderedBlockIDs.first)
+        #expect(await s.folder(of: pane, in: sid) == folder)
+        m.removeSample()
+    }
+
     /// The sample names no system the app knows: the sidebar draws the plain computer glyph,
     /// not a Mac's, and nothing made for a system (Beacon) is offered.
     @Test func theSampleIsAComputerOfNoKnownSystem() async throws {
