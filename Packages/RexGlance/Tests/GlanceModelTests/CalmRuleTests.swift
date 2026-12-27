@@ -249,7 +249,8 @@ import Testing
         // The glance-widgets rule: a launch without a scene opens no full connection. What
         // answers the watch can't start a server, show a scene, ask for the server's events or
         // open a pane, and it has one place that types, called once for an
-        // action, and twice for a reply: its text, then its Return. Its short connection
+        // action, and three times for a reply: the keys that clear a half-typed field, its text, then
+        // its Return. Its short connection
         // attaches to the one session of the pane, which Rex asks for, and to nothing else.
         let text = try #require(try Self.sources(["Pteron/State/GlanceActions.swift"]).first).text
         #expect(text.components(separatedBy: "control.call(\"session.attach\", [\"session_id\": session])").count == 2)
@@ -258,7 +259,7 @@ import Testing
             #expect(!text.contains(word), "GlanceActions uses \(word)")
         }
         #expect(text.components(separatedBy: "terminal.write\"").count == 2)
-        #expect(text.components(separatedBy: "channel.write(").count == 4)
+        #expect(text.components(separatedBy: "channel.write(").count == 5)
         #expect(text.components(separatedBy: ".sendOnce(").count == 2)
         // Nothing loops over a write.
         for word in ["while !", "while true", "for _", "repeat {", "retry("] { #expect(!text.contains(word), "GlanceActions uses \(word)") }
