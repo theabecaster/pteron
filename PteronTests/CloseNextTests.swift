@@ -31,6 +31,14 @@ struct CloseNextTests {
         #expect(next == sel(desk, "work", "w1"))
     }
 
+    @Test func theTabViewedHereWinsOverTheOneTheServerMadeActive() {
+        let closed = sel(desk, "work", "w2")
+        let work = CloseNext.Session(id: "work", windows: ["w1", "w3"], active: "w3")
+        let next = rule(closed: closed, order: ["w1", "w2", "w3"], machines: [CloseNext.Machine(id: desk, online: true, sessions: [work])],
+                        recent: [closed, sel(desk, "work", "w1")])
+        #expect(next == sel(desk, "work", "w1"))
+    }
+
     @Test func withNoTabViewedBeforeItShowsTheNextNeighbourThenThePrevious() {
         let m = [machine(desk, [("work", ["w1", "w3"])])]
         #expect(rule(closed: sel(desk, "work", "w2"), order: ["w1", "w2", "w3"], machines: m) == sel(desk, "work", "w3"))
