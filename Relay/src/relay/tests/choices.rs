@@ -544,6 +544,8 @@ async fn a_questions_push_names_its_request() {
         (4, true, false, "ls", Some("AGENT_CHOICE")),
         (4, true, true, "ls", Some("AGENT_PICK")),
         (4, true, false, "1\n2\n3\n4\n5\n6", Some("AGENT_PICK")),
+        // Something was found that is allowed in the app only.
+        (4, true, false, "sudo ls", Some("AGENT_PICK")),
         (3, true, false, "ls", None),
         (4, false, false, "ls", None),
     ] {
@@ -570,10 +572,17 @@ async fn a_questions_push_names_its_request() {
         assert_eq!((&first["aps"]["category"], gateway_problem(&bodies(&seen)[0], now() as i64)), (&json!(category), None));
         assert_eq!(first["ask"], json!(d.r.agents.choices.of_pane(&d.r.servers[0].key(), "block:1")[0]));
         let body = first["aps"]["alert"]["body"].as_str().unwrap();
-        assert_eq!(body == "Run a command?\nls\n/app", category == "AGENT_CHOICE", "{body}");
+        let wanted = match (category, private) {
+            ("AGENT_CHOICE", _) => "List files\nls\nIn /app",
+            (_, true) => "An agent needs you.",
+            _ => "Wants to run a command. Open to read it.",
+        };
+        assert_eq!(body, wanted);
+        // What the app compares it with before it answers from there.
+        assert_eq!(d.choices().await[0].get("notice"), (category == "AGENT_CHOICE" || private).then(|| json!("List files\nls\nIn /app")).as_ref());
         // An older gateway gets the question as it was.
         assert!(second.get("ask").is_none() && second["aps"]["category"].as_str().unwrap().starts_with("AGENT_BLOCKED"), "{second}");
-        assert_ne!(second["aps"]["alert"]["body"], "Run a command?\nls\n/app");
+        assert_ne!(second["aps"]["alert"]["body"], if private { "" } else { wanted });
         assert_eq!(first["block_id"], second["block_id"]);
         d.end().await;
     }
@@ -957,12 +966,12 @@ fn the_app_and_beacon_say_the_same_of_agents_choices() {
     let (to, _told) = tokio::sync::mpsc::unbounded_channel();
     let hook = |tool: &str, input: Value| {
         let input = json!({"hook_event_name": "PermissionRequest", "session_id": "x", "cwd": "/app", "tool_name": tool, "tool_input": input});
-        agents::asks::asked(agents::Agent::Claude, "claude-code", &input).unwrap().choice
+        agents::asks::asked(agents::Agent::Claude, "claude-code", &input, "/home/me").unwrap().choice
     };
     let question = |text: &str, multiple: bool| json!({"question": text, "header": "Header", "multiSelect": multiple, "options": [{"label": "A", "description": "The first"}, {"label": "B", "description": "The second"}]});
     let shown = |choice| {
         let id = choices.add(None, choice, place.clone(), Tie::Blocked, 1_798_365_600, to.clone()).unwrap();
-        let mut made = choices.json("s", &id, |_| None).unwrap();
+        let mut made = choices.json("s", &id, |_| None, "/home/me").unwrap();
         made["id"] = json!("00112233445566ff");
         made
     };
@@ -982,6 +991,7 @@ fn the_app_and_beacon_say_the_same_of_agents_choices() {
             one
         }),
         "requests": {
+            "a short command": shown(hook("Bash", json!({"command": "npm test", "description": "Look around", "timeout": 5000}))),
             "a command": shown(hook("Bash", json!({"command": "rm -r build\u{202e}", "description": "Clean up"}))),
             "a change": shown(hook("Edit", json!({"file_path": "/app/a", "old_string": "one", "new_string": "two\nthree", "replace_all": true}))),
             "questions": shown(hook("AskUserQuestion", json!({"questions": [question("Which one?", false), question("Which ones?", true)]}))),

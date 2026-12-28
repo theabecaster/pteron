@@ -719,7 +719,7 @@ mod tests {
         let sent = async |needed: bool, last: AtLast<'_>| {
             let (base, seen) = serve(vec![canned(200, "{}")]).await;
             let mut m = question();
-            m.ask = Some(Ask { id: "00112233445566ff".into(), whole: Some("secret-command".into()), needed });
+            m.ask = Some(Ask { id: "00112233445566ff".into(), whole: Some("secret-command".into()), kind: None, needed });
             let result = Sender::Gateway.send(&m, &Device { push_version: 4, ..phone(&base) }, last).await;
             let bodies: Vec<String> = seen.lock().unwrap().iter().map(|q| String::from_utf8(q.body.clone()).unwrap()).collect();
             (result, bodies)
@@ -735,12 +735,35 @@ mod tests {
         }
     }
 
+    /// Whatever a request or its agent says stays out of a private notification, wherever it stands.
+    #[tokio::test]
+    async fn a_private_push_holds_nothing_of_a_request() {
+        use crate::push::{Ask, Wait};
+        let (base, seen) = serve(vec![canned(200, "{}"), canned(200, "{}")]).await;
+        for whole in [Some("Secret01\nSecret02".to_string()), None] {
+            let m = PushMessage {
+                title: "Secret03".into(),
+                subtitle: Some("Secret04".into()),
+                body: "Secret05".into(),
+                wait: Some(Wait { record: "Secret06".into(), fp: "Secret07".into(), at: Some("Secret08".into()) }),
+                ask: Some(Ask { id: "00112233445566ff".into(), whole, kind: Some("Secret09"), needed: true }),
+                ..question()
+            };
+            assert_eq!(Sender::Gateway.send(&m, &Device { push_version: 4, ..phone(&base) }, &|| Some(Gets { private: true, answers: true })).await, SendResult::Sent(None));
+        }
+        let bodies: Vec<String> = seen.lock().unwrap().iter().map(|q| String::from_utf8(q.body.clone()).unwrap()).collect();
+        assert_eq!(bodies.len(), 2);
+        for body in bodies {
+            assert!(!body.contains("Secret") && body.contains("AGENT_PICK") && body.contains("00112233445566ff") && body.contains("An agent needs you."), "{body}");
+        }
+    }
+
     #[test]
     fn a_dry_run_tells_nothing_of_a_request() {
         let mut m = question();
         for whole in [None, Some("secret-command\nIn ~/secret-folder".to_string())] {
             m.body = "secret-body".into();
-            m.ask = Some(crate::push::Ask { id: "00112233445566ff".into(), whole, needed: false });
+            m.ask = Some(crate::push::Ask { id: "00112233445566ff".into(), whole, kind: None, needed: false });
             let said = describe(&m);
             assert!(!said.contains("secret") && !said.contains("00112233445566ff") && said.contains(m.category_name()) && said.contains("characters"), "{said}");
         }

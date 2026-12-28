@@ -2721,7 +2721,7 @@ impl Relay {
         let last = || {
             let store = self.store();
             let now = store.get(&d.device_id).filter(|now| now.push_secret == d.push_secret)?;
-            let answers = m.ask.as_ref().is_some_and(|ask| self.may_be_asked(now, ask.needed) && self.agents.choices.choice(&ask.id).is_some());
+            let answers = m.ask.as_ref().is_some_and(|ask| self.may_be_asked(now, self.agents.choices.is_hooks(&ask.id)) && self.agents.choices.choice(&ask.id).is_some());
             Some(Gets { private: store.is_private(&now.device_id, &now.owner), answers })
         };
         self.sender.send(m, d, &last).await

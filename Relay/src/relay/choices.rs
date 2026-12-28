@@ -77,7 +77,7 @@ impl Relay {
         }
         let ids: Vec<String> = ids.into_iter().filter(|id| self.may_have(&device, id)).collect();
         let home = |block: &str| s.st.lock().unwrap().homes.get(block).cloned();
-        let mut found: Vec<Value> = ids.iter().filter_map(|id| self.agents.choices.json(&s.key(), id, home)).collect();
+        let mut found: Vec<Value> = ids.iter().filter_map(|id| self.agents.choices.json(&s.key(), id, home, &self.home())).collect();
         // What Rex would not take is left for the next time, the newest first.
         let room = s.conn.max_message().saturating_sub(4096);
         let had = found.len();
@@ -132,6 +132,11 @@ impl Relay {
         device.allows(grants::HOOKS) || !self.agents.choices.is_hooks(id)
     }
 
+    /// The user's home folder as text, for `~`.
+    fn home(&self) -> String {
+        self.agents.home.to_string_lossy().into_owned()
+    }
+
     /// The ids of what is open in a pane. Codex is asked, the hooks came by themselves.
     async fn open_in(&self, s: &Server, session: &str, block: &str) -> Vec<String> {
         let (choices, key) = (&self.agents.choices, s.key());
@@ -181,7 +186,7 @@ impl Relay {
         let Some(choice) = ids.first().filter(|id| self.may_have(d, id)).and_then(|id| self.agents.choices.choice(id)) else { return };
         // Which of several in the pane a button would answer can't be seen.
         let alone = self.agents.choices.of_pane(&s.key(), &block).len() == 1;
-        m.ask = Some(Ask { id: ids[0].clone(), whole: choice.notice().filter(|_| alone), needed: false });
+        m.ask = Some(Ask { id: ids[0].clone(), whole: choice.notice(&self.home()).filter(|_| alone), kind: choice.kind(), needed: false });
     }
 
     /// What Rex told of a pane, for the requests that are open in it.
@@ -337,7 +342,7 @@ impl Relay {
         let (began, came) = (tokio::time::Instant::now(), now());
         let (Request { agent, block, input }, visit) = Visit::hear(io).await?;
         let agent = hooks::named(&agent)?;
-        let mut asked = asked(agent, hooks::name(agent), &input)?;
+        let mut asked = asked(agent, hooks::name(agent), &input, &self.home())?;
         let (s, place, record) = tokio::time::timeout(LOOK, self.whose_hook(agent, &block, pid, &asked.session)).await.ok()??;
         asked.choice.agent = record.name.clone();
         let (to, told) = mpsc::unbounded_channel();
@@ -466,7 +471,7 @@ impl Relay {
         intent.text = choice.questions.first().map(|q| q.text.clone());
         let mut m = PushMessage::compose(&intent, &context(s, &intent.block).await).stacked();
         m.wait = None;
-        m.ask = Some(Ask { id: id.into(), whole: choice.notice(), needed: true });
+        m.ask = Some(Ask { id: id.into(), whole: choice.notice(&self.home()), kind: choice.kind(), needed: true });
         let on_server = app_clients(s).await.unwrap_or_default();
         let devices: Vec<Device> = self.store().devices.iter().filter(|d| self.may_be_asked(d, true)).cloned().collect();
         let mut told = false;

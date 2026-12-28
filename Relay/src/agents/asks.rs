@@ -6,6 +6,7 @@
 //! is allowed or denied and nothing more: no rule, mode or changed input is ever sent back. The
 //! questions go back as they came, with the answers beside them.
 
+use super::explain::{count, explain, At, Change, Request, Summary};
 use super::choice::{differ, Choice, Given, Question, Role};
 use super::Agent;
 use crate::util::Json;
@@ -34,7 +35,8 @@ const OWN_DIALOG: [&str; 5] = ["ExitPlanMode", "exit_plan_mode", "EnterPlanMode"
 
 /// What the hook of `agent`, which calls itself `name`, was given on its standard input. None: it
 /// isn't about something a phone can be asked.
-pub fn asked(agent: Agent, name: &str, input: &Value) -> Option<Asked> {
+/// `home`: the user's home folder.
+pub fn asked(agent: Agent, name: &str, input: &Value, home: &str) -> Option<Asked> {
     let (tool, given) = (input.str("tool_name")?, input.get("tool_input")?);
     if input.str("hook_event_name") != Some(EVENT) || OWN_DIALOG.contains(&tool) {
         return None;
@@ -48,9 +50,11 @@ pub fn asked(agent: Agent, name: &str, input: &Value) -> Option<Asked> {
         let (questions, whole) = questions(given)?;
         Choice { title: format!("{} has a question.", crate::push::display_name(name)), questions, whole, ..base }
     } else {
-        let (title, details, whole) = permission(tool, given.as_object()?, input.str("cwd"));
+        let given = given.as_object()?;
+        let (title, details, whole) = permission(tool, given, input.str("cwd"));
+        let summary = Some(summary(tool, given, At { folder: input.str("cwd"), home }));
         let decisions = vec![("Allow Once".into(), Role::Allow), ("Deny".into(), Role::Deny)];
-        Choice { title, details, decisions, whole, ..base }
+        Choice { title, summary, details, decisions, whole, ..base }
     };
     Some(Asked { session: input.str("session_id")?.into(), choice, input: given.clone() })
 }
@@ -176,6 +180,29 @@ fn permission(tool: &str, input: &Map<String, Value>, cwd: Option<&str>) -> (Str
     (title, details.into_iter().map(|(_, name, text)| (name, text)).collect(), whole)
 }
 
+/// Beacon's line for it. What the agent says of its request is not looked at.
+fn summary(tool: &str, input: &Map<String, Value>, at: At) -> Summary {
+    let text = |k: &str| input.get(k).and_then(Value::as_str);
+    let request = match tool {
+        "Bash" | "run_shell_command" => text("command").map(Request::Command),
+        "PowerShell" => Some(Request::OtherShell),
+        "Edit" | "edit" => text("file_path").zip(text("old_string")).zip(text("new_string")).map(|((path, old), new)| {
+            let everywhere = input.get("replace_all").is_some_and(|all| *all != Value::Bool(false));
+            Request::Files(vec![(path, Change::Edited(count(old), count(new), everywhere))])
+        }),
+        "Write" | "write_file" => text("file_path").zip(text("content")).map(|(path, all)| Request::Files(vec![(path, Change::Written(count(all)))])),
+        "Read" | "read_file" => text("file_path").map(Request::Read),
+        "WebFetch" | "web_fetch" => text("url").map(Request::Page),
+        "WebSearch" | "web_search" => Some(Request::Search),
+        _ => None,
+    };
+    let runs = SHELLS.contains(&tool);
+    // Qwen Code's own word for the folder. One that isn't whole could be anywhere.
+    let folder = text("directory").filter(|_| runs).map_or(at.folder, |d| Some(d).filter(|d| is_absolute(d)));
+    let unlimited = runs && input.get("dangerouslyDisableSandbox").is_some_and(|v| *v != Value::Bool(false));
+    explain(&request.unwrap_or(Request::Tool(tool)), At { folder, ..at }, unlimited)
+}
+
 /// `text` with a mark before each line.
 pub fn marked(mark: char, text: &str) -> String {
     text.split('\n').map(|l| format!("{mark} {l}")).collect::<Vec<_>>().join("\n")
@@ -211,7 +238,7 @@ mod tests {
     use super::*;
 
     fn run(tool: &str, input: Value) -> Option<Asked> {
-        asked(Agent::Claude, "claude-code", &json!({"hook_event_name": EVENT, "session_id": "s", "cwd": "/app", "tool_name": tool, "tool_input": input}))
+        asked(Agent::Claude, "claude-code", &json!({"hook_event_name": EVENT, "session_id": "s", "cwd": "/app", "tool_name": tool, "tool_input": input}), "/h")
     }
 
     #[test]
@@ -226,14 +253,14 @@ mod tests {
         // The computer shows it without a folder, too; and one whose command isn't known.
         assert!(a.whole && run("Edit", json!({"file_path": "a", "old_string": "x", "new_string": "y"})).unwrap().choice.details.contains(&("folder", "/app".into())));
         assert!(!run("Bash", json!({"command": ["ls"]})).unwrap().choice.whole && !run("Bash", json!({"description": "x"})).unwrap().choice.whole);
-        let nowhere = |tool: &str, input: Value| asked(Agent::Claude, "claude-code", &json!({"hook_event_name": EVENT, "session_id": "s", "tool_name": tool, "tool_input": input})).unwrap().choice.whole;
+        let nowhere = |tool: &str, input: Value| asked(Agent::Claude, "claude-code", &json!({"hook_event_name": EVENT, "session_id": "s", "tool_name": tool, "tool_input": input}), "/h").unwrap().choice.whole;
         assert!(!nowhere("Bash", json!({"command": "ls"})) && !nowhere("Read", json!({"file_path": "a"})) && nowhere("Read", json!({"file_path": "C:\\a"})));
         for tool in OWN_DIALOG {
             assert_eq!(run(tool, json!({"plan": "x"})), None);
         }
-        let qwen = |mode: &str| asked(Agent::Qwen, "qwen-code", &json!({"hook_event_name": EVENT, "session_id": "s", "permission_mode": mode, "tool_name": "run_shell_command", "tool_input": {"command": "ls"}}));
+        let qwen = |mode: &str| asked(Agent::Qwen, "qwen-code", &json!({"hook_event_name": EVENT, "session_id": "s", "permission_mode": mode, "tool_name": "run_shell_command", "tool_input": {"command": "ls"}}), "/h");
         assert!(qwen("default").is_some() && qwen("auto").is_none());
-        assert_eq!(asked(Agent::Claude, "claude-code", &json!({"hook_event_name": "PreToolUse", "session_id": "s", "tool_name": "Bash", "tool_input": {}})), None);
+        assert_eq!(asked(Agent::Claude, "claude-code", &json!({"hook_event_name": "PreToolUse", "session_id": "s", "tool_name": "Bash", "tool_input": {}}), "/h"), None);
     }
 
     /// What a part of the input means is known of a few tools only.

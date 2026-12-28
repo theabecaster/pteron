@@ -53,6 +53,8 @@ pub struct Ask {
     pub id: String,
     /// The whole request, which is the push's text then. None: `PICK`.
     pub whole: Option<String>,
+    /// What a `PICK` says of a permission: its kind, and nothing of the request itself.
+    pub kind: Option<&'static str>,
     /// The push is no use without it: a gateway that doesn't know it gets no plainer one.
     pub needed: bool,
 }
@@ -158,7 +160,7 @@ impl PushMessage {
             PushCategory::Done => "An agent finished.",
             PushCategory::Notice => "A program sent a notification.",
         };
-        let ask = self.ask.clone().map(|a| Ask { whole: None, ..a });
+        let ask = self.ask.clone().map(|a| Ask { whole: None, kind: None, ..a });
         PushMessage { title: crate::app_name!().into(), subtitle: None, body: body.into(), ask, ..self.without_wait() }
     }
 
@@ -184,9 +186,20 @@ impl PushMessage {
     /// The JSON body APNs gets: the gateway passes it on as it is. It is never larger than
     /// `MAX_PAYLOAD_BYTES` as long as the fields beside the body leave room: a body that
     /// would take it over is cut shorter, since every other field is needed to show the push,
-    /// open its pane or answer it.
+    /// open its pane or answer it. A request is whole or not there at all.
     pub fn payload(&self) -> Value {
-        let body = self.ask.as_ref().and_then(|a| a.whole.as_ref()).unwrap_or(&self.body);
+        let body = match &self.ask {
+            Some(Ask { whole: Some(whole), .. }) => {
+                let made = self.payload_with(whole);
+                if made.to_string().len() <= MAX_PAYLOAD_BYTES {
+                    return made;
+                }
+                let ask = self.ask.clone().map(|a| Ask { whole: None, ..a });
+                return PushMessage { ask, ..self.clone() }.payload();
+            }
+            Some(Ask { kind: Some(kind), .. }) => kind,
+            _ => self.body.as_str(),
+        };
         let whole = self.payload_with(body);
         if whole.to_string().len() <= MAX_PAYLOAD_BYTES {
             return whole;
@@ -435,6 +448,27 @@ mod tests {
             session_id: "session:s1".into(),
             block_id: "block:01a1-b1".into(),
         }
+    }
+
+    /// Allow is never beside a text that was cut.
+    #[test]
+    fn a_request_that_does_not_fit_is_answered_in_the_app() {
+        let with = |title: usize, kind: Option<&'static str>| {
+            let mut m = PushMessage::compose(&PushIntent::new(PushCategory::Blocked, block()), &BlockContext::default());
+            (m.title, m.body) = ("t".repeat(title), "Usual".into());
+            m.ask = Some(Ask { id: "00112233445566ff".into(), whole: Some("List files\nls".into()), kind, needed: false });
+            m
+        };
+        let room = MAX_PAYLOAD_BYTES - with(0, None).payload().to_string().len();
+        let of = |m: PushMessage| {
+            let p = m.payload();
+            assert!(p.to_string().len() <= MAX_PAYLOAD_BYTES && p["ask"] == "00112233445566ff");
+            (p["aps"]["category"].as_str().unwrap().to_string(), p["aps"]["alert"]["body"].as_str().unwrap().to_string())
+        };
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(of(with(room, Some("Open it"))), pair("AGENT_CHOICE", "List files\nls"));
+        assert_eq!(of(with(room + 1, Some("Open it"))), pair("AGENT_PICK", "Open it"));
+        assert_eq!(of(with(room + 1, None)), pair("AGENT_PICK", "Usual"));
     }
 
     #[test]

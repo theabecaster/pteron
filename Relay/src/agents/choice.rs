@@ -10,6 +10,7 @@
 //! that would hide or reorder it. What can't be shown whole can't be allowed (`Choice::whole`).
 //! The texts stay in memory, and none of them, nor an answer, is ever logged.
 
+use super::explain::{self, Summary};
 use crate::desk::mono;
 use crate::util::Json;
 use serde_json::{json, Value};
@@ -66,6 +67,8 @@ pub struct Choice {
     /// The agent's name in its status record.
     pub agent: String,
     pub title: String,
+    /// Of a permission: Beacon's own line, and what it recognized.
+    pub summary: Option<Summary>,
     /// What it is about: a name of the wire format, and the text.
     pub details: Vec<(&'static str, String)>,
     /// Nothing is left out.
@@ -127,6 +130,13 @@ pub fn differ(options: &[(String, String)]) -> bool {
     labels.windows(2).all(|two| two[0] != two[1])
 }
 
+/// Whether a line has a wide gap. Of a change the blanks that it begins with are its form.
+fn is_spread(line: &str, changes: bool) -> bool {
+    let gap = |text: &str, most: usize| text.split(|c: char| c != ' ' && c != '\t').any(|run| run.len() >= most);
+    let text = if changes { line.get(1..).unwrap_or("").trim_start() } else { line };
+    gap(text, explain::BLANKS) || gap(line, 4 * explain::BLANKS)
+}
+
 /// Controls, marks of direction, characters without a width and other blanks than the space.
 fn hides(c: char) -> bool {
     matches!(c, '\u{80}'..='\u{a0}' | '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{1680}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
@@ -164,6 +174,10 @@ impl Choice {
                 fit(description);
             }
         }
+        if let Some(s) = &mut self.summary {
+            s.text = plain(&s.text);
+            s.findings.iter_mut().for_each(|f| f.text = plain(&f.text));
+        }
         self.whole = whole;
         self
     }
@@ -173,7 +187,7 @@ impl Choice {
         self.whole || role == Role::Deny
     }
 
-    fn json(&self, id: &str, at: &Place, asked_at: i64) -> Value {
+    fn json(&self, id: &str, at: &Place, asked_at: i64, home: &str) -> Value {
         let decisions: Vec<Value> = (self.decisions.iter().enumerate())
             .filter(|(_, (_, role))| self.offers(*role))
             .map(|(n, (label, role))| json!({"id": format!("d{n}"), "label": label, "role": role.name()}))
@@ -185,22 +199,51 @@ impl Choice {
             })
             .collect();
         let details: Vec<Value> = self.details.iter().map(|(name, text)| json!({"name": name, "text": text})).collect();
-        json!({
+        let mut made = json!({
             "id": id, "agent": self.agent, "session": at.session, "block": at.block,
             "kind": if self.questions.is_empty() { "permission" } else { "question" },
             "title": self.title, "details": details, "whole": self.whole, "decisions": decisions, "questions": questions,
             "asked_at": crate::util::iso8601(asked_at),
-        })
+        });
+        if let Some(s) = &self.summary {
+            let findings: Vec<Value> = s.findings.iter().map(|f| json!({"name": f.name, "text": f.text})).collect();
+            made["summary"] = json!({"text": s.text, "findings": findings});
+            if let Some(notice) = self.notice(home) {
+                made["notice"] = json!(notice);
+            }
+        }
+        made
     }
 
-    /// What a notification with Allow and Deny says. None unless it holds all of the request.
-    pub fn notice(&self) -> Option<String> {
+    /// What a notification that doesn't show it says of a permission.
+    pub fn kind(&self) -> Option<&'static str> {
+        self.summary.as_ref().map(|s| s.kind.wants())
+    }
+
+    /// What a notification with Allow and Deny says: Beacon's line, then every part of the request.
+    /// What the agent says of it is only in the app. None: it doesn't hold all of that in a form that
+    /// can be judged at a glance, or something was found that is allowed in the app only.
+    pub fn notice(&self, home: &str) -> Option<String> {
+        let summary = self.summary.as_ref()?;
         let count = |role: Role| self.decisions.iter().filter(|(_, r)| *r == role).count();
-        if !self.whole || !self.questions.is_empty() || (count(Role::Allow), count(Role::Deny)) != (1, 1) || self.details.is_empty() {
+        if !self.whole || !self.questions.is_empty() || (count(Role::Allow), count(Role::Deny)) != (1, 1) || summary.findings.iter().any(|f| f.sheet) {
             return None;
         }
-        let mut lines = vec![self.title.clone()];
-        lines.extend(self.details.iter().map(|(_, text)| text.clone()));
+        let (mut lines, mut last) = (vec![summary.text.clone()], vec![]);
+        for (name, text) in self.details.iter().filter(|(name, _)| *name != "reason") {
+            // A line that only looks like one of ours, and words that are pushed out of sight.
+            let changes = *name == "change";
+            if (!changes && text.contains(['\n', '\t'])) || text.split('\n').any(|l| is_spread(l, changes)) {
+                return None;
+            }
+            match *name {
+                "folder" => last.insert(0, format!("In {}", explain::tilde(text, home))),
+                "input" => last.push(text.clone()),
+                _ => lines.push(text.clone()),
+            }
+        }
+        (lines.len() > 1 || !last.is_empty()).then_some(())?;
+        lines.append(&mut last);
         let text = lines.join("\n");
         (text.chars().count() <= NOTICE_CHARS && text.split('\n').count() <= NOTICE_LINES).then_some(text)
     }
@@ -495,6 +538,7 @@ impl Choices {
         found.into_iter().map(|o| o.id.clone()).collect()
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.state.lock().unwrap().open.len()
     }
@@ -504,11 +548,12 @@ impl Choices {
     }
 
     /// The request as a phone gets it, when it is of that server. `session` is the pane's now.
-    pub fn json(&self, server: &str, id: &str, session: impl Fn(&str) -> Option<String>) -> Option<Value> {
+    /// `home`: the user's home folder.
+    pub fn json(&self, server: &str, id: &str, session: impl Fn(&str) -> Option<String>, home: &str) -> Option<Value> {
         let state = self.state.lock().unwrap();
         let o = state.open.iter().find(|o| o.id == id && o.place.server == server)?;
         let place = Place { session: session(&o.place.block).unwrap_or_else(|| o.place.session.clone()), ..o.place.clone() };
-        Some(o.choice.json(id, &place, o.asked))
+        Some(o.choice.json(id, &place, o.asked, home))
     }
 
     /// Gives the request `id` the answer of a phone. The id is used up before it leaves, and the
@@ -593,7 +638,7 @@ mod tests {
     fn nothing_is_allowed_that_is_not_shown_whole() {
         let (short, long) = (permission("ls").shown(), permission(&"é".repeat(TEXT)).shown());
         assert!(short.whole && !long.whole && long.details[0].1.len() <= TEXT);
-        let roles = |c: &Choice| c.json("x", &place("b"), 0)["decisions"].as_array().unwrap().iter().map(|d| (d["id"].as_str().unwrap().to_string(), d["role"].as_str().unwrap().to_string())).collect::<Vec<_>>();
+        let roles = |c: &Choice| c.json("x", &place("b"), 0, "/h")["decisions"].as_array().unwrap().iter().map(|d| (d["id"].as_str().unwrap().to_string(), d["role"].as_str().unwrap().to_string())).collect::<Vec<_>>();
         assert_eq!(roles(&short).len(), 3);
         assert_eq!(roles(&long), [("d2".to_string(), "deny".to_string())]);
         assert_eq!((long.given(r#"{"decision":"d0"}"#), long.given(r#"{"decision":"d2"}"#)), (None, Some(Given::Decision(2))));
@@ -603,19 +648,31 @@ mod tests {
 
     #[test]
     fn a_notification_holds_all_of_a_request_or_offers_nothing() {
-        assert_eq!(permission("ls").notice().as_deref(), Some("Run a command?\nls"));
-        let room = NOTICE_CHARS - "Run a command?\n".len();
-        assert!(permission(&"é".repeat(room)).notice().is_some() && permission(&"é".repeat(room + 1)).notice().is_none());
-        assert!(permission("1\n2\n3\n4\n5").notice().is_some() && permission("1\n2\n3\n4\n5\n6").notice().is_none());
+        let line = |sheet| Summary { text: "Run a command".into(), findings: vec![explain::Finding { name: "x", text: "X".into(), sheet }], ..Summary::default() };
+        let c = Choice { summary: Some(line(false)), ..permission("ls") };
+        let of = |details: &[(&'static str, &str)]| Choice { details: details.iter().map(|(n, t)| (*n, t.to_string())).collect(), ..c.clone() }.notice("/h");
+        assert_eq!(of(&[("command", "ls"), ("input", "timeout: 5"), ("folder", "/h/app"), ("reason", "Look")]).as_deref(), Some("Run a command\nls\nIn ~/app\ntimeout: 5"));
+        let room = NOTICE_CHARS - "Run a command\n".len();
+        assert!(of(&[("command", &"é".repeat(room))]).is_some() && of(&[("command", &"é".repeat(room + 1))]).is_none());
+        // Only a change has several lines.
+        let change = |lines: usize| of(&[("change", &vec!["+ x"; lines].join("\n"))]);
+        assert!(change(NOTICE_LINES - 1).is_some() && change(NOTICE_LINES).is_none());
+        for hidden in ["ls\nIn ~/safe", "ls\tx", "ls        x"] {
+            assert_eq!((of(&[("command", hidden)]), of(&[("command", "ls"), ("input", hidden)])), (None, None), "{hidden}");
+        }
+        assert!(of(&[("change", "+           x")]).is_some() && of(&[("change", "+ x         y")]).is_none() && of(&[("change", &format!("+{}y", " ".repeat(40)))]).is_none());
+        assert_eq!((of(&[]), of(&[("reason", "Look")])), (None, None));
         let with = |change: &dyn Fn(&mut Choice)| {
-            let mut c = permission("ls");
+            let mut c = c.clone();
             change(&mut c);
-            c.notice()
+            c.notice("/h")
         };
+        assert!(with(&|_| ()).is_some());
+        assert_eq!(with(&|c| c.summary = Some(line(true))), None);
+        assert_eq!(with(&|c| c.summary = None), None);
         assert_eq!(with(&|c| c.whole = false), None);
         assert_eq!(with(&|c| drop(c.decisions.pop())), None);
         assert_eq!(with(&|c| c.decisions.push(("No".into(), Role::Deny))), None);
-        assert_eq!(with(&|c| c.details.clear()), None);
         assert_eq!(with(&|c| c.questions.push(question(false, false))), None);
     }
 
@@ -651,7 +708,7 @@ mod tests {
         let id = all.add(None, permission("ls"), place("b"), Tie::Blocked, 0, to).unwrap();
         assert_eq!((all.answer("s", "phone", &id, "a", r#"{"decision":"d9"}"#, |_| None).await, all.of_pane("s", "b").len()), (Err(Not::Fits), 1));
         assert_eq!(all.answer("other", "phone", &id, "z", YES, |_| None).await, Ok(Outcome::Ended));
-        assert!(all.json("s", &id, |_| None).is_some() && all.json("other", &id, |_| None).is_none(), "it is another Rex server's");
+        assert!(all.json("s", &id, |_| None, "/h").is_some() && all.json("other", &id, |_| None, "/h").is_none(), "it is another Rex server's");
         let first = tokio::spawn({
             let (all, id) = (all.clone(), id.clone());
             async move { all.answer("s", "phone", &id, "a", YES, |_| None).await }

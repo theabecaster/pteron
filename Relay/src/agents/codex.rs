@@ -13,6 +13,7 @@
 //! that a person sits here (`requiredHumanApproval`).
 
 use super::choice::{differ, Choice, Choices, Given, Look, Outcome, Place, Question, Role, Tie, Told};
+use super::explain::{count, explain, At, Change, Request, Summary};
 use super::Stand;
 use crate::debug;
 use crate::platform::{LocalStream, SocketCheck};
@@ -197,6 +198,23 @@ fn changes(item: &Value) -> Option<Vec<(&'static str, String)>> {
     (!found.is_empty()).then_some(found)
 }
 
+/// The same changes, for the line. In a file that changes each line that goes or comes has its mark.
+fn edits(item: &Value) -> Option<Vec<(&str, Change<'_>)>> {
+    item.get("changes")?.as_array()?.iter().map(edit_of).collect()
+}
+
+fn edit_of(change: &Value) -> Option<(&str, Change<'_>)> {
+    let (kind, diff) = (change.get("kind")?, change.str("diff")?);
+    let marked = |mark: char| diff.lines().filter(|l| l.starts_with(mark)).count();
+    let what = match (kind.str("type")?, kind.str("move_path")) {
+        ("add", _) => Change::Written(count(diff)),
+        ("delete", _) => Change::Deleted,
+        (_, Some(to)) => Change::MovedTo(to),
+        _ => Change::Edited(marked('-'), marked('+'), false),
+    };
+    Some((change.str("path")?, what))
+}
+
 /// A question as Codex asks it, with its id. None: it is secret, or a part of it isn't known.
 fn question(q: &Value) -> Option<(Question, String)> {
     // Something nobody should see on the way.
@@ -215,7 +233,8 @@ fn question(q: &Value) -> Option<(Question, String)> {
 
 /// A request of the service as a choice, and what answers it. `item` is what it is about, where
 /// the service told that. None: Beacon doesn't know it, or may not show it.
-fn choice(agent: &str, method: &str, p: &Value, item: Option<&Value>) -> Option<(Choice, Native)> {
+/// `at`: the thread's folder.
+fn choice(agent: &str, method: &str, p: &Value, item: Option<&Value>, at: At) -> Option<(Choice, Native)> {
     let base = Choice { agent: agent.into(), whole: true, ..Choice::default() };
     match method {
         "item/commandExecution/requestApproval" => {
@@ -241,18 +260,28 @@ fn choice(agent: &str, method: &str, p: &Value, item: Option<&Value>) -> Option<
             let whole = parts.fine && here && runs && if run.is_some() { folder.is_some() } else { network.is_some() };
             let (decisions, natives) = p.get("availableDecisions")?.as_array()?.iter().filter_map(|d| Some((decision(d)?, d.clone()))).unzip();
             let title = if p.get("networkApprovalContext").is_some_and(|n| !n.is_null()) { "Reach the network?" } else { "Run a command?" };
-            Some((Choice { title: title.into(), details, whole, decisions, ..base }, Native::Decisions(natives)))
+            let at = At { folder, ..at };
+            let unlimited = p.get("additionalPermissions").is_some_and(|a| !a.is_null());
+            let mut summary = run.map(|c| explain(&Request::Codex(c), at, unlimited));
+            if let Some((host, _)) = network {
+                // The command is what would reach it.
+                let findings = summary.map(|s| s.findings).unwrap_or_default();
+                summary = Some(Summary { findings, ..explain(&Request::Host(host), at, false) });
+            }
+            let summary = summary.or_else(|| Some(explain(&Request::OtherShell, at, unlimited)));
+            Some((Choice { title: title.into(), summary, details, whole, decisions, ..base }, Native::Decisions(natives)))
         }
         "item/fileChange/requestApproval" => {
             let mut parts = Parts::new(p, &["threadId", "turnId", "itemId", "startedAtMs", "reason"]);
             let changed = item.filter(|i| i.str("type") == Some("fileChange")).and_then(changes);
             let known = changed.is_some();
+            let summary = Some(explain(&Request::Files(item.and_then(edits).unwrap_or_default()), at, false));
             let mut details = changed.unwrap_or_default();
             details.extend(parts.text("reason").filter(|r| !r.is_empty()).map(|r| ("reason", r.to_string())));
             // What its own prompt offers, without what it says is unclear to be kept to.
             let natives = vec![json!("accept"), json!("cancel")];
             let decisions = natives.iter().filter_map(decision).collect();
-            Some((Choice { title: "Change files?".into(), details, whole: known && parts.fine, decisions, ..base }, Native::Decisions(natives)))
+            Some((Choice { title: "Change files?".into(), summary, details, whole: known && parts.fine, decisions, ..base }, Native::Decisions(natives)))
         }
         "item/tool/requestUserInput" => {
             // The last two say how long Codex waits.
@@ -391,6 +420,9 @@ struct Joined {
     stand: Stand,
     place: Place,
     agent: String,
+    /// The folder the thread works in, once the service told it, and the user's home folder.
+    folder: Option<String>,
+    home: String,
     came: Vec<Came>,
     /// Those that are noted, with our ids.
     open: Vec<(Came, String)>,
@@ -405,13 +437,13 @@ impl Drop for Joined {
 
 /// Has what is open in the thread of `stand` noted in `choices`, if the service has it loaded, and
 /// stays joined while that is so. It returns once what was open is noted. `root` is Codex's folder.
-pub async fn join(choices: &Arc<Choices>, look: Look, root: &Path, stand: Stand, place: Place, agent: &str) -> Option<()> {
+pub async fn join(choices: &Arc<Choices>, look: Look, root: &Path, home: &str, stand: Stand, place: Place, agent: &str) -> Option<()> {
     let mut service = Service::connect(root).await?;
     if !service.has_loaded(&stand.thread).await {
         return None;
     }
     service.call("thread/resume", json!({"threadId": stand.thread, "excludeTurns": true})).await?;
-    let mut me = Joined { service, choices: choices.clone(), look, stand, place, agent: agent.into(), came: vec![], open: vec![], items: Items::default() };
+    let mut me = Joined { service, choices: choices.clone(), look, stand, place, agent: agent.into(), folder: None, home: home.into(), came: vec![], open: vec![], items: Items::default() };
     let (to, told) = mpsc::unbounded_channel();
     let mut known = me.gather().await.is_some();
     known = known && me.note(&to).await;
@@ -431,6 +463,7 @@ impl Joined {
     /// Takes the requests that are open now. The service sends them again to who joins.
     async fn gather(&mut self) -> Option<()> {
         let read = self.service.call("thread/read", json!({"threadId": self.stand.thread, "includeTurns": false})).await?;
+        self.folder = read.obj("thread").and_then(|t| t.str("cwd")).map(String::from);
         let waits = read.obj("thread").and_then(|t| t.obj("status")).is_some_and(|s| !texts(s, "activeFlags").is_empty());
         self.service.bytes = 0;
         for m in std::mem::take(&mut self.service.heard) {
@@ -499,7 +532,7 @@ impl Joined {
                 return None;
             }
             let item = p.str("itemId").unwrap_or("");
-            let (choice, answers) = choice(&self.agent, method, p, self.items.get(item))?;
+            let (choice, answers) = choice(&self.agent, method, p, self.items.get(item), At { folder: self.folder.as_deref(), home: &self.home })?;
             let asked = p.int("startedAtMs").map_or_else(|| crate::util::now() as i64, |ms| ms / 1000);
             self.came.push(Came { native: native.clone(), item: item.into(), choice, answers, asked });
         }
@@ -579,6 +612,8 @@ impl Joined {
 mod tests {
     use super::*;
 
+    const AT: At = At { folder: Some("/app"), home: "/h" };
+
     const RUN: &str = "item/commandExecution/requestApproval";
 
     /// A command's request as Codex 0.180.0 sent it.
@@ -595,7 +630,7 @@ mod tests {
 
     #[test]
     fn a_command_is_shown_with_codexs_own_decisions() {
-        let (c, native) = choice("codex", RUN, &run("touch x"), None).unwrap();
+        let (c, native) = choice("codex", RUN, &run("touch x"), None, AT).unwrap();
         assert_eq!(c.details, [("command", "touch x".to_string()), ("folder", "/app".into())]);
         assert!(c.whole);
         assert_eq!(c.decisions, [("Allow Once".to_string(), Role::Allow), ("Always Allow Commands That Start with `touch x`".into(), Role::AllowAlways), ("Deny and Stop".into(), Role::Deny)]);
@@ -615,7 +650,7 @@ mod tests {
         let asks = json!({"kind": "command", "threadId": "t", "turnId": "u", "itemId": "call_1", "startedAtMs": 1_798_430_313_065_i64, "environmentId": "local", "reason": "make it",
             "command": "/bin/bash -lc \"touch 'a b' && echo hi\"", "cwd": "/app", "commandActions": [{"type": "unknown", "command": "touch 'a b' && echo hi"}],
             "proposedExecpolicyAmendment": ["touch", "a b"], "availableDecisions": ["accept", {"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["touch", "a b"]}}, "cancel"]});
-        let c = choice("codex", RUN, &asks, None).unwrap().0;
+        let c = choice("codex", RUN, &asks, None, AT).unwrap().0;
         assert_eq!((c.whole, &c.details), (true, &vec![("command", "touch 'a b' && echo hi".to_string()), ("folder", "/app".into()), ("reason", "make it".into())]));
         // Where each word begins and ends is a part of the rule: `touch a b` is another one.
         assert_eq!(c.decisions[1].0, "Always Allow Commands That Start with `touch 'a b'`");
@@ -626,7 +661,7 @@ mod tests {
             {"path": "/app/new.txt", "kind": {"type": "add"}, "diff": "one\n-two\n"},
             {"path": "/app/old.txt", "kind": {"type": "update", "move_path": null}, "diff": "@@ -1,2 +1,2 @@\n-a\n+b\n c\n"}]});
         let p = json!({"threadId": "t", "turnId": "u", "itemId": "call_1", "startedAtMs": 1, "reason": null, "grantRoot": null});
-        let c = choice("codex", "item/fileChange/requestApproval", &p, Some(&item)).unwrap().0;
+        let c = choice("codex", "item/fileChange/requestApproval", &p, Some(&item), AT).unwrap().0;
         assert!(c.whole);
         assert_eq!(
             c.details,
@@ -637,7 +672,7 @@ mod tests {
 
     #[test]
     fn what_is_not_known_is_not_whole() {
-        let whole = |k: &str, v: Value| choice("codex", RUN, &with(run("x"), k, v), None).unwrap().0.whole;
+        let whole = |k: &str, v: Value| choice("codex", RUN, &with(run("x"), k, v), None, AT).unwrap().0.whole;
         for (k, v) in [
             ("newField", json!(1)), ("environmentId", json!("remote-1")), ("environmentId", json!(5)), ("kind", json!("writeStdin")), ("kind", json!(["command"])), ("command", json!(null)), ("command", json!(["x"])),
             ("cwd", json!(null)), ("cwd", json!(5)), ("reason", json!({"a": 1})), ("networkApprovalContext", json!({"host": "a.b"})), ("networkApprovalContext", json!({"host": 5, "protocol": "http"})),
@@ -646,16 +681,16 @@ mod tests {
             assert!(!whole(k, v.clone()), "{k} {v}");
         }
         assert!(whole("networkApprovalContext", json!({"host": "a.b", "protocol": "http"})) && whole("environmentId", json!(null)));
-        let more = choice("codex", RUN, &with(run("x"), "additionalPermissions", json!({"network": true})), None).unwrap().0;
+        let more = choice("codex", RUN, &with(run("x"), "additionalPermissions", json!({"network": true})), None, AT).unwrap().0;
         assert!(more.details.iter().any(|(n, t)| *n == "input" && t.contains("network")));
-        assert!(choice("codex", RUN, &with(run("x"), "availableDecisions", json!(null)), None).is_none());
-        assert!(choice("codex", "item/permissions/requestApproval", &run("x"), None).is_none());
+        assert!(choice("codex", RUN, &with(run("x"), "availableDecisions", json!(null)), None, AT).is_none());
+        assert!(choice("codex", "item/permissions/requestApproval", &run("x"), None, AT).is_none());
     }
 
     /// A lasting decision goes back as it came, so one with a part that isn't shown isn't offered.
     #[test]
     fn a_lasting_decision_says_all_that_it_covers() {
-        let label = |d: Value| choice("codex", RUN, &with(run("x"), "availableDecisions", json!(["accept", d])), None).unwrap().0.decisions.get(1).map(|d| d.0.clone());
+        let label = |d: Value| choice("codex", RUN, &with(run("x"), "availableDecisions", json!(["accept", d])), None, AT).unwrap().0.decisions.get(1).map(|d| d.0.clone());
         let words = |w: Value| label(json!({"acceptWithExecpolicyAmendment": {"execpolicy_amendment": w}}));
         assert_eq!(words(json!(["git", "it's", ""])).as_deref(), Some(r"Always Allow Commands That Start with `git 'it'\''s' ''`"));
         assert_ne!(words(json!(["rm", "a b"])), words(json!(["rm", "a", "b"])));
@@ -681,7 +716,7 @@ mod tests {
         let p = json!({"threadId": "t", "turnId": "u", "itemId": "c", "startedAtMs": 1, "reason": null, "grantRoot": null});
         let item = |change: Value| json!({"type": "fileChange", "id": "c", "changes": [change], "status": "inProgress"});
         let good = json!({"path": "/app/a", "kind": {"type": "update"}, "diff": "-x\n+y"});
-        let ask = |p: &Value, item: Option<Value>| choice("codex", "item/fileChange/requestApproval", p, item.as_ref()).unwrap().0;
+        let ask = |p: &Value, item: Option<Value>| choice("codex", "item/fileChange/requestApproval", p, item.as_ref(), AT).unwrap().0;
         assert!(ask(&p, Some(item(good.clone()))).whole);
         assert!(!ask(&p, None).whole && !ask(&with(p.clone(), "grantRoot", json!("/")), Some(item(good.clone()))).whole);
         for (k, v) in [("kind", json!({"type": "link"})), ("kind", json!("update")), ("kind", json!({"type": "update", "mode": 5})), ("kind", json!({"type": "add", "move_path": "/x"})), ("kind", json!({"type": "update", "move_path": 5})), ("mode", json!("0777")), ("diff", json!(null))] {
@@ -692,7 +727,7 @@ mod tests {
 
     #[test]
     fn questions_are_answered_by_label() {
-        let ask = |q: &Value| choice("codex", "item/tool/requestUserInput", q, None);
+        let ask = |q: &Value| choice("codex", "item/tool/requestUserInput", q, None, AT);
         let q = json!({"threadId": "t", "isBlocking": true, "questions": [{"id": "db", "header": "DB", "question": "Which?", "isOther": true, "isSecret": false, "options": [{"label": "A", "description": "a"}]}, {"id": "n", "header": "", "question": "Name?", "isSecret": false, "options": null}]});
         let (c, native) = ask(&q).unwrap();
         assert!(c.questions[0].other && c.questions[1].other && c.questions[1].options.is_empty());
@@ -727,7 +762,7 @@ mod tests {
         let ask = |second: &str| {
             let options = json!([{"label": "Yes", "description": "one"}, {"label": second, "description": "two"}]);
             let q = json!({"id": "a", "header": "", "question": "Which?", "isOther": false, "isSecret": false, "options": options});
-            choice("codex", "item/tool/requestUserInput", &json!({"threadId": "t", "turnId": "u", "itemId": "i", "questions": [q]}), None).is_some()
+            choice("codex", "item/tool/requestUserInput", &json!({"threadId": "t", "turnId": "u", "itemId": "i", "questions": [q]}), None, AT).is_some()
         };
         assert!(ask("No") && !ask("Yes") && !ask("Yes "));
     }
