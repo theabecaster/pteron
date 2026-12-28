@@ -119,6 +119,21 @@ final class SSHTransportTests: XCTestCase {
         control.invalidate()
     }
 
+    /// A channel nobody here asked for is refused, and the connection goes on.
+    func testTheComputerCannotOpenAChannel() async throws {
+        let (rig, rex, control) = try await rig()
+        defer { rig.server.stop(); rex.stop() }
+        try await control.connect()
+        let server = rig.server
+        for _ in 0..<3 {
+            let error = await failure(within: 5) { try await server.openChannelToClient() }
+            XCTAssertNotNil(error)
+        }
+        try await control.ping()
+        XCTAssertEqual(control.state, .connected)
+        control.invalidate()
+    }
+
     /// The server sees a client that left, not one that vanished, and the connection goes down.
     func testInvalidateClosesWithACloseFrameAndTakesTheConnectionDown() async throws {
         let rig = try await Rig(), data = try FakeDataServer()

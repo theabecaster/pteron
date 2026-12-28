@@ -116,13 +116,19 @@ final class SSHLink: @unchecked Sendable {
                     config.maximumPacketSize = Self.packet
                     config.windowPacketMultiple = Self.windowPackets
                     try channel.pipeline.syncOperations.addHandlers([
-                        NIOSSHHandler(role: .client(config), allocator: channel.allocator, inboundChildChannelInitializer: nil),
+                        NIOSSHHandler(role: .client(config), allocator: channel.allocator, inboundChildChannelInitializer: Self.refuse),
                         SSHLinkEvents(link: self),
                     ])
                 }
             }
             .connect(host: place.host, port: place.port)
             .whenFailure { self.end($0) }
+    }
+
+    /// A channel the computer opens to this side: nobody here asks for one. With no initializer
+    /// the library would take it.
+    private static func refuse(_ channel: any Channel, _ type: SSHChannelType) -> EventLoopFuture<Void> {
+        channel.eventLoop.makeFailedFuture(SSHFailure.protocolBroken("channel"))
     }
 
     fileprivate func signedIn() {
