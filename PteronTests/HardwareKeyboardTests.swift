@@ -69,8 +69,9 @@ struct ToggleSidebarKeyTests {
 
     @Test func everyDefaultKeyRunsSomethingAfterTheServerLayersItsOwn() {
         let s = store([("cmd+k", "session.switch", nil)])
-        // The tab moves and the floating-window minimizes run where the server can.
-        s.panes = PaneSupport(revision: 18)
+        // The tab moves and the floating-window minimizes run where the server can, New Window where
+        // a window can open beside this one.
+        s.panes = PaneSupport(revision: 18, windows: true)
         for (spelling, _, _) in KeyDefaults.layer {
             guard let chord = KeyChord(spelling: spelling) else {
                 Issue.record("\(spelling) doesn't parse")
