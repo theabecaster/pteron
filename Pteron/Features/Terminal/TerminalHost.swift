@@ -1513,7 +1513,17 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             if let hadSince, hadSince == self.movedWithKeyboardAt { situation.hadKeyboard = true }
             if self.keyboardWaitsForApp { situation.hadKeyboard = true }
             guard KeyboardFocusPolicy.takesKeyboard(situation) else {
-                if !situation.appActive {
+                if situation.otherWindowInUse {
+                    // Only the other window stands in the way, whatever has the keyboard there: later,
+                    // then. The second of `hadKeyboard` would be over.
+                    situation.otherWindowInUse = false
+                    situation.appActive = true
+                    situation.holder = .nobody
+                    if situation.hadKeyboard, KeyboardFocusPolicy.takesKeyboard(situation) {
+                        self.keyboardWaitsForApp = false
+                        self.resignedUnderCover = true
+                    }
+                } else if !situation.appActive {
                     // Only the app not being in front stands in the way: later, then.
                     situation.appActive = true
                     if situation.hadKeyboard, KeyboardFocusPolicy.takesKeyboard(situation) { self.keyboardWaitsForApp = true }

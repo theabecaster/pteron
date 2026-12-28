@@ -194,15 +194,25 @@ final class WindowOriginTests: XCTestCase {
         one.used()
         await wait("the keyboard") { host.term.isFirstResponder }
         // The same for what lies over the pane without a sheet, as the guide does.
-        host.setUnderGuide(true)
-        XCTAssertFalse(host.term.isFirstResponder)
+        one.guide = .checklist
+        await wait("the pane to let go") { host.underGuide && !host.term.isFirstResponder }
         two.used()
-        host.setUnderGuide(false)
+        one.guide = nil
+        await wait("the guide to go") { !host.underGuide }
         // Longer than the second a pane has to take back a keyboard it lost: this one waits for its window.
         try await Task.sleep(for: .milliseconds(1200))
         XCTAssertFalse(host.term.isFirstResponder)
         one.used()
         await wait("the keyboard after the guide") { host.term.isFirstResponder }
+        // The cover went first, and the other window comes into use before the pane has its keyboard back.
+        host.coverChanged(covered: true)
+        XCTAssertFalse(host.term.isFirstResponder)
+        host.coverChanged(covered: false)
+        two.used()
+        try await Task.sleep(for: .milliseconds(1200))
+        XCTAssertFalse(host.term.isFirstResponder)
+        one.used()
+        await wait("the keyboard that was on its way") { host.term.isFirstResponder }
     }
 
     // MARK: A split that comes back late
