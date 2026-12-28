@@ -92,7 +92,7 @@ the current release:
 
 <!-- install-sha -->
 ```
-54ac31623c64d38bdc28b5ed9096939e82e49688165b037a977c35c6b2331e52  install.sh
+84f6624a6a13788de7d0483590f64b188a3feb694dabe886fff7204c875e553f  install.sh
 ```
 <!-- /install-sha -->
 
