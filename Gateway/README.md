@@ -129,7 +129,7 @@ field is a string, and a field that is not in this table is refused with `400`:
 |---|---|---|
 | `aps.alert.title`, `aps.alert.body` | required | 120 and 1000 characters |
 | `aps.alert.subtitle` | optional | 256 characters |
-| `aps.category` | `AGENT_BLOCKED`, `AGENT_BLOCKED_ACT`, `AGENT_DONE`, `AGENT_DONE_ACT` or `NOTICE` | |
+| `aps.category` | `AGENT_BLOCKED`, `AGENT_BLOCKED_ACT`, `AGENT_DONE`, `AGENT_DONE_ACT`, `AGENT_CHOICE`, `AGENT_PICK`, `QUESTION` or `NOTICE` | |
 | `aps.interruption-level` | `passive`, `active` or `time-sensitive` | |
 | `aps.thread-id` | the pane's id | 256 characters |
 | `aps.sound` | `default` | |
@@ -138,6 +138,7 @@ field is a string, and a field that is not in this table is refused with `400`:
 | `record` | optional: the id of the status record a question or a finish is about | 1 to 128 characters, none a control character |
 | `fp` | optional: the fingerprint of that report | exactly 16 lowercase hex characters |
 | `at` | optional: the time of that report (`updated_at`), as Rex wrote it | an RFC 3339 time with `T`, up to 9 fraction digits, and `Z` or an offset, so at most 35 characters |
+| `ask` | with `AGENT_CHOICE`, `AGENT_PICK` and `QUESTION` only, which need it: the helper's id of the open request | exactly 16 lowercase hex characters |
 
 `record` and `fp` come with the category `AGENT_BLOCKED_ACT`, on which the app offers Enter and
 Interrupt (docs/notifications.md, Answering from a notification). The gateway only checks
@@ -149,6 +150,12 @@ the gateway checks its form and not whether the date exists.
 `AGENT_DONE_ACT` is a finished agent whose push names its report with `fp`, `at` and, when the
 record has an id, `record`, so the app can offer Reply. A helper from before it sends `AGENT_DONE`
 with none of the three, which stays valid.
+
+`AGENT_CHOICE`, `AGENT_PICK` and `QUESTION` are for a request that is still open: an agent's that the
+notification shows whole, an agent's that is answered in the app, and the question of an action in
+Rex. `ask` is a random id the helper made for it, and the app asks that helper for the request by it.
+With `AGENT_CHOICE` the text of the push is the whole request, a command for example. The answer never
+passes through here.
 
 It reaches Apple as `JSON.stringify` of the parsed `payload`: same keys, order and values,
 compact, which is what the helper sends. The 4096-byte limit applies to that text.

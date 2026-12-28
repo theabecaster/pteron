@@ -135,3 +135,63 @@ fn allow_agents_takes_a_code_from_its_file() {
     assert!(!kept.exists());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Runs the hook as an agent does. Its output, which has to come within a few seconds, and
+/// whether it ended with 0.
+fn hook(state: &std::path::Path, input: &str) -> (bool, String) {
+    use std::io::Write;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rex-duo-helper"))
+        .args(["agent-event", "claude-code", "--state-dir"])
+        .arg(state)
+        .env("REX_BLOCK", "block:1")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+    let out = child.wait_with_output().unwrap();
+    (out.status.success() && out.stderr.is_empty(), String::from_utf8(out.stdout).unwrap())
+}
+
+/// An agent goes on with its own dialog when nothing is printed and the hook ends with 0.
+#[test]
+fn a_hook_without_a_beacon_says_nothing() {
+    let state = std::env::temp_dir().join(format!("commands-hook-none-{}", std::process::id()));
+    for input in ["{}", "", "no json"] {
+        assert_eq!(hook(&state, input), (true, String::new()), "{input}");
+    }
+    assert!(!state.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hook_prints_what_beacon_answers_and_nothing_else() {
+    use std::io::{BufRead, BufReader, Write};
+    let state = std::path::PathBuf::from(format!("/tmp/zz-hook-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&state);
+    std::fs::create_dir_all(&state).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(state.join("agents.sock")).unwrap();
+    let beacon = std::thread::spawn(move || {
+        let mut heard = vec![];
+        for replies in [&["{\"held\":true}\n", "{\"output\":\"{}\"}\n"][..], &["{\"held\":true}\n"], &[], &["{\"held\":false}\n"]] {
+            let (mut io, _) = listener.accept().unwrap();
+            let mut lines = BufReader::new(io.try_clone().unwrap()).lines();
+            heard.push(lines.next().unwrap().unwrap());
+            for reply in replies {
+                io.write_all(reply.as_bytes()).unwrap();
+            }
+            if replies.len() == 2 {
+                heard.push(lines.next().unwrap().unwrap());
+            }
+        }
+        heard
+    });
+    assert_eq!(hook(&state, r#"{"a":1}"#), (true, "{}".into()));
+    for _ in 0..3 {
+        assert_eq!(hook(&state, "{}"), (true, String::new()));
+    }
+    let heard = beacon.join().unwrap();
+    assert_eq!((heard[0].as_str(), heard[1].as_str()), (r#"{"agent":"claude-code","block":"block:1","input":{"a":1}}"#, r#"{"printed":true}"#));
+    std::fs::remove_dir_all(&state).unwrap();
+}

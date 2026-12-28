@@ -26,6 +26,9 @@ And it reads the last answer of a finished agent out of the agent's own session 
 phone that someone at the computer allowed to ask (`last_answer`, step 12). The answer goes into
 the reply and nowhere else.
 
+For a phone that was allowed that too, it passes on what an agent asks and the answer the phone gives
+(`choices`, `choice_answer`, step 13).
+
 Beacon holds no Apple key and never sees a phone's APNs token. Each phone registers with
 the push gateway (`Gateway/`), mints one secret per Beacon there, and hands that secret to the
 helper. For every event Beacon sends one `POST <gateway>/v1/push` with that phone's secret;
@@ -850,12 +853,13 @@ set `ZIG=/path/to/zig` if zig isn't on PATH). The script:
 | `install --setup-nonce-console` | Windows, for Pteron's setup, in place of `--setup-nonce-file`: prints `Setup code: ` to the error stream and reads the code typed into the console (`CONIN$`, even when the input is redirected) with the console's echo, line editing and Ctrl-C handling off, so nothing typed is shown. Enter ends it; Backspace takes a character back; Ctrl-C or Ctrl-Z cancels. Anything but 64 lowercase hex digits is refused with exit status 2 before anything changes, and the console's mode is put back however it ends (Ctrl-Break and closing the console too). Rex for Windows can't report a console's echo (`input_mode` is unsupported there), so the app types the code only while Rex reports `rex-duo-helper.exe` as the pane's foreground program. The code is kept as from a file. |
 | `install --dry-run [--session ID]…` | Windows: the background run is a dry run (`run --dry-run`), watching only those Rex sessions when `--session` is given. For trying the task on a computer: it sends nothing. |
 | `doctor` | Windows: checks Rex's pipe, how Beacon starts at logon, the state folder and the background program (Running in the background), and updates: whether this copy can update itself, a version that did not start, an update that was ended and is not settled yet, what an earlier update left, and the last `update --check`. |
+| `agent-event <agent>` | What an agent runs as its hook (step 13). It always ends with 0. |
 | `version` | Print the version. `version --json` prints `{"version":"x.y.z"}` and nothing else. Every installer that shipped reads that by its exact shape, so it never gains a field. |
 | `brand` | Print what the program is called, on one line (`brand::BEACON` in `src/brand.rs`). `package.sh` and `release.sh` name the Mac app and the release from it. |
 | `run` | Run in the foreground (what the service runs). |
 | `update` | Look for a newer version and install it. `update --check` only looks. See Updates. |
 | `forget <device id>` | Remove a phone's registration, whoever registered it. Alone, `forget` lists the phones. The running Beacon notices. |
-| `allow-agents --setup-nonce-file <path>` | For Pteron: keeps the code with which the phone that made it may be allowed to read agents' answers (step 12). The file is read and removed as `install` does it. On Windows also `--setup-nonce-console`, as for `install`. |
+| `allow-agents --setup-nonce-file <path>` | For Pteron: keeps the code with which the phone that made it may be allowed to read agents' answers (step 12) and to answer what they ask (step 13). The file is read and removed as `install` does it. On Windows also `--setup-nonce-console`, as for `install`. |
 
 `run` takes `--dry-run` (log each push, priority, collapse id and payload, instead of sending
 it: no request goes to the gateway, and a dry run never updates; `REX_DUO_DRY_RUN=1` works too), `--verbose` (also log working/idle reports and every "no push"
@@ -1372,7 +1376,8 @@ every push. It has no `session_id`, `window_id` or `block_id`, and no collapse i
   record without an id loses its actions then, and this is its last request). If
   that is refused too, or there was no `at`, it goes once more as `AGENT_BLOCKED` without
   `record` and `fp`, so the phone still gets the question, with no actions. Each of the two is
-  said in the log once per run. So one send is at most three requests, one after the other,
+  said in the log once per run. A question that names an open request (step 13) goes once more without
+  it before all that. So one send is at most four requests, one after the other,
   and this is the only case in which a push is sent again at once; any other answer stands, and
   so does the last request's.
 - A phone that asked for it (`private`, step 5) gets every push in these words, whatever its
@@ -1386,7 +1391,7 @@ every push. It has no `session_id`, `window_id` or `block_id`, and no collapse i
   characters, or ones JSON escapes) is cut further, and no other field is.
 - The app registers the categories `AGENT_BLOCKED`, `AGENT_BLOCKED_ACT`, `AGENT_DONE` and
   `NOTICE`; only `AGENT_BLOCKED_ACT` has actions. One that sends `push_version` 3 registers
-  `AGENT_DONE_ACT` too.
+  `AGENT_DONE_ACT` too, and one that sends 4 `AGENT_CHOICE` and `AGENT_PICK` (step 13).
 
 ### 8. Open a port in the phone's browsers (`port_share`, from 0.7.0)
 
@@ -2047,6 +2052,167 @@ An agent with its folder elsewhere (`CLAUDE_CONFIG_DIR`, `CODEX_HOME` and the li
 documented, so an update of it may end its answers until Beacon follows. OpenCode tells of a
 finished turn only with an experiment switched on, Crush keeps its sessions in a database, and the
 others keep no session that can be tied to a pane without a hook.
+
+### 13. What an agent asks (`choices`, `choice_answer`)
+
+A phone that was allowed to may see the request an agent waits with, a permission or questions, and
+give one of the agent's own answers to that one request. Nothing is typed into the pane. Beacon
+offers only what it got from the agent itself together with a way to answer that request alone;
+anything else is answered in the pane.
+
+**Who may.** `allow_agents` (step 12) takes two more names in `allow`: `choices`, and with it
+`hooks`. The list replaces what the phone was allowed before, so it names all that is wanted; the seal
+covers it as it is sent. `hooks` without `choices` is `bad_request`. Each name counts for the phone it was
+given to: a request that came by a hook is shown to, told to and answered by a phone with `hooks` only.
+What a phone may do is read again when it answers, and right before each request to the gateway.
+
+| Agent | `app` | How Beacon gets the request | Systems |
+|---|---|---|---|
+| Codex | `codex` | from Codex's own background service (`agents/codex.rs`), with `choices` alone | macOS, Linux |
+| Claude Code | `claude-code`, `claude` | a hook, with `hooks` | all |
+| Qwen Code | `qwen-code` | a hook, with `hooks`; permissions only | Linux |
+
+`helper_status` carries `agents` for the caller's phone: `allowed` (the names it was allowed),
+`answers` (step 12), `choices` (the `app` names whose requests this phone can answer now) and `hooks`, an
+object with the agents here that need a hook (`claude-code`, `qwen-code`) and whether it is there.
+`allow_agents`, `revoke_agents` and `unregister_push` may answer with `hooks_left`, an object with a
+sentence for each agent whose settings could not be changed; everything else was done.
+
+`choices` takes `{"session", "block", "signature"}` or `{"ask", "signature"}` and answers
+`{"choices": [Choice]}`, the oldest first, empty when nothing is open. The signature is made as for
+`last_answer`, over `rexduo-agents-choices-v1`, Beacon's client id, the phone's client id, and then
+`pane:` and the session, and the block; or `ask:` and the id.
+
+```
+{"id": "<16 hex>", "agent": "codex", "session", "block", "kind": "permission" | "question",
+ "title", "summary": {"text", "findings": [{"name", "text"}]}, "notice",
+ "details": [{"name", "text"}], "whole": true,
+ "decisions": [{"id": "d0", "label", "role": "allow" | "allow_always" | "deny"}],
+ "questions": [{"id": "q0", "header", "text", "multiple", "other", "options": [{"id": "o0", "label", "description"}]}],
+ "asked_at"}
+```
+
+A detail's `name` is `command`, `folder`, `file`, `host`, `change` (lines that go and come, marked `-` and
+`+`), `input` (any other part of what the agent wants to do, as text) or `reason` (what the agent says of
+its request). A `command` is there exactly as the agent gave it, also with the shell that Codex starts it
+with; only the line above the request looks through that. The text of a new or deleted file ends with an
+empty marked line when the file ends with a line break. `whole` is false when something of the request
+is not in it, as with a field Beacon doesn't know: then there is no allowing decision and no
+question can be answered. Characters that hide or turn text are written out (`‹U+202E›`). A permission has
+`decisions` and no `questions`, a question the other way round.
+
+`choice_answer` takes `{"id", "action_id", "answer", "signature"}`. `answer` is a string of JSON:
+`{"decision": "d0"}`, or `{"answers": [{"question": "q0", "options": ["o1"], "text": null}]}` with
+every question once, and `text` only where `other` is true. `action_id` is 32 hex digits the phone
+makes for this tap. The signature is over `rexduo-agents-choice-answer-v1`, both client ids as above,
+`id`, `action_id` and the SHA-256 of `answer` in lowercase hex. The answer is `{"result"}`:
+
+| `result` | Meaning |
+|---|---|
+| `sent` | The agent was given it. Where someone answered at the computer in the same moment, theirs may have counted. |
+| `ended` | The request was over, or the id isn't known. Nothing was sent. |
+| `unsure` | It left, and Beacon could not tell what came of it. Look in the pane; it is never sent again. |
+
+A request's id is used up before the answer leaves, and ends with Beacon. The same `action_id` again
+gets the first result and sends nothing. The error codes are those of step 12; `bad_request` means
+that the answer doesn't fit the request, which stays open.
+
+**The line above a request** (`agents/explain.rs`). `summary`, of a permission only, is Beacon's own: `text`
+says in plain words what is asked for, and `findings` what Beacon recognized, those that need the app first.
+Fixed rules (`agents/explain/rules.rs`) read the command itself. A rule knows a program and each flag it may
+have; anything else has no rule, and the line is "Run a command". A line never says what will come of a
+command, that it does no harm, or that something wasn't found. What the agent says has no part in it. The
+reader takes a strict part of the shell's language, runs nothing, reads no file, and stops at 8 KB.
+`fixtures/explain.json` has requests with their lines, and commands that must have none.
+
+The findings are looked for in every command, also one without a rule: past variables, `env`, `sudo` and the
+like with their flags, and past the flags that a program such as `git` has before its command. Where that
+can't be followed, as with a flag Beacon doesn't know or a command in quotes, a word that a finding looks for
+is enough. So a command that only names such a word can have the finding too.
+
+| Finding | When | Allowed from a notification |
+|---|---|---|
+| `admin` | `sudo`, `sudoedit`, `doas`, `su`, `runas`, `pkexec`, wherever a program can stand | no |
+| `internet_code` | a download or a cloned project goes into a shell or an interpreter, also by way of a file | no |
+| `deletes_outside` | a delete that leaves the folder, or takes all of it or `.git`, or whose place isn't known | no |
+| `rewrites` | a push that forces or deletes | no |
+| `unlimited` | the agent asks to run without its sandbox or with more permissions | no |
+| `unclear` | substitutions, a shell in a shell, several lines, hidden characters, long gaps, over 8 KB, PowerShell | no |
+| `deletes`, `installs`, `sends` | only where the line doesn't say so itself | yes |
+| `outside` | a file outside the folder is written or changed | yes |
+
+Paths are compared as text, and links are not followed.
+
+**The push.** A question's push names the request in `ask` when the phone was allowed `choices` and
+registered with `push_version` 4. `AGENT_CHOICE` shows a permission whole, and the app offers Allow Once
+and Deny on it. Its text is `notice`: the line, each file, command, host and change, `In` and the folder,
+and every other input as `name: value`. `reason` is not in it. There is a `notice` only for a request that is
+`whole`, with exactly one decision that allows it once and one that denies it, no finding that needs the
+app, a line that names the tool, no line break but between the lines of a change, no gap of 8 blanks, and
+240 characters and 6 lines at most. The blanks between the mark of a changed line and its text are the code's
+indentation and may be up to 31, the mark's own with them: with spaces the text still begins on the first
+line that is shown of it, and nested code could else never be allowed from a notification. A gap further on in the line
+counts from 8. It is pushed only while no other request is open in the pane, which is looked at again right
+before each request to the gateway, and it is never cut. **The command is then in the push**, which passes through the gateway
+and Apple. Any other permission is `AGENT_PICK` with fixed words for its kind ("Wants to run a command. Open to
+read it."), and a question `AGENT_PICK` with the text it has without this. A phone that wants no names and words
+gets `AGENT_PICK` with the usual neutral ones. Before the app answers from a notification it asks for the
+request by its id and compares `notice` with the text it shows. Neither carries `record`, `fp` or `at`. A gateway that doesn't
+know them answers 400, and the push goes once more as today's.
+
+**Codex.** Codex keeps its threads in one service of the user's
+(`~/.codex/app-server-control/app-server-control.sock`). When the pane's status says `blocked`, Beacon
+joins the thread that Rex's resume record names for the pane's process, if it is loaded, and is sent what
+is open in it. It stays only while something is, and leaves with `thread/unsubscribe`. The request to change
+files names no changes; Beacon takes them from the item it belongs to, which the service sends before it, also
+to one that joins later. Without the item the request is not whole, and once the item is changed it is over. The prompt in the
+pane stays usable. The service says when a request is settled, whoever did it. So there is nothing in a new
+session's first turn, with full access or with `--no-daemon`: Rex knows no session then, or the service
+has no such thread. Codex's only no ends its turn, so that decision is called Deny and Stop. A question
+marked secret is never offered.
+
+**Hooks.** Claude Code and Qwen Code run the entry that Beacon adds to `PermissionRequest` in
+`~/.claude/settings.json` or `~/.qwen/settings.json` when they are about to ask (`agents/hooks.rs`). It
+runs `rex-duo-helper agent-event <agent>`, which passes on what the agent gave it to the running Beacon
+(`agents.sock` in the state folder, mode 0600; a named pipe of this user's on Windows) and prints the
+answer. With no Beacon, a slow one or any fault it prints nothing and ends with 0, and the agent asks as
+it does without a hook.
+
+- Only that entry is written. The rest of the file keeps its bytes, and its rights stay. A file that
+  isn't plain JSON, that would be over 4 MiB with the entry, or a link out of the home folder, is left alone, and the reply says so. No copy
+  of the file is made.
+- `hooks.json` in the state folder notes the entry before the file is changed, so an edit that was cut
+  short is finished at the next start. An entry the person took out stays out until a phone is allowed
+  again, also after an uninstall and a new install.
+- It is taken out when no phone is allowed `hooks` any more, however that ends, and by `uninstall`. The
+  removal script asks the running Beacon for it (`hooks_off`), since on Linux it runs nothing that is
+  installed. What was made for the entry goes with it: the file is then what it was, byte for byte.
+- A removal that can't take it out, for example on Linux when Beacon doesn't run, ends with 15 and
+  names the settings file. It deletes the rest of the state folder and leaves `hooks.json`, by which the
+  next install takes the entry out. Once the entry is gone, the same removal goes through.
+- A hook is heard only from a process that the pane's agent started, and only when Rex or the agent's own
+  note names its session and neither names another. One without a session is not heard.
+- Any program that the agent runs is such a process too, so it can ask in the agent's name. All it gets is
+  the answer to what it asked itself.
+- 16 hooks are held at once; one more gets no answer, and the agent asks as without a hook. No hook runs
+  longer than the time in its entry, whatever Beacon does. An answer that comes after a hook's time is not passed on.
+- When the last phone with `hooks` loses it, what came by a hook is over at once.
+- A permission is answered with yes or no and nothing more: no rule, no mode, no changed input.
+
+Claude Code shows its dialog while the hook runs, and whichever answers first counts. The hook waits for up
+to an hour, and ends when the pane's status moves on. Of several requests at once Claude Code asks one after
+the other. Of its hooks the one that came last counts, and an older one ends without a word. Plans (`ExitPlanMode`) are answered in the pane.
+
+Qwen Code shows nothing until its hook ended. So Beacon holds it only when nobody can be looking and a
+phone was told: no Rex app is connected but a phone's that isn't in front or, on this computer, one at a
+desk that is known to be empty, no other client is attached to the session, and nobody at another desk
+holds the push. It looks again every 2 seconds, and lets go after 50 at most; then the dialog comes, and with it
+the usual push in the place of the first. In its `auto` mode, where a hook's yes doesn't count, and
+for its questions, it is never held.
+
+Tried with Codex 0.180.0, Claude Code 2.1.358 and Qwen Code 0.32.0 on Linux with Rex 1.0.1. In those
+Claude Code's note named the hook's session in a new session, after `/clear` and after `--resume`. Not tried with real
+agents on macOS and Windows.
 
 ## Desk presence
 

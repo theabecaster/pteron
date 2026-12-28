@@ -21,7 +21,13 @@
 //! nowhere else: it is not kept, and the log has only how a request ended. All of it is done on
 //! threads of its own, for a limited time.
 
+pub mod asks;
+pub mod choice;
+mod codex;
+pub mod door;
+pub mod explain;
 pub mod grants;
+pub mod hooks;
 mod read;
 mod session;
 pub mod turns;
@@ -86,6 +92,15 @@ impl Agent {
     /// an agent has open. Qwen Code tells it itself.
     fn can_be_read(self, revision: i64) -> bool {
         self.is_here() && (self == Agent::Qwen || revision >= RESUME_RECORDS)
+    }
+
+    /// Whether a Rex of that API revision has its resume records.
+    fn is_told_by_rex(self, revision: i64) -> bool {
+        self != Agent::Qwen && revision >= RESUME_RECORDS
+    }
+
+    pub fn is_named(self, name: &str) -> bool {
+        self.names().contains(&name)
     }
 
     /// Every name its releases give themselves in a status record's `app`, as real records have
@@ -204,22 +219,29 @@ impl Refusal {
 
 type Answer<T> = Result<T, Refusal>;
 
-/// The three actions as `client.keymap` declares them.
-pub fn declared() -> [Value; 3] {
+/// The agents whose requests can be answered through a Rex of that API revision without a hook, and
+/// those of `hooked`, by the names as in `supported`.
+pub fn answerable(revision: i64, hooked: &[Agent]) -> Vec<&'static str> {
+    let is = |a: &Agent| if *a == Agent::Codex { a.can_be_read(revision) } else { hooked.contains(a) };
+    Agent::ALL.iter().filter(|a| is(a)).flat_map(|a| a.names()).copied().collect()
+}
+
+/// The five actions as `client.keymap` declares them.
+pub fn declared() -> [Value; 5] {
     [
         json!({
             "name": "allow_agents", "kind": "client", "category": crate::brand::BEACON,
-            "title": "Allow Reading Agents' Answers",
-            "description": "Let the calling iPhone read the last answer of an agent on this computer. Needs a code that was given at this computer.",
+            "title": "Allow an iPhone to Reach Agents",
+            "description": "Let the calling iPhone read the last answer of an agent on this computer, or answer what one asks. Needs a code that was given at this computer.",
             "args": {"type": "object", "properties": {
-                "allow": {"type": "array", "items": {"type": "string"}, "description": "What to allow: answers."},
+                "allow": {"type": "array", "items": {"type": "string"}, "description": "What to allow: answers, choices, and with that hooks. It takes the place of what was allowed."},
                 "key": {"type": "string", "description": "The iPhone's public key for this, base64 of 32 bytes."},
                 "seal": {"type": "string", "description": "Made with the code over this request, base64."}
             }}
         }),
         json!({
             "name": "revoke_agents", "kind": "client", "category": crate::brand::BEACON,
-            "title": "Stop Allowing Agents' Answers",
+            "title": "Stop Allowing an iPhone to Reach Agents",
             "description": "Take back what allow_agents allowed the calling iPhone.",
             "args": {"type": "object", "properties": {}}
         }),
@@ -235,6 +257,28 @@ pub fn declared() -> [Value; 3] {
                 "signature": {"type": "string", "description": "Made with the iPhone's key over this request, base64."}
             }}
         }),
+        json!({
+            "name": "choices", "kind": "client", "category": crate::brand::BEACON,
+            "title": "Read What an Agent Asks",
+            "description": "The requests an agent in a pane waits with, or one of them by its id. Only for an iPhone that was allowed at this computer.",
+            "args": {"type": "object", "properties": {
+                "session": {"type": "string"},
+                "block": {"type": "string", "description": "The pane."},
+                "ask": {"type": "string", "description": "The id of one request, in the place of session and block."},
+                "signature": {"type": "string", "description": "Made with the iPhone's key over this request, base64."}
+            }}
+        }),
+        json!({
+            "name": "choice_answer", "kind": "client", "category": crate::brand::BEACON,
+            "title": "Answer What an Agent Asks",
+            "description": "Give one of an agent's own answers to one request, once. Only for an iPhone that was allowed at this computer.",
+            "args": {"type": "object", "properties": {
+                "id": {"type": "string", "description": "The request's id."},
+                "action_id": {"type": "string", "description": "32 hex digits, made by the iPhone for this answer."},
+                "answer": {"type": "string", "description": "The answer as JSON."},
+                "signature": {"type": "string", "description": "Made with the iPhone's key over this request, base64."}
+            }}
+        }),
     ]
 }
 
@@ -244,14 +288,16 @@ pub struct Agents {
     /// When this Beacon started (`platform::since_boot`). A code from before that is refused.
     pub started: f64,
     /// The user's home folder, where the agents keep their own.
-    home: PathBuf,
+    pub home: PathBuf,
+    /// The requests the agents wait with (choice.rs).
+    pub choices: Arc<choice::Choices>,
     /// Held while an answer is read: one at a time.
     reading: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Agents {
     pub fn new(home: PathBuf) -> Agents {
-        Agents { turns: Mutex::default(), started: crate::platform::since_boot(), home, reading: Arc::default() }
+        Agents { turns: Mutex::default(), started: crate::platform::since_boot(), home, choices: Arc::default(), reading: Arc::default() }
     }
 
     /// Takes down what there is of the agent in a pane at `number` (`Turns::heard`): at work, or,
@@ -278,6 +324,50 @@ impl Agents {
     pub async fn answer(&self, conn: &Conn, sense: Arc<dyn Sense>, server: &str, ask: &Ask, since: f64) -> Answer<Value> {
         let reading = self.reading.clone().try_lock_owned().map_err(|_| Refusal::Busy)?;
         tokio::time::timeout(WAIT, self.read(conn, sense, server, ask, since, reading)).await.unwrap_or(Err(Refusal::NotAvailable))
+    }
+
+    /// Has what Codex waits with in a pane noted in `choices`, when its status says that it waits.
+    pub async fn look_for_choices(&self, conn: &Arc<Conn>, sense: Arc<dyn Sense>, server: &str, session: &str, block: &str) -> Option<()> {
+        let look = self.choices.look(server, block)?;
+        let (stand, name) = Stand::find(conn, sense, session, block).await?;
+        look.is_about(&stand.record);
+        let place = choice::Place { server: server.into(), session: session.into(), block: block.into(), record: stand.record.clone() };
+        codex::join(&self.choices, look, &self.home, stand, place, &name).await
+    }
+
+    /// The agent in a pane that started the process `pid`, a hook that names the session `id`. None
+    /// unless that is one agent, which runs in that pane, and Rex or the agent's own note says that it
+    /// has this session open. Rex is told nothing of Qwen Code's, so there only the note counts.
+    pub async fn hook_of(&self, conn: &Conn, sense: Arc<dyn Sense>, session: &str, block: &str, agent: Agent, pid: u32, id: &str) -> Option<Hooked> {
+        let records = Pane::records(conn, session, block).await.ok()?;
+        let mut found = vec![];
+        for record in records.into_iter().filter(|r| app(r) == Some(agent)) {
+            let pane = Pane::of(conn, session, block, &record).await.ok()?;
+            found.push((record, pane));
+        }
+        let (home, id, until) = (self.home.clone(), id.to_string(), Instant::now() + LOOK);
+        tokio::task::spawn_blocking(move || {
+            found.retain(|(_, pane)| session::process(&*sense, pid, pane.pid).is_some() && session::process(&*sense, pane.pid, pane.child).is_some());
+            // An agent may have records of its helpers' beside its own, which has no id.
+            if found.len() > 1 {
+                found.retain(|(record, _)| record.str("id").unwrap_or("").is_empty());
+            }
+            let (record, pane) = found.pop().filter(|_| found.is_empty())?;
+            let root = session::root(agent, &home)?;
+            let is_open = match agent {
+                Agent::Qwen => session::noted(&root, &session::process(&*sense, pane.pid, pane.child)?, Search::new(until))?.id == id,
+                _ => session::is_open(&root, pane.pid, pane.resumed().as_deref(), &id),
+            };
+            is_open.then(|| Hooked::of(&record))
+        })
+        .await
+        .ok()?
+    }
+
+    /// The record `id` of a pane as it is now.
+    pub async fn record(&self, conn: &Conn, session: &str, block: &str, id: &str) -> Option<Hooked> {
+        let records = Pane::records(conn, session, block).await.ok()?;
+        records.iter().find(|r| r.str("id").unwrap_or("") == id).map(Hooked::of)
     }
 
     async fn read(&self, conn: &Conn, sense: Arc<dyn Sense>, server: &str, ask: &Ask, since: f64, reading: OwnedMutexGuard<()>) -> Answer<Value> {
@@ -357,6 +447,67 @@ impl Seen {
     }
 }
 
+/// The agent of a status record, if it is one that is known here.
+fn app(record: &Value) -> Option<Agent> {
+    Agent::named(called(record))
+}
+
+/// What the agent of a status record calls itself.
+fn called(record: &Value) -> &str {
+    record.str("effective_app").or_else(|| record.str("app")).unwrap_or("")
+}
+
+/// The status record of an agent whose hook runs.
+pub struct Hooked {
+    pub name: String,
+    pub record: String,
+    pub state: String,
+    /// When it was reported, in seconds since 1970.
+    pub told: Option<f64>,
+}
+
+impl Hooked {
+    fn of(record: &Value) -> Hooked {
+        let get = |k: &str| record.str(k).unwrap_or("").to_string();
+        Hooked { name: called(record).into(), record: get("id"), state: get("state"), told: record.str("updated_at").and_then(crate::policy::seconds_of) }
+    }
+}
+
+/// Codex in a pane, waiting, as it was found: a request of its thread is noted and an answer passed
+/// on only while all of this is still so.
+struct Stand {
+    conn: Arc<Conn>,
+    sense: Arc<dyn Sense>,
+    block: String,
+    /// The one status record of the pane by which a Codex waits.
+    record: String,
+    pane: (u32, String, u32),
+    process: Running,
+    thread: String,
+}
+
+impl Stand {
+    /// It, and what it calls itself. None: it doesn't wait, or it isn't certain which thread it has open
+    /// in the service that all of them share.
+    async fn find(conn: &Arc<Conn>, sense: Arc<dyn Sense>, session: &str, block: &str) -> Option<(Stand, String)> {
+        let records = Pane::records(conn, session, block).await.ok()?;
+        let mut waiting = records.iter().filter(|r| app(r) == Some(Agent::Codex) && r.str("state") == Some("blocked"));
+        let (record, None) = (waiting.next()?, waiting.next()) else { return None };
+        let pane = Pane::of(conn, session, block, record).await.ok()?;
+        let thread = pane.resumed().filter(|_| !session::is_apart(&pane.resumes, pane.pid))?;
+        let (at, looks) = ((pane.pid, pane.owner, pane.child), sense.clone());
+        let process = tokio::task::spawn_blocking(move || session::process(&*looks, pane.pid, pane.child)).await.ok()??;
+        let stand = Stand { conn: conn.clone(), sense, block: block.into(), record: record.str("id").unwrap_or("").into(), pane: at, process, thread };
+        Some((stand, called(record).into()))
+    }
+
+    /// Whether it is so now, with the pane in `session`.
+    async fn holds(&self, session: &str) -> bool {
+        let now = tokio::time::timeout(LOOK, Stand::find(&self.conn, self.sense.clone(), session, &self.block)).await.ok().flatten();
+        now.is_some_and(|(now, _)| (&now.record, &now.pane, &now.process, &now.thread) == (&self.record, &self.pane, &self.process, &self.thread))
+    }
+}
+
 /// What Rex says of the agent in a pane, while its record says what is asked about.
 #[derive(Clone)]
 struct Pane {
@@ -372,24 +523,35 @@ impl Pane {
     /// `ask.at` empty: the agent works, or waits in the middle of its turn. Otherwise it is done
     /// since then.
     async fn look(conn: &Conn, ask: &Ask) -> Answer<Pane> {
-        let of = |method: &str| {
-            let method = format!("com.superlogical.terminal.{method}");
-            async move { conn.call(&method, json!({"session_id": ask.session, "block_id": ask.block, "args": {}})).await.map_err(|_| Refusal::NotAvailable) }
-        };
-        let status = of("program_status").await?;
-        let records = status.arr("records");
+        let records = Pane::records(conn, &ask.session, &ask.block).await?;
         let record = records.iter().find(|r| r.str("id").unwrap_or("") == ask.record).ok_or(Refusal::NotAvailable)?;
-        let app = record.str("effective_app").or_else(|| record.str("app")).unwrap_or("");
-        let agent = Agent::named(app).filter(|a| a.can_be_read(conn.revision())).ok_or(Refusal::NotSupported)?;
+        app(record).filter(|a| a.can_be_read(conn.revision())).ok_or(Refusal::NotSupported)?;
         let state = record.str("state").unwrap_or("");
         let as_asked = if ask.at.is_empty() { ["working", "blocked"].contains(&state) } else { state == "done" && record.str("updated_at") == Some(&ask.at) };
         if !as_asked {
             return Err(Refusal::NotAvailable);
         }
+        Pane::of(conn, &ask.session, &ask.block, record).await
+    }
+
+    /// What the terminal of a pane says to `method`.
+    async fn ask(conn: &Conn, session: &str, block: &str, method: &str) -> Answer<Value> {
+        let method = format!("com.superlogical.terminal.{method}");
+        conn.call(&method, json!({"session_id": session, "block_id": block, "args": {}})).await.map_err(|_| Refusal::NotAvailable)
+    }
+
+    async fn records(conn: &Conn, session: &str, block: &str) -> Answer<Vec<Value>> {
+        Ok(Pane::ask(conn, session, block, "program_status").await?.arr("records").into_iter().cloned().collect())
+    }
+
+    /// The agent that a status record of the pane is about.
+    async fn of(conn: &Conn, session: &str, block: &str, record: &Value) -> Answer<Pane> {
+        let agent = app(record).ok_or(Refusal::NotSupported)?;
         let pid = |v: Option<&Value>| v.and_then(|p| p.int("pid")).and_then(|p| u32::try_from(p).ok()).filter(|p| *p > 1).ok_or(Refusal::NotAvailable);
         let owner = record.obj("owner");
-        let resumes = if agent == Agent::Qwen { vec![] } else { of("program_resume_records").await?.arr("records").into_iter().cloned().collect() };
-        let process = of("process").await?;
+        // An older Rex keeps no such records.
+        let resumes = if agent.is_told_by_rex(conn.revision()) { Pane::ask(conn, session, block, "program_resume_records").await?.arr("records").into_iter().cloned().collect() } else { vec![] };
+        let process = Pane::ask(conn, session, block, "process").await?;
         Ok(Pane { agent, pid: pid(owner)?, owner: owner.and_then(|o| o.str("name")).unwrap_or("").into(), child: pid(process.obj("child"))?, resumes })
     }
 

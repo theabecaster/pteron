@@ -150,6 +150,8 @@ type Rule = number | readonly string[] | RegExp;
  * `AGENT_DONE_ACT` carries them. `at` is the time of that report as Rex wrote it
  * (RFC 3339), which tells the same words asked again from the first time; the app compares the
  * text and reads no time from it, so only its form is checked here. A helper may leave it out.
+ * `ask` is the id a helper made up for one open request, and says nothing about it: the app asks
+ * that helper for the request by it. A push of a category in `ASKING` has it, and no other has.
  */
 const PAYLOAD_FIELDS: Record<string, Rule> = {
   server: 512,
@@ -161,11 +163,17 @@ const PAYLOAD_FIELDS: Record<string, Rule> = {
   fp: /^[0-9a-f]{16}$/,
   // At most 35 characters: nanoseconds and an offset (Rex on Windows writes an offset, not `Z`).
   at: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/,
+  ask: /^[0-9a-f]{16}$/,
 };
+/**
+ * The categories of an open request: an agent's that the notification shows whole, so it can be
+ * allowed or denied there, one to be answered in the app, and the question of an action in Rex.
+ */
+const ASKING = ["AGENT_CHOICE", "AGENT_PICK", "QUESTION"];
 const APS_FIELDS: Record<string, Rule> = {
   sound: ["default"],
   "thread-id": 256,
-  category: ["AGENT_BLOCKED", "AGENT_BLOCKED_ACT", "AGENT_DONE", "AGENT_DONE_ACT", "NOTICE"],
+  category: ["AGENT_BLOCKED", "AGENT_BLOCKED_ACT", "AGENT_DONE", "AGENT_DONE_ACT", "NOTICE", ...ASKING],
   "interruption-level": ["passive", "active", "time-sensitive"],
 };
 const ALERT_FIELDS: Record<string, Rule> = { title: 120, subtitle: 256, body: 1000 };
@@ -199,6 +207,13 @@ function fieldsProblem(object: Record<string, unknown>, rules: Record<string, Ru
   return null;
 }
 
+/** Checks that a push names its open request when its category is about one, and only then. */
+function askProblem(payload: Record<string, unknown>, aps: Record<string, unknown>): string | null {
+  const asking = typeof aps.category === "string" && ASKING.includes(aps.category);
+  if (asking === (payload.ask !== undefined)) return null;
+  return asking ? "payload.ask is needed for this payload.aps.category." : "payload.ask does not go with this payload.aps.category.";
+}
+
 /** Checks that a payload is one the helper sends: an alert with a title and a body, and the fields above. */
 function payloadProblem(payload: Record<string, unknown>): string | null {
   const { aps } = payload;
@@ -211,7 +226,8 @@ function payloadProblem(payload: Record<string, unknown>): string | null {
   return (
     fieldsProblem(payload, PAYLOAD_FIELDS, "payload", "aps") ??
     fieldsProblem(aps, APS_FIELDS, "payload.aps", "alert") ??
-    fieldsProblem(alert, ALERT_FIELDS, "payload.aps.alert")
+    fieldsProblem(alert, ALERT_FIELDS, "payload.aps.alert") ??
+    askProblem(payload, aps)
   );
 }
 

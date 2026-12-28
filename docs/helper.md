@@ -367,6 +367,36 @@ To take it back: Settings → Notifications, the computer's menu, **Agent Access
 computer from the app, ends it too. How Beacon does it: `Relay/README.md`, step 12. How the app does it:
 [last-answer.md](last-answer.md).
 
+## Answering what an agent asks
+
+A phone can also be allowed to answer the permissions and questions an agent waits with. It is off until
+someone allows it on that computer, as for the last answer. Beacon then passes on the agent's own request, and gives the
+agent the answer chosen on the phone, for that request only. The prompt in the pane stays, and the first
+answer counts.
+
+A short permission is shown whole in the notification, with its command, so the gateway and Apple pass that
+on. Longer ones, and those that need a closer look, only say what kind of request it is. With notifications
+without names and words nothing of it is in there.
+
+### The line above a request
+
+Beacon writes one plain line above each permission, such as "Delete build and everything in it". It works that
+out on the computer, by fixed rules, from the command itself, and never from what the agent says about it. The
+line says what is asked for, not what will come of it. Where no rule fits for certain it is "Run a command".
+Beacon also names what it recognizes, such as "Runs as administrator" or "Hard to check. Read it closely.". That
+nothing is named doesn't mean that a request does no harm: read the command. A command that Beacon can't follow
+can be named for a word in it, such as `sudo`.
+
+- Codex (macOS and Linux) needs nothing more.
+- Claude Code, and Qwen Code on Linux, need an entry in their settings, which Beacon adds only when that is
+  allowed too: a `PermissionRequest` hook that runs `rex-duo-helper agent-event`, in
+  `~/.claude/settings.json` or `~/.qwen/settings.json`. Nothing else in the file is changed, and it is as it was once
+  no phone is allowed any more or Beacon is removed. While nobody can be looking at the pane, Qwen Code shows its
+  question up to 50 seconds later than without it. Its own questions are answered in the pane only.
+
+Beacon keeps the texts in memory while the request is open, and logs none of them. How it works:
+`Relay/README.md`, step 13.
+
 ## Keeping the computer awake
 
 From 0.12.0 Beacon can keep its computer from going to sleep by itself while an agent works. It is
@@ -404,6 +434,10 @@ The state folder holds the phones registered on that computer, so they are forgo
 Beacon again starts fresh. Lingering on Linux stays as it is. On a Mac an app folder is deleted
 only after it passes the code signature check; one that does not pass stays where it is. If
 something can't be stopped or deleted, or stays, the script names it and ends with code 15.
+
+Beacon's entry in the settings of Claude Code or Qwen Code goes first, while Beacon still runs. When it
+can't be taken out, the script ends with 15 too and names the settings file. The entry does nothing any more.
+Delete it there and remove Beacon again, or install Beacon again, which takes it out.
 
 On Windows the same is `install.ps1 -Uninstall`, which also downloads nothing:
 

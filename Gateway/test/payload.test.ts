@@ -108,6 +108,12 @@ const DONE_ACT = {
   },
 };
 
+/** An open request, which the app asks the helper for by `ask`. */
+const asking = (category: string) => ({
+  ...BLOCKED,
+  payload: { ...BLOCKED.payload, aps: { ...BLOCKED.payload.aps, category }, ask: "0f1e2d3c4b5a6978" },
+});
+
 /** A notice from the terminal: active, with a sound, no collapse id. Its body may be empty. */
 const NOTICE = {
   payload: {
@@ -144,6 +150,9 @@ describe("the payload the helper sends", () => {
     ["a finished agent", DONE],
     ["a finished agent with the report it is about", DONE_ACT],
     ["a finished agent whose record has no id", { ...DONE_ACT, payload: { ...DONE_ACT.payload, record: undefined } }],
+    ["a request that can be allowed in the notification", asking("AGENT_CHOICE")],
+    ["a request that is answered in the app", asking("AGENT_PICK")],
+    ["the question of an action in Rex", asking("QUESTION")],
     ["a notice", NOTICE],
     ["the longest title and body", LONGEST],
   ])("is passed on unchanged for %s", async (_name, body) => {
@@ -315,6 +324,20 @@ describe("anything else in a payload", () => {
     ["a report's time with a long tail", { ...payload, at: `2026-12-26T10:00:00.${"1".repeat(500)}Z` }],
     ["a report's time with words after it", { ...payload, at: "2026-12-26T10:00:00Z Which DB?" }],
     ["a report's time with a line break after it", { ...payload, at: "2026-12-26T10:00:00Z\n" }],
+    ["a request without its id", { ...asking("AGENT_CHOICE").payload, ask: undefined }],
+    ["a request to be answered in the app without its id", { ...asking("AGENT_PICK").payload, ask: undefined }],
+    ["an action's question without its id", { ...asking("QUESTION").payload, ask: undefined }],
+    ["a request's id with a blocked agent", { ...payload, ask: "0f1e2d3c4b5a6978" }],
+    ["a request's id with a blocked agent that names its wait", { ...BLOCKED_ACT.payload, ask: "0f1e2d3c4b5a6978" }],
+    ["a request's id with a finished agent", { ...DONE_ACT.payload, ask: "0f1e2d3c4b5a6978" }],
+    ["a request's id with a notice", { ...NOTICE.payload, ask: "0f1e2d3c4b5a6978" }],
+    ["a request's id with no category", { ...aps({ category: undefined }) as object, ask: "0f1e2d3c4b5a6978" }],
+    ["a request's id of 15 characters", { ...asking("AGENT_CHOICE").payload, ask: "0f1e2d3c4b5a697" }],
+    ["a request's id of 17 characters", { ...asking("AGENT_CHOICE").payload, ask: "0f1e2d3c4b5a69780" }],
+    ["a request's id in capitals", { ...asking("AGENT_CHOICE").payload, ask: "0F1E2D3C4B5A6978" }],
+    ["a request's id that is a number", { ...asking("AGENT_CHOICE").payload, ask: 1234567890123456 }],
+    ["a request's id with a line break after it", { ...asking("AGENT_CHOICE").payload, ask: "0f1e2d3c4b5a6978\n" }],
+    ["a request's choices", { ...asking("AGENT_CHOICE").payload, options: "allow,deny" }],
     ["a key beside the record and the fingerprint", { ...payload, record: "claude", fp: "c3a1f0e29b7d4658", action: "enter" }],
 
     ["no aps", without(payload, "aps")],

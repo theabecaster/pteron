@@ -38,6 +38,27 @@ pub const DONE_ACT: &str = "AGENT_DONE_ACT";
 /// older one doesn't know the category: it would never clear such a notification.
 pub const FINISH_REPLIES: u64 = 3;
 
+/// The category of an agent's open request that the notification shows whole: the app gives it
+/// Allow Once and Deny.
+pub const CHOICE: &str = "AGENT_CHOICE";
+/// The category of any other request that is answered in the app.
+pub const PICK: &str = "AGENT_PICK";
+
+/// The `push_version` from which an app takes `CHOICE` and `PICK`.
+pub const CHOOSES: u64 = 4;
+
+/// The open request a push is about, which the app asks Beacon for by its id (agents/choice.rs).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ask {
+    pub id: String,
+    /// The whole request, which is the push's text then. None: `PICK`.
+    pub whole: Option<String>,
+    /// What a `PICK` says of a permission: its kind, and nothing of the request itself.
+    pub kind: Option<&'static str>,
+    /// The push is no use without it: a gateway that doesn't know it gets no plainer one.
+    pub needed: bool,
+}
+
 /// The `push_version` from which an app takes a question whose record has no name (no
 /// `record` in its push). An older app would show actions that always fail.
 pub const UNNAMED_RECORDS: u64 = 2;
@@ -94,6 +115,8 @@ pub struct PushMessage {
     /// The wait a question is about, or the report of a finish. With it the category is
     /// `BLOCKED_ACT` or `DONE_ACT`.
     pub wait: Option<Wait>,
+    /// The request that can be answered. A push names it in the place of `wait`.
+    pub ask: Option<Ask>,
     /// The desks whose presence may hold this push at the gateway (`hold_if_desk`), set per
     /// phone and only on a send that may be held (`hold::SendKind::may_hold`).
     pub hold_if_desk: Option<Vec<String>>,
@@ -128,7 +151,8 @@ impl PushMessage {
     /// The push for a phone whose user keeps names and words out of its notifications
     /// (`Device::private`): that an agent waits or finished, and nothing of what it said, which
     /// one it is or where. What is left names the pane, so a tap opens it. Without the wait there
-    /// is no action on a question nobody could read.
+    /// is no action on a question nobody could read. A request keeps its id, which says nothing
+    /// of it, and is answered in the app.
     pub fn private(&self) -> PushMessage {
         let body = match self.category {
             _ if self.thread_id == TEST_THREAD => "Test notification.",
@@ -136,7 +160,8 @@ impl PushMessage {
             PushCategory::Done => "An agent finished.",
             PushCategory::Notice => "A program sent a notification.",
         };
-        PushMessage { title: crate::app_name!().into(), subtitle: None, body: body.into(), ..self.without_wait() }
+        let ask = self.ask.clone().map(|a| Ask { whole: None, kind: None, ..a });
+        PushMessage { title: crate::app_name!().into(), subtitle: None, body: body.into(), ask, ..self.without_wait() }
     }
 
     /// The same push without the wait: the category without actions and no `record`, `fp` or
@@ -148,6 +173,9 @@ impl PushMessage {
     /// The category as the phone gets it: a question or a finish that names its report has the
     /// actions.
     pub fn category_name(&self) -> &'static str {
+        if let Some(ask) = &self.ask {
+            return if ask.whole.is_some() { CHOICE } else { PICK };
+        }
         match self.wait {
             Some(_) if self.category == PushCategory::Done => DONE_ACT,
             Some(_) => BLOCKED_ACT,
@@ -158,14 +186,26 @@ impl PushMessage {
     /// The JSON body APNs gets: the gateway passes it on as it is. It is never larger than
     /// `MAX_PAYLOAD_BYTES` as long as the fields beside the body leave room: a body that
     /// would take it over is cut shorter, since every other field is needed to show the push,
-    /// open its pane or answer it.
+    /// open its pane or answer it. A request is whole or not there at all.
     pub fn payload(&self) -> Value {
-        let whole = self.payload_with(&self.body);
+        let body = match &self.ask {
+            Some(Ask { whole: Some(whole), .. }) => {
+                let made = self.payload_with(whole);
+                if made.to_string().len() <= MAX_PAYLOAD_BYTES {
+                    return made;
+                }
+                let ask = self.ask.clone().map(|a| Ask { whole: None, ..a });
+                return PushMessage { ask, ..self.clone() }.payload();
+            }
+            Some(Ask { kind: Some(kind), .. }) => kind,
+            _ => self.body.as_str(),
+        };
+        let whole = self.payload_with(body);
         if whole.to_string().len() <= MAX_PAYLOAD_BYTES {
             return whole;
         }
         let room = MAX_PAYLOAD_BYTES.saturating_sub(self.payload_with("").to_string().len());
-        self.payload_with(&fit(&self.body, room))
+        self.payload_with(&fit(body, room))
     }
 
     fn payload_with(&self, body: &str) -> Value {
@@ -192,7 +232,9 @@ impl PushMessage {
         if let Some(w) = &self.window_id {
             p["window_id"] = json!(w);
         }
-        if let Some(w) = &self.wait {
+        if let Some(ask) = &self.ask {
+            p["ask"] = json!(ask.id);
+        } else if let Some(w) = &self.wait {
             // Left out for a record without a name: a gateway takes no empty one.
             if !w.record.is_empty() {
                 p["record"] = json!(w.record);
@@ -222,6 +264,7 @@ impl PushMessage {
             window_id: None,
             block_id: String::new(),
             wait: None,
+            ask: None,
             hold_if_desk: None,
         }
     }
@@ -245,6 +288,7 @@ impl PushMessage {
             window_id: c.window_id.clone(),
             block_id: i.block.block_id.clone(),
             wait: Wait::of(i),
+            ask: None,
             hold_if_desk: None,
         };
         match i.category {
@@ -404,6 +448,27 @@ mod tests {
             session_id: "session:s1".into(),
             block_id: "block:01a1-b1".into(),
         }
+    }
+
+    /// Allow is never beside a text that was cut.
+    #[test]
+    fn a_request_that_does_not_fit_is_answered_in_the_app() {
+        let with = |title: usize, kind: Option<&'static str>| {
+            let mut m = PushMessage::compose(&PushIntent::new(PushCategory::Blocked, block()), &BlockContext::default());
+            (m.title, m.body) = ("t".repeat(title), "Usual".into());
+            m.ask = Some(Ask { id: "00112233445566ff".into(), whole: Some("List files\nls".into()), kind, needed: false });
+            m
+        };
+        let room = MAX_PAYLOAD_BYTES - with(0, None).payload().to_string().len();
+        let of = |m: PushMessage| {
+            let p = m.payload();
+            assert!(p.to_string().len() <= MAX_PAYLOAD_BYTES && p["ask"] == "00112233445566ff");
+            (p["aps"]["category"].as_str().unwrap().to_string(), p["aps"]["alert"]["body"].as_str().unwrap().to_string())
+        };
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(of(with(room, Some("Open it"))), pair("AGENT_CHOICE", "List files\nls"));
+        assert_eq!(of(with(room + 1, Some("Open it"))), pair("AGENT_PICK", "Open it"));
+        assert_eq!(of(with(room + 1, None)), pair("AGENT_PICK", "Usual"));
     }
 
     #[test]
