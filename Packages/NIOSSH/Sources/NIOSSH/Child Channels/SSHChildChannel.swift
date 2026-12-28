@@ -40,6 +40,11 @@ final class SSHChildChannel {
     /// A buffer of pending inbound reads delivered from the parent channel.
     private var pendingReads: CircularBuffer<PendingContent> = CircularBuffer(initialCapacity: 8)
 
+    /// The number of reads that wait. For tests.
+    internal var pendingReadCount: Int {
+        self.pendingReads.count
+    }
+
     /// Whether `autoRead` is enabled. By default, all `SSHChildChannel` objects inherit their `autoRead`
     /// state from their parent.
     private var autoRead: Bool
@@ -846,7 +851,7 @@ extension SSHChildChannel {
 
         // State machine is happy. Handle the flow control.
         try self.windowManager.bufferFlowControlledBytes(message.data.readableBytes)
-        self.pendingReads.append(.data(.init(message)))
+        self.bufferRead(.init(message))
     }
 
     private func handleInboundChannelExtendedData(_ message: SSHMessage.ChannelExtendedDataMessage) throws {
@@ -854,8 +859,46 @@ extension SSHChildChannel {
 
         // State machine is happy. Handle the flow control.
         try self.windowManager.bufferFlowControlledBytes(message.data.readableBytes)
-        self.pendingReads.append(.data(.init(message)))
+        self.bufferRead(.init(message))
     }
+
+    /// Keeps data until the channel reads.
+    ///
+    /// The window bounds the bytes that wait here and not the messages, of which a peer can send any number that are
+    /// empty or tiny. So an empty message is dropped, and once many wait a small one joins the one before it.
+    private func bufferRead(_ data: SSHChannelData) {
+        guard data.data.readableBytes > 0 else {
+            return
+        }
+
+        if self.pendingReads.count >= Self.pendingReadsBeforeJoining, self.lastReadTakes(data),
+            case .byteBuffer(var bytes) = data.data,
+            case .data(var last) = self.pendingReads.removeLast(),
+            case .byteBuffer(var joined) = last.data
+        {
+            // Nothing else holds the bytes now, so they are appended in place.
+            last.data = .byteBuffer(ByteBuffer())
+            joined.writeBuffer(&bytes)
+            last.data = .byteBuffer(joined)
+            self.pendingReads.append(.data(last))
+        } else {
+            self.pendingReads.append(.data(data))
+        }
+    }
+
+    /// Whether `data` is small and may join the last read that waits.
+    private func lastReadTakes(_ data: SSHChannelData) -> Bool {
+        guard case .byteBuffer(let bytes) = data.data, bytes.readableBytes <= Self.maximumJoinedMessageSize,
+            case .some(.data(let last)) = self.pendingReads.last, last.type == data.type,
+            case .byteBuffer(let joined) = last.data
+        else {
+            return false
+        }
+        return joined.readableBytes + bytes.readableBytes <= Constants.minimumChannelPacketSize
+    }
+
+    private static let pendingReadsBeforeJoining = 64
+    private static let maximumJoinedMessageSize = 1024
 
     private func handleInboundChannelRequest(_ message: SSHMessage.ChannelRequestMessage) throws {
         try self.state.receiveChannelRequest(message)

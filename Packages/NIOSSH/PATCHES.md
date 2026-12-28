@@ -10,7 +10,8 @@ are ours; the examples and the benchmarks are left out.
 | `0001-hold-messages-during-rekey` | [#273](https://github.com/apple/swift-nio-ssh/pull/273), open | `f1a781868902ba5e6e292a54b3d987d0872b2d14` | Without it, new keys during output end the connection | it is merged |
 | `0002-mlkem768x25519` | [#235](https://github.com/apple/swift-nio-ssh/pull/235), open | `6baa1197336d3aa28ff986e79494c62e8fd1bc19` | A key exchange that a recording made today doesn't give away later (iOS 26 and later) | it is merged |
 | `0003-direct-streamlocal-channel` | ours, with a test | not offered yet | A channel to a Unix socket: Rex listens on one | upstream has the channel type |
-| `0004-window-size-setting` | ours | not offered yet | A smaller window, so that a pane's flood doesn't hold up a key | upstream has a setting |
+| `0004-window-size-setting` | ours, with tests | not offered yet | A smaller window, so that a pane's flood doesn't hold up a key | upstream has a setting |
+| `0005-bound-waiting-reads` | ours, with a test | not offered yet | The window counts bytes and not messages: a computer could fill the memory with empty ones | upstream bounds them |
 
 `scripts/check-nio-ssh.sh` takes upstream at that commit, applies the patches and compares the result
 with this folder: run it after any change here. `scripts/check-nio-ssh.sh --news` lists newer

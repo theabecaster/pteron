@@ -249,6 +249,10 @@ final class ChildChannelMultiplexerTests: XCTestCase {
         .channelClose(.init(recipientChannel: peerChannelID))
     }
 
+    private func extendedData(peerChannelID: UInt32, data: ByteBuffer) -> SSHMessage {
+        .channelExtendedData(.init(recipientChannel: peerChannelID, dataTypeCode: .stderr, data: data))
+    }
+
     private func eof(peerChannelID: UInt32) -> SSHMessage {
         .channelEOF(.init(recipientChannel: peerChannelID))
     }
@@ -1414,6 +1418,65 @@ final class ChildChannelMultiplexerTests: XCTestCase {
         )
         configuration.windowPacketMultiple = 8
         XCTAssertEqual(SSHConnectionRole.client(configuration).windowPacketMultiple, 8)
+    }
+
+    func testEmptyAndTinyMessagesDoNotPileUp() throws {
+        let harness = self.harnessForbiddingInboundChannels()
+        defer {
+            harness.finish()
+        }
+
+        let readRecorder = ReadRecordingHandler()
+        var childChannel: Channel?
+        harness.multiplexer.createChildChannel(channelType: .session) { channel, _ in
+            childChannel = channel
+            return channel.setOption(ChannelOptions.autoRead, value: false).flatMap {
+                channel.pipeline.addHandler(readRecorder)
+            }
+        }
+
+        let channel = try XCTUnwrap(childChannel as? SSHChildChannel)
+        let channelID = try XCTUnwrap(self.assertChannelOpen(harness.flushedMessages.first))
+        try harness.multiplexer.receiveMessage(self.openConfirmation(originalChannelID: channelID, peerChannelID: 1))
+
+        // Empty messages leave nothing behind.
+        for _ in 0..<1000 {
+            try harness.multiplexer.receiveMessage(self.data(peerChannelID: channelID, data: ByteBuffer()))
+            try harness.multiplexer.receiveMessage(
+                self.extendedData(peerChannelID: channelID, data: ByteBuffer())
+            )
+        }
+        XCTAssertEqual(channel.pendingReadCount, 0)
+
+        // Tiny ones share a read once many wait, and no byte is lost or changes its place.
+        var expected = ByteBuffer()
+        for i in 0..<100_000 {
+            let byte = ByteBuffer(integer: UInt8(truncatingIfNeeded: i))
+            expected.writeImmutableBuffer(byte)
+            try harness.multiplexer.receiveMessage(self.data(peerChannelID: channelID, data: byte))
+        }
+        XCTAssertLessThan(channel.pendingReadCount, 100)
+
+        // Another type of data doesn't join.
+        let last = ByteBuffer(integer: UInt8(1))
+        try harness.multiplexer.receiveMessage(self.extendedData(peerChannelID: channelID, data: last))
+        try harness.multiplexer.receiveMessage(self.data(peerChannelID: channelID, data: last))
+        expected.writeImmutableBuffer(last)
+
+        channel.read()
+        harness.multiplexer.parentChannelReadComplete()
+        var received = ByteBuffer()
+        var extended = 0
+        for data in readRecorder.reads {
+            guard case .byteBuffer(let bytes) = data.data else { continue }
+            if data.type == .channel {
+                received.writeImmutableBuffer(bytes)
+            } else {
+                extended += bytes.readableBytes
+            }
+        }
+        XCTAssertEqual(received, expected)
+        XCTAssertEqual(extended, 1)
     }
 
     func testWeDealWithFlowControlProperly() throws {

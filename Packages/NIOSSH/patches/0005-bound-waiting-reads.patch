@@ -1,0 +1,155 @@
+diff --git a/Sources/NIOSSH/Child Channels/SSHChildChannel.swift b/Sources/NIOSSH/Child Channels/SSHChildChannel.swift
+index 209481e..5e0e75c 100644
+--- a/Sources/NIOSSH/Child Channels/SSHChildChannel.swift	
++++ b/Sources/NIOSSH/Child Channels/SSHChildChannel.swift	
+@@ -40,6 +40,11 @@ final class SSHChildChannel {
+     /// A buffer of pending inbound reads delivered from the parent channel.
+     private var pendingReads: CircularBuffer<PendingContent> = CircularBuffer(initialCapacity: 8)
+ 
++    /// The number of reads that wait. For tests.
++    internal var pendingReadCount: Int {
++        self.pendingReads.count
++    }
++
+     /// Whether `autoRead` is enabled. By default, all `SSHChildChannel` objects inherit their `autoRead`
+     /// state from their parent.
+     private var autoRead: Bool
+@@ -846,7 +851,7 @@ extension SSHChildChannel {
+ 
+         // State machine is happy. Handle the flow control.
+         try self.windowManager.bufferFlowControlledBytes(message.data.readableBytes)
+-        self.pendingReads.append(.data(.init(message)))
++        self.bufferRead(.init(message))
+     }
+ 
+     private func handleInboundChannelExtendedData(_ message: SSHMessage.ChannelExtendedDataMessage) throws {
+@@ -854,9 +859,47 @@ extension SSHChildChannel {
+ 
+         // State machine is happy. Handle the flow control.
+         try self.windowManager.bufferFlowControlledBytes(message.data.readableBytes)
+-        self.pendingReads.append(.data(.init(message)))
++        self.bufferRead(.init(message))
+     }
+ 
++    /// Keeps data until the channel reads.
++    ///
++    /// The window bounds the bytes that wait here and not the messages, of which a peer can send any number that are
++    /// empty or tiny. So an empty message is dropped, and once many wait a small one joins the one before it.
++    private func bufferRead(_ data: SSHChannelData) {
++        guard data.data.readableBytes > 0 else {
++            return
++        }
++
++        if self.pendingReads.count >= Self.pendingReadsBeforeJoining, self.lastReadTakes(data),
++            case .byteBuffer(var bytes) = data.data,
++            case .data(var last) = self.pendingReads.removeLast(),
++            case .byteBuffer(var joined) = last.data
++        {
++            // Nothing else holds the bytes now, so they are appended in place.
++            last.data = .byteBuffer(ByteBuffer())
++            joined.writeBuffer(&bytes)
++            last.data = .byteBuffer(joined)
++            self.pendingReads.append(.data(last))
++        } else {
++            self.pendingReads.append(.data(data))
++        }
++    }
++
++    /// Whether `data` is small and may join the last read that waits.
++    private func lastReadTakes(_ data: SSHChannelData) -> Bool {
++        guard case .byteBuffer(let bytes) = data.data, bytes.readableBytes <= Self.maximumJoinedMessageSize,
++            case .some(.data(let last)) = self.pendingReads.last, last.type == data.type,
++            case .byteBuffer(let joined) = last.data
++        else {
++            return false
++        }
++        return joined.readableBytes + bytes.readableBytes <= Constants.minimumChannelPacketSize
++    }
++
++    private static let pendingReadsBeforeJoining = 64
++    private static let maximumJoinedMessageSize = 1024
++
+     private func handleInboundChannelRequest(_ message: SSHMessage.ChannelRequestMessage) throws {
+         try self.state.receiveChannelRequest(message)
+ 
+diff --git a/Tests/NIOSSHTests/ChildChannelMultiplexerTests.swift b/Tests/NIOSSHTests/ChildChannelMultiplexerTests.swift
+index 15abed7..df30380 100644
+--- a/Tests/NIOSSHTests/ChildChannelMultiplexerTests.swift
++++ b/Tests/NIOSSHTests/ChildChannelMultiplexerTests.swift
+@@ -249,6 +249,10 @@ final class ChildChannelMultiplexerTests: XCTestCase {
+         .channelClose(.init(recipientChannel: peerChannelID))
+     }
+ 
++    private func extendedData(peerChannelID: UInt32, data: ByteBuffer) -> SSHMessage {
++        .channelExtendedData(.init(recipientChannel: peerChannelID, dataTypeCode: .stderr, data: data))
++    }
++
+     private func eof(peerChannelID: UInt32) -> SSHMessage {
+         .channelEOF(.init(recipientChannel: peerChannelID))
+     }
+@@ -1416,6 +1420,65 @@ final class ChildChannelMultiplexerTests: XCTestCase {
+         XCTAssertEqual(SSHConnectionRole.client(configuration).windowPacketMultiple, 8)
+     }
+ 
++    func testEmptyAndTinyMessagesDoNotPileUp() throws {
++        let harness = self.harnessForbiddingInboundChannels()
++        defer {
++            harness.finish()
++        }
++
++        let readRecorder = ReadRecordingHandler()
++        var childChannel: Channel?
++        harness.multiplexer.createChildChannel(channelType: .session) { channel, _ in
++            childChannel = channel
++            return channel.setOption(ChannelOptions.autoRead, value: false).flatMap {
++                channel.pipeline.addHandler(readRecorder)
++            }
++        }
++
++        let channel = try XCTUnwrap(childChannel as? SSHChildChannel)
++        let channelID = try XCTUnwrap(self.assertChannelOpen(harness.flushedMessages.first))
++        try harness.multiplexer.receiveMessage(self.openConfirmation(originalChannelID: channelID, peerChannelID: 1))
++
++        // Empty messages leave nothing behind.
++        for _ in 0..<1000 {
++            try harness.multiplexer.receiveMessage(self.data(peerChannelID: channelID, data: ByteBuffer()))
++            try harness.multiplexer.receiveMessage(
++                self.extendedData(peerChannelID: channelID, data: ByteBuffer())
++            )
++        }
++        XCTAssertEqual(channel.pendingReadCount, 0)
++
++        // Tiny ones share a read once many wait, and no byte is lost or changes its place.
++        var expected = ByteBuffer()
++        for i in 0..<100_000 {
++            let byte = ByteBuffer(integer: UInt8(truncatingIfNeeded: i))
++            expected.writeImmutableBuffer(byte)
++            try harness.multiplexer.receiveMessage(self.data(peerChannelID: channelID, data: byte))
++        }
++        XCTAssertLessThan(channel.pendingReadCount, 100)
++
++        // Another type of data doesn't join.
++        let last = ByteBuffer(integer: UInt8(1))
++        try harness.multiplexer.receiveMessage(self.extendedData(peerChannelID: channelID, data: last))
++        try harness.multiplexer.receiveMessage(self.data(peerChannelID: channelID, data: last))
++        expected.writeImmutableBuffer(last)
++
++        channel.read()
++        harness.multiplexer.parentChannelReadComplete()
++        var received = ByteBuffer()
++        var extended = 0
++        for data in readRecorder.reads {
++            guard case .byteBuffer(let bytes) = data.data else { continue }
++            if data.type == .channel {
++                received.writeImmutableBuffer(bytes)
++            } else {
++                extended += bytes.readableBytes
++            }
++        }
++        XCTAssertEqual(received, expected)
++        XCTAssertEqual(extended, 1)
++    }
++
+     func testWeDealWithFlowControlProperly() throws {
+         let harness = self.harnessForbiddingInboundChannels()
+         defer {
