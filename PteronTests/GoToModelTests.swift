@@ -513,7 +513,7 @@ final class GoToModelTests: XCTestCase {
         let m = model()
         let s = agents(m)
         s.control.onStateChange?(.connecting)
-        s.statusesNotApplied("api", "b1", failed: true)
+        s.statusesNotApplied("b1")
         s.agentsWereRead()
         XCTAssertEqual(s.unreadStates, ["b1"])
         let p = try open(m, .sessions)
