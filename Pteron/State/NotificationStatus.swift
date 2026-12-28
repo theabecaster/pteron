@@ -717,6 +717,9 @@ enum NotificationCopy {
     /// Deny or Allow Once, and nothing was sent: the request can still be answered.
     static let choiceUnreached = "Not sent: the computer couldn't be reached. Open \(Brand.appName) to answer."
 
+    /// The same, for a request that the notification may not have shown as it is, or that has to be seen.
+    static let choiceNotSent = "Not sent. Open \(Brand.appName) to see the request."
+
     /// A reply to a finished agent that wasn't sent, and why. The text is a draft in the pane. It is
     /// here too, as the draft goes with its session.
     static func replyKept(_ why: ReplySender.Kept, text: String) -> String {

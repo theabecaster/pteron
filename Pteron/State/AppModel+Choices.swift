@@ -2,13 +2,12 @@ import Foundation
 
 /// Deny and Allow Once on a notification (docs/agent-choices.md, From the notification).
 extension AppModel {
-    /// Answers the request `ask` with its one `role` decision. The request is read first: the notification
-    /// doesn't say what its decisions are called, and one that isn't whole any more, or belongs on the
-    /// sheet, is not allowed from here. `mayLeave` is asked as the last thing before the answer leaves.
+    /// Answers the request `ask` with its one `role` decision, only if Beacon's own text of it is `shown`, the
+    /// notification's body (`ChoiceNotice`). `mayLeave` is asked as the last thing before the answer leaves.
     ///
     /// It starts nothing: with the app in front and the computer's connection up, that connection; otherwise
     /// one short connection of its own (`OneShotHelper`).
-    func answerChoice(_ ask: String, _ role: AgentChoice.Decision.Role, on computer: String, mayLeave: @escaping @MainActor () -> Bool) async -> ChoiceEnd {
+    func answerChoice(_ ask: String, _ role: AgentChoice.Decision.Role, shown: String, on computer: String, mayLeave: @escaping @MainActor () -> Bool) async -> ChoiceEnd {
         guard actions.enabled(), !actions.refuses(), let server = servers.first(where: { $0.id.uuidString == computer }), !server.isSample else { return .unreached }
         let id = server.id
         var short: OneShotHelper?
@@ -20,16 +19,13 @@ extension AppModel {
             short = made
             guard await made.connect() else { return .unreached }
         }
-        switch ChoiceRead(await push.choices(id, .ask(ask), over: short), for: .ask(ask)) {
-        case .choice(let choice):
-            guard let decision = choice.only(role) else { return .onlyInPane }
-            return await choiceAnswers.answer(.decision(decision.id), to: choice, on: id, mayLeave: { [actions] in !actions.refuses() && mayLeave() }) { [push] in
+        let read = ChoiceRead(await push.choices(id, .ask(ask), over: short), for: .ask(ask))
+        switch ChoiceNotice(role, shown: shown, read: read) {
+        case .sheet(let end): return end
+        case .answer(let choice, let decision):
+            return await choiceAnswers.answer(.decision(decision), to: choice, on: id, mayLeave: { [actions] in !actions.refuses() && mayLeave() }) { [push] in
                 await push.answerChoice(id, choice: $0, action: $1, answer: $2, over: short, mayLeave: $3)
             }
-        case .none: return .ended
-        case .onlyInPane: return .onlyInPane
-        case .notAllowed: return .notAllowed
-        case .unreached: return .unreached
         }
     }
 }

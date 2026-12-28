@@ -79,9 +79,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
                 guard let model else { return .lost }
                 return await model.replies.send(text, tap: tap, to: target, progress: progress, mayWrite: mayWrite)
             },
-            choose: { [weak model] ask, role, computer, mayLeave in
+            choose: { [weak model] ask, role, shown, computer, mayLeave in
                 guard let model else { return .unreached }
-                return await model.answerChoice(ask, role, on: computer, mayLeave: mayLeave)
+                return await model.answerChoice(ask, role, shown: shown, on: computer, mayLeave: mayLeave)
             }))
     }
 

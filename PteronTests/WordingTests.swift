@@ -39,7 +39,7 @@ import Testing
         }
         let choice = [ChoiceCopy.menuTitle, ChoiceCopy.sent, ChoiceCopy.ended, ChoiceCopy.unsure, ChoiceCopy.onlyInPane, ChoiceCopy.partly, ChoiceCopy.next,
                       ChoiceCopy.notSent, ChoiceCopy.unreached("studio"), ChoiceCopy.says("Claude"), ChoiceCopy.hasQuestion("Claude"),
-                      NotificationCopy.choiceUnreached, NotificationCopy.actionLocked]
+                      NotificationCopy.choiceUnreached, NotificationCopy.choiceNotSent, NotificationCopy.actionLocked]
         for text in access + choice {
             for word in ["safe", "harmless", "secure", "trust", "hook", "socket", "server", "model", "!"] {
                 #expect(!text.localizedCaseInsensitiveContains(word), "\(text)")

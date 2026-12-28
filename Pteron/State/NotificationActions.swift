@@ -60,15 +60,15 @@ enum PushAction {
         return from.count == 1 ? from[0] : nil
     }
 
-    /// What becomes of the notification after Deny or Allow Once, and whether its request can still be
-    /// answered, so that a tap opens its sheet again.
+    /// What becomes of the notification after Deny or Allow Once, and whether a tap on it opens the request's
+    /// sheet, which shows Beacon's own text: always, unless an answer may have arrived.
     static func outcome(_ end: ChoiceEnd) -> (Outcome, isOpen: Bool) {
         switch end {
         case .sent: (.remove, false)
-        case .ended: (.replace(ChoiceCopy.ended), false)
+        case .ended: (.replace(ChoiceCopy.ended), true)
         case .unsure: (.replace(ChoiceCopy.unsure), false)
         case .unreached: (.replace(NotificationCopy.choiceUnreached), true)
-        case .onlyInPane: (.replace(ChoiceCopy.onlyInPane), false)
+        case .onlyInPane: (.replace(NotificationCopy.choiceNotSent), true)
         case .notAllowed: (.replace(NotificationCopy.actionLocked), true)
         }
     }
@@ -170,14 +170,17 @@ struct PushActionResponse: Equatable, Sendable {
     var delivered: Date
     var title: String
     var subtitle: String
+    /// What the notification showed. Read only to compare it with Beacon's own text (`ChoiceNotice`).
+    var body: String
     var thread: String
     /// `PushAction.fields` of the payload.
     var info: [String: String]
     /// What was typed or dictated, for Reply.
     var text: String?
 
-    init(action: String, request: String, delivered: Date, title: String = "", subtitle: String = "", thread: String = "",
+    init(action: String, request: String, delivered: Date, title: String = "", subtitle: String = "", body: String = "", thread: String = "",
          info: [String: String], text: String? = nil) {
+        self.body = body
         self.text = text
         self.action = action
         self.request = request
@@ -191,7 +194,7 @@ struct PushActionResponse: Equatable, Sendable {
     init(_ response: UNNotificationResponse) {
         let request = response.notification.request
         self.init(action: response.actionIdentifier, request: request.identifier, delivered: response.notification.date,
-                  title: request.content.title, subtitle: request.content.subtitle, thread: request.content.threadIdentifier,
+                  title: request.content.title, subtitle: request.content.subtitle, body: request.content.body, thread: request.content.threadIdentifier,
                   info: PushAction.fields(request.content.userInfo), text: (response as? UNTextInputNotificationResponse)?.userText)
     }
 }
@@ -282,9 +285,10 @@ final class NotificationActions {
         /// Sends a reply (`ReplySender.send`): its text, the tap it came from, and the result it answers.
         var reply: @MainActor (_ text: String, _ tap: String, WatchAction.Target, ReplySender.Progress,
                                @escaping @MainActor () -> Bool) async -> ReplySender.Outcome
-        /// Answers an agent's request (`AppModel.answerChoice`): its id, what to decide, and the computer.
-        var choose: @MainActor (_ ask: String, AgentChoice.Decision.Role, _ computer: String,
-                                _ mayLeave: @escaping @MainActor () -> Bool) async -> ChoiceEnd = { _, _, _, _ in .unreached }
+        /// Answers an agent's request (`AppModel.answerChoice`): its id, what to decide, the
+        /// notification's own body, and the computer.
+        var choose: @MainActor (_ ask: String, AgentChoice.Decision.Role, _ shown: String, _ computer: String,
+                                _ mayLeave: @escaping @MainActor () -> Bool) async -> ChoiceEnd = { _, _, _, _, _ in .unreached }
     }
 
     /// One action's end: what became of the notification is decided once, and iOS is told once.
@@ -466,7 +470,7 @@ final class NotificationActions {
             guard let self else { return nil }
             return await self.within(self.parts.choiceLimit) {
                 guard let model = await self.attached(), let ask = PushAction.ask(response.info, servers: model.servers()) else { return nil }
-                return await model.choose(ask.id, role, ask.computer) { [hidesText = self.hidesText] in
+                return await model.choose(ask.id, role, response.body, ask.computer) { [hidesText = self.hidesText] in
                     // Turned on since the notification came, Require Face ID holds for it too.
                     guard !expiry.expired, !over, !hidesText() else { return false }
                     left = true

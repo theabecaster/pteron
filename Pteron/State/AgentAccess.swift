@@ -57,7 +57,8 @@ struct AgentAccess: Equatable, Sendable {
     static func allowed(_ o: JSONObject) -> Set<String> { names(o["allowed"]) }
 
     var readsAnswers: Bool { allowed.contains(Self.answers) }
-    var answersRequests: Bool { allowed.contains(Self.choices) }
+    /// The one Allow asks for both: Beacon gives a phone the requests of Claude Code and Qwen Code only with `hooks`.
+    var answersRequests: Bool { allowed.isSuperset(of: [Self.choices, Self.hooks]) }
     var offer: Offer { choosable == nil ? .answers : .all }
 
     /// Whether a request of `app` can be answered from here, or could be once the person allows it.

@@ -248,6 +248,9 @@ struct ChoiceLookTests {
         // Its entry isn't there, and another Allow wouldn't bring it.
         #expect(allowed.offers("codex") && !allowed.offers("claude-code"))
         #expect(!AgentAccess(readable: ["codex"]).offers("codex"), "an older Beacon")
+        // Both names, or this phone is asked again.
+        allowed.allowed = ["answers", "choices"]
+        #expect(!allowed.answersRequests)
     }
 
     // MARK: From the phone to Beacon

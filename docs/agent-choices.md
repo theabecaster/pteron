@@ -89,13 +89,18 @@ An app that registers with `push_version` 4 gets three more categories.
 - `QUESTION`: the question of one of Rex's own actions. No buttons; a tap opens the pane.
 
 `ask` in the payload is the request's id. A button answers that request on the one computer the notification came
-from, never one found by its pane. `AppModel.answerChoice` reads the request first and allows it only when it is
-whole, has one Allow Once, and has none of the warnings that belong on the sheet (`Finding.sheetOnly`). In
+from, never one found by its pane. The words in a notification came through the push gateway, and the phone's
+signature covers the id and the answer, not the words. So `AppModel.answerChoice` first asks Beacon for the
+request, and `ChoiceNotice` lets the answer go only when Beacon's own text is the notification's body byte for byte,
+the request is whole, exactly one decision has the role that was tapped, and, for Allow, none of the warnings
+is one that belongs on the sheet (`Finding.sheetOnly`). Anything else sends nothing, also when Beacon can't be asked or
+the time runs out. Any new way to answer that doesn't show Beacon's own text has to go through the same check. In
 the background it uses one short connection of its own (`OneShotHelper`), which proves Beacon's pinned key anew, and none
 at all to a computer that has stopped answering ([architecture.md](architecture.md), Offline).
 
 What ended well removes the notification. Everything else puts it back without a sound, with the words of the table
-above and no buttons; only when nothing was sent does a tap open the sheet again. Under Require Face ID nothing
+above, or "Not sent. Open Pteron to see the request.", and no buttons. A tap then opens the sheet with Beacon's own
+text, except where an answer may have arrived: that opens the pane. Under Require Face ID nothing
 leaves from a notification.
 
 ## Testing
