@@ -1066,14 +1066,16 @@ function Remove-Beacon($places) {
 }
 
 # The settings files that still have a hook of Beacon's, by its note of them (hooks.json): its
-# `uninstall` took out what it could.
+# `uninstall` took out what it could. A note that can't be read, or names no file, stands for them.
 function Get-BeaconHooked([string]$State) {
     $note = Join-Path $State 'hooks.json'
     if (-not (Test-Path -LiteralPath $note -PathType Leaf)) { return }
-    try { $notes = [System.IO.File]::ReadAllText($note) | ConvertFrom-Json } catch { return }
+    try { $notes = [System.IO.File]::ReadAllText($note) | ConvertFrom-Json } catch { return $note }
+    if (-not $notes) { return $note }
     foreach ($n in $notes) {
-        if ($n.state -ne 'there' -and $n.state -ne 'adding') { continue }
+        if ($n.state -eq 'away') { continue }
         $path = ([string]$n.path) -replace '^\\\\\?\\', ''
+        if (-not $path -or ($n.state -ne 'there' -and $n.state -ne 'adding')) { $note; continue }
         if (-not (Test-Path -LiteralPath $path)) { continue }
         $has = $true
         try { $has = [System.IO.File]::ReadAllText($path).Contains('agent-event') } catch { }

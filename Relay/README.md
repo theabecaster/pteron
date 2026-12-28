@@ -2194,7 +2194,9 @@ it does without a hook.
   installed. What was made for the entry goes with it: the file is then what it was, byte for byte.
 - A removal that can't take it out, for example on Linux when Beacon doesn't run, ends with 15 and
   names the settings file. It deletes the rest of the state folder and leaves `hooks.json`, by which the
-  next install takes the entry out. Once the entry is gone, the same removal goes through.
+  next install takes the entry out. Once the entry is gone, the same removal goes through. Where the entry is, the
+  scripts read in `hooks.json` alone, which has the file that was changed also when a link led to it. A note they
+  can't read whole counts as one whose entry is still there, and is named in the file's place.
 - A hook is heard only from a process that the pane's agent started, and only when Rex or the agent's own
   note names its session and neither names another. One without a session is not heard.
 - Any program that the agent runs is such a process too, so it can ask in the agent's name. All it gets is

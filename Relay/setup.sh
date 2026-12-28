@@ -36,7 +36,7 @@
 # app, 21 macOS is older than 14. A removal's record titles are `stop`, `remove` and `done`.
 #
 # Everything is a function and the last line starts it, so a copy that broke off half way runs
-# nothing. Relay/test-install.sh tests this file. Tests keep it under 62,000 bytes: the app
+# nothing. Relay/test-install.sh tests this file. Tests keep it under 63,000 bytes: the app
 # runs no copy over 64 KiB.
 set -eu
 set -f
@@ -1409,17 +1409,33 @@ erase_app() {
   fi
 }
 
-# True when the helper's noted hook is still in HOOKED, or may be.
+# True when a file that the helper's note of its hooks (hooks.json) names has one, or may have.
+# HOOKED says where. A note that can't be read whole stands for them: nothing is certain then.
 hooked() {
-  grep -qE '"state":"(there|adding)"' "$STATE/hooks.json" 2>/dev/null || return 1
-  for HOOKED in "$HOME/.claude/settings.json" "$HOME/.qwen/settings.json"; do
-    if [ -e "$HOOKED" ]; then
-      hk=0
-      grep -q "$BIN_NAME.* agent-event" "$HOOKED" 2>/dev/null || hk=$?
-      if [ "$hk" != 1 ]; then return 0; fi
-    fi
-  done
-  return 1
+  HOOKED=""
+  hk_note="$STATE/hooks.json"
+  [ -e "$hk_note" ] || return 1
+  hk_count="$(grep -o '"agent":"' "$hk_note" | grep -c .)" || :
+  grep -q '\]$' "$hk_note" || hk_count=-1
+  while read -r hk; do
+    [ -n "$hk" ] || continue
+    hk_count=$((hk_count - 1))
+    hk_file="$(printf '%s' "$hk" | sed 's/^"path":"//; s/","state.*//; s/\\\(.\)/\1/g')"
+    case "$hk" in *'"away"') continue ;; esac
+    [ -e "$hk_file" ] || continue
+    hk=0
+    grep -q "$BIN_NAME.* agent-event" "$hk_file" || hk=$?
+    if [ "$hk" != 1 ]; then hook_stays "in $(tilde "$hk_file")"; fi
+  done <<EOF
+$(grep -oE '"path":"/([^"\\]|\\["\\])*","state":"(adding|there|away)"' "$hk_note")
+EOF
+  if [ "$hk_count" != 0 ]; then hook_stays "noted in $(tilde "$hk_note")"; fi
+  [ -n "$HOOKED" ]
+}
+
+hook_stays() {
+  if [ -n "$HOOKED" ]; then HOOKED="$HOOKED, "; fi
+  HOOKED="${HOOKED}the $BIN_NAME agent-event hook $1"
 }
 
 # On a Mac the app's own `uninstall` stops its service and removes the launchd entry, under
@@ -1514,7 +1530,7 @@ remove_files() {
   esac
   if hooked; then
     # The next install goes by the note.
-    stays "the $BIN_NAME agent-event hook in $(tilde "$HOOKED")"
+    stays "$HOOKED"
     erase_like "$STATE" "" erase_state
   else
     erase "$STATE"

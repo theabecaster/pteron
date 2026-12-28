@@ -439,7 +439,8 @@ something can't be stopped or deleted, or stays, the script names it and ends wi
 
 Beacon's entry in the settings of Claude Code or Qwen Code goes first, while Beacon still runs. When it
 can't be taken out, the script ends with 15 too and names the settings file. The entry does nothing any more.
-Delete it there and remove Beacon again, or install Beacon again, which takes it out.
+Delete it there and remove Beacon again, or install Beacon again, which takes it out. The script looks in the files that
+Beacon noted in `hooks.json` in its state folder. When it can't read that note for certain, it names the note and keeps it.
 
 On Windows the same is `install.ps1 -Uninstall`, which also downloads nothing:
 
