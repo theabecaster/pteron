@@ -53,8 +53,7 @@ struct SSHCards: View {
     private var form: some View {
         PairingCard(theme: theme, glyph: .symbol("terminal"), title: "Connect with SSH", message: Self.formNote) {
             PrimaryButton(title: "Continue", busy: false, theme: theme, action: proceed)
-                .disabled(model.typed == nil)
-                .opacity(model.typed == nil ? 0.4 : 1)
+                .opacity(model.typed == nil ? 0.5 : 1)
             SecondaryButton(title: "Cancel", theme: theme, action: close)
         } header: {
             VStack(spacing: 10) {
@@ -145,8 +144,7 @@ struct SSHCards: View {
     private func passwordPage(refused: Bool) -> some View {
         PairingCard(theme: theme, glyph: .symbol("lock"), title: "Sign In", message: Self.passwordNote(model.name)) {
             PrimaryButton(title: "Sign In", busy: false, theme: theme, action: signIn)
-                .disabled(password.isEmpty)
-                .opacity(password.isEmpty ? 0.4 : 1)
+                .opacity(password.isEmpty ? 0.5 : 1)
             SecondaryButton(title: "Use a Key Instead", theme: theme) {
                 password = ""
                 model.useKey()
