@@ -197,7 +197,11 @@ impl Relay {
     pub(super) fn choices_hear(&self, server: &str, e: &RelayEvent) {
         let choices = &self.agents.choices;
         match e {
-            RelayEvent::Status(b, rep) => choices.heard(server, &b.block_id, &rep.record_id, &rep.state, rep.told),
+            RelayEvent::Status(b, rep) => {
+                choices.heard(server, &b.block_id, &rep.record_id, &rep.state, rep.told);
+                let is_its = rep.app.as_deref().is_some_and(|a| Agent::Qwen.is_named(a));
+                choices.heard_left(server, &b.block_id, rep, is_its);
+            }
             RelayEvent::StatusRemoved(b, ids) => choices.removed(server, &b.block_id, ids),
             RelayEvent::BlockClosed(b) => choices.closed(server, &b.block_id),
             RelayEvent::Notification(..) => {}
@@ -353,6 +357,7 @@ impl Relay {
         if agent == Agent::Qwen {
             if !asked.fits_notification(&self.home()) {
                 debug!("an agent's hook ends: no notification can answer it");
+                self.leaves(&block, came);
                 return None;
             }
             if self.tellable().is_empty() {
@@ -387,6 +392,21 @@ impl Relay {
         self.wait_with(&Held { s, agent, name: &record.name, asked: &asked, place: &place, id: &id, until }, visit, told).await;
         choices.ended(&id);
         Some(())
+    }
+
+    /// The dialog that comes now shows a request that its notification can't. So that has no Enter
+    /// (`names_wait`), which would allow it unseen.
+    fn leaves(&self, block: &str, came: f64) {
+        for s in self.servers.iter().filter(|s| s.is_here() && s.st.lock().unwrap().homes.contains_key(block)) {
+            self.agents.choices.leave(&s.key(), block, came);
+        }
+    }
+
+    /// The wait that the push of a question names, for the app's Enter and Interrupt. None also for
+    /// a request that was left to its agent's dialog.
+    pub(super) fn names_wait(&self, s: &Server, i: &PushIntent) -> Option<Wait> {
+        let is_left = i.record_id.as_deref().is_some_and(|r| self.agents.choices.is_left(&s.key(), &i.block.block_id, r));
+        Wait::of(i).filter(|_| !is_left)
     }
 
     /// The phones that can get a notification which alone can answer a request: its text is the

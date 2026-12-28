@@ -12,6 +12,7 @@
 
 use super::explain::{self, Summary};
 use crate::desk::mono;
+use crate::policy::StatusReport;
 use crate::util::Json;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -29,6 +30,9 @@ const NOTICE_CHARS: usize = 240;
 const NOTICE_LINES: usize = 6;
 /// How much older than a request the report about it may be, in seconds.
 const EARLY: f64 = 2.0;
+/// How long after a request that was left to its agent's own dialog the report of that may come, in
+/// seconds: a later one is of something else.
+const LATE: f64 = 10.0;
 /// The most bytes of an answer's JSON, and of one text in it.
 const ANSWER: usize = 32 * 1024;
 const OTHER_TEXT: usize = 8 * 1024;
@@ -373,6 +377,22 @@ struct Asking {
     record: Option<String>,
 }
 
+/// A request that is left to its agent's own dialog, since no notification can show all of it.
+struct Left {
+    server: String,
+    block: String,
+    /// From when on that dialog may come, in seconds since 1970.
+    from: f64,
+    /// The report that it is there, once that came: the status record, and what it says.
+    report: Option<(String, String)>,
+}
+
+impl Left {
+    fn is_in(&self, server: &str, block: &str) -> bool {
+        (self.server.as_str(), self.block.as_str()) == (server, block)
+    }
+}
+
 impl Open {
     fn is_hooks(&self) -> bool {
         !matches!(self.tie, Tie::Blocked)
@@ -393,6 +413,7 @@ struct State {
     count: u64,
     /// The newest hook of each agent whose request was noted: how many had come to Beacon by then.
     newest: Vec<(Place, u64)>,
+    left: Vec<Left>,
 }
 
 impl State {
@@ -501,6 +522,7 @@ impl Choices {
     pub fn lost(&self, server: &str) {
         let mut state = self.state.lock().unwrap();
         state.newest.retain(|(p, _)| p.server != server);
+        state.left.retain(|l| l.server != server);
         state.end(|o| o.place.server == server, |p| p.server == server, |a| a.server == server);
     }
 
@@ -508,13 +530,16 @@ impl Choices {
     pub fn closed(&self, server: &str, block: &str) {
         let mut state = self.state.lock().unwrap();
         state.newest.retain(|(p, _)| !p.is_in(server, block));
+        state.left.retain(|l| !l.is_in(server, block));
         state.end(|o| o.place.is_in(server, block), |p| p.is_in(server, block), |a| (a.server.as_str(), a.block.as_str()) == (server, block));
     }
 
     /// These records of the pane are gone, or their agents ask something new.
     pub fn removed(&self, server: &str, block: &str, records: &[String]) {
         let is = |p: &Place| p.is_in(server, block) && records.contains(&p.record);
-        self.state.lock().unwrap().end(|o| is(&o.place), is, |a| a.is_about(server, block, |r| records.iter().any(|gone| gone == r)));
+        let mut state = self.state.lock().unwrap();
+        state.left.retain(|l| !l.is_in(server, block) || l.report.as_ref().is_none_or(|(r, _)| !records.contains(r)));
+        state.end(|o| is(&o.place), is, |a| a.is_about(server, block, |r| records.iter().any(|gone| gone == r)));
     }
 
     /// The agent of a record reported a state: a request it no longer waits with is over.
@@ -536,6 +561,45 @@ impl Choices {
         };
         let went_on = state != "blocked";
         self.state.lock().unwrap().end(over, |p| went_on && is(p), |a| went_on && a.is_about(server, block, |r| r == record));
+    }
+
+    /// Notes that a request which came at `came` is left to the dialog of the agent in that pane.
+    pub fn leave(&self, server: &str, block: &str, came: f64) {
+        let left = &mut self.state.lock().unwrap().left;
+        if left.len() >= OPEN {
+            left.remove(0);
+        }
+        left.push(Left { server: server.into(), block: block.into(), from: came - EARLY, report: None });
+    }
+
+    /// A record in a pane reported something. `is_its`: the agent whose requests are left did.
+    /// The same words again are the same wait, as for `PushPolicy`. A dialog goes with any other report of
+    /// its record. Of several requests the agent asks one after the other, so the next dialog may come from
+    /// then on.
+    pub fn heard_left(&self, server: &str, block: &str, rep: &StatusReport, is_its: bool) {
+        let (record, state) = (rep.record_id.as_str(), rep.state.as_str());
+        let left = &mut self.state.lock().unwrap().left;
+        let is_it = |l: &Left| state == "blocked" && l.report.as_ref().is_some_and(|(_, words)| words == rep.words());
+        let count = left.len();
+        left.retain(|l| !l.is_in(server, block) || l.report.as_ref().is_none_or(|(r, _)| r != record) || is_it(l));
+        let one_ended = left.len() < count;
+        let mut here: Vec<&mut Left> = left.iter_mut().filter(|l| l.is_in(server, block)).collect();
+        let (Some(told), true) = (rep.told, is_its) else { return };
+        if one_ended {
+            here.iter_mut().filter(|l| l.report.is_none()).for_each(|l| l.from = l.from.max(told - EARLY));
+        }
+        if state == "blocked" && here.iter().all(|l| l.report.is_none()) {
+            if let Some(l) = here.into_iter().find(|l| (l.from..=l.from + EARLY + LATE).contains(&told)) {
+                l.report = Some((record.into(), rep.words().into()));
+            }
+        } else if !["blocked", "working"].contains(&state) {
+            left.retain(|l| !l.is_in(server, block));
+        }
+    }
+
+    /// Whether what the agent of that record waits with now is a request that was left to its dialog.
+    pub fn is_left(&self, server: &str, block: &str, record: &str) -> bool {
+        self.state.lock().unwrap().left.iter().any(|l| l.is_in(server, block) && l.report.as_ref().is_some_and(|(r, _)| r == record))
     }
 
     /// Whether the request is still open and still has no report of its own.
@@ -846,5 +910,71 @@ mod tests {
         add(Tie::Blocked);
         all.removed("s", "b", &[String::new()]);
         assert_eq!(all.len(), 0);
+    }
+
+    /// The word that a request was left to its agent's dialog is good for that one wait.
+    #[test]
+    fn a_request_that_was_left_is_known_while_its_dialog_waits() {
+        let all = Choices::default();
+        let report = |state: &str, msg: &str, told: Option<f64>| {
+            let record = json!({"id": "", "state": state, "app": "qwen-code", "msg": msg});
+            StatusReport { told, ..StatusReport::from_event(&json!({"id": "", "record": record})).unwrap() }
+        };
+        let hears = |block: &str, state: &str, msg: &str, told: f64| all.heard_left("s", block, &report(state, msg, Some(told)), true);
+        let hear = |state: &str, told: f64| hears("b", state, "Permission needed: Shell", told);
+        let is_left = || all.is_left("s", "b", "");
+        all.leave("s", "b", 10.0);
+        hear("working", 10.1);
+        assert!(!is_left());
+        // Another agent's, one from before, another pane's and one without a time.
+        all.heard_left("s", "b", &report("blocked", "x", Some(10.2)), false);
+        hear("blocked", 7.0);
+        hears("c", "blocked", "x", 10.2);
+        all.heard_left("s", "b", &report("blocked", "x", None), true);
+        assert!(!is_left() && !all.is_left("s", "c", ""));
+        hear("blocked", 10.3);
+        // The same wait may be told again, with another time.
+        hear("blocked", 10.6);
+        assert!(is_left() && !all.is_left("s", "b", "other") && !all.is_left("s", "c", "") && !all.is_left("t", "b", ""));
+        // Its next question, with nothing in between.
+        hears("b", "blocked", "Permission needed: Fetch", 11.0);
+        assert!(!is_left());
+
+        // Whatever ends the wait.
+        let ends: [&dyn Fn(); 5] = [&|| hear("working", 21.0), &|| hear("done", 21.0), &|| all.removed("s", "b", &[String::new()]), &|| all.closed("s", "b"), &|| all.lost("s")];
+        for (n, end) in ends.iter().enumerate() {
+            all.leave("s", "b", 20.0);
+            hear("blocked", 20.1);
+            assert!(is_left(), "{n}");
+            end();
+            hear("blocked", 21.1);
+            assert!(!is_left(), "{n}");
+        }
+
+        // Its dialog never came.
+        all.leave("s", "b", 30.0);
+        hear("blocked", 41.0);
+        assert!(!is_left());
+        all.leave("s", "b", 50.0);
+        hear("done", 50.5);
+        hear("blocked", 51.0);
+        assert!(!is_left());
+
+        // Two at once are asked one after the other, the second as late as the first is answered.
+        all.leave("s", "b", 100.0);
+        hear("blocked", 100.1);
+        all.leave("s", "b", 100.2);
+        assert!(is_left());
+        hear("working", 200.0);
+        assert!(!is_left());
+        hear("blocked", 200.1);
+        assert!(is_left());
+        hear("working", 299.0);
+        hear("blocked", 300.0);
+        assert!(!is_left());
+        for n in 0..200 {
+            all.leave("s", "b", f64::from(n));
+        }
+        assert_eq!(all.state.lock().unwrap().left.len(), OPEN);
     }
 }

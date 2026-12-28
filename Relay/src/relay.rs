@@ -2683,7 +2683,7 @@ impl Relay {
             if asked.at == before.at && asked.fp == before.fp {
                 (asked.fp, asked.at) = (rep.fp, rep.at);
             }
-            m.wait = Wait::of(&asked);
+            m.wait = self.names_wait(&s, &asked);
             return Some(true);
         }
     }

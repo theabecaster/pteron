@@ -33,12 +33,14 @@ Settings → Notifications → the computer's menu → **Agent Access…** takes
 | Agent | In the sheet | From a notification |
 |---|---|---|
 | Codex, Claude Code | permissions and questions | a permission that the notification shows whole |
-| Qwen Code | nothing | a command that the notification shows whole; no change of a file |
+| Qwen Code | nothing | a command that the notification shows whole; no other tool |
 | Pi | nothing: it asks for no permission | nothing |
 
 Qwen Code shows nothing in its pane while Beacon holds its request, so Beacon lets go once the app is in front. A sheet
 could then only fail. So Beacon holds only what its notification can answer, and says with `opens` = `pane` in the push that
-Show and a tap open the pane, where Qwen Code's own dialog comes up. `helper_status` doesn't name Qwen Code among
+Show and a tap open the pane, where Qwen Code's own dialog comes up. It holds nothing when no phone can get that
+notification with its buttons. The push of a dialog that Beacon let go for what it asks has no Enter, since Enter would
+allow it and the push doesn't show what. The agent's row and the watch can't tell such a dialog from any other. `helper_status` doesn't name Qwen Code among
 the agents the app can answer, so no menu has **Answer** for it. The app has no rule of its own for its name.
 
 ## Reading a request

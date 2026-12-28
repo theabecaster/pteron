@@ -303,7 +303,7 @@ wire contract, and how to verify by hand.
 
 | Event | Category | Level |
 |---|---|---|
-| Agent becomes `blocked` | `AGENT_BLOCKED_ACT`; `AGENT_BLOCKED` when the push can't name the wait | time-sensitive, sound |
+| Agent becomes `blocked` | `AGENT_BLOCKED_ACT`; `AGENT_BLOCKED` when the push can't name the wait, or shows less than Enter would allow ([agent-choices.md](agent-choices.md)) | time-sensitive, sound |
 | An open request that can be answered from the phone | `AGENT_CHOICE` when the notification shows it whole, else `AGENT_PICK`, for an app that registered with `push_version` 4 ([agent-choices.md](agent-choices.md)) | time-sensitive, sound |
 | Agent reports `done` or `error` | `AGENT_DONE`; `AGENT_DONE_ACT` for an app that registered with `push_version` 3 | passive |
 | Desktop notification (OSC 9 / 777) | `NOTICE` | active, sound |
@@ -902,7 +902,8 @@ is no setting, prompt, sound or haptic for them.
 - **Which notifications have them.** The category `AGENT_BLOCKED_ACT`
   (`AppDelegate.notificationCategories`), which Beacon 0.6.0 and later sends for a question whose
   push names its wait (`record` and `fp`). `AGENT_BLOCKED` has no actions, so a push that can't
-  name its wait shows no button that could only fail. Both actions ask for the unlocked phone
+  name its wait shows no button that could only fail. The same goes for a dialog of Qwen Code that Beacon knows to ask
+  for more than the push shows. Both actions ask for the unlocked phone
   (`.authenticationRequired`), since they type into a terminal; Interrupt is destructive. Neither
   opens the app.
 - **Show is the first action** of every category that has any (this one, Reply's and `AGENT_CHOICE`). It opens

@@ -624,6 +624,29 @@ async fn a_phone_that_wants_no_words_does_not_keep_a_request_waiting() {
     d.end().await;
 }
 
+/// Enter on Qwen Code's dialog allows it, and the push of one that Beacon let go doesn't show what. So it
+/// has no buttons. One that Beacon never saw keeps them.
+#[tokio::test]
+async fn the_push_of_a_request_that_was_let_go_has_no_enter() {
+    for (left, category) in [(false, "AGENT_BLOCKED_ACT"), (true, "AGENT_BLOCKED")] {
+        let d = Desk::new(if left { "left" } else { "unseen" }).await;
+        let (base, seen) = serve(vec![crate::net::testing::canned(200, r#"{"status":200}"#)]).await;
+        d.r.store().register(Device { push_version: 4, ..phone("a1b2c3d4", &base) }).unwrap();
+        if left {
+            d.r.agents.choices.leave(&d.r.servers[0].key(), "block:1", now());
+        }
+        d.reports("qwen", "blocked");
+        assert_eq!(requests(&seen, 1).await, 1);
+        let sent = bodies(&seen)[0].clone();
+        assert_eq!(gateway_problem(&sent, now() as i64), None);
+        assert_eq!((&sent["payload"]["aps"]["category"], &sent["payload"]["block_id"]), (&json!(category), &json!("block:1")));
+        for key in ["fp", "at"] {
+            assert_eq!(sent["payload"].get(key).is_some(), !left, "{left}: {key}");
+        }
+        d.end().await;
+    }
+}
+
 /// A question's push names the request for a phone that can answer it, and stays today's for
 /// every other phone and through an older gateway.
 #[tokio::test]
@@ -1097,6 +1120,14 @@ async fn qwen_codes_hook_waits_only_while_nobody_can_look() {
     let began = Instant::now();
     *d.rex.silent.lock().unwrap() = Some(("client.list", ""));
     assert!(said(&mut io).await.is_none() && began.elapsed() < Duration::from_secs(7));
+    // The dialog of one that was let go for what it is, is known.
+    let is_left = || d.r.agents.choices.is_left(&d.r.servers[0].key(), "block:1", "");
+    let mut io = d.hook("qwen-code", &shell("rm -rf ../x")).await;
+    assert!(said(&mut io).await.is_none() && !is_left());
+    d.reports("qwen", "blocked");
+    assert!(until(is_left).await);
+    d.reports("qwen", "working");
+    assert!(until(|| !is_left()).await);
     d.end().await;
 }
 

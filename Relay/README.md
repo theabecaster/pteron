@@ -6,7 +6,7 @@ which is what the iOS app looks for), watches every session, and sends a push wh
 
 | Event | Category | Interruption level |
 | --- | --- | --- |
-| An agent becomes `blocked` (OSC 7501: question, permission, sign-in) | `AGENT_BLOCKED_ACT`, or `AGENT_BLOCKED` when the push can't name the wait (step 7) | `time-sensitive`, sound |
+| An agent becomes `blocked` (OSC 7501: question, permission, sign-in) | `AGENT_BLOCKED_ACT`, or `AGENT_BLOCKED` when the push can't name the wait (step 7) or shows less than Enter would allow (step 13, Hooks) | `time-sensitive`, sound |
 | An agent reports `done` or `error` | `AGENT_DONE`, or `AGENT_DONE_ACT` when the push names the report for an app that can answer it (step 7) | `passive`, no sound |
 | A terminal raises a desktop notification (OSC 9 / OSC 777) | `NOTICE` | `active`, sound |
 
@@ -2070,7 +2070,7 @@ What a phone may do is read again when it answers, and right before each request
 |---|---|---|---|
 | Codex | `codex` | from Codex's own background service (`agents/codex.rs`), with `choices` alone | macOS, Linux |
 | Claude Code | `claude-code`, `claude` | a hook, with `hooks` | all |
-| Qwen Code | `qwen-code` | a hook, with `hooks`; only from a notification that shows the permission whole, and no changes of files | Linux |
+| Qwen Code | `qwen-code` | a hook, with `hooks`; only a command, and only from a notification that shows it whole | Linux |
 
 `helper_status` carries `agents` for the caller's phone: `allowed` (the names it was allowed),
 `answers` (step 12), `choices` (the `app` names whose requests the app on this phone can answer now) and `hooks`,
@@ -2213,8 +2213,12 @@ phone was told: no Rex app is connected but a phone's that isn't in front or, on
 desk that is known to be empty, no other client is attached to the session, and nobody at another desk
 holds the push. It looks again every 2 seconds, and lets go after 50 at most; then the dialog comes, and with it
 the usual push in the place of the first. The app in front lets go of it too, so the app can never answer, only
-Deny and Allow Once on the notification can. What has no `notice` (a risky or long command) and every change of a
-file is therefore not held at all: the dialog comes at once, with the usual push. In its `auto` mode, where a hook's yes doesn't count, and
+Deny and Allow Once on the notification can. What has no `notice` (a risky or long command) and every tool but
+`run_shell_command` is therefore not held at all, and neither is a command when no phone can get the notification with its
+buttons (it wants no names and words, for one): the dialog comes at once, with the usual push. For a request that Beacon
+let go for what it is, that push is `AGENT_BLOCKED`, without `record`, `fp` and `at`: Enter would allow it, and the push
+doesn't show what. Beacon ties that to the pane's first `blocked` report within 10 seconds and forgets it with the
+next report that says something else (`Choices::leave`). In its `auto` mode, where a hook's yes doesn't count, and
 for its questions, it is never held.
 
 Tried with Codex 0.180.0, Claude Code 2.1.358 and Qwen Code 0.33.1 on Linux with Rex 1.0.1. In those

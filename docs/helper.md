@@ -394,7 +394,7 @@ can be named for a word in it, such as `sudo`.
   no phone is allowed any more or Beacon is removed.
 - Qwen Code can be answered only from a notification that shows the whole request, with Deny and Allow Once. While
   nobody can be looking at the pane, it then shows its question up to 50 seconds later than without the entry. Longer
-  or risky commands, changes of files and its own questions are answered in the pane, where they show at once.
+  or risky commands, its other tools and its own questions are answered in the pane, where they show at once.
 
 Beacon keeps the texts in memory while the request is open, and logs none of them. How it works:
 `Relay/README.md`, step 13.
