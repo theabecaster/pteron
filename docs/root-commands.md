@@ -85,7 +85,8 @@ The app shows two lines to run at the computer and runs nothing itself. Both are
 them comes from a computer. `RootSetupTests` compares the line with the file.
 
 **For a release of the root program**: `Root/package.sh` writes `Root/dist/setup-<arch>.txt`. Put both hashes into
-`RootProgram.hashes` and the version into `RootProgram.version`. While `hashes` is empty no computer is offered the setup.
+`RootProgram.hashes` and the version of `Root/Cargo.toml` into `RootProgram.version`; it must not be older than `RootVersion.oldest`,
+or every command is refused as too old (`RootSetupTests`). While `hashes` is empty no computer is offered the setup.
 
 **Pairing** (`RootSetup`): one tap on Continue answers one commitment.
 

@@ -317,6 +317,19 @@ struct RootSetupTests {
         #expect(named.lines?.install == RootProgram.install(.arm, hash: "aa") && named.lines?.download == RootProgram.download(.arm))
     }
 
+    /// A program older than `RootVersion.oldest` is refused every command, so the one that the setup installs
+    /// must not be. `Root/Cargo.toml` says which one that is; without it in this tree, the download's name does.
+    @Test func theProgramThatIsInstalledIsNotTooOld() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let cargo = try? String(contentsOf: root.appendingPathComponent("Root/Cargo.toml"), encoding: .utf8)
+        let line = cargo.map { $0.split(separator: "\n").first { $0.hasPrefix("version = ") }.map(String.init) ?? "" }
+        let version = line.map { $0.split(separator: "\"").dropFirst().first.map(String.init) ?? "" } ?? RootProgram.version
+        #expect(version == RootProgram.version)
+        let parts = version.split(separator: ".").compactMap { UInt16($0) }
+        try #require(parts.count == 3, "\(version)")
+        #expect(RootVersion(major: parts[0], minor: parts[1], patch: parts[2]) >= RootVersion.oldest)
+    }
+
     /// Both programs are published together, and a hash is a whole one.
     @Test func thePublishedHashesAreWholeOrNone() {
         #expect(RootProgram.hashes.isEmpty || Set(RootProgram.hashes.keys) == Set(RootArch.allCases))
