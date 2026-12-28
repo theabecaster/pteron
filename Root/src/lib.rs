@@ -27,6 +27,9 @@ pub mod state;
 pub mod stored;
 #[cfg(test)]
 mod tests;
+// `tests/app.rs` is also part of the stand-in, where this library has its name.
+#[cfg(test)]
+extern crate self as pteron_root;
 
 /// The version of every message here. A reader refuses any other.
 pub const PROTOCOL: u8 = 1;

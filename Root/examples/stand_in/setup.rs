@@ -55,9 +55,10 @@ pub fn main(path: &str) {
     set(path);
     BEFORE.set(sudo_files()).unwrap();
     logs_in();
-    let all: [(&str, fn()); 19] = [
+    let all: [(&str, fn()); 21] = [
         ("the line that the person pastes installs and pairs", the_line),
         ("a file that isn't the right one is never started", wrong_file),
+        ("Ctrl-C while the line waits leaves nothing of it", line_stopped),
         ("refused, and nothing written", refused),
         ("removed twice, nothing is left", removed),
         ("what can't be removed is said, and never that approvals ended when they may not have", stuck),
@@ -69,6 +70,7 @@ pub fn main(path: &str) {
         ("an update keeps the pairing and a command that runs", update),
         ("a new phone ends the old one, and only once it is paired", new_phone),
         ("another account gets the socket and not the results", other_account),
+        ("remove ends approvals before anything else", remove_ends_approvals_first),
         ("remove ends a request that waits", remove_while_waiting),
         ("remove lets a command run to its end, and no second one beside it", remove_while_running),
         ("one setup at a time", one_setup),
@@ -330,10 +332,32 @@ fn wrong_file() {
     let mut terminal = paste(&line(&"0".repeat(64)));
     terminal.sees("assword");
     terminal.types(&format!("{PASSWORD}\n"));
-    let (_, seen) = terminal.end();
-    assert!(seen.contains("FAILED") && !seen.contains("iPhone"), "{seen}");
+    let (code, seen) = terminal.end();
+    assert!(code == 1 && seen.contains("FAILED") && !seen.contains("iPhone"), "{code}: {seen}");
     no_trace_of_the_line();
     nothing_is_left();
+}
+
+fn line_stopped() {
+    remove();
+    let mut phone = Phone::new("asker");
+    let mut terminal = paste(&line(&hash(program())));
+    terminal.sees("assword");
+    terminal.types(&format!("{PASSWORD}\n"));
+    let mut meeting = phone.meets();
+    let shown = phone.shows(&mut meeting);
+    meeting.say(&shown.confirm);
+    terminal.sees("shows: ");
+    assert!(std::fs::read_dir("/root").unwrap().flatten().any(|f| f.file_name().to_string_lossy().starts_with("pteron.")));
+    terminal.types("\x03");
+    let (code, seen) = terminal.end();
+    assert_ne!(code, 0, "{seen}");
+    // Where sudo runs the line in the terminal itself, the shell above it can end first.
+    wait_for("the line's end", || !Command::new("pgrep").args(["-f", "/root/pteron.XXXXXX"]).output().unwrap().status.success());
+    no_trace_of_the_line();
+    unpaired(&phone);
+    finish(pairs(uid()), &mut phone);
+    still_works(&phone);
 }
 
 fn refused() {
@@ -423,17 +447,25 @@ fn removed() {
     assert!(about.status.code() == Some(124) && !String::from_utf8_lossy(&about.stderr).contains("Nothing"), "{about:?}");
 }
 
+fn mounts(program: &str, words: &[&str]) {
+    assert!(Command::new(program).args(words).status().unwrap().success(), "{program} {words:?}");
+}
+
 /// A mount on a file keeps it from being removed.
 fn stuck() {
     drop(fresh());
-    let mounts = |program: &str, words: &[&str]| assert!(Command::new(program).args(words).status().unwrap().success());
     let stuck = |paths: &[&str], state: &str| {
         for path in paths { mounts("mount", &["--bind", path, path]) }
         let end = remove_output();
         for path in paths { mounts("umount", &[*path]) }
         let said = String::from_utf8_lossy(&end.stderr);
         assert!(!end.status.success() && said.contains("Can't remove") && said.contains(state), "{end:?}");
+        // "Run this again" is true: what was run is there, and does the rest.
+        assert!(said.contains("Run this again to remove the rest.") && Path::new(INSTALLED).exists());
     };
+    stuck(&[PAIRING], "Approvals may still work.");
+    remove();
+    drop(fresh());
     stuck(&[PAIRING, INSTALLED], "Approvals may still work.");
     stuck(&[INSTALLED], "Nothing can be asked any more.");
     remove();
@@ -641,11 +673,23 @@ fn other_account() {
     call.end();
     let groups = make_administrator("other");
     let mut other = Phone::new("other");
+    // Stopped between the pairing and the socket: it is still asker's, and nobody gets in.
+    let unit = "/etc/systemd/system/pteron-root.socket";
+    mounts("mount", &["--bind", unit, unit]);
+    let mut terminal = pairs(ids("other").0);
+    let mut meeting = other.meets();
+    let shown = other.shows(&mut meeting);
+    finish_shown(&mut terminal, &other, &mut meeting, &shown);
+    let (code, seen) = terminal.end();
+    mounts("umount", &[unit]);
+    assert!(code == 1 && seen.contains("Run this again: sudo"), "{seen}");
+    assert_eq!(std::fs::metadata("/run/pteron-root.sock").unwrap().uid(), uid());
+    not_run_again(&self::call(&phone, "x").end(), "Another account of this computer is paired");
+    // Run again, it is right.
     finish(pairs(ids("other").0), &mut other);
     let found = std::fs::metadata("/run/pteron-root.sock").unwrap();
     assert_eq!((found.uid(), found.mode() & 0o777), (ids("other").0, 0o600));
     not_known(&result(&other, number), "There is no request");
-    assert!(!Path::new(&format!("{STATE}/result-{number}")).exists());
     still_works(&other);
     not_run_again(&self::call(&phone, "x").end(), "Another account of this computer is paired");
     std::fs::write("/etc/group", groups).unwrap();
@@ -654,6 +698,42 @@ fn other_account() {
 /// Refused, in a test where something else ran before.
 fn not_run_again(end: &crate::phone::End, why: &str) {
     assert!(end.code == 125 && end.err.contains(why) && end.out.is_empty(), "{end:?} instead of {why:?}");
+}
+
+/// Holds `remove` at its first call of systemctl, right after its first step, while a request
+/// waits. The signed approval of that request has to be worth nothing by then.
+fn remove_ends_approvals_first() {
+    let phone = fresh();
+    let mut call = waiting(&phone, "x");
+    let request = call.read();
+    let (systemctl, real, held) = ("/usr/bin/systemctl", "/usr/bin/zz-systemctl", "/usr/bin/zz-held");
+    std::fs::copy(systemctl, real).unwrap();
+    let script = format!("#!/bin/sh\nif [ \"$1\" = disable ]; then touch /run/zz-here; while [ -e /run/zz-hold ]; do sleep 0.1; done; fi\nexec {real} \"$@\"\n");
+    std::fs::write(held, script).unwrap();
+    std::fs::set_permissions(held, Permissions::from_mode(0o755)).unwrap();
+    std::fs::write("/run/zz-hold", "").unwrap();
+    mounts("mount", &["--bind", held, systemctl]);
+    let before = starts();
+    let test = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let removing = std::thread::spawn(remove_output);
+        wait_for("the second step of remove", || Path::new("/run/zz-here").exists());
+        call.send(&phone.approval(&request));
+        let word = call.word(&request);
+        std::fs::remove_file("/run/zz-hold").unwrap();
+        (word, removing.join().unwrap())
+    }));
+    let _ = std::fs::remove_file("/run/zz-hold");
+    mounts("umount", &[systemctl]);
+    for file in [real, held, "/run/zz-here"] {
+        std::fs::remove_file(file).unwrap();
+    }
+    let (word, removed) = test.unwrap();
+    assert_eq!(word, Some(Word::NotRun));
+    assert!(removed.status.success(), "{removed:?}");
+    let end = call.end();
+    assert!(end.code == 125 && end.err.contains("Nothing was run."), "{end:?}");
+    assert_eq!(starts(), before);
+    nothing_is_left();
 }
 
 fn remove_while_waiting() {
@@ -693,15 +773,55 @@ fn one_setup() {
     still_works(&phone);
 }
 
+/// What is on the disk of everything that `install` makes.
+fn on_disk() -> Vec<Option<u64>> {
+    let more = [SUDO, "/etc/systemd/system/sockets.target.wants/pteron-root.socket", "/run/pteron-root.sock"];
+    let size = |path: &str| {
+        let found = Path::new(path).symlink_metadata().ok()?;
+        Some(if found.is_file() { found.len() } else { 0 })
+    };
+    OURS.iter().map(|(path, _)| *path).chain(more).flat_map(|path| [size(path), size(&format!("{path}.new"))]).collect()
+}
+
+/// Starts `install`, and kills it when it has changed the disk this many times. It is looked at
+/// after every system call, so no step is missed, however fast the computer is.
+fn killed_after(changes: usize) {
+    let mut command = root_command(program(), "install", uid());
+    // SAFETY: a system call between fork and exec. It stops at the exec, for the loop below.
+    unsafe {
+        command.pre_exec(|| match libc::ptrace(libc::PTRACE_TRACEME, 0, 0, 0) {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        });
+    }
+    let terminal = Terminal::run(command, false);
+    let pid = terminal.child.id() as i32;
+    let (mut last, mut left) = (on_disk(), changes);
+    while left > 0 {
+        let mut status = 0;
+        // SAFETY: this program's own child, which stands still, and a number valid for writing.
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        assert!(libc::WIFSTOPPED(status), "it ended with {left} of {changes} changes to come");
+        let now = on_disk();
+        if now != last {
+            (last, left) = (now, left - 1);
+        }
+        if left > 0 {
+            let signal = Some(libc::WSTOPSIG(status)).filter(|signal| *signal != libc::SIGTRAP).unwrap_or(0);
+            // SAFETY: as above. It goes on to its next system call.
+            assert_eq!(unsafe { libc::ptrace(libc::PTRACE_SYSCALL, pid, 0, signal as libc::c_long) }, 0);
+        }
+    }
+    drop(terminal);
+}
+
 fn killed_anywhere() {
     let settled = || wait_for("systemctl to end", || !Command::new("pgrep").args(["-x", "systemctl"]).output().unwrap().status.success());
-    let (mut unfinished, all) = (0, 40);
-    for step in 0..all {
+    let mut changes = 0;
+    loop {
         remove();
         let phone = Phone::new("asker");
-        let terminal = installs();
-        std::thread::sleep(Duration::from_millis(step * step / 2));
-        drop(terminal);
+        killed_after(changes);
         settled();
         // Each file is whole or isn't there.
         for (path, whole) in [(INSTALLED, std::fs::read(program()).unwrap()), ("/opt/pteron-root/apt.conf", pteron_root::program::SETTINGS_TEXT.into())] {
@@ -712,17 +832,23 @@ fn killed_anywhere() {
             let end = call(&phone, "x").end();
             not_run(&end, "Nothing was asked or run.");
         }
-        unfinished += usize::from(!Path::new("/run/pteron-root.sock").exists());
-        if step % 8 == 0 {
+        let listens = Path::new("/run/pteron-root.sock").exists();
+        if listens || changes % 5 == 0 {
             let mut phone = Phone::new("asker");
             finish(installs(), &mut phone);
             all_is_right();
             still_works(&phone);
             let _ = std::fs::remove_file(crate::probe::COUNT);
         }
+        // The socket is the last that `install` makes before it pairs.
+        if listens {
+            break;
+        }
+        changes += 1;
     }
-    println!("       {unfinished} of {all} before the socket was there");
-    assert!(unfinished > 3 && unfinished < all as usize, "the moments are badly chosen");
+    println!("       killed after each of {changes} changes");
+    // Everything but the pairing, and the four files once more under their first names.
+    assert!(changes >= OURS.len() - 1 + 4, "only {changes}");
 }
 
 fn full_disk() {

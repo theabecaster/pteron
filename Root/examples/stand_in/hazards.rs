@@ -2,9 +2,10 @@
 //! prepared by `machine/prepare.sh`.
 
 use crate::phone::{group, ids, Call, End, Phone, PAIRING, SUDO};
-use crate::probe::COUNT;
+use crate::app::Write as _;
+use crate::probe::{COUNT, READ, STEP};
 use pteron_root::format::{Request, Word};
-use pteron_root::frame::{frame, Frames, FromRoot, ToRoot, Tail};
+use pteron_root::frame::{frame, Frames, FromRoot, Outbox, Tail, ToRoot};
 use pteron_root::phone::FromPhone;
 use std::io::{Read, Write};
 use std::os::unix::fs::{chown, symlink, PermissionsExt};
@@ -885,9 +886,20 @@ fn unread_output() {
     assert!(kept.out.contains(&format!("{} bytes of output are missing here", 20 * 1024 * 1024 - Tail::MOST)));
     let end = call.end();
     assert!(end.out.contains("bytes of output are missing here"), "no gap in {} bytes", end.out.len());
-    // Somebody who reads gets all of it.
-    let end = waiting(&phone, "flood-20").approve();
-    assert_eq!((end.code, end.out.len()), (0, 20 * 1024 * 1024));
+    // Somebody who reads gets all of it, here four times what the program holds back at most. The
+    // command goes on only when a part was read, so it doesn't matter how fast the computer is.
+    let _ = std::fs::remove_file(READ);
+    let steps = 4 * Outbox::MOST as u64 / STEP;
+    let mut call = waiting(&phone, &format!("steps-{steps}"));
+    call.start();
+    for step in 0..steps {
+        let mut part = vec![0; STEP as usize];
+        call.child.stdout.as_mut().unwrap().read_exact(&mut part).unwrap();
+        assert!(part.starts_with(format!("{:0>1023}\n", step * STEP).as_bytes()), "step {step}");
+        std::fs::write(READ, (step + 1).to_string()).unwrap();
+    }
+    let end = call.end();
+    assert!(end.code == 0 && end.out.is_empty(), "{end:?}");
 }
 
 fn full_disk() {

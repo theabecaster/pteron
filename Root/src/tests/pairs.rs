@@ -1,5 +1,6 @@
 //! One run of the pairing at the computer, against a phone with software keys.
 
+use super::app::{Read, Write};
 use super::*;
 use crate::attempt::Attempt;
 use crate::format::Account;

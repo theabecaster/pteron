@@ -1,5 +1,6 @@
 //! Sealing against RFC 9180's own vectors and against CryptoKit.
 
+use super::app::{Read, Write};
 use super::*;
 use crate::approve::{approve, signed_bytes};
 use crate::format::{Asked, Bad, Reader, Word};

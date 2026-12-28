@@ -24,6 +24,9 @@ extern "C" fn look() {
 static LOOK: extern "C" fn() = look;
 
 pub const COUNT: &str = "/run/probe-count";
+/// For `steps`: how many of its parts were read, and how long one is.
+pub const READ: &str = "/run/probe-read";
+pub const STEP: u64 = 128 * 1024;
 
 pub fn main(words: &[String]) {
     // Each start leaves a line, so that one too many is seen.
@@ -55,6 +58,21 @@ pub fn main(words: &[String]) {
                 out.write_all(format!("{i:0>1023}\n").as_bytes()).unwrap();
             }
             std::fs::write("/run/probe-ended", "").unwrap();
+        }
+        "steps" => {
+            // Goes on only when the last part was read (`READ` says how many).
+            for step in 0..number {
+                for i in 0..STEP / 1024 {
+                    println!("{:0>1023}", step * STEP + i);
+                }
+                let read = || std::fs::read_to_string(READ).ok()?.parse().ok();
+                let mut left = 6000;
+                while read().unwrap_or(0) <= step {
+                    left -= 1;
+                    assert!(left > 0, "nobody reads");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
         }
         "left" => {
             Command::new("/usr/bin/setsid").args(["/usr/bin/sleep", &number.to_string()]).spawn().unwrap();

@@ -90,7 +90,6 @@ fn install() -> Result<(), String> {
         symlink(PROGRAM, LINK).map_err(|e| halfway(format!("Can't write {LINK}: {e}.")))?;
     }
     label(LINK).map_err(halfway)?;
-    put(SERVICE_UNIT, SERVICE_TEXT.as_bytes(), 0o644).map_err(halfway)?;
     listen_for(paired.as_ref().map_or(account.uid, |pairing| pairing.account.uid)).map_err(halfway)?;
     let version = env!("CARGO_PKG_VERSION");
     journal(&format!("version {version} was installed by {}", account.name));
@@ -116,17 +115,11 @@ fn pair() -> Result<(), String> {
 
 fn pair_now(account: &Administrator, terminal: &mut File) -> Result<(), String> {
     let mut pairing = pair::run(account, terminal)?;
-    let before = paired().map(|pairing| pairing.account.uid);
     pairing.store()?;
     journal(&format!("an iPhone was paired for {}", account.name));
-    // The socket and the results belong to the paired account. The program checks the account
-    // itself, so nobody gets in if this stops halfway.
-    let theirs = if before == Some(account.uid) {
-        Ok(())
-    } else {
-        let forgotten = State::open(Path::new(STATE), 0).and_then(|state| state.forget_results());
-        listen_for(account.uid).and(forgotten.map_err(|e| format!("Can't remove the results of the other account: {e}.")))
-    };
+    // Always, since an earlier try may have stopped right here. The program checks the account
+    // itself, so nobody gets in as long as the socket is still another one's.
+    let theirs = listen_for(account.uid);
     tell("Paired with your iPhone.");
     pairing.say_so();
     theirs.map_err(|why| format!("{why} Run this again: {AGAIN}"))
@@ -140,17 +133,7 @@ fn remove() -> Result<(), String> {
         Err(_) => None,
     };
     let mut left = Vec::new();
-    let mut take = |path: &str| {
-        let gone = match std::fs::symlink_metadata(path) {
-            Ok(found) if found.is_dir() => std::fs::remove_dir_all(path),
-            Ok(_) => std::fs::remove_file(path),
-            Err(e) => Err(e),
-        };
-        match gone {
-            Err(e) if e.kind() != ErrorKind::NotFound => left.push(format!("Can't remove {path}: {e}.")),
-            _ => {}
-        }
-    };
+    let mut take = |path: &str| take(path, &mut left);
     take(PAIRING);
     // Each of these fails when it was done before.
     let _ = systemctl(&["disable", "--now", "pteron-root.socket"]);
@@ -189,22 +172,46 @@ fn remove() -> Result<(), String> {
             Err(_) => take(STATE),
         }
     }
-    take(FOLDER);
     if let Err(why) = systemctl(&["daemon-reload"]) {
         left.push(why);
     }
-    journal("removed");
+    // This program itself, last: as long as something is left it has to be there to run again.
+    if left.is_empty() {
+        self::take(FOLDER, &mut left);
+    }
     if runs {
         tell(&format!("An approved command still runs, and goes on to its end. {STATE} stays until the computer restarts."));
     }
     if !left.is_empty() {
-        // Either one missing is enough. With both still there it isn't known.
-        let gone = |path: &str| std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound);
-        let state = if gone(PAIRING) || gone(PROGRAM) { "Nothing can be asked any more." } else { "Approvals may still work." };
+        // Without the pairing nothing can be approved, whatever else is left.
+        let ended = std::fs::symlink_metadata(PAIRING).is_err_and(|e| e.kind() == ErrorKind::NotFound);
+        let state = if ended { "Nothing can be asked any more." } else { "Approvals may still work." };
         return Err(format!("{}\n{state} Run this again to remove the rest.", left.join("\n")));
     }
+    journal("removed");
     tell("Root commands are removed from this computer.");
     Ok(())
+}
+
+/// Removes a file or a folder, and waits until the disk has it: after a power failure an old
+/// pairing must not be back.
+fn take(path: &str, left: &mut Vec<String>) {
+    let gone = match std::fs::symlink_metadata(path) {
+        Ok(found) if found.is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+        // Also then the folder is written: an earlier try may have got only this far.
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    };
+    match gone.and_then(|()| sync_folder(path)) {
+        Err(e) if e.kind() != ErrorKind::NotFound => left.push(format!("Can't remove {path}: {e}.")),
+        _ => {}
+    }
+}
+
+/// Writes to the disk which names the folder of this file has.
+fn sync_folder(path: &str) -> io::Result<()> {
+    Path::new(path).parent().map_or(Ok(()), |folder| File::open(folder)?.sync_all())
 }
 
 /// The account that runs this, by its uid: the setup line names it, or sudo does.
@@ -270,8 +277,8 @@ pub fn put(path: &str, bytes: &[u8], mode: u32) -> Result<(), String> {
     let done = write().map_err(failed).and_then(|()| label(&new)).and_then(|()| std::fs::rename(&new, path).map_err(failed));
     if done.is_err() {
         let _ = std::fs::remove_file(&new);
-    } else if let Some(folder) = Path::new(path).parent() {
-        let _ = File::open(folder).and_then(|folder| folder.sync_all());
+    } else {
+        let _ = sync_folder(path);
     }
     done
 }
@@ -284,8 +291,9 @@ fn label(path: &str) -> Result<(), String> {
     run("/usr/sbin/restorecon", &[path]).map(|_| ())
 }
 
-/// Lets this account reach the socket, and nobody else.
+/// Writes the units, and lets this account reach the socket and nobody else.
 fn listen_for(uid: u32) -> Result<(), String> {
+    put(SERVICE_UNIT, SERVICE_TEXT.as_bytes(), 0o644)?;
     put(SOCKET_UNIT, SOCKET_TEXT.replace("=ACCOUNT\n", &format!("={uid}\n")).as_bytes(), 0o644)?;
     systemctl(&["daemon-reload"])?;
     systemctl(&["enable", "pteron-root.socket"])?;

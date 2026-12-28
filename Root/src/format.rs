@@ -81,26 +81,6 @@ impl Request {
         Ok(w)
     }
 
-    pub fn decode(bytes: &[u8]) -> Result<Request, Bad> {
-        if bytes.len() > MAX_REQUEST {
-            return Err(Bad::TooLarge);
-        }
-        let mut r = Reader(bytes);
-        r.version()?;
-        let request = Request {
-            program_version: [r.u16()?, r.u16()?, r.u16()?],
-            surroundings: r.u16()?,
-            computer: r.array()?,
-            account: Account { uid: r.u32()?, name: r.text()? },
-            id: r.array()?,
-            file: r.text()?,
-            arguments: (0..r.u16()?).map(|_| r.text()).collect::<Result<_, _>>()?,
-        };
-        r.end()?;
-        request.check()?;
-        Ok(request)
-    }
-
     pub fn identity(&self) -> Result<Identity, Bad> {
         Ok(Identity(hash("pteron-root-request-v1\n", &[&self.encode()?])))
     }
@@ -143,15 +123,6 @@ impl Asked {
         }
         Ok([self.seconds.to_be_bytes().as_slice(), &self.request.encode()?].concat())
     }
-
-    pub fn decode(bytes: &[u8]) -> Result<Asked, Bad> {
-        let mut r = Reader(bytes);
-        let seconds = r.u16()?;
-        if seconds > SECONDS {
-            return Err(Bad::Unknown);
-        }
-        Ok(Asked { seconds, request: Request::decode(r.0)? })
-    }
 }
 
 /// What the computer says after a signature arrived.
@@ -172,19 +143,6 @@ impl Word {
             Word::Paired => 3,
         };
         [PROTOCOL, word]
-    }
-
-    pub fn decode(bytes: &[u8]) -> Result<Word, Bad> {
-        let mut r = Reader(bytes);
-        r.version()?;
-        let word = match r.u8()? {
-            1 => Word::Started,
-            2 => Word::NotRun,
-            3 => Word::Paired,
-            _ => return Err(Bad::Unknown),
-        };
-        r.end()?;
-        Ok(word)
     }
 }
 
@@ -211,10 +169,6 @@ impl<'a> Reader<'a> {
 
     pub fn u8(&mut self) -> Result<u8, Bad> {
         Ok(self.array::<1>()?[0])
-    }
-
-    pub fn u16(&mut self) -> Result<u16, Bad> {
-        Ok(u16::from_be_bytes(self.array()?))
     }
 
     pub fn u32(&mut self) -> Result<u32, Bad> {

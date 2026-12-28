@@ -1,6 +1,7 @@
 //! The phone and Beacon. The phone's side is written from `08-wire.md` and doesn't use what the
 //! root program seals with.
 
+use crate::app::{Read as _, Write as _};
 use hpke::{Deserializable, Kem as _, OpModeR, Serializable};
 use pteron_root::format::{Account, Asked, Request, Word};
 use pteron_root::frame::{frame, Frames};

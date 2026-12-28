@@ -1,3 +1,4 @@
+pub mod app;
 mod commands;
 mod fuzz;
 mod messages;

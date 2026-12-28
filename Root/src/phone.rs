@@ -3,7 +3,6 @@
 
 use crate::format::{Bad, Identity, Reader};
 use crate::pairing::Reply;
-use crate::PROTOCOL;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FromPhone {
@@ -24,36 +23,6 @@ pub enum FromPhone {
 }
 
 impl FromPhone {
-    pub fn encode(&self) -> Vec<u8> {
-        let mut w = vec![PROTOCOL];
-        match self {
-            FromPhone::Ask(question) => {
-                w.push(1);
-                w.extend(question);
-            }
-            FromPhone::Approve { about, signature } => {
-                w.push(2);
-                w.extend(about.0);
-                w.extend(signature);
-            }
-            FromPhone::Deny(about) => {
-                w.push(3);
-                w.extend(about.0);
-            }
-            FromPhone::Pair => w.push(4),
-            FromPhone::Reply(reply) => {
-                w.push(5);
-                w.extend(reply.encode());
-            }
-            FromPhone::Confirm(signature) => {
-                w.push(6);
-                w.extend(signature);
-            }
-            FromPhone::IsPaired => w.push(7),
-        }
-        w
-    }
-
     pub fn decode(bytes: &[u8]) -> Result<FromPhone, Bad> {
         let mut r = Reader(bytes);
         r.version()?;

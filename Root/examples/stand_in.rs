@@ -13,6 +13,9 @@
 //! and does what the package's name says.
 
 #[cfg(target_os = "linux")]
+#[path = "../src/tests/app.rs"]
+mod app;
+#[cfg(target_os = "linux")]
 #[path = "stand_in/phone.rs"]
 mod phone;
 #[cfg(target_os = "linux")]

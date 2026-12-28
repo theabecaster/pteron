@@ -90,17 +90,6 @@ impl State {
         Ok(None)
     }
 
-    /// Removes all results. For a new account, whose they are not. A request that runs goes on.
-    pub fn forget_results(&self) -> io::Result<()> {
-        for entry in std::fs::read_dir(&self.0)? {
-            let entry = entry?;
-            if entry.file_name().to_str().is_some_and(|name| name.starts_with("result-")) {
-                std::fs::remove_file(entry.path())?;
-            }
-        }
-        Ok(())
-    }
-
     fn path(&self, number: u32) -> PathBuf {
         self.0.join(format!("result-{number}"))
     }

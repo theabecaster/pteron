@@ -100,18 +100,13 @@ impl Done {
         Ok(())
     }
 
-    /// Answers the phone until it has heard of it, and a little longer in case it missed that.
+    /// Answers the phone until it has heard of it.
     pub fn say_so(mut self) {
-        let mut until = now() + Duration::from_secs(60);
-        let mut heard = false;
-        while now() < until && self.phone.carry(&mut self.attempt) {
-            if self.phone.answered && !heard {
-                heard = true;
-                until = now() + Duration::from_secs(5);
-            }
+        let until = now() + Duration::from_secs(60);
+        while !self.phone.answered && now() < until && self.phone.carry(&mut self.attempt) {
             self.phone.wait(None);
         }
-        if !heard {
+        if !self.phone.answered {
             tell(&format!("If the iPhone doesn't show that it is paired, run this again: {AGAIN}"));
         }
     }

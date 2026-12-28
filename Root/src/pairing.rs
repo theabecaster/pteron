@@ -12,7 +12,7 @@
 //! it sees the computer's. So nobody in between can choose values that make two different
 //! exchanges show the same digits: one try succeeds with a chance of 1 in 100 million.
 
-use crate::format::{is_visible, put, Account, Bad, Reader, MAX_NAME};
+use crate::format::{put, Account, Bad, Reader};
 use crate::{approve::verify, hash, PROTOCOL};
 use ring::rand::{SecureRandom, SystemRandom};
 
@@ -59,24 +59,6 @@ impl Offer {
         w.extend(self.key.0);
         w.extend(self.random);
         w
-    }
-
-    pub fn decode(bytes: &[u8]) -> Result<Offer, Bad> {
-        let mut r = Reader(bytes);
-        r.version()?;
-        let offer = Offer {
-            computer: r.array()?,
-            computer_name: r.text()?,
-            account: Account { uid: r.u32()?, name: r.text()? },
-            key: PublicKey::read(&mut r)?,
-            random: r.array()?,
-        };
-        r.end()?;
-        if is_visible(&offer.computer_name, MAX_NAME) && is_visible(&offer.account.name, MAX_NAME) {
-            Ok(offer)
-        } else {
-            Err(Bad::Text)
-        }
     }
 
     /// What the computer sends first. The offer's random number keeps it from being guessed.

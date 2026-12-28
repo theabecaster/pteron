@@ -2,6 +2,7 @@
 //! failure can be repeated. None may panic, and what one accepts must be the only way to write
 //! that message: else two different texts could have one meaning, or one identity two texts.
 
+use super::app::{Read, Write};
 use super::*;
 use crate::format::{Asked, Bad, Word};
 use crate::frame::{frame, Ending, Frames, FromRoot, ToRoot};
