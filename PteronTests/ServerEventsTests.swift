@@ -59,7 +59,7 @@ final class ServerEventsTests: XCTestCase {
 
         init(revision: Int?, serverRevision: Int? = nil, creators: FakeRexServer.Reply? = nil) async throws {
             fake = try FakeRexServer(revision: revision, serverRevision: serverRevision ?? revision)
-            let address = await fake.start()
+            let address = try await fake.start()
             let name = "ServerEventsTests-\(UUID().uuidString)"
             let d = UserDefaults(suiteName: name)!
             d.removePersistentDomain(forName: name)

@@ -83,7 +83,7 @@ final class PanesServerTests: XCTestCase {
 
         init(revision: Int? = 18) async throws {
             fake = try FakeRexServer(revision: revision, serverRevision: revision)
-            let address = await fake.start()
+            let address = try await fake.start()
             let name = "PanesServerTests-\(UUID().uuidString)"
             let d = UserDefaults(suiteName: name)!
             d.removePersistentDomain(forName: name)

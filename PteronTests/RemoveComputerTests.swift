@@ -13,7 +13,7 @@ final class RemoveComputerTests: XCTestCase {
 
     override func setUp() async throws {
         fake = try FakeRexServer(revision: 24, serverRevision: 24)
-        address = await fake.start()
+        address = try await fake.start()
         for (method, reply) in [("program_status", ["records": [JSONObject]()]), ("title", ["title": "zsh"]),
                                 ("process", ["foreground": ["name": "zsh"] as JSONObject])] as [(String, JSONObject)] {
             fake.reply("\(ServerEventsTests.terminal).\(method)", reply)

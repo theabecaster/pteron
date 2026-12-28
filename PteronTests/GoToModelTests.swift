@@ -1064,7 +1064,7 @@ final class GoToModelTests: XCTestCase {
 
         init(revision: Int?, keymap: FakeRexServer.Reply, lock: AppLock? = nil) async throws {
             fake = try FakeRexServer(revision: revision, serverRevision: revision)
-            let address = await fake.start()
+            let address = try await fake.start()
             let name = "GoToRig-\(UUID().uuidString)"
             let d = UserDefaults(suiteName: name)!
             d.removePersistentDomain(forName: name)
