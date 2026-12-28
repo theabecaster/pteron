@@ -105,6 +105,17 @@ jobs:
         run: swift test --package-path Packages/RexKit
       - name: RexGlance tests
         run: swift test --package-path Packages/RexGlance
+      # The SSH library is upstream's with our patches and nothing else, and passes upstream's
+      # tests. Then our side of it, in this process and against a real sshd on 127.0.0.1.
+      # `--force-resolved-versions`: the packages from the commits in Package.resolved, or none.
+      - name: SSH library
+        run: |
+          scripts/check-nio-ssh.sh
+          swift test --package-path Packages/NIOSSH --force-resolved-versions
+      - name: RexSSH tests
+        run: |
+          swift test --package-path Packages/RexSSH --force-resolved-versions
+          scripts/ssh-check.sh
       # The TestFlight script against a stand-in for App Store Connect: it needs zsh and node only,
       # which this image has.
       - name: TestFlight script's tests
