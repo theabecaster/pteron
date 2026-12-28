@@ -14,7 +14,17 @@ final class TestSSHServer: @unchecked Sendable {
         /// A server on 127.0.0.1, as Rex's socket would be.
         case port(Int)
         /// Called with everything received so far, until it returns something, which is sent.
-        case script(@Sendable (Data) -> Data?)
+        /// Then comes `then`.
+        case script(@Sendable (Data) -> Data?, then: Then = .nothing)
+    }
+
+    enum Then: Sendable {
+        case nothing
+        /// Reads no more of the channel: its window fills.
+        case readsNoMore
+        /// Says that nothing more comes, and then nothing at all, not even that the channel is
+        /// closed when the client closes it.
+        case endsItsSide
     }
 
     struct Offer: Equatable {
@@ -94,6 +104,21 @@ final class TestSSHServer: @unchecked Sendable {
         dropAll()
     }
 
+    /// Opens a channel to the client on its newest connection. Nobody asked for it.
+    func openChannelToClient() async throws {
+        let connection = lock.withLock { connections.last! }
+        try await connection.eventLoop.flatSubmit {
+            let opened = connection.eventLoop.makePromise(of: (any Channel).self)
+            do {
+                try connection.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
+                    .createChannel(opened, channelType: .directStreamLocal(socketPath: "/x")) { child, _ in child.eventLoop.makeSucceededVoidFuture() }
+            } catch {
+                opened.fail(error)
+            }
+            return opened.futureResult.map { _ in }
+        }.get()
+    }
+
     private struct NoSuchSocket: Error {}
 
     private func open(_ child: any Channel, _ type: SSHChannelType) -> EventLoopFuture<Void> {
@@ -102,9 +127,9 @@ final class TestSSHServer: @unchecked Sendable {
         }
         lock.withLock { _opened.append(path) }
         switch socket {
-        case .script(let script):
-            return child.eventLoop.makeCompletedFuture {
-                try child.pipeline.syncOperations.addHandlers([SSHBytes(), Script(script)])
+        case .script(let script, let then):
+            return child.setOption(.autoRead, value: false).flatMapThrowing {
+                try child.pipeline.syncOperations.addHandlers([SSHBytes(), Script(script, then: then)])
             }
         case .port(let port):
             return ClientBootstrap(group: child.eventLoop)
@@ -183,15 +208,31 @@ private final class Script: ChannelInboundHandler {
     typealias InboundIn = ByteBuffer
     typealias OutboundOut = ByteBuffer
     private let script: @Sendable (Data) -> Data?
+    private let then: TestSSHServer.Then
     private var got = Data()
     private var answered = false
-    init(_ script: @escaping @Sendable (Data) -> Data?) { self.script = script }
+    init(_ script: @escaping @Sendable (Data) -> Data?, then: TestSSHServer.Then) {
+        self.script = script
+        self.then = then
+    }
+
+    func channelActive(context: ChannelHandlerContext) {
+        context.fireChannelActive()
+        context.read()
+    }
+
+    func channelReadComplete(context: ChannelHandlerContext) {
+        if !answered || then == .nothing { context.read() }
+    }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         got.append(contentsOf: unwrapInboundIn(data).readableBytesView)
         guard !answered, let out = script(got) else { return }
         answered = true
         context.writeAndFlush(wrapOutboundOut(ByteBuffer(bytes: out)), promise: nil)
+        guard then == .endsItsSide else { return }
+        context.close(mode: .output, promise: nil)
+        context.channel.parent?.setOption(.autoRead, value: false).whenFailure { _ in }
     }
 }
 

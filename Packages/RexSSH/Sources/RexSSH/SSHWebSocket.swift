@@ -23,6 +23,8 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
     /// How long a close waits for the other side's before the channel is dropped.
     private static let closeLimit = TimeAmount.milliseconds(1500)
 
+    private typealias SendDone = @Sendable ((any Error)?) -> Void
+
     private struct Shared {
         var state = URLSessionTask.State.suspended
         var response: HTTPURLResponse?
@@ -56,7 +58,7 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
     private var channel: (any Channel)?
     /// How much more the answer to the upgrade may have, in bytes. Nil once it is there.
     private var answerLeft: Int? = 64 * 1024
-    private var unsent: [(WebSocketOpcode, ByteBuffer, EventLoopPromise<Void>?)] = []
+    private var unsent: [(WebSocketOpcode, ByteBuffer, SendDone?)] = []
     private var inbox = CircularBuffer<Message>()
     private var inboxBytes = 0
     private var receivers = CircularBuffer<@Sendable (Result<Message, any Error>) -> Void>()
@@ -109,18 +111,11 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
         @unknown default: return completionHandler(SSHFailure.protocolBroken("message kind"))
         }
         loop.execute {
-            let sent = self.loop.makePromise(of: Void.self)
-            sent.futureResult.whenComplete { result in
-                switch result {
-                case .success: completionHandler(nil)
-                case .failure(let e): completionHandler(SSHFailure.from(e))
-                }
-            }
             switch self.phase {
-            case .idle, .opening: self.unsent.append((opcode, bytes, sent))
-            case .open(let c): self.write(opcode, bytes, on: c, sent)
-            case .closing: sent.fail(SSHFailure.closed)
-            case .ended(let e): sent.fail(e)
+            case .idle, .opening: self.unsent.append((opcode, bytes, completionHandler))
+            case .open(let c): self.write(opcode, bytes, on: c, completionHandler)
+            case .closing: completionHandler(SSHFailure.closed)
+            case .ended(let e): completionHandler(e)
             }
         }
     }
@@ -255,10 +250,18 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
         phase = .open(channel)
         let waiting = unsent
         unsent = []
-        for (opcode, bytes, sent) in waiting { write(opcode, bytes, on: channel, sent) }
+        for (opcode, bytes, done) in waiting { write(opcode, bytes, on: channel, done) }
     }
 
-    private func write(_ opcode: WebSocketOpcode, _ bytes: ByteBuffer, on channel: any Channel, _ sent: EventLoopPromise<Void>?) {
+    private func write(_ opcode: WebSocketOpcode, _ bytes: ByteBuffer, on channel: any Channel, _ done: SendDone?) {
+        var sent: EventLoopPromise<Void>?
+        if let done {
+            sent = loop.makePromise(of: Void.self)
+            // Once the channel has it, no error says how much of it the computer got.
+            sent?.futureResult.whenComplete { result in
+                if case .failure(let e) = result { done(SendFateUnknown(SSHFailure.from(e))) } else { done(nil) }
+            }
+        }
         // A client masks every frame (RFC 6455 §5.3).
         channel.writeAndFlush(WebSocketFrame(fin: true, opcode: opcode, maskKey: .random(), data: bytes), promise: sent)
     }
@@ -360,7 +363,7 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
         unsent = []
         receivers.removeAll()
         pings.removeAll()
-        for (_, _, sent) in sends { sent?.fail(why) }
+        for (_, _, done) in sends { done?(why) }
         for r in reads { r(.failure(why)) }
         for p in pongs { p.done(why) }
     }

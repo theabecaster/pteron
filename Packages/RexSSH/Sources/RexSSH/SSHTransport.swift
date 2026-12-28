@@ -81,7 +81,8 @@ nonisolated final class SSHDataSocket: StreamSocket, TunnelSocket {
         let socket = try opened()
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in
             socket.send(.data(data)) { error in
-                if let error { c.resume(throwing: error) } else { c.resume() }
+                // Nobody sends on a data socket again after an error, so its reason is enough.
+                if let error { c.resume(throwing: (error as? SendFateUnknown)?.reason ?? error) } else { c.resume() }
             }
         }
     }

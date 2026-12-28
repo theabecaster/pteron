@@ -118,6 +118,29 @@ final class ControlStartTests: XCTestCase {
         XCTAssertEqual(server.count(Self.write), 1)
     }
 
+    /// A socket that can't say whether the message arrived says that, and the caller hears it.
+    func testASendWhoseFateIsUnknownIsNotSaidToHaveNeverLeft() async throws {
+        let sockets = FakeControlSockets()
+        let c = RexControl(address: "https://desk.example.ts.net",
+                           client: ClientInfo(name: "test", version: "0", label: "test"),
+                           clock: FakeControlClock(), transport: sockets,
+                           governor: ReconnectGovernor(policy: .standard), random: { 0.5 })
+        let connecting = Task { @MainActor in try? await c.connect() }
+        await pump()
+        sockets.last.welcome()
+        _ = await connecting.value
+        await pump()
+        var answers: [Result<JSONObject, Error>] = []
+        XCTAssertTrue(c.start(Self.write, ["args": ["data": "a"]]) { answers.append($0) })
+        sockets.last.refuseLastSend(SendFateUnknown(URLError(.networkConnectionLost)))
+        await pump()
+        XCTAssertEqual(answers.count, 1)
+        let error = Self.error(answers.first)
+        XCTAssertEqual(error?.code, "client")
+        XCTAssertEqual(error?.neverSent, false, "sent again, it could run twice")
+        c.disconnect()
+    }
+
     /// The socket ends the send with an error: the server never saw the request. The answer is
     /// a failure that says it never left, once, in a later turn; the connection stands, and
     /// the next request starts.

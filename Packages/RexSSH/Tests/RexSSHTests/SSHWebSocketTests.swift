@@ -141,19 +141,58 @@ final class SSHWebSocketTests: XCTestCase {
         }
     }
 
+    // MARK: What was sent, and how it ended
+
+    /// The upgrade is right, and then the server reads nothing more.
+    private func deafSocket(on link: SSHLink) async throws -> SSHWebSocket {
+        rig.server.answer(with: after(Data([0x82, 1, 7]), then: .readsNoMore))
+        let s = SSHWebSocket(link: link, path: "api/data", subprotocol: "rex.data.terminal.v1", ownsLink: false)
+        s.resume()
+        _ = try await within(10) { try await SSHDataSocket(s).receive() }
+        return s
+    }
+
+    private static func outcome(of s: SSHWebSocket, _ bytes: Int) async -> (any Error)? {
+        await withCheckedContinuation { c in s.send(.data(Data(count: bytes))) { c.resume(returning: $0) } }
+    }
+
+    /// A message that was on its way when the connection went may have arrived. One that was
+    /// never handed to the connection has not.
+    func testASendThatWasOnItsWayIsNotCalledUnsent() async throws {
+        let link = rig.link()
+        let s = try await deafSocket(on: link)
+        // More than the server's window takes.
+        async let out = Self.outcome(of: s, 32 << 20)
+        try await Task.sleep(for: .milliseconds(300))
+        rig.server.dropAll()
+        let error = await out
+        XCTAssertEqual(((error as? SendFateUnknown)?.reason as? URLError)?.code, .networkConnectionLost, "\(String(describing: error))")
+        let after = await Self.outcome(of: s, 1)
+        XCTAssertNotNil(after)
+        XCTAssertFalse(after is SendFateUnknown, "it never left")
+
+        let never = SSHWebSocket(link: rig.link(), path: "x", subprotocol: "y", ownsLink: true)
+        async let waiting = Self.outcome(of: never, 1)
+        try await Task.sleep(for: .milliseconds(50))
+        never.cancel()
+        let before = await waiting
+        XCTAssertEqual((before as? URLError)?.code, .cancelled)
+    }
+
     // MARK: Hostile bytes
 
     /// The server's side of the upgrade, right, then `frames`.
-    private func after(_ frames: Data, accept: ((String) -> String)? = nil, extra: String = "") -> TestSSHServer.Socket {
+    private func after(_ frames: Data, accept: ((String) -> String)? = nil, extra: String = "",
+                       then: TestSSHServer.Then = .nothing) -> TestSSHServer.Socket {
         let transform = accept.map { UncheckedBox($0) }
-        return .script { got in
+        return .script({ got in
             let text = String(decoding: got, as: UTF8.self)
             guard text.hasSuffix("\r\n\r\n"), let r = text.range(of: "Sec-WebSocket-Key: ") else { return nil }
             let key = String(text[r.upperBound...].prefix { !$0.isNewline })
             var proof = Data(Insecure.SHA1.hash(data: Data((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8))).base64EncodedString()
             if let transform { proof = transform.value(proof) }
             return Data("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: \(proof)\r\n\(extra)\r\n".utf8) + frames
-        }
+        }, then: then)
     }
 
     private struct UncheckedBox<T>: @unchecked Sendable {   // read only

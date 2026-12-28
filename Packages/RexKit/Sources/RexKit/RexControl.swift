@@ -1382,11 +1382,16 @@ public final class RexControl {
         t.send(.string(text)) { err in
             guard let err else { return }
             Task { @MainActor in
-                // The socket didn't take the message, so the server never saw it. (A request
-                // that was sent and then lost its connection fails in `failAll`.)
+                // The socket didn't take the message, so the server never saw it, unless the socket
+                // says otherwise. (A request that was sent and then lost its connection fails in
+                // `failAll`.)
                 if let c = self.pending.removeValue(forKey: id) {
                     self.sentAt[id] = nil
-                    c(.failure(RexError.unsent(err.localizedDescription)))
+                    if let lost = err as? SendFateUnknown {
+                        c(.failure(RexError.local(lost.reason.localizedDescription)))
+                    } else {
+                        c(.failure(RexError.unsent(err.localizedDescription)))
+                    }
                 }
             }
         }
