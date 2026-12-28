@@ -938,8 +938,9 @@ command runs on the computer.
   computer waits.
 - **Limits against a hostile server:** 64 KiB for the answer to the upgrade, the socket's
   `maximumMessageSize` for a message (whole or in fragments), one pong waiting at a time, no channel the computer opens, and no messages that pile up where the
-  window doesn't count them (patch 0005). "Nothing more comes" on a channel ends its socket,
-  whether or not the computer closes the channel.
+  window doesn't count them (patches 0005 and 0007). "Nothing more comes" on a channel ends its
+  socket, whether or not the computer closes the channel, and a channel the computer doesn't close
+  in answer is given up after 10 s (patch 0006).
 
 ## Concurrency
 

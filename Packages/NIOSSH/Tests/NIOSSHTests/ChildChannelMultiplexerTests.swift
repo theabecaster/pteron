@@ -1480,6 +1480,144 @@ final class ChildChannelMultiplexerTests: XCTestCase {
         XCTAssertEqual(extended, 1)
     }
 
+    func testAChannelEndsWhenThePeerDoesNotAnswerItsClose() throws {
+        let harness = self.harnessForbiddingInboundChannels()
+        defer {
+            harness.finish()
+        }
+
+        var childChannel: Channel?
+        harness.multiplexer.createChildChannel(channelType: .session) { channel, _ in
+            childChannel = channel
+            return channel.eventLoop.makeSucceededFuture(())
+        }
+
+        let channel = try XCTUnwrap(childChannel)
+        let channelID = try XCTUnwrap(self.assertChannelOpen(harness.flushedMessages.first))
+        try harness.multiplexer.receiveMessage(self.openConfirmation(originalChannelID: channelID, peerChannelID: 1))
+
+        var closed = false
+        channel.closeFuture.whenComplete { _ in closed = true }
+        channel.close(promise: nil)
+        XCTAssertEqual(harness.flushedMessages.count, 2)
+        harness.eventLoop.advanceTime(by: SSHChildChannel.closeAnswerTime - .seconds(1))
+        XCTAssertFalse(closed)
+        XCTAssertEqual(harness.multiplexer.channelCount, 1)
+
+        harness.eventLoop.advanceTime(by: .seconds(1))
+        XCTAssertTrue(closed)
+        XCTAssertFalse(channel.isActive)
+        XCTAssertEqual(harness.multiplexer.channelCount, 0)
+        XCTAssertEqual(harness.flushedMessages.count, 2, "nothing more is sent")
+
+        // What the peer still says to the channel, its close at last, doesn't end the connection.
+        XCTAssertNoThrow(
+            try harness.multiplexer.receiveMessage(self.data(peerChannelID: channelID, data: ByteBuffer(string: "late")))
+        )
+        XCTAssertNoThrow(try harness.multiplexer.receiveMessage(self.close(peerChannelID: channelID)))
+    }
+
+    func testAnAnsweredCloseLeavesNoTimer() throws {
+        let harness = self.harnessForbiddingInboundChannels()
+        defer {
+            harness.finish()
+        }
+
+        var childChannel: Channel?
+        let errors = ErrorLoggingHandler()
+        harness.multiplexer.createChildChannel(channelType: .session) { channel, _ in
+            childChannel = channel
+            return channel.pipeline.addHandler(errors)
+        }
+
+        let channel = try XCTUnwrap(childChannel)
+        let channelID = try XCTUnwrap(self.assertChannelOpen(harness.flushedMessages.first))
+        try harness.multiplexer.receiveMessage(self.openConfirmation(originalChannelID: channelID, peerChannelID: 1))
+        channel.close(promise: nil)
+        try harness.multiplexer.receiveMessage(self.close(peerChannelID: channelID))
+        harness.eventLoop.advanceTime(by: SSHChildChannel.closeAnswerTime * 2)
+        XCTAssertEqual(errors.errors.count, 0)
+        XCTAssertEqual(harness.multiplexer.channelCount, 0)
+    }
+
+    /// A channel whose user reads nothing, and what it gets once it reads.
+    private func unreadChannel(
+        _ harness: TestHarness,
+        _ handler: ChannelHandler
+    ) throws -> (channel: SSHChildChannel, id: UInt32) {
+        var childChannel: Channel?
+        harness.multiplexer.createChildChannel(channelType: .session) { channel, _ in
+            childChannel = channel
+            return channel.setOption(ChannelOptions.autoRead, value: false).flatMap {
+                channel.pipeline.addHandler(handler)
+            }
+        }
+        let channel = try XCTUnwrap(childChannel as? SSHChildChannel)
+        let channelID = try XCTUnwrap(self.assertChannelOpen(harness.flushedMessages.first))
+        try harness.multiplexer.receiveMessage(self.openConfirmation(originalChannelID: channelID, peerChannelID: 1))
+        return (channel, channelID)
+    }
+
+    func testTinyMessagesOfChangingTypesDoNotPileUp() throws {
+        let harness = self.harnessForbiddingInboundChannels()
+        defer {
+            harness.finish()
+        }
+        let readRecorder = ReadRecordingHandler()
+        let (channel, channelID) = try self.unreadChannel(harness, readRecorder)
+        let limit = channel.maximumPendingReads
+
+        // As many as may wait arrive in their order and with their types.
+        for i in 0..<limit {
+            let byte = ByteBuffer(integer: UInt8(truncatingIfNeeded: i))
+            try harness.multiplexer.receiveMessage(
+                i.isMultiple(of: 2)
+                    ? self.data(peerChannelID: channelID, data: byte)
+                    : self.extendedData(peerChannelID: channelID, data: byte)
+            )
+        }
+        XCTAssertEqual(channel.pendingReadCount, limit)
+        XCTAssertTrue(channel.isActive)
+
+        // One more ends the channel, and no other. What waited is delivered.
+        let last = ByteBuffer(integer: UInt8(0))
+        try harness.multiplexer.receiveMessage(
+            limit.isMultiple(of: 2)
+                ? self.data(peerChannelID: channelID, data: last)
+                : self.extendedData(peerChannelID: channelID, data: last)
+        )
+        XCTAssertFalse(channel.isActive)
+        XCTAssertEqual(channel.pendingReadCount, 0)
+        XCTAssertEqual(readRecorder.reads.count, limit)
+        for (i, read) in readRecorder.reads.enumerated() {
+            XCTAssertEqual(read.type, i.isMultiple(of: 2) ? .channel : .stdErr)
+            XCTAssertEqual(read.data, .byteBuffer(ByteBuffer(integer: UInt8(truncatingIfNeeded: i))))
+        }
+        XCTAssertNoThrow(try harness.multiplexer.receiveMessage(self.data(peerChannelID: channelID, data: last)))
+    }
+
+    func testAWindowFullOfOneTypeIsNeverTooManyMessages() throws {
+        // The sizes that join the least: two neighbours are just over what may join.
+        for sizes in [[1025], [32_768, 1], [1024, 31_745]] {
+            let harness = self.harnessForbiddingInboundChannels()
+            defer {
+                harness.finish()
+            }
+            let (channel, channelID) = try self.unreadChannel(harness, ReadRecordingHandler())
+            var left = Constants.defaultMaximumChannelPacketSize * Constants.channelWindowSizePacketMultiple
+            var i = 0
+            while case let size = sizes[i % sizes.count], size <= left {
+                try harness.multiplexer.receiveMessage(
+                    self.data(peerChannelID: channelID, data: ByteBuffer(repeating: 0, count: size))
+                )
+                left -= size
+                i += 1
+            }
+            XCTAssertTrue(channel.isActive, "\(sizes)")
+            XCTAssertGreaterThan(i, 100)
+        }
+    }
+
     func testWeDealWithFlowControlProperly() throws {
         let harness = self.harnessForbiddingInboundChannels()
         defer {

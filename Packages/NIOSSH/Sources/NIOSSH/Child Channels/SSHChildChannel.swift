@@ -111,6 +111,9 @@ final class SSHChildChannel {
 
     private var didClose = false
 
+    /// Ends the channel when the peer doesn't answer our close.
+    private var closeTimeout: Scheduled<Void>?
+
     private var type: SSHChannelType?
 
     /// A promise from the user that will be fired when the channel goes active.
@@ -566,6 +569,8 @@ extension SSHChildChannel: Channel, ChannelCore {
             return
         }
         self.didClose = true
+        self.closeTimeout?.cancel()
+        self.closeTimeout = nil
 
         self.deliverPendingReads()
         self.failPendingWrites(error: ChannelError.eof)
@@ -598,6 +603,8 @@ extension SSHChildChannel: Channel, ChannelCore {
             return
         }
         self.didClose = true
+        self.closeTimeout?.cancel()
+        self.closeTimeout = nil
 
         self.deliverPendingReads()
         self.failPendingWrites(error: error)
@@ -852,7 +859,7 @@ extension SSHChildChannel {
 
         // State machine is happy. Handle the flow control.
         try self.windowManager.bufferFlowControlledBytes(message.data.readableBytes)
-        self.bufferRead(.init(message))
+        try self.bufferRead(.init(message))
     }
 
     private func handleInboundChannelExtendedData(_ message: SSHMessage.ChannelExtendedDataMessage) throws {
@@ -860,14 +867,16 @@ extension SSHChildChannel {
 
         // State machine is happy. Handle the flow control.
         try self.windowManager.bufferFlowControlledBytes(message.data.readableBytes)
-        self.bufferRead(.init(message))
+        try self.bufferRead(.init(message))
     }
 
     /// Keeps data until the channel reads.
     ///
     /// The window bounds the bytes that wait here and not the messages, of which a peer can send any number that are
     /// empty or tiny. So an empty message is dropped, and once many wait a small one joins the one before it.
-    private func bufferRead(_ data: SSHChannelData) {
+    /// Only one of the same type can, since the order counts. A peer that changes the type with every tiny message
+    /// gets as many reads as the window can fill with one type, and no more: then the channel ends.
+    private func bufferRead(_ data: SSHChannelData) throws {
         guard data.data.readableBytes > 0 else {
             return
         }
@@ -883,8 +892,16 @@ extension SSHChildChannel {
             last.data = .byteBuffer(joined)
             self.pendingReads.append(.data(last))
         } else {
+            guard self.pendingReads.count < self.maximumPendingReads else {
+                throw NIOSSHError.protocolViolation(protocolName: "channel", violation: "Too many small messages")
+            }
             self.pendingReads.append(.data(data))
         }
+    }
+
+    /// Two reads of one type that didn't join hold more than `maximumJoinedMessageSize` bytes together.
+    internal var maximumPendingReads: Int {
+        Self.pendingReadsBeforeJoining + 2 * (Int(self.windowManager.targetWindowSize) / Self.maximumJoinedMessageSize + 1)
     }
 
     /// Whether `data` is small and may join the last read that waits.
@@ -1033,8 +1050,18 @@ extension SSHChildChannel {
         // If we didn't throw, this must be acceptable to process.
         if self.state.isClosed {
             self.closedCleanly()
+        } else if !self.didClose {
+            // The peer has to answer with a close of its own. One that doesn't would keep this channel for as long as
+            // the connection is up. The multiplexer still tolerates its messages for the channel after that.
+            self.closeTimeout = self.eventLoop.scheduleTask(in: Self.closeAnswerTime) {
+                self.errorEncountered(
+                    error: NIOSSHError.protocolViolation(protocolName: "channel", violation: "Close not answered")
+                )
+            }
         }
     }
+
+    internal static let closeAnswerTime = TimeAmount.seconds(10)
 
     private func handleOutboundChannelWindowAdjust(
         _ message: SSHMessage.ChannelWindowAdjustMessage,

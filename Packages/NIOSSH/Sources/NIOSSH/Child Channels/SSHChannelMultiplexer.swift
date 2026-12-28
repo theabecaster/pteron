@@ -19,6 +19,11 @@ import NIOCore
 final class SSHChannelMultiplexer {
     private var channels: [UInt32: SSHChildChannel]
 
+    /// The number of channels it keeps. For tests.
+    internal var channelCount: Int {
+        self.channels.count
+    }
+
     private var erroredChannels: [UInt32]
 
     // This object can cause a reference cycle, so we require it to be optional so that we can

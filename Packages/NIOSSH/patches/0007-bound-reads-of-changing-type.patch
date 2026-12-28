@@ -1,0 +1,140 @@
+diff --git a/Sources/NIOSSH/Child Channels/SSHChildChannel.swift b/Sources/NIOSSH/Child Channels/SSHChildChannel.swift
+index 9d9a223..87661b6 100644
+--- a/Sources/NIOSSH/Child Channels/SSHChildChannel.swift	
++++ b/Sources/NIOSSH/Child Channels/SSHChildChannel.swift	
+@@ -858,7 +858,7 @@ extension SSHChildChannel {
+ 
+         // State machine is happy. Handle the flow control.
+         try self.windowManager.bufferFlowControlledBytes(message.data.readableBytes)
+-        self.bufferRead(.init(message))
++        try self.bufferRead(.init(message))
+     }
+ 
+     private func handleInboundChannelExtendedData(_ message: SSHMessage.ChannelExtendedDataMessage) throws {
+@@ -866,14 +866,16 @@ extension SSHChildChannel {
+ 
+         // State machine is happy. Handle the flow control.
+         try self.windowManager.bufferFlowControlledBytes(message.data.readableBytes)
+-        self.bufferRead(.init(message))
++        try self.bufferRead(.init(message))
+     }
+ 
+     /// Keeps data until the channel reads.
+     ///
+     /// The window bounds the bytes that wait here and not the messages, of which a peer can send any number that are
+     /// empty or tiny. So an empty message is dropped, and once many wait a small one joins the one before it.
+-    private func bufferRead(_ data: SSHChannelData) {
++    /// Only one of the same type can, since the order counts. A peer that changes the type with every tiny message
++    /// gets as many reads as the window can fill with one type, and no more: then the channel ends.
++    private func bufferRead(_ data: SSHChannelData) throws {
+         guard data.data.readableBytes > 0 else {
+             return
+         }
+@@ -889,10 +891,18 @@ extension SSHChildChannel {
+             last.data = .byteBuffer(joined)
+             self.pendingReads.append(.data(last))
+         } else {
++            guard self.pendingReads.count < self.maximumPendingReads else {
++                throw NIOSSHError.protocolViolation(protocolName: "channel", violation: "Too many small messages")
++            }
+             self.pendingReads.append(.data(data))
+         }
+     }
+ 
++    /// Two reads of one type that didn't join hold more than `maximumJoinedMessageSize` bytes together.
++    internal var maximumPendingReads: Int {
++        Self.pendingReadsBeforeJoining + 2 * (Int(self.windowManager.targetWindowSize) / Self.maximumJoinedMessageSize + 1)
++    }
++
+     /// Whether `data` is small and may join the last read that waits.
+     private func lastReadTakes(_ data: SSHChannelData) -> Bool {
+         guard case .byteBuffer(let bytes) = data.data, bytes.readableBytes <= Self.maximumJoinedMessageSize,
+diff --git a/Tests/NIOSSHTests/ChildChannelMultiplexerTests.swift b/Tests/NIOSSHTests/ChildChannelMultiplexerTests.swift
+index 560bfc0..54305d5 100644
+--- a/Tests/NIOSSHTests/ChildChannelMultiplexerTests.swift
++++ b/Tests/NIOSSHTests/ChildChannelMultiplexerTests.swift
+@@ -1539,6 +1539,84 @@ final class ChildChannelMultiplexerTests: XCTestCase {
+         XCTAssertEqual(harness.multiplexer.channelCount, 0)
+     }
+ 
++    /// A channel whose user reads nothing, and what it gets once it reads.
++    private func unreadChannel(
++        _ harness: TestHarness,
++        _ handler: ChannelHandler
++    ) throws -> (channel: SSHChildChannel, id: UInt32) {
++        var childChannel: Channel?
++        harness.multiplexer.createChildChannel(channelType: .session) { channel, _ in
++            childChannel = channel
++            return channel.setOption(ChannelOptions.autoRead, value: false).flatMap {
++                channel.pipeline.addHandler(handler)
++            }
++        }
++        let channel = try XCTUnwrap(childChannel as? SSHChildChannel)
++        let channelID = try XCTUnwrap(self.assertChannelOpen(harness.flushedMessages.first))
++        try harness.multiplexer.receiveMessage(self.openConfirmation(originalChannelID: channelID, peerChannelID: 1))
++        return (channel, channelID)
++    }
++
++    func testTinyMessagesOfChangingTypesDoNotPileUp() throws {
++        let harness = self.harnessForbiddingInboundChannels()
++        defer {
++            harness.finish()
++        }
++        let readRecorder = ReadRecordingHandler()
++        let (channel, channelID) = try self.unreadChannel(harness, readRecorder)
++        let limit = channel.maximumPendingReads
++
++        // As many as may wait arrive in their order and with their types.
++        for i in 0..<limit {
++            let byte = ByteBuffer(integer: UInt8(truncatingIfNeeded: i))
++            try harness.multiplexer.receiveMessage(
++                i.isMultiple(of: 2)
++                    ? self.data(peerChannelID: channelID, data: byte)
++                    : self.extendedData(peerChannelID: channelID, data: byte)
++            )
++        }
++        XCTAssertEqual(channel.pendingReadCount, limit)
++        XCTAssertTrue(channel.isActive)
++
++        // One more ends the channel, and no other. What waited is delivered.
++        let last = ByteBuffer(integer: UInt8(0))
++        try harness.multiplexer.receiveMessage(
++            limit.isMultiple(of: 2)
++                ? self.data(peerChannelID: channelID, data: last)
++                : self.extendedData(peerChannelID: channelID, data: last)
++        )
++        XCTAssertFalse(channel.isActive)
++        XCTAssertEqual(channel.pendingReadCount, 0)
++        XCTAssertEqual(readRecorder.reads.count, limit)
++        for (i, read) in readRecorder.reads.enumerated() {
++            XCTAssertEqual(read.type, i.isMultiple(of: 2) ? .channel : .stdErr)
++            XCTAssertEqual(read.data, .byteBuffer(ByteBuffer(integer: UInt8(truncatingIfNeeded: i))))
++        }
++        XCTAssertNoThrow(try harness.multiplexer.receiveMessage(self.data(peerChannelID: channelID, data: last)))
++    }
++
++    func testAWindowFullOfOneTypeIsNeverTooManyMessages() throws {
++        // The sizes that join the least: two neighbours are just over what may join.
++        for sizes in [[1025], [32_768, 1], [1024, 31_745]] {
++            let harness = self.harnessForbiddingInboundChannels()
++            defer {
++                harness.finish()
++            }
++            let (channel, channelID) = try self.unreadChannel(harness, ReadRecordingHandler())
++            var left = Constants.defaultMaximumChannelPacketSize * Constants.channelWindowSizePacketMultiple
++            var i = 0
++            while case let size = sizes[i % sizes.count], size <= left {
++                try harness.multiplexer.receiveMessage(
++                    self.data(peerChannelID: channelID, data: ByteBuffer(repeating: 0, count: size))
++                )
++                left -= size
++                i += 1
++            }
++            XCTAssertTrue(channel.isActive, "\(sizes)")
++            XCTAssertGreaterThan(i, 100)
++        }
++    }
++
+     func testWeDealWithFlowControlProperly() throws {
+         let harness = self.harnessForbiddingInboundChannels()
+         defer {

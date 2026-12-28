@@ -108,7 +108,6 @@ struct ConnectionProblemTests {
     /// With no network, what only the person can mend still says so: "it reconnects by itself"
     /// would be wrong. The others wait for the network as ever.
     @Test func sshsFinalReasonsAreNotHiddenByAMissingNetwork() {
-        let offline = NetworkSnapshot(reachable: false, onPrivateNetwork: nil)
         for reason in ConnectionFailure.SSHReason.allCases {
             let f = ConnectionFailure(domain: ConnectionFailure.sshDomain, code: reason.rawValue, message: "x")
             let final = ReconnectPolicy.standard.kind(of: f) == .final
