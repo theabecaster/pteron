@@ -746,15 +746,9 @@ final class PortForwardTests: XCTestCase {
         return await task.value
     }
 
-    /// Waits until `condition` holds, and fails the test if it still doesn't after `seconds`,
-    /// which only guard a hang: a busy machine took more than 3 s over a browser's first block.
-    private func settle(_ seconds: Double = 10, file: StaticString = #filePath, line: UInt = #line,
-                        _ condition: @MainActor () -> Bool) async {
-        let end = Date().addingTimeInterval(seconds)
-        while !condition() {
-            guard Date() < end else { return XCTFail("still not settled after \(seconds) s", file: file, line: line) }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
+    /// Waits until `condition` holds, and fails the test if it never does.
+    private func settle(file: StaticString = #filePath, line: UInt = #line, _ condition: @MainActor () -> Bool) async {
+        if await !eventually(condition) { XCTFail("never settled", file: file, line: line) }
     }
 }
 

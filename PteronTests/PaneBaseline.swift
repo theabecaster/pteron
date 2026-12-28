@@ -20,10 +20,6 @@ struct PaneBaseline {
     /// Panes registered now beyond those at the start.
     var left: Int { max(0, GhosttyRenderThread.shared.paneCount - before) }
 
-    /// Waits until none is left, for `seconds` at most. True when none is.
-    func cleared(within seconds: TimeInterval = 30) async -> Bool {
-        let end = Date().addingTimeInterval(seconds)
-        while left > 0, Date() < end { try? await Task.sleep(nanoseconds: 10_000_000) }
-        return left == 0
-    }
+    /// Waits until none is left. True when none is.
+    func cleared() async -> Bool { await eventually { left == 0 } }
 }

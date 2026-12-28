@@ -129,7 +129,7 @@ import UIKit
             let window = Hosted.window(SettingsView().environment(m).environment(m.front).environment(m.prefs))
             defer { window.isHidden = true }
             let nav = try await Hosted.eventually { Hosted.navigationController(in: window.rootViewController) }
-            let landed = await Hosted.settle { nav.viewControllers.count == page.path.count + 1 }
+            let landed = await eventually { nav.viewControllers.count == page.path.count + 1 }
             #expect(landed, "\(page): \(nav.viewControllers.count) pages")
             #expect(nav.topViewController?.navigationItem.title == titles[page], "\(page)")
             #expect(m.front.settingsStart == nil, "Settings took the start")
@@ -159,7 +159,8 @@ import UIKit
                                        category: size, safeArea: screen.safeArea)
             defer { window.isHidden = true }
             let list = try await Hosted.eventually { Hosted.views(UICollectionView.self, in: window).first { $0.contentSize.height > 0 } }
-            _ = await Hosted.settle { false }
+            // The list settles its rows and their heights for a while after its first layout.
+            try await Task.sleep(for: .seconds(3))
             let height = list.contentSize.height + list.adjustedContentInset.top + list.adjustedContentInset.bottom
             #expect(height <= list.bounds.height || mayScroll, "\(screen.name), \(size.rawValue): \(height) pt in \(list.bounds.height) pt")
             needed.append(height)
@@ -181,7 +182,7 @@ import UIKit
         }
         #expect(tabs.accessibilityLabel == "Navigation, Tabs")
         m.prefs.navigation = .sidebar
-        let sidebar = await Hosted.settle {
+        let sidebar = await eventually {
             Hosted.accessibilityElements(in: window).contains { $0.accessibilityLabel == "Navigation, Sidebar" }
         }
         #expect(sidebar, "it follows the setting")
@@ -197,12 +198,12 @@ import UIKit
         func labels() -> [String] { Hosted.accessibilityElements(in: window).compactMap(\.accessibilityLabel) }
         // Counted in the list: it keeps the cell of a row that went, hidden, to use again.
         func rows() -> Int { Hosted.views(UICollectionView.self, in: window).first?.numberOfItems(inSection: 0) ?? 0 }
-        #expect(await Hosted.settle { labels().contains("Font, Meslo") })
+        #expect(await eventually { labels().contains("Font, Meslo") })
         let own = rows()
         #expect(!labels().contains(FontRows.useOwn))
         _ = await m.fonts.choose(FontChoice(family: "Menlo", regular: "Menlo-Regular"))
-        #expect(await Hosted.settle { labels().contains("Font, Menlo") && labels().contains(FontRows.useOwn) && rows() == own + 1 })
+        #expect(await eventually { labels().contains("Font, Menlo") && labels().contains(FontRows.useOwn) && rows() == own + 1 })
         m.fonts.useOwn()
-        #expect(await Hosted.settle { labels().contains("Font, Meslo") && rows() == own })
+        #expect(await eventually { labels().contains("Font, Meslo") && rows() == own })
     }
 }

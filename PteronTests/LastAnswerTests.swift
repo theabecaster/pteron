@@ -46,7 +46,7 @@ struct LastAnswerTests {
         }
 
         func answer(_ result: Result<JSONObject, HelperFailure>?, _ look: LastAnswer) async throws {
-            try #require(await Hosted.settle { self.reply != nil })
+            try #require(await eventually { self.reply != nil })
             reply?.resume(returning: Reply(value: result))
             reply = nil
             await look.work?.value
@@ -101,7 +101,7 @@ struct LastAnswerTests {
         let push = PushRegistrar(prefs: w.prefs, deviceID: "abcd1234", environment: "sandbox", defaults: w.defaults, parts: w.parts,
                                  system: NotificationChoiceTests.Phone().system)
         await push.refresh()
-        await w.eventually { push.agentAccess(studio) != nil }
+        await eventually { push.agentAccess(studio) != nil }
         #expect(push.agentAccess(studio) == AgentAccess(readable: ["claude"], allowed: false))
 
         // Never allowed: it isn't even asked, and no key is made for it.
@@ -272,7 +272,7 @@ struct LastAnswerTests {
                 #expect(!beacon.calls.contains("register_push"))
             }
             push.servers = { [computer] }
-            await w.eventually { push.agentAccess(studio) != nil }
+            await eventually { push.agentAccess(studio) != nil }
             #expect(push.agentAccess(studio)?.allowed == true, "launch \(launch)")
             #expect(push.status(for: studio)?.menu.contains(.agentAccess) == true)
             #expect(push.accessWithoutRows.map(\.id) == (which == "one" ? [] : [studio]))
@@ -295,7 +295,7 @@ struct LastAnswerTests {
         let before = beacon.count("register_push")
         guard case .failure(let f)? = await push.lastAnswer(studio, Self.place) else { return #expect(Bool(false), "answered") }
         #expect(f.code == "not_registered" && push.agentAccess(studio) == nil)
-        await w.eventually { push.agentAccess(studio) != nil }
+        await eventually { push.agentAccess(studio) != nil }
         #expect(beacon.count("register_push") == before + 1 && beacon.secret != nil)
         #expect(push.agentAccess(studio)?.allowed == false)
 
@@ -340,7 +340,7 @@ struct LastAnswerTests {
         w.connection = 2
         let window = Hosted.window(LastAnswerSheet(model: look, server: server, prefs: server.prefs, onReply: nil, onPane: {}, onClose: {}))
         defer { window.isHidden = true }
-        #expect(await Hosted.settle { look.phase == .failed(AnswerCopy.lost("desk")) })
+        #expect(await eventually { look.phase == .failed(AnswerCopy.lost("desk")) })
         #expect(Hosted.views(AnswerUITextView.self, in: window).isEmpty)
     }
 
@@ -359,7 +359,7 @@ struct LastAnswerTests {
         let window = Hosted.window(LastAnswerSheet(model: look, server: server, prefs: server.prefs, onReply: nil, onPane: {}, onClose: {}))
         defer { window.isHidden = true }
         look.allow()
-        try #require(await Hosted.settle { end != nil })
+        try #require(await eventually { end != nil })
         #expect(look.phase == .allowing(tab: nil) && Hosted.views(TerminalHost.self, in: window).isEmpty)
         opened?(tab)
         #expect(look.phase == .allowing(tab: tab))
@@ -368,7 +368,7 @@ struct LastAnswerTests {
         end?.resume(returning: .allowed)
         await look.work?.value
         #expect(look.phase == .allowed)
-        #expect(await Hosted.settle { Hosted.views(TerminalHost.self, in: window).isEmpty })
+        #expect(await eventually { Hosted.views(TerminalHost.self, in: window).isEmpty })
     }
 
     @Test func anAnswerShowsForItsOwnTurn() async throws {
@@ -390,7 +390,7 @@ struct LastAnswerTests {
         // The agent works again, and nobody told the sheet yet.
         var w = World(), look = w.look()
         look.start()
-        try #require(await Hosted.settle { w.reply != nil })
+        try #require(await eventually { w.reply != nil })
         w.standing = .moved
         try await w.text("old", look)
         #expect(look.phase == .movedOn)
@@ -399,7 +399,7 @@ struct LastAnswerTests {
         w = World()
         look = w.look()
         look.start()
-        try #require(await Hosted.settle { w.reply != nil })
+        try #require(await eventually { w.reply != nil })
         w.standing = .moved
         look.standingChanged()
         w.standing = .same
@@ -410,7 +410,7 @@ struct LastAnswerTests {
         w = World()
         look = w.look()
         look.start()
-        try #require(await Hosted.settle { w.reply != nil })
+        try #require(await eventually { w.reply != nil })
         w.connection = 2
         try await w.text("old", look)
         #expect(look.phase == .failed(AnswerCopy.lost("desk")))
@@ -419,7 +419,7 @@ struct LastAnswerTests {
         w = World()
         look = w.look()
         look.start()
-        try #require(await Hosted.settle { w.reply != nil })
+        try #require(await eventually { w.reply != nil })
         look.close()
         try await w.text("old", look)
         #expect(look.phase == .closed && w.left.isEmpty)
@@ -498,7 +498,7 @@ struct LastAnswerTests {
     func theMenuHasItsRow(dark: Bool) async throws {
         let studio = UUID(), w = world(studio), server = try pane(id: studio), push = await signedUp(w, studio)
         server.push = push
-        await w.eventually { push.agentAccess(studio) != nil }
+        await eventually { push.agentAccess(studio) != nil }
         #expect(server.answerPlace(session: "s1", block: "b1") == Self.place)
         let menu = Menu("Pane") {
             LastAnswerMenuItem(server: server, sessionID: "s1", block: "b1") {}

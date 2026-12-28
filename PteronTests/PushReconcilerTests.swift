@@ -36,7 +36,7 @@ struct PushReconcilerTests {
         let r = w.reconciler()
         // Both computers connect at the same moment.
         r.reconcileAll()
-        await w.eventually { w.helpers[studio].secret != nil && w.helpers[laptop].secret != nil }
+        await eventually { w.helpers[studio].secret != nil && w.helpers[laptop].secret != nil }
         let record = try #require(w.store.value)
         #expect(w.gateway.lines.sorted() == ["PUT /v1/devices/\(record.device)",
                                              "PUT /v1/devices/\(record.device)/secrets/\(secret(w, laptop)?.secretID ?? "")",
@@ -82,7 +82,7 @@ struct PushReconcilerTests {
         let registers = w.helpers[studio].count("register_push")
         w.token = String(repeating: "cd", count: 32)
         r.reconcileAll()
-        await w.eventually { w.store.value?.token == w.token }
+        await eventually { w.store.value?.token == w.token }
         await w.quiet()
         #expect(w.gateway.seen.count == before + 1)
         #expect(w.gateway.seen.last?.body == ["apns_token": w.token, "environment": "sandbox"])
@@ -97,7 +97,7 @@ struct PushReconcilerTests {
         let r = w.reconciler()
         w.gateway.turns = [.loseAnswer]
         await r.run(studio)
-        await w.eventually { w.helpers[studio].secret != nil }
+        await eventually { w.helpers[studio].secret != nil }
         let first = try #require(w.gateway.seen.first), second = w.gateway.seen[1]
         #expect(first.line == second.line && first.bearer == second.bearer && first.body == second.body)
         #expect(w.gateway.made == 1 && w.gateway.devices.count == 1)
@@ -131,7 +131,7 @@ struct PushReconcilerTests {
         let r = w.reconciler()
         w.gateway.turns = [.answer, .loseAnswer]
         await r.run(studio)
-        await w.eventually { w.helpers[studio].secret != nil }
+        await eventually { w.helpers[studio].secret != nil }
         #expect(w.gateway.seen.count == 3)
         let first = w.gateway.seen[1], second = w.gateway.seen[2]
         #expect(first.line.contains("/secrets/") && first.line == second.line && first.body == second.body)
@@ -164,7 +164,7 @@ struct PushReconcilerTests {
         let r = w.reconciler()
         w.store.failsSave = true
         await r.run(studio)
-        await w.eventually { r.stopped.contains(studio) }
+        await eventually { r.stopped.contains(studio) }
         #expect(w.gateway.seen.isEmpty && w.helpers[studio].secret == nil && r.problem == .storeFailed)
 
         // The device is there and the secret cannot be written: no secret goes anywhere.
@@ -174,7 +174,7 @@ struct PushReconcilerTests {
         let other = w.helpers.add(laptop, name: "Laptop")
         w.store.failsSave = true
         await r.run(laptop)
-        await w.eventually { r.stopped.contains(laptop) }
+        await eventually { r.stopped.contains(laptop) }
         #expect(w.gateway.seen.count == 2 && other.secret == nil && other.count("register_push") == 0)
     }
 
@@ -201,7 +201,7 @@ struct PushReconcilerTests {
         #expect(w.gateway.seen.count == 1)
 
         w.clock.advance(by: 1)
-        await w.eventually { w.helpers[studio].secret != nil }
+        await eventually { w.helpers[studio].secret != nil }
         #expect(w.gateway.seen.count == 3 && w.gateway.seen[1].at.timeIntervalSince(w.gateway.seen[0].at) >= 120)
         #expect(r.limit == nil && r.problem == nil)
         w.clock.release()
@@ -212,7 +212,7 @@ struct PushReconcilerTests {
         let r = w.reconciler()
         w.gateway.turns = [.refuse(503, retryAfter: 30)]
         await r.run(studio)
-        await w.eventually { w.helpers[studio].secret != nil }
+        await eventually { w.helpers[studio].secret != nil }
         // Longer than the first backoff, so it wins; it is no rate limit for the row.
         #expect(w.clock.sleeps == [30] && w.gateway.seen[1].at.timeIntervalSince(w.gateway.seen[0].at) >= 30)
     }
@@ -222,7 +222,7 @@ struct PushReconcilerTests {
         let r = w.reconciler()
         w.gateway.down = true
         await r.run(studio)
-        await w.eventually { r.stopped.contains(studio) }
+        await eventually { r.stopped.contains(studio) }
         await w.quiet()
         #expect(w.gateway.seen.count == 6)
         #expect(w.clock.sleeps == [2, 4, 8, 16, 32])
@@ -237,14 +237,14 @@ struct PushReconcilerTests {
 
         // Retry starts again.
         await r.run(studio, by: .person)
-        await w.eventually { w.gateway.seen.count == 12 }
+        await eventually { w.gateway.seen.count == 12 }
         await w.quiet()
         #expect(w.gateway.seen.count == 12 && r.stopped == [studio])
 
         // So does the app's next stay in front, and a try that works ends it.
         w.gateway.down = false
         r.cameToFront()
-        await w.eventually { w.helpers[studio].secret != nil }
+        await eventually { w.helpers[studio].secret != nil }
         #expect(r.stopped.isEmpty && r.retrying.isEmpty && w.gateway.made == 1)
     }
 
@@ -270,7 +270,7 @@ struct PushReconcilerTests {
             let off = flip % 2 == 0
             w.intents[studio] = off ? .paused : nil
             if off { r.pause(studio) } else { await r.resume(studio) }
-            await w.eventually { w.helpers[studio].paused == off && !r.isBusy(studio) }
+            await eventually { w.helpers[studio].paused == off && !r.isBusy(studio) }
         }
         await w.quiet()
         #expect(w.gateway.seen.count == requests && w.gateway.writes == 2 && w.store.saves == saves)
@@ -288,7 +288,7 @@ struct PushReconcilerTests {
             w.intents[studio] = off ? .paused : nil
             if off { r.pause(studio) } else { r.trigger(studio, by: .person) }
         }
-        await w.eventually { !r.isBusy(studio) }
+        await eventually { !r.isBusy(studio) }
         await w.quiet()
         // The last flip was on: the helper is not paused, and no call repeated the one before it.
         let calls = w.helpers[studio].pauseCalls
@@ -353,7 +353,7 @@ struct PushReconcilerTests {
 
         w.intents[studio] = .paused
         r.pause(studio)
-        await w.eventually { w.helpers[studio].secret == nil }
+        await eventually { w.helpers[studio].secret == nil }
         #expect(w.helpers[studio].pauseCalls == ["set_push_paused true"] && w.helpers[studio].count("unregister_push") == 1)
         #expect(w.prefs.helpersToTell.isEmpty)
 
@@ -364,7 +364,7 @@ struct PushReconcilerTests {
         // It is asked for the action only once on a connection.
         w.intents[studio] = .paused
         r.pause(studio)
-        await w.eventually { w.helpers[studio].secret == nil }
+        await eventually { w.helpers[studio].secret == nil }
         #expect(w.helpers[studio].pauseCalls.count == 1 && w.helpers[studio].count("unregister_push") == 2)
         // The secret never changed, and the gateway heard nothing.
         #expect(secret(w, studio)?.pushSecret == held && w.gateway.seen.count == requests)
@@ -389,14 +389,14 @@ struct PushReconcilerTests {
         // The same files, so the same key; it has forgotten the phone.
         w.helpers[studio].reinstall(keepingKey: true)
         r.helperChanged(studio)
-        await w.eventually { w.helpers[studio].secret != nil }
+        await eventually { w.helpers[studio].secret != nil }
         #expect(w.helpers[studio].secret == held && w.helpers[studio].count("register_push") == 2)
         #expect(w.gateway.seen.count == requests && w.store.saves == saves)
 
         // The same when the helper itself says it holds nothing.
         w.helpers[studio].secret = nil
         r.helperLost(studio)
-        await w.eventually { w.helpers[studio].secret != nil }
+        await eventually { w.helpers[studio].secret != nil }
         #expect(w.helpers[studio].secret == held && w.helpers[studio].count("register_push") == 3)
         #expect(w.gateway.seen.count == requests && w.store.saves == saves)
     }
@@ -407,7 +407,7 @@ struct PushReconcilerTests {
         let old = try #require(secret(w, studio))
         w.helpers[studio].reinstall(keepingKey: false)
         r.helperChanged(studio)
-        await w.eventually { r.helpers[studio] == .identityChanged }
+        await eventually { r.helpers[studio] == .identityChanged }
         await w.quiet()
         r.reconcileAll()
         await r.run(studio, by: .person)
@@ -431,7 +431,7 @@ struct PushReconcilerTests {
         let (w, r) = await signedUp()
         w.helpers[studio].reinstall(keepingKey: false)
         r.helperChanged(studio)
-        await w.eventually { r.offeredKey(studio) != nil }
+        await eventually { r.offeredKey(studio) != nil }
         // The confirm goes up for the key offered now.
         let shown = try #require(r.offeredKey(studio))
         #expect(shown == w.helpers[studio].publicKey && r.helpers[studio] == .identityChanged)
@@ -445,12 +445,12 @@ struct PushReconcilerTests {
         let old = try #require(secret(w, studio))
         w.helpers[studio].reinstall(keepingKey: false)
         r.helperChanged(studio)
-        await w.eventually { r.offeredKey(studio) != nil }
+        await eventually { r.offeredKey(studio) != nil }
         let shown = try #require(r.offeredKey(studio))
         // While the confirm is up, the helper there is replaced once more.
         w.helpers[studio].reinstall(keepingKey: false)
         r.helperChanged(studio)
-        await w.eventually { r.offeredKey(studio) == w.helpers[studio].publicKey }
+        await eventually { r.offeredKey(studio) == w.helpers[studio].publicKey }
         let requests = w.gateway.seen.count, saves = w.store.saves
 
         #expect(await r.trust(studio, key: shown) == false)
@@ -626,7 +626,7 @@ struct PushReconcilerTests {
         #expect(secret(w, again) == old && secret(w, studio) == nil)
         #expect(w.helpers[again].secret == old.pushSecret && r.helpers[again] == .running(pushEnabled: true))
         // Every listed computer was looked at, so the entry nobody took is retired.
-        await w.eventually { !r.hasRetired && secret(w, laptop) == nil }
+        await eventually { !r.hasRetired && secret(w, laptop) == nil }
         #expect(Array(w.gateway.lines.dropFirst(requests)) == ["DELETE /v1/devices/\(device)/secrets/\(unlisted.secretID ?? "")"])
         #expect(w.gateway.devices[device]?.secrets == [old.secretID ?? "": old.pushSecret ?? ""])
         #expect(w.store.value?.servers.count == 1 && w.store.value?.retired == nil)
@@ -659,7 +659,7 @@ struct PushReconcilerTests {
         await w.quiet()
         #expect(w.store.value == before && w.gateway.seen.count == requests)
         w.clock.advance(by: 1)
-        await w.eventually { w.store.value?.servers.isEmpty == true && !r.hasRetired }
+        await eventually { w.store.value?.servers.isEmpty == true && !r.hasRetired }
         let gone = [before.servers[studio.uuidString]?.secretID, before.servers[laptop.uuidString]?.secretID].compactMap { $0 }
         #expect(Array(w.gateway.lines.dropFirst(requests)).sorted() == gone.map { "DELETE /v1/devices/\(before.device)/secrets/\($0)" }.sorted())
         #expect(w.gateway.devices[before.device]?.secrets.isEmpty == true && w.gateway.devices.count == 1)
@@ -679,14 +679,14 @@ struct PushReconcilerTests {
         let r = w.reconciler()
         r.computersLoaded()
         await r.run(laptop)
-        await w.eventually { w.gateway.seen.count == requests + 1 }
+        await eventually { w.gateway.seen.count == requests + 1 }
         // The entry is off the phone at once; its secret waits in the list of deletes.
         #expect(secret(w, studio) == nil && w.store.value?.retired == [gone] && r.hasRetired)
         #expect(w.gateway.lines.last == "DELETE /v1/devices/\(device)/secrets/\(gone)" && w.gateway.devices[device]?.secrets.count == 1)
 
         w.gateway.down = false
         r.reconcileAll()
-        await w.eventually { !r.hasRetired }
+        await eventually { !r.hasRetired }
         #expect(w.gateway.seen.count == requests + 2 && w.gateway.devices[device]?.secrets.isEmpty == true)
         // It survives the app as well: a list of deletes left in the store is worked off by the next launch.
         #expect(w.store.value?.retired == nil && w.store.value?.servers.isEmpty == true)
@@ -701,7 +701,7 @@ struct PushReconcilerTests {
         let r = w.reconciler()
         r.computersLoaded()
         r.reconcileAll()
-        await w.eventually { r.isSettled(studio) && r.isSettled(laptop) }
+        await eventually { r.isSettled(studio) && r.isSettled(laptop) }
         await w.quiet()
         #expect(w.store.value == before && w.store.saves == saves && w.gateway.seen.count == requests && w.clock.sleeps.isEmpty)
 
@@ -724,7 +724,7 @@ struct PushReconcilerTests {
         w.helpers[studio].dropped.insert(studioSecret.pushSecret ?? "")
         w.helpers[studio].secret = nil
         r.helperLost(studio)
-        await w.eventually { w.helpers[studio].secret != nil && secret(w, laptop)?.unconfirmed == nil && w.store.value?.unconfirmed == nil }
+        await eventually { w.helpers[studio].secret != nil && secret(w, laptop)?.unconfirmed == nil && w.store.value?.unconfirmed == nil }
         await w.quiet()
 
         let after = try #require(w.store.value)
@@ -752,7 +752,7 @@ struct PushReconcilerTests {
         w.gateway.devices = [:]
         w.helpers.add(laptop, name: "Laptop")
         await r.run(laptop)
-        await w.eventually { w.helpers[laptop].secret != nil && secret(w, studio)?.unconfirmed == nil }
+        await eventually { w.helpers[laptop].secret != nil && secret(w, studio)?.unconfirmed == nil }
         let after = try #require(w.store.value)
         #expect(after.device == before.device && after.ownerKey == before.ownerKey && w.gateway.made == 2)
         #expect(w.gateway.devices[before.device]?.secrets.count == 2)
@@ -782,16 +782,16 @@ struct PushReconcilerTests {
         r.helperPaused(studio)
         // The row says the app is on it, until the helper has resumed.
         #expect(r.mending == [studio] && !r.isSettled(studio))
-        await w.eventually { !w.helpers[studio].paused && !r.isBusy(studio) }
+        await eventually { !w.helpers[studio].paused && !r.isBusy(studio) }
         #expect(w.helpers[studio].pauseCalls == ["set_push_paused false"] && r.mending.isEmpty && r.isSettled(studio))
 
         // The same when the app already took it for paused and the switch says on.
         w.intents[studio] = .paused
         r.pause(studio)
-        await w.eventually { w.helpers[studio].paused && !r.isBusy(studio) }
+        await eventually { w.helpers[studio].paused && !r.isBusy(studio) }
         w.intents[studio] = nil
         r.helperPaused(studio, by: .person)
-        await w.eventually { !w.helpers[studio].paused && !r.isBusy(studio) }
+        await eventually { !w.helpers[studio].paused && !r.isBusy(studio) }
         #expect(r.isSettled(studio) && r.mending.isEmpty)
 
         // And on a new connection, whatever the helper was left at.
@@ -817,19 +817,19 @@ struct PushReconcilerTests {
         try? await Task.sleep(nanoseconds: 1_000_000)
         w.intents[studio] = nil
         r.trigger(studio, by: .person)
-        await w.eventually { !r.isBusy(studio) && !w.helpers[studio].paused && r.isSettled(studio) }
+        await eventually { !r.isBusy(studio) && !w.helpers[studio].paused && r.isSettled(studio) }
         #expect(w.helpers[studio].pauseCalls == ["set_push_paused true", "set_push_paused false"])
 
         // On, and off again while the helper is still resuming.
         w.intents[studio] = .paused
         r.pause(studio)
-        await w.eventually { w.helpers[studio].paused && !r.isBusy(studio) }
+        await eventually { w.helpers[studio].paused && !r.isBusy(studio) }
         w.intents[studio] = nil
         r.trigger(studio, by: .person)
         try? await Task.sleep(nanoseconds: 1_000_000)
         w.intents[studio] = .paused
         r.pause(studio)
-        await w.eventually { !r.isBusy(studio) && w.helpers[studio].paused }
+        await eventually { !r.isBusy(studio) && w.helpers[studio].paused }
         await w.quiet()
         #expect(w.helpers[studio].pauseCalls.last == "set_push_paused true" && w.helpers[studio].paused)
         #expect(w.prefs.helpersToTell.isEmpty && w.gateway.seen.count == requests)
@@ -840,7 +840,7 @@ struct PushReconcilerTests {
         for _ in 0..<PushReconciler.lossesPerConnection {
             let registers = w.helpers[studio].count("register_push")
             r.helperLost(studio)
-            await w.eventually { w.helpers[studio].count("register_push") == registers + 1 && !r.isBusy(studio) }
+            await eventually { w.helpers[studio].count("register_push") == registers + 1 && !r.isBusy(studio) }
         }
         let registers = w.helpers[studio].count("register_push")
         r.helperLost(studio)
@@ -947,7 +947,7 @@ struct PushReconcilerTests {
         #expect(secret(w, laptop) == nil && w.store.value?.retired == [other] && r.hasRetired)
         w.gateway.down = false
         r.reconcileAll()
-        await w.eventually { !r.hasRetired }
+        await eventually { !r.hasRetired }
         #expect(w.gateway.lines.last == "DELETE /v1/devices/\(device)/secrets/\(other)" && w.gateway.devices[device]?.secrets.isEmpty == true)
         // The device itself is never deleted.
         #expect(w.gateway.devices.count == 1 && !w.gateway.lines.contains("DELETE /v1/devices/\(device)"))
@@ -961,7 +961,7 @@ struct PushReconcilerTests {
         let r = w.reconciler()
         w.gateway.hold = { $0.httpMethod == "PUT" && $0.url?.path.contains("/secrets/") == true }
         let run = Task { await r.run(studio) }
-        await w.eventually { w.gateway.holding == 1 }
+        await eventually { w.gateway.holding == 1 }
         try #require(w.gateway.holding == 1)
         let device = try #require(w.store.value?.device)
         let secretID = try #require(secret(w, studio)?.secretID)
@@ -970,13 +970,13 @@ struct PushReconcilerTests {
 
         w.helpers.remove(studio)
         r.forget(studio)
-        await w.eventually { w.gateway.lines.last == "DELETE \(path)" && w.store.value?.retired == nil }
+        await eventually { w.gateway.lines.last == "DELETE \(path)" && w.store.value?.retired == nil }
         #expect(w.gateway.lines == ["PUT /v1/devices/\(device)", "DELETE \(path)"])
         #expect(secret(w, studio) == nil && w.store.value?.retired == nil)
 
         w.gateway.release()
         await run.value
-        await w.eventually { w.gateway.devices[device]?.secrets.isEmpty == true && w.store.value?.retired == nil }
+        await eventually { w.gateway.devices[device]?.secrets.isEmpty == true && w.store.value?.retired == nil }
         #expect(w.gateway.lines == ["PUT /v1/devices/\(device)", "DELETE \(path)", "PUT \(path)", "DELETE \(path)"])
         #expect(w.gateway.devices[device]?.secrets.isEmpty == true)
         #expect(secret(w, studio) == nil && w.store.value?.retired == nil && !r.hasRetired)
@@ -989,7 +989,7 @@ struct PushReconcilerTests {
         let r = w.reconciler()
         w.gateway.hold = { $0.httpMethod == "PUT" && $0.url?.path.contains("/secrets/") == true }
         let run = Task { await r.run(studio) }
-        await w.eventually { w.gateway.holding == 1 }
+        await eventually { w.gateway.holding == 1 }
         try #require(w.gateway.holding == 1)
         let device = try #require(w.store.value?.device)
         let secretID = try #require(secret(w, studio)?.secretID)
@@ -997,7 +997,7 @@ struct PushReconcilerTests {
 
         w.helpers.remove(studio)
         r.forget(studio)
-        await w.eventually { w.gateway.lines.last == "DELETE \(path)" && w.store.value?.retired == nil }
+        await eventually { w.gateway.lines.last == "DELETE \(path)" && w.store.value?.retired == nil }
         try #require(w.gateway.lines.last == "DELETE \(path)" && w.store.value?.retired == nil)
 
         // The secret gets there, and its answer does not come back.
@@ -1008,7 +1008,7 @@ struct PushReconcilerTests {
         #expect(w.store.value?.retired == [secretID] && secret(w, studio) == nil)
 
         r.reconcileAll()
-        await w.eventually { !r.hasRetired }
+        await eventually { !r.hasRetired }
         #expect(w.gateway.lines.last == "DELETE \(path)" && w.gateway.devices[device]?.secrets.isEmpty == true)
         #expect(w.store.value?.retired == nil)
     }
@@ -1020,7 +1020,7 @@ struct PushReconcilerTests {
         let r = w.reconciler()
         w.gateway.hold = { $0.httpMethod == "PUT" && $0.url?.path.contains("/secrets/") == true }
         let run = Task { await r.run(studio) }
-        await w.eventually { w.gateway.holding == 1 }
+        await eventually { w.gateway.holding == 1 }
         try #require(w.gateway.holding == 1)
         let device = try #require(w.store.value?.device)
         let secretID = try #require(secret(w, studio)?.secretID)
@@ -1028,7 +1028,7 @@ struct PushReconcilerTests {
 
         w.helpers.remove(studio)
         r.forget(studio)
-        await w.eventually { w.gateway.lines.last == "DELETE \(path)" && w.store.value?.retired == nil }
+        await eventually { w.gateway.lines.last == "DELETE \(path)" && w.store.value?.retired == nil }
 
         w.gateway.turns = [.refuse(429, retryAfter: 60)]
         w.gateway.release()
@@ -1065,7 +1065,7 @@ struct PushReconcilerTests {
 
         w.prefs.requireFaceID = true
         r.textHidingChanged()
-        await w.eventually { !hidden.isEmpty }
+        await eventually { !hidden.isEmpty }
         await w.quiet()
         #expect(w.helpers[studio].hidesText == true && w.helpers[studio].count("set_push_private true") == 1)
         #expect(w.helpers[studio].count("register_push") == 1, "no second registration")
@@ -1081,7 +1081,7 @@ struct PushReconcilerTests {
 
         w.prefs.requireFaceID = false
         r.textHidingChanged()
-        await w.eventually { w.helpers[self.studio].hidesText == false && w.helpers[self.laptop].hidesText == false }
+        await eventually { w.helpers[self.studio].hidesText == false && w.helpers[self.laptop].hidesText == false }
         #expect(w.helpers[studio].hidesText == false && w.helpers[laptop].hidesText == false && hidden.count == 2)
     }
 
@@ -1093,7 +1093,7 @@ struct PushReconcilerTests {
         w.prefs.requireFaceID = true
         r.hidesText = { true }
         r.textHidingChanged()
-        await w.eventually { w.prefs.helpersToHide.isEmpty }
+        await eventually { w.prefs.helpersToHide.isEmpty }
         #expect(w.helpers[studio].count("set_push_private true") == 2 && w.prefs.helpersToHide.isEmpty)
     }
 
@@ -1102,7 +1102,7 @@ struct PushReconcilerTests {
         r.hidesText = { true }
         w.prefs.requireFaceID = true
         r.textHidingChanged()
-        await w.eventually { !r.cannotHide.isEmpty }
+        await eventually { !r.cannotHide.isEmpty }
         await w.quiet()
         #expect(r.cannotHide == [studio] && w.prefs.helpersToHide == [studio])
         #expect(r.helpers[studio] == .running(pushEnabled: true) && r.isSettled(studio))
@@ -1115,7 +1115,7 @@ struct PushReconcilerTests {
         // Updated: its status says it can, and it is told.
         w.helpers[studio].hidesText = false
         r.helperSays(studio, hidesText: false)
-        await w.eventually { w.prefs.helpersToHide.isEmpty }
+        await eventually { w.prefs.helpersToHide.isEmpty }
         #expect(w.helpers[studio].hidesText == true && r.cannotHide.isEmpty)
     }
 

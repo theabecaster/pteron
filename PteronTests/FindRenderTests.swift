@@ -23,11 +23,9 @@ final class FindRenderTests: XCTestCase {
     }
 
     private func wait(_ find: GhosttyFind, _ predicate: (FindResult) -> Bool) {
-        let end = Date().addingTimeInterval(5)
-        while Date() < end {
+        eventuallyBlocking {
             GhosttyFind.queue.sync {}
-            if predicate(find.published.withLock { $0 }) { return }
-            Thread.sleep(forTimeInterval: 0.01)
+            return predicate(find.published.withLock { $0 })
         }
     }
 

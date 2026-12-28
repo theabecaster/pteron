@@ -237,7 +237,7 @@ final class NewTaskModelTests: XCTestCase {
         XCTAssertFalse(task.canStart)
         XCTAssertEqual(draft(), "Fix the tests")
 
-        let shown = await eventually(seconds: 15) { self.rig.model.front.openRequest?.selection.windowID == "window:9" }
+        let shown = await eventually { self.rig.model.front.openRequest?.selection.windowID == "window:9" }
         XCTAssertTrue(shown)
         XCTAssertNil(rig.model.front.newTask)
         XCTAssertEqual(starts, 1)
@@ -325,7 +325,7 @@ final class NewTaskModelTests: XCTestCase {
         XCTAssertEqual(task.problem, "The connection dropped. Check the tabs before trying again.")
         XCTAssertEqual(task.message, "Fix the tests")
         XCTAssertTrue(rig.model.front.newTask === task, "the sheet stays")
-        let back = await eventually(seconds: 15) { self.rig.server.connectionSerial == 2 && self.rig.server.synced }
+        let back = await eventually { self.rig.server.connectionSerial == 2 && self.rig.server.synced }
         XCTAssertTrue(back)
         XCTAssertEqual(starts, 1)
     }
@@ -443,7 +443,7 @@ final class NewTaskModelTests: XCTestCase {
                             "attach_all": ["sessions": store.sessions.map { ["session_id": $0, "label": $0] }] as JSONObject])
         }
         rig.fake.dropAll()
-        let back = await eventually(seconds: 15) { self.rig.server.connectionSerial == 2 && self.rig.server.capabilities.isCurrent }
+        let back = await eventually { self.rig.server.connectionSerial == 2 && self.rig.server.capabilities.isCurrent }
         XCTAssertTrue(back)
         XCTAssertFalse(task.canStart)
         XCTAssertEqual(task.note, "Rex on Desk is too old for this. Update Rex there.")
@@ -683,7 +683,7 @@ final class NewTaskModelTests: XCTestCase {
         world.set(silent: [])
         rig.fake.delay("\(Self.terminal).process", seconds: 0.3)
         rig.fake.dropAll()
-        let back = await eventually(seconds: 15) { self.rig.server.connectionSerial == 2 && self.rig.server.agentStatesKnown }
+        let back = await eventually { self.rig.server.connectionSerial == 2 && self.rig.server.agentStatesKnown }
         XCTAssertTrue(back)
         rig.fake.forget()
         rig.model.front.showNewTask()
@@ -692,11 +692,5 @@ final class NewTaskModelTests: XCTestCase {
         rig.model.front.closeNewTask(discarding: true)
         try await Task.sleep(for: .milliseconds(800))
         XCTAssertEqual(reads(), 4)
-    }
-
-    private func eventually(seconds: Double = 5, _ condition: () -> Bool) async -> Bool {
-        let end = Date().addingTimeInterval(seconds)
-        while !condition(), Date() < end { try? await Task.sleep(for: .milliseconds(10)) }
-        return condition()
     }
 }

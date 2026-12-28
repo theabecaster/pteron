@@ -32,12 +32,6 @@ final class BackgroundGraceTests: XCTestCase {
         wait(for: [done], timeout: seconds + 60)
     }
 
-    private func eventually(_ seconds: TimeInterval = 3, _ condition: () -> Bool) -> Bool {
-        let end = Date().addingTimeInterval(seconds)
-        while !condition(), Date() < end { pause(0.01) }
-        return condition()
-    }
-
     // MARK: The rule
 
     func testOnlyAnAnsweredClaimOnScreenIsKept() {
@@ -70,10 +64,10 @@ final class BackgroundGraceTests: XCTestCase {
         host.frame = window.bounds
         window.addSubview(host)
         host.layoutIfNeeded()
-        XCTAssertTrue(eventually { transport.calls.count == 2 }, "own and resize")
+        XCTAssertTrue(eventuallyOnRunLoop { transport.calls.count == 2 }, "own and resize")
         let size = try XCTUnwrap(host.claimWanted)
         host.streamResized(cols: size.cols, rows: size.rows, owner: phone)
-        XCTAssertTrue(eventually { !host.stream.isClaimPending })
+        XCTAssertTrue(eventuallyOnRunLoop { !host.stream.isClaimPending })
         host.streamSnapshot("$ ")
         pause(0.1)
         host.stream.stop()
@@ -99,13 +93,13 @@ final class BackgroundGraceTests: XCTestCase {
         let (host, transport) = try pane(grace: 0.1)
         NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
         XCTAssertFalse(transport.calls.contains("disown"), "not at once")
-        XCTAssertTrue(eventually { transport.calls.contains("disown") }, "given back when the grace ends")
+        XCTAssertTrue(eventuallyOnRunLoop { transport.calls.contains("disown") }, "given back when the grace ends")
         XCTAssertFalse(host.keepsClaimInBackground)
         host.streamResized(cols: 211, rows: 57, owner: mac)
         NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
         host.layoutIfNeeded()
-        XCTAssertTrue(eventually { transport.calls.filter { $0 == "own" }.count == 2 }, "taken again on the return")
-        XCTAssertTrue(eventually { transport.calls.filter { $0.hasPrefix("resize") }.count == 2 })
+        XCTAssertTrue(eventuallyOnRunLoop { transport.calls.filter { $0 == "own" }.count == 2 }, "taken again on the return")
+        XCTAssertTrue(eventuallyOnRunLoop { transport.calls.filter { $0.hasPrefix("resize") }.count == 2 })
         XCTAssertNil(host.statusChipText)
     }
 
@@ -115,7 +109,7 @@ final class BackgroundGraceTests: XCTestCase {
         // Someone uses the Mac: its take makes it the owner at once, at its size.
         host.ownerChanged(BlockOwnerChange(blockID: "b1", owner: mac, previous: phone, reason: .take))
         host.streamResized(cols: 211, rows: 57, owner: mac)
-        XCTAssertTrue(eventually { transport.calls.contains("disown") }, "the phone leaves the line")
+        XCTAssertTrue(eventuallyOnRunLoop { transport.calls.contains("disown") }, "the phone leaves the line")
         let calls = transport.calls
         NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
         host.layoutIfNeeded()

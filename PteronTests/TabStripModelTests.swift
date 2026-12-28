@@ -288,14 +288,6 @@ struct TabChipTests {
         return out
     }
 
-    private func eventually(_ condition: () -> Bool) async -> Bool {
-        for _ in 0..<150 {
-            if condition() { return true }
-            try? await Task.sleep(nanoseconds: 20_000_000)
-        }
-        return condition()
-    }
-
     /// Each session row carries its agents' top state, with the reason of one waiting agent.
     @Test func popoverSessionsCarryTheirState() throws {
         let m = try model()

@@ -29,15 +29,6 @@ final class CatchUpFitHostTests: XCTestCase {
         XCTAssertTrue(gone, "LEAKCHECK \(name): \(panes.left) panes left")
     }
 
-    private func eventually(_ seconds: Double = 3, _ condition: () -> Bool) async -> Bool {
-        let end = Date().addingTimeInterval(seconds)
-        while Date() < end {
-            if condition() { return true }
-            try? await Task.sleep(nanoseconds: 10_000_000)
-        }
-        return condition()
-    }
-
     private func pause(_ seconds: Double) async {
         try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
     }

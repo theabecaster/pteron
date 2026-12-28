@@ -63,12 +63,6 @@ final class TerminalFontsTests: XCTestCase {
 
     private func ready(_ choice: FontChoice) -> TerminalFace.Found { TerminalFace.find(choice) }
 
-    private func eventually(_ seconds: TimeInterval = 5, _ condition: () -> Bool) async -> Bool {
-        let end = Date().addingTimeInterval(seconds)
-        while !condition(), Date() < end { try? await Task.sleep(for: .milliseconds(10)) }
-        return condition()
-    }
-
     private func changed() {
         NotificationCenter.default.post(name: Notification.Name(kCTFontManagerRegisteredFontsChangedNotification as String), object: nil)
     }
@@ -457,7 +451,7 @@ final class TerminalFontsTests: XCTestCase {
             XCTAssertNil(host.face, "Meslo until the font is found")
             let meslo = self.grid(host), cell = host.term.cellSize
             fonts.held = false
-            let taken = await self.eventually { host.face != nil && self.resizes(transport).count > 1 }
+            let taken = await eventually { host.face != nil && self.resizes(transport).count > 1 }
             XCTAssertTrue(taken, "a pane in view takes the late font")
             try await Task.sleep(for: .milliseconds(100))
             XCTAssertEqual(host.face?.choice, self.menlo)

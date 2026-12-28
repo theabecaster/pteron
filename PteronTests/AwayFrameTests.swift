@@ -32,12 +32,6 @@ final class AwayFrameTests: XCTestCase {
         wait(for: [done], timeout: seconds + 60)
     }
 
-    private func eventually(_ seconds: TimeInterval = 3, _ condition: () -> Bool) -> Bool {
-        let end = Date().addingTimeInterval(seconds)
-        while !condition(), Date() < end { pause(0.01) }
-        return condition()
-    }
-
     // MARK: The rule
 
     func testOnlyAPaneThatShowsAScreenInAWindowKeepsIt() {
@@ -164,12 +158,12 @@ final class AwayFrameTests: XCTestCase {
         host.frame = window.bounds
         window.addSubview(host)
         host.layoutIfNeeded()
-        XCTAssertTrue(eventually { transport.calls.count == 2 }, "own and resize")
+        XCTAssertTrue(eventuallyOnRunLoop { transport.calls.count == 2 }, "own and resize")
         let size = try XCTUnwrap(host.claimWanted)
         host.streamResized(cols: size.cols, rows: size.rows, owner: phone)
-        XCTAssertTrue(eventually { !host.stream.isClaimPending })
+        XCTAssertTrue(eventuallyOnRunLoop { !host.stream.isClaimPending })
         host.streamSnapshot("$ ")
-        XCTAssertTrue(eventually(10) { host.hasScreen }, "the snapshot is on screen")
+        XCTAssertTrue(eventuallyOnRunLoop { host.hasScreen }, "the snapshot is on screen")
         pause(0.1)
         host.stream.stop()
         XCTAssertFalse(host.isCatchingUp)
@@ -180,7 +174,7 @@ final class AwayFrameTests: XCTestCase {
         let (host, transport) = try pane()
         let shown = host.term.frame
         NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
-        XCTAssertTrue(eventually { transport.calls.contains("disown") }, "handed back to the Mac, as before")
+        XCTAssertTrue(eventuallyOnRunLoop { transport.calls.contains("disown") }, "handed back to the Mac, as before")
         XCTAssertTrue(host.term.awayHold)
         // The Mac takes the pane while the app still runs in the background.
         host.streamResized(cols: 211, rows: 57, owner: mac)
@@ -193,8 +187,8 @@ final class AwayFrameTests: XCTestCase {
         host.layoutIfNeeded()
         XCTAssertEqual(host.term.frame, shown, "still the frame the user left, at its size")
         XCTAssertTrue(host.term.core.isCatchUpHeld)
-        XCTAssertTrue(eventually { transport.calls.filter { $0 == "own" }.count == 2 }, "one claim on the return")
-        XCTAssertTrue(eventually { !host.stream.isClaimPending }, "answered")
+        XCTAssertTrue(eventuallyOnRunLoop { transport.calls.filter { $0 == "own" }.count == 2 }, "one claim on the return")
+        XCTAssertTrue(eventuallyOnRunLoop { !host.stream.isClaimPending }, "answered")
         let size = try XCTUnwrap(host.claimWanted)
         host.streamResized(cols: size.cols, rows: size.rows, owner: phone)
         // The echo of our resize back from the Mac's grid: the program's redraw for it is still
@@ -214,7 +208,7 @@ final class AwayFrameTests: XCTestCase {
         let (host, transport) = try pane()
         let shown = host.term.frame
         NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
-        XCTAssertTrue(eventually { transport.calls.contains("disown") })
+        XCTAssertTrue(eventuallyOnRunLoop { transport.calls.contains("disown") })
         host.streamResized(cols: 211, rows: 57, owner: mac)
         XCTAssertEqual(host.term.frame, shown)
         // The stream is not running, so nothing will catch up: no fence, no frame kept.
@@ -234,7 +228,7 @@ final class AwayFrameTests: XCTestCase {
         host.layoutIfNeeded()
         host.streamResized(cols: 80, rows: 24, owner: mac)
         host.streamSnapshot("$ ")
-        XCTAssertTrue(eventually(10) { host.hasScreen }, "the snapshot is on screen")
+        XCTAssertTrue(eventuallyOnRunLoop { host.hasScreen }, "the snapshot is on screen")
         pause(0.1)
         stream.stop()
         let shown = host.term.frame, zoom = host.zoomScale

@@ -21,12 +21,24 @@ jobs:
   # Everything runs on GitHub's own machines; the owner's Macs are not used. The repository is
   # public, so these runners cost nothing. Fork pull requests run only after the owner approves
   # them; read the workflow diff before approving one. No test job uses a secret.
-  build:
+
+  # The app's tests, in parts that run side by side, each on a Mac and a simulator of its own.
+  # scripts/test-parts.mjs splits xcodebuild's own list of the built tests, so a new test class
+  # needs no line here. Every part builds the app itself: waiting for one shared build would take as
+  # long, and need one more Mac.
+  app-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    env:
+      PARTS: 3
+      PART: ${{ matrix.part }}
     # GitHub's macOS 27 image with Xcode 27 (arm64, which the Ghostty build needs).
     runs-on: xcode-27
     timeout-minutes: 60
     concurrency:
-      group: pteron-ci-build-${{ github.event_name }}-${{ github.ref }}
+      group: pteron-ci-build-${{ matrix.part }}-${{ github.event_name }}-${{ github.ref }}
       cancel-in-progress: ${{ github.run_attempt == 1 }}
     steps:
       - uses: actions/checkout@v4
@@ -74,14 +86,29 @@ jobs:
           [ -n "$DEVICE" ] || { echo "no iPhone device type for $RUNTIME"; exit 1; }
           SIM=$(xcrun simctl create "ci-pteron-$GITHUB_RUN_ID" "$DEVICE" "$RUNTIME")
           echo "simulator $SIM: $DEVICE on $RUNTIME"
-          trap 'xcrun simctl delete "$SIM" >/dev/null 2>&1' EXIT
           mkdir -p build
-          if NSUnbufferedIO=YES xcodebuild test -project Pteron.xcodeproj -scheme Pteron -destination "id=$SIM" \
-            -derivedDataPath build/dd -resultBundlePath build/tests.xcresult -test-timeouts-enabled YES \
+          APP=(-project Pteron.xcodeproj -scheme Pteron -destination "id=$SIM" -derivedDataPath build/dd)
+          xcodebuild build-for-testing "${APP[@]}" > build/build.log 2>&1 || {
+            grep -aE '(error|warning): |^\*\* ' build/build.log | awk '!seen[$0]++'; exit 1; }
+          grep -aE '(error|warning): ' build/build.log | awk '!seen[$0]++' || true
+          # Not while the app is built: on three cores each makes the other crawl.
+          xcrun simctl bootstatus "$SIM" -b > /dev/null
+          xcodebuild test-without-building "${APP[@]}" -enumerate-tests -test-enumeration-style flat \
+            -test-enumeration-format json -test-enumeration-output-path build/list.json > build/list.log 2>&1 || {
+            tail -20 build/list.log; exit 1; }
+          node scripts/test-parts.mjs split build/list.json "$PARTS" "$PART" > build/part.txt
+          ONLY=(); while read -r class; do ONLY+=("-only-testing:$class"); done < build/part.txt
+          if NSUnbufferedIO=YES xcodebuild test-without-building "${APP[@]}" "${ONLY[@]}" \
+            -resultBundlePath build/tests.xcresult -test-timeouts-enabled YES \
             -default-test-execution-time-allowance 600 -maximum-test-execution-time-allowance 600 \
             > build/tests.log 2>&1; then PASSED=0; else PASSED=$?; fi
           grep -aE '(error|warning): |^Test [Cc]ase .* failed|Test .* (recorded an issue|failed after)|^\*\* TEST|^Testing failed|^Restarting after' build/tests.log | awk '!seen[$0]++' || true
           exit "$PASSED"
+      # Each test of this part ran, once, and no other did.
+      - name: Every test ran
+        run: |
+          xcrun xcresulttool get test-results tests --path build/tests.xcresult > build/tests.json
+          node scripts/test-parts.mjs ran build/list.json "$PARTS" "$PART" build/tests.json
       # When the tests ended with no result (a hang): the errors so far, the tests that started and
       # never ended, newest last, and the end of the output.
       - name: Last tests started
@@ -109,7 +136,20 @@ jobs:
             | select(.nodeType? == "Test Case" and .result == "Failed") | .name as $n | (.duration // "?") as $d
             | [.. | objects | select(.nodeType? == "Failure Message") | .name] | unique[] | "\($n) (\($d)): \(.)"'
 
-  # The packages and the watch app are jobs of their own beside `build`, so none waits for another.
+  # The check that main and dev require: every part of the app's tests passed. It runs whatever
+  # became of them, because GitHub takes a skipped check for a passed one.
+  build:
+    needs: app-tests
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every part passed
+        run: |
+          echo "app tests: ${{ needs.app-tests.result }}"
+          [ "${{ needs.app-tests.result }}" = success ]
+
+  # The packages and the watch app are jobs of their own beside the app's tests, so none waits for another.
   packages:
     runs-on: xcode-27
     timeout-minutes: 45
@@ -205,6 +245,8 @@ jobs:
       # file, the app's too, and needs only git and awk, so it runs here, on every pull request.
       - name: Brand check
         run: scripts/check-brand.sh --self-test && scripts/check-brand.sh
+      - name: The split of the app's tests
+        run: node scripts/test-parts-test.mjs
       - name: Helper tests
         working-directory: Relay
         run: cargo test --locked

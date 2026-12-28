@@ -67,12 +67,7 @@ final class ProgramFocusHostTests: XCTestCase {
         window.isHidden = true
         window = nil
         // The next test class starts with none of this one's panes left.
-        var turns = 0
-        let giveUp = ContinuousClock.now + .seconds(10)
-        while GhosttyRenderThread.shared.paneCount > panesBefore, turns < 1500, ContinuousClock.now < giveUp {
-            turns += 1
-            try? await Task.sleep(for: .milliseconds(2))
-        }
+        await eventually { GhosttyRenderThread.shared.paneCount <= panesBefore }
     }
 
     /// Lets the hops to the main queue run: the hosts' own, and the engine's word that the

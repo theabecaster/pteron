@@ -163,7 +163,7 @@ struct LatestReleaseTests {
                           configure: (PushWorld) -> Void = { _ in }) async -> Setup {
         let s = make(versions, latest: latest, min: min, configure: configure)
         await s.push.refresh()
-        await s.world.eventually {
+        await eventually {
             s.list.fetches > 0 && s.servers.allSatisfy { s.push.versions[$0.id] != nil && s.push.reconciler.isSettled($0.id) }
         }
         await s.world.quiet()
@@ -212,7 +212,7 @@ struct LatestReleaseTests {
         let s = make(["0.3.0", "0.3.1"])
         s.list.answer = .failure(.unreachable)
         await s.push.refresh()
-        await s.world.eventually { s.check.lastFailed && s.push.versions[self.a] != nil && s.push.versions[self.b] != nil }
+        await eventually { s.check.lastFailed && s.push.versions[self.a] != nil && s.push.versions[self.b] != nil }
         await s.world.quiet()
         #expect(s.list.fetches == 1 && s.check.latest == nil)
         // No claim about an update and no error line.
@@ -229,7 +229,7 @@ struct LatestReleaseTests {
         s.clock.advance(by: ReleaseCheck.goodFor)
         s.list.answer = .failure(.unreachable)
         s.push.becameActive()
-        await s.world.eventually { s.check.lastFailed }
+        await eventually { s.check.lastFailed }
         #expect(s.list.fetches == 2 && [s.row(a), s.row(b)] == rows)
         #expect(s.row(a)?.line?.text == "Update available")
     }
@@ -252,7 +252,7 @@ struct LatestReleaseTests {
         s.push.setComputer(a, on: false)
         s.push.setComputer(a, on: true)
         s.push.helperClientChanged(b)
-        await s.world.eventually { !s.helpers[self.a].paused && s.push.reconciler.isSettled(self.a) && s.push.reconciler.isSettled(self.b) }
+        await eventually { !s.helpers[self.a].paused && s.push.reconciler.isSettled(self.a) && s.push.reconciler.isSettled(self.b) }
         await s.world.quiet()
         #expect(s.list.fetches == 1)
 
@@ -261,7 +261,7 @@ struct LatestReleaseTests {
         s.list.answer = .success(ReleaseListStandIn.release("0.3.3"))
         s.push.becameActive()
         s.push.becameActive()
-        await s.world.eventually { s.check.latest?.version == ReleaseVersion("0.3.3") }
+        await eventually { s.check.latest?.version == ReleaseVersion("0.3.3") }
         await s.world.quiet()
         #expect(s.list.fetches == 2)
         // Both rows follow the new result.
@@ -279,7 +279,7 @@ struct LatestReleaseTests {
         #expect(off.list.fetches == 0 && off.check.latest == nil)
         // Turned on: now it is read.
         off.push.setMaster(on: true)
-        await off.world.eventually { off.list.fetches == 1 }
+        await eventually { off.list.fetches == 1 }
         await off.world.quiet()
         #expect(off.list.fetches == 1)
 
@@ -330,7 +330,7 @@ struct LatestReleaseTests {
         let statuses = s.helpers[a].count("helper_status")
         s.push.fix(.update, for: a)
         s.push.fix(.update, for: a)
-        await s.world.eventually { s.helpers[self.a].count("update_helper") == 1 && s.clock.sleeps.last == HelperUpdate.askEvery }
+        await eventually { s.helpers[self.a].count("update_helper") == 1 && s.clock.sleeps.last == HelperUpdate.askEvery }
         await s.world.quiet()
         // Working, with no button, until the add-on reports the new version.
         #expect(s.row(a) == ComputerStatus(switchOn: true, line: line("Updating…", .none, spinner: true), fix: nil, menu: [.reinstall, .remove]))
@@ -338,7 +338,7 @@ struct LatestReleaseTests {
         s.push.fix(.update, for: a)
 
         s.clock.advance(by: HelperUpdate.askEvery)
-        await s.world.eventually { s.push.updating.isEmpty }
+        await eventually { s.push.updating.isEmpty }
         await s.world.quiet()
         // The next status says the new version, and that is the row.
         #expect(s.helpers[a].count("helper_status") == statuses + 1)
@@ -365,7 +365,7 @@ struct LatestReleaseTests {
                 $0.helpers[self.a].update = answer
             }
             s.push.fix(.update, for: a)
-            await s.world.eventually { !s.sheets.shown.isEmpty }
+            await eventually { !s.sheets.shown.isEmpty }
             await s.world.quiet()
             #expect(s.helpers[a].count("update_helper") == 1, "\(answer)")
             #expect(s.sheets.shown.count == 1 && s.sheets.shown.first?.id == a && s.sheets.shown.first?.kind == .repair, "\(answer)")
@@ -382,7 +382,7 @@ struct LatestReleaseTests {
         }
         let asked = s.clock.now
         s.push.fix(.update, for: a)
-        await s.world.eventually { !s.sheets.shown.isEmpty }
+        await eventually { !s.sheets.shown.isEmpty }
         await s.world.quiet()
         #expect(s.helpers[a].count("update_helper") == 1)
         #expect(s.sheets.shown.count == 1 && s.sheets.shown.first?.id == a && s.sheets.shown.first?.kind == .repair)
@@ -400,7 +400,7 @@ struct LatestReleaseTests {
         }
         #expect(s.row(a)?.line == line("Beacon needs an update", .warning))
         s.push.fix(.update, for: a)
-        await s.world.eventually { s.push.updating.isEmpty && s.push.versions[self.a]?.version == "0.4.0" }
+        await eventually { s.push.updating.isEmpty && s.push.versions[self.a]?.version == "0.4.0" }
         #expect(s.helpers[a].count("update_helper") == 1 && s.sheets.shown.isEmpty)
         #expect(s.row(a)?.line == line("Beacon 0.4.0", .secondary))
     }
@@ -415,7 +415,7 @@ struct LatestReleaseTests {
         s.helpers[a].relay = "relay-2"
         s.helpers[a].version = "0.3.2"
         s.push.helperClientChanged(a)
-        await s.world.eventually { s.push.versions[self.a]?.version == "0.3.2" && s.push.reconciler.isSettled(self.a) }
+        await eventually { s.push.versions[self.a]?.version == "0.3.2" && s.push.reconciler.isSettled(self.a) }
         await s.world.quiet()
         #expect(s.helpers[a].count("helper_status") == statuses + 1)
         #expect(s.row(a) == ComputerStatus(switchOn: true, line: line("Beacon 0.3.2", .secondary), fix: nil, menu: healthyMenu))
@@ -434,7 +434,7 @@ struct LatestReleaseTests {
         s.helpers[a].relay = "relay-2"
         s.helpers[a].version = "0.3.2"
         s.push.becameActive()
-        await s.world.eventually { s.push.versions[self.a]?.version == "0.3.2" && s.push.reconciler.isSettled(self.a) }
+        await eventually { s.push.versions[self.a]?.version == "0.3.2" && s.push.reconciler.isSettled(self.a) }
         await s.world.quiet()
         #expect(s.helpers[a].count("helper_status") == statusesA + 1 && s.row(a)?.line?.text == "Beacon 0.3.2")
         // The add-on that did not restart says its version again, and keeps its registration.
@@ -448,7 +448,7 @@ struct LatestReleaseTests {
         s.helpers[a].version = "0.3.2"
         s.helpers[a].answersStatus = false
         s.push.helperClientChanged(a)
-        await s.world.eventually { s.push.registeredVersions[self.a] == "0.3.2" }
+        await eventually { s.push.registeredVersions[self.a] == "0.3.2" }
         await s.world.quiet()
         #expect(s.push.versions[a] == nil && s.row(a)?.line?.text == "Beacon 0.3.2")
     }
@@ -469,7 +469,7 @@ struct LatestReleaseTests {
         s.clock.advance(by: ReleaseCheck.goodFor)
         s.list.answer = .failure(.unreachable)
         s.push.becameActive()
-        await s.world.eventually { s.check.lastFailed }
+        await eventually { s.check.lastFailed }
         let failed = try #require(await s.push.details(for: a))
         #expect(failed.rows().last == .init(label: "Update check", value: "Couldn't check"))
         #expect(s.row(a)?.line?.text == "Update available")
@@ -478,7 +478,7 @@ struct LatestReleaseTests {
         s.clock.advance(by: ReleaseCheck.retryAfter)
         s.list.answer = .success(ReleaseListStandIn.release("0.3.2"))
         s.push.becameActive()
-        await s.world.eventually { !s.check.lastFailed }
+        await eventually { !s.check.lastFailed }
         let again = try #require(await s.push.details(for: a))
         #expect(again.rows().last == .init(label: "Beacon version", value: "0.3.1"))
     }

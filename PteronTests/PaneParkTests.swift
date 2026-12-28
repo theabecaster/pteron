@@ -26,12 +26,6 @@ final class PaneParkTests: XCTestCase {
         wait(for: [done], timeout: seconds + 60)
     }
 
-    private func eventually(_ seconds: TimeInterval = 3, _ condition: () -> Bool) -> Bool {
-        let end = Date().addingTimeInterval(seconds)
-        while !condition(), Date() < end { pause(0.01) }
-        return condition()
-    }
-
     // MARK: The policy
 
     private func evicted(_ sizes: [Int], count: Int = 4, bytes: Int = 96 << 20) -> [Int] {
@@ -105,7 +99,7 @@ final class PaneParkTests: XCTestCase {
         window.addSubview(host)
         host.layoutIfNeeded()
         host.removeFromSuperview()
-        XCTAssertTrue(eventually { host.isWarm || host.isParked })
+        XCTAssertTrue(eventuallyOnRunLoop { host.isWarm || host.isParked })
     }
 
     private func key(_ n: Int, server: UUID = UUID(uuidString: "00000000-0000-4000-8000-000000000001")!, session: String = "s") -> TerminalHostPool.Key {
@@ -131,7 +125,7 @@ final class PaneParkTests: XCTestCase {
         window.addSubview(host)
         host.layoutIfNeeded()
         host.removeFromSuperview()
-        XCTAssertTrue(eventually { host.isParked }, "the pane parks when it has been off screen")
+        XCTAssertTrue(eventuallyOnRunLoop { host.isParked }, "the pane parks when it has been off screen")
     }
 
     func testAPaneThatLeavesTheScreenParksAndStaysInThePool() {
@@ -174,7 +168,7 @@ final class PaneParkTests: XCTestCase {
         window.addSubview(host)
         host.layoutIfNeeded()
         host.removeFromSuperview()
-        XCTAssertTrue(eventually { stopped })
+        XCTAssertTrue(eventuallyOnRunLoop { stopped })
         XCTAssertFalse(host.isParked)
     }
 
@@ -213,7 +207,7 @@ final class PaneParkTests: XCTestCase {
         XCTAssertFalse(a.stream.isParked)
         XCTAssertEqual(pool.parked, [key(2)])
         a.removeFromSuperview()
-        XCTAssertTrue(eventually { a.isParked })
+        XCTAssertTrue(eventuallyOnRunLoop { a.isParked })
         XCTAssertEqual(pool.parked, [key(2), key(1)])
     }
 
@@ -226,7 +220,7 @@ final class PaneParkTests: XCTestCase {
         host.layoutIfNeeded()
         host.removeFromSuperview()
         XCTAssertGreaterThan(host.term.core.memoryBytes, 1, "a terminal holds at least its screen")
-        XCTAssertTrue(eventually { pool.host(for: self.key(1)) == nil })
+        XCTAssertTrue(eventuallyOnRunLoop { pool.host(for: self.key(1)) == nil })
         XCTAssertEqual(pool.parked, [])
     }
 
@@ -283,7 +277,7 @@ final class PaneParkTests: XCTestCase {
         pool.keep(selected: nil, servers: [], sessions: [:])
         XCTAssertNotNil(pool.host(for: key(1, server: gone)), "on screen it stays")
         host.removeFromSuperview()
-        XCTAssertTrue(eventually { pool.host(for: key(1, server: gone)) == nil })
+        XCTAssertTrue(eventuallyOnRunLoop { pool.host(for: key(1, server: gone)) == nil })
         XCTAssertEqual(pool.warm, [])
         pool.keep(selected: nil, servers: [gone], sessions: [:])
         showAndLeaveWarm(pooledHost(pool, key(1, server: gone)))
@@ -301,7 +295,7 @@ final class PaneParkTests: XCTestCase {
         host.term.feed(text: "kept\r\n")
         host.term.core.sync()
         host.removeFromSuperview()
-        XCTAssertTrue(eventually { host.isParked })
+        XCTAssertTrue(eventuallyOnRunLoop { host.isParked })
         XCTAssertEqual(host.term.core.rowText(0), "kept")
         XCTAssertEqual(host.term.metalLayerDrawableSize, CGSize(width: 1, height: 1))
         window.addSubview(host)
@@ -320,10 +314,10 @@ final class PaneParkTests: XCTestCase {
         host.frame = window.bounds
         window.addSubview(host)
         host.layoutIfNeeded()
-        XCTAssertTrue(eventually { transport.calls.count == 2 }, "own and resize")
+        XCTAssertTrue(eventuallyOnRunLoop { transport.calls.count == 2 }, "own and resize")
         // And both answered, so the claim is the host's: a call that started has not returned
         // yet on a busy machine, and a host taken away before its answer holds no claim.
-        XCTAssertTrue(eventually { transport.log.filter { $0.hasSuffix(" done") }.count == 2 }, "both answered")
+        XCTAssertTrue(eventuallyOnRunLoop { transport.log.filter { $0.hasSuffix(" done") }.count == 2 }, "both answered")
         return host
     }
 
@@ -338,12 +332,12 @@ final class PaneParkTests: XCTestCase {
         window.addSubview(host)
         host.layoutIfNeeded()
         XCTAssertTrue(host.isCatchingUp, "started at the first layout, behind its fence")
-        XCTAssertTrue(eventually { transport.waitingKinds == ["own"] })
+        XCTAssertTrue(eventuallyOnRunLoop { transport.waitingKinds == ["own"] })
         XCTAssertTrue(host.stream.isClaimPending, "the fence waits for the resize")
         XCTAssertFalse(transport.calls.contains { $0.hasPrefix("resize") })
         transport.held = []
         transport.finishAll()
-        XCTAssertTrue(eventually { !host.stream.isClaimPending })
+        XCTAssertTrue(eventuallyOnRunLoop { !host.stream.isClaimPending })
         XCTAssertEqual(transport.calls.count, 2, "own, then one resize")
         host.removeFromSuperview()
     }
@@ -384,10 +378,10 @@ final class PaneParkTests: XCTestCase {
         let transport = FakeFitTransport()
         let host = claimedHost(pool, transport)
         host.removeFromSuperview()
-        XCTAssertTrue(eventually { host.isParked })
+        XCTAssertTrue(eventuallyOnRunLoop { host.isParked })
         pause(0.15)
         XCTAssertFalse(transport.calls.contains("disown"), "still the phone's size on the Mac")
-        XCTAssertTrue(eventually { transport.calls.contains("disown") }, "the Mac gets its size back")
+        XCTAssertTrue(eventuallyOnRunLoop { transport.calls.contains("disown") }, "the Mac gets its size back")
         XCTAssertTrue(host.isParked, "the pane itself stays parked")
     }
 
@@ -400,7 +394,7 @@ final class PaneParkTests: XCTestCase {
         let size = try? XCTUnwrap(host.claimWanted)
         host.streamResized(cols: size?.cols ?? 0, rows: size?.rows ?? 0, owner: nil)
         host.removeFromSuperview()
-        XCTAssertTrue(eventually { host.isParked })
+        XCTAssertTrue(eventuallyOnRunLoop { host.isParked })
         window.addSubview(host)
         host.layoutIfNeeded()
         pause(0.6)
@@ -414,11 +408,11 @@ final class PaneParkTests: XCTestCase {
         let transport = FakeFitTransport()
         let host = claimedHost(pool, transport)
         host.removeFromSuperview()
-        XCTAssertTrue(eventually { transport.calls.contains("disown") })
+        XCTAssertTrue(eventuallyOnRunLoop { transport.calls.contains("disown") })
         window.addSubview(host)
         host.layoutIfNeeded()
-        XCTAssertTrue(eventually { transport.calls.filter { $0 == "own" }.count == 2 })
-        XCTAssertTrue(eventually { transport.calls.filter { $0.hasPrefix("resize") }.count == 2 })
+        XCTAssertTrue(eventuallyOnRunLoop { transport.calls.filter { $0 == "own" }.count == 2 })
+        XCTAssertTrue(eventuallyOnRunLoop { transport.calls.filter { $0.hasPrefix("resize") }.count == 2 })
         host.removeFromSuperview()
     }
 
@@ -426,11 +420,11 @@ final class PaneParkTests: XCTestCase {
         let pool = parkingPool()
         let transport = FakeFitTransport()
         let host = claimedHost(pool, transport)
-        host.leaveTiming.claimGrace = 30
+        host.leaveTiming.claimGrace = 600
         host.removeFromSuperview()
-        XCTAssertTrue(eventually { host.isParked })
+        XCTAssertTrue(eventuallyOnRunLoop { host.isParked })
         NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
-        XCTAssertTrue(eventually(1) { transport.calls.contains("disown") })
+        XCTAssertTrue(eventuallyOnRunLoop { transport.calls.contains("disown") })
         NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
     }
 
@@ -438,11 +432,11 @@ final class PaneParkTests: XCTestCase {
         let pool = parkingPool()
         let transport = FakeFitTransport()
         let host = claimedHost(pool, transport)
-        host.leaveTiming.claimGrace = 30
+        host.leaveTiming.claimGrace = 600
         host.removeFromSuperview()
-        XCTAssertTrue(eventually { host.isParked })
+        XCTAssertTrue(eventuallyOnRunLoop { host.isParked })
         pool.evictParked()
-        XCTAssertTrue(eventually(1) { transport.calls.contains("disown") })
+        XCTAssertTrue(eventuallyOnRunLoop { transport.calls.contains("disown") })
         XCTAssertNil(pool.host(for: key(1)))
     }
 
@@ -456,17 +450,17 @@ final class PaneParkTests: XCTestCase {
         autoreleasepool {
             let host = claimedHost(pool, transport)
             // Far longer than the test waits: only letting go of the pane can free it.
-            host.leaveTiming.claimGrace = 60
+            host.leaveTiming.claimGrace = 600
             pane = host
             terminal = host.term
             host.removeFromSuperview()
-            XCTAssertTrue(eventually { host.isParked })
+            XCTAssertTrue(eventuallyOnRunLoop { host.isParked })
             pool.evictParked()
             XCTAssertNil(pool.host(for: key(1)))
         }
-        XCTAssertTrue(eventually(2) { pane == nil }, "nothing holds an evicted pane, its grace least of all")
-        XCTAssertTrue(eventually(2) { terminal == nil }, "and its terminal left the render thread with it")
-        XCTAssertTrue(eventually(1) { transport.calls.contains("disown") }, "the Mac got its size back")
+        XCTAssertTrue(eventuallyOnRunLoop { pane == nil }, "nothing holds an evicted pane, its grace least of all")
+        XCTAssertTrue(eventuallyOnRunLoop { terminal == nil }, "and its terminal left the render thread with it")
+        XCTAssertTrue(eventuallyOnRunLoop { transport.calls.contains("disown") }, "the Mac got its size back")
     }
 
     func testAPaneEvictedRightAfterItLeftIsGoneAtOnce() {
@@ -477,16 +471,16 @@ final class PaneParkTests: XCTestCase {
         autoreleasepool {
             let host = claimedHost(pool, transport)
             // Neither delay runs out in this test: the pane is let go before it has settled.
-            host.leaveTiming = TerminalHost.LeaveTiming(settle: 60, claimGrace: 60)
+            host.leaveTiming = TerminalHost.LeaveTiming(settle: 600, claimGrace: 600)
             pane = host
             terminal = host.term
             host.removeFromSuperview()
             host.evict()
             XCTAssertNil(pool.host(for: key(1)))
         }
-        XCTAssertTrue(eventually(2) { pane == nil }, "neither the settle time nor the grace holds it")
-        XCTAssertTrue(eventually(2) { terminal == nil })
-        XCTAssertTrue(eventually(1) { transport.calls.contains("disown") })
+        XCTAssertTrue(eventuallyOnRunLoop { pane == nil }, "neither the settle time nor the grace holds it")
+        XCTAssertTrue(eventuallyOnRunLoop { terminal == nil })
+        XCTAssertTrue(eventuallyOnRunLoop { transport.calls.contains("disown") })
     }
 
     func testAPaneNobodyStopsIsHeldUntilItsGraceGaveItsClaimBack() {
@@ -499,12 +493,12 @@ final class PaneParkTests: XCTestCase {
             host.leaveTiming.claimGrace = 2
             pane = host
             host.removeFromSuperview()
-            XCTAssertTrue(eventually { host.isParked })
+            XCTAssertTrue(eventuallyOnRunLoop { host.isParked })
         }
         XCTAssertNotNil(pane, "its grace holds it")
         XCTAssertFalse(transport.calls.contains("disown"), "inside the grace the claim stays")
-        XCTAssertTrue(eventually(5) { transport.calls.contains("disown") }, "the Mac gets its size back all the same")
-        XCTAssertTrue(eventually(2) { pane == nil }, "and then the pane goes")
+        XCTAssertTrue(eventuallyOnRunLoop { transport.calls.contains("disown") }, "the Mac gets its size back all the same")
+        XCTAssertTrue(eventuallyOnRunLoop { pane == nil }, "and then the pane goes")
         XCTAssertEqual(transport.calls.filter { $0 == "disown" }.count, 1)
     }
 
@@ -517,7 +511,7 @@ final class PaneParkTests: XCTestCase {
         let size = try? XCTUnwrap(host.claimWanted)
         host.streamResized(cols: size?.cols ?? 0, rows: size?.rows ?? 0, owner: nil)
         host.removeFromSuperview()
-        XCTAssertTrue(eventually { host.isParked })
+        XCTAssertTrue(eventuallyOnRunLoop { host.isParked })
         pause(0.5)
         // Back on screen inside the grace: that grace is over, with the claim kept.
         window.addSubview(host)
@@ -528,7 +522,7 @@ final class PaneParkTests: XCTestCase {
         // Past the end of the first leave's grace, well inside the second's.
         pause(0.7)
         XCTAssertFalse(transport.calls.contains("disown"), "the first leave's grace ended with the return")
-        XCTAssertTrue(eventually(5) { transport.calls.contains("disown") })
+        XCTAssertTrue(eventuallyOnRunLoop { transport.calls.contains("disown") })
         XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(leftAgain), 1.1, "a whole grace after the second leave")
         pause(0.3)
         XCTAssertEqual(transport.calls.filter { $0 == "disown" }.count, 1, "given back once")
@@ -554,7 +548,7 @@ final class PaneParkTests: XCTestCase {
         host.streamResized(cols: size.cols, rows: size.rows, owner: nil)
         let calls = transport.calls
         host.removeFromSuperview()
-        XCTAssertTrue(eventually { host.isWarm })
+        XCTAssertTrue(eventuallyOnRunLoop { host.isWarm })
         XCTAssertFalse(host.warmReturnFences, "streamed at the claimed size the whole time")
         window.addSubview(host)
         host.layoutIfNeeded()
@@ -571,8 +565,8 @@ final class PaneParkTests: XCTestCase {
         let size = try XCTUnwrap(host.claimWanted)
         host.streamResized(cols: size.cols, rows: size.rows, owner: nil)
         host.removeFromSuperview()
-        XCTAssertTrue(eventually { host.isWarm })
-        XCTAssertTrue(eventually { transport.calls.contains("disown") }, "the grace ran out")
+        XCTAssertTrue(eventuallyOnRunLoop { host.isWarm })
+        XCTAssertTrue(eventuallyOnRunLoop { transport.calls.contains("disown") }, "the grace ran out")
         XCTAssertTrue(host.warmReturnFences)
         window.addSubview(host)
         host.layoutIfNeeded()
@@ -691,7 +685,7 @@ final class PaneParkTests: XCTestCase {
         XCTAssertTrue(host.isWarm)
         low = true
         NotificationCenter.default.post(name: .NSProcessInfoPowerStateDidChange, object: nil)
-        XCTAssertTrue(eventually { host.isParked })
+        XCTAssertTrue(eventuallyOnRunLoop { host.isParked })
         XCTAssertEqual(pool.warm, [])
     }
 
@@ -707,7 +701,7 @@ final class PaneParkTests: XCTestCase {
             pause(1.05)
         }
         chunk.withUnsafeBufferPointer { host.streamFeed($0) }
-        XCTAssertTrue(eventually { host.isParked }, "too busy to follow unseen")
+        XCTAssertTrue(eventuallyOnRunLoop { host.isParked }, "too busy to follow unseen")
         XCTAssertEqual(pool.parked, [key(1)])
         host.term.core.sync()
         XCTAssertEqual(host.term.core.bytesParsed, 4 * chunk.count, "every byte it was given is in the terminal")
@@ -805,7 +799,7 @@ final class PaneParkTests: XCTestCase {
         let host = claimedHost(pool, transport)
         let size = try XCTUnwrap(host.claimWanted)
         host.streamResized(cols: size.cols, rows: size.rows, owner: nil)
-        XCTAssertTrue(eventually { !host.stream.isClaimPending })
+        XCTAssertTrue(eventuallyOnRunLoop { !host.stream.isClaimPending })
         return host
     }
 
@@ -821,7 +815,7 @@ final class PaneParkTests: XCTestCase {
         host.frame = window.bounds
         window.addSubview(host)
         host.layoutIfNeeded()
-        XCTAssertTrue(eventually { transport.waitingKinds == ["resize"] })
+        XCTAssertTrue(eventuallyOnRunLoop { transport.waitingKinds == ["resize"] })
         let mine = try XCTUnwrap(host.claimWanted)
         host.streamResized(cols: mine.cols, rows: mine.rows, owner: nil)
         host.streamResized(cols: mine.cols + 40, rows: mine.rows, owner: "client:mac")
@@ -849,7 +843,7 @@ final class PaneParkTests: XCTestCase {
         host.setRestSize(folded)
         host.frame = CGRect(x: 0, y: 0, width: 200, height: 180)
         host.layoutIfNeeded()
-        XCTAssertTrue(eventually { resizes(transport).count == 2 })
+        XCTAssertTrue(eventuallyOnRunLoop { resizes(transport).count == 2 })
         let after = try XCTUnwrap(resizes(transport).last)
         XCTAssertEqual(after.cols, TerminalLayout.fitGrid(in: CGSize(width: 200, height: 480), cell: host.term.cellSize).cols)
         XCTAssertLessThan(after.cols, before.cols)
@@ -891,12 +885,12 @@ final class PaneParkTests: XCTestCase {
         host.leaveTiming.claimGrace = 30
         let before = try XCTUnwrap(resizes(transport).last)
         host.removeFromSuperview()
-        XCTAssertTrue(eventually { host.isParked })
+        XCTAssertTrue(eventuallyOnRunLoop { host.isParked })
         // Folded while it was parked: it comes back narrower, its claim still held.
         host.frame = CGRect(x: 0, y: 0, width: 200, height: 480)
         window.addSubview(host)
         host.layoutIfNeeded()
-        XCTAssertTrue(eventually { resizes(transport).count == 2 }, "the claim grace keeps the pane, not its width")
+        XCTAssertTrue(eventuallyOnRunLoop { resizes(transport).count == 2 }, "the claim grace keeps the pane, not its width")
         let after = try XCTUnwrap(resizes(transport).last)
         XCTAssertLessThan(after.cols, before.cols)
         host.streamResized(cols: after.cols, rows: after.rows, owner: nil)
@@ -912,13 +906,13 @@ final class PaneParkTests: XCTestCase {
         host.leaveTiming.claimGrace = 30
         let before = try XCTUnwrap(resizes(transport).last)
         host.removeFromSuperview()
-        XCTAssertTrue(eventually { host.isWarm })
+        XCTAssertTrue(eventuallyOnRunLoop { host.isWarm })
         host.frame = CGRect(x: 0, y: 0, width: 200, height: 480)
         XCTAssertTrue(host.warmReturnFences, "another grid fits now")
         window.addSubview(host)
         host.layoutIfNeeded()
         XCTAssertTrue(host.stream.isClaimPending, "fenced until the new size has landed")
-        XCTAssertTrue(eventually { resizes(transport).count == 2 })
+        XCTAssertTrue(eventuallyOnRunLoop { resizes(transport).count == 2 })
         let after = try XCTUnwrap(resizes(transport).last)
         XCTAssertLessThan(after.cols, before.cols)
         host.streamResized(cols: after.cols, rows: after.rows, owner: nil)
@@ -953,14 +947,14 @@ final class PaneParkTests: XCTestCase {
         let transport = FakeFitTransport()
         let host = claimedHost(pool, transport)
         host.fitCheckDelay = 0.1
-        XCTAssertTrue(eventually { !host.stream.isClaimPending })
+        XCTAssertTrue(eventuallyOnRunLoop { !host.stream.isClaimPending })
         // The snapshot's size, the Mac's, while the stream catches up: not news yet.
         host.streamResized(cols: 211, rows: 57, owner: "client:mac")
         XCTAssertNil(host.statusChipText)
         current(host)
-        XCTAssertTrue(eventually(1) { host.statusChipText == Self.lostText }, "the chip, never a silent overflow")
+        XCTAssertTrue(eventuallyOnRunLoop { host.statusChipText == Self.lostText }, "the chip, never a silent overflow")
         XCTAssertTrue(drawnFits(host), "the server's grid scaled to the pane")
-        XCTAssertTrue(eventually { transport.calls.last == "disown" }, "out of the line, nothing else")
+        XCTAssertTrue(eventuallyOnRunLoop { transport.calls.last == "disown" }, "out of the line, nothing else")
         let calls = transport.calls
         pause(0.3)
         XCTAssertEqual(transport.calls, calls, "not fought over")
@@ -974,11 +968,11 @@ final class PaneParkTests: XCTestCase {
         current(host)
         host.streamResized(cols: 211, rows: 57, owner: "client:mac")
         XCTAssertEqual(host.statusChipText, Self.lostText)
-        XCTAssertTrue(eventually { transport.calls.last == "disown" })
+        XCTAssertTrue(eventuallyOnRunLoop { transport.calls.last == "disown" })
         let before = transport.calls.count
         tapChip(host)
         host.layoutIfNeeded()
-        XCTAssertTrue(eventually { transport.calls.count == before + 2 })
+        XCTAssertTrue(eventuallyOnRunLoop { transport.calls.count == before + 2 })
         XCTAssertEqual(Array(transport.calls.suffix(2)).first, "own", "a take first: a resize from a non-owner only waits")
         XCTAssertTrue(transport.calls.last?.hasPrefix("resize") ?? false)
         XCTAssertNil(host.statusChipText)
@@ -993,11 +987,11 @@ final class PaneParkTests: XCTestCase {
         let host = try echoedHost(pool, transport)
         host.leaveTiming.claimGrace = 30
         host.removeFromSuperview()
-        XCTAssertTrue(eventually { host.isParked })
+        XCTAssertTrue(eventuallyOnRunLoop { host.isParked })
         host.frame = CGRect(x: 0, y: 0, width: 200, height: 480)
         window.addSubview(host)
         host.layoutIfNeeded()
-        XCTAssertTrue(eventually { resizes(transport).count == 2 })
+        XCTAssertTrue(eventuallyOnRunLoop { resizes(transport).count == 2 })
         XCTAssertEqual(takes(transport), 2, "taken again before the new size")
         let n = transport.calls.count
         XCTAssertEqual(transport.calls[n - 2], "own")
@@ -1011,12 +1005,12 @@ final class PaneParkTests: XCTestCase {
         let mine = try XCTUnwrap(host.claimWanted)
         host.fitCheckDelay = 0.1
         NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
-        XCTAssertTrue(eventually { transport.calls.contains("disown") })
+        XCTAssertTrue(eventuallyOnRunLoop { transport.calls.contains("disown") })
         // The Mac gets the pane back, wider, while the phone is away.
         host.streamResized(cols: 211, rows: 57, owner: "client:mac")
         NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
         host.layoutIfNeeded()
-        XCTAssertTrue(eventually { resizes(transport).count == 2 }, "the claim is sent again")
+        XCTAssertTrue(eventuallyOnRunLoop { resizes(transport).count == 2 }, "the claim is sent again")
         XCTAssertEqual(takes(transport), 2)
         XCTAssertEqual(resizes(transport).last?.cols, mine.cols)
         host.streamResized(cols: mine.cols, rows: mine.rows, owner: nil)
@@ -1030,16 +1024,16 @@ final class PaneParkTests: XCTestCase {
         let transport = FakeFitTransport()
         let host = try echoedHost(pool, transport)
         NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
-        XCTAssertTrue(eventually { transport.calls.contains("disown") })
+        XCTAssertTrue(eventuallyOnRunLoop { transport.calls.contains("disown") })
         transport.answers = ["own": [.offline]]
         NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
         host.layoutIfNeeded()
-        XCTAssertTrue(eventually { transport.waitsForConnection })
+        XCTAssertTrue(eventuallyOnRunLoop { transport.waitsForConnection })
         XCTAssertEqual(resizes(transport).count, 1, "nothing resized on a dead connection")
         XCTAssertTrue(host.stream.isClaimPending, "not taken for claimed")
         transport.connect()
-        XCTAssertTrue(eventually { resizes(transport).count == 2 })
-        XCTAssertTrue(eventually { !host.stream.isClaimPending })
+        XCTAssertTrue(eventuallyOnRunLoop { resizes(transport).count == 2 })
+        XCTAssertTrue(eventuallyOnRunLoop { !host.stream.isClaimPending })
         host.removeFromSuperview()
     }
 
@@ -1051,7 +1045,7 @@ final class PaneParkTests: XCTestCase {
         host.frame = window.bounds
         window.addSubview(host)
         host.layoutIfNeeded()
-        XCTAssertTrue(eventually { host.statusChipText == Self.lostText })
+        XCTAssertTrue(eventuallyOnRunLoop { host.statusChipText == Self.lostText })
         XCTAssertFalse(host.stream.isClaimPending)
         XCTAssertFalse(transport.calls.contains { $0.hasPrefix("resize") })
         host.removeFromSuperview()
@@ -1073,7 +1067,7 @@ final class PaneParkTests: XCTestCase {
         owner = "client:mac"
         host.streamResized(cols: mine.cols, rows: mine.rows, owner: "client:mac")
         XCTAssertNil(host.statusChipText, "the same size is no news by itself")
-        XCTAssertTrue(eventually(1) { host.statusChipText == Self.lostText }, "the view names another owner")
+        XCTAssertTrue(eventuallyOnRunLoop { host.statusChipText == Self.lostText }, "the view names another owner")
         XCTAssertTrue(drawnFits(host))
         host.removeFromSuperview()
     }
@@ -1087,13 +1081,13 @@ final class PaneParkTests: XCTestCase {
         for round in 0..<3 {
             host.streamResized(cols: 211, rows: 57, owner: "client:mac")
             XCTAssertEqual(host.statusChipText, Self.lostText, "round \(round)")
-            XCTAssertTrue(eventually { transport.calls.last == "disown" })
+            XCTAssertTrue(eventuallyOnRunLoop { transport.calls.last == "disown" })
             let calls = transport.calls.count
             pause(0.3)
             XCTAssertEqual(transport.calls.count, calls, "the phone doesn't take it back by itself")
             tapChip(host)
             host.layoutIfNeeded()
-            XCTAssertTrue(eventually { transport.calls.count == calls + 2 }, "one take and one resize per tap")
+            XCTAssertTrue(eventuallyOnRunLoop { transport.calls.count == calls + 2 }, "one take and one resize per tap")
             let mine = try XCTUnwrap(resizes(transport).last)
             host.streamResized(cols: mine.cols, rows: mine.rows, owner: nil)
         }
@@ -1114,7 +1108,7 @@ final class PaneParkTests: XCTestCase {
         host.streamResized(cols: 211, rows: 57, owner: "client:mac")
         XCTAssertEqual(host.statusChipText, Self.lostText)
         // Its end, not its start: a pane that comes back while it is on its way is taken again.
-        XCTAssertTrue(eventually { transport.log.last == "disown done" })
+        XCTAssertTrue(eventuallyOnRunLoop { transport.log.last == "disown done" })
         let calls = transport.calls
         host.streamResized(cols: mine.cols, rows: mine.rows, owner: "client:phone")
         XCTAssertNil(host.statusChipText)
@@ -1123,7 +1117,7 @@ final class PaneParkTests: XCTestCase {
         XCTAssertEqual(transport.calls, calls, "nothing to send: it is in place")
         // And given back as the app leaves, as any claim.
         NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
-        XCTAssertTrue(eventually { transport.calls.count == calls.count + 1 && transport.calls.last == "disown" })
+        XCTAssertTrue(eventuallyOnRunLoop { transport.calls.count == calls.count + 1 && transport.calls.last == "disown" })
         NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
         host.removeFromSuperview()
     }

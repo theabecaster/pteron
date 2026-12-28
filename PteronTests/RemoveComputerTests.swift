@@ -59,12 +59,6 @@ final class RemoveComputerTests: XCTestCase {
         }
     }
 
-    private func eventually(_ seconds: Double = 60, _ condition: () -> Bool) async -> Bool {
-        let end = ContinuousClock.now + .seconds(seconds)
-        while !condition(), ContinuousClock.now < end { try? await Task.sleep(for: .milliseconds(5)) }
-        return condition()
-    }
-
     /// Adds computers at the fake's address and waits for their first syncs.
     private func add(_ names: String...) async -> [ServerConnection] {
         let configs = names.map { ServerConfig(name: $0, url: address) }

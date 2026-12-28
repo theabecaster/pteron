@@ -27,12 +27,7 @@ final class CatchUpFenceHostTests: XCTestCase {
         guard window != nil else { return }
         window?.isHidden = true
         window = nil
-        var turns = 0
-        let giveUp = ContinuousClock.now + .seconds(10)
-        while GhosttyRenderThread.shared.paneCount > panesBefore, turns < 1500, ContinuousClock.now < giveUp {
-            turns += 1
-            try? await Task.sleep(for: .milliseconds(2))
-        }
+        await eventually { GhosttyRenderThread.shared.paneCount <= panesBefore }
     }
 
     /// Makes `host` the front pane (`PaneFront`): in a window, the tab's active pane, the app
