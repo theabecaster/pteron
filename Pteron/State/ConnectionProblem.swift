@@ -103,10 +103,19 @@ struct ConnectionProblem: Equatable, Sendable {
 
     // MARK: Classification
 
+    private static let forwardingSettings = "sshd_config: AllowTcpForwarding, AllowStreamLocalForwarding, PermitOpen"
+
+    #if DEBUG
+    /// What a launch argument shows, with the detail of the real one where the page points to it.
+    static func simulated(_ kind: Kind) -> ConnectionProblem {
+        ConnectionProblem(kind: kind, detail: kind == .forwardingRefused ? forwardingSettings : "simulated")
+    }
+    #endif
+
     static func classify(_ f: ConnectionFailure, network: NetworkSnapshot) -> ConnectionProblem {
         let kind = kind(of: f, network: network)
         // What to change there, for the person who can.
-        let detail = kind == .forwardingRefused ? "sshd_config: AllowTcpForwarding, AllowStreamLocalForwarding, PermitOpen" : f.detail
+        let detail = kind == .forwardingRefused ? forwardingSettings : f.detail
         return ConnectionProblem(kind: kind, detail: detail)
     }
 

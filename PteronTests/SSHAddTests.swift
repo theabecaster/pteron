@@ -278,6 +278,13 @@ struct SSHAddTests {
             #expect(p.actions.contains(.tryAgain) && !p.actions.contains(.addAnyway) && !p.actions.contains(.getTailscale), "\(kind)")
             #expect(!p.message.isEmpty)
         }
+        // The card names the settings, from what the connection really says and in the demo.
+        let refused = ConnectionProblem.classify(ConnectionFailure(SSHFailure.forwardingRefused), network: NetworkSnapshot(reachable: true, onPrivateNetwork: false))
+        for problem in [refused, .simulated(.forwardingRefused)] {
+            let p = PairingProblem.ssh(problem, name: "studio", url: Self.place.url)
+            #expect(p.message.hasSuffix("These settings on studio decide it:"))
+            #expect(p.detail == "sshd_config: AllowTcpForwarding, AllowStreamLocalForwarding, PermitOpen")
+        }
         #expect(OfflineCopy.of(.notAnswering, server: "studio", address: Self.place.url).message == "It may be asleep, or SSH is off there.")
         #expect(SSHCards.passwordNote("studio").contains("~/.ssh/authorized_keys") && SSHCards.passwordNote("studio").contains("doesn't keep the password"))
         let there = SSHCards.keyNote(.refusedThere, name: "studio", user: "alex")

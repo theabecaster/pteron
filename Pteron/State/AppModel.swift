@@ -949,7 +949,7 @@ final class AppModel {
     /// so the server drops it on close and the helper doesn't take it for this iPhone being open.
     func check(_ url: URL) async -> PairingCheck {
         #if DEBUG
-        if let kind = Self.simulatedProblem { return .problem(ConnectionProblem(kind: kind, detail: "simulated")) }
+        if let kind = Self.simulatedProblem { return .problem(.simulated(kind)) }
         if let fake = Self.simulatedIdentity { return .reachable(fake) }
         #endif
         if let failure = await ServerProbe.check(address: url.absoluteString) {

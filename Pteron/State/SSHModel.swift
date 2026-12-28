@@ -228,7 +228,7 @@ final class SSHModel {
         guard !Task.isCancelled else { return }
         #if DEBUG
         if let simulated = error as? SimulatedProblem {
-            step = .problem(ConnectionProblem(kind: simulated.kind, detail: "simulated"))
+            step = .problem(.simulated(simulated.kind))
             return
         }
         #endif
