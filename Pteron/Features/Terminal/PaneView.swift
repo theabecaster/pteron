@@ -12,7 +12,7 @@ struct PaneView: View {
     /// Horizontal swipe on the terminal: +1 = next pane, -1 = previous pane.
     var onSwipe: ((Int) -> Void)? = nil
     /// App-level commands from this pane (hardware keyboard shortcuts, two-finger tap).
-    /// Defaults to the environment's `AppModel.perform(_:)`.
+    /// Defaults to the environment's `WindowModel.perform(_:)`.
     var onCommand: ((RexCommand) -> Void)? = nil
     /// The pane's size with the software keyboard down, when the layout knows it
     /// (`TerminalHost.setRestSize`).
@@ -49,6 +49,7 @@ struct PaneHostView: UIViewRepresentable {
     @Environment(\.colorScheme) private var scheme
     @Environment(Prefs.self) private var prefs
     @Environment(AppModel.self) private var model: AppModel?
+    @Environment(WindowModel.self) private var appWindow: WindowModel?
     @Environment(TerminalHostPool.self) private var pool: TerminalHostPool?
     @Environment(\.verticalBarColumn) private var barColumn
     @Environment(\.division) private var division
@@ -58,8 +59,8 @@ struct PaneHostView: UIViewRepresentable {
 
     private var commandHandler: ((RexCommand) -> Void)? {
         if let onCommand { return onCommand }
-        guard let model else { return nil }
-        return { [weak model] in model?.perform($0) }
+        guard let appWindow else { return nil }
+        return { [weak appWindow] in appWindow?.perform($0) }
     }
 
     func makeUIView(context: Context) -> Container {
@@ -159,7 +160,7 @@ struct PaneHostView: UIViewRepresentable {
         host.onInView = { [weak model, id = server.id, blockID] on in
             model?.awake.pane(.init(server: id, block: blockID), inView: on)
         }
-        if let center = model?.palette {
+        if let center = appWindow?.palette {
             host.onServerRun = { [weak center, weak server] name, title in
                 guard let center, let server else { return nil }
                 return center.keyRun(server, action: name, title: title)
@@ -195,10 +196,10 @@ struct PaneHostView: UIViewRepresentable {
         host.onCommand = commandHandler
         // Under the palette no pane is the front pane (`PaneFront`). Set before `isActive`
         // and told after it, so a palette that closes onto another pane is one change.
-        host.underPalette = model?.goTo != nil
-        host.underCover = tabCovered || model?.coverShown == true
+        host.underPalette = appWindow?.goTo != nil
+        host.underCover = tabCovered || appWindow?.coverShown == true
         // Before `isActive` too, so a pane under the setup guide never asks for the keyboard.
-        host.setUnderGuide(model?.guide != nil)
+        host.setUnderGuide(appWindow?.guide != nil)
         host.isActive = active
         host.refreshProgramFocus()
         host.onFocus = onFocus
@@ -635,6 +636,7 @@ final class TerminalHostPool {
 /// server and the session lists, so nothing else re-renders for it.
 struct ParkWatcher: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
     let pool: TerminalHostPool
 
     private struct Facts: Equatable {
@@ -648,7 +650,7 @@ struct ParkWatcher: View {
     }
 
     var body: some View {
-        let facts = Facts(selected: model.selection?.serverID, servers: Set(model.servers.map(\.id)),
+        let facts = Facts(selected: appWindow.selection?.serverID, servers: Set(model.servers.map(\.id)),
                           sessions: Dictionary(model.servers.filter { $0.phase == .online }.map { ($0.id, Set($0.sessions.map(\.id))) },
                                                uniquingKeysWith: { a, _ in a }),
                           synced: Set(model.servers.filter(\.synced).map(\.id)))

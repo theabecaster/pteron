@@ -178,8 +178,8 @@ struct ScreenAwakeTests {
         s.synced = true
         s.agentsWereRead()
         let tab = Selection(serverID: s.id, sessionID: "s1", windowID: "w1")
-        m.selection = tab
-        m.awake.panes = .init(tab: tab, blocks: ["b1", "b2"])
+        m.front.selection = tab
+        m.front.shownPanes = .init(tab: tab, blocks: ["b1", "b2"])
         for b in ["b1", "b2"] { m.awake.pane(.init(server: s.id, block: b), inView: true) }
         await mainTurn()
         return (m, s)
@@ -187,32 +187,32 @@ struct ScreenAwakeTests {
 
     @Test func onlyAnAgentInViewCounts() async throws {
         let (m, s) = try await fixture()
-        let tab = try #require(m.selection)
-        #expect(AwakeWatcher.working(m))
-        m.awake.panes = .init(tab: tab, blocks: ["b1"])
-        #expect(!AwakeWatcher.working(m), "a hidden split or a minimized float")
-        m.awake.panes = .init(tab: tab, blocks: ["b1", "b2"])
+        let tab = try #require(m.front.selection)
+        #expect(AwakeWatcher.working(m.front))
+        m.front.shownPanes = .init(tab: tab, blocks: ["b1"])
+        #expect(!AwakeWatcher.working(m.front), "a hidden split or a minimized float")
+        m.front.shownPanes = .init(tab: tab, blocks: ["b1", "b2"])
         m.awake.pane(.init(server: s.id, block: "b2"), inView: false)
         await mainTurn()
-        #expect(!AwakeWatcher.working(m), "covered")
+        #expect(!AwakeWatcher.working(m.front), "covered")
         m.awake.pane(.init(server: s.id, block: "b2"), inView: true)
         await mainTurn()
-        #expect(AwakeWatcher.working(m))
-        m.selection = Selection(serverID: tab.serverID, sessionID: "s1", windowID: "w2")
-        #expect(!AwakeWatcher.working(m), "the tab left")
+        #expect(AwakeWatcher.working(m.front))
+        m.front.selection = Selection(serverID: tab.serverID, sessionID: "s1", windowID: "w2")
+        #expect(!AwakeWatcher.working(m.front), "the tab left")
     }
 
     @Test func aStateThatMayBeOldDoesNotCount() async throws {
         let (m, s) = try await fixture()
         s.waking = true
-        #expect(!AwakeWatcher.working(m), "the connection is being made again, while the phase stays online")
+        #expect(!AwakeWatcher.working(m.front), "the connection is being made again, while the phase stays online")
         s.waking = false
-        #expect(AwakeWatcher.working(m))
+        #expect(AwakeWatcher.working(m.front))
         s.synced = false
-        #expect(!AwakeWatcher.working(m))
+        #expect(!AwakeWatcher.working(m.front))
         s.synced = true
         s.phase = .idle
-        #expect(!AwakeWatcher.working(m))
+        #expect(!AwakeWatcher.working(m.front))
     }
 
     @Test func aPaneNotReadSinceTheConnectDoesNotCount() async throws {
@@ -224,15 +224,15 @@ struct ScreenAwakeTests {
         s.waking = false
         s.agentsWereRead()
         #expect(s.agentStatesKnown && s.unreadStates == ["b2"])
-        #expect(!AwakeWatcher.working(m))
+        #expect(!AwakeWatcher.working(m.front))
     }
 
     @Test func aPaneWhoseProgramExitedDoesNotCount() async throws {
         let (m, s) = try await fixture()
         s.handleBlockEvent(sessionID: "s1", ["block_id": "b2", "name": "child_exited", "payload": ["exit_code": 0] as JSONObject])
-        for _ in 0..<100 where AwakeWatcher.working(m) { try await Task.sleep(for: .milliseconds(20)) }
+        for _ in 0..<100 where AwakeWatcher.working(m.front) { try await Task.sleep(for: .milliseconds(20)) }
         #expect(s.agentKeys.first { $0.blockID == "b2" }?.state == "working", "its record still says so")
-        #expect(!AwakeWatcher.working(m))
+        #expect(!AwakeWatcher.working(m.front))
     }
 
     // MARK: When the views hear of a pane
@@ -320,9 +320,9 @@ struct ScreenAwakeTests {
         awake.update(phase: .active, lowPower: false, working: true)
         rig.now = 901
         awake.update(phase: .active, lowPower: false, working: true)
-        m.select(s, session: "s1", window: "w1", byUser: false)
+        m.front.select(s, session: "s1", window: "w1", byUser: false)
         #expect(rig.writes == [true, false])
-        m.select(s, session: "s1", window: "w1")
+        m.front.select(s, session: "s1", window: "w1")
         #expect(rig.writes == [true, false, true])
         awake.update(phase: .background, lowPower: false, working: false)
     }
@@ -350,7 +350,7 @@ struct ScreenAwakeTests {
         let host = TerminalHost(stream: TerminalStream(control: s.control, sessionID: "s1", blockID: "b2"), sizing: .mirror,
                                 fontSize: 12, theme: ThemeStore.fallback)
         host.onUse = { awake.acted() }
-        host.onCommand = { m.perform($0) }
+        host.onCommand = { m.front.perform($0) }
         rig.now = 100
         host.runFromPalette("dev-layout", args: nil, title: "Dev Layout", ended: { _ in }, skipped: { _ in })
 
@@ -358,11 +358,11 @@ struct ScreenAwakeTests {
         #expect(host.performQueued([["action": "pane.send_key", "args": ["key": "ctrl+c"] as JSONObject],
                                     ["action": "client.tab.next"]]) == 0)
         // The command runs a turn later, and what it starts may take longer still.
-        let request = try #require(m.lastCommand)
+        let request = try #require(m.front.lastCommand)
         #expect(request.command == .nextTab && !request.byPerson)
         await ActOrigin.$byPerson.withValue(request.byPerson) {
             Task { @MainActor in
-                m.select(s, session: "s1", window: "w1")
+                m.front.select(s, session: "s1", window: "w1")
                 m.focusedPane["w1"] = "b2"
             }
         }.value
@@ -374,8 +374,8 @@ struct ScreenAwakeTests {
         awake.update(phase: .active, lowPower: false, working: true)
         #expect(rig.writes == [true, false], "15 minutes after the key")
 
-        m.perform(.nextTab)
-        #expect(m.lastCommand?.byPerson == true)
+        m.front.perform(.nextTab)
+        #expect(m.front.lastCommand?.byPerson == true)
         host.engineSend([0x61])
         #expect(rig.writes == [true, false, true], "the next key is the person's")
         awake.update(phase: .background, lowPower: false, working: false)

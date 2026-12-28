@@ -2,14 +2,15 @@ import RexKit
 import SwiftUI
 
 /// Shows an agent's last answer in a sheet over whatever is up, one at a time, and takes it away when
-/// the app locks. Owned by `AppModel`.
+/// the app locks. Owned by `WindowModel`.
 @MainActor
 final class LastAnswers {
-    private unowned let app: AppModel
+    private unowned let appWindow: WindowModel
+    private var app: AppModel { appWindow.app }
     private weak var sheet: UIViewController?
     private(set) weak var shown: LastAnswer?
 
-    init(app: AppModel) { self.app = app }
+    init(appWindow: WindowModel) { self.appWindow = appWindow }
 
     /// `host`: the pane's terminal, where the tap was in its own menu, to give its keyboard back.
     func open(_ server: ServerConnection, session: String, block: String, host: TerminalHost? = nil) {
@@ -33,7 +34,7 @@ final class LastAnswers {
     /// `agent`: the program in front, which Reply is for.
     func present(_ server: ServerConnection, _ place: AnswerPlace, _ parts: LastAnswer.Parts, agent known: FrontProgram? = nil,
                  host: TerminalHost? = nil) {
-        guard sheet == nil, !app.lock.hides, var top = ScreenInspector.keyWindow?.rootViewController else { return }
+        guard sheet == nil, !app.lock.hides, var top = appWindow.uiWindow?.rootViewController else { return }
         while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
         let view = server.views[place.session]
         let tab = view?.windowContaining(block: place.block).map { WindowTitle.of($0, server: server) }
@@ -45,9 +46,9 @@ final class LastAnswers {
         /// What follows once the sheet is gone.
         var then: () -> Void = {}
         var close: () -> Void = {}
-        let showPane = { [weak app, weak server] (compose: Bool) in
-            guard let app, let server else { return }
-            _ = app.openPane(server, session: server.session(holding: place.block) ?? place.session, window: nil, block: place.block, compose: compose)
+        let showPane = { [weak appWindow, weak server] (compose: Bool) in
+            guard let appWindow, let server else { return }
+            _ = appWindow.openPane(server, session: server.session(holding: place.block) ?? place.session, window: nil, block: place.block, compose: compose)
         }
         model.toPane = { why in
             then = {

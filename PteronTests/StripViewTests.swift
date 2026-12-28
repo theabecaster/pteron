@@ -266,12 +266,12 @@ import UIKit
         }
         s.views["work"] = SessionView(["revision": 2, "session_id": "work", "label": "work", "active_window_id": "w2",
                                        "windows": [tab(1, panes: 1), tab(2, panes: 2), tab(3, panes: 1)]])
-        let routes = StripRoutes(model: m, dialogs: SidebarActions(), open: { _ in })
+        let routes = StripRoutes(appWindow: m.front, dialogs: SidebarActions(), open: { _ in })
         let strip = TabStrip(target: StripTarget(server: s, sessionID: "work", windowID: "w2", block: "b2"), theme: theme,
                              actions: StripActions(chip: { routes.run($0, tab: $1, session: "work", server: s) }),
                              routes: routes) { EmptyView() }
             .frame(maxHeight: .infinity, alignment: .top)
-            .environment(m)
+            .environment(m).environment(m.front)
             .environment(m.prefs)
         let window = Hosted.window(strip, size: CGSize(width: 402, height: 874))
         defer {
@@ -312,7 +312,7 @@ import UIKit
         TabStrip(target: StripTarget(server: s, sessionID: "work", windowID: tab, block: block), dots: dots, theme: theme,
                  actions: actions(r)) { EmptyView() }
             .frame(maxHeight: .infinity, alignment: .top)
-            .environment(m)
+            .environment(m).environment(m.front)
             .environment(m.prefs)
     }
 

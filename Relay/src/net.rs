@@ -300,6 +300,10 @@ pub mod testing {
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    /// An address where nothing listens. The system never gives this port to one that asks for any,
+    /// as it may give one that was just let go to another test.
+    pub const NOWHERE: &str = "127.0.0.1:1";
+
     #[derive(Clone, Debug, Default)]
     pub struct Seen {
         pub method: String,

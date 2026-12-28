@@ -338,6 +338,7 @@ actor SeenResultsStore {
 /// it reads only what is already coalesced.
 struct ResultLooker: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
     @Environment(\.scenePhase) private var phase
     /// The sidebar's drawer lies over the tab.
     let drawer: Bool
@@ -349,13 +350,13 @@ struct ResultLooker: View {
 
     /// The panes of the tab on screen with nothing of the app over them, nor most of one under a
     /// floating window.
-    static func panes(_ model: AppModel) -> Set<ScreenAwake.Pane> {
-        guard let tab = model.awake.panes, tab.tab == model.selection else { return [] }
-        return Set(tab.blocks.subtracting(tab.covered).map { ScreenAwake.Pane(server: tab.tab.serverID, block: $0) }).intersection(model.awake.inView)
+    static func panes(_ appWindow: WindowModel) -> Set<ScreenAwake.Pane> {
+        guard let tab = appWindow.shownPanes, tab.tab == appWindow.selection else { return [] }
+        return Set(tab.blocks.subtracting(tab.covered).map { ScreenAwake.Pane(server: tab.tab.serverID, block: $0) }).intersection(appWindow.app.awake.inView)
     }
 
     var body: some View {
-        let panes = phase == .active && !drawer ? Self.panes(model) : []
+        let panes = phase == .active && !drawer ? Self.panes(appWindow) : []
         let key = Key(panes: panes, due: model.results.due(in: panes, on: model.servers))
         Color.clear
             .frame(width: 0, height: 0)

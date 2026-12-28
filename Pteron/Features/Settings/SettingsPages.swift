@@ -9,6 +9,7 @@ import SwiftUI
 /// Settings → Computers: the list, with swipe and long-press actions, and Add Computer.
 struct ServersPage: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
     @Environment(Prefs.self) private var prefs
     @Environment(\.scenePhase) private var phase
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -26,7 +27,7 @@ struct ServersPage: View {
                 // The last one was removed: the sample is a way on from here too.
                 if model.servers.isEmpty {
                     Button {
-                        model.showSettings = false
+                        appWindow.showSettings = false
                         model.exploreSample()
                     } label: {
                         Label(ExploreSampleLink.title, systemImage: "play.desktopcomputer")
@@ -279,6 +280,7 @@ struct NotificationsPage: View {
 /// Send Diagnostics.
 struct AboutPage: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
     @Environment(\.openURL) private var openURL
     let theme: TermTheme
     /// The file on its way to the share sheet.
@@ -301,7 +303,7 @@ struct AboutPage: View {
             Section {
                 LabeledContent("Version", value: SettingsView.version)
                 // The first-run checklist again, for another computer or a second look.
-                Button("Setup Guide") { model.openGuide() }
+                Button("Setup Guide") { appWindow.openGuide() }
                 NavigationLink(value: SettingsPage.acknowledgements) { Text("Acknowledgements") }
                 if let url = Self.privacyPolicy {
                     Button("Privacy Policy") { openURL(url) }

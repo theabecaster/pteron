@@ -75,7 +75,7 @@ struct OpenWaiting {
     }
 
     /// `servers` in the app's order; `selection` is the tab on screen now and `autoSelected` the
-    /// one `AppModel.autoSelect()` put there since the link arrived, nil if it put none.
+    /// one `WindowModel.autoSelect()` put there since the link arrived, nil if it put none.
     mutating func step(servers: [Server], now: TimeInterval, selection: Selection?, autoSelected: Selection?) -> Step {
         if selection != before, selection != autoSelected { return .nothing(.personMoved) }
         if servers.isEmpty { return .nothing(.noServers) }

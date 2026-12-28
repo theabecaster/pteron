@@ -103,7 +103,7 @@ struct AppShortcutCommands: Commands {
 
     /// The shortcuts of the server on screen, else the first server's, else the built-in defaults.
     static func list(_ model: AppModel) -> [AppShortcut] {
-        let keymap = (model.current?.server ?? model.servers.first)?.keymap
+        let keymap = (model.front.current?.server ?? model.servers.first)?.keymap
         return AppShortcuts.list(keymap?.bindings ?? KeyDefaults.resolved, panes: keymap?.panes ?? .none)
     }
 
@@ -112,15 +112,14 @@ struct AppShortcutCommands: Commands {
         guard !model.lock.hides else { return }
         // The palette's own keys reach it first, from its field too: the same key closes it,
         // another palette key switches its scope. Every other menu key waits until it closes.
-        if model.goTo != nil {
-            if case .goTo(let scope) = command { model.palette.keyPressed(scope) }
+        if model.front.goTo != nil {
+            if case .goTo(let scope) = command { model.front.palette.keyPressed(scope) }
             return
         }
         // Under the setup guide no key acts on the panes it covers.
-        guard model.guide == nil else { return }
-        let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+        guard model.front.guide == nil else { return }
         let holder = KeyboardFocusPolicy.holder(UIResponder.rexCurrentFirstResponder(), own: nil)
-        guard KeyboardFocusPolicy.runsAppShortcut(holder: holder, sheetUp: KeyboardFocusPolicy.sheetUp(in: window)) else { return }
-        model.perform(command)
+        guard KeyboardFocusPolicy.runsAppShortcut(holder: holder, sheetUp: KeyboardFocusPolicy.sheetUp(in: model.front.uiWindow)) else { return }
+        model.front.perform(command)
     }
 }

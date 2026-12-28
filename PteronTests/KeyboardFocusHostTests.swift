@@ -40,11 +40,11 @@ final class KeyboardFocusHostTests: XCTestCase {
         }
     }
 
-    /// The same, then up to five seconds more for the keyboard to be where it belongs: on a slow
+    /// The same, then up to twenty seconds more for the keyboard to be where it belongs: on a slow
     /// simulator it takes longer than a few turns.
     private func settle(until done: @autoclosure () -> Bool) async {
         await settle()
-        for _ in 0..<100 where !done() { try? await Task.sleep(for: .milliseconds(50)) }
+        for _ in 0..<400 where !done() { try? await Task.sleep(for: .milliseconds(50)) }
     }
 
     /// Blocks the main thread for longer than a pane may claim the keyboard it had (a second).

@@ -214,7 +214,7 @@ public final class TunnelSession: @unchecked Sendable {
     private let gate: @MainActor @Sendable () -> Bool
     private let handshakeDeadline: @MainActor @Sendable () -> Double
 
-    /// `base` is the server's `wss://` origin (`RexControl.wsBase`). `gate`: the host's gate,
+    /// `base` is the server's `wss://` origin (`RexControl.webSocketBase`). `gate`: the host's gate,
     /// asked before every connection (`RexControl.makeTunnelSession` gives the host's own).
     /// `handshakeDeadline`: how long a connection may wait for its WELCOME, in seconds.
     init(base: URL, handshakeDeadline: @escaping @MainActor @Sendable () -> Double = { ReconnectPolicy.standard.connectDeadline },

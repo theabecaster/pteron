@@ -93,9 +93,22 @@ extension RexControl {
     /// of its sockets, control or data, touch the network.
     @_spi(Sample)
     public convenience init(sample: SampleRex, client: ClientInfo, governor: ReconnectGovernor? = nil) {
-        let world = sample.world
         self.init(address: SampleRex.address, client: client, clock: SystemControlClock(),
-                  sockets: { _, _ in world.makeControlSocket() }, governor: governor)
-        dataSocketFactory = { _ in world.makeDataSocket() }
+                  transport: SampleTransport(world: sample.world), governor: governor)
     }
+}
+
+/// The sample computer's sockets, straight to its world. It offers no tunnels (`SampleWire`), and
+/// there is nothing to free when a connection ends.
+@MainActor
+final class SampleTransport: RexTransport {
+    private let world: SampleWorld
+
+    init(world: SampleWorld) { self.world = world }
+
+    func controlSocket() -> any ControlSocket { world.makeControlSocket() }
+    func dataSocket(_ subprotocol: String) -> any StreamSocket { world.makeDataSocket() }
+    func tunnelSession(handshakeDeadline: @escaping @MainActor @Sendable () -> Double,
+                       gate: @escaping @MainActor @Sendable () -> Bool) -> TunnelSession? { nil }
+    func finish(closing: (any ControlSocket)?) {}
 }

@@ -17,6 +17,7 @@ struct ConnectPage: View {
     @Bindable var flow: OnboardingModel
     let theme: TermTheme
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
     @Environment(\.openURL) private var openURL
     /// Scan Code and the links under it, measured: the steps get the room above.
     @State private var actionsHeight: CGFloat = 110
@@ -26,7 +27,7 @@ struct ConnectPage: View {
     /// Never claimed without a Tailscale address on this iPhone. Unknown (tests) reads as no.
     private var tailscaleOn: Bool { model.network?.snapshot.onPrivateNetwork == true }
     /// Something is over the checklist, so it isn't in front: a sheet, or the app isn't active.
-    private var covered: Bool { model.showPairing || model.showSettings || scenePhase != .active }
+    private var covered: Bool { appWindow.showPairing || appWindow.showSettings || scenePhase != .active }
     /// The scanner is due: a pairing code waited for the tailnet, it is up, nothing covers this.
     private var scanDue: Bool { flow.scanWhenConnected && tailscaleOn && !covered && !flow.storeShown }
 

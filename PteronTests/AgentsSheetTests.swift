@@ -45,29 +45,29 @@ import UIKit
 
     @Test func showAgentsOpensTheSheet() throws {
         let m = try model()
-        #expect(!m.agentsShown)
-        m.showAgents()
-        #expect(m.agentsShown)
-        AgentsSheet.picked(m)
-        #expect(!m.agentsShown, "an agent picked closes it")
+        #expect(!m.front.agentsShown)
+        m.front.showAgents()
+        #expect(m.front.agentsShown)
+        AgentsSheet.picked(m.front)
+        #expect(!m.front.agentsShown, "an agent picked closes it")
     }
 
     @Test func itStaysShutUnderSettingsOrTheScanner() throws {
         let m = try model()
-        m.showSettings = true
-        m.showAgents()
-        #expect(!m.agentsShown)
-        m.showSettings = false
-        m.showPairing = true
-        m.showAgents()
-        #expect(!m.agentsShown)
+        m.front.showSettings = true
+        m.front.showAgents()
+        #expect(!m.front.agentsShown)
+        m.front.showSettings = false
+        m.front.showPairing = true
+        m.front.showAgents()
+        #expect(!m.front.agentsShown)
     }
 
     @Test func aHelperInstallWaitsForTheSheet() throws {
         let m = try model()
-        m.showAgents()
+        m.front.showAgents()
         #expect(m.helperSetup.sheetIsUp())
-        m.agentsShown = false
+        m.front.agentsShown = false
         #expect(!m.helperSetup.sheetIsUp())
     }
 
@@ -88,13 +88,13 @@ import UIKit
         #expect(s.agentKeys.count == 3)
 
         let sidebar = Hosted.window(SidebarView(mode: .constant(.agents), onSelect: { _ in })
-            .environment(m).environment(m.prefs))
+            .environment(m).environment(m.front).environment(m.prefs))
         _ = await Hosted.settle { rows(in: sidebar).count == 3 }
         let sidebarRows = rows(in: sidebar)
         sidebar.isHidden = true
 
-        m.showAgents()
-        let sheet = Hosted.window(AgentsSheet().environment(m).environment(m.prefs))
+        m.front.showAgents()
+        let sheet = Hosted.window(AgentsSheet().environment(m).environment(m.front).environment(m.prefs))
         defer { sheet.isHidden = true }
         _ = await Hosted.settle { rows(in: sheet).count == 3 }
         let sheetRows = rows(in: sheet)
@@ -108,10 +108,10 @@ import UIKit
             $0.accessibilityLabel?.contains("task b2") == true && $0.accessibilityTraits.contains(.button)
         })
         #expect(working.accessibilityActivate())
-        _ = await Hosted.settle { !m.agentsShown }
-        #expect(m.selection == Selection(serverID: s.id, sessionID: "s1", windowID: "w1"))
+        _ = await Hosted.settle { !m.front.agentsShown }
+        #expect(m.front.selection == Selection(serverID: s.id, sessionID: "s1", windowID: "w1"))
         #expect(m.focusedPane["w1"] == "b2")
-        #expect(!m.agentsShown, "the sheet closed")
+        #expect(!m.front.agentsShown, "the sheet closed")
     }
 
     /// A finished agent's row says that it is new, until its pane was looked at. The order stays.
@@ -127,7 +127,7 @@ import UIKit
         s.meta["b2"] = meta
 
         let sidebar = Hosted.window(SidebarView(mode: .constant(.agents), onSelect: { _ in })
-            .environment(m).environment(m.prefs))
+            .environment(m).environment(m.front).environment(m.prefs))
         defer { sidebar.isHidden = true }
         #expect(await Hosted.settle { rows(in: sidebar).last?.contains("Done, New") == true })
         let order = rows(in: sidebar).map { $0.contains("task b2") }
@@ -141,7 +141,7 @@ import UIKit
         try #require(Hosted.setAccessibility(on: true), "the simulator's accessibility runtime")
         defer { _ = Hosted.setAccessibility(on: false) }
         let m = try model()
-        let sheet = Hosted.window(AgentsSheet().environment(m).environment(m.prefs))
+        let sheet = Hosted.window(AgentsSheet().environment(m).environment(m.front).environment(m.prefs))
         defer { sheet.isHidden = true }
         let empty = await Hosted.settle {
             Hosted.accessibilityElements(in: sheet).contains { $0.accessibilityLabel?.hasPrefix("No agents are running.") == true }

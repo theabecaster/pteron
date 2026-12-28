@@ -346,7 +346,7 @@ final class TabTransferTests: XCTestCase {
         defer { rig.stop() }
         rig.fake.reply("session.transfer_window", ["revision": 4, "to_revision": 8])
         await rig.connect()
-        rig.model.selection = Selection(serverID: rig.server.id, sessionID: "session:1", windowID: "window:2")
+        rig.model.front.selection = Selection(serverID: rig.server.id, sessionID: "session:1", windowID: "window:2")
         var moves: [TabMoves.Move] = []
         let follow = rig.server.tabMoved
         rig.server.tabMoved = { s, m in moves.append(m); follow?(s, m) }
@@ -369,7 +369,7 @@ final class TabTransferTests: XCTestCase {
         XCTAssertEqual(rig.server.views["session:2"]?.windows.map(\.id), ["window:3", "window:2"], "shown at once after the answer")
         XCTAssertNil(rig.server.views["session:1"]?.window("window:2"))
         XCTAssertEqual(moves, [TabMoves.Move(window: "window:2", from: "session:1", to: "session:2", blocks: ["x"])])
-        XCTAssertEqual(rig.model.selection, Selection(serverID: rig.server.id, sessionID: "session:2", windowID: "window:2"))
+        XCTAssertEqual(rig.model.front.selection, Selection(serverID: rig.server.id, sessionID: "session:2", windowID: "window:2"))
         XCTAssertTrue(neverInNeither)
         // The server's own views agree and let the hold go; the move is not found twice.
         let released = await eventually { rig.server.transfers.isEmpty }
@@ -385,18 +385,18 @@ final class TabTransferTests: XCTestCase {
         rig.fake.delay("session.transfer_window", seconds: 0.5)
         await rig.connect()
         let sel = Selection(serverID: rig.server.id, sessionID: "session:1", windowID: "window:2")
-        rig.model.selection = sel
+        rig.model.front.selection = sel
 
         let move = Task { await rig.server.transferTab("session:1", "window:2", to: "session:2", before: "window:3", focus: false) }
         _ = await eventually { rig.fake.count("session.transfer_window") == 1 }
         // The session it leaves says so before the answer comes.
         rig.server.apply(view: Self.view("session:1", revision: 4, [Self.w1]))
         XCTAssertEqual(rig.server.views["session:1"]?.windows.map(\.id), ["window:1", "window:2"])
-        XCTAssertEqual(rig.model.selection, sel, "nothing moved off the tab")
+        XCTAssertEqual(rig.model.front.selection, sel, "nothing moved off the tab")
         rig.moveOnServer()
         _ = await move.value
         XCTAssertEqual(rig.fake.calls("session.transfer_window").first?.str("before_window_id"), "window:3")
-        XCTAssertEqual(rig.model.selection?.sessionID, "session:2")
+        XCTAssertEqual(rig.model.front.selection?.sessionID, "session:2")
     }
 
     func testARefusedMoveSaysWhyOnceAndTheTabStays() async throws {
@@ -408,14 +408,14 @@ final class TabTransferTests: XCTestCase {
             await rig.connect()
             Notice.shared.dismiss()
             let sel = Selection(serverID: rig.server.id, sessionID: "session:1", windowID: "window:2")
-            rig.model.selection = sel
+            rig.model.front.selection = sel
 
             let moved = await rig.server.transferTab("session:1", "window:2", to: "session:2", before: nil, focus: true)
 
             XCTAssertFalse(moved, code)
             XCTAssertEqual(Notice.shared.message, message, code)
             XCTAssertEqual(rig.server.views["session:1"]?.windows.map(\.id), ["window:1", "window:2"], code)
-            XCTAssertEqual(rig.model.selection, sel, code)
+            XCTAssertEqual(rig.model.front.selection, sel, code)
             XCTAssertTrue(rig.server.transfers.isEmpty, code)
             XCTAssertTrue(rig.server.transferring.isEmpty, code)
             XCTAssertTrue(rig.server.capabilities.paneSupport.has(.transferTab), "\(code) is no missing method")
@@ -482,12 +482,12 @@ final class TabTransferTests: XCTestCase {
         defer { rig.stop() }
         rig.fake.reply("session.transfer_window", ["revision": 4, "to_revision": 8])
         await rig.connect()
-        rig.model.selection = Selection(serverID: rig.server.id, sessionID: "session:1", windowID: "window:1")
+        rig.model.front.selection = Selection(serverID: rig.server.id, sessionID: "session:1", windowID: "window:1")
 
         rig.model.moveTab(rig.server, session: "session:1", window: "window:2", to: "session:2")
         _ = await eventually { rig.fake.count("session.transfer_window") == 1 }
         XCTAssertEqual(rig.fake.calls("session.transfer_window").first?["focus"] as? Bool, false, "not on screen")
-        XCTAssertEqual(rig.model.selection?.windowID, "window:1", "the tab on screen stays")
+        XCTAssertEqual(rig.model.front.selection?.windowID, "window:1", "the tab on screen stays")
 
         rig.model.moveTab(rig.server, session: "session:1", window: "window:1", to: "session:2")
         _ = await eventually { rig.fake.count("session.transfer_window") == 2 }
@@ -498,19 +498,19 @@ final class TabTransferTests: XCTestCase {
         let rig = try await Rig()
         defer { rig.stop() }
         await rig.connect()
-        rig.model.selection = Selection(serverID: rig.server.id, sessionID: "session:1", windowID: "window:1")
+        rig.model.front.selection = Selection(serverID: rig.server.id, sessionID: "session:1", windowID: "window:1")
         let recent = Selection(serverID: rig.server.id, sessionID: "session:1", windowID: "window:2")
-        rig.model.selection = recent
-        rig.model.selection = Selection(serverID: rig.server.id, sessionID: "session:1", windowID: "window:1")
+        rig.model.front.selection = recent
+        rig.model.front.selection = Selection(serverID: rig.server.id, sessionID: "session:1", windowID: "window:1")
 
         // The destination's view comes first, then the source's (`rex window move --to`).
         rig.server.apply(view: Self.view("session:2", revision: 8, [Self.w3, Self.w2]))
         rig.server.apply(view: Self.view("session:1", revision: 4, [Self.w1]))
 
         XCTAssertEqual(rig.model.recentTabs.first { $0.windowID == "window:2" }?.sessionID, "session:2")
-        XCTAssertTrue(rig.model.openPane(rig.server, session: "session:1", window: "window:2", block: nil),
+        XCTAssertTrue(rig.model.front.openPane(rig.server, session: "session:1", window: "window:2", block: nil),
                       "a place named before the move opens the tab where it is")
-        XCTAssertEqual(rig.model.openRequest?.selection.sessionID, "session:2")
+        XCTAssertEqual(rig.model.front.openRequest?.selection.sessionID, "session:2")
     }
 
     // MARK: Another client moves the tab on screen (`rex window move --to`)
@@ -524,11 +524,11 @@ final class TabTransferTests: XCTestCase {
 
     private func watch(_ rig: Rig) -> Watch {
         let w = Watch()
-        if let sel = rig.model.selection { w.shown = [sel] }
+        if let sel = rig.model.front.selection { w.shown = [sel] }
         let follow = rig.server.viewsChanged
         rig.server.viewsChanged = { [weak model = rig.model] s, old in
             follow?(s, old)
-            if let sel = model?.selection, w.shown.last != sel { w.shown.append(sel) }
+            if let sel = model?.front.selection, w.shown.last != sel { w.shown.append(sel) }
             if s.views["session:1"]?.window("window:2") == nil, s.views["session:2"]?.window("window:2") == nil { w.inNeither = true }
         }
         return w
@@ -556,7 +556,7 @@ final class TabTransferTests: XCTestCase {
         let rig = try await Rig()
         defer { rig.stop() }
         await rig.connect()
-        rig.model.selection = onScreen(rig)
+        rig.model.front.selection = onScreen(rig)
         let w = watch(rig)
 
         sourceCloses(rig)
@@ -565,7 +565,7 @@ final class TabTransferTests: XCTestCase {
         XCTAssertNotNil(rig.server.leaving, "the source's view came first: the tab is held")
         XCTAssertEqual(rig.server.views["session:1"]?.windows.map(\.id), ["window:1", "window:2"], "the old frame stays")
         destinationOpens(rig)
-        let followed = await eventually { rig.model.selection == self.onScreen(rig, "session:2") }
+        let followed = await eventually { rig.model.front.selection == self.onScreen(rig, "session:2") }
 
         XCTAssertTrue(followed)
         XCTAssertEqual(w.shown, [onScreen(rig), onScreen(rig, "session:2")], "never another tab, never the empty state")
@@ -580,17 +580,17 @@ final class TabTransferTests: XCTestCase {
         let rig = try await Rig()
         defer { rig.stop() }
         await rig.connect()
-        rig.model.selection = onScreen(rig)
+        rig.model.front.selection = onScreen(rig)
         let w = watch(rig)
 
         destinationOpens(rig)
-        let followed = await eventually { rig.model.selection == self.onScreen(rig, "session:2") }
+        let followed = await eventually { rig.model.front.selection == self.onScreen(rig, "session:2") }
         XCTAssertTrue(followed)
         sourceCloses(rig)
         _ = await eventually { rig.server.views["session:1"]?.revision == 4 }
         try await Task.sleep(for: .milliseconds(Int(LeavingTab.wait * 1000) + 200))
 
-        XCTAssertEqual(rig.model.selection, onScreen(rig, "session:2"))
+        XCTAssertEqual(rig.model.front.selection, onScreen(rig, "session:2"))
         XCTAssertEqual(w.shown, [onScreen(rig), onScreen(rig, "session:2")])
         XCTAssertFalse(w.inNeither)
         XCTAssertNil(rig.server.leaving)
@@ -600,7 +600,7 @@ final class TabTransferTests: XCTestCase {
         let rig = try await Rig()
         defer { rig.stop() }
         await rig.connect()
-        rig.model.selection = onScreen(rig)
+        rig.model.front.selection = onScreen(rig)
         let w = watch(rig)
 
         sourceCloses(rig)
@@ -610,7 +610,7 @@ final class TabTransferTests: XCTestCase {
         destinationOpens(rig)
         _ = await eventually { !rig.server.arrivals.isEmpty }
         XCTAssertEqual(rig.server.arrivals["window:2"]?.to, "session:2")
-        let followed = await eventually { rig.model.selection == self.onScreen(rig, "session:2") }
+        let followed = await eventually { rig.model.front.selection == self.onScreen(rig, "session:2") }
 
         XCTAssertTrue(followed)
         XCTAssertEqual(w.shown, [onScreen(rig), onScreen(rig, "session:2")])
@@ -621,13 +621,13 @@ final class TabTransferTests: XCTestCase {
         let rig = try await Rig()
         defer { rig.stop() }
         await rig.connect()
-        rig.model.selection = onScreen(rig)
+        rig.model.front.selection = onScreen(rig)
 
         sourceCloses(rig)
         _ = await eventually { rig.server.leaving != nil }
         let start = Date()
-        XCTAssertEqual(rig.model.selection, onScreen(rig), "nothing new during the wait")
-        let closed = await eventually { rig.model.selection == self.onScreen(rig, "session:1", "window:1") }
+        XCTAssertEqual(rig.model.front.selection, onScreen(rig), "nothing new during the wait")
+        let closed = await eventually { rig.model.front.selection == self.onScreen(rig, "session:1", "window:1") }
         let took = Date().timeIntervalSince(start)
 
         XCTAssertTrue(closed)
@@ -641,20 +641,20 @@ final class TabTransferTests: XCTestCase {
         let rig = try await Rig()
         defer { rig.stop() }
         await rig.connect()
-        rig.model.selection = onScreen(rig)
+        rig.model.front.selection = onScreen(rig)
         var moves: [TabMoves.Move] = []
         let follow = rig.server.tabMoved
         rig.server.tabMoved = { s, m in moves.append(m); follow?(s, m) }
 
         sourceCloses(rig)
-        let closed = await eventually { rig.model.selection == self.onScreen(rig, "session:1", "window:1") }
+        let closed = await eventually { rig.model.front.selection == self.onScreen(rig, "session:1", "window:1") }
         XCTAssertTrue(closed)
         destinationOpens(rig)
         let found = await eventually { !moves.isEmpty }
 
         XCTAssertTrue(found, "still found as a move, for the places that name the tab")
         XCTAssertEqual(moves.first?.to, "session:2")
-        XCTAssertEqual(rig.model.selection, onScreen(rig, "session:1", "window:1"), "the screen doesn't jump back")
+        XCTAssertEqual(rig.model.front.selection, onScreen(rig, "session:1", "window:1"), "the screen doesn't jump back")
         XCTAssertEqual(rig.model.recentTabs.first { $0.windowID == "window:2" }?.sessionID, "session:2")
     }
 
@@ -662,16 +662,16 @@ final class TabTransferTests: XCTestCase {
         let rig = try await Rig(revision: 21)
         defer { rig.stop() }
         await rig.connect()
-        rig.model.selection = onScreen(rig)
+        rig.model.front.selection = onScreen(rig)
         var heldAtClose: Bool?
         let follow = rig.server.viewsChanged
         rig.server.viewsChanged = { s, old in
             follow?(s, old)
-            if heldAtClose == nil, s.views["session:1"]?.revision == 4 { heldAtClose = rig.model.selection == self.onScreen(rig) }
+            if heldAtClose == nil, s.views["session:1"]?.revision == 4 { heldAtClose = rig.model.front.selection == self.onScreen(rig) }
         }
 
         sourceCloses(rig)
-        let closed = await eventually { rig.model.selection == self.onScreen(rig, "session:1", "window:1") }
+        let closed = await eventually { rig.model.front.selection == self.onScreen(rig, "session:1", "window:1") }
 
         XCTAssertTrue(closed)
         XCTAssertEqual(heldAtClose, false, "moved off in the turn the view landed")

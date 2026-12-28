@@ -50,9 +50,12 @@ import Testing
 
         /// What each look at the pane finds, in turn; the last one stays.
         var looks: [PaneLook?] = []
+        /// Runs as each look ends.
+        var afterLook: (() -> Void)?
         func look(session: String, block: String) async -> PaneLook? {
             calls.append("look")
             if silent.contains("look") { await hang() }
+            defer { afterLook?() }
             return looks.count > 1 ? looks.removeFirst() : looks.first ?? nil
         }
 
@@ -126,6 +129,7 @@ import Testing
         let cases: [(app: String?, known: AgentKind?, key: String)] = [
             ("claude", nil, "\u{1b}"), ("codex", nil, "\u{1b}"), ("opencode", nil, "\u{1b}"), ("aider", nil, "\u{03}"),
             ("aider", .claude, "\u{03}"), (nil, .claude, "\u{1b}"), ("installer", nil, "\u{03}"), (nil, nil, "\u{03}"),
+            ("pi", nil, "\u{1b}"), ("qwen-code", nil, "\u{1b}"), (nil, .pi, "\u{1b}"),
         ]
         for c in cases {
             let channel = FakeChannel()
@@ -519,7 +523,8 @@ import Testing
         var target = Self.target
         target.fp = "working 0.1"
         for (state, app, result, written) in [("working", "claude", WatchActionResult.sent, ["\u{1b}"]), ("blocked", "claude", .changed, []),
-                                              ("done", "claude", .changed, []), ("working", "opencode", .changed, [])] {
+                                              ("done", "claude", .changed, []), ("working", "opencode", .changed, []),
+                                              ("working", "qwen-code", .changed, [])] {
             let channel = FakeChannel()
             channel.records = ["claude": ProgramStatus(["id": "claude", "app": app, "state": state, "msg": "Editing"])]
             let answer = await actions(nil).takeFromApp(Self.action(.interrupt, target: target), working: true, through: channel)

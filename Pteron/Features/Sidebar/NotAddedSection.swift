@@ -9,6 +9,7 @@ import SwiftUI
 /// Its own view, so the host lists are read here and not on every change to the sessions list.
 struct NotAddedSection: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
     let theme: TermTheme
     let gap: CGFloat
 
@@ -24,17 +25,17 @@ struct NotAddedSection: View {
                 .accessibilityAddTraits(.isHeader)
                 .modifier(SidebarStackRow(theme: theme))
             ForEach(hosts) { h in
-                NotAddedRow(host: h, theme: theme) { Self.add(h, model: model) }
+                NotAddedRow(host: h, theme: theme) { Self.add(h, in: appWindow) }
                     .modifier(SidebarStackRow(theme: theme))
             }
         }
     }
 
-    static func add(_ host: KnownHost, model: AppModel) {
+    static func add(_ host: KnownHost, in appWindow: WindowModel) {
         if let c = host.candidate {
-            model.startPairing(prefilled: c.url, name: host.label, guessed: c.guessed)
+            appWindow.startPairing(prefilled: c.url, name: host.label, guessed: c.guessed)
         } else {
-            model.showPairing = true
+            appWindow.showPairing = true
         }
     }
 }

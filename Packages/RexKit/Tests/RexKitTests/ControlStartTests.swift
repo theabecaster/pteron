@@ -125,7 +125,7 @@ final class ControlStartTests: XCTestCase {
         let sockets = FakeControlSockets()
         let c = RexControl(address: "https://desk.example.ts.net",
                            client: ClientInfo(name: "test", version: "0", label: "test"),
-                           clock: FakeControlClock(), sockets: sockets.factory,
+                           clock: FakeControlClock(), transport: sockets,
                            governor: ReconnectGovernor(policy: .standard), random: { 0.5 })
         let connecting = Task { @MainActor in try? await c.connect() }
         await pump()

@@ -148,7 +148,7 @@ final class PaneParkTests: XCTestCase {
         let pool = parkingPool()
         let prefs = Prefs(defaults: try XCTUnwrap(UserDefaults(suiteName: "PaneParkTests-\(UUID().uuidString)")))
         let model = AppModel(prefs: prefs, connect: false)
-        model.palette.pool = pool
+        model.front.palette.pool = pool
         let server = ServerConnection(config: ServerConfig(name: "Desk", url: ""), prefs: prefs, notifier: model.notifier, deviceID: "a1b2c3d4")
         let split = key(1, server: server.id)
         let c = PaneHostView.Container(pooledHost(pool, split), key: split, pool: pool)

@@ -42,15 +42,16 @@ enum ProcessNames {
     }
 
     /// A script's file name, except for a generic entry point (`index.js`, `cli.js`, `main.js`,
-    /// Python's `__main__.py` for `python -m`), which is named by the package that holds it:
+    /// Qwen Code's `cli-entry.js`, Python's `__main__.py` for `python -m`), which is named by the package that holds it:
     /// `cursor-agent/versions/<v>/index.js` is cursor-agent, `@anthropic-ai/claude-code/cli.js` is
-    /// claude-code, `site-packages/aider/__main__.py` is aider.
+    /// claude-code, `site-packages/aider/__main__.py` is aider. A folder `pi` or `qwen` names none:
+    /// those agents' packages are called otherwise, and `/home/pi` is a Raspberry Pi's home.
     static func scriptLabel(_ path: String) -> String {
         let parts = path.split(separator: "/").map(String.init)
         guard let file = parts.last else { return "" }
         let stem = (file as NSString).deletingPathExtension.lowercased()
         let ext = (file as NSString).pathExtension.lowercased()
-        let generic = (["index", "cli", "main", "entry"].contains(stem) && ["js", "mjs", "cjs", "ts"].contains(ext))
+        let generic = (["index", "cli", "cli-entry", "main", "entry"].contains(stem) && ["js", "mjs", "cjs", "ts"].contains(ext))
             || (stem == "__main__" && ext == "py")
         guard generic else { return file }
         let skipped: Set<String> = ["dist", "build", "lib", "bin", "src", "bundle", "out", "versions", "current",
@@ -58,7 +59,7 @@ enum ProcessNames {
         for dir in parts.dropLast().reversed() {
             let l = dir.lowercased()
             if skipped.contains(l) || l.hasPrefix("@") || l.first?.isNumber == true { continue }
-            return dir
+            return l == "pi" || l == "qwen" ? file : dir
         }
         return file
     }

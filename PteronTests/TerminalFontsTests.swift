@@ -415,7 +415,7 @@ final class TerminalFontsTests: XCTestCase {
         host.hardwareKeyboard = { false }
         pool.add(host, for: TerminalHostPool.Key(server: server.id, session: "s", block: "b1"))
         let pane = PaneView(server: server, sessionID: "s", blockID: "b1", active: false, onFocus: {})
-        window.rootViewController = UIHostingController(rootView: pane.environment(model).environment(p).environment(pool))
+        window.rootViewController = UIHostingController(rootView: pane.environment(model).environment(model.front).environment(p).environment(pool))
         window.makeKeyAndVisible()
         let fenced = await eventually { host.window != nil && host.stream.isClaimPending }
         XCTAssertTrue(fenced, "the screen is held as for a claim on its way", file: file, line: line)

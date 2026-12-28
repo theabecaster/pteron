@@ -15,7 +15,11 @@
 - VoiceOver can open the agent board's tiles and the file browser's rows.
 - Share to Pteron: send text, links, pictures and files from other apps to an agent's draft.
 - Reply to a finished agent from its notification. Needs Pteron Beacon 0.11.0.
+- A reply from a notification replaces text left half typed in the agent's field.
 - Recent Messages: use a message you sent to an agent again, from + in Compose. Swipe to keep one.
 - Rex actions from outside the app: run one from a control, a widget or a shortcut. Pteron asks before it runs.
-- Require Face ID: lock the app, and keep names and messages out of widgets, the watch and the share sheet. Notifications still show them until the next Pteron Beacon.
+- Require Face ID: lock the app, and keep names and messages out of notifications, widgets, the watch and the share sheet. Notifications need Pteron Beacon 0.12.0.
+- Last Answer: read what an agent last wrote as plain text, and reply to it. Needs Pteron Beacon 0.12.1.
+- Keep Awake: a computer stays awake while its agents work, and you see which one is busy when you choose where to start. Needs Pteron Beacon 0.12.0.
+- Interrupt now stops Pi. Pi and Qwen Code show by their names, and New Task can start them.
 - Use your own fixed-width font in every pane: Settings, Appearance, Font.

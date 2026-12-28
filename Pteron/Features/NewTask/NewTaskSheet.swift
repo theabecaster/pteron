@@ -2,10 +2,11 @@ import RexKit
 import SwiftUI
 
 /// New Task: a folder, an agent and the first message on one screen (docs/new-task.md). Shown by
-/// `AppModel.showNewTask()`.
+/// `WindowModel.showNewTask()`.
 struct NewTaskSheet: View {
     let task: NewTaskModel
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
     @Environment(Prefs.self) private var prefs
     private static let messageRow = "message"
     @ScaledMetric(relativeTo: .body) private var messageHeight: CGFloat = 120
@@ -57,7 +58,7 @@ struct NewTaskSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     // With the tab made there is nothing left to cancel.
-                    Button(task.step == .made(late: true) ? "Close" : "Cancel") { model.closeNewTask(discarding: true) }
+                    Button(task.step == .made(late: true) ? "Close" : "Cancel") { appWindow.closeNewTask(discarding: true) }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if task.busy {
@@ -239,10 +240,11 @@ private struct NewTaskField: UIViewRepresentable {
 /// it reads what the computers can do.
 struct NewTaskMenuItem: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
 
     var body: some View {
         if model.startsTasks {
-            Button { model.perform(.newTask) } label: {
+            Button { appWindow.perform(.newTask) } label: {
                 Label(TabAction.newTask.title, systemImage: TabAction.newTask.symbol)
             }
         }
@@ -253,19 +255,19 @@ struct NewTaskMenuItem: View {
 /// `-showNewTask <message>` (testing): opens the sheet with that message once the tab on screen
 /// has loaded, on any computer, the sample one too, with two agents listed.
 struct NewTaskAtLaunch: ViewModifier {
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
     @State private var opened = false
 
     func body(content: Content) -> some View {
         let message = UserDefaults.standard.string(forKey: "showNewTask")
         // Nothing is read without the argument.
-        let server = message == nil || opened ? nil : model.current.flatMap { $0.server.synced ? $0.server : nil }
+        let server = message == nil || opened ? nil : appWindow.current.flatMap { $0.server.synced ? $0.server : nil }
         content.onChange(of: server?.id, initial: true) { _, _ in
-            guard let server, let message, model.palette.currentTarget() != nil else { return }
+            guard let server, let message, appWindow.palette.currentTarget() != nil else { return }
             opened = true
             if server.knownAgents.isEmpty { server.prefs.taskAgents[PathRecents.key(server: server.id, host: nil)] = ["claude", "cursor"] }
-            model.showNewTask()
-            model.newTask?.message = message
+            appWindow.showNewTask()
+            appWindow.newTask?.message = message
         }
     }
 }
