@@ -54,17 +54,7 @@ private final class FakeRex: @unchecked Sendable {
         }
     }
 
-    func start() async -> UInt16 {
-        await withCheckedContinuation { done in
-            listener.stateUpdateHandler = { [listener] state in
-                if case .ready = state {
-                    listener.stateUpdateHandler = nil
-                    done.resume(returning: listener.port?.rawValue ?? 0)
-                }
-            }
-            listener.start(queue: queue)
-        }
-    }
+    func start() async throws -> UInt16 { try await listener.listen(on: queue) }
 
     var methods: [String] { queue.sync { asked } }
     var openConnections: Int { queue.sync { open } }
@@ -309,7 +299,7 @@ struct ServerIdentityTests {
 
     @Test func fetchesOverOneConnectionAndClosesIt() async throws {
         let server = try FakeRex(replies: Self.all)
-        let port = await server.start()
+        let port = try await server.start()
         defer { server.stop() }
         let me = client()
         let id = await ServerPreview.fetch(address: "http://127.0.0.1:\(port)", client: me)
@@ -330,7 +320,7 @@ struct ServerIdentityTests {
         // The server hangs up after the five calls, which ends the three it didn't answer.
         let server = try FakeRex(replies: ["server.version": #"{"platform":"linux_amd64"}"#, "session.list": Self.sessions],
                                  hangUpAfter: 5)
-        let port = await server.start()
+        let port = try await server.start()
         defer { server.stop() }
         let id = await ServerPreview.fetch(address: "http://127.0.0.1:\(port)", client: client(), timeout: 30)
         #expect(id?.platform == .linux)
@@ -343,7 +333,7 @@ struct ServerIdentityTests {
 
     @Test func noWelcomeInTimeGivesNothing() async throws {
         let server = try FakeRex(replies: Self.all, welcomes: false)
-        let port = await server.start()
+        let port = try await server.start()
         defer { server.stop() }
         let me = client()
         let started = Date()
@@ -365,7 +355,7 @@ struct ServerIdentityTests {
 
     @Test func cancellingEndsTheFetch() async throws {
         let server = try FakeRex(replies: [:])
-        let port = await server.start()
+        let port = try await server.start()
         defer { server.stop() }
         let me = client()
         let started = Date()

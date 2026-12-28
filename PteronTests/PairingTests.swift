@@ -921,24 +921,14 @@ struct PairingTests {
             }
         }
 
-        func start() async -> UInt16 {
-            await withCheckedContinuation { done in
-                listener.stateUpdateHandler = { [listener] state in
-                    if case .ready = state {
-                        listener.stateUpdateHandler = nil
-                        done.resume(returning: listener.port?.rawValue ?? 0)
-                    }
-                }
-                listener.start(queue: queue)
-            }
-        }
+        func start() async throws -> UInt16 { try await listener.listen(on: queue) }
 
         func stop() { queue.sync { listener.cancel(); held.forEach { $0.cancel() } } }
     }
 
     @Test func cancellingTheRealCheckEndsItAtOnce() async throws {
         let silent = try SilentListener()
-        let port = await silent.start()
+        let port = try await silent.start()
         defer { silent.stop() }
         let (model, _, _) = try landingModel()
         let url = try #require(URL(string: "http://127.0.0.1:\(port)"))

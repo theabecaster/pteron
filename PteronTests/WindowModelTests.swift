@@ -153,7 +153,7 @@ import UIKit
         // Any free port: the listener must get this one.
         let probe = PageServer()
         let port = try await probe.start()
-        await probe.stop()
+        try await probe.stop()
         let link = try OpenLink(args: ["url": "https://login.example.com/?redirect_uri=http://localhost:\(port)/cb"])
         let place = LinkCenter.Place(serverID: s.id, sessionID: "work", blockID: "b1")
         let way = try LinkCenter.way(link, place).get()

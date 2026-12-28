@@ -891,11 +891,12 @@ struct NoticeBanner: View {
     let theme: TermTheme
     /// The sheet this banner is on; nil for the app's screen.
     var host: Notice.Host?
+    @Environment(WindowModel.self) private var appWindow: WindowModel?
     private var notice: Notice { Notice.shared }
 
     var body: some View {
         ZStack {
-            if notice.draws(in: host), let m = notice.message {
+            if notice.draws(in: host, of: appWindow), let m = notice.message {
                 HStack(spacing: 12) {
                     Text(m)
                         .font(.footnote.monospacedDigit())
@@ -948,6 +949,7 @@ extension View {
 
 private struct NoticeHosting: ViewModifier {
     let theme: TermTheme
+    @Environment(WindowModel.self) private var appWindow: WindowModel?
     @State private var host: Notice.Host?
 
     func body(content: Content) -> some View {
@@ -956,7 +958,7 @@ private struct NoticeHosting: ViewModifier {
                 if let host { NoticeBanner(theme: theme, host: host) }
             }
             .onAppear {
-                if host == nil { host = Notice.shared.claimHost() }
+                if host == nil { host = Notice.shared.claimHost(in: appWindow) }
             }
             .onDisappear {
                 if let host { Notice.shared.releaseHost(host) }

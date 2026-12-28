@@ -643,7 +643,9 @@ call's response before you send the second").
   (`perform(action:)` → `client.action`, `forward(key:)` → `client.key`) share one queue. Text
   typed while a request is out goes together as the next write. An action waits for the text
   typed before it, and text after it waits for the action, at most 1.5 s (a Lua action can run
-  for seconds).
+  for seconds). An action that waits for something else first (`first`, a held question let go)
+  looks again right before its request: if the pane was left, the connection changed or the fence
+  went up meanwhile, it is dropped, from a key too.
 - **A key typed at an idle queue leaves in its own turn.** With no request out, its write is
   handed to the control socket before `send` returns (`StreamLink.start`, `RexControl.start`): no
   task first, no wait for the rest of the main thread's turn. The item is marked in flight before
@@ -805,6 +807,7 @@ Around that:
   - **Left, fixed:** ⌘ opens the command palette (`RexCommand.goTo(.commands)`, as
     `client.palette.toggle`); ✎ opens or closes Compose (below), with a pill while open; the
     attach key (paperclip) opens the attach menu where the pane's computer takes files (Files).
+    In a pane that isn't a shell the Actions key (a list) has that place (Actions of a pane).
   - **Middle:** the keys arranged in Settings → Keyboard (`KeyBarSetup`, below), then Shift-Return
     (⇧⏎, when shown) and Return, pinned past a hairline. They scroll sideways when they don't fit
     and fade over 18 pt at an edge with more keys past it; the fade's mask changes only when which
@@ -826,6 +829,19 @@ Around that:
     narrower. A bar with the room (390 pt and up, the Duo, an iPad) gives up nothing. Below any
     iPhone's width (320 pt) with the attach key, the fixed keys stay whole and the scrolling keys
     get what is left.
+- **Actions of a pane** (`PaneBlockActions`): what a pane of another creator (the file browser, a
+  viewer, a plugin) can do, by its author's titles: the key bar's Actions key, Actions ▸ in the
+  pane menu, and rows in the palette. The list is the creator's own
+  ([rex-protocol.md](rex-protocol.md), Actions of a block), by category, 60 rows at most in a menu.
+  The key shows only while there are any. Close isn't listed: Close Pane does it. A pick runs on
+  this pane by its id, through its input queue, behind the keys typed before it. It never goes as a
+  typed key, which would act on whatever has the selection on the Mac by then.
+  What such a pane copies (Copy Path) reaches the phone's clipboard only as the result of the action
+  the person just ran in it from the menu, the palette or a bound key (`RunCopy`): one copy, from
+  the moment the request leaves (10 s at most without an answer) to 1 s after the answer. The pane
+  must be the front one with nothing over it; the menu or palette the action was picked in may still
+  be closing. Any other copy is dropped and none is kept for later, so one made by a key typed into
+  the pane's own program stays on the computer.
 - **Key bar setup** (`KeyBarSetup`, Settings → Keyboard): the middle capsule in three sections, in
   an order the user drags: **Primary** (esc, ctrl, option, shift, tab, then Shift-Tab and Command,
   hidden at first), **Shortcut Groups** and **Editing** (Backspace and Paste, then Delete, Home,

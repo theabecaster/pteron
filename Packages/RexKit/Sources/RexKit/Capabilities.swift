@@ -28,6 +28,9 @@ public enum RexAPI {
     public static let undoWindow = 60
     /// The revision from which a block says what draws it (`BlockInfo.ui`).
     public static let blockUI = 47
+    /// The server's own revision (not the connection's) from which a pane asks for an argument that
+    /// a run of its action leaves out. The creator list is the same on both sides of it.
+    public static let paneQuestions = 75
 
     /// What a close carries so that `client.undo_close` can bring it back, at a revision: nothing
     /// below 20, where the server refuses the field.
@@ -75,6 +78,70 @@ public extension RexError {
     }
 }
 
+/// Something a creator's blocks can do, with the title its author gave it: a row of the pane's
+/// Actions menu and of the palette. Run with `client.action`, without `args`.
+public struct BlockAction: Equatable, Sendable {
+    /// The full name (`com.superlogical.fs.copy_path`).
+    public var name: String
+    public var title: String
+    /// One line on what it does.
+    public var details: String?
+    public var category: String?
+    public var keywords: String?
+    /// Its method has an argument that a run without `args` leaves out. The pane asks for it from
+    /// `RexAPI.paneQuestions`; an older server refuses the run.
+    public var needsInput = false
+
+    /// Not worth a row in Rex's own panes: Close Pane does the one, and the other answers with a
+    /// list for another program to show.
+    static let left: Set<String> = ["com.superlogical.fs.close", "com.superlogical.viewer.close",
+                                    "com.superlogical.fs.shortcuts", "com.superlogical.viewer.shortcuts"]
+
+    init?(_ o: JSONObject, name: String, needsInput: Bool) {
+        let title = LabelText.clean(o.str("title") ?? "", limit: 60)
+        guard !title.isEmpty, !Self.left.contains(name) else { return nil }
+        func text(_ key: String, _ limit: Int) -> String? {
+            let s = LabelText.clean(o.str(key) ?? "", limit: limit)
+            return s.isEmpty ? nil : s
+        }
+        self.name = name
+        self.title = title
+        details = text("description", 120)
+        category = text("category", 40)
+        keywords = text("keywords", 200)
+        self.needsInput = needsInput
+    }
+
+    /// The titled actions of a creator's `api.methods`. A method says them in `action` (one,
+    /// revision 69), in `actions` (several, with their own names and fixed arguments), or in both.
+    static func list(_ methods: JSONObject, creator: String) -> [BlockAction] {
+        var out: [BlockAction] = []
+        for (method, value) in methods {
+            guard let m = value as? JSONObject else { continue }
+            let required = Set((m.obj("input_schema")?["required"] as? [String]) ?? [])
+            if let o = m.obj("action"), let a = BlockAction(o, name: "\(creator).\(method)", needsInput: !required.isEmpty) {
+                out.append(a)
+            }
+            for o in m.arr("actions") {
+                guard let short = o.str("name"), !short.isEmpty, short != method || m.obj("action") == nil else { continue }
+                let given = Set((o.obj("args") ?? [:]).keys)
+                if let a = BlockAction(o, name: "\(creator).\(short)", needsInput: !required.isSubset(of: given)) { out.append(a) }
+            }
+        }
+        // JSON objects have no order: by category, then title, the same every time.
+        return out.sorted { a, b in
+            for (x, y) in [(a.category ?? "", b.category ?? ""), (a.title, b.title)] {
+                switch x.localizedStandardCompare(y) {
+                case .orderedAscending: return true
+                case .orderedDescending: return false
+                case .orderedSame: continue
+                }
+            }
+            return a.name < b.name
+        }
+    }
+}
+
 /// One creator from `block_creator.list`: its flavors and what its blocks can do.
 public struct CreatorInfo: Equatable, Sendable {
     public var name: String
@@ -90,6 +157,8 @@ public struct CreatorInfo: Equatable, Sendable {
     public var methods: Set<String>?
     /// The block events by name. Nil when the server sent no `api.events`.
     public var events: Set<String>?
+    /// What its blocks can do, by title. Empty while its plugin is down: every run would fail.
+    public var actions: [BlockAction] = []
 
     public init(name: String, hostID: String? = nil, flavors: Set<String> = [], options: [String: Set<String>] = [:],
                 methods: Set<String>? = nil, events: Set<String>? = nil) {
@@ -113,6 +182,7 @@ public struct CreatorInfo: Equatable, Sendable {
         let api = o.obj("api")
         methods = api?.obj("methods").map { Set($0.keys) }
         events = api?.obj("events").map { Set($0.keys) }
+        if o.obj("availability")?.str("state") != "unavailable" { actions = BlockAction.list(api?.obj("methods") ?? [:], creator: name) }
     }
 }
 
@@ -153,6 +223,12 @@ public struct CreatorCatalog: Equatable, Sendable {
     /// A creator's block events on one host; nil when the creator is missing or lists none.
     public func blockEvents(creator name: String, host: String?) -> Set<String>? {
         creator(name, host: host)?.events
+    }
+
+    /// What a creator's blocks on one host can do. `asks`: the server's panes ask for an argument
+    /// that a run leaves out; without that, such an action could only fail.
+    public func actions(creator name: String, host: String?, asks: Bool) -> [BlockAction] {
+        (creator(name, host: host)?.actions ?? []).filter { asks || !$0.needsInput }
     }
 
     /// A missing creator is absent. A creator that lists no methods at all is unknown.

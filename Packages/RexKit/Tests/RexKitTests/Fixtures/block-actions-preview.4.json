@@ -1,0 +1,798 @@
+{
+ "rev47": {
+  "creators": [
+   {
+    "api": {
+     "methods": {
+      "hello": {
+       "actions": [
+        {
+         "description": "Says hello.",
+         "name": "hello",
+         "title": "Say Hello"
+        }
+       ]
+      },
+      "named": {
+       "input_schema": {
+        "required": [
+         "name"
+        ]
+       }
+      },
+      "quiet": {}
+     }
+    },
+    "flavors": [
+     {
+      "flavor": "com.example.note.note"
+     }
+    ],
+    "host_id": "host-a",
+    "name": "com.example.note"
+   },
+   {
+    "api": {
+     "methods": {
+      "cancel_read": {},
+      "clear_filter": {},
+      "close": {},
+      "copy_folder_path": {},
+      "copy_path": {},
+      "download_begin": {
+       "input_schema": {
+        "required": [
+         "ref",
+         "paths"
+        ]
+       }
+      },
+      "drag": {},
+      "drop": {},
+      "enter_folder": {},
+      "filter": {
+       "input_schema": {
+        "required": [
+         "text"
+        ]
+       }
+      },
+      "go_home": {},
+      "go_parent": {},
+      "go_to": {
+       "input_schema": {
+        "required": [
+         "path"
+        ]
+       }
+      },
+      "open_entry": {},
+      "page_down": {},
+      "page_up": {},
+      "reload": {},
+      "rename": {
+       "input_schema": {
+        "required": [
+         "name"
+        ]
+       }
+      },
+      "select_first": {},
+      "select_last": {},
+      "select_next": {},
+      "select_previous": {},
+      "selected": {},
+      "shortcuts": {},
+      "toggle_hidden": {},
+      "upload_begin": {
+       "input_schema": {
+        "required": [
+         "ref",
+         "roots",
+         "entries",
+         "size"
+        ]
+       }
+      }
+     }
+    },
+    "flavors": [
+     {
+      "flavor": "com.superlogical.fs.browser"
+     },
+     {
+      "flavor": "com.superlogical.fs.fs"
+     }
+    ],
+    "host_id": "host-a",
+    "name": "com.superlogical.fs"
+   },
+   {
+    "api": {
+     "methods": {
+      "blob_read": {},
+      "clear": {
+       "actions": [
+        {
+         "category": "Pane",
+         "description": "Clear the screen and scrollback, keeping the current line.",
+         "keywords": "terminal clear screen scrollback erase cmd+k ctrl+l",
+         "name": "clear",
+         "title": "Clear Terminal"
+        }
+       ]
+      },
+      "clipboard_read": {},
+      "download_begin": {
+       "input_schema": {
+        "required": [
+         "ref",
+         "path"
+        ]
+       }
+      },
+      "drop": {},
+      "format": {},
+      "input": {
+       "input_schema": {
+        "required": [
+         "parts"
+        ]
+       }
+      },
+      "input_mode": {},
+      "list_dir": {},
+      "modes": {},
+      "ports": {},
+      "process": {},
+      "program_resume_records": {},
+      "program_status": {},
+      "pwd": {},
+      "reset": {
+       "actions": [
+        {
+         "category": "Pane",
+         "description": "Return the terminal to its starting state and clear the screen and scrollback.",
+         "keywords": "terminal reset clear scrollback emulator can ris",
+         "name": "reset",
+         "title": "Reset Terminal"
+        }
+       ]
+      },
+      "resize": {
+       "input_schema": {
+        "required": [
+         "columns",
+         "rows"
+        ]
+       }
+      },
+      "set_theme": {},
+      "size": {},
+      "title": {},
+      "upload_begin": {
+       "input_schema": {
+        "required": [
+         "ref",
+         "name",
+         "size"
+        ]
+       }
+      },
+      "write": {
+       "input_schema": {
+        "required": [
+         "data"
+        ]
+       }
+      }
+     }
+    },
+    "flavors": [
+     {
+      "flavor": "com.superlogical.terminal.shell"
+     }
+    ],
+    "host_id": "host-a",
+    "name": "com.superlogical.terminal"
+   },
+   {
+    "api": {
+     "methods": {
+      "clear_filter": {},
+      "close": {},
+      "drop": {},
+      "filter": {
+       "input_schema": {
+        "required": [
+         "text"
+        ]
+       }
+      },
+      "go_parent": {},
+      "half_page_down": {},
+      "half_page_up": {},
+      "next_view": {},
+      "open": {},
+      "open_entry": {},
+      "page_down": {},
+      "page_up": {},
+      "previous_view": {},
+      "reload": {},
+      "scroll_down": {},
+      "scroll_left": {},
+      "scroll_right": {},
+      "scroll_to_bottom": {},
+      "scroll_to_top": {},
+      "scroll_up": {},
+      "select_first": {},
+      "select_last": {},
+      "select_next": {},
+      "select_previous": {},
+      "shortcuts": {},
+      "show_view": {
+       "input_schema": {
+        "required": [
+         "view"
+        ]
+       }
+      },
+      "toggle_header": {},
+      "toggle_hex": {},
+      "toggle_inspector": {},
+      "toggle_line_numbers": {},
+      "toggle_navigator": {},
+      "toggle_wrap": {}
+     }
+    },
+    "flavors": [
+     {
+      "flavor": "com.superlogical.viewer.file"
+     }
+    ],
+    "host_id": "host-a",
+    "name": "com.superlogical.viewer"
+   }
+  ]
+ },
+ "rev69": {
+  "creators": [
+   {
+    "api": {
+     "methods": {
+      "hello": {
+       "action": {
+        "description": "Says hello.",
+        "title": "Say Hello"
+       },
+       "actions": [
+        {
+         "description": "Says hello.",
+         "name": "hello",
+         "title": "Say Hello"
+        }
+       ]
+      },
+      "named": {
+       "action": {
+        "description": "Needs a name.",
+        "title": "Name It"
+       },
+       "input_schema": {
+        "required": [
+         "name"
+        ]
+       }
+      },
+      "quiet": {}
+     }
+    },
+    "flavors": [
+     {
+      "flavor": "com.example.note.note"
+     }
+    ],
+    "host_id": "host-a",
+    "name": "com.example.note"
+   },
+   {
+    "api": {
+     "methods": {
+      "cancel_read": {
+       "action": {
+        "description": "Stop loading a folder that takes too long.",
+        "title": "Stop Loading"
+       }
+      },
+      "clear_filter": {
+       "action": {
+        "description": "Show the whole list again.",
+        "title": "Clear Filter"
+       }
+      },
+      "close": {
+       "action": {
+        "description": "Close the file browser.",
+        "title": "Close File Browser"
+       }
+      },
+      "copy_folder_path": {
+       "action": {
+        "description": "Copy the path of this folder to the clipboard.",
+        "title": "Copy Folder Path"
+       }
+      },
+      "copy_path": {
+       "action": {
+        "description": "Copy the path of the selected item to the clipboard.",
+        "title": "Copy Path"
+       }
+      },
+      "download_begin": {
+       "input_schema": {
+        "required": [
+         "ref",
+         "paths"
+        ]
+       }
+      },
+      "drag": {},
+      "drop": {},
+      "enter_folder": {
+       "action": {
+        "description": "Show the selected folder.",
+        "title": "Enter Folder"
+       }
+      },
+      "filter": {
+       "action": {
+        "description": "Show only the items whose names contain some text.",
+        "title": "Filter This Folder"
+       },
+       "input_schema": {
+        "required": [
+         "text"
+        ]
+       }
+      },
+      "go_home": {
+       "action": {
+        "description": "Show the home folder.",
+        "title": "Go to Home Folder"
+       }
+      },
+      "go_parent": {
+       "action": {
+        "description": "Show the parent of this folder.",
+        "title": "Go to Parent Folder"
+       }
+      },
+      "go_to": {
+       "action": {
+        "description": "Show a folder.",
+        "title": "Go to Folder"
+       },
+       "input_schema": {
+        "required": [
+         "path"
+        ]
+       }
+      },
+      "open_entry": {
+       "action": {
+        "description": "Enter a folder, or open a file in another block.",
+        "title": "Open"
+       }
+      },
+      "page_down": {
+       "action": {
+        "description": "Move the selection down one page.",
+        "repeats": true,
+        "title": "Page Down"
+       }
+      },
+      "page_up": {
+       "action": {
+        "description": "Move the selection up one page.",
+        "repeats": true,
+        "title": "Page Up"
+       }
+      },
+      "reload": {
+       "action": {
+        "description": "Read this folder again.",
+        "title": "Refresh Folder"
+       }
+      },
+      "rename": {
+       "action": {
+        "description": "Rename the selected item.",
+        "title": "Rename"
+       },
+       "input_schema": {
+        "required": [
+         "name"
+        ]
+       }
+      },
+      "select_first": {
+       "action": {
+        "description": "Select the first item in the list.",
+        "title": "Select First Item"
+       }
+      },
+      "select_last": {
+       "action": {
+        "description": "Select the last item in the list.",
+        "title": "Select Last Item"
+       }
+      },
+      "select_next": {
+       "action": {
+        "description": "Select the next item in the list.",
+        "repeats": true,
+        "title": "Select Next Item"
+       }
+      },
+      "select_previous": {
+       "action": {
+        "description": "Select the previous item in the list.",
+        "repeats": true,
+        "title": "Select Previous Item"
+       }
+      },
+      "selected": {},
+      "shortcuts": {
+       "action": {
+        "description": "List what a person can do in the block now, and the keys for it.",
+        "title": "Keyboard Shortcuts"
+       }
+      },
+      "toggle_hidden": {
+       "action": {
+        "description": "Show or hide items whose names start with a dot.",
+        "title": "Toggle Hidden Files"
+       }
+      },
+      "upload_begin": {
+       "input_schema": {
+        "required": [
+         "ref",
+         "roots",
+         "entries",
+         "size"
+        ]
+       }
+      }
+     }
+    },
+    "flavors": [
+     {
+      "flavor": "com.superlogical.fs.browser"
+     },
+     {
+      "flavor": "com.superlogical.fs.fs"
+     }
+    ],
+    "host_id": "host-a",
+    "name": "com.superlogical.fs"
+   },
+   {
+    "api": {
+     "methods": {
+      "blob_read": {},
+      "clear": {
+       "action": {
+        "category": "Pane",
+        "description": "Clear the screen and scrollback, keeping the current line.",
+        "keywords": "terminal clear screen scrollback erase cmd+k ctrl+l",
+        "title": "Clear Terminal"
+       },
+       "actions": [
+        {
+         "category": "Pane",
+         "description": "Clear the screen and scrollback, keeping the current line.",
+         "keywords": "terminal clear screen scrollback erase cmd+k ctrl+l",
+         "name": "clear",
+         "title": "Clear Terminal"
+        }
+       ]
+      },
+      "clipboard_read": {},
+      "download_begin": {
+       "input_schema": {
+        "required": [
+         "ref",
+         "path"
+        ]
+       }
+      },
+      "drop": {},
+      "format": {},
+      "input": {
+       "input_schema": {
+        "required": [
+         "parts"
+        ]
+       }
+      },
+      "input_mode": {},
+      "list_dir": {},
+      "modes": {},
+      "ports": {},
+      "process": {},
+      "program_resume_records": {},
+      "program_status": {},
+      "pwd": {},
+      "reset": {
+       "action": {
+        "category": "Pane",
+        "description": "Return the terminal to its starting state and clear the screen and scrollback.",
+        "keywords": "terminal reset clear scrollback emulator can ris",
+        "title": "Reset Terminal"
+       },
+       "actions": [
+        {
+         "category": "Pane",
+         "description": "Return the terminal to its starting state and clear the screen and scrollback.",
+         "keywords": "terminal reset clear scrollback emulator can ris",
+         "name": "reset",
+         "title": "Reset Terminal"
+        }
+       ]
+      },
+      "resize": {
+       "input_schema": {
+        "required": [
+         "columns",
+         "rows"
+        ]
+       }
+      },
+      "set_theme": {},
+      "size": {},
+      "title": {},
+      "upload_begin": {
+       "input_schema": {
+        "required": [
+         "ref",
+         "name",
+         "size"
+        ]
+       }
+      },
+      "write": {
+       "input_schema": {
+        "required": [
+         "data"
+        ]
+       }
+      }
+     }
+    },
+    "flavors": [
+     {
+      "flavor": "com.superlogical.terminal.shell"
+     }
+    ],
+    "host_id": "host-a",
+    "name": "com.superlogical.terminal"
+   },
+   {
+    "api": {
+     "methods": {
+      "clear_filter": {
+       "action": {
+        "description": "Show the whole list again.",
+        "title": "Clear Filter"
+       }
+      },
+      "close": {
+       "action": {
+        "description": "Close the viewer.",
+        "title": "Close Viewer"
+       }
+      },
+      "drop": {},
+      "filter": {
+       "action": {
+        "description": "Show only the names that contain some text.",
+        "title": "Filter List"
+       },
+       "input_schema": {
+        "required": [
+         "text"
+        ]
+       }
+      },
+      "go_parent": {
+       "action": {
+        "description": "Show the archive or folder that this file is in.",
+        "title": "Go Back Out"
+       }
+      },
+      "half_page_down": {
+       "action": {
+        "description": "Scroll down half a page.",
+        "repeats": true,
+        "title": "Half Page Down"
+       }
+      },
+      "half_page_up": {
+       "action": {
+        "description": "Scroll up half a page.",
+        "repeats": true,
+        "title": "Half Page Up"
+       }
+      },
+      "next_view": {
+       "action": {
+        "description": "Show this file in the next view.",
+        "title": "Next View"
+       }
+      },
+      "open": {},
+      "open_entry": {
+       "action": {
+        "description": "Show a file in this archive or folder.",
+        "title": "Go Inside"
+       }
+      },
+      "page_down": {
+       "action": {
+        "description": "Scroll down one page.",
+        "repeats": true,
+        "title": "Page Down"
+       }
+      },
+      "page_up": {
+       "action": {
+        "description": "Scroll up one page.",
+        "repeats": true,
+        "title": "Page Up"
+       }
+      },
+      "previous_view": {
+       "action": {
+        "description": "Show this file in the previous view.",
+        "title": "Previous View"
+       }
+      },
+      "reload": {
+       "action": {
+        "description": "Read this file again.",
+        "title": "Reload File"
+       }
+      },
+      "scroll_down": {
+       "action": {
+        "description": "Scroll down one row.",
+        "repeats": true,
+        "title": "Scroll Down"
+       }
+      },
+      "scroll_left": {
+       "action": {
+        "description": "Scroll half the width of the pane to the left.",
+        "repeats": true,
+        "title": "Scroll Left"
+       }
+      },
+      "scroll_right": {
+       "action": {
+        "description": "Scroll half the width of the pane to the right.",
+        "repeats": true,
+        "title": "Scroll Right"
+       }
+      },
+      "scroll_to_bottom": {
+       "action": {
+        "description": "Go to the end of the file.",
+        "title": "Go to End"
+       }
+      },
+      "scroll_to_top": {
+       "action": {
+        "description": "Go to the start of the file.",
+        "title": "Go to Start"
+       }
+      },
+      "scroll_up": {
+       "action": {
+        "description": "Scroll up one row.",
+        "repeats": true,
+        "title": "Scroll Up"
+       }
+      },
+      "select_first": {
+       "action": {
+        "description": "Show the first file in the list.",
+        "title": "First File"
+       }
+      },
+      "select_last": {
+       "action": {
+        "description": "Show the last file in the list.",
+        "title": "Last File"
+       }
+      },
+      "select_next": {
+       "action": {
+        "description": "Show the next file in the list.",
+        "repeats": true,
+        "title": "Next File"
+       }
+      },
+      "select_previous": {
+       "action": {
+        "description": "Show the previous file in the list.",
+        "repeats": true,
+        "title": "Previous File"
+       }
+      },
+      "shortcuts": {
+       "action": {
+        "description": "List what a person can do in the block now, and the keys for it.",
+        "title": "Keyboard Shortcuts"
+       }
+      },
+      "show_view": {
+       "action": {
+        "description": "Show this file in another view.",
+        "title": "Show View"
+       },
+       "input_schema": {
+        "required": [
+         "view"
+        ]
+       }
+      },
+      "toggle_header": {
+       "action": {
+        "description": "Use the first row of a table as the header, or as data.",
+        "title": "Toggle Table Header"
+       }
+      },
+      "toggle_hex": {
+       "action": {
+        "description": "Show this file as hex, or go back to the last view.",
+        "title": "Toggle Hex"
+       }
+      },
+      "toggle_inspector": {
+       "action": {
+        "description": "Show or hide the details of this file.",
+        "title": "Toggle Details"
+       }
+      },
+      "toggle_line_numbers": {
+       "action": {
+        "description": "Show or hide the line numbers.",
+        "title": "Toggle Line Numbers"
+       }
+      },
+      "toggle_navigator": {
+       "action": {
+        "description": "Show or hide the list of files.",
+        "title": "Toggle File List"
+       }
+      },
+      "toggle_wrap": {
+       "action": {
+        "description": "Turn line wrapping on or off.",
+        "title": "Toggle Line Wrapping"
+       }
+      }
+     }
+    },
+    "flavors": [
+     {
+      "flavor": "com.superlogical.viewer.file"
+     }
+    ],
+    "host_id": "host-a",
+    "name": "com.superlogical.viewer"
+   }
+  ]
+ }
+}

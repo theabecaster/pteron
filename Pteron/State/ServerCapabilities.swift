@@ -45,7 +45,7 @@ final class ServerCapabilities {
     /// The probes that came back without an answer on this connection: how often, and when last.
     @ObservationIgnored private var asks: [ProbeKey: (count: Int, last: Date)] = [:]
     @ObservationIgnored private var instance: String?
-    /// Which server a creator list belongs to. The list is about 70 KB, so it is read once per
+    /// Which server a creator list belongs to. The list is 70 to 180 KB, so it is read once per
     /// server process and API revision, not on every sync. A server that names no process
     /// (`instance_id`) may be another one after any reconnect, so there the connection counts too.
     private struct ListKey: Equatable {
@@ -239,6 +239,9 @@ final class PromptHook {
     /// A new connection was made: every `call_id` from the old one means nothing now. Close
     /// those prompts without replying.
     var onConnected: ((_ serial: Int) -> Void)?
+    /// The connection is gone, and with it every prompt that came on it. It never comes back:
+    /// the server ends the prompt here, also when this app resumes.
+    var onDropped: (() -> Void)?
     /// Another client asks this app to perform one of its actions (`client_perform_requested`).
     /// The answer goes back in the same turn; with no handler the app has no such action.
     var onPerform: ((PerformRequest) -> PerformRequest.Answer)?

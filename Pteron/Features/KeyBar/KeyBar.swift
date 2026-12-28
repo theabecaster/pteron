@@ -63,6 +63,11 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
             rebuild()
         }
     }
+    /// The Actions key's menu, built each time it opens.
+    var actionsMenu: (() -> UIMenu)?
+    /// The Actions key takes the attach key's place in a pane that isn't a shell and lists what
+    /// it can do (`PaneBlockActions`).
+    var actionsAvailable = false { didSet { if actionsAvailable != oldValue { rebuild() } } }
     /// The system's vertical bar's column beside the keyboard, in screen coordinates
     /// (`VerticalBarObserver`). Nil where bars are horizontal: the hide key is then the bar's own.
     var barColumn: CGRect? { didSet { if barColumn != oldValue { setNeedsLayout() } } }
@@ -553,6 +558,14 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
             }
             attachButton = cap.menuButton
             leftCaps.append(cap)
+        } else if actionsAvailable {
+            let cap = makeCap("actions")
+            addMenu(to: cap, label: Self.names["actions"] ?? "Actions", hint: "Show what this pane can do") { [weak self] in
+                UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] done in
+                    done(self?.actionsMenu?().children ?? [])
+                }])
+            }
+            leftCaps.append(cap)
         }
         composeCap = leftCaps[1]
         showComposeState()
@@ -669,7 +682,7 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
         case "ctrl", "alt", "shift", "cmd": return .modifier
         case "arrows": return .trackpad
         case "up", "down", "left", "right", "pgup", "pgdn", "backspace", "delete": return .repeating
-        case "paste", "hide", "attach", "palette", "compose", "group": return .action
+        case "paste", "hide", "attach", "actions", "palette", "compose", "group": return .action
         default: return .normal
         }
     }
@@ -1055,7 +1068,7 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
         case "f12": return csi("24~")
         // Shift-Return's bytes come from the engine's encoder, under the program's modes
         // (`GhosttyTerminalView.sendShiftReturn`).
-        case "shift-enter", "arrows", "ctrl", "alt", "shift", "cmd", "paste", "hide", "attach", "palette", "compose", "group",
+        case "shift-enter", "arrows", "ctrl", "alt", "shift", "cmd", "paste", "hide", "attach", "actions", "palette", "compose", "group",
              "shortcut":
             return nil
         default:
@@ -1067,7 +1080,7 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
 
     static let symbols: [String: String] = [
         "left": "arrow.left", "right": "arrow.right", "up": "arrow.up", "down": "arrow.down",
-        "paste": "doc.on.clipboard", "attach": "paperclip", "hide": "keyboard.chevron.compact.down", "enter": "return",
+        "paste": "doc.on.clipboard", "attach": "paperclip", "actions": "list.bullet", "hide": "keyboard.chevron.compact.down", "enter": "return",
         "tab": "arrow.right.to.line", "backspace": "delete.left", "delete": "delete.right",
         "ctrl": "control", "alt": "option", "shift": "shift",
         "palette": "command", "compose": "square.and.pencil",
@@ -1082,7 +1095,7 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
     ]
     /// Spoken names for VoiceOver and Settings.
     static let names: [String: String] = [
-        "left": "Left", "right": "Right", "up": "Up", "down": "Down", "paste": "Paste", "attach": "Attach", "hide": "Hide Keyboard",
+        "left": "Left", "right": "Right", "up": "Up", "down": "Down", "paste": "Paste", "attach": "Attach", "actions": "Actions", "hide": "Hide Keyboard",
         "enter": "Return", "shift-enter": "Shift-Return", "tab": "Tab", "shift-tab": "Shift-Tab", "arrows": "Arrow Trackpad", "esc": "Escape",
         "ctrl": "Control", "alt": "Option", "shift": "Shift", "cmd": "Command",
         "backspace": "Backspace", "delete": "Delete",

@@ -2,6 +2,64 @@ import Foundation
 import Network
 import RexKit
 
+/// A test's listener didn't come up or go away in time. Thrown, it fails the test with the state.
+struct ListenerStuck: Error, CustomStringConvertible {
+    let waitedFor: String
+    let state: String
+    var description: String { "the test's listener is not \(waitedFor): \(state)" }
+}
+
+extension NWListener {
+    /// Starts it on `queue`, a serial one, and returns its port once it is ready. Never waits
+    /// longer than `limit` seconds.
+    func listen(on queue: DispatchQueue, limit: TimeInterval = 60) async throws -> UInt16 {
+        try await reach("ready", on: queue, limit: limit, act: { $0.start(queue: queue) }) {
+            if case .ready = $0 { true } else { false }
+        }
+        return port?.rawValue ?? 0
+    }
+
+    /// Cancels it and returns once nothing listens any more. Never waits longer than `limit`.
+    func end(on queue: DispatchQueue, limit: TimeInterval = 60) async throws {
+        try await reach("cancelled", on: queue, limit: limit, act: { $0.cancel() }) {
+            if case .cancelled = $0 { true } else { false }
+        }
+    }
+
+    private func reach(_ what: String, on queue: DispatchQueue, limit: TimeInterval, act: @escaping @Sendable (NWListener) -> Void,
+                       done: @escaping @Sendable (State) -> Bool) async throws {
+        // `@unchecked`: used on `queue` alone, where the listener tells its states.
+        final class Wait: @unchecked Sendable {
+            var waiter: CheckedContinuation<Void, any Error>?
+            /// The first of ready, failed and the time limit; whatever comes later finds nobody.
+            func end(_ result: Result<Void, any Error>) {
+                waiter?.resume(with: result)
+                waiter = nil
+            }
+        }
+        let wait = Wait()
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in
+            queue.async {
+                wait.waiter = c
+                self.stateUpdateHandler = { state in
+                    if done(state) {
+                        wait.end(.success(()))
+                    } else {
+                        switch state {
+                        case .failed, .cancelled: wait.end(.failure(ListenerStuck(waitedFor: what, state: "\(state)")))
+                        default: break
+                        }
+                    }
+                }
+                act(self)
+                queue.asyncAfter(deadline: .now() + limit) {
+                    wait.end(.failure(ListenerStuck(waitedFor: what, state: "\(self.state) after \(Int(limit)) s")))
+                }
+            }
+        }
+    }
+}
+
 /// A Rex control server in this process, for tests: it answers a hello with the welcome of the
 /// revision it plays, answers requests from a table, sends events and closes with a code and a
 /// reason. The app's tests compile this file too (project.yml), so it uses RexKit's public API only.
@@ -78,18 +136,7 @@ final class FakeRexServer: @unchecked Sendable {
     }
 
     /// Starts listening and returns the address to connect to.
-    func start() async -> String {
-        let port: UInt16 = await withCheckedContinuation { done in
-            listener.stateUpdateHandler = { [listener] state in
-                if case .ready = state {
-                    listener.stateUpdateHandler = nil
-                    done.resume(returning: listener.port?.rawValue ?? 0)
-                }
-            }
-            listener.start(queue: queue)
-        }
-        return "http://127.0.0.1:\(port)"
-    }
+    func start() async throws -> String { "http://127.0.0.1:\(try await listener.listen(on: queue))" }
 
     func stop() {
         queue.sync {

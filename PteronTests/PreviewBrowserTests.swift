@@ -238,16 +238,7 @@ final class PageServer: @unchecked Sendable {
                        isComplete: true, completion: .contentProcessed { _ in Self.closeAfterReader(c) })
             }
         }
-        return try await withCheckedThrowingContinuation { done in
-            l.stateUpdateHandler = { state in
-                switch state {
-                case .ready: l.stateUpdateHandler = nil; done.resume(returning: Int(l.port?.rawValue ?? 0))
-                case .failed(let e): l.stateUpdateHandler = nil; done.resume(throwing: e)
-                default: break
-                }
-            }
-            l.start(queue: queue)
-        }
+        return Int(try await l.listen(on: queue))
     }
 
     private static func closeAfterReader(_ c: NWConnection) {
@@ -257,15 +248,10 @@ final class PageServer: @unchecked Sendable {
     }
 
     /// Returns once nothing listens on the port any more.
-    func stop() async {
+    func stop() async throws {
         guard let l = listener else { return }
         listener = nil
-        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-            l.stateUpdateHandler = { state in
-                if case .cancelled = state { l.stateUpdateHandler = nil; done.resume() }
-            }
-            l.cancel()
-        }
+        try await l.end(on: queue)
     }
 
     /// The colour of a row of `/marks`.
@@ -310,7 +296,7 @@ final class PreviewBrowserTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        await server.stop()
+        try await server.stop()
         window.isHidden = true
         window = nil
     }
@@ -616,7 +602,7 @@ final class PreviewBrowserTests: XCTestCase {
     func testAPageThatDidntLoadCantBeMarkedUp() async throws {
         let other = PageServer()
         let dead = try await other.start()
-        await other.stop()
+        try await other.stop()
         let b = try await open(port: dead, markup: .init(offered: { true }, send: { _, _, _ in }))
         let failed = await until(b) { b.shownError != nil }
         XCTAssertTrue(failed)
@@ -678,7 +664,7 @@ final class PreviewBrowserTests: XCTestCase {
     func testAFailedLoadShowsOurErrorPageWithTheComputersAddress() async throws {
         let other = PageServer()
         let dead = try await other.start()
-        await other.stop()
+        try await other.stop()
         let b = try await open(port: dead)
         let failed = await until(b) { b.shownError != nil }
         XCTAssertTrue(failed)
@@ -697,7 +683,7 @@ final class PreviewBrowserTests: XCTestCase {
         let titled = await until(b) { b.shownTitle == "Fixture page" }
         XCTAssertTrue(titled)
         // The server goes, and the page is loaded again.
-        await server.stop()
+        try await server.stop()
         b.webView?.reload()
         let failed = await until(b) { b.shownError != nil }
         XCTAssertTrue(failed)

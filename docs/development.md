@@ -114,6 +114,8 @@ used.
 - `build`: the engine build and the app tests, on GitHub's `xcode-27`
   macOS runner (Xcode 27.2), for every push to main or dev, pull request and manual run. The built engine
   is cached, keyed on its pins and patches, so it builds again only when they change.
+  A test that hangs fails after 10 minutes (XCTest) or ends the step after 50; `Last tests started`
+  then prints the tests that never ended.
 - `packages`: the RexKit and RexGlance tests, on the same kind of runner.
 - `watch`: the watch app's tests, on a watchOS simulator there.
 - `helper`: the brand check and `cargo test` on GitHub's Linux runner.

@@ -137,6 +137,97 @@ struct PresenceTests {
     }
 }
 
+/// What a creator's blocks can do (`BlockAction`), from the list Rex 1.1.0-preview.4 sends, cut to what
+/// is read, and from lists made up for the odd cases.
+struct BlockActionTests {
+    private let browser = "com.superlogical.fs", viewer = "com.superlogical.viewer", note = "com.example.note"
+
+    private func recorded(_ revision: String) throws -> CreatorCatalog {
+        let url = try #require(Bundle.module.url(forResource: "Fixtures", withExtension: nil))
+            .appendingPathComponent("block-actions-preview.4.json")
+        let all = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? JSONObject)
+        return CreatorCatalog(try #require(all.obj(revision)))
+    }
+
+    private func actions(_ methods: JSONObject, asks: Bool = true, extra: JSONObject = [:]) -> [BlockAction] {
+        var c: JSONObject = ["name": note, "host_id": "h", "api": ["methods": methods] as JSONObject]
+        for (k, v) in extra { c[k] = v }
+        return CreatorCatalog(["creators": [c]]).actions(creator: note, host: "h", asks: asks)
+    }
+
+    private func titled(_ title: String, category: String? = nil) -> JSONObject {
+        var a: JSONObject = ["title": title]
+        if let category { a["category"] = category }
+        return ["action": a]
+    }
+
+    @Test func theBrowserAndTheViewerNameTheirActionsFrom69() throws {
+        let new = try recorded("rev69"), old = try recorded("rev47")
+        let b = new.actions(creator: browser, host: "host-a", asks: false)
+        #expect(b.contains { $0.name == "com.superlogical.fs.copy_path" && $0.title == "Copy Path" && $0.details != nil })
+        #expect(b.count == 16)
+        #expect(new.actions(creator: viewer, host: "host-a", asks: false).count == 26)
+        #expect(b.allSatisfy { !$0.name.hasSuffix(".close") && !$0.name.hasSuffix(".shortcuts") })
+        #expect(new.actions(creator: browser, host: "host-b", asks: false).isEmpty)
+        for c in [browser, viewer] { #expect(old.actions(creator: c, host: "host-a", asks: true).isEmpty) }
+        #expect(old.actions(creator: note, host: "host-a", asks: true).map(\.title) == ["Say Hello"], "the older form still counts")
+    }
+
+    /// Nothing in the list says whether a pane asks for what is missing: the server's revision does.
+    @Test func anActionThatNeedsMoreShowsOnlyWhereThePaneAsks() throws {
+        let c = try recorded("rev69")
+        #expect(!c.actions(creator: browser, host: "host-a", asks: false).contains { $0.title == "Rename" })
+        #expect(c.actions(creator: browser, host: "host-a", asks: true).contains { $0.title == "Rename" && $0.needsInput })
+        #expect(c.actions(creator: note, host: "host-a", asks: false).map(\.title) == ["Say Hello"], "said in both forms, listed once")
+    }
+
+    @Test func fixedArgumentsCount() {
+        let zoomIn: JSONObject = ["name": "zoom_in", "title": "Zoom In", "args": ["by": 1] as JSONObject]
+        let zoomBy: JSONObject = ["name": "zoom_by", "title": "Zoom By"]
+        let methods: JSONObject = ["zoom": ["input_schema": ["required": ["by"]] as JSONObject, "actions": [zoomIn, zoomBy]] as JSONObject]
+        #expect(actions(methods).map(\.name) == ["com.example.note.zoom_by", "com.example.note.zoom_in"])
+        #expect(actions(methods, asks: false).map(\.title) == ["Zoom In"])
+    }
+
+    @Test func oddTitlesAreCleanedAndNamelessOnesSkipped() {
+        let long = String(repeating: "x", count: 500)
+        let methods: JSONObject = [
+            "a": titled("Copy\n\u{202E}Path\u{7}"), "b": titled(long), "c": titled(" \n"),
+            "d": ["action": ["description": "no title"] as JSONObject] as JSONObject,
+            "e": ["actions": [["title": "No Name"] as JSONObject]] as JSONObject, "f": "x", "g": JSONObject(),
+        ]
+        #expect(actions(methods).map(\.title) == ["Copy Path", String(repeating: "x", count: 59) + "…"])
+    }
+
+    @Test func aPluginThatIsDownOffersNothing() {
+        let m: JSONObject = ["a": titled("A")]
+        #expect(actions(m, extra: ["availability": ["state": "unavailable", "reason": "plugin_crashed"] as JSONObject]).isEmpty)
+        #expect(actions(m, extra: ["availability": ["state": "available"] as JSONObject]).count == 1)
+    }
+
+    @Test func theyComeByCategoryThenTitle() {
+        let got = actions(["a": titled("Zed", category: "View"), "b": titled("Item 10"), "c": titled("Item 2"),
+                           "d": titled("Alpha", category: "View")])
+        #expect(got.map(\.title) == ["Item 2", "Item 10", "Alpha", "Zed"])
+    }
+
+    @Test func labelsKeepEmojiAndStayOnOneLine() {
+        #expect(LabelText.clean("a\t\tb\r\nc", limit: 80) == "a b c")
+        #expect(LabelText.clean("👩‍💻 ok", limit: 80) == "👩‍💻 ok")
+        #expect(LabelText.clean("abcdef", limit: 4) == "abc…")
+        #expect(LabelText.clean("", limit: 4) == "")
+    }
+
+    /// Below revision 74 only the action's name says that a pane asks.
+    @Test func aPanesOwnQuestionIsKnownByItsNameOrItsPane() {
+        func ask(_ p: JSONObject) -> Bool? { PromptRequest(p.merging(["call_id": "1"]) { a, _ in a })?.isPaneQuestion }
+        #expect(ask(["action": "com.superlogical.fs.rename"]) == true)
+        #expect(ask(["action": "ask", "block_id": "block:1"]) == true)
+        #expect(ask(["action": "ask"]) == false)
+        #expect(ask([:]) == false)
+    }
+}
+
 /// `event_dropped`: each kind of lost event names the smallest read that brings its state back.
 struct DroppedEventTests {
     private func recovery(_ type: String, session: String? = nil, block: String? = nil, name: String? = nil) -> DroppedEvent.Recovery {
@@ -181,6 +272,7 @@ struct DroppedEventTests {
         #expect(recovery("keymap_changed") == .keymap)
         #expect(recovery("creator_changed", session: "s") == .creators)
         #expect(recovery("creator_changed") == .creators)
+        #expect(recovery("block_creators_changed") == .creators)
         for type in ["client_joined", "client_left", "client_changed"] { #expect(recovery(type) == .clients, "\(type)") }
     }
 
