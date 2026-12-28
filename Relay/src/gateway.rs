@@ -151,6 +151,8 @@ pub struct Gets {
     pub private: bool,
     /// It may still answer the request that the push names, and that is still open.
     pub answers: bool,
+    /// No other request is open in the same pane. Which of several a button would answer can't be seen.
+    pub alone: bool,
 }
 
 /// Asked right before each single request. None: the phone isn't registered any more with the
@@ -164,6 +166,9 @@ impl Gets {
         let mut m = if self.private { m.private() } else { m.clone() };
         if !self.answers && m.ask.take().is_some_and(|ask| ask.needed) {
             return None;
+        }
+        if let Some(ask) = m.ask.as_mut().filter(|_| !self.alone) {
+            ask.whole = None;
         }
         Some(m)
     }
@@ -362,7 +367,7 @@ mod tests {
 
     /// A registered phone that wants its words.
     fn words() -> Option<Gets> {
-        Some(Gets { private: false, answers: true })
+        Some(Gets { private: false, answers: true, alone: true })
     }
 
     fn message(category: PushCategory) -> PushMessage {
@@ -724,7 +729,7 @@ mod tests {
             let bodies: Vec<String> = seen.lock().unwrap().iter().map(|q| String::from_utf8(q.body.clone()).unwrap()).collect();
             (result, bodies)
         };
-        let gets = |private, answers| move || Some(Gets { private, answers });
+        let gets = |private, answers| move || Some(Gets { private, answers, alone: true });
         let (result, bodies) = sent(true, &gets(false, true)).await;
         assert!(result == SendResult::Sent(None) && bodies[0].contains("secret-command") && bodies[0].contains("AGENT_CHOICE"));
         for private in [false, true] {
@@ -749,7 +754,7 @@ mod tests {
                 ask: Some(Ask { id: "00112233445566ff".into(), whole, kind: Some("Secret09"), needed: true }),
                 ..question()
             };
-            assert_eq!(Sender::Gateway.send(&m, &Device { push_version: 4, ..phone(&base) }, &|| Some(Gets { private: true, answers: true })).await, SendResult::Sent(None));
+            assert_eq!(Sender::Gateway.send(&m, &Device { push_version: 4, ..phone(&base) }, &|| Some(Gets { private: true, answers: true, alone: true })).await, SendResult::Sent(None));
         }
         let bodies: Vec<String> = seen.lock().unwrap().iter().map(|q| String::from_utf8(q.body.clone()).unwrap()).collect();
         assert_eq!(bodies.len(), 2);

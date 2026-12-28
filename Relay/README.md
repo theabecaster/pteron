@@ -2125,13 +2125,13 @@ command, that it does no harm, or that something wasn't found. What the agent sa
 reader takes a strict part of the shell's language, runs nothing, reads no file, and stops at 8 KB.
 `fixtures/explain.json` has requests with their lines, and commands that must have none.
 
-| Finding | When | Allowed from a notification |
-|---|---|---|
 The findings are looked for in every command, also one without a rule: past variables, `env`, `sudo` and the
 like with their flags, and past the flags that a program such as `git` has before its command. Where that
 can't be followed, as with a flag Beacon doesn't know or a command in quotes, a word that a finding looks for
 is enough. So a command that only names such a word can have the finding too.
 
+| Finding | When | Allowed from a notification |
+|---|---|---|
 | `admin` | `sudo`, `sudoedit`, `doas`, `su`, `runas`, `pkexec`, wherever a program can stand | no |
 | `internet_code` | a download or a cloned project goes into a shell or an interpreter, also by way of a file | no |
 | `deletes_outside` | a delete that leaves the folder, or takes all of it or `.git`, or whose place isn't known | no |
@@ -2195,13 +2195,13 @@ it does without a hook.
 - Any program that the agent runs is such a process too, so it can ask in the agent's name. All it gets is
   the answer to what it asked itself.
 - 16 hooks are held at once; one more gets no answer, and the agent asks as without a hook. No hook runs
-  longer than the time in its entry, whatever Beacon does.
+  longer than the time in its entry, whatever Beacon does. An answer that comes after a hook's time is not passed on.
 - When the last phone with `hooks` loses it, what came by a hook is over at once.
 - A permission is answered with yes or no and nothing more: no rule, no mode, no changed input.
 
 Claude Code shows its dialog while the hook runs, and whichever answers first counts. The hook waits for up
 to an hour, and ends when the pane's status moves on. Of several requests at once Claude Code asks one after
-the other. Plans (`ExitPlanMode`) are answered in the pane.
+the other. Of its hooks the one that came last counts, and an older one ends without a word. Plans (`ExitPlanMode`) are answered in the pane.
 
 Qwen Code shows nothing until its hook ended. So Beacon holds it only when nobody can be looking and a
 phone was told: no Rex app is connected but a phone's that isn't in front or, on this computer, one at a

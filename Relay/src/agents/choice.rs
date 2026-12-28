@@ -224,7 +224,8 @@ impl Choice {
 
     /// What a notification with Allow and Deny says: Beacon's line, then every part of the request.
     /// What the agent says of it is only in the app. None: it doesn't hold all of that in a form that
-    /// can be judged at a glance, or something was found that is allowed in the app only.
+    /// can be judged at a glance, or something was found that is allowed in the app only. Nor of a tool
+    /// that the line doesn't name: another tool's request could read the same.
     pub fn notice(&self, home: &str) -> Option<String> {
         let summary = self.summary.as_ref()?;
         let count = |role: Role| self.decisions.iter().filter(|(_, r)| *r == role).count();
@@ -390,6 +391,8 @@ struct State {
     away: Vec<Away>,
     asking: Vec<Asking>,
     count: u64,
+    /// The newest hook of each agent whose request was noted: how many had come to Beacon by then.
+    newest: Vec<(Place, u64)>,
 }
 
 impl State {
@@ -481,14 +484,31 @@ impl Choices {
         self.state.lock().unwrap().open.iter().any(|o| o.id == id && o.is_hooks())
     }
 
+    /// Whether the hook that came to Beacon as the `number`th is its agent's newest. Then it stays so
+    /// until another one comes: whose hook it is takes its time to find out, so one that came earlier
+    /// may be here later.
+    pub fn is_newest(&self, place: &Place, number: u64) -> bool {
+        let newest = &mut self.state.lock().unwrap().newest;
+        match newest.iter_mut().find(|(p, _)| p.is_in(&place.server, &place.block) && p.record == place.record) {
+            Some((_, known)) if *known > number => return false,
+            Some((_, known)) => *known = number,
+            None => newest.push((place.clone(), number)),
+        }
+        true
+    }
+
     /// The connection to that server ended: what its agents did since is not known.
     pub fn lost(&self, server: &str) {
-        self.state.lock().unwrap().end(|o| o.place.server == server, |p| p.server == server, |a| a.server == server);
+        let mut state = self.state.lock().unwrap();
+        state.newest.retain(|(p, _)| p.server != server);
+        state.end(|o| o.place.server == server, |p| p.server == server, |a| a.server == server);
     }
 
     /// The pane closed.
     pub fn closed(&self, server: &str, block: &str) {
-        self.state.lock().unwrap().end(|o| o.place.is_in(server, block), |p| p.is_in(server, block), |a| (a.server.as_str(), a.block.as_str()) == (server, block));
+        let mut state = self.state.lock().unwrap();
+        state.newest.retain(|(p, _)| !p.is_in(server, block));
+        state.end(|o| o.place.is_in(server, block), |p| p.is_in(server, block), |a| (a.server.as_str(), a.block.as_str()) == (server, block));
     }
 
     /// These records of the pane are gone, or their agents ask something new.
@@ -526,6 +546,13 @@ impl Choices {
     /// The ids of a pane's open requests, the oldest first.
     pub fn of_pane(&self, server: &str, block: &str) -> Vec<String> {
         self.of(|o| o.place.is_in(server, block))
+    }
+
+    /// Whether the request is open, and the only one in its pane.
+    pub fn is_alone(&self, id: &str) -> bool {
+        let state = self.state.lock().unwrap();
+        let place = state.open.iter().find(|o| o.id == id).map(|o| &o.place);
+        place.is_some_and(|p| state.open.iter().filter(|o| o.place.is_in(&p.server, &p.block)).count() == 1)
     }
 
     /// Those of them that the agent `agent` with that status record asks.

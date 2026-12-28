@@ -15,6 +15,7 @@ use crate::agents::hooks::{self, Hooks, Why};
 use crate::agents::Agent;
 use crate::platform::{Door, Os, Visitor};
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 
 /// How long an agent is asked what it waits with, for one push or one request of a phone.
 const LOOK: Duration = Duration::from_secs(4);
@@ -33,15 +34,16 @@ const OFF_LOOK: Duration = Duration::from_secs(1);
 const HOOKS: usize = 16;
 
 /// A hook that waits.
-struct Held<'a> {
-    s: &'a Server,
-    agent: Agent,
+pub(super) struct Held<'a> {
+    pub s: &'a Server,
+    pub agent: Agent,
     /// What the agent calls itself.
-    name: &'a str,
-    asked: &'a Asked,
-    place: &'a Place,
-    id: &'a str,
-    until: tokio::time::Instant,
+    pub name: &'a str,
+    pub asked: &'a Asked,
+    pub place: &'a Place,
+    pub id: &'a str,
+    /// From then on nothing is printed any more, whatever was answered.
+    pub until: Instant,
 }
 
 impl Relay {
@@ -173,20 +175,20 @@ impl Relay {
             if !ids.is_empty() || !i.agent.as_deref().is_some_and(|a| Agent::Claude.is_named(a)) || !d.allows(grants::HOOKS) {
                 return ids;
             }
-            let until = tokio::time::Instant::now() + COMES;
+            let until = Instant::now() + COMES;
             loop {
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 let ids = asks();
-                if !ids.is_empty() || tokio::time::Instant::now() > until {
+                if !ids.is_empty() || Instant::now() > until {
                     return ids;
                 }
             }
         };
         let ids = tokio::time::timeout(LOOK, look).await.unwrap_or_default();
         let Some(choice) = ids.first().filter(|id| self.may_have(d, id)).and_then(|id| self.agents.choices.choice(id)) else { return };
-        // Which of several in the pane a button would answer can't be seen.
-        let alone = self.agents.choices.of_pane(&s.key(), &block).len() == 1;
-        m.ask = Some(Ask { id: ids[0].clone(), whole: choice.notice(&self.home()).filter(|_| alone), kind: choice.kind(), needed: false });
+        // Which of several in the pane a button would answer can't be seen. `hand_over` looks again.
+        let whole = choice.notice(&self.home()).filter(|_| self.agents.choices.is_alone(&ids[0]));
+        m.ask = Some(Ask { id: ids[0].clone(), whole, kind: choice.kind(), needed: false });
     }
 
     /// What Rex told of a pane, for the requests that are open in it.
@@ -320,10 +322,11 @@ impl Relay {
             match door.next().await {
                 // Without room the hook is let go at once, and its agent asks at the computer.
                 Ok((io, pid)) => {
+                    let number = self.hooks_came.fetch_add(1, Ordering::SeqCst);
                     if let Ok(place) = room.clone().try_acquire_owned() {
                         let me = self.clone();
                         tokio::spawn(async move {
-                            me.visited(io, pid).await;
+                            me.visited(io, pid, number).await;
                             drop(place);
                         });
                     }
@@ -336,14 +339,15 @@ impl Relay {
         }
     }
 
-    /// One run of an agent's hook, the process `pid`. When this ends without an answer the hook
+    /// One run of an agent's hook, the process `pid`, which came as the `number`th. When this ends without an answer the hook
     /// prints nothing, and the agent's own dialog is what counts.
-    async fn visited(self: &Arc<Self>, io: Visitor, pid: u32) -> Option<()> {
-        let (began, came) = (tokio::time::Instant::now(), now());
+    async fn visited(self: &Arc<Self>, io: Visitor, pid: u32, number: u64) -> Option<()> {
+        let (began, came) = (Instant::now(), now());
         let (Request { agent, block, input }, visit) = Visit::hear(io).await?;
         let agent = hooks::named(&agent)?;
         let mut asked = asked(agent, hooks::name(agent), &input, &self.home())?;
-        let (s, place, record) = tokio::time::timeout(LOOK, self.whose_hook(agent, &block, pid, &asked.session)).await.ok()??;
+        let until = began + hooks::patience(agent);
+        let (s, place, record) = tokio::time::timeout_at(until.min(Instant::now() + LOOK), self.whose_hook(agent, &block, pid, &asked.session)).await.ok()??;
         asked.choice.agent = record.name.clone();
         let (to, told) = mpsc::unbounded_channel();
         let choices = &self.agents.choices;
@@ -351,6 +355,10 @@ impl Relay {
             // Whoever takes this back from the last phone ends what is noted by then.
             let store = self.store();
             if !store.devices.iter().any(|d| d.allows(grants::HOOKS)) {
+                return None;
+            }
+            if !choices.is_newest(&place, number) {
+                debug!("an agent's hook ends: a newer one is here");
                 return None;
             }
             if agent != Agent::Qwen {
@@ -362,7 +370,7 @@ impl Relay {
         };
         choices.heard(&place.server, &place.block, &place.record, &record.state, record.told);
         debug!("an agent's hook waits");
-        self.wait_with(&Held { s, agent, name: &record.name, asked: &asked, place: &place, id: &id, until: began + hooks::patience(agent) }, visit, told).await;
+        self.wait_with(&Held { s, agent, name: &record.name, asked: &asked, place: &place, id: &id, until }, visit, told).await;
         choices.ended(&id);
         Some(())
     }
@@ -384,8 +392,8 @@ impl Relay {
 
     /// Lets the hook wait until its request is answered or over. Of one whose agent shows nothing
     /// meanwhile the phones are told.
-    async fn wait_with(self: &Arc<Self>, held: &Held<'_>, mut visit: Visit<Visitor>, mut told: mpsc::UnboundedReceiver<Told>) {
-        let (began, choices) = (tokio::time::Instant::now(), &self.agents.choices);
+    pub(super) async fn wait_with(self: &Arc<Self>, held: &Held<'_>, mut visit: Visit<Visitor>, mut told: mpsc::UnboundedReceiver<Told>) {
+        let (began, choices) = (Instant::now(), &self.agents.choices);
         let mut looks = 0u32;
         let silent = held.agent == Agent::Qwen;
         let telling = self.tell_of(held.s, held.place, held.id, held.name);
@@ -395,7 +403,9 @@ impl Relay {
             tokio::select! {
                 t = told.recv() => {
                     let Some(t) = t else { return };
-                    let outcome = match held.asked.output(&t.given) {
+                    // It may have waited here while something was looked up.
+                    let output = held.asked.output(&t.given).filter(|_| Instant::now() < held.until);
+                    let outcome = match output {
                         None => Outcome::Ended,
                         Some(output) => match visit.give(&output).await {
                             Some(true) => Outcome::Sent,
@@ -420,14 +430,16 @@ impl Relay {
                         return;
                     }
                     if silent {
-                        if looks.is_multiple_of(2) && !self.nobody_looks(held.s, &held.place.session).await {
+                        let looked = async { !looks.is_multiple_of(2) || self.nobody_looks(held.s, &held.place.session).await };
+                        // Not known in time is not certain.
+                        if tokio::time::timeout_at(held.until, looked).await != Ok(true) {
                             info!("an agent's hook ends: someone may be looking at its pane");
                             return;
                         }
                     } else if choices.unreported(held.id) {
                         // Its report may have come before the request was noted.
                         let Place { server, session, block, record } = held.place;
-                        if let Ok(Some(r)) = tokio::time::timeout(ASK, self.agents.record(&held.s.conn, session, block, record)).await {
+                        if let Ok(Some(r)) = tokio::time::timeout_at(held.until.min(Instant::now() + ASK), self.agents.record(&held.s.conn, session, block, record)).await {
                             choices.heard(server, block, record, &r.state, r.told);
                         }
                     }
@@ -462,7 +474,7 @@ impl Relay {
 
     /// Tells the phones that may answer of a request that the pane doesn't show. True: one was
     /// told. A gateway that knows no such push, or a person at a desk elsewhere, means that none was.
-    async fn tell_of(self: &Arc<Self>, s: &Server, place: &Place, id: &str, name: &str) -> bool {
+    pub(super) async fn tell_of(self: &Arc<Self>, s: &Server, place: &Place, id: &str, name: &str) -> bool {
         let Some(choice) = self.agents.choices.choice(id).filter(|c| c.whole) else { return false };
         let block = BlockRef { server: s.st.lock().unwrap().name.clone(), session_id: place.session.clone(), block_id: place.block.clone() };
         let mut intent = PushIntent::new(PushCategory::Blocked, block);

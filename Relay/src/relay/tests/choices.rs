@@ -510,7 +510,7 @@ async fn a_change_of_files_that_became_another_can_not_be_allowed_any_more() {
     d.reports("codex", "blocked");
     a_moment().await;
     let found = d.choices().await;
-    assert!(found[0]["whole"] == true && found[0]["details"][1]["text"] == "+ one", "{}", found[0]);
+    assert!(found[0]["whole"] == true && found[0]["details"][1]["text"] == "+ one\n+ ", "{}", found[0]);
     service.out.lock().unwrap().as_ref().unwrap().send(updated.clone()).unwrap();
     assert!(until(|| d.open() == 0).await);
     assert_eq!(d.chooses(found[0]["id"].as_str().unwrap(), 'a', YES).await, "ended");
@@ -559,6 +559,39 @@ async fn a_push_has_buttons_only_for_the_one_request_of_a_pane() {
     service.asks(1, RUN, run("pwd"));
     let ask = d.offered(&device, "codex").await.unwrap();
     assert_eq!((d.open(), ask.whole, ask.kind), (2, None, Some("Wants to run a command. Open to read it.")));
+    d.end().await;
+}
+
+/// Another one may come between the making of a push and its way out.
+#[tokio::test]
+async fn a_push_loses_its_buttons_when_its_request_is_not_alone_any_more() {
+    let d = Desk::new("codex-late").await;
+    let (base, seen) = serve(vec![crate::net::testing::canned(200, r#"{"status":200}"#); 6]).await;
+    let device = Device { push_version: 4, ..phone("a1b2c3d4", &base) };
+    d.r.store().register(device).unwrap();
+    d.allows(&["choices", "hooks"]).await;
+    let device = d.r.store().get("a1b2c3d4").unwrap().clone();
+    let (s, choices) = (&d.r.servers[0], &d.r.agents.choices);
+    let ask = agents::asks::asked(agents::Agent::Qwen, "qwen-code", &json!({"hook_event_name": "PermissionRequest", "session_id": "s", "cwd": "/app", "tool_name": "run_shell_command", "tool_input": {"command": "ls"}}), "/h").unwrap();
+    let (to, _told) = tokio::sync::mpsc::unbounded_channel();
+    let place = |block: &str| agents::choice::Place { server: s.key(), session: "session:1".into(), block: block.into(), record: String::new() };
+    let add = |block: &str| choices.add(None, ask.choice.clone(), place(block), agents::choice::Tie::Working, 0, to.clone()).unwrap();
+    let id = add("block:1");
+    add("block:2");
+    let mut m = PushMessage::compose(&PushIntent::new(PushCategory::Blocked, BlockRef { server: "desk".into(), session_id: "session:1".into(), block_id: "block:1".into() }), &BlockContext::default());
+    m.ask = Some(crate::push::Ask { id: id.clone(), whole: ask.choice.notice("/h"), kind: ask.choice.kind(), needed: false });
+    let went = async || {
+        let from = sent(&seen);
+        assert!(matches!(d.r.hand_over(&m, &device).await, SendResult::Sent(_)));
+        assert!(d.r.tell_of(s, &place("block:1"), &id, "qwen-code").await);
+        let all: Vec<String> = bodies(&seen)[from..].iter().map(|b| b["payload"]["aps"]["category"].as_str().unwrap().to_string()).collect();
+        all
+    };
+    assert_eq!(went().await, ["AGENT_CHOICE", "AGENT_CHOICE"]);
+    let other = add("block:1");
+    assert_eq!(went().await, ["AGENT_PICK", "AGENT_PICK"]);
+    choices.ended(&other);
+    assert_eq!(went().await, ["AGENT_CHOICE", "AGENT_CHOICE"]);
     d.end().await;
 }
 
@@ -837,6 +870,86 @@ async fn a_hooks_request_is_only_for_a_phone_that_was_allowed_hooks() {
     assert!(d.r.store().allow("b1b2c3d4", None).unwrap());
     d.allows(&["choices"]).await;
     assert_eq!((d.open(), said(&mut io).await), (0, None));
+    d.end().await;
+}
+
+/// Whose hook it is takes its time to find out, and the older of two may take longer.
+#[tokio::test]
+async fn an_older_hook_does_not_take_the_place_of_a_newer_one() {
+    const STATUS: &str = "com.superlogical.terminal.program_status";
+    let d = Desk::new("claude-order").await;
+    d.notes(Some(Desk::SESSION));
+    d.allows(&["choices", "hooks"]).await;
+    tokio::spawn(d.r.clone().hooks_watch());
+    assert!(d.is_open().await);
+    a_moment().await;
+    for ended in [false, true] {
+        let before = d.rex.unanswered.lock().unwrap().len();
+        *d.rex.silent.lock().unwrap() = Some((STATUS, "block:1"));
+        let mut old = d.hook("claude-code", &bash("old")).await;
+        assert!(until(|| d.rex.unanswered.lock().unwrap().len() > before).await);
+        *d.rex.silent.lock().unwrap() = None;
+        let new = d.hook("claude-code", &bash("new")).await;
+        assert!(until(|| d.open() == 1).await);
+        let id = d.r.agents.choices.of_pane(&d.r.servers[0].key(), "block:1");
+        // Also when the newer one is over by then.
+        let new = (!ended).then_some(new);
+        assert!(until(|| d.open() == usize::from(!ended)).await);
+        d.rex.resume();
+        assert_eq!(said(&mut old).await, None, "it ends without a word");
+        let now = d.r.agents.choices.of_pane(&d.r.servers[0].key(), "block:1");
+        assert_eq!(now, if ended { vec![] } else { id });
+        drop(new);
+        assert!(until(|| d.open() == 0).await);
+    }
+    d.end().await;
+}
+
+/// The time a hook has is over when it is over, whatever is looked up or answered by then.
+#[tokio::test]
+async fn nothing_is_answered_after_a_hooks_time() {
+    use agents::{asks::asked, choice::{Place, Tie}, door::Visit, Agent};
+    let d = Desk::new("hook-time").await;
+    // The phone of Qwen Code's request stays untold: this gateway doesn't answer.
+    let slow = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    d.r.store().register(Device { push_version: 4, ..phone("a1b2c3d4", &format!("http://{}", slow.local_addr().unwrap())) }).unwrap();
+    d.allows(&["choices", "hooks"]).await;
+    let s = &d.r.servers[0];
+    let place = Place { server: s.key(), session: "session:1".into(), block: "block:1".into(), record: String::new() };
+    let ask = asked(Agent::Claude, "claude-code", &bash("ls"), "/h").unwrap();
+    // Waits for `time` with `agent`'s hook, and gives what came of an answer and what the hook was told.
+    let waits = async |agent: Agent, time: Duration, is_answered: bool| {
+        let (mut hook, io) = tokio::net::UnixStream::pair().unwrap();
+        hook.write_all(b"{\"agent\":\"a\",\"block\":\"b\",\"input\":1}\n").await.unwrap();
+        let visit = Visit::hear(io).await.unwrap().1;
+        let (to, told) = tokio::sync::mpsc::unbounded_channel();
+        let choices = &d.r.agents.choices;
+        let id = choices.add(None, ask.choice.clone(), place.clone(), Tie::Report(None, now()), 0, to).unwrap();
+        let answer = tokio::spawn({
+            let (choices, server, id) = (choices.clone(), s.key(), id.clone());
+            async move { if is_answered { choices.answer(&server, "phone", &id, &id, YES, |_| None).await.ok() } else { None } }
+        });
+        if is_answered {
+            assert!(until(|| d.open() == 0).await);
+        }
+        let held = crate::relay::choices::Held { s, agent, name: "a", asked: &ask, place: &place, id: &id, until: tokio::time::Instant::now() + time };
+        d.r.wait_with(&held, visit, told).await;
+        choices.ended(&id);
+        let mut hook = BufReader::new(hook);
+        assert_eq!(said(&mut hook).await, Some(json!({"held": true})));
+        (answer.await.unwrap(), said(&mut hook).await)
+    };
+    // The answer and the end are there at once.
+    for _ in 0..30 {
+        assert_eq!(waits(Agent::Claude, Duration::ZERO, true).await, (Some(agents::choice::Outcome::Ended), None));
+    }
+    // Rex does not answer what is asked while the hook waits.
+    for (agent, method, time) in [(Agent::Claude, "com.superlogical.terminal.program_status", 1300), (Agent::Qwen, "client.list", 2300)] {
+        *d.rex.silent.lock().unwrap() = Some((method, ""));
+        let began = Instant::now();
+        assert_eq!(waits(agent, Duration::from_millis(time), false).await, (None, None));
+        assert!(began.elapsed() < Duration::from_millis(time + 700), "{method}: {:?}", began.elapsed());
+    }
     d.end().await;
 }
 

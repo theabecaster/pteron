@@ -450,6 +450,8 @@ pub struct Relay {
     agents: Agents,
     /// The agents' hooks were taken out because Beacon is about to be removed.
     hooks_over: AtomicBool,
+    /// How many hooks came to the door.
+    hooks_came: std::sync::atomic::AtomicU64,
     /// Held while the agents' hooks are changed (relay/choices.rs).
     hooks: tokio::sync::Mutex<()>,
     /// Asks for a look at which hooks there are to be, and at the door for them.
@@ -575,6 +577,7 @@ impl Relay {
             changes: Changes::new(&o.state_dir),
             agents: Agents::new(o.home),
             hooks_over: AtomicBool::new(false),
+            hooks_came: Default::default(),
             hooks: tokio::sync::Mutex::new(()),
             hooks_look: tokio::sync::Notify::new(),
             awake: Mutex::new(Awake::load((!o.dry_run).then_some(o.state_dir.as_path()))),
@@ -2714,15 +2717,17 @@ impl Relay {
         stands
     }
 
-    /// The last step of every push, a test's too. Whether the phone wants names and words in it, and
-    /// whether it may still answer the request it is about, is read here for each single request, from
+    /// The last step of every push, a test's too. Whether the phone wants names and words in it,
+    /// whether it may still answer the request it is about, and whether that is alone in its pane, is read here for each single request, from
     /// its registration as it is then. Without one that has this secret nothing is sent.
     async fn hand_over(&self, m: &PushMessage, d: &Device) -> SendResult {
         let last = || {
             let store = self.store();
             let now = store.get(&d.device_id).filter(|now| now.push_secret == d.push_secret)?;
-            let answers = m.ask.as_ref().is_some_and(|ask| self.may_be_asked(now, self.agents.choices.is_hooks(&ask.id)) && self.agents.choices.choice(&ask.id).is_some());
-            Some(Gets { private: store.is_private(&now.device_id, &now.owner), answers })
+            let choices = &self.agents.choices;
+            let answers = m.ask.as_ref().is_some_and(|ask| self.may_be_asked(now, choices.is_hooks(&ask.id)) && choices.choice(&ask.id).is_some());
+            let alone = m.ask.as_ref().is_some_and(|ask| choices.is_alone(&ask.id));
+            Some(Gets { private: store.is_private(&now.device_id, &now.owner), answers, alone })
         };
         self.sender.send(m, d, &last).await
     }
