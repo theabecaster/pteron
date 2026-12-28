@@ -107,7 +107,7 @@ final class LastAnswers {
 
     /// By the one that shows it, so a question about a link goes with it. A computer can refuse while the
     /// sheet still comes up, and UIKit takes no dismissal before it is there.
-    private static func dismiss(_ sheet: UIViewController, animated: Bool) {
+    static func dismiss(_ sheet: UIViewController, animated: Bool) {
         let go = { [weak sheet] in sheet?.presentingViewController?.dismiss(animated: animated) }
         if sheet.isBeingPresented, let coming = sheet.transitionCoordinator {
             coming.animate(alongsideTransition: nil) { _ in go() }

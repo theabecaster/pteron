@@ -55,7 +55,8 @@ enum NotificationTidy {
     }
 
     /// The categories of a push about an agent's state (docs/notifications.md).
-    static let agentCategories: Set<String> = [PushAction.plain, PushAction.category, PushAction.finishedPlain, PushAction.finished]
+    static let agentCategories: Set<String> = [PushAction.plain, PushAction.category, PushAction.finishedPlain, PushAction.finished,
+                                               PushAction.choice, PushAction.pick]
 
     /// The identifiers to remove, in the order given:
     ///

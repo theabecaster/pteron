@@ -127,6 +127,7 @@ struct RootView: View {
             .modifier(PortsSheetAtLaunch())
             .modifier(NewTaskAtLaunch())
             .modifier(LastAnswerAtLaunch())
+            .modifier(ChoiceAtLaunch())
             #endif
             .helperSetupCover(appWindow: appWindow)
             .pairingCover(isPresented: Binding(get: { appWindow.showPairing }, set: { appWindow.showPairing = $0 }), appWindow: appWindow) {

@@ -10,10 +10,11 @@ import UserNotifications
 final class AppDelegate: UIResponder, UIApplicationDelegate {
     /// The helper's push categories without actions (docs/notifications.md): a tap opens the
     /// pane. A question from a Beacon that names no wait is one of them.
-    static let categories = [PushAction.plain, PushAction.finishedPlain, PushAction.notice, PushAction.replyKept]
+    static let categories = [PushAction.plain, PushAction.finishedPlain, PushAction.notice, PushAction.replyKept, PushAction.pick, PushAction.question]
 
     /// Every category the app registers: the ones above, a finish that names its report, with Reply,
-    /// and a question that names its wait, with Enter and Interrupt in the watch's words. All ask
+    /// a question that names its wait, with Enter and Interrupt in the watch's words, and a request that
+    /// the notification shows whole, with Deny and Allow Once. All ask
     /// for the unlocked phone, since they type into a terminal. iOS shows them when the
     /// notification is expanded.
     static var notificationCategories: Set<UNNotificationCategory> {
@@ -26,6 +27,12 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         let reply = UNTextInputNotificationAction(identifier: PushAction.reply, title: "Reply", options: [.authenticationRequired],
                                                   textInputButtonTitle: "Send", textInputPlaceholder: "Message")
         all.insert(UNNotificationCategory(identifier: PushAction.finished, actions: [reply], intentIdentifiers: [], options: []))
+        // Deny is first, and not marked as destructive: a Double Tap on the watch runs the first action
+        // that isn't, and must never allow anything.
+        let choices = [(PushAction.deny, "Deny"), (PushAction.allowOnce, "Allow Once")].map {
+            UNNotificationAction(identifier: $0.0, title: $0.1, options: [.authenticationRequired])
+        }
+        all.insert(UNNotificationCategory(identifier: PushAction.choice, actions: choices, intentIdentifiers: [], options: []))
         return all
     }
 
@@ -71,6 +78,10 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             reply: { [weak model] text, tap, target, progress, mayWrite in
                 guard let model else { return .lost }
                 return await model.replies.send(text, tap: tap, to: target, progress: progress, mayWrite: mayWrite)
+            },
+            choose: { [weak model] ask, role, computer, mayLeave in
+                guard let model else { return .unreached }
+                return await model.answerChoice(ask, role, on: computer, mayLeave: mayLeave)
             }))
     }
 
@@ -195,7 +206,8 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate, Se
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
-        if PushAction.kind(response.actionIdentifier) != nil || response.actionIdentifier == PushAction.reply {
+        if PushAction.kind(response.actionIdentifier) != nil || response.actionIdentifier == PushAction.reply
+            || PushAction.role(response.actionIdentifier) != nil {
             // Handled only once the action has ended: until then iOS keeps the app running.
             onAction(PushActionResponse(response), ResponseHandled(completionHandler))
             return

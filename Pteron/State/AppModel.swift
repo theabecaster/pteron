@@ -460,6 +460,8 @@ final class AppModel {
     @ObservationIgnored private(set) lazy var lockCover = LockCover(model: self)
     /// Answers an action from the watch: Enter or Interrupt for one waiting agent.
     @ObservationIgnored let actions = GlanceActions()
+    /// Gives the person's answers to the agents that asked, from the sheet and a notification's buttons.
+    @ObservationIgnored let choiceAnswers = ChoiceAnswers()
     /// Sends a reply from a finished agent's notification.
     @ObservationIgnored private(set) lazy var replies = ReplySender(compose: compose, actions: actions, holding: { [weak self] server, block in
         self?.server(server)?.session(holding: block)
@@ -1312,7 +1314,7 @@ final class AppModel {
 
     /// Set from the background until the app is active again, so a return from Control Center or
     /// the app switcher's peek isn't taken for a wake.
-    @ObservationIgnored private var inBackground = false
+    @ObservationIgnored private(set) var inBackground = false
     /// How long iOS stops the app while it is in the background (`ReturnRead`).
     @ObservationIgnored private let suspension = SuspensionWatch()
 
@@ -1372,6 +1374,9 @@ final class AppModel {
         while true {
             if let s = servers.first(where: { route.matches(serverURL: $0.config.url, hostName: $0.hostName) }),
                front.openPane(s, session: route.sessionID, window: route.windowID, block: route.blockID, compose: route.compose) {
+                if let ask = route.ask, let block = route.blockID {
+                    lock.whenOpen(.request) { [weak self] in self?.front.choices.open(s, ask: ask, session: route.sessionID, block: block) }
+                }
                 return true
             }
             guard Date() < end else { return false }

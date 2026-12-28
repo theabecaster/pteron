@@ -15,7 +15,7 @@ enum AccessCopy {
     static func about(_ offer: AgentAccess.Offer, _ computer: String) -> [AttributedString] {
         switch offer {
         case .answers:
-            return ["\(Brand.appName) can show an agent's last answer as plain text. Beacon reads it on this computer only when you ask, and doesn't keep it."]
+            return [AttributedString("\(Brand.appName) can show an agent's last answer as plain text. Beacon reads it on this computer only when you ask, and doesn't keep it.")]
         case .all:
             var name = AttributedString(computer)
             name.inlinePresentationIntent = .stronglyEmphasized

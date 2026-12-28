@@ -8,7 +8,10 @@ extension AppModel {
         lock.changed = { [weak self] in
             guard let self else { return }
             self.lockCover.update()
-            if self.lock.state == .locked { self.front.answers.locked() }
+            if self.lock.state == .locked {
+                self.front.answers.locked()
+                self.front.choices.locked()
+            }
         }
         glance.redacts = { [prefs] in prefs.requireFaceID }
         actionList.redacts = { [prefs] in prefs.requireFaceID }

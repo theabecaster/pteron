@@ -166,6 +166,8 @@ struct PushRoute: Equatable, Sendable {
     var blockID: String?
     /// The pane opens with Compose: a reply that wasn't sent waits there.
     var compose = false
+    /// The request the notification is about (`AgentChoice.id`): its sheet opens over the pane.
+    var ask: String?
 
     init(server: String, sessionID: String, windowID: String? = nil, blockID: String? = nil) {
         self.server = server
@@ -181,6 +183,7 @@ struct PushRoute: Equatable, Sendable {
         }
         guard let server = text("server"), let session = text("session_id") else { return nil }
         self.init(server: server, sessionID: session, windowID: text("window_id"), blockID: text("block_id"))
+        ask = text("ask").flatMap { AgentChoice.isID($0) ? $0 : nil }
     }
 
     /// True when the push came from this server: its address as entered in the app, or the

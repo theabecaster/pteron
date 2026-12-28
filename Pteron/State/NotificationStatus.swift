@@ -714,6 +714,9 @@ enum NotificationCopy {
     /// The same, and another action answered this wait a moment ago, so nothing was typed.
     static let actionAnswered = "Already answered a moment ago. Open \(Brand.appName) if it's still waiting."
 
+    /// Deny or Allow Once, and nothing was sent: the request can still be answered.
+    static let choiceUnreached = "Not sent: the computer couldn't be reached. Open \(Brand.appName) to answer."
+
     /// A reply to a finished agent that wasn't sent, and why. The text is a draft in the pane. It is
     /// here too, as the draft goes with its session.
     static func replyKept(_ why: ReplySender.Kept, text: String) -> String {

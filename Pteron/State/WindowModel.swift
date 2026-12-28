@@ -38,6 +38,8 @@ final class WindowModel {
     @ObservationIgnored private(set) lazy var palette = GoToCenter(appWindow: self)
     /// An agent's last answer, in a sheet (docs/last-answer.md).
     @ObservationIgnored private(set) lazy var answers = LastAnswers(appWindow: self)
+    /// What an agent asks, in a sheet (docs/agent-choices.md).
+    @ObservationIgnored private(set) lazy var choices = AgentChoices(appWindow: self)
 
     // MARK: The tab on screen
 
