@@ -1,0 +1,570 @@
+//! The requests agents wait with, from their source to a phone and back (relay/choices.rs), with
+//! a stand-in for Codex's service, and with the test itself in the hook's place.
+
+use super::*;
+use crate::agents::hooks::Hooks;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+const THREAD: &str = Desk::SESSION;
+
+/// Codex's service, as 0.180.0 behaves: it sends what is open to who joins a thread, says nothing
+/// to an answer but that the request is settled, and numbers its requests from 0.
+#[derive(Default)]
+struct Service {
+    /// The requests: id, method, parameters.
+    open: Mutex<Vec<(u64, String, Value)>>,
+    /// What was answered.
+    answers: Mutex<Vec<Value>>,
+    joined: AtomicBool,
+    joins: std::sync::atomic::AtomicUsize,
+    /// It does not say what comes of an answer.
+    mute: AtomicBool,
+    out: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Value>>>,
+}
+
+impl Service {
+    fn start(dir: &std::path::Path) -> Arc<Service> {
+        let me = Arc::new(Service::default());
+        // The name in Codex's folder is a link: the path of a socket has to be short.
+        let (socket, link) = (dir.join("x"), dir.join("home/.codex/app-server-control/app-server-control.sock"));
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        std::os::unix::fs::symlink(&socket, &link).unwrap();
+        let service = me.clone();
+        tokio::spawn(async move {
+            while let Ok((io, _)) = listener.accept().await {
+                tokio::spawn(service.clone().serve(io));
+            }
+        });
+        me
+    }
+
+    fn settle(&self, id: &Value) {
+        self.open.lock().unwrap().retain(|(n, ..)| json!(n) != *id);
+        if let Some(out) = &*self.out.lock().unwrap() {
+            let _ = out.send(json!({"method": "serverRequest/resolved", "params": {"threadId": THREAD, "requestId": id}}));
+        }
+    }
+
+    fn asks(&self, id: u64, method: &str, mut params: Value) {
+        params["threadId"] = json!(THREAD);
+        self.open.lock().unwrap().push((id, method.into(), params));
+    }
+
+    async fn serve(self: Arc<Self>, io: tokio::net::UnixStream) {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+        let (mut sink, mut stream) = tokio_tungstenite::accept_async(io).await.unwrap().split();
+        let (out, mut events) = tokio::sync::mpsc::unbounded_channel();
+        *self.out.lock().unwrap() = Some(out.clone());
+        loop {
+            let q: Value = tokio::select! {
+                Some(e) = events.recv() => {
+                    if e.is_null() || sink.send(Message::text(e.to_string())).await.is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                m = stream.next() => match m {
+                    Some(Ok(Message::Text(t))) => serde_json::from_str(&t).unwrap(),
+                    _ => break,
+                },
+            };
+            let Some(method) = q.str("method") else {
+                self.answers.lock().unwrap().push(q.clone());
+                if !self.mute.load(Ordering::SeqCst) {
+                    self.settle(&q["id"]);
+                }
+                continue;
+            };
+            let result = match method {
+                "initialize" => json!({"userAgent": "x"}),
+                "initialized" => continue,
+                "thread/loaded/list" if q["params"].get("cursor").is_none() => json!({"data": ["another"], "nextCursor": "2"}),
+                "thread/loaded/list" => json!({"data": [THREAD], "nextCursor": null}),
+                "thread/read" => {
+                    let flags = if self.open.lock().unwrap().is_empty() { json!([]) } else { json!(["waitingOnApproval"]) };
+                    json!({"thread": {"id": THREAD, "status": {"type": "active", "activeFlags": flags}}})
+                }
+                "thread/resume" => {
+                    self.joined.store(true, Ordering::SeqCst);
+                    self.joins.fetch_add(1, Ordering::SeqCst);
+                    json!({"thread": {"id": THREAD}})
+                }
+                "thread/unsubscribe" => {
+                    self.joined.store(false, Ordering::SeqCst);
+                    json!({"status": "unsubscribed"})
+                }
+                other => panic!("{other}"),
+            };
+            let _ = out.send(json!({"id": q["id"], "result": result}));
+            if method == "thread/resume" {
+                for (id, method, params) in self.open.lock().unwrap().iter() {
+                    let _ = out.send(json!({"id": id, "method": method, "params": params}));
+                }
+            }
+        }
+        self.joined.store(false, Ordering::SeqCst);
+    }
+}
+
+fn run(command: &str) -> Value {
+    json!({"kind": "command", "turnId": "u", "itemId": "call_1", "startedAtMs": 1_798_406_746_000_i64, "environmentId": "local", "command": format!("/bin/bash -lc '{command}'"), "cwd": "/app",
+        "availableDecisions": ["accept", {"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["touch"]}}, "cancel"]})
+}
+
+const RUN: &str = "item/commandExecution/requestApproval";
+const YES: &str = r#"{"decision":"d0"}"#;
+
+impl Desk {
+    /// The agent in the pane is Codex, and its service runs.
+    fn codex(&self) -> Arc<Service> {
+        let mut resume = agents::recorded("codex")["resume"][0].clone();
+        (resume["owner"]["pid"], resume["command"][2]) = (json!(4242), json!(THREAD));
+        *self.rex.resumes.lock().unwrap() = vec![resume];
+        Service::start(&self.dir)
+    }
+
+    fn reports(&self, agent: &str, state: &str) -> Value {
+        let mut record = agents::recorded(agent)["status"].clone();
+        (record["state"], record["updated_at"], record["owner"]["pid"]) = (json!(state), json!(precisely(now())), json!(4242));
+        self.rex.panes.lock().unwrap().insert("block:1".into(), vec![record.clone()]);
+        self.rex.tell("block:1", record.clone());
+        record
+    }
+
+    async fn allows(&self, names: &[&str]) -> Value {
+        grants::store_code(&self.dir, grants::testing::CODE, crate::platform::since_boot()).unwrap();
+        let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        let alex = app("a1b2c3d4", Some(ALEX));
+        let ends = grants::Ends { helper: "client:helper", requester: &alex.client_id };
+        let seal = grants::testing::seal(grants::testing::CODE, &grants::seal_message(&names, &self.key.key(), "a1b2c3d4", ends).unwrap());
+        self.r.act(&self.r.servers[0], "allow_agents", &json!({"allow": names, "key": self.key.key(), "seal": seal}), &alex).await.0.unwrap()
+    }
+
+    async fn asked_for(&self, which: grants::Which) -> Result<Vec<Value>, Value> {
+        let alex = app("a1b2c3d4", Some(ALEX));
+        let message = grants::choices_message(&which, grants::Ends { helper: "client:helper", requester: &alex.client_id }).unwrap();
+        let mut args = match which {
+            grants::Which::Pane(session, block) => json!({"session": session, "block": block}),
+            grants::Which::One(id) => json!({"ask": id}),
+        };
+        args["signature"] = json!(self.key.sign(&message));
+        let reply = self.r.act(&self.r.servers[0], "choices", &args, &alex).await.0?;
+        Ok(reply["choices"].as_array().unwrap().clone())
+    }
+
+    async fn choices(&self) -> Vec<Value> {
+        self.asked_for(grants::Which::Pane("session:1".into(), "block:1".into())).await.unwrap()
+    }
+
+    async fn chooses(&self, id: &str, action: char, answer: &str) -> String {
+        let alex = app("a1b2c3d4", Some(ALEX));
+        let action = action.to_string().repeat(32);
+        let message = grants::choice_answer_message(id, &action, answer, grants::Ends { helper: "client:helper", requester: &alex.client_id }).unwrap();
+        let args = json!({"id": id, "action_id": action, "answer": answer, "signature": self.key.sign(&message)});
+        let reply = self.r.act(&self.r.servers[0], "choice_answer", &args, &alex).await.0;
+        reply.map_or_else(|e| e["code"].as_str().unwrap().into(), |v| v["result"].as_str().unwrap().into())
+    }
+
+    fn open(&self) -> usize {
+        self.r.agents.choices.len()
+    }
+
+    /// The agent's process runs its hook, whose process id is this program's.
+    fn hook_runs(&self) {
+        let mine = crate::desk::Process { uid: crate::platform::user_id(), ppid: 4242, path: "/hook".into(), ..Default::default() };
+        self.sense.processes.lock().unwrap().insert(std::process::id(), mine);
+        self.born(std::process::id(), "11.0");
+    }
+
+    /// The hook comes with `input`. None: Beacon does not hold it.
+    async fn hook(&self, agent: &str, input: &Value) -> BufReader<crate::platform::LocalStream> {
+        self.hook_runs();
+        let mut io = BufReader::new(crate::platform::knock(&self.dir).await.unwrap());
+        io.write_all(format!("{}\n", json!({"agent": agent, "block": "block:1", "input": input})).as_bytes()).await.unwrap();
+        assert_eq!(said(&mut io).await, Some(json!({"held": true})));
+        io
+    }
+
+    async fn is_open(&self) -> bool {
+        self.door(true).await
+    }
+
+    /// Waits until the door is open, or closed.
+    async fn door(&self, open: bool) -> bool {
+        for _ in 0..500 {
+            if crate::platform::knock(&self.dir).await.is_ok() == open {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        false
+    }
+}
+
+async fn said(io: &mut BufReader<crate::platform::LocalStream>) -> Option<Value> {
+    let mut line = String::new();
+    tokio::time::timeout(Duration::from_secs(10), io.read_line(&mut line)).await.expect("the hook is told something").ok()?;
+    serde_json::from_str(&line).ok()
+}
+
+fn bash(command: &str) -> Value {
+    json!({"hook_event_name": "PermissionRequest", "session_id": Desk::SESSION, "cwd": "/app", "tool_name": "Bash", "tool_input": {"command": command}})
+}
+
+#[tokio::test]
+async fn what_codex_waits_with_is_answered_once() {
+    let d = Desk::new("codex").await;
+    capture_log();
+    let service = d.codex();
+    service.asks(0, RUN, run("touch secret-x"));
+    d.reports("codex", "blocked");
+    let pane = || grants::Which::Pane("session:1".into(), "block:1".into());
+    assert_eq!(d.asked_for(pane()).await.unwrap_err()["code"], "not_allowed");
+    assert_eq!(d.allows(&["answers", "choices"]).await, json!({"allowed": ["answers", "choices"]}));
+    let found = d.choices().await;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!((&found[0]["details"][0], &found[0]["whole"], &found[0]["agent"]), (&json!({"name": "command", "text": "touch secret-x"}), &json!(true), &json!("codex")));
+    let id = found[0]["id"].as_str().unwrap().to_string();
+    assert_eq!((d.choices().await, service.joins.load(Ordering::SeqCst)), (found.clone(), 1), "it is not joined twice");
+    assert_eq!(d.asked_for(grants::Which::One(id.clone())).await.unwrap(), found);
+    assert_eq!(d.asked_for(grants::Which::One("0".repeat(16))).await.unwrap(), Vec::<Value>::new());
+
+    // Signed for something else.
+    let (alex, s) = (app("a1b2c3d4", Some(ALEX)), &d.r.servers[0]);
+    let seen = json!({"id": id, "action_id": "a".repeat(32), "answer": YES, "signature": d.key.sign("x")});
+    assert_eq!(code(&d.r, s, "choice_answer", &alex, &seen).await, "not_allowed");
+    assert_eq!(code(&d.r, &d.r.servers[1], "choice_answer", &alex, &seen).await, "not_available");
+    assert_eq!(d.chooses(&id, 'a', r#"{"decision":"d7"}"#).await, "bad_request");
+    assert_eq!(service.answers.lock().unwrap().len(), 0);
+
+    assert_eq!(d.chooses(&id, 'b', YES).await, "sent");
+    assert_eq!(*service.answers.lock().unwrap(), [json!({"id": 0, "result": {"decision": "accept"}})]);
+    assert_eq!((d.chooses(&id, 'b', YES).await, d.chooses(&id, 'c', YES).await), ("sent".into(), "ended".into()));
+    assert_eq!(service.answers.lock().unwrap().len(), 1);
+    assert!(until(|| !service.joined.load(Ordering::SeqCst)).await, "Beacon left the thread");
+    d.reports("codex", "working");
+    a_moment().await;
+    assert_eq!(d.choices().await, Vec::<Value>::new());
+    assert_eq!(service.joins.load(Ordering::SeqCst), 1, "nothing is joined while the agent works");
+    let log = captured_log();
+    assert!(log.contains("choice_answer from") && !log.contains("secret-") && !log.contains(&id), "{log}");
+    d.end().await;
+}
+
+#[tokio::test]
+async fn codexs_request_ends_with_its_prompt_and_with_its_service() {
+    let d = Desk::new("codex-ends").await;
+    let service = d.codex();
+    d.allows(&["choices"]).await;
+    let ask = async |n: u64| {
+        service.asks(n, RUN, run("x"));
+        d.reports("codex", "blocked");
+        a_moment().await;
+        let found = d.choices().await;
+        found[0]["id"].as_str().unwrap().to_string()
+    };
+    // Answered at the computer.
+    let id = ask(0).await;
+    service.settle(&json!(0));
+    assert!(until(|| d.open() == 0).await);
+    assert_eq!(d.chooses(&id, 'a', YES).await, "ended");
+    // The pane works on, and the service said nothing.
+    let id = ask(1).await;
+    d.reports("codex", "working");
+    assert!(until(|| d.open() == 0 && !service.joined.load(Ordering::SeqCst)).await);
+    assert_eq!(d.chooses(&id, 'b', YES).await, "ended");
+    service.open.lock().unwrap().clear();
+    // It ends while an answer is on its way.
+    let id = ask(2).await;
+    service.mute.store(true, Ordering::SeqCst);
+    let (result, ()) = tokio::join!(d.chooses(&id, 'c', YES), async {
+        assert!(until(|| service.answers.lock().unwrap().len() == 1).await);
+        service.out.lock().unwrap().take().unwrap().send(Value::Null).unwrap();
+    });
+    assert_eq!((result.as_str(), d.open()), ("unsure", 0));
+    // Two at once: the oldest first, each with its own answer.
+    service.mute.store(false, Ordering::SeqCst);
+    service.open.lock().unwrap().clear();
+    service.asks(5, RUN, run("first"));
+    let mut second = run("second");
+    second["startedAtMs"] = json!(1_798_406_747_000_i64);
+    service.asks(6, RUN, second);
+    d.reports("codex", "blocked");
+    a_moment().await;
+    let found = d.choices().await;
+    let text = |n: usize| found[n]["details"][0]["text"].as_str().unwrap();
+    assert_eq!((found.len(), text(0), text(1)), (2, "first", "second"));
+    assert_eq!(d.chooses(found[1]["id"].as_str().unwrap(), 'd', r#"{"decision":"d2"}"#).await, "sent");
+    assert_eq!(service.answers.lock().unwrap().last(), Some(&json!({"id": 6, "result": {"decision": "cancel"}})));
+    assert_eq!(d.choices().await, found[..1]);
+    // The phone is allowed it no longer.
+    let alex = app("a1b2c3d4", Some(ALEX));
+    d.r.act(&d.r.servers[0], "revoke_agents", &json!({}), &alex).await.0.unwrap();
+    assert!(until(|| d.open() == 0 && !service.joined.load(Ordering::SeqCst)).await);
+    d.end().await;
+}
+
+/// A question's push names the request for a phone that can answer it, and stays today's for
+/// every other phone and through an older gateway.
+#[tokio::test]
+async fn a_questions_push_names_its_request() {
+    let answers = vec![crate::net::testing::canned(400, r#"{"error":"bad_request","message":"ask"}"#), crate::net::testing::canned(200, r#"{"status":200}"#)];
+    for (version, allowed, private, command, expected) in [
+        (4, true, false, "ls", Some("AGENT_CHOICE")),
+        (4, true, true, "ls", Some("AGENT_PICK")),
+        (4, true, false, "1\n2\n3\n4\n5\n6", Some("AGENT_PICK")),
+        (3, true, false, "ls", None),
+        (4, false, false, "ls", None),
+    ] {
+        let d = Desk::new(&format!("p{version}{}{}{}", u8::from(allowed), u8::from(private), command.len())).await;
+        let (base, seen) = serve(answers[usize::from(expected.is_none())..].to_vec()).await;
+        d.r.store().register(Device { push_version: version, ..phone("a1b2c3d4", &base) }).unwrap();
+        d.r.store().set_private("a1b2c3d4", ALEX, private).unwrap();
+        let service = d.codex();
+        service.asks(0, RUN, run(command));
+        if allowed {
+            d.allows(&["choices"]).await;
+        }
+        d.reports("codex", "blocked");
+        let Some(category) = expected else {
+            assert_eq!(requests(&seen, 1).await, 1);
+            let sent = &bodies(&seen)[0]["payload"];
+            assert!(sent.get("ask").is_none() && sent["aps"]["category"].as_str().unwrap().starts_with("AGENT_BLOCKED"), "{sent}");
+            assert_eq!(service.joins.load(Ordering::SeqCst), 0);
+            d.end().await;
+            continue;
+        };
+        assert_eq!(requests(&seen, 2).await, 2);
+        let (first, second) = (&bodies(&seen)[0]["payload"], &bodies(&seen)[1]["payload"]);
+        assert_eq!((&first["aps"]["category"], gateway_problem(&bodies(&seen)[0], now() as i64)), (&json!(category), None));
+        assert_eq!(first["ask"], json!(d.r.agents.choices.of_pane(&d.r.servers[0].key(), "block:1")[0]));
+        let body = first["aps"]["alert"]["body"].as_str().unwrap();
+        assert_eq!(body == "Run a command?\nls\n/app", category == "AGENT_CHOICE", "{body}");
+        // An older gateway gets the question as it was.
+        assert!(second.get("ask").is_none() && second["aps"]["category"].as_str().unwrap().starts_with("AGENT_BLOCKED"), "{second}");
+        assert_ne!(second["aps"]["alert"]["body"], "Run a command?\nls\n/app");
+        assert_eq!(first["block_id"], second["block_id"]);
+        d.end().await;
+    }
+}
+
+#[tokio::test]
+async fn the_hooks_come_and_go_with_what_phones_are_allowed() {
+    let d = Desk::new("hooks").await;
+    tokio::spawn(d.r.clone().hooks_watch());
+    let settings = d.dir.join("home/.claude/settings.json");
+    let mine = "{\"env\": {\"A\": \"1\"}}\n";
+    std::fs::write(&settings, mine).unwrap();
+    let read = || std::fs::read_to_string(&settings).unwrap();
+    let (s, alex) = (&d.r.servers[0], app("a1b2c3d4", Some(ALEX)));
+    let status = async || d.r.act(s, "helper_status", &json!({}), &alex).await.0.unwrap()["agents"].clone();
+    d.allows(&["answers", "choices"]).await;
+    assert_eq!((read().as_str(), &status().await["hooks"]), (mine, &json!({"claude-code": false})), "nothing without a word");
+    let mut args = d.allow(&alex, &d.key, grants::testing::CODE);
+    args["allow"] = json!(["answers", "hooks"]);
+    assert_eq!(code(&d.r, s, "allow_agents", &alex, &args).await, "bad_request", "hooks are there for the choices");
+
+    assert_eq!(d.allows(&["choices", "hooks"]).await, json!({"allowed": ["choices", "hooks"]}));
+    assert!(read().contains("agent-event claude-code") && d.is_open().await);
+    let now_there = status().await;
+    assert_eq!(now_there["hooks"], json!({"claude-code": true}));
+    assert!(now_there["choices"].as_array().unwrap().contains(&json!("claude-code")));
+    d.r.act(s, "revoke_agents", &json!({}), &alex).await.0.unwrap();
+    assert_eq!(read(), mine);
+    assert!(d.door(false).await);
+
+    // The installer is about to remove Beacon.
+    d.allows(&["choices", "hooks"]).await;
+    assert!(d.is_open().await && read().contains("agent-event"));
+    std::fs::write(d.dir.join("hooks_off"), "").unwrap();
+    assert!(d.door(false).await);
+    let note = std::fs::read_to_string(d.dir.join("hooks.json")).unwrap();
+    assert!(read() == mine && !d.dir.join("hooks_off").exists() && !note.contains(r#""state":"there""#) && note.contains(r#""state":"away""#), "{note}");
+    d.r.hooks_over.store(false, Ordering::SeqCst);
+
+    // Unregistering, and settings that can't be read.
+    d.allows(&["choices", "hooks"]).await;
+    d.r.act(s, "unregister_push", &json!({"device_id": "a1b2c3d4"}), &alex).await.0.unwrap();
+    assert_eq!(read(), mine);
+    d.r.store().register(phone("a1b2c3d4", GATEWAY)).unwrap();
+    std::fs::write(&settings, "// mine\n{}").unwrap();
+    let reply = d.allows(&["choices", "hooks"]).await;
+    assert!(reply["hooks_left"]["claude-code"].as_str().unwrap().contains("nothing was changed"));
+    assert_eq!(read(), "// mine\n{}");
+    d.end().await;
+}
+
+#[tokio::test]
+async fn claude_codes_hook_waits_for_an_answer_as_long_as_its_dialog_does() {
+    let d = Desk::new("claude-hook").await;
+    d.notes(Some(Desk::SESSION));
+    d.allows(&["choices", "hooks"]).await;
+    tokio::spawn(d.r.clone().hooks_watch());
+    assert!(d.is_open().await);
+    let ask = async |command: &str| {
+        let io = d.hook("claude-code", &bash(command)).await;
+        assert!(until(|| d.open() == 1).await);
+        d.says("blocked").await;
+        let found = d.choices().await;
+        assert_eq!((found.len(), &found[0]["details"][0]["text"]), (1, &json!(command)));
+        (io, found[0]["id"].as_str().unwrap().to_string())
+    };
+    let (mut io, id) = ask("ls").await;
+    let (result, output) = tokio::join!(d.chooses(&id, 'a', YES), async {
+        let answer = said(&mut io).await.unwrap();
+        io.write_all(b"{\"printed\":true}\n").await.unwrap();
+        answer
+    });
+    assert_eq!(result, "sent");
+    let output: Value = serde_json::from_str(output["output"].as_str().unwrap()).unwrap();
+    assert_eq!(output["hookSpecificOutput"]["decision"], json!({"behavior": "allow"}));
+
+    // Answered at the computer: the hook may run on, but its request is over.
+    d.says("working").await;
+    let (mut io, id) = ask("two").await;
+    d.says("working").await;
+    assert_eq!((d.open(), said(&mut io).await), (0, None));
+    assert_eq!(d.chooses(&id, 'b', YES).await, "ended");
+    // Another request of the same agent: a new report, while the old hook is still there.
+    let (mut old, _) = ask("three").await;
+    let (new, id) = ask("four").await;
+    assert_eq!(said(&mut old).await, None);
+    // It is stopped by its agent.
+    drop(new);
+    assert!(until(|| d.open() == 0).await);
+    assert_eq!(d.chooses(&id, 'c', YES).await, "ended");
+    // It took the answer and was gone before it said so.
+    let (mut io, id) = ask("five").await;
+    let (result, ()) = tokio::join!(d.chooses(&id, 'd', YES), async {
+        said(&mut io).await.unwrap();
+        drop(io);
+    });
+    assert_eq!(result, "unsure");
+    d.end().await;
+}
+
+#[tokio::test]
+async fn a_hook_of_another_process_or_session_is_not_heard() {
+    let d = Desk::new("claude-strange").await;
+    d.notes(Some(Desk::SESSION));
+    d.allows(&["choices", "hooks"]).await;
+    tokio::spawn(d.r.clone().hooks_watch());
+    assert!(d.is_open().await);
+    let refused = async |agent: &str, input: &Value| {
+        let mut io = d.hook(agent, input).await;
+        said(&mut io).await.is_none() && d.open() == 0
+    };
+    let mut other = bash("ls");
+    other["session_id"] = json!(Desk::OTHER);
+    assert!(refused("claude-code", &other).await, "the pane has another session open");
+    assert!(refused("another", &bash("ls")).await);
+    assert!(refused("claude-code", &json!({"hook_event_name": "PermissionRequest"})).await);
+    // A program that the agent did not start.
+    d.hook_runs();
+    d.sense.processes.lock().unwrap().get_mut(&std::process::id()).unwrap().ppid = 4200;
+    let mut io = BufReader::new(crate::platform::knock(&d.dir).await.unwrap());
+    io.write_all(format!("{}\n", json!({"agent": "claude-code", "block": "block:1", "input": bash("ls")})).as_bytes()).await.unwrap();
+    assert_eq!((said(&mut io).await, said(&mut io).await), (Some(json!({"held": true})), None));
+    d.end().await;
+}
+
+/// Qwen Code shows nothing while its hook runs, so it is held only when nobody can be looking.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn qwen_codes_hook_waits_only_while_nobody_can_look() {
+    let d = Desk::new("qwen-hook").await;
+    std::fs::create_dir_all(d.dir.join("home/.qwen")).unwrap();
+    let (base, seen) = serve(vec![crate::net::testing::canned(200, r#"{"status":200}"#)]).await;
+    d.r.store().register(Device { push_version: 4, ..phone("a1b2c3d4", &base) }).unwrap();
+    d.allows(&["choices", "hooks"]).await;
+    tokio::spawn(d.r.clone().hooks_watch());
+    assert!(d.is_open().await);
+    d.reports("qwen", "working");
+    a_moment().await;
+    let input = json!({"hook_event_name": "PermissionRequest", "session_id": Desk::SESSION, "cwd": "/app", "tool_name": "run_shell_command", "tool_input": {"command": "ls"}});
+    let viewer = json!({"client_id": "client:mac", "connection_state": "connected", "info": {"kind": "app", "platform": "macos", "label": "Mac"}});
+    d.rex.clients.lock().unwrap().push(viewer);
+    let mut io = d.hook("qwen-code", &input).await;
+    assert_eq!((said(&mut io).await, sent(&seen)), (None, 0), "a Mac shows the pane");
+    *d.rex.clients.lock().unwrap() = vec![json!({"client_id": "client:job", "connection_state": "connected", "session_ids": ["session:2"], "info": {"kind": "other"}})];
+    let mut io = d.hook("qwen-code", &input).await;
+    assert!(until(|| sent(&seen) == 1).await);
+    assert_eq!(bodies(&seen)[0]["payload"]["aps"]["category"], "AGENT_CHOICE");
+    let found = d.choices().await;
+    let (result, output) = tokio::join!(d.chooses(found[0]["id"].as_str().unwrap(), 'a', r#"{"decision":"d1"}"#), async {
+        let answer = said(&mut io).await.unwrap();
+        io.write_all(b"{\"printed\":true}\n").await.unwrap();
+        answer
+    });
+    assert!(result == "sent" && output["output"].as_str().unwrap().contains("deny"));
+    // Somebody comes to look.
+    let mut io = d.hook("qwen-code", &input).await;
+    assert!(until(|| d.open() == 1).await);
+    d.rex.clients.lock().unwrap().push(json!({"client_id": "client:tui", "connection_state": "connected", "session_ids": ["session:1"], "info": {"kind": "other"}}));
+    assert_eq!(said(&mut io).await, None);
+    d.end().await;
+}
+
+#[test]
+fn a_dry_run_with_the_usual_state_folder_changes_no_settings() {
+    let hooks = Hooks { home: std::path::Path::new("/none"), state_dir: std::path::Path::new("/none"), program: std::path::Path::new("/x"), elsewhere: false };
+    assert!(hooks.found().is_empty() && hooks.settle(false).is_empty());
+}
+
+/// `fixtures/choices.json`, which the app's tests read too: what a phone signs, and requests as
+/// Beacon gives them. The key and the ids are those of `fixtures/agents.json`.
+#[test]
+fn the_app_and_beacon_say_the_same_of_agents_choices() {
+    use agents::choice::{Choices, Tie};
+    let agents: Value = serde_json::from_str(include_str!("../../../fixtures/agents.json")).unwrap();
+    let text = |k: &str| agents["app"][k].as_str().unwrap();
+    let key = grants::testing::Phone::kept(&crate::util::base64_decode(text("phone_key")).unwrap());
+    let ends = || grants::Ends { helper: text("helper"), requester: text("requester") };
+    let signed = |message: String| json!({"signed": message, "signature": key.sign(&message)});
+    let names = ["answers", "choices", "hooks"].map(String::from).to_vec();
+    let sealed = grants::seal_message(&names, &key.key(), text("device"), ends()).unwrap();
+    let answers = [r#"{"decision":"d0"}"#, r#"{"answers":[{"question":"q0","options":["o1"],"text":null},{"question":"q1","options":["o0","o1"],"text":"é 漢"}]}"#];
+    let (id, action) = ("00112233445566ff", "0123456789abcdef0123456789abcdef");
+
+    let choices = Choices::default();
+    let place = agents::choice::Place { server: "s".into(), session: "session:1".into(), block: "block:1".into(), record: String::new() };
+    let (to, _told) = tokio::sync::mpsc::unbounded_channel();
+    let hook = |tool: &str, input: Value| {
+        let input = json!({"hook_event_name": "PermissionRequest", "session_id": "x", "cwd": "/app", "tool_name": tool, "tool_input": input});
+        agents::asks::asked(agents::Agent::Claude, "claude-code", &input).unwrap().choice
+    };
+    let question = |text: &str, multiple: bool| json!({"question": text, "header": "Header", "multiSelect": multiple, "options": [{"label": "A", "description": "The first"}, {"label": "B", "description": "The second"}]});
+    let shown = |choice| {
+        let id = choices.add(choice, place.clone(), Tie::Blocked, 1_798_365_600, to.clone()).unwrap();
+        let mut made = choices.json("s", &id, |_| None).unwrap();
+        made["id"] = json!("00112233445566ff");
+        made
+    };
+    let mut long = shown(hook("Bash", json!({"command": "x".repeat(60_000)})));
+    assert_eq!((&long["decisions"][0]["label"], &long["details"][1]["text"]), (&json!("Deny"), &json!("/app")));
+    long["details"][0]["text"] = json!("x");
+    let made = json!({
+        "about": "What the app signs for an agent's requests, and the requests as Beacon gives them (Relay/README.md, step 13). Beacon's tests make this and the app's read it. The key and the ids are those of agents.json.",
+        "allow": {"names": names, "signed": sealed, "seal": grants::testing::seal(text("code"), &sealed)},
+        "choices": {
+            "pane": signed(grants::choices_message(&grants::Which::Pane("session:1".into(), "block:1".into()), ends()).unwrap()),
+            "ask": signed(grants::choices_message(&grants::Which::One(id.into()), ends()).unwrap()),
+        },
+        "answers": answers.map(|answer| {
+            let mut one = signed(grants::choice_answer_message(id, action, answer, ends()).unwrap());
+            (one["id"], one["action_id"], one["answer"]) = (json!(id), json!(action), json!(answer));
+            one
+        }),
+        "requests": {
+            "a command": shown(hook("Bash", json!({"command": "rm -r build\u{202e}", "description": "Clean up"}))),
+            "a change": shown(hook("Edit", json!({"file_path": "/app/a", "old_string": "one", "new_string": "two\nthree", "replace_all": true}))),
+            "questions": shown(hook("AskUserQuestion", json!({"questions": [question("Which one?", false), question("Which ones?", true)]}))),
+            "too long to be shown whole": long,
+        },
+        "results": ["sent", "ended", "unsure"],
+    });
+    let kept: Value = serde_json::from_str(include_str!("../../../fixtures/choices.json")).unwrap();
+    assert!(kept == made, "{}", serde_json::to_string_pretty(&made).unwrap());
+}

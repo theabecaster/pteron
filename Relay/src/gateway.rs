@@ -229,6 +229,8 @@ async fn put_presence(d: &Device, tag: &str, ttl: u32) -> LeaseAnswer {
     }
 }
 
+/// Said once per run: a gateway refused a push that names an open request.
+static ASKLESS_AGAIN_LOGGED: AtomicBool = AtomicBool::new(false);
 /// Said once per run: a gateway refused a push that names its report's time.
 static UNTIMED_AGAIN_LOGGED: AtomicBool = AtomicBool::new(false);
 /// Said once per run: a gateway refused a question that names its wait.
@@ -246,10 +248,22 @@ static PLAIN_AGAIN_LOGGED: AtomicBool = AtomicBool::new(false);
 ///
 /// A finish that names its report and gets a 400 is the relay's to send again (`Unnamed`).
 ///
-/// So one send is three requests at most, and whatever the last one brings stands.
+/// A question whose push names an open request (`PushMessage::ask`) goes once more before all that,
+/// as the question it was without. So one send is four requests at most, and whatever the last one
+/// brings stands.
 async fn post(mut m: PushMessage, d: &Device, private: Private<'_>) -> SendResult {
     loop {
         let (status, result) = post_once(&mut m, d, private).await;
+        if let Some(ask) = m.ask.as_ref().filter(|_| status == Some(400)) {
+            if ask.needed {
+                return result;
+            }
+            if !ASKLESS_AGAIN_LOGGED.swap(true, Ordering::Relaxed) {
+                info!("the gateway refused a push about a request that can be answered (400): sending such pushes again as plain questions");
+            }
+            m.ask = None;
+            continue;
+        }
         let Some(wait) = m.wait.as_ref().filter(|_| status == Some(400)) else { return result };
         if wait.at.is_some() {
             if !UNTIMED_AGAIN_LOGGED.swap(true, Ordering::Relaxed) {

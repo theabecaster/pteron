@@ -113,6 +113,16 @@ pub fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::rename(from, to)
 }
 
+/// A new file for another program's folder, which gets its rights from its writer.
+pub fn create_beside(path: &Path) -> std::io::Result<File> {
+    create_private(path)
+}
+
+/// `replace_file` for another program's file. Windows has its own, which keeps who may open it.
+pub fn swap_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::rename(from, to)
+}
+
 /// Lets everyone read the open `file`, and only its owner change it, whatever the umask.
 #[cfg(any(target_os = "macos", test))]
 pub fn make_readable(file: &File) -> std::io::Result<()> {
@@ -919,6 +929,76 @@ pub type LocalStream = tokio::net::UnixStream;
 /// Connects to the server that listens on the socket at `path`.
 pub async fn connect_local(path: &Path) -> std::io::Result<LocalStream> {
     tokio::net::UnixStream::connect(path).await
+}
+
+/// Whether the program at the other end runs as this user.
+pub fn is_own(stream: &LocalStream) -> bool {
+    stream.peer_cred().is_ok_and(|c| c.uid() == user_id())
+}
+
+/// Where this user's own programs reach the running Beacon: a socket in the state folder.
+pub struct Door {
+    listener: tokio::net::UnixListener,
+    path: PathBuf,
+}
+
+/// What a program that came through the door is spoken to on.
+pub type Visitor = tokio::net::UnixStream;
+
+impl Door {
+    pub fn open(state_dir: &Path) -> std::io::Result<Door> {
+        let path = door_path(state_dir);
+        // One that a Beacon left behind: this one holds the state folder's lock.
+        match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        let listener = tokio::net::UnixListener::bind(&path)?;
+        let door = Door { listener, path };
+        std::fs::set_permissions(&door.path, std::fs::Permissions::from_mode(0o600))?;
+        Ok(door)
+    }
+
+    /// The next program of this user's that comes, with its process id as the system gives it.
+    pub async fn next(&mut self) -> std::io::Result<(Visitor, u32)> {
+        loop {
+            let (stream, _) = self.listener.accept().await?;
+            let Ok(who) = stream.peer_cred() else { continue };
+            if let Some(pid) = who.pid().and_then(|p| u32::try_from(p).ok()).filter(|_| who.uid() == user_id()) {
+                return Ok((stream, pid));
+            }
+        }
+    }
+}
+
+impl Drop for Door {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// The most bytes in the path of a socket, on every system.
+const SOCKET_PATH: usize = 103;
+
+fn door_path(state_dir: &Path) -> PathBuf {
+    let path = state_dir.join("agents.sock");
+    if path.as_os_str().len() <= SOCKET_PATH {
+        return path;
+    }
+    // Others may make a file there too, so whoever answers has to be this user (`knock`).
+    let name = crate::util::sha256_hex(format!("{}:{}", user_id(), path.display()).as_bytes());
+    Path::new("/tmp").join(format!("rex-duo-helper-{}.sock", &name[..32]))
+}
+
+/// Comes to the door of the Beacon with that state folder.
+pub async fn knock(state_dir: &Path) -> std::io::Result<LocalStream> {
+    let stream = connect_local(&door_path(state_dir)).await?;
+    if is_own(&stream) { Ok(stream) } else { Err(std::io::ErrorKind::PermissionDenied.into()) }
+}
+
+/// The process that started this one, as it is now: another once that one ended.
+pub fn parent_id() -> u32 {
+    std::os::unix::process::parent_id()
 }
 
 /// A named pipe is how Rex listens on Windows; there is none here.
