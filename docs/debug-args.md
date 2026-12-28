@@ -28,7 +28,8 @@ where an entry says otherwise; `-autoOpen` and `-sizing` also work in the benchm
   it with `-autoOpen zz-…` and a `rex open` of your own in that session.
 - `-simulateOffline <kind>`: every server shows that offline screen and none connects. Kinds:
   `noInternet`, `offPrivateNetwork`, `hostNotFound`, `notAnswering`, `notAllowed`, `insecure`,
-  `updateServer`, `updateApp`, `badAddress`, `unknown`, `tunnelDown` (every computer silent
+  `updateServer`, `updateApp`, `badAddress`, `signInRefused`, `signInCut`, `identityUnknown`,
+  `identityChanged`, `sshTooOld`, `rexNotRunning`, `unknown`, `tunnelDown` (every computer silent
   together). `-simulateRetrying YES` holds Try Again in "Trying…".
 - `-simulateNetwork offline|offPrivate|onPrivate`: pretend the phone has no path, is off the
   tailnet, or on it, so real errors classify as they would there. With `offPrivate`,

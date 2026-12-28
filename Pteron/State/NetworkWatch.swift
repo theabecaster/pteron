@@ -154,11 +154,6 @@ enum PrivateNetwork {
         name.hasPrefix("utun") && isTailnet(ipv4: a)
     }
 
-    /// 100.64.0.0/10, the carrier-grade NAT range Tailscale assigns from.
-    nonisolated static func isTailnet(ipv4 a: UInt32) -> Bool { a & 0xFFC0_0000 == 0x6440_0000 }
-
-    /// fd7a:115c:a1e0::/48, Tailscale's IPv6 range.
-    nonisolated static func isTailnet(ipv6 b: [UInt8]) -> Bool {
-        b.count == 16 && Array(b.prefix(6)) == [0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0]
-    }
+    nonisolated static func isTailnet(ipv4 a: UInt32) -> Bool { TailnetRange.contains(ipv4: a) }
+    nonisolated static func isTailnet(ipv6 b: [UInt8]) -> Bool { TailnetRange.contains(ipv6: b) }
 }

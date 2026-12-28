@@ -66,6 +66,27 @@ struct OfflineCopy: Equatable {
             return OfflineCopy(symbol: "link", title: "That address won't work",
                                message: "“\(address)” isn't a computer's address.",
                                hint: "Use the full https:// address of \(server) in Settings.")
+        case .signInRefused:
+            return OfflineCopy(symbol: "lock", title: "\(Server) didn't accept the sign-in",
+                               message: "To keep your account there from being locked, \(Brand.appName) doesn't try again by itself.",
+                               hint: "Check your user name on \(server), and that it has the key of this \(DeviceWord.current). Some computers don't take this kind of key.")
+        case .signInCut:
+            return OfflineCopy(symbol: "lock", title: "\(Server) ended the sign-in",
+                               message: "It hung up before it said yes or no. \(Brand.appName) doesn't try again by itself.")
+        case .identityUnknown:
+            return OfflineCopy(symbol: "questionmark.circle", title: "Is this \(server)?",
+                               message: "\(Brand.appName) hasn't connected to it before, so it sent nothing.")
+        case .identityChanged:
+            return OfflineCopy(symbol: "exclamationmark.triangle", title: "The identity of \(server) has changed",
+                               message: "If you didn't reinstall it, don't connect. Another computer may be answering in its place.")
+        case .sshTooOld:
+            return OfflineCopy(symbol: "arrow.down.circle", title: "SSH on \(server) is too old",
+                               message: "It's too old or too restricted for \(Brand.appName).",
+                               hint: "Update \(server), then try again.")
+        case .rexNotRunning:
+            return OfflineCopy(symbol: "moon.zzz", title: "Rex isn't running on \(server)",
+                               message: "Open Rex there. \(Brand.appName) keeps trying.",
+                               hint: "If Rex is running, the SSH settings of \(server) don't allow this connection.")
         case .unknown:
             return OfflineCopy(symbol: "antenna.radiowaves.left.and.right.slash", title: "Can't reach \(server)",
                                message: "Something interrupted the connection. \(Brand.appName) keeps trying.")
@@ -88,6 +109,11 @@ struct OfflineCopy: Equatable {
         case .updateServer: return "Update Rex"
         case .updateApp: return "Update \(Brand.appName)"
         case .badAddress: return "Address won't work"
+        case .signInRefused, .signInCut: return "Sign-in failed"
+        case .identityUnknown: return "Not checked yet"
+        case .identityChanged: return "Identity changed"
+        case .sshTooOld: return "SSH too old"
+        case .rexNotRunning: return "Rex isn't running"
         case .unknown: return "Can't connect"
         // The row is one computer's: it says what that computer does.
         case .tunnelDown: return "Not answering"
@@ -125,7 +151,17 @@ enum OfflineAction: Equatable {
         case .offPrivateNetwork where TailscaleApp.isTailnetAddress(address): return .getTailscale
         case .noInternet, .offPrivateNetwork: return .openSettings
         case .hostNotFound, .insecure: return .serverSettings
-        case .badAddress, .notAllowed, .notAnswering, .updateServer, .updateApp, .unknown, .tunnelDown: return nil
+        case .badAddress, .notAllowed, .notAnswering, .updateServer, .updateApp, .unknown, .tunnelDown,
+             .signInRefused, .signInCut, .identityUnknown, .identityChanged, .sshTooOld, .rexNotRunning: return nil
+        }
+    }
+
+    /// Whether Try Again can help. Not while the person has to look at the computer's identity
+    /// first: until then nothing is sent there.
+    static func canTryAgain(_ kind: ConnectionProblem.Kind) -> Bool {
+        switch kind {
+        case .badAddress, .identityUnknown, .identityChanged: false
+        default: true
         }
     }
 }
@@ -315,7 +351,7 @@ struct OfflineScreen: View {
         layout {
             if problem.kind == .badAddress {
                 PrimaryButton(title: OfflineAction.serverSettings.title, busy: false, theme: theme) { appWindow.openSettings(at: .servers) }
-            } else {
+            } else if OfflineAction.canTryAgain(problem.kind) {
                 PrimaryButton(title: "Try Again", busyTitle: "Trying…", busy: server.retrying, theme: theme) {
                     Haptic.tap()
                     server.retryNow()

@@ -82,6 +82,34 @@ struct ConnectionProblemTests {
         #expect(p.detail == "Weird 7")
     }
 
+    /// What SSH itself says keeps its own words, on the tailnet and off it.
+    @Test func sshsReasonsHaveTheirOwnKinds() {
+        func ssh(_ r: ConnectionFailure.SSHReason) -> ConnectionFailure {
+            ConnectionFailure(domain: ConnectionFailure.sshDomain, code: r.rawValue, message: "x")
+        }
+        let kinds: [(ConnectionFailure.SSHReason, ConnectionProblem.Kind)] = [
+            (.hostKeyUnknown, .identityUnknown), (.hostKeyChanged, .identityChanged), (.signInRefused, .signInRefused),
+            (.signInCut, .signInCut), (.noCommonAlgorithm, .sshTooOld), (.socketRefused, .rexNotRunning), (.protocolBroken, .unknown),
+        ]
+        #expect(kinds.count == ConnectionFailure.SSHReason.allCases.count)
+        for (reason, expected) in kinds {
+            for net in [onTailnet, offTailnet] { #expect(kind(ssh(reason), net) == expected) }
+            // What stops the retries is shown at the first failure: there may be no second one.
+            let final = ReconnectPolicy.standard.kind(of: ssh(reason)) == .final
+            #expect(expected.isDecisive == final, "\(reason)")
+        }
+        #expect(OfflineCopy.of(.signInRefused, server: "studio", address: "").title == "Studio didn't accept the sign-in")
+        #expect(OfflineCopy.of(.identityChanged, server: "studio", address: "").message.hasPrefix("If you didn't reinstall it, don't connect."))
+        #expect(OfflineCopy.of(.rexNotRunning, server: "studio", address: "").title == "Rex isn't running on studio")
+    }
+
+    /// Trying again sends nothing to a computer whose identity nobody checked, so the button that
+    /// would promise it isn't there.
+    @Test func tryAgainIsThereOnlyWhereItCanHelp() {
+        let without = ConnectionProblem.Kind.allCases.filter { !OfflineAction.canTryAgain($0) }
+        #expect(Set(without) == [.badAddress, .identityUnknown, .identityChanged])
+    }
+
     // MARK: Hysteresis
 
     private func problem(_ k: ConnectionProblem.Kind, _ detail: String = "") -> ConnectionProblem {
