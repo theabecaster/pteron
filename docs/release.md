@@ -487,6 +487,9 @@ Root/package.sh                           # both programs into Root/dist; publis
 - `Root/dist` then holds the static programs for x86_64 and aarch64, `build.txt` with the commit, the run
   and both SHA-256, and for each program the line that installs it (`Root/setup.txt` with the SHA-256
   filled in). The app carries those two lines word for word.
+- `licences.txt` has the notices of the crates, Rust's standard library and musl. Each program carries
+  it and prints it (`pteron-root --licences`). After a change of the crates or of the Rust or zig that
+  builds it, `package.sh` refuses until `Root/licences.py` has written it anew.
 - There is no update key: a new version is installed with the same line and a new SHA-256, and the pairing
   stays.
 

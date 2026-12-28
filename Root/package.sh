@@ -5,6 +5,8 @@
 #   setup-x86_64.txt, setup-aarch64.txt       the line that the person runs as administrator
 #                                             (setup.txt) with that file's SHA-256 in it. The app
 #                                             holds both, word for word
+#   licences.txt                              the notices of what the programs are built with. Each
+#                                             program also carries them (pteron-root --licences)
 #   build.txt                                 version, commit, the test run, and both SHA-256
 #
 # It builds the commit that is checked out, from git and not from the folder, and only if
@@ -22,7 +24,7 @@ die() { echo "error: $*" >&2; exit 1; }
 [[ $# == 0 ]] || die "package.sh takes no options"
 command -v cargo >/dev/null || export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"
 [[ -n "${ZIG:-}" ]] && export PATH="$(dirname "$ZIG"):$PATH"
-for tool in cargo cargo-zigbuild zig gh; do command -v "$tool" >/dev/null || die "$tool not found"; done
+for tool in cargo cargo-zigbuild zig gh python3; do command -v "$tool" >/dev/null || die "$tool not found"; done
 
 commit="$(git -C "$here" rev-parse HEAD)"
 [[ -z "$(git -C "$here" status --porcelain -- . ../.github/workflows/root.yml)" ]] || die "Root/ has changes that are not in a commit"
@@ -33,8 +35,9 @@ run="$(gh api "repos/$repository/actions/workflows/root.yml/runs?head_sha=$commi
 
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
-git -C "$here/.." archive "$commit" Root | tar -x -C "$stage"
+git -C "$here/.." archive "$commit" Root Relay/third-party-licenses.py | tar -x -C "$stage"
 cd "$stage/Root"
+python3 licences.py --check
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 # Panic messages carry source paths, which start in this Mac's home folder and name its user.
 remap="--remap-path-prefix=$HOME=~ --remap-path-prefix=$stage=~ --remap-path-prefix=/private$stage=~"
@@ -43,6 +46,7 @@ CARGO_TARGET_DIR="$stage/target" CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAG
 
 rm -rf "$dist"
 mkdir "$dist"
+cp licences.txt "$dist/"
 { echo "version $version"; echo "commit $commit"; echo "tested $run"; } > "$dist/build.txt"
 for arch in x86_64 aarch64; do
   name="pteron-root-$arch"

@@ -31,8 +31,13 @@ fn main() {
             println!("pteron-root {}", env!("CARGO_PKG_VERSION"));
             0
         }
+        (_, Some("--licences")) => {
+            // Not `println`, which panics when `head` or a pager has read enough.
+            let _ = std::io::Write::write_all(&mut std::io::stdout(), include_bytes!("../licences.txt"));
+            0
+        }
         _ => {
-            eprintln!("To ask for a command: pteron-sudo <command>\nFor an administrator: pteron-root install | pair | remove");
+            eprintln!("To ask for a command: pteron-sudo <command>\nFor an administrator: pteron-root install | pair | remove\nWhat it is built with: pteron-root --licences");
             2
         }
     };
