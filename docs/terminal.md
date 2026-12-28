@@ -636,7 +636,9 @@ call's response before you send the second").
   (`perform(action:)` → `client.action`, `forward(key:)` → `client.key`) share one queue. Text
   typed while a request is out goes together as the next write. An action waits for the text
   typed before it, and text after it waits for the action, at most 1.5 s (a Lua action can run
-  for seconds).
+  for seconds). An action that waits for something else first (`first`, a held question let go)
+  looks again right before its request: if the pane was left, the connection changed or the fence
+  went up meanwhile, it is dropped, from a key too.
 - **A key typed at an idle queue leaves in its own turn.** With no request out, its write is
   handed to the control socket before `send` returns (`StreamLink.start`, `RexControl.start`): no
   task first, no wait for the rest of the main thread's turn. The item is marked in flight before
