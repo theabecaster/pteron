@@ -21,10 +21,12 @@ on:
 permissions:
   contents: read
 
-# GitHub keeps one waiting run per group and cancels an older waiting one, so a run that only
-# submits has its own group: it must not push out an upload that waits.
+# One line for uploads and for runs that only submit, called or by hand: one at a time, from the
+# upload to the testers, in the order they came. `queue: max` keeps every waiting run; without it
+# GitHub cancels a waiting run when another one comes.
 concurrency:
-  group: pteron-testflight${{ inputs.submit && '-submit' || '' }}
+  group: pteron-testflight
+  queue: max
   cancel-in-progress: false
 
 jobs:
@@ -42,6 +44,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      # First runs upload in the order of their pushes. An old run that is run again would give older
+      # code the newest build number.
+      - name: Not an old commit again
+        if: github.run_attempt > 1
+        run: |
+          HEAD=$(git ls-remote origin refs/heads/dev | cut -f1)
+          [[ $HEAD == "$GITHUB_SHA" ]] || { echo "::error::dev has newer commits than this run, so it uploads nothing. Upload dev as it is now with: gh workflow run testflight.yml --ref dev"; exit 1; }
       - name: Xcode 27.2
         run: |
           sudo xcode-select -s /Applications/Xcode_27.2.app
