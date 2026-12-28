@@ -473,6 +473,23 @@ Relay/release.sh --publish       # also publish to GitHub Releases (add --skip-b
   from the app, so re-sign before then: Beacon logs a line at each check when fewer than 30 days
   are left.
 
+## The root program (Linux)
+
+Not released yet. Publishing it needs the owner's yes, and so does each install on a computer.
+
+```sh
+gh workflow run root.yml --ref <branch>   # as root on disposable machines, about 15 minutes
+Root/package.sh                           # both programs into Root/dist; publishes nothing
+```
+
+- `Root/package.sh` refuses a commit without a green `root.yml` run of its own, and changes in `Root/`
+  that aren't committed. It builds from the commit, not from the folder.
+- `Root/dist` then holds the static programs for x86_64 and aarch64, `build.txt` with the commit, the run
+  and both SHA-256, and for each program the line that installs it (`Root/setup.txt` with the SHA-256
+  filled in). The app carries those two lines word for word.
+- There is no update key: a new version is installed with the same line and a new SHA-256, and the pairing
+  stays.
+
 ## Push gateway
 
 ```sh

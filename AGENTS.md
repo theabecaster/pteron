@@ -113,9 +113,12 @@ stays fixed: App Store Connect and the APNs topic depend on it.
 - `PteronTests`: app tests, run in the simulator. Beacon tests live in `Relay/src`.
 - `Root/`: the program that runs one command as root on a Linux computer after the paired phone
   signed it, not released. `main.rs` is both sides: `serve.rs` (root, one process for each
-  request, started by systemd) and `caller.rs` (`pteron-sudo`, the account's side). The library
+  request, started by systemd) and `caller.rs` (`pteron-sudo`, the account's side); `setup.rs` and
+  `pair.rs` are `install`, `pair` and `remove`, for an administrator at a terminal, and
+  `setup.txt` is the line that installs it. The library
   holds everything that needs no rights; all `unsafe` code is in `system.rs`. `examples/stand_in`
-  plays Beacon and the phone, and `machine/` prepares disposable machines for it.
+  plays Beacon and the phone, and `machine/` prepares disposable machines for it. `package.sh`
+  builds it for a release, only from a commit that `root.yml` was green for.
 - `Gateway/`: the push gateway. It holds the APNs key and the phones' APNs tokens; a Beacon holds
   only a per-phone secret (`Gateway/README.md`). `Relay/release.sh` publishes Beacon releases and
   `Relay/setup.sh` is the Mac and Linux installer: the app runs it in a tab on the computer to
