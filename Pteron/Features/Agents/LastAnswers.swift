@@ -5,8 +5,7 @@ import SwiftUI
 /// the app locks. Owned by `WindowModel`.
 @MainActor
 final class LastAnswers {
-    private unowned let appWindow: WindowModel
-    private var app: AppModel { appWindow.app }
+    private weak var appWindow: WindowModel?
     private weak var sheet: UIViewController?
     private(set) weak var shown: LastAnswer?
 
@@ -18,11 +17,11 @@ final class LastAnswers {
         let parts = LastAnswer.Parts(
             isAllowed: { [weak server] in server.flatMap { $0.push?.agentAccess($0.id)?.allowed } == true },
             ask: { [weak server] in await server?.push?.lastAnswer(server?.id ?? UUID(), $0) },
-            allow: { [weak app, weak server] opened in
+            allow: { [weak app = appWindow?.app, weak server] opened in
                 guard let app, let server else { return .failed }
                 return await app.helperSetup.allowAnswers(on: server, opened: opened)
             },
-            standing: { [weak app, weak server] in
+            standing: { [weak app = appWindow?.app, weak server] in
                 // The computer was removed, or its address changed: this one is nobody's any more.
                 guard let app, let server, app.servers.contains(where: { $0 === server }) else { return .moved }
                 return server.standing(of: $0)
@@ -34,14 +33,14 @@ final class LastAnswers {
     /// `agent`: the program in front, which Reply is for.
     func present(_ server: ServerConnection, _ place: AnswerPlace, _ parts: LastAnswer.Parts, agent known: FrontProgram? = nil,
                  host: TerminalHost? = nil) {
-        guard sheet == nil, !app.lock.hides, var top = appWindow.uiWindow?.rootViewController else { return }
+        guard sheet == nil, let app = appWindow?.app, !app.lock.hides, var top = appWindow?.uiWindow?.rootViewController else { return }
         while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
         let view = server.views[place.session]
         let tab = view?.windowContaining(block: place.block).map { WindowTitle.of($0, server: server) }
         let model = LastAnswer(place: place, agent: AgentKind.fromApp(place.app)?.displayName ?? place.app,
                                detail: [server.config.name, view?.label, tab].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " › "),
                                computer: server.config.name, parts: parts)
-        let keyboard = host.map(KeyboardRecord.capture)
+        let handBack = host?.lendKeyboard()
         let agent = known ?? server.agent(in: place.block)
         /// What follows once the sheet is gone.
         var then: () -> Void = {}
@@ -69,10 +68,10 @@ final class LastAnswers {
         close = { [weak sheet] in sheet.map { Self.dismiss($0, animated: true) } }
         sheet.modalPresentationStyle = .pageSheet
         sheet.sheetPresentationController?.detents = [.large()]
-        sheet.onGone = { [weak app, weak host] in
+        sheet.onGone = { [weak app] in
             model.close()
             // Never over the lock's cover.
-            if let keyboard, app?.lock.hides == false { host?.retakeKeyboard(keyboard) }
+            if app?.lock.hides == false { handBack?() }
             then()
         }
         self.sheet = sheet
@@ -89,6 +88,7 @@ final class LastAnswers {
             return false
         }
         guard let text, !text.allSatisfy(\.isWhitespace) else { return true }
+        guard let app = appWindow?.app else { return false }
         let key = TerminalHostPool.Key(server: server.id, session: server.session(holding: place.block) ?? place.session, block: place.block)
         switch app.compose.add(DraftItem(pieces: [.quote(text)]), for: agent, to: key) {
         case .added: return true

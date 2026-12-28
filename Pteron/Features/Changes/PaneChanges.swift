@@ -27,7 +27,7 @@ final class PaneChanges {
         guard server.showsChanges(session: sessionID, block: blockID), sheet == nil, let view,
               var top = view.window?.rootViewController else { return false }
         while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
-        let record = KeyboardRecord.capture(view)
+        let handBack = view.lendKeyboard(), place = PanePlace(view)
         // The key the pane has at that moment: its tab may move while the sheet is up.
         let key = { [weak self, id = server.id, sessionID, blockID] in
             TerminalHostPool.Key(server: id, session: self?.sessionID ?? sessionID, block: blockID)
@@ -57,11 +57,11 @@ final class PaneChanges {
             }
             return handed
         }
-        sheet.onGone = { [weak view, weak compose] in
+        sheet.onGone = { [weak compose] in
             model.stop()
-            view?.retakeKeyboard(record)
+            handBack()
             // The same item: it is in the draft already, so this only opens Compose.
-            if let added { compose?.add(added, to: key(), show: .open) }
+            if let added, place.holds { compose?.add(added, to: key(), show: .open) }
         }
         self.sheet = sheet
         self.model = model

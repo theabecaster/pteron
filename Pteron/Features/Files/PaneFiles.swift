@@ -97,8 +97,8 @@ final class PaneFiles {
     /// Asks before an insert into a program that didn't ask for text. Nil: an alert. Tests put
     /// their own here.
     var confirmInsert: ((_ title: String, _ text: String, _ answer: @escaping @MainActor (Bool) -> Void) -> Void)?
-    /// Who holds the pane's keyboard, and how to give it back (`KeyboardRecord`).
-    var keyboard: (capture: () -> KeyboardRecord, retake: (KeyboardRecord) -> Void)?
+    /// Notes who holds the pane's keyboard, and gives what hands it back (`TerminalHost.lendKeyboard`).
+    var lendKeyboard: (() -> @MainActor () -> Void)?
 
     private let sender: FileSender
     private let opener: FileOpener
@@ -777,7 +777,7 @@ final class PaneFiles {
         guard support.listDir == true, browser == nil, let view, var top = view.window?.rootViewController else { return false }
         while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
         let prefs = server.prefs
-        let record = keyboard?.capture()
+        let handBack = lendKeyboard?(), place = PanePlace(of: view)
         var source: any DirSource = lister
         #if DEBUG
         source = DelayedFolders.wrap(lister)  // `-filesListDelay` (testing, FilesTest.swift)
@@ -820,8 +820,8 @@ final class PaneFiles {
         }
         sheet.onGone = { [weak self, weak model] in
             guard let self else { return }
-            if let record { self.keyboard?.retake(record) }
-            if let path = insert { self.insert(path: path, cwd: model?.cwd, home: model?.current.home ?? "") }
+            handBack?()
+            if let path = insert, place.takes() { self.insert(path: path, cwd: model?.cwd, home: model?.current.home ?? "") }
         }
         browser = sheet
         browserModel = model

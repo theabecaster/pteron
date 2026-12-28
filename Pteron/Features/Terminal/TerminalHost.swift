@@ -120,8 +120,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                 self.stream.whenCurrent(body)
             }
             files?.bracketedPaste = { [weak self] in self?.term.core.input.modes.bracketedPaste ?? false }
-            files?.keyboard = (capture: { [weak self] in self.map(KeyboardRecord.capture) ?? .none },
-                               retake: { [weak self] record in self?.retakeKeyboard(record) })
+            files?.lendKeyboard = { [weak self] in self?.lendKeyboard() ?? {} }
             files?.drafts.slot = { [weak self] in self?.composeSlot }
             files?.drafts.onChange = { [weak self] in self?.showDraft() }
             keyBar.attachMenu = { [weak self] in self?.files?.menu() ?? UIMenu() }
@@ -1281,9 +1280,10 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             term.scrollToPrompt(next: true)
         case .server(let name, let args):
             let run = following(onServerRun?(name, keymap?.title(forAction: name) ?? name))
+            let place = PanePlace(self)
             stream.perform(action: name, args: args, first: beforeServerRun, left: run.left, ended: run.ended) { [weak self] queued in
                 // A configuration-file action may ask this client to perform its own actions.
-                self?.performQueued(queued)
+                if place.holds { self?.performQueued(queued) }
             }
         case .forwardKey:
             if let press { stream.forward(key: KeyInput.clientKeyEvent(press)) }
@@ -1346,9 +1346,9 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                         run: ServerRun, skipped: @escaping @MainActor (Int) -> Void) {
         used()
         picked()
-        let run = following(run)
+        let run = following(run), place = PanePlace(self)
         stream.perform(action: name, args: args, origin: .palette, title: title, first: beforeServerRun, left: run.left, ended: run.ended) { [weak self] queued in
-            skipped(self?.performQueued(queued) ?? 0)
+            skipped(place.holds ? self?.performQueued(queued) ?? 0 : 0)
         }
     }
 

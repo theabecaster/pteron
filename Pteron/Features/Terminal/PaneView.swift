@@ -54,13 +54,6 @@ struct PaneHostView: UIViewRepresentable {
     @Environment(\.handleStrips) private var handleStrips
     @Environment(\.tabCovered) private var tabCovered
 
-    /// App-level commands from this pane (hardware keyboard shortcuts, two-finger tap). A pane off
-    /// screen keeps it, for a late answer that asks for one: it holds no view, and the window weakly.
-    private var commandHandler: ((RexCommand) -> Void)? {
-        guard let appWindow else { return nil }
-        return { [weak appWindow] in appWindow?.perform($0) }
-    }
-
     func makeUIView(context: Context) -> Container {
         let key = TerminalHostPool.Key(server: server.id, session: sessionID, block: blockID)
         // A fold or unfold rebuilt the layout: take over the pane's live host instead of starting over.
@@ -173,6 +166,9 @@ struct PaneHostView: UIViewRepresentable {
             model?.awake.pane(.init(server: id, block: blockID), inView: on)
         }
         if appWindow != nil {
+            // App-level commands from this pane (hardware keyboard shortcuts, two-finger tap). A pane off
+            // screen keeps it, for a late answer that asks for one: it holds no view, and the window weakly.
+            host.onCommand = { place()?.perform($0) }
             host.onServerRun = { [weak server, blockID] name, title in
                 guard let center = place()?.palette, let server else { return nil }
                 return center.keyRun(server, block: blockID, action: name, title: title)
@@ -217,7 +213,6 @@ struct PaneHostView: UIViewRepresentable {
         host.setSizing(p.sizing)
         host.setRestSize(restSize)
         host.setSheetCover(sheetCover)
-        host.onCommand = commandHandler
         // Under the palette no pane is the front pane (`PaneFront`). Set before `isActive`
         // and told after it, so a palette that closes onto another pane is one change.
         host.underPalette = appWindow?.goTo != nil

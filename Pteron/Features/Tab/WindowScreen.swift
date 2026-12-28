@@ -497,12 +497,14 @@ struct WindowScreen: View {
     }
 
     /// Splits `anchor` (default: the active pane), then shows the new pane, unless the person went
-    /// to another tab or pane meanwhile.
+    /// to another tab or pane meanwhile, or another window took this tab.
     private func split(vertical: Bool, before: Bool = false, anchor a: String? = nil) {
         guard let w = window, let anchor = a ?? activeBlock(w) else { return }
         let server = server, sid = sessionID, wid = windowID
         let shown = appWindow.selection, active = activeBlock(w)
-        let stayed: @MainActor () -> Bool = { appWindow.selection == shown && window.flatMap { activeBlock($0) } == active }
+        let stayed: @MainActor () -> Bool = {
+            appWindow.stays(on: shown) && appWindow.mayAct(onTab: wid) && window.flatMap { activeBlock($0) } == active
+        }
         Haptic.tap()
         Task {
             guard let new = await server.split(sid, anchor: anchor, vertical: vertical, before: before, focus: stayed),
@@ -722,20 +724,19 @@ struct WindowScreen: View {
 
     /// Opens the tab a pane moved to, in the same update as the layout that holds it, so the pane's
     /// terminal carries over. If the views don't show it there within 2 s, this tab stays; with this
-    /// tab gone too, a notice says where the pane went.
+    /// tab gone too, or taken by another window of the app, a notice says where the pane went.
     private func follow(_ b: String, to target: String, from source: String, name: String) async {
-        let server = server, sid = sessionID, open = onOpen, model = model
+        let server = server, sid = sessionID, open = onOpen, model = model, appWindow = appWindow
         let sel = Selection(serverID: server.id, sessionID: sid, windowID: target)
         let there: @MainActor (SessionView) -> Bool = { $0.window(target)?.block(b) != nil }
-        if let v = server.views[sid], there(v) {
+        var held = server.views[sid].map(there) == true
+        if !held { held = await server.awaitView(sid, timeout: 2, there) }
+        // Another window of the app has both tabs by now: this one stays as it is.
+        let ours = appWindow.mayAct(onTab: source) || appWindow.mayAct(onTab: target)
+        if held, ours {
             model.focusedPane[target] = b
             open(sel)
-            return
-        }
-        if await server.awaitView(sid, timeout: 2, there) {
-            model.focusedPane[target] = b
-            open(sel)
-        } else if server.views[sid]?.window(source) == nil {
+        } else if held || server.views[sid]?.window(source) == nil {
             Notice.shared.show("Moved the pane to \(name).", style: .neutral,
                                action: Notice.Action(title: "Show") { open(sel) })
         }

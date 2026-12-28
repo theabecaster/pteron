@@ -86,8 +86,10 @@ final class PadHold {
 /// Closed it costs nothing: no observation, no index, no view.
 @MainActor
 final class GoToCenter {
-    unowned let appWindow: WindowModel
-    var model: AppModel { appWindow.app }
+    /// Nil once the window is gone: the end of a run may still be on its way then.
+    private(set) weak var appWindow: WindowModel?
+    /// It owns the window, and outlives it.
+    unowned let model: AppModel
     /// The panes' hosts, for the keyboard and for actions on the target pane.
     var pool: TerminalHostPool { model.pool }
     let padHold = PadHold()
@@ -116,7 +118,7 @@ final class GoToCenter {
     /// meant for what was there before.
     var settles: TimeInterval = 0.7
     /// What the screen is like now; tests say so themselves. A sheet, a cover or an alert is over the app's screen.
-    lazy var sheetUp: @MainActor () -> Bool = { [weak self] in ScreenInspector.modalPresented(over: self?.appWindow.uiWindow) }
+    lazy var sheetUp: @MainActor () -> Bool = { [weak self] in ScreenInspector.modalPresented(over: self?.appWindow?.uiWindow) }
     /// A field of the app has the keyboard: Compose, find, a name being changed.
     var fieldHasKeyboard: @MainActor () -> Bool = {
         switch KeyboardFocusPolicy.holder(UIResponder.rexCurrentFirstResponder(), own: nil) {
@@ -131,6 +133,7 @@ final class GoToCenter {
 
     init(appWindow: WindowModel) {
         self.appWindow = appWindow
+        model = appWindow.app
         appWindow.app.questions.join(self)
     }
 
@@ -139,7 +142,7 @@ final class GoToCenter {
     /// Opens the palette in `scope` on `target` (nil with no tab on screen). Open already, it
     /// switches scope and keeps the text. Never while the tent board shows.
     func open(_ scope: GoToScope, target: GoToTarget?, prompt: PalettePrompt? = nil) {
-        guard !appWindow.boardShown else { return }
+        guard let appWindow, !appWindow.boardShown else { return }
         // The palette lists every computer: none waits its turn once it is asked for.
         model.startAllWaiting()
         if let s = appWindow.goTo {
@@ -166,7 +169,7 @@ final class GoToCenter {
     /// A palette key with the palette open: the same scope closes it, another switches to it.
     /// A question on screen is closed only by its own buttons and Esc.
     func keyPressed(_ scope: GoToScope) {
-        guard let s = appWindow.goTo, s.prompt == nil else { return }
+        guard let s = appWindow?.goTo, s.prompt == nil else { return }
         if s.scope == scope { close() } else { s.switchScope(scope) }
     }
 
@@ -180,18 +183,18 @@ final class GoToCenter {
 
     /// Closes the palette. Every way it closes comes here: one place ends the hold.
     func close(_ hand: HandBack = .stay) {
-        guard let s = appWindow.goTo else { return }
+        guard let appWindow, let s = appWindow.goTo else { return }
         s.finish()
         var owed: (key: TerminalHostPool.Key, quiet: Bool)?
         switch hand {
         case .stay:
             // The terminal takes the keyboard from the field directly: no second frame change.
-            if let r = record, let host = pool.host(for: r.key) { host.retakeKeyboard(r.record) }
+            if let r = record { host(r.key)?.retakeKeyboard(r.record) }
         case .other(let key):
             if let r = record, r.key != key, let quiet = Self.owedQuiet(r.record) {
                 owed = (key, quiet)
-            } else if let r = record, let host = pool.host(for: r.key) {
-                host.retakeKeyboard(r.record)
+            } else if let r = record {
+                host(r.key)?.retakeKeyboard(r.record)
             }
         }
         let window = s.field?.window ?? appWindow.uiWindow
@@ -206,6 +209,18 @@ final class GoToCenter {
         FitHoldDeferral.set(false, in: window)
         // An owed keyboard ends the hold once a pane takes it, or it runs out.
         if owed == nil { padHold.release() }
+    }
+
+    /// The terminal of a pane the palette was opened on, to act on it: nil when its window doesn't have
+    /// the pane any more (`WindowModel.mayAct`).
+    private func host(_ key: TerminalHostPool.Key) -> TerminalHost? {
+        appWindow?.mayAct(onBlock: key.block) == true ? pool.host(for: key) : nil
+    }
+
+    /// The same for the palette's target, for what the person picked: a notice says why nothing happens.
+    private func host(of target: GoToTarget?) -> TerminalHost? {
+        guard let t = target, let b = t.blockID, let host = pool.host(for: .init(server: t.serverID, session: t.sessionID, block: b)) else { return nil }
+        return PanePlace(b, in: appWindow).takes() ? host : nil
     }
 
     /// Whether a pane given the keyboard from `record` takes it quietly; nil when none was up.
@@ -226,7 +241,7 @@ final class GoToCenter {
 
     /// The tab on screen as a target, for a question that opens the palette by itself.
     func currentTarget() -> GoToTarget? {
-        guard let cur = appWindow.current else { return nil }
+        guard let cur = appWindow?.current else { return nil }
         return GoToTarget(serverID: cur.server.id, sessionID: cur.view.sessionID, windowID: cur.window.id,
                           blockID: Self.activeBlock(cur.window, focused: model.focusedPane))
     }
@@ -235,11 +250,12 @@ final class GoToCenter {
 
     /// Runs the row `id`: goes there, or runs the command. A dimmed row does nothing.
     func run(_ id: GoToItemID) {
-        guard let s = appWindow.goTo else { return }
+        guard let appWindow, let s = appWindow.goTo else { return }
         // Move Tab to Session…: the session picked takes the target tab.
         if case .moveTab(let srv, let from) = s.scope {
             guard case .session(srv, let dest) = id, let t = s.target, let server = model.server(srv) else { return }
             close()
+            guard appWindow.mayAct(onTab: t.windowID) else { return Notice.shared.show(TabElsewhere.text, style: .neutral, in: appWindow) }
             model.moveTab(server, session: from, window: t.windowID, to: dest)
             return
         }
@@ -288,9 +304,7 @@ final class GoToCenter {
             // Once the field has let go of the keyboard and the pane has it back: the browser
             // then records who holds it, as it does from the attach menu.
             DispatchQueue.main.async { [weak self] in
-                guard let t = target, let b = t.blockID,
-                      let host = self?.pool.host(for: TerminalHostPool.Key(server: t.serverID, session: t.sessionID, block: b))
-                else { return }
+                guard let host = self?.host(of: target) else { return }
                 if case .files(let c) = run { host.files?.run(c) } else { host.changes?.open() }
             }
         case .pane(let action):
@@ -299,9 +313,7 @@ final class GoToCenter {
             close()
             // Once the pane has the keyboard back, as a key in it would run.
             DispatchQueue.main.async { [weak self] in
-                guard let t = target, let b = t.blockID,
-                      let host = self?.pool.host(for: TerminalHostPool.Key(server: t.serverID, session: t.sessionID, block: b))
-                else { return }
+                guard let host = self?.host(of: target) else { return }
                 host.performFromPalette(action.action)
             }
         case .port(let serverID, let rowID):
@@ -351,10 +363,11 @@ final class GoToCenter {
     func runServer(_ serverID: UUID, name: String, args: JSONObject?, title: String, target: GoToTarget?) {
         guard let server = model.server(serverID) else { return }
         if let t = target, let b = t.blockID {
-            guard let host = pool.host(for: TerminalHostPool.Key(server: serverID, session: t.sessionID, block: b)) else {
+            guard pool.host(for: TerminalHostPool.Key(server: serverID, session: t.sessionID, block: b)) != nil else {
                 Notice.shared.show(Messages.paneClosed)
                 return
             }
+            guard let host = host(of: t) else { return }
             let id = origins.started(server: serverID, block: b, action: name, title: title)
             showRunning(id, title: title)
             host.runFromPalette(name, args: args, title: title, run: run(id, on: server),
@@ -411,6 +424,8 @@ final class GoToCenter {
     /// The client actions a run with no pane asked for: the app's commands run; the rest
     /// need a pane or the Rex app.
     private func performQueued(_ queued: [JSONObject], title: String) {
+        // The window they were for has closed.
+        guard let appWindow, !appWindow.closed else { return }
         var skipped = 0
         for q in queued {
             guard let n = q.str("action"), case .command(let c)? = AppAction.resolve(n, q.obj("args")) else {
@@ -496,7 +511,7 @@ final class GoToCenter {
     /// elsewhere does (`OutsideQuestion`). `run` is nil for a question no run of this phone asked.
     /// False declines it.
     func take(_ r: PromptRequest, of run: PaletteOrigins.Run?, from s: ServerConnection) -> Bool {
-        guard !away, !appWindow.boardShown else { return false }
+        guard !away, let appWindow, !appWindow.boardShown else { return false }
         if let run, let p = PalettePrompt(r, serverID: s.id, source: .ownRun(run.id), actionTitle: run.title) {
             let waits = queue.shown != nil || busy(since: run)
             // A pane does nothing else while it waits, and declined it asks in the pane itself,
@@ -524,8 +539,8 @@ final class GoToCenter {
     /// after `run` left: typing in a pane, a field, the palette itself or a sheet. The card of an
     /// action makes room by itself (`show`).
     private func busy(since run: PaletteOrigins.Run) -> Bool {
-        if let card = appWindow.runAction, !card.aside { return false }
-        if appWindow.goTo != nil || sheetUp() || appWindow.guide != nil { return true }
+        if let card = appWindow?.runAction, !card.aside { return false }
+        if appWindow?.goTo != nil || sheetUp() || appWindow?.guide != nil { return true }
         if let typed = run.typed, typed != typedCount { return true }
         return fieldHasKeyboard()
     }
@@ -535,7 +550,7 @@ final class GoToCenter {
 
     private func show(_ p: PalettePrompt) {
         // The palette's field needs the keyboard, which a card over it would keep.
-        if let card = appWindow.runAction, !card.aside {
+        if let card = appWindow?.runAction, !card.aside {
             card.stepAside { [weak self] in
                 guard let self, self.queue.shown?.id == p.id else { return }
                 self.show(p)
@@ -544,12 +559,12 @@ final class GoToCenter {
         }
         // The question replaces the running notice.
         pauseRunning()
-        open(.anything, target: appWindow.goTo?.target ?? currentTarget(), prompt: p)
+        open(.anything, target: appWindow?.goTo?.target ?? currentTarget(), prompt: p)
     }
 
     /// The card that made room for a question comes back.
     private func returnCard() {
-        if appWindow.runAction?.aside == true { appWindow.runAction?.aside = false }
+        if appWindow?.runAction?.aside == true { appWindow?.runAction?.aside = false }
     }
 
     // MARK: The held question
@@ -580,7 +595,7 @@ final class GoToCenter {
 
     /// Something is over the app's screen, or another notice is up: the person is reading that.
     private var covered: Bool {
-        model.lock.hides || sheetUp() || appWindow.boardShown || appWindow.goTo != nil || appWindow.guide != nil
+        model.lock.hides || sheetUp() || appWindow?.boardShown == true || appWindow?.goTo != nil || appWindow?.guide != nil
             || Notice.shared.plainShown
     }
 
@@ -681,10 +696,10 @@ final class GoToCenter {
             holdNext()
         } else if let next {
             show(next)
-        } else if appWindow.goTo?.prompt?.id == id {
+        } else if appWindow?.goTo?.prompt?.id == id {
             close()
             resumeRunning()
-        } else if appWindow.goTo?.prompt == nil {
+        } else if appWindow?.goTo?.prompt == nil {
             // It ended before the palette was up.
             returnCard()
         }
@@ -724,7 +739,7 @@ final class GoToCenter {
         if outside.held?.serverID == s.id { dropHeld() }
         let gone = queue.dropAll(server: s.id)
         guard !gone.isEmpty else { return }
-        if let shown = appWindow.goTo?.prompt, gone.contains(where: { $0.id == shown.id }) {
+        if let shown = appWindow?.goTo?.prompt, gone.contains(where: { $0.id == shown.id }) {
             close()
             holdNext()
             // An answer on its way says itself how it went.
@@ -739,7 +754,7 @@ final class GoToCenter {
     /// `client.action` holds that queue's one slot, and a reply never waits behind it. Rex
     /// refusing the answer (`bad_request`) leaves the question open; any other failure closes it.
     func answer(_ payload: JSONObject) {
-        guard replying == nil, let p = appWindow.goTo?.prompt, let server = model.server(p.serverID) else { return }
+        guard replying == nil, let p = appWindow?.goTo?.prompt, let server = model.server(p.serverID) else { return }
         replying = p.id
         let cancels = payload.obj("result")?.bool("cancelled") == true
         Task { [weak self] in
@@ -765,7 +780,7 @@ final class GoToCenter {
             guard let self else { return }
             self.replying = nil
             // It ended while the answer was on its way: there is nothing to answer again.
-            if keep, self.appWindow.goTo?.prompt?.id != p.id { return }
+            if keep, self.appWindow?.goTo?.prompt?.id != p.id { return }
             if !keep { self.promptGone(p.id) }
             if let failure, keep || !cancels { Notice.shared.show(failure, in: self.appWindow) }
         }
@@ -773,14 +788,14 @@ final class GoToCenter {
 
     /// The Cancel button; Esc and a tap outside too for the phone's own: ends it everywhere.
     func cancelPrompt() {
-        guard let p = appWindow.goTo?.prompt else { return }
+        guard let p = appWindow?.goTo?.prompt else { return }
         answer(PalettePrompt.cancel(p.callID))
     }
 
     /// Not Now: the question from elsewhere leaves the screen and stays open, there and in the
     /// palette's first row. Nothing is sent.
     func setAside(_ draft: OutsideQuestion.Draft) {
-        guard let p = appWindow.goTo?.prompt, p.isElsewhere, replying == nil else { return }
+        guard let p = appWindow?.goTo?.prompt, p.isElsewhere, replying == nil else { return }
         outside.notNow(draft, now: Date())
         leave(p.id)
     }
@@ -798,7 +813,7 @@ final class GoToCenter {
     /// The tent board came up: the palette goes, and with it the questions.
     func boardShown() {
         declineAll()
-        if appWindow.goTo != nil { close() }
+        if appWindow?.goTo != nil { close() }
     }
 
     // MARK: Behind other apps
@@ -834,6 +849,6 @@ final class GoToCenter {
 
     private func letGo() {
         declineAll()
-        if appWindow.goTo?.prompt != nil { close() }
+        if appWindow?.goTo?.prompt != nil { close() }
     }
 }

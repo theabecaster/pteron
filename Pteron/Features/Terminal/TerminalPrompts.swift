@@ -123,8 +123,10 @@ enum PasteConfirmation {
 @MainActor
 enum TerminalPrompt {
     /// Asks from the view controller on top of `view`'s window. `answer` gets true for the
-    /// confirming button; false also when the question can't be shown.
+    /// confirming button; false also when the question can't be shown, and when the pane is another
+    /// window's by then.
     static func ask(over view: UIView, title: String, message: String, confirm: String, answer: @escaping @MainActor (Bool) -> Void) {
+        let answer = held(PanePlace(of: view), answer)
         guard var top = view.window?.rootViewController else { return answer(false) }
         while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
@@ -133,6 +135,11 @@ enum TerminalPrompt {
         alert.addAction(yes)
         alert.preferredAction = yes
         top.present(alert, animated: true)
+    }
+
+    /// A yes counts only while the pane it is for is still in the window that asked.
+    static func held(_ place: PanePlace, _ answer: @escaping @MainActor (Bool) -> Void) -> @MainActor (Bool) -> Void {
+        { yes in answer(yes && place.takes()) }
     }
 
     static func ask(over view: UIView, link url: URL, question: LinkOpenPolicy.LinkQuestion, answer: @escaping @MainActor (Bool) -> Void) {

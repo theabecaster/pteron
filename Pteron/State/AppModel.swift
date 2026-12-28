@@ -115,6 +115,8 @@ final class Notice {
     @ObservationIgnored private var laneWaiters: [(id: Int, resume: CheckedContinuation<Bool, Never>)] = []
 
     func show(_ text: String, style: Style = .error, action: Action? = nil, in place: WindowModel? = nil) {
+        // One that has closed shows nothing: the window in use does.
+        let place = place.flatMap { $0.closed ? nil : $0 }
         slot = .plain(text, style, action)
         plainWindow = place.map { ObjectIdentifier($0) } ?? used
         plainStays = place != nil

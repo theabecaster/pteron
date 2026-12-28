@@ -61,6 +61,26 @@ final class WindowModel {
     /// It shows its tab; false while another window of the app does.
     var holdsTab: Bool { app.windowList.holds(self) }
 
+    /// Whether what began here may act now on a pane (`block`) or a tab: a pick in the palette, a question
+    /// that was answered, a split that comes back, the keyboard handed back. The one rule for them all,
+    /// asked at the moment they act. Another window may have the tab by then, with somebody typing in
+    /// it, or this one is gone. With one window it is always yes. What the person sent to a pane itself
+    /// (a message, files) doesn't ask: it is the pane's, wherever that shows.
+    func mayAct(onBlock block: String) -> Bool {
+        mayAct { $0.allBlocks.contains { $0.id == block } }
+    }
+
+    func mayAct(onTab id: String) -> Bool { mayAct { $0.id == id } }
+
+    private func mayAct(_ shows: (WindowInfo) -> Bool) -> Bool {
+        guard !closed else { return false }
+        guard app.windowList.several else { return true }
+        return current.map { shows($0.window) } == true
+    }
+
+    /// Nobody picked another tab here since something began that shows a tab of its own.
+    func stays(on shown: Selection?) -> Bool { !closed && selection == shown }
+
     /// The person touched it or typed in it.
     func used() { app.windowList.used(self) }
 

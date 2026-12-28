@@ -94,7 +94,8 @@ What a window shows is `WindowModel`'s; what the app knows is `AppModel`'s.
   behind their card.
 - `AppModel` makes the first window and owns it, before any scene exists: a link, a tapped
   notification or a widget may come first. The window holds the app `unowned`, and what lives in
-  the window holds the window `unowned` or weakly, so neither keeps the other. A closure the root
+  the window holds the window weakly, so neither keeps the other and an answer that comes after the
+  window closed finds none. A closure the root
   gives the window's palette captures the one binding it writes, never the root. Work that waits runs on
   `AppModel` and keeps the window that was in front when it began.
 - What a server has one hook for goes through the app: `Questions` gives each question of an action to
@@ -129,6 +130,11 @@ window of ours", so with one window none of them applies.
   one window: among those that have it, one on screen comes before one that isn't, then the last to
   take it. The other shows `TabElsewhere`, with Show Here. When the holder leaves the screen the
   other shows the tab again, and keeps it when the first returns.
+- **What began in a window acts there or not at all** (`WindowModel.mayAct`, `PanePlace`). A pick in
+  the palette, a question over a pane, a split or a move that comes back, a sheet that hands the
+  keyboard back: each asks at the moment it acts whether its window still has the pane's tab. If not,
+  nothing happens, and a notice says where the tab is when the person asked for it. What was sent to
+  a pane itself (a message, files) goes to that pane, wherever it shows.
 - **A window off the screen** draws nothing, claims nothing and wakes no computer: its panes get
   what they get when the app goes to the background (`TerminalHost.setWindowAway`). The app's scene
   phase changes only when the last window goes or the first one comes.
