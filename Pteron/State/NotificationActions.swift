@@ -52,10 +52,17 @@ enum PushAction {
     }
 
     /// The very request a notification is about, and the one computer it came from. It is never looked for
-    /// by its pane.
-    static func ask(_ info: [String: String], servers: [Server]) -> (id: String, computer: String)? {
+    /// by its pane, which is only asked whether it still waits.
+    static func ask(_ info: [String: String], servers: [Server]) -> Ask? {
         guard let id = info["ask"], AgentChoice.isID(id), let address = info["server"], let from = server(address, among: servers) else { return nil }
-        return (id, from.id)
+        return Ask(id: id, computer: from.id, session: info["session_id"] ?? "", block: info["block_id"] ?? "")
+    }
+
+    struct Ask: Equatable, Sendable {
+        var id: String
+        var computer: String
+        var session: String
+        var block: String
     }
 
     /// The one server with this address. Nil when it fits none, or more than one.
@@ -66,11 +73,13 @@ enum PushAction {
     }
 
     /// What becomes of the notification after Deny or Allow Once, and whether a tap on it opens the request's
-    /// sheet, which shows Beacon's own text: always, unless an answer may have arrived.
+    /// sheet, which shows Beacon's own text: unless an answer may have arrived, or only the pane can take one.
     static func outcome(_ end: ChoiceEnd) -> (Outcome, isOpen: Bool) {
         switch end {
         case .sent: (.remove, false)
         case .ended: (.replace(ChoiceCopy.ended), true)
+        // A tap opens the pane.
+        case .waits: (.replace(ChoiceCopy.onlyInPane), false)
         case .unsure: (.replace(ChoiceCopy.unsure), false)
         case .unreached: (.replace(NotificationCopy.choiceUnreached), true)
         case .onlyInPane: (.replace(NotificationCopy.choiceNotSent), true)
@@ -290,10 +299,10 @@ final class NotificationActions {
         /// Sends a reply (`ReplySender.send`): its text, the tap it came from, and the result it answers.
         var reply: @MainActor (_ text: String, _ tap: String, WatchAction.Target, ReplySender.Progress,
                                @escaping @MainActor () -> Bool) async -> ReplySender.Outcome
-        /// Answers an agent's request (`AppModel.answerChoice`): its id, what to decide, the
-        /// notification's own body, and the computer.
-        var choose: @MainActor (_ ask: String, AgentChoice.Decision.Role, _ shown: String, _ computer: String,
-                                _ mayLeave: @escaping @MainActor () -> Bool) async -> ChoiceEnd = { _, _, _, _, _ in .unreached }
+        /// Answers an agent's request (`AppModel.answerChoice`): which one, what to decide, and the
+        /// notification's own body.
+        var choose: @MainActor (PushAction.Ask, AgentChoice.Decision.Role, _ shown: String,
+                                _ mayLeave: @escaping @MainActor () -> Bool) async -> ChoiceEnd = { _, _, _, _ in .unreached }
     }
 
     /// One action's end: what became of the notification is decided once, and iOS is told once.
@@ -475,7 +484,7 @@ final class NotificationActions {
             guard let self else { return nil }
             return await self.within(self.parts.choiceLimit) {
                 guard let model = await self.attached(), let ask = PushAction.ask(response.info, servers: model.servers()) else { return nil }
-                return await model.choose(ask.id, role, response.body, ask.computer) { [hidesText = self.hidesText] in
+                return await model.choose(ask, role, response.body) { [hidesText = self.hidesText] in
                     // Turned on since the notification came, Require Face ID holds for it too.
                     guard !expiry.expired, !over, !hidesText() else { return false }
                     left = true

@@ -64,6 +64,10 @@ final class AgentChoices {
                     await push.answerChoice(id, choice: $0, action: $1, answer: $2, mayLeave: $3)
                 }
             },
+            stillWaits: { [weak server] in
+                guard let server else { return nil }
+                return await ChoiceEnd.stillWaits(server.control, session: server.session(holding: block) ?? session, block: block)
+            },
             isThere: isThere)
         present(server, query, session: session, block: block, parts, host: host)
     }
@@ -129,6 +133,7 @@ final class AgentChoices {
         switch end {
         case .sent: Notice.shared.show(ChoiceCopy.sent, style: .neutral)
         case .ended: Notice.shared.show(ChoiceCopy.ended, style: .neutral)
+        case .waits: Notice.shared.show(ChoiceCopy.onlyInPane)
         case .unsure: Notice.shared.show(ChoiceCopy.unsure)
         case .unreached, .notAllowed, .onlyInPane: Notice.shared.show(ChoiceCopy.notSent)
         }

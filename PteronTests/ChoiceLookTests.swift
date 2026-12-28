@@ -24,6 +24,11 @@ struct ChoiceLookTests {
         var held: CheckedContinuation<Void, Never>?
         var holds = false
         var there = true
+        /// What the pane says, and how often it was asked.
+        var waits: Bool? = false
+        var looks = 0
+        /// What came first: the answer to an answer, or the look at the pane.
+        var order: [String] = []
         var now = ContinuousClock.now
         var sent = 0
         var late: [ChoiceEnd] = []
@@ -43,7 +48,13 @@ struct ChoiceLookTests {
                     if self.holds { await withCheckedContinuation { self.held = $0 } }
                     guard mayLeave() else { return .unreached }
                     self.answered.append((choice.id, answer))
+                    self.order.append("answer")
                     return self.ends.isEmpty ? .sent : self.ends.removeFirst()
+                },
+                stillWaits: {
+                    self.looks += 1
+                    self.order.append("look")
+                    return self.waits
                 },
                 isThere: { self.there }, now: { self.now }))
             look.onSent = { self.sent += 1 }
@@ -127,6 +138,43 @@ struct ChoiceLookTests {
             look.answer(Self.allow)
             await look.work?.value
             #expect(w.answered.count == 1, "\(end)")
+        }
+    }
+
+    /// Beacon says `ended` also of a request it forgot with a restart. Only a pane where nothing waits any
+    /// more is answered, and it is asked after that word came. Nothing is offered again.
+    @Test func aRequestIsAnsweredOnlyWhenItsPaneWaitsNoMore() async throws {
+        for (waits, phase, late) in [(false, ChoiceLook.Phase.ended, ChoiceEnd.ended), (true, .onlyInPane, .waits), (nil, .unsure, .unsure)] as [(Bool?, ChoiceLook.Phase, ChoiceEnd)] {
+            let w = World(), look = try await w.asking()
+            w.waits = waits
+            w.ends = [.ended]
+            #expect(w.looks == 0)
+            look.answer(Self.allow)
+            await look.work?.value
+            #expect(look.phase == phase && w.order == ["answer", "look"], "\(phase)")
+            look.answer(Self.allow)
+            look.tryAgain()
+            await look.work?.value
+            #expect(look.choice == nil && w.answered.count == 1 && w.sent == 0, "\(phase)")
+
+            // From the notification, where Beacon no longer has it.
+            w.reads = [.none]
+            let opened = w.look(.ask(AgentChoiceTests.id))
+            opened.start()
+            await opened.work?.value
+            #expect(opened.phase == phase && w.looks == 2, "\(phase)")
+
+            // Its sheet was closed meanwhile.
+            let closed = try await w.asking()
+            w.ends = [.ended]
+            closed.answer(Self.allow)
+            closed.close()
+            await closed.work?.value
+            #expect(w.late == [late] && closed.phase == .closed, "\(phase)")
+        }
+        // Any other end is certain by itself.
+        for end in [ChoiceEnd.sent, .unsure, .unreached, .onlyInPane, .notAllowed] {
+            #expect(await end.checked { Issue.record("asked"); return true } == end)
         }
     }
 

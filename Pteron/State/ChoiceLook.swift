@@ -104,6 +104,8 @@ final class ChoiceLook {
         var allow: (AgentAccess.Offer, _ opened: @escaping @MainActor (AllowTab) -> Void) async -> AllowOutcome
         var read: (ChoiceQuery) async -> ChoiceRead
         var answer: (AgentChoice, ChoiceAnswer, _ mayLeave: @escaping @MainActor () -> Bool) async -> ChoiceEnd
+        /// Whether the pane's agent waits, asked now. Nil: not known.
+        var stillWaits: @MainActor () async -> Bool? = { false }
         /// The computer is still the app's.
         var isThere: () -> Bool = { true }
         var now: () -> ContinuousClock.Instant = { .now }
@@ -167,18 +169,30 @@ final class ChoiceLook {
 
     private func read() {
         phase = .reading
-        work = Task { show(await parts.read(query)) }
+        work = Task {
+            let read = await parts.read(query)
+            // A notification's request was open once. A pane that waits for something Beacon doesn't know of
+            // is not answered.
+            guard case .ask = query, case .none = read else { return show(read) }
+            let end = await ChoiceEnd.ended.checked(parts.stillWaits)
+            if phase == .reading { over(end) }
+        }
+    }
+
+    /// Nothing can be answered here any more.
+    private func over(_ end: ChoiceEnd) {
+        phase = switch end {
+        case .ended: .ended
+        case .unsure: .unsure
+        default: .onlyInPane
+        }
     }
 
     private func show(_ read: ChoiceRead) {
         guard phase == .reading else { return }
         switch read {
         case .choice(let choice): ask(choice)
-        case .none:
-            // A notification's request was open once. A pane that waits for something Beacon doesn't know of
-            // is not answered.
-            if case .ask = query { phase = .ended } else { phase = .onlyInPane }
-        case .onlyInPane: phase = .onlyInPane
+        case .none, .onlyInPane: phase = .onlyInPane
         case .notAllowed: askPermission()
         case .unreached: phase = .unread
         }
@@ -241,14 +255,12 @@ final class ChoiceLook {
     private func send(_ answer: ChoiceAnswer, to choice: AgentChoice) {
         phase = .sending(choice)
         work = Task {
-            let end = await parts.answer(choice, answer) { !self.isStopped }
+            let end = await parts.answer(choice, answer) { !self.isStopped }.checked(parts.stillWaits)
             guard case .sending = phase else { return onLate(end) }
             switch end {
             case .sent: onSent()
-            case .ended: phase = .ended
-            case .unsure: phase = .unsure
+            case .ended, .waits, .unsure, .onlyInPane: over(end)
             case .unreached: phase = .unsent(choice, answer)
-            case .onlyInPane: phase = .onlyInPane
             case .notAllowed: askPermission()
             }
         }

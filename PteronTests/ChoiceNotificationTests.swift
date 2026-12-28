@@ -1,6 +1,6 @@
 import Foundation
 import GlanceModel
-import RexKit
+@testable import RexKit
 import Testing
 import UserNotifications
 @testable import Pteron
@@ -37,8 +37,8 @@ struct ChoiceNotificationTests {
         init(servers: [PushAction.Server] = Base.servers, locked: Bool = false, held: Base.HeldLimits? = nil) {
             rig = Base.Rig(held: held, locked: locked)
             var model = rig.model(servers)
-            model.choose = { ask, role, shown, computer, mayLeave in
-                self.asked.append("\(role) \(ask) \(computer)")
+            model.choose = { ask, role, shown, mayLeave in
+                self.asked.append("\(role) \(ask.id) \(ask.computer) \(ask.session) \(ask.block)")
                 self.shown.append(shown)
                 if self.slow { await withCheckedContinuation { self.held = $0 } }
                 if self.leaves {
@@ -76,7 +76,7 @@ struct ChoiceNotificationTests {
         for (action, role) in [(PushAction.allowOnce, "allow"), (PushAction.deny, "deny")] {
             let w = World()
             await w.rig.handle(Self.response(action))
-            #expect(w.asked == ["\(role) \(AgentChoiceTests.id) \(Base.serverID)"])
+            #expect(w.asked == ["\(role) \(AgentChoiceTests.id) \(Base.serverID) session:1 block:1a"])
             #expect(w.shown == ["Run a command?\nnpm test\n/app"], "the notification's own words, to be compared")
             #expect(w.rig.seen.removed == [["note-1"]] && w.rig.seen.replaced.isEmpty && w.rig.seen.handled == 1)
             #expect(w.rig.seen.log == ["begin", "remove", "end", "handled"])
@@ -102,7 +102,8 @@ struct ChoiceNotificationTests {
     /// Hazards 12 and 13: what isn't certain is said. A tap opens the sheet, unless an answer may have arrived.
     @Test func eachEndHasItsWords() async {
         let ends: [(ChoiceEnd, String, Bool)] = [
-            (.ended, "Already answered.", true), (.unsure, "It may have been answered. Look in the pane.", false),
+            (.ended, "Already answered.", true), (.waits, "Answer this one in the pane.", false),
+            (.unsure, "It may have been answered. Look in the pane.", false),
             (.onlyInPane, "Not sent. Open \(Brand.appName) to see the request.", true), (.unreached, NotificationCopy.choiceUnreached, true),
             (.notAllowed, NotificationCopy.actionLocked, true),
         ]
@@ -226,11 +227,32 @@ struct ChoiceNotificationTests {
     /// A computer that isn't the app's, the sample one, and any while Require Face ID is on: nothing is even asked.
     @Test func theAppAnswersOnlyForItsOwnComputers() async throws {
         let model = try model()
-        #expect(await model.answerChoice(AgentChoiceTests.id, .allow, shown: "", on: UUID().uuidString, mayLeave: { true }) == .unreached)
+        func ask(_ computer: String) -> PushAction.Ask { .init(id: AgentChoiceTests.id, computer: computer, session: "session:1", block: "block:1a") }
+        #expect(await model.answerChoice(ask(UUID().uuidString), .allow, shown: "", mayLeave: { true }) == .unreached)
         let server = ServerConnection(config: ServerConfig(name: "desk", url: "https://desk-rex.tail1234.ts.net"), prefs: model.prefs,
                                       notifier: model.notifier, deviceID: "a1b2c3d4")
         model.servers = [server]
         model.prefs.requireFaceID = true
-        #expect(await model.answerChoice(AgentChoiceTests.id, .allow, shown: "", on: server.id.uuidString, mayLeave: { true }) == .unreached)
+        #expect(await model.answerChoice(ask(server.id.uuidString), .allow, shown: "", mayLeave: { true }) == .unreached)
+    }
+
+    /// A notification's short connection reads the pane's status after Beacon's "ended". Rex tells it
+    /// only to a client that is attached to the session. Every refusal is "not known", never "nothing waits".
+    @Test func theShortConnectionAsksThePaneWhetherItWaits() async throws {
+        let ask = PushAction.Ask(id: AgentChoiceTests.id, computer: Base.serverID, session: "session:1", block: "block:1a")
+        for (state, waits) in [("blocked", true), ("working", false), ("done", false)] {
+            let w = try await GlanceActionsTests.World(record: ["id": "", "app": "codex", "state": state])
+            defer { w.fake.stop() }
+            let short = OneShotHelper(w.server.id, address: w.address, deviceID: "a1b2c3d4")
+            #expect(await short.connect())
+            #expect(await short.stillWaits(ask) == waits, "\(state)")
+            #expect(w.methods == ["session.attach", GlanceActionsTests.status])
+            for method in [GlanceActionsTests.status, "session.attach"] {
+                w.fake.onRequest { $0.method == method ? .error(code: "not_found", status: 404) : nil }
+                #expect(await short.stillWaits(ask) == nil, "\(method)")
+            }
+            short.close()
+            #expect(await short.stillWaits(ask) == nil, "no connection")
+        }
     }
 }

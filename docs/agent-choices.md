@@ -62,7 +62,9 @@ the sheet has stood still for half a second, so a touch meant for what was there
 | What came back | What the sheet does |
 |---|---|
 | sent | closes, "Sent." |
-| ended | "Already answered.", Show Pane |
+| ended, and nothing waits in the pane any more | "Already answered.", Show Pane |
+| ended, and the pane still waits | "Answer this one in the pane.", Show Pane |
+| ended, and the pane couldn't be asked | as unsure |
 | unsure | "It may have been answered. Look in the pane.", Show Pane |
 | nothing left, or Beacon was busy | "Couldn't reach studio.", Try Again |
 | anything else | "Answer this one in the pane.", Show Pane |
@@ -112,7 +114,7 @@ at all to a computer that has stopped answering ([architecture.md](architecture.
 
 What ended well removes the notification. Everything else puts it back without a sound, with the words of the table
 above, or "Not sent. Open Pteron to see the request.", and no buttons. A tap then opens the sheet with Beacon's own
-text, except where an answer may have arrived: that opens the pane. Under Require Face ID nothing
+text, except where an answer may have arrived or only the pane can take one: that opens the pane. Under Require Face ID nothing
 leaves from a notification.
 
 ## Testing

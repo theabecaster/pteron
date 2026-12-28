@@ -7,8 +7,8 @@ extension AppModel {
     ///
     /// It starts nothing: with the app in front and the computer's connection up, that connection; otherwise
     /// one short connection of its own (`OneShotHelper`).
-    func answerChoice(_ ask: String, _ role: AgentChoice.Decision.Role, shown: String, on computer: String, mayLeave: @escaping @MainActor () -> Bool) async -> ChoiceEnd {
-        guard actions.enabled(), !actions.refuses(), let server = servers.first(where: { $0.id.uuidString == computer }), !server.isSample else { return .unreached }
+    func answerChoice(_ ask: PushAction.Ask, _ role: AgentChoice.Decision.Role, shown: String, mayLeave: @escaping @MainActor () -> Bool) async -> ChoiceEnd {
+        guard actions.enabled(), !actions.refuses(), let server = servers.first(where: { $0.id.uuidString == ask.computer }), !server.isSample else { return .unreached }
         let id = server.id
         var short: OneShotHelper?
         defer { short?.close() }
@@ -19,13 +19,19 @@ extension AppModel {
             short = made
             guard await made.connect() else { return .unreached }
         }
-        let read = ChoiceRead(await push.choices(id, .ask(ask), over: short), for: .ask(ask))
+        let read = ChoiceRead(await push.choices(id, .ask(ask.id), over: short), for: .ask(ask.id))
+        let end: ChoiceEnd
         switch ChoiceNotice(role, shown: shown, read: read) {
-        case .sheet(let end): return end
+        case .sheet(let known): end = known
         case .answer(let choice, let decision):
-            return await choiceAnswers.answer(.decision(decision), to: choice, on: id, mayLeave: { [actions] in !actions.refuses() && mayLeave() }) { [push] in
+            end = await choiceAnswers.answer(.decision(decision), to: choice, on: id, mayLeave: { [actions] in !actions.refuses() && mayLeave() }) { [push] in
                 await push.answerChoice(id, choice: $0, action: $1, answer: $2, over: short, mayLeave: $3)
             }
+        }
+        // Over the connection that brought the answer.
+        return await end.checked {
+            if let short { return await short.stillWaits(ask) }
+            return await ChoiceEnd.stillWaits(server.control, session: server.session(holding: ask.block) ?? ask.session, block: ask.block)
         }
     }
 }

@@ -1259,6 +1259,12 @@ final class OneShotHelper: HelperChannel {
 
     func close() { control.invalidate() }
 
+    /// Rex tells a pane's status only to a client that is attached to its session.
+    func stillWaits(_ ask: PushAction.Ask) async -> Bool? {
+        guard (try? await control.call("session.attach", ["session_id": ask.session])) != nil else { return nil }
+        return await ChoiceEnd.stillWaits(control, session: ask.session, block: ask.block)
+    }
+
     var computers: [UUID] { [computer] }
     func connection(_ computer: UUID) -> Int? { control.state == .connected ? 1 : nil }
     func clientID(_ computer: UUID) -> String? { control.clientID }

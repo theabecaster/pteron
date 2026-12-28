@@ -1,4 +1,5 @@
 import Foundation
+import GlanceModel
 import RexKit
 
 /// How sending an answer ended.
@@ -7,6 +8,8 @@ enum ChoiceEnd: Equatable, Sendable {
     case sent
     /// Answered elsewhere or taken back. Nothing was sent.
     case ended
+    /// Beacon no longer knows the request, and its pane still waits. Nothing was sent.
+    case waits
     /// It left, and nobody knows whether it arrived. It is never sent again.
     case unsure
     /// It didn't leave, or the computer said that nothing was done with it.
@@ -14,6 +17,26 @@ enum ChoiceEnd: Equatable, Sendable {
     /// This one can't be answered from here. Nothing was sent.
     case onlyInPane
     case notAllowed
+
+    /// Beacon says `ended` of every request it doesn't know, also of one it forgot with a restart. So whether
+    /// it is over is the pane's word, asked after that answer. `stillWaits`: nil when the pane couldn't be asked.
+    @MainActor
+    func checked(_ stillWaits: @MainActor () async -> Bool?) async -> ChoiceEnd {
+        guard self == .ended else { return self }
+        return switch await stillWaits() {
+        case true?: .waits
+        case false?: .ended
+        case nil: .unsure
+        }
+    }
+
+    /// Whether an agent waits in a pane, asked of the computer now. Nil also when Rex refuses to say: that is
+    /// no word that nothing waits.
+    @MainActor
+    static func stillWaits(_ control: RexControl, session: String, block: String) async -> Bool? {
+        guard let r = try? await control.blockCall("com.superlogical.terminal.program_status", session: session, block: block) else { return nil }
+        return r.arr("records").contains { ProgramStatus($0).state == ActionGuard.waiting }
+    }
 }
 
 /// Gives a person's answers to the agents that asked, each request once (docs/agent-choices.md).
@@ -89,7 +112,7 @@ final class ChoiceAnswers {
         let end = Self.end(of: await send(choice.id, entry.action, json, mayLeave))
         switch end {
         case .sent, .ended: entry.state = .over
-        case .unsure: return end
+        case .waits, .unsure: return end
         case .unreached, .onlyInPane, .notAllowed: entry.state = .unsent
         }
         unsent[key] = entry.state == .unsent ? json : nil
