@@ -1,0 +1,112 @@
+# Approving root commands
+
+An agent on a Linux computer that needs root asks with `pteron-sudo`. The command waits up to 90 seconds until
+the paired phone has shown it and the person has approved it with Face ID. Then the root program there runs exactly
+that command, once. This page is the app's side. The program is in `Root/`, and what may be asked for is in
+`Root/src/list.rs`: installing, updating and removing packages, and starting and stopping services.
+
+The one rule: what is signed is the identity of the very bytes that the text on the sheet was read from, after a
+Face ID of its own, and only the computer's sealed word says that something runs.
+
+**What an approval means.** Full control of the computer, for that command. A package or a service can do anything
+there. The sheet says so each time, and never that a command is safe.
+
+## Who is believed
+
+The computer and the phone hold each other's keys from the pairing. Everything the computer says about a command is
+sealed to this phone, for this account, and for the one question it answers (`RootWire.info`). Beacon and the push
+service carry it and can't read it. So Beacon is believed in one thing: that nothing waits. The worst it can do is
+to be silent.
+
+The notification names the computer and nothing else. It opens the app, which then asks what waits. That may be a
+newer request than the one it came for.
+
+## Reading
+
+`State/RootWire.swift` reads and writes the messages. It is strict: one protocol number, one set of surroundings,
+visible ASCII only, nothing left over. `Root/fixtures` holds what each side's code made; `RootWireTests` reads the
+Rust side's and the Swift side's, and refuses all of `refused.json`. A request whose computer, account or user number
+isn't the pairing's is never shown. One that doesn't open may be meant for
+another phone, because Beacon asks both while a pairing is being changed: there is nothing to approve, and the pairing stays. A program older than `RootVersion.oldest` is told to be updated.
+
+`State/RootCommand.swift` says in one plain sentence what the command does. It stands above the command and never
+replaces it. It exists only if every word of the command was understood, so a newer program's command gets "Pteron can't say
+what this command does." `dnf` and `pacman` may find another package under a name, so the sentence says "what dnf
+finds under the name …".
+
+## The sheet
+
+`RootLook` (`State/RootLook.swift`) is one look at one request; `RootSheet` draws it; `RootApprovals`, owned by
+`WindowModel`, puts it up.
+
+- It opens only after a tap: on the notification, or on **Show** in the notice that takes the notification's
+  place while the app is in front. The notice also shows only for a computer this phone is paired with.
+- The request on it is never replaced. One that comes meanwhile is told of in a notice, once the first has ended.
+- The buttons come after the whole command and take a touch only once the sheet has stood still for half a second.
+- Its time runs from before the question left the phone, so the phone's count is never too long. When it is
+  over, the sheet says that nothing waits any more.
+- The app covers the sheet when it resigns, so the command isn't in the app switcher. The command is in memory
+  only: not in the log, a notice, a widget, the watch or a file.
+
+**Approve** makes a new `LAContext` and signs with it. There is no passcode in the place of Face ID, and nothing stays unlocked.
+Leaving the app, the lock, closing the sheet and the end of the time each end that context, and a signature
+that still comes is dropped. After it, the app must be in front again before anything leaves; a call keeps it from that.
+
+| What came back | What the sheet says |
+|---|---|
+| the sealed word that it started | Running on studio |
+| the sealed word that it didn't | Not run. (Not run: the time was over. if the phone's count was) |
+| anything else: no answer, an empty one, one that doesn't open, a lost connection | Couldn't confirm. Look in the pane. |
+| a denial that arrived | Denied. studio can't ask again for 10 minutes. |
+
+After an approval has left there is no second one for that request, and no Try Again. Only `busy`, with which Beacon says
+that it passed nothing on, sends the same bytes again.
+
+## Keys
+
+`State/RootKeys.swift`: two P-256 keys in the Secure Enclave for each computer. One opens what the computer sealed and
+never asks anybody. The other signs, needs Face ID each time, and stops working when a face or finger is added
+(`.biometryCurrentSet`). The app then says "Face ID changed. Pair again at the computer." and never makes a new key by itself.
+iOS's hash of the known faces is stored with the pairing only to tell that case from others; the enclave is what refuses.
+A simulator can't make such a key and uses ordinary ones (`SimulatorRootKeys`, not in a build for a phone).
+
+The pairings are in `Root/pairings.json` in the app's support folder: readable while the phone is unlocked, left out of
+backups, of no use on another phone. A file that can't be read is not an empty one, and nothing is written over it.
+
+## Setup
+
+Settings → Notifications → the computer's menu → **Approve Root Commands…**. The item is there when Beacon's status
+says `root` with one of two words (`RootArch`) and the program for it is published, or when this phone is paired. Nothing else in the app
+mentions it.
+
+The app shows two lines to run at the computer and runs nothing itself. Both are fixed when the app is built
+(`RootProgram`): the download, and `Root/setup.txt` letter for letter with the file's name and SHA-256 in it. Nothing in
+them comes from a computer. `RootSetupTests` compares the line with the file.
+
+**For a release of the root program**: `Root/package.sh` writes `Root/dist/setup-<arch>.txt`. Put both hashes into
+`RootProgram.hashes` and the version into `RootProgram.version`. While `hashes` is empty no computer is offered the setup.
+
+**Pairing** (`RootSetup`): one tap on Continue answers one commitment.
+
+1. Ask every two seconds until the computer has committed itself to its offer.
+2. Only then make both keys and the random number, and send them. The offer that comes back must be the committed one.
+3. Face ID, and the signature over the whole exchange.
+4. Eight digits from the exchange, which the person types at the computer.
+5. Ask until the sealed word that it is paired opens. It comes once: if an answer got lost and nobody waits there any more,
+   the app says so, and the person pairs again.
+6. The person says whether the computer says so too. **Yes** stores the pairing, in the place of an earlier one, which was good until
+   then.
+
+A break while the messages of steps 2 and 3 are exchanged, or five minutes without an end (counted anew after step 1), ends the attempt.
+Another needs a tap, at most five in ten minutes, and makes new keys. Beacon's status says `root` also where the program
+can't reach it, so an attempt that nobody answers ends too, and the app points to the computer's terminal.
+
+**Forget…** on the same screen deletes the phone's keys. The program stays on the computer until
+`sudo /opt/pteron-root/bin/pteron-root remove`.
+
+One phone for each computer: pairing another takes the first one's place.
+
+## Trying it
+
+`-rootDemo <state>` shows every state with made-up commands ([debug-args.md](debug-args.md)). The tests play the computer
+(`PteronTests/RootStandIn.swift`). What only a real iPhone shows: the enclave's keys, Face ID's own panel, an added face, a call.

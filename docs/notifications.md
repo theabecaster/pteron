@@ -146,6 +146,7 @@ registration, each computer's secret and each helper's pinned key.
 | On and reachable, and Beacon has not taken this phone on this connection yet or has not said its version | on | spinner + "Connecting…" | none | Show Details, Reinstall Beacon, Remove Beacon… |
 | Off by the user | off | none | none | Show Details, Remove Beacon… |
 | Any state with a menu, where this phone may read agents' answers | as the state | as the state | as the state | Agent Access… too, after Show Details ([last-answer.md](last-answer.md)) |
+| Any state with a menu, where this phone approves root commands or can be set up to | as the state | as the state | as the state | Approve Root Commands… too, after Show Details and Agent Access… ([root-commands.md](root-commands.md)) |
 | Offline | as chosen | "Offline" (secondary) | none | none |
 | Turned off while it could not be reached, until its Beacon has heard | off | "Turns off when it's back" (secondary) | none | none |
 | Beacon not installed | off | "Turn on to install Beacon" (secondary) | none | none |
@@ -303,6 +304,7 @@ wire contract, and how to verify by hand.
 |---|---|---|
 | Agent becomes `blocked` | `AGENT_BLOCKED_ACT`; `AGENT_BLOCKED` when the push can't name the wait | time-sensitive, sound |
 | An open request that can be answered from the phone | `AGENT_CHOICE` when the notification shows it whole, else `AGENT_PICK`, for an app that registered with `push_version` 4 ([agent-choices.md](agent-choices.md)) | time-sensitive, sound |
+| A command waits for root on a Linux computer | `ROOT_REQUEST`, for an app that registered with `push_version` 5: the computer's name and nothing of the command ([root-commands.md](root-commands.md)) | time-sensitive, sound |
 | Agent reports `done` or `error` | `AGENT_DONE`; `AGENT_DONE_ACT` for an app that registered with `push_version` 3 | passive |
 | Desktop notification (OSC 9 / 777) | `NOTICE` | active, sound |
 
@@ -883,7 +885,7 @@ finds the server by host (as entered, or the Tailscale name it reports), waits u
 session to load, focuses the pane and sets `openRequest`; `RootView` closes any sheet and shows that
 tab. With `ask` in the payload, the sheet for that request opens over the pane, after the lock
 ([agent-choices.md](agent-choices.md)). `AGENT_BLOCKED`, `AGENT_DONE`, `NOTICE`, `AGENT_REPLY_KEPT`, `AGENT_PICK` and
-`QUESTION` are registered without actions; iOS groups by the payload's `thread-id`.
+`QUESTION` and `ROOT_REQUEST` are registered without actions; iOS groups by the payload's `thread-id`.
 
 ### Answering from a notification
 
