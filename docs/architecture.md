@@ -92,7 +92,7 @@ What a window shows is `WindowModel`'s; what the app knows is `AppModel`'s.
   [terminal.md](terminal.md), Fit and mirror), settings, the lock, notifications, shares,
   drafts, replies, tasks, results, ports and link notices, and the runs of actions that go on
   behind their card.
-- `AppModel` makes the one window (`front`) and owns it, before any scene exists: a link, a tapped
+- `AppModel` makes the first window and owns it, before any scene exists: a link, a tapped
   notification or a widget may come first. The window holds the app `unowned`, and what lives in
   the window holds the window `unowned` or weakly, so neither keeps the other. A closure the root
   gives the window's palette captures the one binding it writes, never the root. Work that waits runs on
@@ -114,6 +114,31 @@ What a window shows is `WindowModel`'s; what the app knows is `AppModel`'s.
   onto another pane; what kept it isn't known, nor whether several of those add up. So nothing may
   count on an old root being gone: the palette's field drops its closures as it closes
   (`PaletteField.letGo`), and work that must end belongs to the window or the app.
+
+### Several windows
+
+`AppWindows` (`AppModel.windowList`) holds every window. Each rule below begins with "another
+window of ours", so with one window none of them applies.
+
+- **The window in use** (`AppModel.front`, `FrontWindow`): of the windows on screen the active one,
+  then the one used last (a touch or a key). `isKeyWindow` is true for every window at once and
+  decides nothing. Shortcuts, the palette's commands, links, notices and toasts go to it.
+- **One tab, one window** (`TabHolder`). A pane has one size on its computer, so a tab is live in
+  one window: among those that have it, one on screen comes before one that isn't, then the last to
+  take it. The other shows `TabElsewhere`, with Show Here. When the holder leaves the screen the
+  other shows the tab again, and keeps it when the first returns.
+- **A window off the screen** draws nothing, claims nothing and wakes no computer: its panes get
+  what they get when the app goes to the background (`TerminalHost.setWindowAway`). The app's scene
+  phase changes only when the last window goes or the first one comes.
+- **Watchers run once**, in `AppWindows.watcher` (`AppWatchers`): waiting agents, the widgets'
+  snapshot, keeping the screen on, results seen and parked panes.
+- **A new window** (`AppWindows.open`): a ticket says what it shows, a tab to move or nothing. The
+  tab leaves its window only when the new one is there, which is then the window in use, so nothing
+  typed lands in the tab left behind. A refusal or 5 s without a window drops the ticket.
+- **After a restart** each window shows its own last tab (`Prefs.windowTabs`, by scene session),
+  else the most recent one no other window shows, else the empty state.
+- **A link never makes a window** (`handlesExternalEvents` on the root). A tapped notification
+  opens where its tab already shows, else in the window it was tapped in, else in the one in use.
 
 ## Which tab a launch opens
 

@@ -273,7 +273,8 @@ A tab moves to another session of the same computer with its programs running
   sidebar order, between New Tab and Close Tab (`TabRowMoveMenu`, its own view, so the session
   list it reads redraws the menu and not the row). Tab mode's chip menu has the same
   ([tab-mode.md](tab-mode.md)), the palette has Move Tab to Session… ([goto.md](goto.md)), and a
-  tab row drops onto another session (Reorder, above).
+  tab row drops onto another session (Reorder, above). Below it, where a window can open beside this
+  one, is Move Tab to New Window ([duo-layout.md](duo-layout.md), Several windows).
 - **Gating.** Below revision 22, or where the server answered `method_not_found`, none of the
   four shows (`PaneSupport.has(.transferTab)`, `ServerConnection.movesTabs`); nor on a computer
   that is down, nor with no other session.

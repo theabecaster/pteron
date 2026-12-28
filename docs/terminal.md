@@ -631,6 +631,9 @@ is not a cold start.
   drawer over them, the vertical bar's Hide Keyboard, and which of them is in front. The keyboard
   the palette owes one is the window's (`WindowModel.owedKeyboard`). A host becomes a window's as
   that window's container takes it (`WindowPanes.take`), and leaves behind what lay over it before.
+- With several windows a pane is live in one of them. A pane of a window that isn't in use has no
+  focus, takes no keyboard and stops repeating a held key (`otherWindowInUse`); one of a window off
+  the screen doesn't draw or claim (`windowAway`). [architecture.md](architecture.md), Several windows.
 
 ## Input
 

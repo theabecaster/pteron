@@ -26,8 +26,8 @@ Progress and notices).
 `PteronApp`. The rules are in `ToastPolicy` (tested):
 
 - Only while the app is active, and only for a pane that isn't on screen. `VisiblePanes` reads
-  the visible panes from UIKit (`TerminalHost` views at least half inside the key window); the
-  Waiting pill asks it too.
+  the visible panes from UIKit (`TerminalHost` views at least half inside their window), over
+  every window on screen; the Waiting pill asks it too. The toast shows in the window in use.
 - One toast at a time. A new alert updates the toast on screen ("2 more agents are waiting").
 - A sheet, cover or alert holds the toast until it closes (dropped after 2 minutes or once the
   agent stops waiting). The same pane toasts at most once per 30 s.

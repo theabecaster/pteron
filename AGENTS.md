@@ -59,7 +59,8 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   Lock Screen views and the timeline of `PteronWidgets`. `PteronWatchTests`: their tests, run
   on a watchOS simulator with the scheme `PteronWatch`.
 - `Pteron/State`: `AppModel` (what the app knows), `WindowModel` (what one window shows;
-  docs/architecture.md, Windows), one `ServerConnection` per server, `Prefs`, `AgentNotifier`,
+  docs/architecture.md, Windows), `AppWindows` (every window: which is in use, which shows a tab, new
+  ones), one `ServerConnection` per server, `Prefs`, `AgentNotifier`,
   `TerminalFonts` (the panes' font; docs/architecture.md), `PushRegistrar`,
   `ComputerReadings` (Keep Awake and whether a computer is busy, as its Beacon says;
   docs/notifications.md, The computer itself), `Posture.swift` (arrangement, sidebar state), `ConnectionProblem`, `NetworkWatch`,
