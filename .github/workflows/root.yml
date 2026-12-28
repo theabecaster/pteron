@@ -1,8 +1,8 @@
 # The root program under systemd, as root, on machines that are thrown away afterwards: every
 # hazard with a stand-in for the phone, and the real package tools, up to replacing libc and
 # systemd under the program that runs the upgrade. Only when Root/ changes, and TestFlight
-# doesn't wait for it: nothing here is part of the app. Root/package.sh does: it packages only a
-# commit that this was green for.
+# doesn't wait for it: nothing here is part of the app. Root/package.sh does: a release is the very
+# files of a green run. They are built once, in the job `program`, and every test starts those.
 name: Root
 
 on:
@@ -29,22 +29,24 @@ jobs:
           - { arch: aarch64, os: ubuntu-24.04-arm }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    # Fixed, since these files are released and licences.txt has the notices of this version.
+    env: { RUSTUP_TOOLCHAIN: 1.96.0, TARGET: "${{ matrix.arch }}-unknown-linux-musl" }
     steps:
       - uses: actions/checkout@v4
       # Static, so that one file runs on every system and an upgrade of libc can't touch it.
       - name: Build
         working-directory: Root
-        env: { TARGET: "${{ matrix.arch }}-unknown-linux-musl" }
         run: |
-          rustup target add "$TARGET"
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$TARGET"
           sudo apt-get install -y -q musl-tools > /dev/null
           cargo test --locked --release
+          python3 licences.py --check
           cargo build --locked --release --bins --examples --target "$TARGET"
           mkdir box && cp "target/$TARGET/release/pteron-root" "target/$TARGET/release/examples/stand_in" box/
-          file box/*; ls -l box
+          file box/*; ls -l box; sha256sum box/*
           file box/pteron-root | grep -q 'static'
       - uses: actions/upload-artifact@v4
-        with: { name: "box-${{ matrix.arch }}", path: Root/box, retention-days: 1 }
+        with: { name: "box-${{ matrix.arch }}", path: Root/box, retention-days: 90 }
 
   # In two parts that run side by side: `hazards` has a probe in place of the package tools, and
   # goes through install, pair, remove and every request; `tools` has the real ones.
@@ -59,7 +61,7 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { name: "box-${{ endsWith(matrix.os, '-arm') && 'aarch64' || 'x86_64' }}", path: box }
       - run: chmod 755 box/*
       - name: Normal modes, and older libc and systemd for the tools
@@ -78,7 +80,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { name: box-x86_64, path: box }
       - name: Start
         run: |
@@ -99,7 +101,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { name: box-x86_64, path: box }
       - name: Test, with SELinux
         run: chmod 755 box/*; bash Root/machine/fedora.sh ${{ matrix.part }} box

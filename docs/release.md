@@ -482,14 +482,17 @@ gh workflow run root.yml --ref <branch>   # as root on disposable machines, abou
 Root/package.sh                           # both programs into Root/dist; publishes nothing
 ```
 
-- `Root/package.sh` refuses a commit without a green `root.yml` run of its own, and changes in `Root/`
-  that aren't committed. It builds from the commit, not from the folder.
+- `Root/package.sh` builds nothing: it takes the files that the newest `root.yml` run of the checked-out
+  commit built and that all its tests started, and compares them with the SHA-256 that GitHub has. It
+  refuses if that run isn't green, if a run of the commit failed after it, and if `Root/` has changes
+  that aren't committed. GitHub keeps the files for 90 days; after that, start a new run.
 - `Root/dist` then holds the static programs for x86_64 and aarch64, `build.txt` with the commit, the run
   and both SHA-256, and for each program the line that installs it (`Root/setup.txt` with the SHA-256
   filled in). The app carries those two lines word for word.
 - `licences.txt` has the notices of the crates, Rust's standard library and musl. Each program carries
-  it and prints it (`pteron-root --licences`). After a change of the crates or of the Rust or zig that
-  builds it, `package.sh` refuses until `Root/licences.py` has written it anew.
+  it and prints it (`pteron-root --licences`). After a change of the crates or of the Rust that builds it
+  (`RUSTUP_TOOLCHAIN` in `root.yml`), that workflow fails until `Root/licences.py` has written it anew
+  with the same Rust.
 - There is no update key: a new version is installed with the same line and a new SHA-256, and the pairing
   stays.
 

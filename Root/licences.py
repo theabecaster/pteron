@@ -6,8 +6,9 @@
 
 The crates and the list of licences that are allowed come from Relay/third-party-licenses.py. A
 crate that offers MIT among others is taken under MIT. The standard library's notices come with
-the Rust that is installed, and musl's with zig, which links it. So the check belongs to
-package.sh and runs where the program is built.
+the Rust that is installed, so the check runs where the program is built, in root.yml. The musl
+that is linked is the one inside Rust, 1.2.5, but Rust doesn't carry its notice: that is
+musl-licence.txt, the file COPYRIGHT of that version.
 """
 
 import html
@@ -80,8 +81,7 @@ def standard_library():
 
 
 def musl():
-    zig = re.search(r'\.lib_dir = "(.*?)"', said("zig", "env")).group(1)
-    with open(os.path.join(zig, "libc/musl/COPYRIGHT"), encoding="utf-8") as f:
+    with open(os.path.join(HERE, "musl-licence.txt"), encoding="utf-8") as f:
         yield "musl", "MIT", {"COPYRIGHT": f.read()}
 
 

@@ -126,7 +126,7 @@ used.
 When `Root/` changes, `root.yml` runs its program as root under systemd on machines that are thrown
 away: Ubuntu 24.04 and 26.04, Debian and Arch in containers, and Fedora with SELinux in a virtual
 machine. A stand-in plays Beacon and the phone, and types at a terminal. TestFlight doesn't wait for it,
-so `Root/package.sh` refuses a commit that has no green run of its own.
+so `Root/package.sh` packages only the files that such a run built and tested.
 
 Pull requests from forks run only after the owner approves them.
 
