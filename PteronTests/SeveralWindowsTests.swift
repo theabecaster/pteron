@@ -240,8 +240,7 @@ final class SeveralWindowsTests: XCTestCase {
         }
     }
 
-    /// Switching windows resizes nothing and takes no keyboard away, and a key on the bar of the window
-    /// that isn't in use goes to that window's pane.
+    /// Switching windows resizes nothing and takes no keyboard away.
     private func switchWindows(hardware: Bool) async throws {
         UserDefaults.standard.removeObject(forKey: "focus")
         try XCTSkipUnless(UIApplication.shared.applicationState == .active, "the test host is not in the foreground")
@@ -268,13 +267,13 @@ final class SeveralWindowsTests: XCTestCase {
         }
         try XCTSkipUnless(first.term.isFirstResponder && other.term.isFirstResponder, "the test host gave no first responder")
         // The bars and the keyboard have taken their room, and the computer has answered.
+        await wait("the first sizes") { panes.allSatisfy { !$0.claims.resizes.isEmpty } }
         var before = -1
         while before != panes.reduce(0, { $0 + $1.claims.resizes.count }) {
             before = panes.reduce(0) { $0 + $1.claims.resizes.count }
             for p in panes { if let r = p.claims.resizes.last { p.host.streamResized(cols: r.cols, rows: r.rows, owner: nil) } }
             try await Task.sleep(for: .milliseconds(800))
         }
-        XCTAssertTrue(panes.allSatisfy { !$0.claims.resizes.isEmpty })
         let counts = panes.map(\.claims.resizes.count), grids = panes.map { [$0.host.term.cols, $0.host.term.rows] }
         for w in [one, two, one, two] {
             w.used()
@@ -284,22 +283,41 @@ final class SeveralWindowsTests: XCTestCase {
             XCTAssertEqual(panes.map(\.claims.resizes.count), counts, "nothing is resized on the computer")
             XCTAssertEqual(panes.map { [$0.host.term.cols, $0.host.term.rows] }, grids)
         }
-        let typed = panes.map { Typed($0.host) }
-        for (p, t) in zip(panes, typed) { p.host.term.engineDelegate = t }
-        first.keyBar.fire("esc")
-        XCTAssertTrue(typed[0].bytes == [0x1b] && typed[1].bytes.isEmpty)
-        XCTAssertTrue(app.front === one, "the key brings its window into use")
-        // A modifier sends nothing, and counts all the same.
-        other.keyBar.fire("ctrl")
-        XCTAssertTrue(app.front === two)
-        XCTAssertTrue(typed[0].bytes == [0x1b] && typed[1].bytes.isEmpty)
-        for p in panes { p.host.term.engineDelegate = p.host }
         await finish(app)
     }
 
     func testSwitchingWindowsResizesNothingWithAHardwareKeyboard() async throws { try await switchWindows(hardware: true) }
 
     func testSwitchingWindowsResizesNothingWithTheOnScreenKeyboard() async throws { try await switchWindows(hardware: false) }
+
+    /// Each window keeps its bar: a key on the one of the window that isn't in use goes to that window's
+    /// pane, and brings the window into use.
+    func testAKeyOnTheBarGoesToItsOwnWindow() async throws {
+        let (app, s) = try app()
+        let one = app.front, two = second(app)
+        two.select(s, session: "work", window: "w2")
+        let a = show(app, one), b = show(app, two)
+        await eventually { self.host(app, s, "w1")?.window === a && self.host(app, s, "w2")?.window === b }
+        let first = try XCTUnwrap(host(app, s, "w1")), other = try XCTUnwrap(host(app, s, "w2"))
+        let mine = Typed(first), its = Typed(other)
+        first.term.engineDelegate = mine
+        other.term.engineDelegate = its
+        for hardware in [true, false] {
+            for h in [first, other] { h.hardwareKeyboard = { hardware } }
+            mine.bytes = []
+            two.used()
+            first.keyBar.fire("esc")
+            XCTAssertTrue(mine.bytes == [0x1b] && its.bytes.isEmpty)
+            XCTAssertTrue(app.front === one)
+            // A modifier sends nothing, and counts all the same.
+            other.keyBar.fire("ctrl")
+            XCTAssertTrue(app.front === two)
+            XCTAssertTrue(mine.bytes == [0x1b] && its.bytes.isEmpty)
+        }
+        first.term.engineDelegate = first
+        other.term.engineDelegate = other
+        await finish(app)
+    }
 
     /// A key held down in one window stops repeating when the other comes into use.
     func testAHeldKeyStopsWhenTheOtherWindowComesIntoUse() async throws {
