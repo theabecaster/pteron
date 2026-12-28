@@ -173,7 +173,7 @@ import UIKit
     }
 
     @Test func theHintShowsOnlyWithSomethingToReorder() {
-        #expect(ServersPage.footer(computers: 2).hasSuffix(" Drag to reorder."))
+        #expect(ServersPage.footer(computers: 2) == "Drag to reorder. " + ServersPage.footer)
         #expect(ServersPage.footer(computers: 1) == ServersPage.footer)
     }
 }

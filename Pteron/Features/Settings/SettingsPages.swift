@@ -22,7 +22,8 @@ struct ServersPage: View {
 
     static let footer = "Each computer runs Rex. " + PairingCopy.showCode + " Then scan the code."
 
-    static func footer(computers: Int) -> String { computers > 1 ? footer + " Drag to reorder." : footer }
+    /// The hint comes first: after how to pair it would read as one more step of that.
+    static func footer(computers: Int) -> String { computers > 1 ? "Drag to reorder. " + footer : footer }
 
     var body: some View {
         SettingsList(theme: theme) {
