@@ -210,21 +210,39 @@ import UserNotifications
             #expect(plain.actions.isEmpty, "\(plain.identifier)")
         }
         let act = try #require(categories.first { $0.identifier == "AGENT_BLOCKED_ACT" })
-        #expect(act.actions.map(\.identifier) == ["ENTER", "INTERRUPT"])
+        #expect(act.actions.map(\.identifier) == ["SHOW", "ENTER", "INTERRUPT"])
         // The watch's words.
-        #expect(act.actions.map(\.title) == ["Enter", "Interrupt"])
-        #expect(act.actions[0].options == [.authenticationRequired])
-        #expect(act.actions[1].options == [.authenticationRequired, .destructive])
-        // Neither brings the app to the front, and the category asks for nothing more.
-        #expect(act.actions.allSatisfy { !$0.options.contains(.foreground) })
+        #expect(act.actions.map(\.title) == ["Show", "Enter", "Interrupt"])
+        #expect(act.actions[1].options == [.authenticationRequired])
+        #expect(act.actions[2].options == [.authenticationRequired, .destructive])
+        // Only Show brings the app to the front, and the category asks for nothing more.
+        #expect(act.actions.filter { $0.options.contains(.foreground) }.map(\.identifier) == ["SHOW"])
         #expect(act.options == [] && act.intentIdentifiers.isEmpty)
         #expect(PushAction.category == "AGENT_BLOCKED_ACT" && PushAction.plain == "AGENT_BLOCKED")
         let done = try #require(categories.first { $0.identifier == "AGENT_DONE_ACT" })
-        let reply = try #require(done.actions.first as? UNTextInputNotificationAction)
-        #expect(done.actions.count == 1 && reply.identifier == "REPLY" && reply.title == "Reply")
+        let reply = try #require(done.actions.last as? UNTextInputNotificationAction)
+        #expect(done.actions.map(\.identifier) == ["SHOW", "REPLY"] && reply.identifier == "REPLY" && reply.title == "Reply")
         // Only on the unlocked phone, and without opening the app.
         #expect(reply.options == [.authenticationRequired])
         #expect(reply.textInputButtonTitle == "Send" && reply.textInputPlaceholder == "Message")
+    }
+
+    /// A Double Tap on Apple Watch runs the first action that isn't destructive. In every category that
+    /// is one which only opens the app, whatever is added later.
+    @Test func aDoubleTapNeverSendsAnything() {
+        let withActions = AppDelegate.notificationCategories.filter { !$0.actions.isEmpty }
+        #expect(withActions.count == 3)
+        for category in withActions {
+            let first = category.actions.first { !$0.options.contains(.destructive) }
+            #expect(first?.identifier == "SHOW" && first?.title == "Show" && first?.options == [.foreground], "\(category.identifier)")
+            #expect(!(first is UNTextInputNotificationAction), "\(category.identifier)")
+        }
+        // It is a tap, and no action that types or answers. Nothing that does is taken for a tap.
+        #expect(PushAction.opens("SHOW") && PushAction.opens(UNNotificationDefaultActionIdentifier))
+        #expect(PushAction.kind("SHOW") == nil && PushAction.role("SHOW") == nil && PushAction.reply != "SHOW")
+        for other in ["ENTER", "INTERRUPT", "REPLY", "DENY", "ALLOW_ONCE", UNNotificationDismissActionIdentifier, ""] {
+            #expect(!PushAction.opens(other), "\(other)")
+        }
     }
 
     @Test func theIdentifiersNameTheTwoKindsAndNothingElse() {

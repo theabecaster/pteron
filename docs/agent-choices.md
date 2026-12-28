@@ -84,9 +84,9 @@ Beacon's tests make and the app's tests read.
 
 An app that registers with `push_version` 4 gets three more categories.
 
-- `AGENT_CHOICE`: the notification shows the request whole. It has **Deny** and **Allow Once**, both only on the
-  unlocked phone. Deny is first and not marked destructive: a Double Tap on the watch runs the first action that
-  isn't, and must never allow anything.
+- `AGENT_CHOICE`: the notification shows the request whole. It has **Show**, **Deny** and **Allow Once**, the last two
+  only on the unlocked phone. Show is first and does what a tap does ([notifications.md](notifications.md),
+  Answering from a notification).
 - `AGENT_PICK`: any other open request. No buttons; a tap opens the sheet.
 - `QUESTION`: the question of one of Rex's own actions. No buttons; a tap opens the pane.
 

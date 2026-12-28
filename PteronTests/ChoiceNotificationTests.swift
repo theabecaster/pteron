@@ -54,12 +54,12 @@ struct ChoiceNotificationTests {
 
     // MARK: The categories
 
-    /// Hazard 9. A Double Tap on the watch runs the first action that isn't destructive: that is Deny.
-    @Test func denyIsFirstAndNothingLastingIsOffered() throws {
+    /// Hazard 9. A Double Tap on the watch runs the first action that isn't destructive: that is Show.
+    @Test func showIsFirstAndNothingLastingIsOffered() throws {
         let category = try #require(AppDelegate.notificationCategories.first { $0.identifier == "AGENT_CHOICE" })
-        #expect(category.actions.map(\.identifier) == ["DENY", "ALLOW_ONCE"] && category.actions.map(\.title) == ["Deny", "Allow Once"])
-        #expect(category.actions.first { !$0.options.contains(.destructive) }?.identifier == "DENY")
-        #expect(category.actions.allSatisfy { $0.options == [.authenticationRequired] })
+        #expect(category.actions.map(\.identifier) == ["SHOW", "DENY", "ALLOW_ONCE"] && category.actions.map(\.title) == ["Show", "Deny", "Allow Once"])
+        #expect(category.actions.first { !$0.options.contains(.destructive) }?.identifier == "SHOW")
+        #expect(category.actions.dropFirst().allSatisfy { $0.options == [.authenticationRequired] })
         for plain in ["AGENT_PICK", "QUESTION"] {
             let found = AppDelegate.notificationCategories.first { $0.identifier == plain }
             #expect(found?.actions.isEmpty == true, "\(plain)")

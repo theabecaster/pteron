@@ -37,6 +37,11 @@ enum PushAction {
     static let deny = "DENY"
     static let allowOnce = "ALLOW_ONCE"
 
+    /// The first button of every category that has any. It does what a tap on the notification does.
+    static let show = "SHOW"
+    /// Whether this opens what the notification is about, and sends nothing.
+    static func opens(_ identifier: String) -> Bool { identifier == show || identifier == UNNotificationDefaultActionIdentifier }
+
     /// What a button of `choice` decides. Never anything that lasts.
     static func role(_ identifier: String) -> AgentChoice.Decision.Role? {
         switch identifier {

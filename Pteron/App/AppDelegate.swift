@@ -14,25 +14,27 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
     /// Every category the app registers: the ones above, a finish that names its report, with Reply,
     /// a question that names its wait, with Enter and Interrupt in the watch's words, and a request that
-    /// the notification shows whole, with Deny and Allow Once. All ask
+    /// the notification shows whole, with Deny and Allow Once. All of these ask
     /// for the unlocked phone, since they type into a terminal. iOS shows them when the
     /// notification is expanded.
+    ///
+    /// Show comes before them and opens the app, as a tap does: a Double Tap on Apple Watch runs the
+    /// first action that isn't marked as destructive, and that must never send anything.
     static var notificationCategories: Set<UNNotificationCategory> {
+        let show = UNNotificationAction(identifier: PushAction.show, title: "Show", options: [.foreground])
         let actions = WatchAction.Kind.allCases.map { kind in
             UNNotificationAction(identifier: PushAction.identifier(kind), title: WatchText.title(kind),
                                  options: kind == .interrupt ? [.authenticationRequired, .destructive] : [.authenticationRequired])
         }
         var all = Set(categories.map { UNNotificationCategory(identifier: $0, actions: [], intentIdentifiers: [], options: []) })
-        all.insert(UNNotificationCategory(identifier: PushAction.category, actions: actions, intentIdentifiers: [], options: []))
+        all.insert(UNNotificationCategory(identifier: PushAction.category, actions: [show] + actions, intentIdentifiers: [], options: []))
         let reply = UNTextInputNotificationAction(identifier: PushAction.reply, title: "Reply", options: [.authenticationRequired],
                                                   textInputButtonTitle: "Send", textInputPlaceholder: "Message")
-        all.insert(UNNotificationCategory(identifier: PushAction.finished, actions: [reply], intentIdentifiers: [], options: []))
-        // Deny is first, and not marked as destructive: a Double Tap at the wrist runs the first action
-        // that isn't, and must never allow anything.
+        all.insert(UNNotificationCategory(identifier: PushAction.finished, actions: [show, reply], intentIdentifiers: [], options: []))
         let choices = [(PushAction.deny, "Deny"), (PushAction.allowOnce, "Allow Once")].map {
             UNNotificationAction(identifier: $0.0, title: $0.1, options: [.authenticationRequired])
         }
-        all.insert(UNNotificationCategory(identifier: PushAction.choice, actions: choices, intentIdentifiers: [], options: []))
+        all.insert(UNNotificationCategory(identifier: PushAction.choice, actions: [show] + choices, intentIdentifiers: [], options: []))
         return all
     }
 
@@ -212,7 +214,7 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate, Se
             onAction(PushActionResponse(response), ResponseHandled(completionHandler))
             return
         }
-        if response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+        if PushAction.opens(response.actionIdentifier),
            var route = PushRoute(userInfo: response.notification.request.content.userInfo) {
             route.compose = response.notification.request.content.categoryIdentifier == PushAction.replyKept
             onOpen(route)

@@ -890,7 +890,7 @@ tab. With `ask` in the payload, the sheet for that request opens over the pane, 
 Deny and Allow Once on a request that Beacon can answer are in [agent-choices.md](agent-choices.md). This is
 about the question that it can only name.
 
-A question's notification has two actions, Enter and Interrupt: Return (`\r`), or the
+Beside Show, a question's notification has Enter and Interrupt: Return (`\r`), or the
 key that stops the agent and keeps it open (Esc for the agents the app knows but aider, Ctrl-C for
 aider and any other program), typed into the agent's pane, as from the watch
 ([glance.md](glance.md), Actions from the wrist). iOS shows them when the notification is expanded or long-pressed, and nowhere else. There
@@ -902,6 +902,9 @@ is no setting, prompt, sound or haptic for them.
   name its wait shows no button that could only fail. Both actions ask for the unlocked phone
   (`.authenticationRequired`), since they type into a terminal; Interrupt is destructive. Neither
   opens the app.
+- **Show is the first action** of every category that has any (this one, Reply's and `AGENT_CHOICE`). It opens
+  the app where a tap does. A Double Tap on Apple Watch runs the first action that isn't destructive, so that one
+  must never type or answer anything. A test checks it for every category.
 - **Enter takes the agent's highlighted answer**, often "Yes", as on the watch and at the
   keyboard. The long press and the unlock stand in for the watch's confirmation. The button reads
   "Enter", never "Yes": it types a key, and what the key means is the agent's. An action is
