@@ -816,7 +816,7 @@ final class GoToModelTests: XCTestCase {
         if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first { window.windowScene = scene }
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
-        try XCTSkipUnless(GoToCenter.keyWindow() === window, "no key window in the test host")
+        m.front.uiWindow = window
         _ = try open(m)
         XCTAssertTrue(FitHoldDeferral.isSet(in: window))
         m.front.palette.close()
