@@ -702,7 +702,9 @@ also carries `record` (the id of the status record that reports the wait, left o
 record has none), `fp` (the wait's
 fingerprint, 16 hex characters) and, from Beacon 0.10.0, `at` (the time of its newest report, as
 Rex wrote it), so an action can answer it and no other. From Beacon 0.11.0 a finish carries them too,
-with the category `AGENT_DONE_ACT`, but only for an app that registers with `push_version` 3. The gateway sets the APNs topic, the
+with the category `AGENT_DONE_ACT`, but only for an app that registers with `push_version` 3. A question
+whose request can be answered carries `ask`, the request's id, in their place, with the category
+`AGENT_CHOICE` or `AGENT_PICK`, for an app with `push_version` 4 (Relay/README.md, step 13). The gateway sets the APNs topic, the
 bundle id `dev.abrahamgonzalez.rexduo`. The full payload is in Relay/README.md, step 7.
 
 ## The app's side

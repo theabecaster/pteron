@@ -367,6 +367,26 @@ To take it back: Settings → Notifications, the computer's menu, **Agent Access
 computer from the app, ends it too. How Beacon does it: `Relay/README.md`, step 12. How the app does it:
 [last-answer.md](last-answer.md).
 
+## Answering what an agent asks
+
+A phone can also be allowed to answer the permissions and questions an agent waits with. It is off until
+someone allows it on that computer, as for the last answer. Beacon then passes on the agent's own request, and gives the
+agent the answer chosen on the phone, for that request only. The prompt in the pane stays, and the first
+answer counts.
+
+A short permission is shown whole in the notification, with its command, so the gateway and Apple pass that
+on. With notifications without names and words it is not in there.
+
+- Codex (macOS and Linux) needs nothing more.
+- Claude Code, and Qwen Code on Linux, need an entry in their settings, which Beacon adds only when that is
+  allowed too: a `PermissionRequest` hook that runs `rex-duo-helper agent-event`, in
+  `~/.claude/settings.json` or `~/.qwen/settings.json`. Nothing else in the file is changed, and it is as it was once
+  no phone is allowed any more or Beacon is removed. While nobody can be looking at the pane, Qwen Code shows its
+  question up to 50 seconds later than without it. Its own questions are answered in the pane only.
+
+Beacon keeps the texts in memory while the request is open, and logs none of them. How it works:
+`Relay/README.md`, step 13.
+
 ## Keeping the computer awake
 
 From 0.12.0 Beacon can keep its computer from going to sleep by itself while an agent works. It is

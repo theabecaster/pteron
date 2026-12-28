@@ -154,7 +154,8 @@ with none of the three, which stays valid.
 `AGENT_CHOICE`, `AGENT_PICK` and `QUESTION` are for a request that is still open: an agent's that the
 notification shows whole, an agent's that is answered in the app, and the question of an action in
 Rex. `ask` is a random id the helper made for it, and the app asks that helper for the request by it.
-The choices and the answer never pass through here. No released helper sends these yet.
+With `AGENT_CHOICE` the text of the push is the whole request, a command for example. The answer never
+passes through here.
 
 It reaches Apple as `JSON.stringify` of the parsed `payload`: same keys, order and values,
 compact, which is what the helper sends. The 4096-byte limit applies to that text.
