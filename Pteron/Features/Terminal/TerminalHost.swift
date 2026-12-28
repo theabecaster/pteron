@@ -333,8 +333,9 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private var uncoverRelayout: DispatchWorkItem?
     /// The window that shows the pane, or showed it last (`WindowPanes.take`). Nil outside the app's layout.
     weak var windowPanes: WindowPanes?
-    /// Called for every hardware key press that reaches the pane.
-    var onKeyPress: (() -> Void)?
+    /// Called for every hardware key press that reaches the pane. Read from the window: a view of it
+    /// owns this one, and a pane kept off screen must not keep it.
+    var onKeyPress: (() -> Void)? { windowPanes?.onKeyPress }
     /// Called when the person uses the pane: input they sent, a tap, a long press, an action.
     var onUse: (() -> Void)?
     /// Client actions a server's answer asked for run now (`performQueued`): what they send is
@@ -1947,6 +1948,9 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // stream can still carry it.
         leftScreen = true
         refreshProgramFocus()
+        // The view's that showed it. The one that shows it next gives its own (`Container.giveCallbacks`).
+        onFocus = nil
+        onSwipe = nil
         if canPark, started {
             if let onLeft { onLeft() } else { park() }
         } else {

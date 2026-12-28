@@ -11,9 +11,6 @@ struct PaneView: View {
     let onFocus: () -> Void
     /// Horizontal swipe on the terminal: +1 = next pane, -1 = previous pane.
     var onSwipe: ((Int) -> Void)? = nil
-    /// App-level commands from this pane (hardware keyboard shortcuts, two-finger tap).
-    /// Defaults to the environment's `WindowModel.perform(_:)`.
-    var onCommand: ((RexCommand) -> Void)? = nil
     /// The pane's size with the software keyboard down, when the layout knows it
     /// (`TerminalHost.setRestSize`).
     var restSize: CGSize? = nil
@@ -28,7 +25,7 @@ struct PaneView: View {
             NoTerminalPane(onFocus: onFocus, onSwipe: onSwipe)
         } else {
             PaneHostView(server: server, sessionID: sessionID, blockID: blockID, active: active,
-                         onFocus: onFocus, onSwipe: onSwipe, onCommand: onCommand, restSize: restSize, sheetCover: sheetCover)
+                         onFocus: onFocus, onSwipe: onSwipe, restSize: restSize, sheetCover: sheetCover)
                 .overlay(alignment: .top) { LinkNoticeSlot(serverID: server.id, blockID: blockID) }
         }
     }
@@ -42,7 +39,6 @@ struct PaneHostView: UIViewRepresentable {
     let active: Bool
     let onFocus: () -> Void
     var onSwipe: ((Int) -> Void)?
-    var onCommand: ((RexCommand) -> Void)?
     var restSize: CGSize?
     var sheetCover: CGFloat = 0
 
@@ -58,8 +54,9 @@ struct PaneHostView: UIViewRepresentable {
     @Environment(\.handleStrips) private var handleStrips
     @Environment(\.tabCovered) private var tabCovered
 
+    /// App-level commands from this pane (hardware keyboard shortcuts, two-finger tap). A pane off
+    /// screen keeps it, for a late answer that asks for one: it holds no view, and the window weakly.
     private var commandHandler: ((RexCommand) -> Void)? {
-        if let onCommand { return onCommand }
         guard let appWindow else { return nil }
         return { [weak appWindow] in appWindow?.perform($0) }
     }
@@ -69,6 +66,7 @@ struct PaneHostView: UIViewRepresentable {
         // A fold or unfold rebuilt the layout: take over the pane's live host instead of starting over.
         if let pool, let host = pool.host(for: key) {
             let c = Container(host, key: key, pool: pool, windowPanes: windowPanes)
+            connect(c)
             pool.attach(c)
             apply(host)
             return c
@@ -168,6 +166,7 @@ struct PaneHostView: UIViewRepresentable {
         }
         apply(host)
         let c = Container(host, key: key, pool: pool, windowPanes: windowPanes)
+        connect(c)
         if let pool {
             pool.add(host, for: key)
             pool.attach(c)
@@ -178,9 +177,16 @@ struct PaneHostView: UIViewRepresentable {
     }
 
     func updateUIView(_ c: Container, context: Context) {
+        connect(c)
         // A newer PaneView shows this host now; this one is on its way out.
         guard c.owns else { return }
         apply(c.host)
+    }
+
+    private func connect(_ c: Container) {
+        c.onFocus = onFocus
+        c.onSwipe = onSwipe
+        c.giveCallbacks()
     }
 
     private func apply(_ host: TerminalHost) {
@@ -200,8 +206,6 @@ struct PaneHostView: UIViewRepresentable {
         host.setUnderGuide(appWindow?.guide != nil)
         host.isActive = active
         host.refreshProgramFocus()
-        host.onFocus = onFocus
-        host.onSwipe = onSwipe
         host.handleStrips = handleStrips
         // After a reconnect the server is asked again whether it takes files.
         if server.phase == .online { host.refreshFiles() }
@@ -227,6 +231,11 @@ struct PaneHostView: UIViewRepresentable {
         weak var pool: TerminalHostPool?
         /// The window this container is made for: the host becomes that window's with it.
         private weak var windowPanes: WindowPanes?
+        /// What the view does on a tap and a swipe. They hold the view, and with it the app, which
+        /// owns the pool: the host has them only from here, and gives them up once it has settled
+        /// off screen (`TerminalHost.settledOffScreen`).
+        var onFocus: (() -> Void)?
+        var onSwipe: ((Int) -> Void)?
 
         init(_ host: TerminalHost, key: TerminalHostPool.Key, pool: TerminalHostPool?, windowPanes: WindowPanes? = nil) {
             self.host = host
@@ -248,11 +257,22 @@ struct PaneHostView: UIViewRepresentable {
             windowPanes?.take(host, key: key)
             host.frame = bounds
             addSubview(host)
+            giveCallbacks()
+        }
+
+        /// Also when this container comes back into a window with the host still in it, as after a
+        /// full-screen cover: SwiftUI may have nothing to update then.
+        func giveCallbacks() {
+            guard owns, window != nil else { return }
+            host.onFocus = onFocus
+            host.onSwipe = onSwipe
         }
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            if window != nil { pool?.show(key) }
+            guard window != nil else { return }
+            pool?.show(key)
+            giveCallbacks()
         }
 
         override func layoutSubviews() {

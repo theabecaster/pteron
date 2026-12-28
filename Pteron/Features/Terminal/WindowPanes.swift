@@ -25,7 +25,6 @@ final class WindowPanes {
         hosts.add(host)
         host.setCovered(covered)
         host.setUnderDrawer(false, restore: false)
-        host.onKeyPress = onKeyPress
         if host.barHidesKeyboard { hideKeyboard.set(key, shown: true) }
     }
 
@@ -38,10 +37,8 @@ final class WindowPanes {
 
     /// The agent board covers every pane (`TerminalHost.setCovered`), the ones made later too.
     @ObservationIgnored private(set) var covered = false
-    /// A hardware key reached a pane. The hosts are told only while someone listens.
-    @ObservationIgnored var onKeyPress: (() -> Void)? {
-        didSet { for host in hosts.allObjects { host.onKeyPress = onKeyPress } }
-    }
+    /// A hardware key reached a pane. The hosts ask for it at each one (`TerminalHost.onKeyPress`).
+    @ObservationIgnored var onKeyPress: (() -> Void)?
 
     /// `softwareKeyboard`: the software keyboard is on screen as the cover comes.
     func setCovered(_ c: Bool, softwareKeyboard: Bool = false) {
