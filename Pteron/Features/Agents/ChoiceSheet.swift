@@ -28,7 +28,7 @@ struct ChoiceSheet: View {
         }
         .tint(theme.accent)
         .preferredColorScheme(theme.isDark ? .dark : .light)
-        .onChange(of: look.isThere) { _, there in
+        .onChange(of: look.isThere, initial: true) { _, there in
             guard !there else { return }
             look.stop()
             onClose()
@@ -332,7 +332,8 @@ private struct QuestionView: View {
             }
             if question.other {
                 let isOther = form.other.contains(question.id)
-                row(isOther) {
+                // A field that grows has no first line to stand beside.
+                row(isOther, .top) {
                     TextField("Another answer", text: Binding { form.text(question) } set: { form.write($0, question) },
                               prompt: Text("Another answer").foregroundStyle(theme.chrome.tertiary), axis: .vertical)
                         .lineLimit(1...8)
@@ -345,8 +346,8 @@ private struct QuestionView: View {
         .disabled(!isWhole)
     }
 
-    private func row(_ isOn: Bool, @ViewBuilder _ words: () -> some View) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
+    private func row(_ isOn: Bool, _ alignment: VerticalAlignment = .firstTextBaseline, @ViewBuilder _ words: () -> some View) -> some View {
+        HStack(alignment: alignment, spacing: 12) {
             Image(systemName: question.multiple ? (isOn ? "checkmark.square.fill" : "square") : (isOn ? "largecircle.fill.circle" : "circle"))
                 .foregroundStyle(isOn ? theme.accent : theme.chrome.tertiary)
                 .accessibilityHidden(true)

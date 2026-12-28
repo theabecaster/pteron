@@ -79,7 +79,7 @@ struct ChoiceNotificationTests {
             #expect(w.asked == ["\(role) \(AgentChoiceTests.id) \(Base.serverID)"])
             #expect(w.shown == ["Run a command?\nnpm test\n/app"], "the notification's own words, to be compared")
             #expect(w.rig.seen.removed == [["note-1"]] && w.rig.seen.replaced.isEmpty && w.rig.seen.handled == 1)
-            #expect(w.rig.seen.log.first == "begin" && w.rig.seen.log.last == "end")
+            #expect(w.rig.seen.log == ["begin", "remove", "end", "handled"])
             // Nothing is ever typed for it.
             #expect(w.rig.channel?.calls.isEmpty == true)
         }
