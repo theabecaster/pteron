@@ -21,10 +21,17 @@ public struct ConnectionFailure: Error, Equatable, Sendable, CustomStringConvert
         case signInCut
         /// The two sides share no algorithm.
         case noCommonAlgorithm
-        /// No channel to Rex's socket: it isn't there, or `sshd` doesn't allow forwarding to it.
+        /// No channel to Rex's socket, and nothing says why: it isn't there, or `sshd` doesn't
+        /// allow forwarding to it.
         case socketRefused
         /// The other side broke the rules, or is no SSH server.
         case protocolBroken
+        /// Rex isn't open on that Mac.
+        case rexClosed
+        /// Rex isn't running on that computer with Linux.
+        case rexStopped
+        /// Rex runs there, and `sshd` doesn't allow forwarding to its socket.
+        case forwardingRefused
     }
 
     public var domain: String

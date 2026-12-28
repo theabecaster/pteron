@@ -41,7 +41,7 @@ final class SSHLinkTests: XCTestCase {
         server.answer(with: .script { _ in nil })
         let memory = SSHMemory(store: nil)
         memory.trust(server.shownKey, port: port)
-        let place = SSHPlace(host: "127.0.0.1", port: port, user: TestSSHServer.user, socketPath: TestSSHServer.path)
+        let place = SSHPlace(host: "127.0.0.1", port: port, user: TestSSHServer.user)
         let error = await Self.outcome(SSHLink(place: place, credential: .password("correct horse"), memory: memory))
         XCTAssertNil(error)
     }
@@ -165,7 +165,7 @@ final class SSHLinkTests: XCTestCase {
         let rig = try await Rig()
         defer { rig.server.stop() }
         let error = await Self.outcome(rig.link())
-        XCTAssertEqual(error as? SSHFailure, .socketRefused)
+        XCTAssertEqual(error as? SSHFailure, .socketRefused, "it runs no commands, so nothing says why")
     }
 
     /// Sorted as URLSession's, so the rules above it need nothing new: a refused port is an
@@ -179,7 +179,7 @@ final class SSHLinkTests: XCTestCase {
     }
 
     func testANameThatDoesNotResolveIsWhatURLSessionCallsIt() async throws {
-        let place = SSHPlace(host: "no-such-host.invalid", user: "u", socketPath: "/s")
+        let place = SSHPlace(host: "no-such-host.invalid", user: "u")
         let error = try unwrapped(await Self.outcome(SSHLink(place: place, credential: .password("x"), memory: SSHMemory(store: nil))))
         XCTAssertEqual(error.code, NSURLErrorCannotFindHost)
     }
@@ -201,34 +201,6 @@ final class SSHLinkTests: XCTestCase {
                 continue
             }
         }
-    }
-
-    /// The key for the person to look at, from a server that is asked for nothing.
-    func testTheHostKeyIsReadWithNothingSent() async throws {
-        let rig = try await Rig()
-        defer { rig.server.stop() }
-        let shown = try await SSHTransport.hostKey(host: "127.0.0.1", port: rig.port, within: 10)
-        XCTAssertEqual(shown, rig.server.shownKey)
-        XCTAssertTrue(shown.fingerprint.hasPrefix("SHA256:"))
-        XCTAssertEqual(rig.server.offers, [])
-    }
-
-    /// A computer that takes the connection and then says nothing: the wait has its limit, and
-    /// ends at once when it is called off.
-    func testReadingTheHostKeyOfASilentComputerEnds() async throws {
-        let silent = try await Silent()
-        defer { silent.stop() }
-        let port = silent.port
-        let timedOut = await failure { _ = try await SSHTransport.hostKey(host: "127.0.0.1", port: port, within: 0.2) }
-        XCTAssertEqual((timedOut as? URLError)?.code, .timedOut)
-
-        let started = ContinuousClock.now
-        let work = Task { try await SSHTransport.hostKey(host: "127.0.0.1", port: port, within: 60) }
-        try await Task.sleep(for: .milliseconds(100))
-        work.cancel()
-        let called = await failure { _ = try await work.value }
-        XCTAssertEqual((called as? URLError)?.code, .cancelled)
-        XCTAssertLessThan(ContinuousClock.now - started, .seconds(5))
     }
 
     func testClosingDuringASilentHandshakeEndsAtOnce() async throws {

@@ -219,7 +219,7 @@ final class SSHTransportTests: XCTestCase {
         changed.invalidate()
 
         let place = rig.place(), unknown = RexControl(address: "ssh://someone@127.0.0.1", client: client,
-                                                     transport: SSHTransport(place: place, key: SSHKey(P256.Signing.PrivateKey()), memory: SSHMemory(store: nil)))
+                                                     transport: SSHTransport(place: place, key: { SSHKey(P256.Signing.PrivateKey()) }, memory: SSHMemory(store: nil)))
         let first = await failure { try await unknown.connect() }
         XCTAssertEqual((first as? ConnectionFailure)?.sshReason, .hostKeyUnknown)
         XCTAssertTrue(unknown.retryStopped)
@@ -259,8 +259,8 @@ final class SSHTransportTests: XCTestCase {
         XCTAssertFalse(transport.sharesTailnet, "127.0.0.1")
         transport.finish(closing: nil)
         for (host, expected) in [("desk.example.ts.net", true), ("desk.local", false)] {
-            let place = SSHPlace(host: host, user: "u", socketPath: "/s")
-            XCTAssertEqual(SSHTransport(place: place, key: SSHKey(P256.Signing.PrivateKey()), memory: SSHMemory(store: nil)).sharesTailnet, expected)
+            let place = SSHPlace(host: host, user: "u")
+            XCTAssertEqual(SSHTransport(place: place, key: { SSHKey(P256.Signing.PrivateKey()) }, memory: SSHMemory(store: nil)).sharesTailnet, expected)
         }
     }
 

@@ -72,6 +72,7 @@ swift test --package-path Packages/RexKit         # protocol and stream tests on
 swift test --package-path Packages/RexGlance      # what the app shares with its extensions, on macOS
 swift test --package-path Packages/RexSSH         # Rex over SSH, on macOS, against a server in the process
 scripts/ssh-check.sh                              # Rex over SSH against a real sshd
+scripts/ssh-linux-check.sh                        # the same on Linux, with four login shells (needs Docker)
 xcodebuild -project Pteron.xcodeproj -scheme PteronWatch -destination id=<watch simulator id> \
   -derivedDataPath build/dd-watch test            # the watch app, on a watchOS simulator
 cargo test --manifest-path Relay/Cargo.toml       # the helper

@@ -56,6 +56,20 @@ final class TestSSHServer: @unchecked Sendable {
     private var _mood = Mood.judges
     private var _waiting: [@Sendable () -> Void] = []
     var mood: Mood { get { lock.withLock { _mood } } set { lock.withLock { _mood = newValue } } }
+    /// The account's home folder. With one, commands run there, and the keys in its
+    /// `authorized_keys` sign in.
+    private var _home: URL?
+    var home: URL? { get { lock.withLock { _home } } set { lock.withLock { _home = newValue } } }
+    private var _commands = 0
+    var commands: Int { lock.withLock { _commands } }
+    private var _takesPasswords = true
+    var takesPasswords: Bool { get { lock.withLock { _takesPasswords } } set { lock.withLock { _takesPasswords = newValue } } }
+
+    private func allows(_ secret: String) -> Bool {
+        guard let home, let file = try? String(contentsOf: home.appending(path: ".ssh/authorized_keys"), encoding: .utf8) else { return false }
+        return !secret.isEmpty && file.split(separator: "\n").contains { $0.hasPrefix(secret + " ") }
+    }
+
     /// Judges what waits.
     func answerWaiting() {
         let all = lock.withLock {
@@ -81,7 +95,7 @@ final class TestSSHServer: @unchecked Sendable {
         self.cutsAtRefusal = cutsAtRefusal
     }
 
-    func answer(_ path: String = TestSSHServer.path, with socket: Socket) { lock.withLock { _sockets[path] = socket } }
+    func answer(_ path: String = TestSSHServer.path, with socket: Socket?) { lock.withLock { _sockets[path] = socket } }
 
     func socket(at path: String = TestSSHServer.path) -> Socket? { lock.withLock { _sockets[path] } }
 
@@ -139,6 +153,12 @@ final class TestSSHServer: @unchecked Sendable {
     private struct NoSuchSocket: Error {}
 
     private func open(_ child: any Channel, _ type: SSHChannelType) -> EventLoopFuture<Void> {
+        if case .session = type, let home {
+            lock.withLock { _commands += 1 }
+            return child.setOption(.allowRemoteHalfClosure, value: true).flatMapThrowing {
+                try child.pipeline.syncOperations.addHandler(Shell(home: home))
+            }
+        }
         guard case .directStreamLocal(let path) = type, let socket = lock.withLock({ _sockets[path] }) else {
             return child.eventLoop.makeFailedFuture(NoSuchSocket())
         }
@@ -182,7 +202,7 @@ final class TestSSHServer: @unchecked Sendable {
     private struct Judge: NIOSSHServerUserAuthenticationDelegate {
         let server: TestSSHServer
         let channel: any Channel
-        var supportedAuthenticationMethods: NIOSSHAvailableUserAuthenticationMethods { [.publicKey, .password] }
+        var supportedAuthenticationMethods: NIOSSHAvailableUserAuthenticationMethods { server.takesPasswords ? [.publicKey, .password] : .publicKey }
 
         func requestReceived(request: NIOSSHUserAuthenticationRequest, responsePromise: EventLoopPromise<NIOSSHUserAuthenticationOutcome>) {
             let secret: String
@@ -192,7 +212,7 @@ final class TestSSHServer: @unchecked Sendable {
             default: secret = ""
             }
             server.lock.withLock { server._offers.append(Offer(user: request.username, secret: secret)) }
-            let good = request.username == TestSSHServer.user && secret == server.secret
+            let good = request.username == TestSSHServer.user && (secret == server.secret || server.allows(secret))
             switch server.mood {
             case .hangsUp: return channel.close(promise: nil)
             case .waits: return server.lock.withLock { server._waiting.append { responsePromise.succeed(good ? .success : .failure) } }
@@ -201,6 +221,51 @@ final class TestSSHServer: @unchecked Sendable {
             if !good, server.cutsAtRefusal { return channel.close(promise: nil) }
             responsePromise.succeed(good ? .success : .failure)
         }
+    }
+}
+
+/// Runs one command as `sshd` does, by the login shell, with everything said to it as its input.
+private final class Shell: ChannelInboundHandler, @unchecked Sendable {
+    // `@unchecked`: used on the channel's loop only, but for the process, which is made in `run`.
+    typealias InboundIn = SSHChannelData
+    typealias OutboundOut = SSHChannelData
+    private let home: URL
+    private var command = ""
+    private var input = Data()
+    init(home: URL) { self.home = home }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        if case .byteBuffer(let b) = unwrapInboundIn(data).data { input.append(contentsOf: b.readableBytesView) }
+    }
+
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        if let exec = event as? SSHChannelRequestEvent.ExecRequest {
+            command = exec.command
+            context.triggerUserOutboundEvent(ChannelSuccessEvent(), promise: nil)
+        } else if case .inputClosed = event as? ChannelEvent {
+            let (channel, command, input, home) = (context.channel, command, input, home)
+            DispatchQueue.global().async {
+                let said = Self.run(command, input, home)
+                channel.eventLoop.execute {
+                    channel.writeAndFlush(SSHChannelData(type: .channel, data: .byteBuffer(ByteBuffer(bytes: said))), promise: nil)
+                    channel.close(promise: nil)
+                }
+            }
+        }
+    }
+
+    private static func run(_ command: String, _ input: Data, _ home: URL) -> Data {
+        let p = Process(), out = Pipe(), feed = Pipe()
+        p.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        p.arguments = ["-c", command]
+        p.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin"]
+        (p.standardOutput, p.standardInput, p.standardError) = (out, feed, FileHandle.nullDevice)
+        guard (try? p.run()) != nil else { return Data() }
+        try? feed.fileHandleForWriting.write(contentsOf: input)
+        try? feed.fileHandleForWriting.close()
+        let said = (try? out.fileHandleForReading.readToEnd()) ?? Data()
+        p.waitUntilExit()
+        return said
     }
 }
 

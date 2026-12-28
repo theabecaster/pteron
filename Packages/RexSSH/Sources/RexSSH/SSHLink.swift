@@ -21,7 +21,7 @@ final class SSHLink: @unchecked Sendable {
 
     let loop: any EventLoop
     private let place: SSHPlace
-    private let credential: SSHCredential?
+    private let credential: SSHCredential
     private let gate: SignInGate
 
     /// Grows with whatever comes from the computer (`RexTransport.heard`).
@@ -37,10 +37,13 @@ final class SSHLink: @unchecked Sendable {
     }
 
     private var phase = Phase.idle
+    private var finding: EventLoopFuture<RexFinder>?
+    /// After a refusal: whether the computer takes passwords at all.
+    private(set) var takesPasswords = true
     private var parent: (any Channel)?
     private var waiting: [@Sendable (Result<any Channel, any Error>) -> Void] = []
     /// The library's question for a credential, while another link has the account's turn.
-    private var asked: EventLoopPromise<SSHCredential>?
+    private var asked: EventLoopPromise<NIOSSHUserAuthenticationOffer.Offer>?
     /// When the credential went out.
     private var offered: NIODeadline?
 
@@ -48,8 +51,7 @@ final class SSHLink: @unchecked Sendable {
     /// as one that was never answered. Sooner, the phone changed its mind.
     private static let answerTime = TimeAmount.seconds(5)
 
-    /// `credential` nil: a link that only reads the host key, and has nothing it could send.
-    init(place: SSHPlace, credential: SSHCredential?, memory: SSHMemory, permit: Permit = Permit()) {
+    init(place: SSHPlace, credential: SSHCredential, memory: SSHMemory, permit: Permit = Permit()) {
         self.place = place
         self.credential = credential
         gate = SignInGate(place: place, memory: memory, permit: permit)
@@ -71,25 +73,90 @@ final class SSHLink: @unchecked Sendable {
     /// Opens a channel to Rex's socket, once the sign-in is done, and sets it up with `setUp`
     /// before anything arrives on it. `failed` is called when that doesn't come about.
     /// Called on `loop`.
+    ///
+    /// The socket is where it was the last time. When it isn't there, or was never looked for, the
+    /// computer is asked for it, at most once per link.
     func channel(setUp: @escaping @Sendable (any Channel) throws -> Void,
                  failed: @escaping @Sendable (any Error) -> Void) {
-        whenOpen { [place] result in
+        let failed: @Sendable (any Error) -> Void = { failed(self.failure ?? SSHFailure.from($0)) }
+        whenOpen { [self] result in
             let parent: any Channel
             switch result {
             case .success(let c): parent = c
             case .failure(let e): return failed(e)
             }
-            let made = parent.eventLoop.makePromise(of: (any Channel).self)
-            made.futureResult.whenFailure { failed(self.failure ?? SSHFailure.from($0)) }
-            do {
-                try parent.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
-                    .createChannel(made, channelType: .directStreamLocal(socketPath: place.socketPath)) { child, _ in
-                        child.eventLoop.makeCompletedFuture { try setUp(child) }
-                    }
-            } catch {
-                made.fail(error)
+            guard let known = gate.memory.socket(place) else { return search(parent, setUp, failed) }
+            open(known, on: parent, setUp).whenFailure { [self] error in
+                guard SSHFailure.from(error) as? SSHFailure == .socketRefused else { return failed(error) }
+                search(parent, setUp, failed)
             }
         }
+    }
+
+    private func search(_ parent: any Channel, _ setUp: @escaping @Sendable (any Channel) throws -> Void,
+                        _ failed: @escaping @Sendable (any Error) -> Void) {
+        findRex(on: parent).whenComplete { [self] result in
+            let found = (try? result.get()) ?? RexFinder([])
+            guard let path = found.socket else { return failed(found.failure) }
+            open(path, on: parent, setUp).whenComplete { [self] result in
+                switch result {
+                case .success: try? gate.memory.found(place, socket: path)
+                case .failure(let e): failed(SSHFailure.from(e) as? SSHFailure == .socketRefused ? found.failure : e)
+                }
+            }
+        }
+    }
+
+    private func open(_ path: String, on parent: any Channel,
+                      _ setUp: @escaping @Sendable (any Channel) throws -> Void) -> EventLoopFuture<any Channel> {
+        let made = parent.eventLoop.makePromise(of: (any Channel).self)
+        do {
+            try parent.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
+                .createChannel(made, channelType: .directStreamLocal(socketPath: path)) { child, _ in
+                    child.eventLoop.makeCompletedFuture { try child.pipeline.syncOperations.addHandler(Door(setUp)) }
+                }
+        } catch {
+            made.fail(error)
+        }
+        return made.futureResult
+    }
+
+    private func findRex(on parent: any Channel) -> EventLoopFuture<RexFinder> {
+        if let finding { return finding }
+        let new = RexFinder.look().run(on: parent, within: Self.commandTime).map(RexFinder.init)
+        finding = new
+        return new
+    }
+
+    /// A command's limit: the finder's own question to Rex takes up to 3 s.
+    private static let commandTime = TimeAmount.seconds(8)
+
+    /// Runs one of the app's scripts, once the sign-in is done.
+    func run(_ command: SSHCommand) -> EventLoopFuture<[String]> {
+        let answer = loop.makePromise(of: [String].self)
+        loop.execute { [self] in
+            whenOpen { result in
+                switch result {
+                case .success(let parent): answer.completeWith(command.run(on: parent, within: Self.commandTime))
+                case .failure(let e): answer.fail(e)
+                }
+            }
+        }
+        return answer.futureResult
+    }
+
+    /// Connects and signs in, or says why not.
+    func signIn(within time: TimeAmount) -> EventLoopFuture<Void> {
+        let done = loop.makePromise(of: Void.self)
+        loop.execute { [self] in
+            let limit = loop.scheduleTask(in: time) { self.end(URLError(.timedOut)) }
+            whenOpen {
+                limit.cancel()
+                done.completeWith($0.map { _ in })
+            }
+            connect()
+        }
+        return done.futureResult
     }
 
     /// Why the link ended, when that says more than that the connection is gone. Its sockets see
@@ -189,10 +256,11 @@ final class SSHLink: @unchecked Sendable {
     }
 
     /// The credential, once no other link is signing in to the account, or why it isn't offered.
-    fileprivate func offer(_ next: EventLoopPromise<SSHCredential>) {
+    fileprivate func offer(_ next: EventLoopPromise<NIOSSHUserAuthenticationOffer.Offer>, _ methods: NIOSSHAvailableUserAuthenticationMethods) {
         // The library asks again when the computer refused the credential, or wants more than
         // that: either way the sign-in is over. Another try could lock the person out.
-        guard let credential, offered == nil else {
+        guard offered == nil else {
+            takesPasswords = methods.contains(.password)
             end(SSHFailure.signInRefused)
             return next.fail(SSHFailure.signInRefused)
         }
@@ -202,10 +270,18 @@ final class SSHLink: @unchecked Sendable {
                 guard case .opening = phase else { return }
                 // Asked again: what another link learnt meanwhile holds for this one.
                 if let why = gate.standstill(offersKey: offersKey) { return end(why) }
-                if offersKey { gate.permit.use() }
+                let offer: NIOSSHUserAuthenticationOffer.Offer
+                switch credential {
+                case .key(let read):
+                    do { offer = .privateKey(.init(privateKey: try read().key)) } catch { return end(error as? SSHFailure ?? .protocolBroken("key")) }
+                    gate.permit.use()
+                case .password(let p):
+                    guard let password = p.take() else { return end(URLError(.cancelled)) }
+                    offer = .password(.init(password: password))
+                }
                 offered = .now()
                 asked = nil
-                next.succeed(credential)
+                next.succeed(offer)
             }
         }
     }
@@ -251,31 +327,21 @@ final class SSHLink: @unchecked Sendable {
     }
 }
 
-extension SSHLink {
-    /// The host key a computer shows, for the person to look at before they trust it. The link
-    /// has no credential, and ends as soon as it has seen the key.
-    static func hostKey(host: String, port: Int, within seconds: Double) async throws -> HostKey {
-        let link = SSHLink(place: SSHPlace(host: host, port: port, user: "", socketPath: ""), credential: nil, memory: SSHMemory(store: nil))
-        let limit = link.loop.scheduleTask(in: .milliseconds(Int64(seconds * 1000))) { link.end(URLError(.timedOut)) }
-        defer { limit.cancel() }
-        do {
-            try await withTaskCancellationHandler {
-                try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in
-                    link.loop.execute {
-                        link.whenOpen { c.resume(with: $0.map { _ in }) }
-                        link.connect()
-                    }
-                }
-            } onCancel: {
-                link.close()
-            }
-        } catch SSHFailure.hostKeyUnknown(let key) {
-            return key
-        }
-        // Not reached: with no pin, no key is ever accepted.
-        link.close()
-        throw SSHFailure.protocolBroken("no host key")
+/// Alone on a new channel until the computer has opened it, and sets it up then. So one that the
+/// computer refuses says nothing to whom it was for, and another can take its place.
+private final class Door: ChannelInboundHandler, RemovableChannelHandler {
+    typealias InboundIn = Any
+    private let setUp: @Sendable (any Channel) throws -> Void
+    init(_ setUp: @escaping @Sendable (any Channel) throws -> Void) { self.setUp = setUp }
+
+    func channelActive(context: ChannelHandlerContext) {
+        do { try setUp(context.channel) } catch { return context.close(promise: nil) }
+        context.fireChannelActive()
+        context.pipeline.syncOperations.removeHandler(context: context, promise: nil)
     }
+
+    /// The channel's promise says it.
+    func errorCaught(context: ChannelHandlerContext, error: any Error) {}
 }
 
 /// Offers the credential, once.
@@ -285,14 +351,9 @@ private struct SSHSignIn: NIOSSHClientUserAuthenticationDelegate {
 
     func nextAuthenticationType(availableMethods: NIOSSHAvailableUserAuthenticationMethods,
                                 nextChallengePromise next: EventLoopPromise<NIOSSHUserAuthenticationOffer?>) {
-        let credential = next.futureResult.eventLoop.makePromise(of: SSHCredential.self)
-        next.completeWith(credential.futureResult.map { [user] in
-            switch $0 {
-            case .key(let k): .init(username: user, serviceName: "", offer: .privateKey(.init(privateKey: k.key)))
-            case .password(let p): .init(username: user, serviceName: "", offer: .password(.init(password: p)))
-            }
-        })
-        link.offer(credential)
+        let offer = next.futureResult.eventLoop.makePromise(of: NIOSSHUserAuthenticationOffer.Offer.self)
+        next.completeWith(offer.futureResult.map { [user] in .init(username: user, serviceName: "", offer: $0) })
+        link.offer(offer, availableMethods)
     }
 }
 

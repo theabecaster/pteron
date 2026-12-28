@@ -58,8 +58,14 @@ struct ConnectionProblem: Equatable, Sendable {
         case identityChanged
         /// SSH: the two sides share no algorithm.
         case sshTooOld
-        /// SSH: signed in, and no way to Rex there: it isn't running, or the computer's SSH settings
-        /// don't lead to it. The rules go on trying: Rex may start.
+        /// SSH: signed in, and Rex isn't open on that Mac. The rules go on trying here and in the
+        /// next three: Rex may start.
+        case rexClosed
+        /// SSH: signed in, and Rex's server isn't running on that computer with Linux.
+        case rexStopped
+        /// SSH: Rex runs there, and the computer's SSH settings don't lead to it.
+        case forwardingRefused
+        /// SSH: signed in, and no way to Rex there, for a reason nobody could tell.
         case rexNotRunning
         case unknown
         /// Every computer stopped answering together while the phone has a network: the way to
@@ -98,7 +104,10 @@ struct ConnectionProblem: Equatable, Sendable {
     // MARK: Classification
 
     static func classify(_ f: ConnectionFailure, network: NetworkSnapshot) -> ConnectionProblem {
-        ConnectionProblem(kind: kind(of: f, network: network), detail: f.detail)
+        let kind = kind(of: f, network: network)
+        // What to change there, for the person who can.
+        let detail = kind == .forwardingRefused ? "sshd_config: AllowTcpForwarding, AllowStreamLocalForwarding, PermitOpen" : f.detail
+        return ConnectionProblem(kind: kind, detail: detail)
     }
 
     private static func kind(of f: ConnectionFailure, network: NetworkSnapshot) -> Kind {
@@ -110,12 +119,15 @@ struct ConnectionProblem: Equatable, Sendable {
         case .signInRefused: return .signInRefused
         case .signInCut: return .signInCut
         case .noCommonAlgorithm: return .sshTooOld
-        case .socketRefused, .protocolBroken, nil: break
+        case .socketRefused, .rexClosed, .rexStopped, .forwardingRefused, .protocolBroken, nil: break
         }
         if !network.reachable { return .noInternet }
 
         switch f.sshReason {
         case .socketRefused: return .rexNotRunning
+        case .rexClosed: return .rexClosed
+        case .rexStopped: return .rexStopped
+        case .forwardingRefused: return .forwardingRefused
         case .protocolBroken: return .unknown
         default: break
         }

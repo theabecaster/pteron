@@ -90,6 +90,7 @@ struct ConnectionProblemTests {
         let kinds: [(ConnectionFailure.SSHReason, ConnectionProblem.Kind)] = [
             (.hostKeyUnknown, .identityUnknown), (.hostKeyChanged, .identityChanged), (.signInRefused, .signInRefused),
             (.signInCut, .signInCut), (.noCommonAlgorithm, .sshTooOld), (.socketRefused, .rexNotRunning), (.protocolBroken, .unknown),
+            (.rexClosed, .rexClosed), (.rexStopped, .rexStopped), (.forwardingRefused, .forwardingRefused),
         ]
         #expect(kinds.count == ConnectionFailure.SSHReason.allCases.count)
         for (reason, expected) in kinds {
@@ -100,7 +101,7 @@ struct ConnectionProblemTests {
         }
         #expect(OfflineCopy.of(.signInRefused, server: "studio", address: "").title == "Studio didn't accept the sign-in")
         #expect(OfflineCopy.of(.identityChanged, server: "studio", address: "").message.hasPrefix("If you didn't reinstall it, don't connect."))
-        // SSH doesn't say whether Rex is there, so nothing claims that it isn't.
+        // Nobody could tell whether Rex is there, so nothing claims that it isn't.
         #expect(OfflineCopy.of(.rexNotRunning, server: "studio", address: "").title == "Can't connect to Rex on studio")
         #expect(OfflineCopy.short(.rexNotRunning) == "Can't connect to Rex")
     }

@@ -16,13 +16,13 @@ import RexKit
 @MainActor
 public final class SSHTransport: RexTransport {
     private let place: SSHPlace
-    private let key: SSHKey
+    private let key: @Sendable () throws -> SSHKey
     private let permit = Permit()
     private let gate: SignInGate
     private let current = CurrentLink()
 
-    /// `memory`: the app's one store of what it knows of computers over SSH.
-    public init(place: SSHPlace, key: SSHKey, memory: SSHMemory) {
+    /// `key`: the phone's, read when a link offers it. `memory`: the app's one store of what it knows of computers over SSH.
+    public init(place: SSHPlace, key: @escaping @Sendable () throws -> SSHKey, memory: SSHMemory) {
         self.place = place
         self.key = key
         gate = SignInGate(place: place, memory: memory, permit: permit)
@@ -35,12 +35,6 @@ public final class SSHTransport: RexTransport {
 
     /// By the computer's name, and by its address once a connection learnt that.
     public var sharesTailnet: Bool { TailnetRange.isReached(at: place.host) || current.isOnTailnet }
-
-    /// The key a computer shows, for the person to look at. Nothing is sent to the computer: the
-    /// connection ends when it has shown its key.
-    public nonisolated static func hostKey(host: String, port: Int = 22, within seconds: Double) async throws -> HostKey {
-        try await SSHLink.hostKey(host: host, port: port, within: seconds)
-    }
 
     public func controlSocket() -> any ControlSocket {
         let link = SSHLink(place: place, credential: .key(key), memory: gate.memory, permit: permit)

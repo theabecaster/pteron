@@ -895,8 +895,7 @@ Tailscale can try the whole app: App Review uses it, and the store screenshots c
 
 ## SSH
 
-`SSHTransport` reaches Rex through the computer's own SSH server and Rex's Unix socket there. No
-command runs on the computer.
+`SSHTransport` reaches Rex through the computer's own SSH server and Rex's Unix socket there.
 
 - **One link per attempt.** Each control socket gets a new `SSHLink` (one TCP and SSH connection),
   and the terminals, files and tunnels of that connection are channels of the same link. When the
@@ -905,8 +904,17 @@ command runs on the computer.
 - **A socket is a channel** of the kind OpenSSH calls `direct-streamlocal` to Rex's socket, on
   which `SSHWebSocket` asks for `ws://localhost/api/…` as a program on the computer would. It
   behaves as a `URLSessionWebSocketTask`, so nothing above it knows the difference.
+- **Finding the socket.** `SSHMemory` keeps where it was. Without that, or when no channel to it
+  opens, the link runs `RexFinder` once: a fixed script that asks `rex server status` with
+  autostart off. It only looks. What it finds also says why there is no way to Rex: it isn't open
+  (a Mac), its server isn't running (Linux), `sshd` doesn't allow the forwarding, or nobody can
+  tell. Rex's server is started only on a computer with Linux and only by a tap on Start Rex.
+- **Commands.** Three things run on the computer, each only when needed: the finder, Start Rex and the
+  key's installer. `SSHCommand` holds them to one form: `/bin/sh -c` with one fixed
+  text, whatever the login shell is, no value inside it, the key on standard input, and an answer
+  between two lines with a random word, so a banner or a shell's greeting is never read as one.
 - **The host key comes first.** Without a trusted key nothing is sent, not the user's name either:
-  `SSHTransport.hostKey` reads the key for the person to look at and hangs up. `HostKeyCheck` has
+  the attempt ends with `hostKeyUnknown` and the key, for the person to look at. `HostKeyCheck` has
   three answers (trusted, first use, changed), and a changed key marks the host in the app's one
   `SSHMemory`: from then on no link dials it until the person trusts it anew. The library asks
   again at every later key exchange, so the answer never waits for anyone; a key that changes
@@ -923,12 +931,21 @@ command runs on the computer.
 - **One sign-in at a time per account.** A link that has reached the computer waits for its turn in
   `SSHMemory` until the answer to the one before it is known, so two connections never both offer
   a key that is refused, and a success never hides a newer no.
-- **A password** is good for one link, which offers it once. `SSHTransport`, which `RexControl`
-  makes new links from, takes only the phone's key.
+- **The phone's key** (`PhoneKey`) is one P-256 key for all computers, in the Secure Enclave, or in
+  the Keychain where there is none. It and `SSHMemory`'s store are Keychain items on this device
+  only, in no backup, readable after the first unlock. Only something the person does makes the
+  key: a connection that finds none ends as a refused sign-in.
+- **A password** is good for one sign-in, which offers it once, and is gone then
+  (`OneTimePassword`). It serves to add the phone's key: `SSHSession` is the connection for what the
+  person does (check, sign in, add the key, start Rex). `SSHTransport`, which `RexControl` makes new
+  links from, takes only the phone's key.
+- **`~/.ssh/authorized_keys`** is only appended to (`KeyInstaller`), with one write of one line, so
+  a cut connection leaves the file as it was or with the whole line. A file that can't be written, a
+  link to nothing or something that is no file is left alone, and the person gets the command to
+  run there instead.
 - **Failures.** The network's are the `URLError`s URLSession would give, with the POSIX code
   beneath, so the reconnect rules and the log sort them as before. SSH's own are `SSHFailure`, with
-  fixed numbers. SSH says the same of a socket that isn't there and of forwarding that isn't
-  allowed (`socketRefused`).
+  fixed numbers. `socketRefused`: no channel to the socket, and the finder couldn't say why.
 - **A write that failed may have arrived.** While new keys are agreed the library holds messages
   back, so the error of a send the channel had says nothing of what left. It ends with
   `SendFateUnknown`, and `RexControl` doesn't call the request unsent. A socket that ends tells

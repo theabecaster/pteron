@@ -85,8 +85,18 @@ struct OfflineCopy: Equatable {
                                hint: "Update \(server), then try again.")
         case .rexNotRunning:
             return OfflineCopy(symbol: "moon.zzz", title: "Can't connect to Rex on \(server)",
-                               message: "Rex isn't open there, or the SSH settings of \(server) don't allow this connection. \(Brand.appName) keeps trying.",
+                               message: "Rex isn't open there, or the SSH settings of \(server) don't allow this connection.",
                                hint: "Open Rex on \(server).")
+        case .rexClosed:
+            return OfflineCopy(symbol: "moon.zzz", title: "Rex isn't open on \(server)",
+                               message: "Open Rex there.")
+        case .rexStopped:
+            return OfflineCopy(symbol: "moon.zzz", title: "Rex isn't running on \(server)",
+                               message: "\(Brand.appName) can start it there.")
+        case .forwardingRefused:
+            return OfflineCopy(symbol: "lock", title: "The SSH settings of \(server) don't allow this connection",
+                               message: "Rex is running there, but \(Brand.appName) can't get to it.",
+                               hint: "Details names the settings to change on \(server).")
         case .unknown:
             return OfflineCopy(symbol: "antenna.radiowaves.left.and.right.slash", title: "Can't reach \(server)",
                                message: "Something interrupted the connection. \(Brand.appName) keeps trying.")
@@ -113,7 +123,8 @@ struct OfflineCopy: Equatable {
         case .identityUnknown: return "Not checked yet"
         case .identityChanged: return "Identity changed"
         case .sshTooOld: return "SSH too old"
-        case .rexNotRunning: return "Can't connect to Rex"
+        case .rexNotRunning, .forwardingRefused: return "Can't connect to Rex"
+        case .rexClosed, .rexStopped: return "Rex isn't running"
         case .unknown: return "Can't connect"
         // The row is one computer's: it says what that computer does.
         case .tunnelDown: return "Not answering"
@@ -152,7 +163,8 @@ enum OfflineAction: Equatable {
         case .noInternet, .offPrivateNetwork: return .openSettings
         case .hostNotFound, .insecure: return .serverSettings
         case .badAddress, .notAllowed, .notAnswering, .updateServer, .updateApp, .unknown, .tunnelDown,
-             .signInRefused, .signInCut, .identityUnknown, .identityChanged, .sshTooOld, .rexNotRunning: return nil
+             .signInRefused, .signInCut, .identityUnknown, .identityChanged, .sshTooOld,
+             .rexClosed, .rexStopped, .forwardingRefused, .rexNotRunning: return nil
         }
     }
 

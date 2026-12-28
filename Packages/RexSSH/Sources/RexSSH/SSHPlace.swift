@@ -2,19 +2,16 @@ import CryptoKit
 import Foundation
 import NIOSSH
 
-/// Where a computer's Rex is, over SSH.
+/// An account on a computer, over SSH. Where Rex's socket is there, `SSHMemory` knows.
 public struct SSHPlace: Hashable, Sendable {
     public var host: String
     public var port: Int
     public var user: String
-    /// The path of Rex's Unix socket on the computer.
-    public var socketPath: String
 
-    public init(host: String, port: Int = 22, user: String, socketPath: String) {
+    public init(host: String, port: Int = 22, user: String) {
         self.host = host
         self.port = port
         self.user = user
-        self.socketPath = socketPath
     }
 }
 
@@ -35,10 +32,35 @@ public struct SSHKey: Sendable, CustomStringConvertible, CustomDebugStringConver
     public var debugDescription: String { description }
 }
 
+/// A password for one sign-in. It is handed out once and gone from here then, whatever becomes of
+/// the sign-in, and the app keeps no other copy.
+public final class OneTimePassword: @unchecked Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    // `@unchecked`: `value` is read and written under `lock`.
+    private let lock = NSLock()
+    private var value: String?
+    public init(_ password: String) { value = password }
+
+    func take() -> String? {
+        lock.withLock {
+            defer { value = nil }
+            return value
+        }
+    }
+
+    public var isSpent: Bool { lock.withLock { value == nil } }
+    public var description: String { "password" }
+    public var debugDescription: String { description }
+    /// `dump` and a failed test's message read the mirror and not the description.
+    public var customMirror: Mirror { Mirror(self, children: []) }
+}
+
 /// What a sign-in offers. Its descriptions say nothing of the secret.
 public enum SSHCredential: Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    case key(SSHKey)
-    case password(String)
+    /// The phone's key, read from the Keychain when it is needed and not on the main thread. It
+    /// can't be read before the phone's first unlock. An `SSHFailure` it throws is what the
+    /// connection ends with; any other error is tried again.
+    case key(@Sendable () throws -> SSHKey)
+    case password(OneTimePassword)
 
     public var description: String {
         switch self {
@@ -48,6 +70,5 @@ public enum SSHCredential: Sendable, CustomStringConvertible, CustomDebugStringC
     }
 
     public var debugDescription: String { description }
-    /// `dump` and a failed test's message read the mirror and not the description.
     public var customMirror: Mirror { Mirror(self, children: []) }
 }

@@ -18,9 +18,17 @@ final class MemoryStore: SSHStore, @unchecked Sendable {
     func write(_ d: Data) throws { try lock.withLock { if locked { throw Locked() }; data = d } }
 }
 
+extension SSHCredential {
+    static func key(_ k: SSHKey) -> SSHCredential { .key { k } }
+    static func password(_ p: String) -> SSHCredential { .password(OneTimePassword(p)) }
+}
+
 extension SSHMemory {
-    /// Trusts `key` at a port of this Mac.
-    func trust(_ key: HostKey, port: Int) { try! trust(key, host: "127.0.0.1", port: port) }
+    /// Trusts `key` at a port of this Mac, and knows where Rex's socket is there.
+    func trust(_ key: HostKey, port: Int, user: String = TestSSHServer.user, socket: String = TestSSHServer.path) {
+        try! trust(key, host: "127.0.0.1", port: port)
+        try! found(SSHPlace(host: "127.0.0.1", port: port, user: user), socket: socket)
+    }
 }
 
 /// An SSH server, a phone's key it takes, and the trust in its host key.
@@ -39,14 +47,14 @@ struct Rig {
     }
 
     func place(port: Int? = nil) -> SSHPlace {
-        SSHPlace(host: "127.0.0.1", port: port ?? self.port, user: TestSSHServer.user, socketPath: TestSSHServer.path)
+        SSHPlace(host: "127.0.0.1", port: port ?? self.port, user: TestSSHServer.user)
     }
 
     /// What the next launch of the app remembers.
     func launchedAgain() -> SSHMemory { SSHMemory(store: store) }
 
     @MainActor func transport(_ key: SSHKey? = nil, port: Int? = nil, memory: SSHMemory? = nil) -> SSHTransport {
-        SSHTransport(place: place(port: port), key: key ?? SSHKey(self.key), memory: memory ?? self.memory)
+        SSHTransport(place: place(port: port), key: { [key = key ?? SSHKey(self.key)] in key }, memory: memory ?? self.memory)
     }
 
     func link(_ credential: SSHCredential? = nil, port: Int? = nil) -> SSHLink {

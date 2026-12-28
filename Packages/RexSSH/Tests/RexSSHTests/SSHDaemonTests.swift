@@ -11,7 +11,6 @@ import XCTest
 final class SSHDaemonTests: XCTestCase {
     private var dir = ""
     private var port = 0
-    private let memory = SSHMemory(store: nil)
     private let key = P256.Signing.PrivateKey()
     private var relays: [any Channel] = []
     private var data: FakeDataServer!
@@ -24,7 +23,6 @@ final class SSHDaemonTests: XCTestCase {
         }
         (dir, port) = (d, p)
         try allow(SSHKey(key))
-        memory.trust(try hostKey(), port: port)
         rex = try FakeRexServer()
         data = try FakeDataServer()
         let address = try await rex.start(), dataPort = await data.start()
@@ -58,12 +56,17 @@ final class SSHDaemonTests: XCTestCase {
             .bind(unixDomainSocketPath: path, cleanupExistingSocketFile: true).get())
     }
 
-    private func place(_ socket: String) -> SSHPlace {
-        SSHPlace(host: "127.0.0.1", port: port, user: NSUserName(), socketPath: dir + "/" + socket)
+    private var place: SSHPlace { SSHPlace(host: "127.0.0.1", port: port, user: NSUserName()) }
+
+    /// Knows the computer and where its socket is, and nothing of a sign-in.
+    private func memory(_ socket: String, trusts key: HostKey? = nil) throws -> SSHMemory {
+        let memory = SSHMemory(store: nil)
+        memory.trust(try key ?? hostKey(), port: port, user: place.user, socket: dir + "/" + socket)
+        return memory
     }
 
-    private func socket(_ name: String, key: SSHKey? = nil) -> SSHDataSocket {
-        let link = SSHLink(place: place(name), credential: .key(key ?? SSHKey(self.key)), memory: memory)
+    private func socket(_ name: String, key: SSHKey? = nil, trusts host: HostKey? = nil) throws -> SSHDataSocket {
+        let link = SSHLink(place: place, credential: .key(key ?? SSHKey(self.key)), memory: try memory(name, trusts: host))
         let s = SSHWebSocket(link: link, path: "api/data", subprotocol: "rex.data.bytes.v1", ownsLink: true)
         s.resume()
         return SSHDataSocket(s)
@@ -71,7 +74,7 @@ final class SSHDaemonTests: XCTestCase {
 
     func testRexIsReachedAndReachedAgain() async throws {
         rex.reply("session.list", ["note": "one"])
-        let transport = SSHTransport(place: place("rex.sock"), key: SSHKey(key), memory: memory)
+        let transport = SSHTransport(place: place, key: { [key] in SSHKey(key) }, memory: try memory("rex.sock"))
         let control = RexControl(address: "ssh://test", client: ClientInfo(name: "test", version: "0", label: "test"), transport: transport)
         try await control.connect()
         let answer = try await control.call("session.list")
@@ -87,14 +90,14 @@ final class SSHDaemonTests: XCTestCase {
     func testEveryKindOfKeyASignInCanUse() async throws {
         for key in [SSHKey(P256.Signing.PrivateKey()), SSHKey(P384.Signing.PrivateKey()), SSHKey(Curve25519.Signing.PrivateKey())] {
             try allow(key)
-            let s = socket("data.sock", key: key)
+            let s = try socket("data.sock", key: key)
             try await within(10) { try await s.ping() }
             s.abort()
         }
     }
 
     func testAKeyThatIsNotAllowedIsRefused() async throws {
-        let s = socket("data.sock", key: SSHKey(P256.Signing.PrivateKey()))
+        let s = try socket("data.sock", key: SSHKey(P256.Signing.PrivateKey()))
         let error = await failure { try await s.ping() }
         XCTAssertEqual(error as? SSHFailure, .signInRefused)
     }
@@ -102,24 +105,26 @@ final class SSHDaemonTests: XCTestCase {
     /// A socket that isn't there and one `sshd` doesn't lead to: SSH says the same of both.
     func testAnAbsentAndAForbiddenSocketAreRefused() async throws {
         for name in ["absent.sock", "other.sock"] {
-            let s = socket(name)
+            let s = try socket(name)
             let error = await failure { try await s.ping() }
             XCTAssertEqual(error as? SSHFailure, .socketRefused, name)
         }
     }
 
     func testTheHostKeyIsTheOneOnDisk() async throws {
-        let shown = try await SSHTransport.hostKey(host: "127.0.0.1", port: port, within: 10)
-        XCTAssertEqual(shown, try hostKey())
-        memory.trust(HostKey(blob: Data("another".utf8)), port: port)
-        let s = socket("data.sock")
+        let shown = try hostKey(), key = SSHKey(key), place = place
+        let first = await failure {
+            _ = try await SSHSession.open(place, .key(key), memory: SSHMemory(store: nil), within: 10)
+        }
+        XCTAssertEqual(first as? SSHFailure, .hostKeyUnknown(shown))
+        let s = try socket("data.sock", trusts: HostKey(blob: Data("another".utf8)))
         let error = await failure { try await s.ping() }
         XCTAssertEqual(error as? SSHFailure, .hostKeyChanged(shown))
     }
 
     func testAbortLeavesTheStreamAndCloseEndsIt() async throws {
         for (close, end) in [(false, FakeDataServer.End.vanished), (true, .closed(1000))] {
-            let s = socket("data.sock")
+            let s = try socket("data.sock")
             try await within(10) { try await s.ping() }
             let before = data.ends.count
             if close { s.close() } else { s.abort() }
@@ -130,7 +135,7 @@ final class SSHDaemonTests: XCTestCase {
 
     /// 64 MB each way at once, with new keys every megabyte.
     func testTrafficThroughNewKeysArrivesWhole() async throws {
-        let s = socket("data.sock")
+        let s = try socket("data.sock")
         let total = 64 << 20, chunk = 65_536
         try await within(120) {
             async let up: Void = {

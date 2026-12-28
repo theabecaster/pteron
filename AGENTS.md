@@ -44,7 +44,8 @@ stays fixed: App Store Connect and the APNs topic depend on it.
 - `Packages/RexSSH`: Rex over SSH (docs/architecture.md, SSH): `SSHTransport`, the `RexTransport` whose
   sockets are channels of one `SSHLink` (`SSHWebSocket`), the host key check, the sign-in and
   `SSHFailure`. A package of its own, so RexKit stays Foundation only. Its tests run an SSH
-  server in the process; `scripts/ssh-check.sh` runs some of them against a real `sshd`.
+  server in the process; `scripts/ssh-check.sh` and `scripts/ssh-linux-check.sh` run some of them
+  against a real `sshd`, on macOS and in a Linux container.
 - `Packages/NIOSSH`: the SSH library, a copy of swift-nio-ssh with our patches (`PATCHES.md` there).
   Only RexSSH imports it. Never edit it by hand without its patch: `scripts/check-nio-ssh.sh`
   compares it with upstream, and a weekly job reports upstream's news.
@@ -70,6 +71,7 @@ stays fixed: App Store Connect and the APNs topic depend on it.
 - `Pteron/State`: `AppModel` (what the app knows), `WindowModel` (what one window shows;
   docs/architecture.md, Windows), one `ServerConnection` per server, `Prefs`, `AgentNotifier`,
   `TerminalFonts` (the panes' font; docs/architecture.md), `PushRegistrar`,
+  `SSHAccess` (this phone's key and what it remembers of computers over SSH; docs/architecture.md, SSH),
   `ComputerReadings` (Keep Awake and whether a computer is busy, as its Beacon says;
   docs/notifications.md, The computer itself), `Posture.swift` (arrangement, sidebar state), `ConnectionProblem`, `NetworkWatch`,
   `WindowsSetup` (installing Beacon on Windows: which installer a computer takes, the bootstrap's

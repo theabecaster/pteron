@@ -32,8 +32,10 @@ public final class SSHMemory: @unchecked Sendable {
         struct Account: Codable {
             var refused: Bool?
             var unanswered: Int?
+            /// Where Rex's socket was.
+            var socket: String?
             static let new = Account()
-            var isNew: Bool { refused == nil && unanswered == nil }
+            var isNew: Bool { refused == nil && unanswered == nil && socket == nil }
         }
         var hosts: [String: Host] = [:]
         var accounts: [String: Account] = [:]
@@ -64,6 +66,17 @@ public final class SSHMemory: @unchecked Sendable {
         try change { $0.hosts[Self.key(host, port)] = Known.Host(trusted: key.blob) }
     }
 
+    /// The key that was trusted before the computer showed another one, for the person to compare.
+    public func trustedKey(host: String, port: Int) -> HostKey? {
+        (try? read { $0.hosts[Self.key(host, port)]?.trusted }).flatMap { $0 }.map(HostKey.init)
+    }
+
+    /// The other key the computer there showed, which nobody trusts yet.
+    public func shownKey(host: String, port: Int) -> HostKey? {
+        guard case .changed(let key)? = try? pin(host: host, port: port) else { return nil }
+        return key
+    }
+
     /// The computer there showed `key` and not the trusted one: `pin` is `.changed(key)` from now on.
     func keyChanged(host: String, port: Int, to key: HostKey) throws {
         try change { $0.hosts[Self.key(host, port), default: Known.Host()].shown = key.blob }
@@ -82,14 +95,27 @@ public final class SSHMemory: @unchecked Sendable {
 
     /// How an offer of the phone's key ended. A success forgets what was before it.
     func offered(_ place: SSHPlace, _ answer: Answer) throws {
-        try change { known in
-            var a = known.accounts[Self.key(place)] ?? .new
+        try change(place) { a in
             switch answer {
             case .accepted: a.refused = nil; a.unanswered = nil
             case .refused: a.refused = true; a.unanswered = nil
             case .none: a.unanswered = (a.unanswered ?? 0) + 1
             }
-            known.accounts[Self.key(place)] = a.isNew ? nil : a
+        }
+    }
+
+    // MARK: Rex's socket
+
+    /// Where Rex's socket was the last time.
+    func socket(_ place: SSHPlace) -> String? { (try? read { $0.accounts[Self.key(place)]?.socket }).flatMap { $0 } }
+    func found(_ place: SSHPlace, socket: String) throws { try change(place) { $0.socket = socket } }
+
+    /// Forgets every computer that isn't among `places`: one that was removed, or never added.
+    public func keepOnly(_ places: [SSHPlace]) throws {
+        let hosts = Set(places.map { Self.key($0.host, $0.port) }), accounts = Set(places.map { Self.key($0) })
+        try change { known in
+            known.hosts = known.hosts.filter { hosts.contains($0.key) }
+            known.accounts = known.accounts.filter { accounts.contains($0.key) }
         }
     }
 
@@ -130,6 +156,14 @@ public final class SSHMemory: @unchecked Sendable {
         let all = data.flatMap { try? JSONDecoder().decode(Known.self, from: $0) } ?? Known()
         known = all
         return all
+    }
+
+    private func change(_ place: SSHPlace, _ body: (inout Known.Account) -> Void) throws {
+        try change { known in
+            var a = known.accounts[Self.key(place)] ?? .new
+            body(&a)
+            known.accounts[Self.key(place)] = a.isNew ? nil : a
+        }
     }
 
     /// What can't be written still holds for as long as the app runs.

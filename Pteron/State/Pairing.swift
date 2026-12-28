@@ -194,7 +194,8 @@ struct PairingProblem: Equatable {
         switch problem.kind {
         case .offPrivateNetwork, .hostNotFound, .notAnswering, .unknown, .tunnelDown: return true
         case .noInternet, .notAllowed, .insecure, .updateServer, .updateApp, .badAddress,
-             .signInRefused, .signInCut, .identityUnknown, .identityChanged, .sshTooOld, .rexNotRunning: return false
+             .signInRefused, .signInCut, .identityUnknown, .identityChanged, .sshTooOld,
+             .rexClosed, .rexStopped, .forwardingRefused, .rexNotRunning: return false
         }
     }
 
@@ -237,7 +238,8 @@ struct PairingProblem: Equatable {
             return PairingProblem(symbol: "lock.trianglebadge.exclamationmark", title: "Can't verify that computer",
                                   message: "The secure connection to that computer failed, so \(Brand.appName) stopped there.",
                                   detail: problem.detail, actions: [.tryAgain])
-        case .signInRefused, .signInCut, .identityUnknown, .identityChanged, .sshTooOld, .rexNotRunning:
+        case .signInRefused, .signInCut, .identityUnknown, .identityChanged, .sshTooOld,
+             .rexClosed, .rexStopped, .forwardingRefused, .rexNotRunning:
             let copy = OfflineCopy.of(problem.kind, server: "that computer", address: "")
             return PairingProblem(symbol: copy.symbol, title: copy.title, message: copy.message, actions: [.tryAgain])
         // A check of one address never finds `tunnelDown`.

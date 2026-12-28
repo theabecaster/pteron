@@ -181,8 +181,8 @@ public struct ReconnectPolicy: Sendable, Equatable {
             // A computer that hangs up at every sign-in may be saying no (`SSHMemory` counts them):
             // offered again and again, the key could lock the account.
             case .hostKeyUnknown, .hostKeyChanged, .signInRefused, .signInCut, .noCommonAlgorithm: return .final
-            // Rex may start later.
-            case .socketRefused, .protocolBroken, nil: return .answered
+            // Rex may start later, and `sshd`'s settings may change.
+            case .socketRefused, .rexClosed, .rexStopped, .forwardingRefused, .protocolBroken, nil: return .answered
             }
         default: return f.peerAnswered ? .answered : .silent
         }

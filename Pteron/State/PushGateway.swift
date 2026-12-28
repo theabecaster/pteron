@@ -466,11 +466,11 @@ struct KeychainCalls: Sendable {
         delete: { SecItemDelete($0 as CFDictionary) })
 }
 
-/// One Keychain item of the notifications feature. It stays on this device: it is readable once
-/// the phone has been unlocked after a restart (so a token rotation delivered in the background
-/// can still be sent on), it is in no backup that another phone can restore, and it never goes
-/// to iCloud Keychain. Every item the feature writes goes through here, so each has the same
-/// protection.
+/// One Keychain item of the app. It stays on this device: it is readable once the phone has been
+/// unlocked after a restart (so a token rotation delivered in the background can still be sent
+/// on, and a computer reached over SSH), it is in no backup that another phone can restore, and it
+/// never goes to iCloud Keychain. Every item the app writes goes through here, so each has the
+/// same protection.
 struct KeychainItem {
     let service: String
     let account: String

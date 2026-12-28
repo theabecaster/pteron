@@ -21,9 +21,15 @@ public enum SSHFailure: Error, Equatable, Sendable {
     case signInCut
     /// The two sides share no key exchange, cipher or host key type.
     case noCommonAlgorithm
-    /// The computer opened no channel to Rex's socket. SSH says the same whether the socket is not
-    /// there or `sshd` doesn't allow forwarding to it.
+    /// No way to Rex, and nothing says why: SSH says the same whether the socket is not there or
+    /// `sshd` doesn't allow forwarding to it, and the computer couldn't be asked (`RexFinder`).
     case socketRefused
+    /// Rex isn't open on this Mac.
+    case rexClosed
+    /// Rex's server isn't running on this computer with Linux.
+    case rexStopped
+    /// Rex runs there, but `sshd` doesn't lead to its socket.
+    case forwardingRefused
     /// The other side broke SSH's or WebSocket's rules, or is no SSH server.
     case protocolBroken(String)
 }
@@ -41,6 +47,9 @@ extension SSHFailure: CustomNSError, LocalizedError {
         case .signInCut: .signInCut
         case .noCommonAlgorithm: .noCommonAlgorithm
         case .socketRefused: .socketRefused
+        case .rexClosed: .rexClosed
+        case .rexStopped: .rexStopped
+        case .forwardingRefused: .forwardingRefused
         case .protocolBroken: .protocolBroken
         }
     }
@@ -54,6 +63,8 @@ extension SSHFailure: CustomNSError, LocalizedError {
         case .signInCut: "The connection ended during the sign-in."
         case .noCommonAlgorithm: "No common algorithm."
         case .socketRefused: "No channel to the socket."
+        case .rexClosed, .rexStopped: "Rex isn't running."
+        case .forwardingRefused: "Forwarding refused: AllowTcpForwarding, AllowStreamLocalForwarding or PermitOpen."
         case .protocolBroken(let what): "Protocol error: \(what)"
         }
     }
