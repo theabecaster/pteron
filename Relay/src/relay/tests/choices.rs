@@ -602,6 +602,28 @@ async fn a_push_loses_its_buttons_when_its_request_is_not_alone_any_more() {
     d.end().await;
 }
 
+/// A request that only its notification can answer is for a phone that gets its words. Any other is not
+/// even asked for at the gateway, which may take its time to say no.
+#[tokio::test]
+async fn a_phone_that_wants_no_words_does_not_keep_a_request_waiting() {
+    let d = Desk::new("qwen-private").await;
+    let slow = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    d.r.store().register(Device { push_version: 4, ..phone("a1b2c3d4", &format!("http://{}", slow.local_addr().unwrap())) }).unwrap();
+    d.allows(&["choices", "hooks"]).await;
+    let (s, choices) = (&d.r.servers[0], &d.r.agents.choices);
+    let ask = agents::asks::asked(agents::Agent::Qwen, "qwen-code", &shell("ls"), "/h").unwrap();
+    let (to, _told) = tokio::sync::mpsc::unbounded_channel();
+    let place = agents::choice::Place { server: s.key(), session: "session:1".into(), block: "block:1".into(), record: String::new() };
+    let id = choices.add(None, ask.choice.clone(), place.clone(), agents::choice::Tie::Working, 0, to).unwrap();
+    let tells = async || tokio::time::timeout(Duration::from_secs(2), d.r.tell_of(s, &place, &id, "qwen-code")).await;
+    d.r.store().set_private("a1b2c3d4", ALEX, true).unwrap();
+    assert_eq!(tells().await, Ok(false));
+    assert!(tokio::time::timeout(Duration::from_millis(100), slow.accept()).await.is_err(), "the gateway may take its time");
+    d.r.store().set_private("a1b2c3d4", ALEX, false).unwrap();
+    assert!(tells().await.is_err(), "the gateway is waited for");
+    d.end().await;
+}
+
 /// A question's push names the request for a phone that can answer it, and stays today's for
 /// every other phone and through an older gateway.
 #[tokio::test]
@@ -1037,6 +1059,12 @@ async fn qwen_codes_hook_waits_only_while_nobody_can_look() {
         let mut io = d.hook("qwen-code", &other).await;
         assert_eq!((said(&mut io).await, sent(&seen), d.open()), (None, 0, 0), "{other}");
     }
+    // Nor is a command, when no phone can get its notification.
+    d.r.store().set_private("a1b2c3d4", ALEX, true).unwrap();
+    let (mut io, began) = (d.hook("qwen-code", &input).await, Instant::now());
+    assert_eq!((said(&mut io).await, sent(&seen), d.open()), (None, 0, 0));
+    assert!(began.elapsed() < Duration::from_secs(1));
+    d.r.store().set_private("a1b2c3d4", ALEX, false).unwrap();
     let device = d.r.store().get("a1b2c3d4").unwrap().clone();
     let status = d.r.agents_status(&d.r.servers[0], &device).await;
     assert!(status["answers"].as_array().unwrap().contains(&json!("qwen-code")));

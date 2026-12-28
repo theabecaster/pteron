@@ -7,7 +7,7 @@
 //! ends. There it waits for a short time only, and only when nobody can be looking at the pane and
 //! a phone was told; whatever isn't known counts as somebody looking. The app in front counts too, so
 //! only the buttons of a notification that shows the request whole can answer it. So it is held only for
-//! a command. Everything else is let go at once.
+//! a command, and only when a phone can get that notification. Everything else is let go at once.
 
 use super::*;
 use crate::agents::asks::{asked, Asked};
@@ -355,6 +355,10 @@ impl Relay {
                 debug!("an agent's hook ends: no notification can answer it");
                 return None;
             }
+            if self.tellable().is_empty() {
+                debug!("an agent's hook ends: no phone can get its notification");
+                return None;
+            }
         }
         let until = began + hooks::patience(agent);
         let (s, place, record) = tokio::time::timeout_at(until.min(Instant::now() + LOOK), self.whose_hook(agent, &block, pid, &asked.session)).await.ok()??;
@@ -383,6 +387,13 @@ impl Relay {
         self.wait_with(&Held { s, agent, name: &record.name, asked: &asked, place: &place, id: &id, until }, visit, told).await;
         choices.ended(&id);
         Some(())
+    }
+
+    /// The phones that can get a notification which alone can answer a request: its text is the
+    /// request, so none that wants no words.
+    fn tellable(&self) -> Vec<Device> {
+        let store = self.store();
+        store.devices.iter().filter(|d| self.may_be_asked(d, true) && !store.is_private(&d.device_id, &d.owner)).cloned().collect()
     }
 
     /// Whose hook this is, and where. None also when its agent shows nothing while it runs and somebody
@@ -486,7 +497,8 @@ impl Relay {
     /// told. A gateway that knows no such push, a person at a desk elsewhere, or a phone that wants no
     /// words in its notifications means that none was.
     pub(super) async fn tell_of(self: &Arc<Self>, s: &Server, place: &Place, id: &str, name: &str) -> bool {
-        let Some(whole) = self.agents.choices.choice(id).and_then(|c| c.notice(&self.home())) else { return false };
+        let devices = self.tellable();
+        let Some(whole) = self.agents.choices.choice(id).and_then(|c| c.notice(&self.home())).filter(|_| !devices.is_empty()) else { return false };
         let block = BlockRef { server: s.st.lock().unwrap().name.clone(), session_id: place.session.clone(), block_id: place.block.clone() };
         let mut intent = PushIntent::new(PushCategory::Blocked, block);
         (intent.state, intent.record_id, intent.agent) = (Some("blocked".into()), Some(place.record.clone()), Some(name.into()));
@@ -495,7 +507,6 @@ impl Relay {
         m.wait = None;
         m.ask = Some(Ask { id: id.into(), whole: Some(whole), kind: None, needed: true });
         let on_server = app_clients(s).await.unwrap_or_default();
-        let devices: Vec<Device> = self.store().devices.iter().filter(|d| self.may_be_asked(d, true)).cloned().collect();
         let mut told = false;
         for d in devices {
             let t = now();
