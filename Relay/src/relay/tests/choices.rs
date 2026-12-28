@@ -197,6 +197,16 @@ impl Desk {
         Ok(reply["choices"].as_array().unwrap().clone())
     }
 
+    /// What a push of the agent `app` to `device` names.
+    async fn offered(&self, device: &Device, app: &str) -> Option<crate::push::Ask> {
+        let block = BlockRef { server: self.r.servers[0].st.lock().unwrap().name.clone(), session_id: "session:1".into(), block_id: "block:1".into() };
+        let mut i = PushIntent::new(PushCategory::Blocked, block);
+        (i.record_id, i.agent) = (Some(String::new()), Some(app.into()));
+        let mut m = PushMessage::compose(&i, &BlockContext::default());
+        self.r.offer(device, &i, &mut m).await;
+        m.ask
+    }
+
     async fn choices(&self) -> Vec<Value> {
         self.asked_for(grants::Which::Pane("session:1".into(), "block:1".into())).await.unwrap()
     }
@@ -535,6 +545,23 @@ async fn a_push_names_the_request_of_its_own_agent_only() {
     d.end().await;
 }
 
+/// Of two requests nobody could tell which one the buttons are for.
+#[tokio::test]
+async fn a_push_has_buttons_only_for_the_one_request_of_a_pane() {
+    let d = Desk::new("codex-two").await;
+    let service = d.codex();
+    service.asks(0, RUN, run("ls"));
+    d.reports("codex", "blocked");
+    d.allows(&["choices"]).await;
+    let device = Device { push_version: 4, ..d.r.store().get("a1b2c3d4").unwrap().clone() };
+    assert_eq!(d.offered(&device, "codex").await.unwrap().whole.as_deref(), Some("List files\nls\nIn /app"));
+    d.r.agents.choices.end_all();
+    service.asks(1, RUN, run("pwd"));
+    let ask = d.offered(&device, "codex").await.unwrap();
+    assert_eq!((d.open(), ask.whole, ask.kind), (2, None, Some("Wants to run a command. Open to read it.")));
+    d.end().await;
+}
+
 /// A question's push names the request for a phone that can answer it, and stays today's for
 /// every other phone and through an older gateway.
 #[tokio::test]
@@ -801,6 +828,11 @@ async fn a_hooks_request_is_only_for_a_phone_that_was_allowed_hooks() {
     assert!(!status["choices"].as_array().unwrap().contains(&json!("claude-code")) && status["hooks"] == json!({"claude-code": true}), "{status}");
     assert_eq!((d.choices().await, d.asked_for(grants::Which::One(id.clone())).await, d.open()), (vec![], Ok(vec![]), 1));
     assert_eq!(d.chooses(&id, 'a', YES).await, "not_allowed");
+    for (names, named) in [(vec!["choices", "hooks"], true), (vec!["choices"], false)] {
+        let grant = grants::Grant { allows: names.iter().map(|n| n.to_string()).collect(), ..d.r.store().get("a1b2c3d4").unwrap().grant.clone().unwrap() };
+        let device = Device { push_version: 4, grant: Some(grant), ..phone("a1b2c3d4", GATEWAY) };
+        assert_eq!(d.offered(&device, "claude-code").await.is_some_and(|a| a.id == id), named, "{names:?}");
+    }
     // Nobody has the name any more, though one still has `choices`.
     assert!(d.r.store().allow("b1b2c3d4", None).unwrap());
     d.allows(&["choices"]).await;

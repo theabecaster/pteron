@@ -2153,8 +2153,8 @@ know them answers 400, and the push goes once more as today's.
 (`~/.codex/app-server-control/app-server-control.sock`). When the pane's status says `blocked`, Beacon
 joins the thread that Rex's resume record names for the pane's process, if it is loaded, and is sent what
 is open in it. It stays only while something is, and leaves with `thread/unsubscribe`. The request to change
-files names no changes; Beacon takes them from the item it belongs to, and without that, or once the
-item was changed, the request is not whole. The prompt in the
+files names no changes; Beacon takes them from the item it belongs to, which the service sends before it, also
+to one that joins later. Without the item the request is not whole, and once the item is changed it is over. The prompt in the
 pane stays usable. The service says when a request is settled, whoever did it. So there is nothing in a new
 session's first turn, with full access or with `--no-daemon`: Rex knows no session then, or the service
 has no such thread. Codex's only no ends its turn, so that decision is called Deny and Stop. A question
@@ -2199,7 +2199,8 @@ holds the push. It looks again every 2 seconds, and lets go after 50 at most; th
 the usual push in the place of the first. In its `auto` mode, where a hook's yes doesn't count, and
 for its questions, it is never held.
 
-Tried with Codex 0.180.0, Claude Code 2.1.358 and Qwen Code 0.32.0 on Linux with Rex 1.0.1. Not tried with real
+Tried with Codex 0.180.0, Claude Code 2.1.358 and Qwen Code 0.32.0 on Linux with Rex 1.0.1. In those
+Claude Code's note named the hook's session in a new session, after `/clear` and after `--resume`. Not tried with real
 agents on macOS and Windows.
 
 ## Desk presence

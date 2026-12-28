@@ -414,7 +414,7 @@ struct Came {
     asked: i64,
 }
 
-/// Beacon in one thread of the service. The requests noted for it end with this.
+/// Beacon in one thread of the service, until it leaves (`leave`).
 struct Joined {
     service: Service,
     choices: Arc<Choices>,
@@ -429,12 +429,6 @@ struct Joined {
     /// Those that are noted, with our ids.
     open: Vec<(Came, String)>,
     items: Items,
-}
-
-impl Drop for Joined {
-    fn drop(&mut self) {
-        self.open.iter().for_each(|(_, id)| self.choices.ended(id));
-    }
 }
 
 /// Has what is open in the thread of `stand` noted in `choices`, if the service has it loaded, and
