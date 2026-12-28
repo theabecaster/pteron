@@ -80,7 +80,8 @@ struct PaneHostView: UIViewRepresentable {
         // Where the server moves tabs, a close may be another client's move (docs/terminal.md,
         // A tab that moves).
         stream.closesMayBeMoves = { [weak server] in server?.capabilities.paneSupport.has(.transferTab) == true }
-        let host = TerminalHost(stream: stream, sizing: p.sizing, fontSize: p.fontSize, theme: prefs.theme(for: scheme))
+        let host = TerminalHost(stream: stream, sizing: p.sizing, face: model?.fonts.face, waitsForFont: model?.fonts.waiting ?? false,
+                                fontSize: p.fontSize, theme: prefs.theme(for: scheme))
         host.keymap = server.keymap
         // Read when the pane checks its fit (`TerminalHost.checkFit`), never per frame.
         // Through the session the stream goes through now: a tab can move to another session.
@@ -195,7 +196,9 @@ struct PaneHostView: UIViewRepresentable {
         let p = prefs
         let theme = prefs.theme(for: scheme)
         if host.theme != theme { host.applyTheme(theme) }
-        host.setFontSize(p.fontSize)
+        host.setFont(face: model?.fonts.face, size: p.fontSize)
+        // After the font: the size asked for when the wait ends is the one that fits it.
+        host.waitsForFont = model?.fonts.waiting ?? false
         host.setSizing(p.sizing)
         host.setRestSize(restSize)
         host.setSheetCover(sheetCover)

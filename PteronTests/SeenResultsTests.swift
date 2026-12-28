@@ -64,7 +64,7 @@ import Testing
             for (block, r) in states { set(block, r.0, r.1) }
             server.phase = .online
             server.synced = true
-            for b in unread { server.statusesNotApplied("s1", b, failed: true) }
+            for b in unread { server.statusesNotApplied(b) }
             server.agentsWereRead()
         }
 
@@ -79,7 +79,7 @@ import Testing
         /// Connected again, with the status reads of these panes failing.
         func reconnect(unread: Set<String>) {
             server.control.onStateChange?(.connecting)
-            for b in unread { server.statusesNotApplied("s1", b, failed: true) }
+            for b in unread { server.statusesNotApplied(b) }
             server.phase = .online
             server.synced = true
             server.waking = false

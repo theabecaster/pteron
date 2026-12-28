@@ -24,3 +24,5 @@
 - When a Rex action asks a question, you can answer it on your phone too.
 - Panes from Rex plugins have an Actions key above the keyboard with everything they can do. Needs Rex 1.1.
 - Interrupt now stops Pi. Pi and Qwen Code show by their names, and New Task can start them.
+- Use your own fixed-width font in every pane: Settings, Appearance, Font.
+- The keyboard comes back when you return to Pteron after a sheet or an alert closed.

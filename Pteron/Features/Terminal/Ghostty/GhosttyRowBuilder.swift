@@ -761,12 +761,15 @@ final class GhosttyFrameBuilder {
         builder = GhosttyRowBuilder(atlas: atlas)
     }
 
-    var atlas: GhosttyGlyphAtlas {
-        get { builder.atlas }
-        set {
-            if newValue !== builder.atlas { forgetNeed() }
-            builder.atlas = newValue
-        }
+    /// The atlas the rows were built from, and are drawn with.
+    var atlas: GhosttyGlyphAtlas { builder.atlas }
+    private var nextAtlas: GhosttyGlyphAtlas?
+
+    /// Another atlas for every row (font or size changed), from the next rows built on. Until then
+    /// the rows held on screen keep the one their glyphs are in.
+    func setAtlas(_ atlas: GhosttyGlyphAtlas) {
+        nextAtlas = atlas
+        needsFull = true
     }
 
     deinit { forgetNeed() }
@@ -787,7 +790,7 @@ final class GhosttyFrameBuilder {
     /// The atlas generation the rows' glyph positions are good for.
     var atlasGeneration: Int { seenAtlasGeneration }
 
-    /// Forces every row to be rebuilt on the next update (theme or font changed).
+    /// Forces every row to be rebuilt on the next update (the theme changed).
     func invalidate() { needsFull = true }
 
     /// The last update saw the cursor move under the keyboard, and the next one decides whether it
@@ -803,6 +806,11 @@ final class GhosttyFrameBuilder {
         guard let iterator = core.rowIterator, let cells = core.rowCells else { return false }
         // A snapshot restored under a hold: nothing read yet, so the held rows stay as built.
         guard !core.renderStateBlank else { return false }
+        if needsFull, let next = nextAtlas {
+            nextAtlas = nil
+            if next !== builder.atlas { forgetNeed() }
+            builder.atlas = next
+        }
         rowsBuilt = 0
         rowsReused = 0
         // The atlas is ours for the whole build, so the lookups don't lock. Its worker thread

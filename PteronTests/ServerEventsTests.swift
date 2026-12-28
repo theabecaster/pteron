@@ -949,6 +949,272 @@ final class ServerEventsTests: XCTestCase {
         XCTAssertEqual(s.meta["block:1a"]?.title, "newer")
     }
 
+    private static let process = "\(terminal).process"
+    private static func idle(_ id: String) -> JSONObject { ["id": id, "app": "claude", "state": "idle"] }
+
+    /// Starts a read of block 1a with `begin` and has its agent report idle once the statuses were
+    /// asked for, while the program's answer is still held. The server has news of another record too.
+    private func idleDuringARead(_ rig: Rig, _ begin: () -> Void) async {
+        rig.setStatus("block:1a", [Self.working, Self.idle("other")])
+        rig.fake.forget()
+        rig.fake.delay(Self.process, seconds: 2)
+        begin()
+        let out = await eventually { self.statusReads(rig, "block:1a") == 1 && rig.fake.count(Self.process) >= 1 }
+        XCTAssertTrue(out, "the read has left")
+        rig.fake.send(session: "session:1", event: "block_event", [
+            "block_id": "block:1a", "name": "program_status_changed",
+            "payload": ["id": "claude", "record": Self.idle("claude")] as JSONObject])
+        let heard = await eventually { rig.server.currentMeta("block:1a")?.statuses["claude"]?.state == "idle" }
+        XCTAssertTrue(heard)
+        XCTAssertNil(rig.server.agentInFront("block:1a"), "heard before the program's answer")
+        rig.fake.delay(Self.process, seconds: 0)
+    }
+
+    /// The agent is known after `idleDuringARead`, from that one read, and a message to it is listed.
+    private func expectListed(_ rig: Rig) async {
+        let s = rig.server
+        let known = await eventually(seconds: 5) { s.agentInFront("block:1a") != nil }
+        XCTAssertTrue(known, snapshot(s))
+        XCTAssertEqual(s.currentMeta("block:1a")?.statuses.mapValues(\.state), ["claude": "idle", "other": "idle"],
+                       "the event's record, and the answer's other one")
+        var sent: [String] = []
+        deliver("fix it", rig, "block:1a") { sent.append($0) }
+        let listed = await eventually(seconds: 5) { !sent.isEmpty }
+        XCTAssertTrue(listed)
+        await quiet()
+        XCTAssertEqual(statusReads(rig, "block:1a"), 1, "nothing was read again")
+    }
+
+    /// A status event while a dropped event's read is out leaves the agent known.
+    func testAStatusDuringADroppedEventsReadLeavesTheAgentKnown() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        rig.fake.reply(Self.process, Self.claude)
+        await rig.connect()
+        await idleDuringARead(rig) { drop(rig, "block_event", session: "session:1", block: "block:1a", name: "program_status_changed") }
+        await expectListed(rig)
+    }
+
+    /// The same during a full read on a connection that was read before. No read failed, so a
+    /// return to the front reads nothing, and a later read of the pane counts like any other.
+    func testAStatusDuringAResyncLeavesTheAgentKnown() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        let s = rig.server
+        rig.fake.reply(Self.process, Self.claude)
+        await rig.connect()
+        await idleDuringARead(rig) { s.scheduleResync(after: 0) }
+        await rig.settle()
+        await expectListed(rig)
+        rig.fake.forget()
+        s.resume()
+        await quiet()
+        XCTAssertEqual(rig.fake.requests.map(\.method), [])
+
+        rig.setStatus("block:1a", [Self.idle("claude")])
+        drop(rig, "block_event", session: "session:1", block: "block:1a", name: "program_status_removed")
+        let gone = await eventually(seconds: 5) { s.currentMeta("block:1a")?.statuses.count == 1 && s.agentInFront("block:1a") != nil }
+        XCTAssertTrue(gone, snapshot(s))
+    }
+
+    /// Reports of an agent at work, one every 20 ms for `seconds`, as they come over the connection.
+    private func reportWork(_ rig: Rig, _ block: String, seconds: Double) async {
+        let end = Date().addingTimeInterval(seconds)
+        var n = 0
+        repeat {
+            n += 1
+            statusEvent(rig, block, session: "session:1", ["id": "claude", "app": "claude", "state": "working", "msg": "step \(n)"])
+            try? await Task.sleep(for: .milliseconds(20))
+        } while Date() < end
+    }
+
+    /// An agent at work reports all the time, also while its pane is read: one read makes it known,
+    /// for a dropped event, a full read and a new pane.
+    func testAPaneWhoseStatusChangesAllTheTimeIsReadOnce() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        let s = rig.server
+        rig.fake.reply(Self.process, Self.claude)
+        await rig.connect()
+        let reads: [(String, String, @MainActor () -> Void)] = [
+            ("a dropped event", "block:1a", { self.drop(rig, "block_event", session: "session:1", block: "block:1a", name: "program_status_changed") }),
+            ("a full read", "block:1a", { s.scheduleResync(after: 0) }),
+            ("a new pane", "block:1c", {
+                rig.setViewExtra("block:1c")
+                rig.fake.send(session: "session:1", event: "block_created", ["block_id": "block:1c"])
+            }),
+        ]
+        for (what, block, begin) in reads {
+            rig.setStatus(block, [Self.idle("claude")])
+            rig.fake.forget()
+            rig.fake.delay(Self.process, seconds: 2)
+            begin()
+            let out = await eventually { self.statusReads(rig, block) >= 1 && rig.fake.count(Self.process) >= 1 }
+            XCTAssertTrue(out, what)
+            rig.fake.delay(Self.process, seconds: 0)
+            await reportWork(rig, block, seconds: 0.5)
+            XCTAssertNil(s.agentInFront(block), "\(what): its answer is still held")
+            // No event from here: what the answer leaves is what is looked at.
+            let known = await eventually { s.agentInFront(block) != nil }
+            XCTAssertTrue(known, "\(what): \(snapshot(s))")
+            XCTAssertEqual(s.currentMeta(block)?.statuses.mapValues(\.state), ["claude": "working"], what)
+            await reportWork(rig, block, seconds: 1)
+            await quiet()
+            XCTAssertEqual(statusReads(rig, block), 1, what)
+        }
+    }
+
+    /// Live removals while a pane is read: the older answer brings none of them back. One that was
+    /// removed and set again stays as it was set, and what no event named is the answer's.
+    func testRecordsRemovedDuringAReadStayAway() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        let s = rig.server
+        rig.fake.reply(Self.process, Self.claude)
+        let all = ["a", "b", "c", "claude"]
+        rig.setStatus("block:1a", [Self.idle("a"), Self.idle("b"), Self.idle("c"), Self.working])
+        await rig.connect()
+        XCTAssertEqual(s.currentMeta("block:1a")?.statuses.keys.sorted(), all)
+        rig.setStatus("block:1a", all.map(Self.idle))
+        rig.fake.forget()
+        rig.fake.delay(Self.process, seconds: 2)
+        drop(rig, "block_event", session: "session:1", block: "block:1a", name: "program_status_changed")
+        let out = await eventually { self.statusReads(rig, "block:1a") == 1 && rig.fake.count(Self.process) == 1 }
+        XCTAssertTrue(out)
+        rig.fake.send(session: "session:1", event: "block_event", [
+            "block_id": "block:1a", "name": "program_status_removed", "payload": ["ids": ["a", "b"]] as JSONObject])
+        statusEvent(rig, "block:1a", session: "session:1", ["id": "b", "app": "claude", "state": "done"])
+        let heard = await eventually { s.currentMeta("block:1a")?.statuses.mapValues(\.state) == ["b": "done", "c": "idle", "claude": "working"] }
+        XCTAssertTrue(heard, "the removals came before the answer")
+        XCTAssertTrue(s.isReadingMeta("block:1a"))
+        let ended = await eventually { !s.isReadingMeta("block:1a") }
+        XCTAssertTrue(ended)
+        XCTAssertEqual(s.currentMeta("block:1a")?.statuses.mapValues(\.state), ["b": "done", "c": "idle", "claude": "idle"])
+        XCTAssertNotNil(s.agentInFront("block:1a"))
+        XCTAssertEqual(statusReads(rig, "block:1a"), 1)
+    }
+
+    /// Two reads of a pane are out and the newer one answers first: the older one changes nothing,
+    /// so a wait that ended meanwhile doesn't come back, and what is known stays known.
+    func testAnOlderReadThatAnswersLastChangesNothing() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        let s = rig.server, title = "\(Self.terminal).title"
+        rig.fake.reply(Self.process, Self.claude)
+        rig.setStatus("block:1a", [["id": "a", "app": "claude", "state": "blocked", "kind": "question"], Self.working])
+        await rig.connect()
+        XCTAssertEqual(s.currentMeta("block:1a")?.topStatus?.state, "blocked")
+        rig.fake.forget()
+        rig.fake.reply(title, ["title": "older"])
+        rig.fake.delay(Self.process, seconds: 3)
+        s.scheduleResync(after: 0)
+        let out = await eventually { self.statusReads(rig, "block:1a") == 1 && rig.fake.count(Self.process) == 4 && rig.fake.count(title) == 4 }
+        XCTAssertTrue(out)
+        rig.fake.delay(Self.process, seconds: 0)
+        rig.fake.reply(title, ["title": "newer"])
+        rig.setStatus("block:1a", [Self.idle("claude")])
+        statusEvent(rig, "block:1a", session: "session:1", Self.idle("claude"))
+        drop(rig, "block_event", session: "session:1", block: "block:1a", name: "program_status_removed")
+        let newer = await eventually { s.metaKnown("block:1a") && s.currentMeta("block:1a")?.title == "newer" }
+        XCTAssertTrue(newer, snapshot(s))
+        XCTAssertTrue(s.syncing, "the older read is still out")
+        XCTAssertEqual(s.currentMeta("block:1a")?.statuses.mapValues(\.state), ["claude": "idle"])
+        await rig.settle()
+        XCTAssertFalse(s.syncing)
+        XCTAssertEqual(s.currentMeta("block:1a")?.statuses.mapValues(\.state), ["claude": "idle"], "the wait that ended stays away")
+        XCTAssertEqual(s.currentMeta("block:1a")?.title, "newer")
+        XCTAssertNotNil(s.agentInFront("block:1a"), snapshot(s))
+        XCTAssertEqual(statusReads(rig, "block:1a"), 2)
+    }
+
+    /// The connection drops while a read is half answered: nothing of it is taken.
+    func testAReadOfALostConnectionChangesNothing() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        let s = rig.server
+        rig.fake.reply(Self.process, Self.claude)
+        await rig.connect()
+        rig.setStatus("block:1a", [Self.idle("claude")])
+        rig.fake.forget()
+        rig.fake.delay(Self.process, seconds: 5)
+        drop(rig, "block_event", session: "session:1", block: "block:1a", name: "program_status_changed")
+        let out = await eventually { self.statusReads(rig, "block:1a") == 1 && rig.fake.count(Self.process) == 1 }
+        XCTAssertTrue(out)
+        // Long enough for the status answer to be in.
+        try? await Task.sleep(for: .milliseconds(300))
+        rig.fake.delay("session.bootstrap", seconds: 2)
+        rig.fake.dropAll()
+        let ended = await eventually { !s.isReadingMeta("block:1a") }
+        XCTAssertTrue(ended)
+        XCTAssertEqual(s.currentMeta("block:1a")?.topStatus?.state, "working")
+        XCTAssertNil(s.knownMeta["block:1a"])
+    }
+
+    /// A new pane whose statuses couldn't be read, on a connection that stays up, is asked for them
+    /// once more, and only once.
+    func testANewPanesFailedStatusReadIsAskedOnceMore() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        let s = rig.server
+        rig.fake.reply(Self.process, Self.claude)
+        await rig.connect()
+        rig.fake.delay("\(Self.terminal).program_status", seconds: 0.5)
+        for (block, answers) in [("block:1c", true), ("block:1d", false)] {
+            rig.failStatus([block])
+            rig.setStatus(block, [Self.idle("claude"), Self.idle("other")])
+            rig.fake.forget()
+            rig.setViewExtra(block)
+            rig.fake.send(session: "session:1", event: "block_created", ["block_id": block])
+            let first = await eventually { self.statusReads(rig, block) == 1 }
+            XCTAssertTrue(first, block)
+            if answers { rig.failStatus([]) }
+            let second = await eventually { self.statusReads(rig, block) == 2 }
+            XCTAssertTrue(second, block)
+            // Events while it is out don't take it away, nor ask for more.
+            await reportWork(rig, block, seconds: 0.1)
+            try? await Task.sleep(for: .milliseconds(1500))
+            XCTAssertEqual(statusReads(rig, block), 2, block)
+            XCTAssertEqual(rig.fake.calls(Self.process).filter { $0.str("block_id") == block }.count, 1, block)
+            XCTAssertEqual(s.agentInFront(block) != nil, answers, "\(block) \(snapshot(s))")
+            if answers {
+                XCTAssertEqual(s.currentMeta(block)?.statuses.mapValues(\.state), ["claude": "working", "other": "idle"])
+            }
+        }
+    }
+
+    /// An agent that reports all the time while the phone connects again: the first read shows its
+    /// pane in the pickers, once, and never with the wait from before.
+    func testAPaneThatReportsAllTheTimeShowsAfterAReconnect() async throws {
+        let rig = try await Rig(revision: 18)
+        defer { rig.stop() }
+        let s = rig.server
+        rig.fake.reply(Self.process, Self.claude)
+        rig.setStatus("block:1a", [Self.working, ["id": "other", "app": "claude", "state": "blocked", "kind": "question"]])
+        rig.setStatus("block:1b", [])
+        await rig.connect()
+        XCTAssertEqual(SessionState.shown(s)?["session:1"]?.top, "blocked")
+
+        rig.setStatus("block:1a", [Self.idle("claude"), Self.idle("other")])
+        rig.fake.forget()
+        rig.fake.delay("\(Self.terminal).program_status", seconds: 0.5)
+        rig.fake.dropAll()
+        let out = await eventually { s.connectionSerial == 2 && self.statusReads(rig, "block:1a") >= 1 }
+        XCTAssertTrue(out, snapshot(s))
+        var shown: [String?] = []
+        let end = Date().addingTimeInterval(2.5)
+        while Date() < end {
+            await reportWork(rig, "block:1a", seconds: 0)
+            if let states = SessionState.shown(s) { shown.append(states["session:1"]?.top) }
+        }
+        await rig.settle()
+        XCTAssertFalse(shown.isEmpty, "the first read ended under the reports")
+        XCTAssertEqual(Set(shown), ["working"], "from the first moment on")
+        XCTAssertTrue(s.unreadStates.isEmpty)
+        await quiet()
+        XCTAssertEqual(s.currentMeta("block:1a")?.statuses.mapValues(\.state), ["claude": "working", "other": "idle"])
+        XCTAssertEqual(statusReads(rig, "block:1a"), 1)
+    }
+
     /// From the moment the server says that a session's layout changed until it is read again,
     /// where its panes are isn't known (`NextAgent`). A change while it is read asks once more.
     func testAChangedLayoutIsUnknownUntilItIsRead() async throws {

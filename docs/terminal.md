@@ -942,6 +942,8 @@ Around that:
   terminal is first responder, as on a Mac, and takes it back when it comes free (pane switch,
   fold, a text field done, the app active again). Never from a text field, under a sheet, or
   after the key bar's hide key. Without a hardware keyboard a pane only keeps what it had.
+  What a cover took it gets back as the cover goes; if the app is not in front then (left as a
+  sheet closes), when it is in front again, however long that is.
 - The keymap's app commands are also menu shortcuts (`AppShortcutCommands`), so ⌘/ and the rest
   work with no terminal first responder (no tab open, keyboard put away). `AppDelegate`
   replaces the system's Settings item, whose ⌘, would open the Settings app before the keymap
@@ -1039,8 +1041,9 @@ and paths stay as typed. Only a tap on ✎ opens it.
     question for a sign-in. The statuses are those the events brought by then. This is the one call
     a sent message costs, only for one that passed so far, and nothing waits for it. In doubt, or
     without an answer, the message isn't listed.
-  - **A new pane** is read when its view arrives, whatever events came first, and its statuses once
-    more when an event came during that read (`loadNewMeta`): what isn't known isn't listed.
+  - **A new pane** is read when its view arrives, whatever events came first: what isn't known
+    isn't listed. A status read of it that failed is asked once more (`loadNewMeta`). An event during a read of a pane leaves its statuses known: its own records are
+    the event's, the others the answer's (`applyMeta`).
 - **A reply from a finished agent's notification** that isn't known to be sent is a draft here, behind one
   that is there already, and ✎ shows it as any draft. A tap on the notification that says so opens the
   pane with Compose. One that may have arrived has a line over it that says so ([notifications.md](notifications.md), Replying from a notification).

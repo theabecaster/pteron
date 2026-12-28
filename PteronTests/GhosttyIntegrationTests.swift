@@ -293,7 +293,8 @@ final class GhosttyIntegrationTests: XCTestCase {
     private func wait(_ seconds: TimeInterval) {
         let done = expectation(description: "waited")
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { done.fulfill() }
-        wait(for: [done], timeout: seconds + 5)
+        // Only a pause, not a check: a loaded runner can hold the main thread for many seconds.
+        wait(for: [done], timeout: seconds + 60)
     }
 
     private func makeWindow() -> UIWindow {
@@ -361,9 +362,12 @@ final class GhosttyIntegrationTests: XCTestCase {
     /// A pane that had the keyboard and a selection keeps the selection through the move; the
     /// cursor is hollow while it is off screen and solid again once the host gives the keyboard back.
     func testAWindowOnADisplayOfAnotherScaleDrawsAtItsPixels() {
+        guard case .ready(let menlo) = TerminalFace.find(FontChoice(family: "Menlo", regular: "Menlo-Regular")) else {
+            return XCTFail("no Menlo")
+        }
         let window = makeWindow()
         defer { window.isHidden = true }
-        let view = GhosttyTerminalView(frame: CGRect(x: 0, y: 0, width: 300, height: 200), fontSize: 12)
+        let view = GhosttyTerminalView(frame: CGRect(x: 0, y: 0, width: 300, height: 200), face: menlo, fontSize: 12)
         window.addSubview(view)
         view.layoutIfNeeded()
         let before = view.displayScale, after: CGFloat = before == 2 ? 3 : 2
@@ -371,12 +375,13 @@ final class GhosttyIntegrationTests: XCTestCase {
         window.traitOverrides.displayScale = after
         wait(0.2)
         XCTAssertEqual(view.displayScale, after)
-        XCTAssertTrue(view.atlas === GhosttyGlyphAtlas.shared(pointSize: 12, scale: after), "glyphs of the new scale")
+        XCTAssertTrue(view.atlas === GhosttyGlyphAtlas.shared(face: menlo, pointSize: 12, scale: after), "the font's glyphs of the new scale")
         XCTAssertEqual(view.metalView.metalLayer.contentsScale, after)
         XCTAssertEqual(view.metalLayerDrawableSize, CGSize(width: 300 * after, height: 200 * after))
         window.traitOverrides.displayScale = before
         wait(0.2)
         XCTAssertEqual(view.displayScale, before)
+        XCTAssertTrue(view.atlas === GhosttyGlyphAtlas.shared(face: menlo, pointSize: 12, scale: before), "and of the first one again")
         XCTAssertEqual(view.metalLayerDrawableSize, CGSize(width: 300 * before, height: 200 * before))
     }
 
