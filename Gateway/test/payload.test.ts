@@ -473,19 +473,17 @@ describe("a request for a root command", () => {
     expect(sent()).toEqual(written("A computer asks for root", server));
   });
 
-  it("is never kept past 90 seconds of the gateway's clock, whatever the helper's says", async () => {
-    for (const [asked, kept] of [[150, 90], [91, 90], [90, 90], [30, 30], [-60, -60]] as const) {
+  it("is kept for 90 seconds of the gateway's clock, whatever the helper's says", async () => {
+    for (const asked of [-T0, -86_400, -300, -61, -60, 30, 90, 151, 3600, 86_400]) {
       expect((await gw.push(device.push_secret, { ...ROOT, expiration: T0 + asked })).status, String(asked)).toBe(200);
-      expect(gw.calls.at(-1)?.headers["apns-expiration"]).toBe(String(T0 + kept));
+      expect(gw.calls.at(-1)?.headers["apns-expiration"], String(asked)).toBe(String(T0 + 90));
     }
   });
 
   it.each([
-    ["an expiration a minute and a second too late", { ...ROOT, expiration: T0 + 151 }],
-    ["the hour that other pushes may have", { ...ROOT, expiration: T0 + 3600 }],
-    ["an expiration more than a minute ago", { ...ROOT, expiration: T0 - 61 }],
     ["no expiration", { ...ROOT, expiration: undefined }],
     ["an expiration that is a string", { ...ROOT, expiration: String(T0 + 90) }],
+    ["an expiration that is no whole number", { ...ROOT, expiration: T0 + 0.5 }],
     ["the low priority", { ...ROOT, priority: 5 }],
     ["another push type", { ...ROOT, push_type: "background" }],
     ["a collapse id", { ...ROOT, collapse_id: "root" }],

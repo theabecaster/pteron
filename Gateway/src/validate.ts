@@ -277,8 +277,9 @@ export function rootNotification(server: string, isPrivate: boolean): Parsed<str
 
 /**
  * Checks a push that says that a computer asks to run a command as root, and writes the
- * notification itself: the helper is not trusted with a word of it. It names the category, the
- * server and when it ends, and, with `private`, that the computer's name stays out of the text.
+ * notification itself: the helper is not trusted with a word of it. It names the category and the
+ * server and, with `private`, that the computer's name stays out of the text. When it ends is the
+ * gateway's to say.
  * Every other field is refused, also one that other pushes may have beside their payload: this
  * push is never held at a desk, never at the low priority and never kept for longer. A newer
  * one takes the place of the last of the same server, which leads to nothing any more.
@@ -306,20 +307,11 @@ async function parseRootRequest(
   if (body.push_type !== undefined && body.push_type !== "alert") return invalid('push_type must be "alert".');
   if (body.priority !== undefined && body.priority !== 10) return invalid("priority must be 10 for this payload.aps.category.");
   if (body.private !== undefined && typeof body.private !== "boolean") return invalid("private must be true or false.");
-  // Without one Apple would keep the push for days.
-  const at = body.expiration;
-  if (
-    typeof at !== "number" ||
-    !Number.isSafeInteger(at) ||
-    at < now - CLOCK_DIFFERENCE_SECONDS ||
-    at > now + ROOT_KEEP_SECONDS + CLOCK_DIFFERENCE_SECONDS
-  ) {
-    return invalid(`expiration must be a unix time in seconds, from now to ${ROOT_KEEP_SECONDS} seconds from now.`);
-  }
+  if (!Number.isSafeInteger(body.expiration)) return invalid("expiration must be a unix time in seconds.");
   const notification = rootNotification(server, body.private === true);
   if (!notification.ok) return notification;
-  // The helper's clock may be ahead by up to a minute, which must not lengthen this.
-  const expiration = Math.min(at, now + ROOT_KEEP_SECONDS);
+  // Never the helper's time: its clock may be wrong, and the push is sent the moment a command waits.
+  const expiration = now + ROOT_KEEP_SECONDS;
   // A hash, because an address can be longer than Apple's limit for the id.
   const collapseId = `root-${(await sha256Hex(server)).slice(0, 32)}`;
   return { ok: true, value: { payload: notification.value, pushType: "alert", priority: 10, collapseId, expiration } };

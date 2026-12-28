@@ -18,7 +18,8 @@ pub const USER_AGENT: &str = concat!("rex-duo-helper/", env!("CARGO_PKG_VERSION"
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 /// How long APNs keeps a push for a phone that is off.
 const KEEP_SECONDS: i64 = 3600;
-/// How long it keeps one about a root command, which waits no longer than this.
+/// The same for a root command, which waits no longer than this. The gateway counts it by its own
+/// clock.
 const ROOT_KEEP_SECONDS: i64 = 90;
 
 #[derive(Clone, Debug, PartialEq)]

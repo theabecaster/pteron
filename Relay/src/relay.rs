@@ -4597,7 +4597,7 @@ mod tests {
             return Some("payload is larger than 4096 bytes".into());
         }
         if payload["aps"]["category"] == crate::push::ROOT_REQUEST {
-            return root_problem(body, payload, now);
+            return root_problem(body, payload);
         }
         let (aps, alert) = (&payload["aps"], &payload["aps"]["alert"]);
         if !aps.is_object() || !alert.is_object() || !alert["title"].is_string() || !alert["body"].is_string() {
@@ -4631,14 +4631,14 @@ mod tests {
     }
 
     /// `parseRootRequest` of validate.ts.
-    fn root_problem(body: &Value, payload: &Value, now: i64) -> Option<String> {
+    fn root_problem(body: &Value, payload: &Value) -> Option<String> {
         for (object, known) in [(body, &["payload", "push_type", "priority", "expiration", "private"][..]), (payload, &["aps", "server"]), (&payload["aps"], &["category"])] {
             if let Some(key) = object.as_object()?.keys().find(|k| !known.contains(&k.as_str())) {
                 return Some(format!("{key} does not go with a root request"));
             }
         }
         let server = payload.str("server").is_some_and(|s| (1..=512).contains(&s.chars().count()) && !s.chars().any(char::is_control));
-        let time = body.get("expiration").and_then(Value::as_i64).is_some_and(|at| (now - 60..=now + 90 + 60).contains(&at));
+        let time = body.get("expiration").and_then(Value::as_i64).is_some();
         let rest = body.get("push_type").is_none_or(|t| t == "alert") && body.get("priority").is_none_or(|p| p == 10) && body.get("private").is_none_or(Value::is_boolean);
         (!(server && time && rest)).then(|| "a value the gateway refuses".into())
     }

@@ -169,7 +169,7 @@ may have (`collapse_id`, `hold_if_desk`, any text or level):
 | Field | Holds |
 |---|---|
 | `payload` | `{"aps": {"category": "ROOT_REQUEST"}, "server"}` and nothing else; `server` as above, without control characters and lone surrogates (halves of a character) |
-| `expiration` | required: at most 90 seconds from now, with the same minute either side for the helper's clock. Apple is never told more than 90 seconds from the gateway's own time. |
+| `expiration` | required, a whole number, and not used: the gateway tells Apple 90 seconds from its own time, so a computer whose clock is wrong can ask as well. |
 | `private` | optional. `true` leaves the computer's name out of the words. |
 | `push_type`, `priority` | optional: `alert` and `10` |
 
