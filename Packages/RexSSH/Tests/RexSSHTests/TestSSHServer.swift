@@ -65,6 +65,23 @@ final class TestSSHServer: @unchecked Sendable {
     /// Commands are taken and never run.
     private var _holdsCommands = false
     var holdsCommands: Bool { get { lock.withLock { _holdsCommands } } set { lock.withLock { _holdsCommands = newValue } } }
+    /// Channels to a socket are asked for and get no answer, until this is false again.
+    private var _holdsChannels = false
+    private var _held: [EventLoopPromise<Void>] = []
+    var holdsChannels: Bool {
+        get { lock.withLock { _holdsChannels } }
+        set {
+            let held = lock.withLock {
+                _holdsChannels = newValue
+                defer { if !newValue { _held = [] } }
+                return newValue ? [] : _held
+            }
+            for h in held { h.succeed(()) }
+        }
+    }
+    private var _socketsClosed = 0
+    /// Channels to a script that were open and are closed.
+    var socketsClosed: Int { lock.withLock { _socketsClosed } }
     private var _takesPasswords = true
     var takesPasswords: Bool { get { lock.withLock { _takesPasswords } } set { lock.withLock { _takesPasswords = newValue } } }
 
@@ -168,7 +185,14 @@ final class TestSSHServer: @unchecked Sendable {
         lock.withLock { _opened.append(path) }
         switch socket {
         case .script(let script, let then):
-            return child.setOption(.autoRead, value: false).flatMapThrowing {
+            child.closeFuture.whenComplete { _ in self.lock.withLock { self._socketsClosed += 1 } }
+            let go = child.eventLoop.makePromise(of: Void.self)
+            let held = lock.withLock {
+                if _holdsChannels { _held.append(go) }
+                return _holdsChannels
+            }
+            if !held { go.succeed(()) }
+            return go.futureResult.flatMap { child.setOption(.autoRead, value: false) }.flatMapThrowing {
                 try child.pipeline.syncOperations.addHandlers([SSHBytes(), Script(script, then: then)])
             }
         case .port(let port):

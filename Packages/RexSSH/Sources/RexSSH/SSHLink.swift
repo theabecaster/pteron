@@ -109,16 +109,25 @@ final class SSHLink: @unchecked Sendable {
 
     private func open(_ path: String, on parent: any Channel,
                       _ setUp: @escaping @Sendable (any Channel) throws -> Void) -> EventLoopFuture<any Channel> {
-        let made = parent.eventLoop.makePromise(of: (any Channel).self)
+        let made = loop.makePromise(of: (any Channel).self), answer = loop.makePromise(of: (any Channel).self)
+        let door = NIOLoopBound(Door(setUp), eventLoop: loop)
         do {
             try parent.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
                 .createChannel(made, channelType: .directStreamLocal(socketPath: path)) { child, _ in
-                    child.eventLoop.makeCompletedFuture { try child.pipeline.syncOperations.addHandler(Door(setUp)) }
+                    child.eventLoop.makeCompletedFuture { try child.pipeline.syncOperations.addHandler(door.value) }
                 }
         } catch {
             made.fail(error)
         }
-        return made.futureResult
+        let limit = loop.scheduleTask(in: Self.openTime) {
+            door.value.isShut = true
+            answer.fail(URLError(.timedOut))
+        }
+        made.futureResult.whenComplete {
+            limit.cancel()
+            answer.completeWith($0)
+        }
+        return answer.futureResult
     }
 
     private func findRex(on parent: any Channel) -> EventLoopFuture<RexFinder> {
@@ -130,6 +139,9 @@ final class SSHLink: @unchecked Sendable {
 
     /// A command's limit: the finder's own question to Rex takes up to 3 s.
     private static let commandTime = TimeAmount.seconds(8)
+
+    /// How long the computer may take to open a channel to a socket, or to say no.
+    private static let openTime = TimeAmount.seconds(8)
 
     /// Runs one of the app's scripts, once the sign-in is done.
     func run(_ command: SSHCommand) -> EventLoopFuture<[String]> {
@@ -328,13 +340,16 @@ final class SSHLink: @unchecked Sendable {
 }
 
 /// Alone on a new channel until the computer has opened it, and sets it up then. So one that the
-/// computer refuses says nothing to whom it was for, and another can take its place.
+/// computer refuses says nothing to whom it was for, and another can take its place. One that opens
+/// after its time was up is closed.
 private final class Door: ChannelInboundHandler, RemovableChannelHandler {
     typealias InboundIn = Any
     private let setUp: @Sendable (any Channel) throws -> Void
+    var isShut = false
     init(_ setUp: @escaping @Sendable (any Channel) throws -> Void) { self.setUp = setUp }
 
     func channelActive(context: ChannelHandlerContext) {
+        guard !isShut else { return context.close(promise: nil) }
         do { try setUp(context.channel) } catch { return context.close(promise: nil) }
         context.fireChannelActive()
         context.pipeline.syncOperations.removeHandler(context: context, promise: nil)

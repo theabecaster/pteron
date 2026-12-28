@@ -25,6 +25,14 @@ final class SSHLinkTests: XCTestCase {
         func channelActive(context: ChannelHandlerContext) { body() }
     }
 
+    private final class Calls: @unchecked Sendable {
+        // `@unchecked`: `n` is read and written under `lock`.
+        private let lock = NSLock()
+        private var n = 0
+        var count: Int { lock.withLock { n } }
+        func add() { lock.withLock { n += 1 } }
+    }
+
     func testTheKeySignsIn() async throws {
         let rig = try await Rig()
         defer { rig.server.stop() }
@@ -32,6 +40,37 @@ final class SSHLinkTests: XCTestCase {
         let error = await Self.outcome(rig.link())
         XCTAssertNil(error)
         XCTAssertEqual(rig.server.offers, [.init(user: TestSSHServer.user, secret: SSHKey(rig.key).publicLine)])
+    }
+
+    /// A computer that never answers for the socket: the attempt ends by itself, a channel that
+    /// opens after all is closed and used by nobody, and the link serves the next one.
+    func testASocketThatNeverOpensTimesOut() async throws {
+        let rig = try await Rig()
+        defer { rig.server.stop() }
+        rig.server.answer(with: .script { _ in nil })
+        rig.server.holdsChannels = true
+        let link = rig.link(), used = Calls()
+        let open: @Sendable () async -> (any Error)? = {
+            await failure(within: 12) {
+                try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in
+                    link.loop.execute {
+                        link.channel { _ in used.add(); c.resume() } failed: { c.resume(throwing: $0) }
+                        link.open()
+                    }
+                }
+            }
+        }
+        let error = await open()
+        XCTAssertEqual((error as? URLError)?.code, .timedOut)
+        XCTAssertEqual(rig.server.opened.count, 1)
+        rig.server.holdsChannels = false
+        await until { rig.server.socketsClosed == 1 }
+        XCTAssertEqual(used.count, 0)
+        let next = await open()
+        XCTAssertNil(next)
+        XCTAssertEqual(used.count, 1)
+        XCTAssertEqual(rig.server.accepted, 1)
+        link.close()
     }
 
     func testAPasswordSignsIn() async throws {
