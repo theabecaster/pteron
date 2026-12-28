@@ -64,7 +64,8 @@ enum Made {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum State {
-    /// It is being added.
+    /// It is being added, taken out or brought up to date: whichever was cut short, a phone that is
+    /// still allowed gets it back.
     Adding,
     There,
     /// `uninstall` took it out. A Beacon that starts again while a phone is still allowed puts it
@@ -127,8 +128,10 @@ impl Hooks<'_> {
         let mut left = vec![];
         for mut note in self.notes() {
             let Some(agent) = named(&note.agent) else { continue };
+            // One the person took out does not come back.
+            let keep = keep && (note.state != State::There || is_in(&note));
             if note.state != State::Away {
-                if let Err(why) = self.take_out(&note) {
+                if let Err(why) = self.move_out(agent, &note) {
                     left.push((agent, why));
                     continue;
                 }
@@ -159,8 +162,9 @@ impl Hooks<'_> {
                     continue;
                 }
             }
-            let done = if note.state == State::Away { Ok(()) } else { self.take_out(&note) };
-            if let Err(why) = done.and_then(|()| self.write(agent, None).map_err(|_| Why::Write)).and_then(|()| self.add_to(agent)) {
+            let done = if note.state == State::Away { Ok(()) } else { self.move_out(agent, &note) };
+            // The note of the old one stays until that of the new one takes its place.
+            if let Err(why) = done.and_then(|()| self.add_to(agent)) {
                 left.push((agent, why));
             }
         }
@@ -187,21 +191,34 @@ impl Hooks<'_> {
         json!({"hooks": [run]})
     }
 
+    /// Adds the entry. When that fails, the agent's note is what it was.
     fn add_to(&self, agent: Agent) -> Result<(), Why> {
         let root = super::session::root(agent, self.home).ok_or(Why::Place)?;
         let path = settings(self.home, &root.join("settings.json"))?;
         let entry = self.entry(agent);
         let before = read(&path)?;
         let (after, made) = added(before.as_ref().map(|f| f.text.as_str()), &entry).ok_or(Why::Form)?;
+        // It has to be read again to be taken out.
+        if after.len() as u64 > SETTINGS {
+            return Err(Why::Place);
+        }
+        let last = self.notes().into_iter().find(|n| n.agent == name(agent));
         let note = |state| Some(Note { agent: name(agent).into(), path: path.clone(), entry: entry.clone(), made, state });
         self.write(agent, note(State::Adding)).map_err(|_| Why::Write)?;
         if before.as_ref().is_none_or(|f| f.text != after) {
             if let Err(why) = replace(&path, before.as_ref(), Some(&after)) {
-                let _ = self.write(agent, None);
+                let _ = self.write(agent, last);
                 return Err(why);
             }
         }
         self.write(agent, note(State::There)).map_err(|_| Why::Write)
+    }
+
+    /// Takes the entry of `note` out, with the note saying so until the caller has written what
+    /// comes next. When that fails, the note is what it was.
+    fn move_out(&self, agent: Agent, note: &Note) -> Result<(), Why> {
+        self.write(agent, Some(Note { state: State::Adding, ..note.clone() })).map_err(|_| Why::Write)?;
+        self.take_out(note).inspect_err(|_| drop(self.write(agent, Some(note.clone()))))
     }
 
     fn take_out(&self, note: &Note) -> Result<(), Why> {
@@ -686,6 +703,70 @@ mod tests {
             assert_eq!(b.read().unwrap().matches("agent-event").count(), 1);
             b.with("/p/x", |h| h.settle(false));
             assert_eq!(b.read().unwrap(), "{}");
+        }
+    }
+
+    #[test]
+    fn one_the_person_took_out_stays_out_after_an_uninstall() {
+        let b = Box::new("hand");
+        let file = b.at("home/.claude/settings.json");
+        std::fs::write(&file, "{}").unwrap();
+        b.with("/p/x", |h| h.add());
+        std::fs::write(&file, "{}").unwrap();
+        // As Windows's installer does before each install.
+        assert_eq!(b.with("", |h| h.remove(true)), []);
+        assert_eq!(b.with("/p/x", |h| h.settle(true)), []);
+        assert_eq!(b.read().unwrap(), "{}");
+        // Uninstalled twice, it is still the uninstall that took it out.
+        b.with("/p/x", |h| h.add());
+        b.with("", |h| (h.remove(true), h.remove(true)));
+        b.with("/p/x", |h| h.settle(true));
+        assert!(b.read().unwrap().contains("agent-event"));
+    }
+
+    /// Beacon ends between taking an entry out and what comes next: the edit of the settings that
+    /// follows fails here, and the note is all that the next start has.
+    #[test]
+    fn an_entry_that_is_out_for_a_moment_is_still_known() {
+        let b = Box::new("between");
+        let file = b.at("home/.claude/settings.json");
+        std::fs::write(&file, "{}").unwrap();
+        b.with("/p/x", |h| h.add());
+        let note = b.with("/p/x", |h| h.notes()).remove(0);
+        // The program moved, or Beacon is being uninstalled.
+        b.with("/q/x", |h| h.move_out(Agent::Claude, &note)).unwrap();
+        assert_eq!(b.read().unwrap(), "{}");
+        assert_eq!(b.with("/q/x", |h| (h.settle(true), h.found())), (vec![], vec![(Agent::Claude, true)]));
+        assert!(b.read().unwrap().contains("/q/x"));
+
+        // The new entry can't be added: it is tried again at the next start.
+        let big = format!("{{\"a\":\"{}\"}}", "x".repeat(SETTINGS as usize - 300));
+        std::fs::write(&file, &big).unwrap();
+        b.with("/p/x", |h| h.add());
+        assert_eq!(b.with("/p/x", |h| h.found()), vec![(Agent::Claude, true)]);
+        assert_eq!(b.with(&format!("/{}/x", "q".repeat(300)), |h| h.settle(true)), [(Agent::Claude, Why::Place)]);
+        assert_eq!(b.read().unwrap(), big);
+        assert_eq!(b.with("/p/x", |h| (h.settle(true), h.found())), (vec![], vec![(Agent::Claude, true)]));
+        b.with("/p/x", |h| h.settle(false));
+        assert_eq!(b.read().unwrap(), big);
+        assert!(!b.at("state").join(NOTES).exists());
+    }
+
+    #[test]
+    fn what_was_added_can_always_be_taken_out() {
+        let b = Box::new("large");
+        let file = b.at("home/.claude/settings.json");
+        let of = |size: usize| format!("{{\"a\":\"{}\"}}", "x".repeat(size - 8));
+        std::fs::write(&file, of(100)).unwrap();
+        b.with("/p/x", |h| h.add());
+        let takes = b.read().unwrap().len() - 100;
+        b.with("/p/x", |h| h.settle(false));
+        for (size, fits) in [(SETTINGS as usize - takes, true), (SETTINGS as usize - takes + 1, false), (SETTINGS as usize, false)] {
+            std::fs::write(&file, of(size)).unwrap();
+            assert_eq!(b.with("/p/x", |h| h.add()), if fits { vec![] } else { vec![(Agent::Claude, Why::Place)] });
+            assert_eq!(b.read().unwrap().contains("agent-event"), fits);
+            assert_eq!(b.with("/p/x", |h| h.settle(false)), []);
+            assert_eq!(b.read().unwrap(), of(size));
         }
     }
 
