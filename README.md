@@ -66,7 +66,8 @@ Sharing). In Pteron, choose Settings → Computers → Add Computer → **Connec
 address and your user name, check the fingerprint, and sign in with your password once. Pteron
 adds a key for your iPhone to `~/.ssh/authorized_keys` there and doesn't keep the password. If the
 computer takes no passwords, Pteron shows the command that adds the key. After you remove the
-computer from Pteron, delete the line that ends in `Pteron` from that file.
+computer from Pteron, delete your iPhone's line from that file: it ends in `Pteron-` and eight
+characters, which Pteron names when it asks whether to remove the computer.
 
 Repeat step 4 for each computer. A computer that Rex already knows about shows up under
 **Not Added** in the sidebar, with an **Add** button.

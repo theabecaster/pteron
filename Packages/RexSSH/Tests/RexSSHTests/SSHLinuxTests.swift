@@ -46,6 +46,18 @@ final class SSHLinuxTests: XCTestCase {
             let after = await outcome()
             XCTAssertNil(after, shell)
             XCTAssertEqual(memory.socket(place), "/home/u\(shell)/run/rex.sock")
+
+            // An entry that keeps the key out of here counts as there, and stays the only one.
+            let entry = "from=\"192.0.2.1\" \(key.publicLine) mine\n"
+            let link = SSHLink(place: place, credential: .password(OneTimePassword(password)), memory: memory)
+            try await link.signIn(within: .seconds(20)).get()
+            _ = try await link.run(SSHCommand([#"cat >"$HOME/.ssh/authorized_keys""#], input: { _ in entry })).get()
+            link.close()
+            let restricted = try await open(.password(password))
+            let there = try await restricted.add(key)
+            XCTAssertTrue(there, shell)
+            restricted.close()
+            do { _ = try await open(.key(key)); XCTFail("signed in past the entry") } catch is SSHSession.Refused {}
         }
     }
 }

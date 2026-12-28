@@ -172,7 +172,7 @@ struct SSHAddTests {
     }
 
     @Test func aKeyThatCantBeWrittenOrIsNotTakenLeadsToItsCommand() async {
-        for (canWrite, reason) in [(false, SSHModel.KeyReason.notWritten), (true, .notAccepted)] {
+        for (canWrite, reason) in [(false, SSHModel.KeyReason.notWritten), (true, .refusedThere)] {
             let desk = Desk()
             desk.canWrite = canWrite
             desk.keyAnswers = [SSHSession.Refused(takesPasswords: true), SSHSession.Refused(takesPasswords: true)]
@@ -182,6 +182,11 @@ struct SSHAddTests {
             model.signIn(password: "x")
             await model.task?.value
             #expect(model.step == .key(reason))
+            // Refused again, a key that is there still is: the page doesn't go back to adding it.
+            desk.keyAnswers = [SSHSession.Refused(takesPasswords: true)]
+            model.tryAgain()
+            await model.task?.value
+            #expect(model.step == .key(canWrite ? .refusedThere : .notAccepted))
             #expect(desk.done.isEmpty)
         }
         let desk = Desk()
@@ -274,7 +279,12 @@ struct SSHAddTests {
         }
         #expect(OfflineCopy.of(.notAnswering, server: "studio", address: Self.place.url).message == "It may be asleep, or SSH is off there.")
         #expect(SSHCards.passwordNote("studio").contains("~/.ssh/authorized_keys") && SSHCards.passwordNote("studio").contains("doesn't keep the password"))
-        #expect(ServersPage.keyStays(on: "studio").contains("~/.ssh/authorized_keys"))
+        let there = SSHCards.keyNote(.refusedThere, name: "studio", user: "alex")
+        #expect(there.contains("has the key") && there.contains("look at its entry in ~/.ssh/authorized_keys") && !there.contains("adds"))
+        // The removal names this device's own line, and none when it has no key.
+        let stays = ServersPage.keyStays(on: "studio", lineEnd: "Pteron-0a1b2c3d")
+        #expect(stays.contains("~/.ssh/authorized_keys") && stays.contains("the line that ends in Pteron-0a1b2c3d "))
+        #expect(!ServersPage.keyStays(on: "studio", lineEnd: nil).contains("line"))
     }
 
     // MARK: In the app

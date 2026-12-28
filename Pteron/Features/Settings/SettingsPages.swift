@@ -53,7 +53,7 @@ struct ServersPage: View {
                presenting: removing) { config in
             Button("Remove", role: .destructive) { remove(config) }
             Button("Cancel", role: .cancel) {}
-        } message: { Text(Self.keyStays(on: $0.name)) }
+        } message: { Text(Self.keyStays(on: $0.name, lineEnd: try? model.ssh.key.read().lineEnd)) }
         // How each computer's Keep Awake stands is asked when the page opens or is back in front,
         // and when a computer or its Beacon is new.
         .onChange(of: looks, initial: true) { before, now in
@@ -162,8 +162,10 @@ struct ServersPage: View {
         model.rebuildServers()
     }
 
-    static func keyStays(on name: String) -> String {
-        "The key of this \(DeviceWord.current) stays on \(name). To take it away, delete the line that ends in \(Brand.appName) from ~/.ssh/authorized_keys there."
+    /// `lineEnd`: nil when this device has no key, or it can't be read now.
+    static func keyStays(on name: String, lineEnd: String?) -> String {
+        guard let lineEnd else { return "This \(DeviceWord.current) forgets how to sign in to \(name)." }
+        return "The key of this \(DeviceWord.current) stays on \(name). To take it away, delete the line that ends in \(lineEnd) from ~/.ssh/authorized_keys there."
     }
 
     static let keepAwakeTitle = "Keep Awake While Agents Work"

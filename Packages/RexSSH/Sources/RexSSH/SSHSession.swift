@@ -70,4 +70,6 @@ public final class SSHSession: Sendable {
 extension SSHKey {
     /// One command that adds this key to an account, for the person to run on the computer.
     public var command: String { KeyInstaller.command(publicLine) }
+    /// What its line in `authorized_keys` ends with.
+    public var lineEnd: String { KeyInstaller.comment(publicLine) }
 }

@@ -31,8 +31,10 @@ final class SSHModel {
         case noPasswords
         /// The key could not be written on the computer.
         case notWritten
-        /// The computer doesn't go by the key, though it may be there.
+        /// The computer refused the key, and may not have it.
         case notAccepted
+        /// It refused the key, which is in its file: another line would not help.
+        case refusedThere
     }
 
     enum Step: Equatable {
@@ -140,7 +142,7 @@ final class SSHModel {
             do {
                 try await model.steps.signIn(place)
             } catch is SSHSession.Refused {
-                return model.show(.key(.notAccepted))
+                return model.show(.key(.refusedThere))
             }
             try await model.finish(place)
         }
@@ -155,7 +157,7 @@ final class SSHModel {
     func tryAgain() {
         switch step {
         case .problem: connect()
-        case .key: connect(fromKey: true)
+        case .key(let reason): connect(from: reason)
         default: break
         }
     }
@@ -181,12 +183,14 @@ final class SSHModel {
 
     // MARK: Steps
 
-    private func connect(fromKey: Bool = false) {
+    /// `reason`: from the page with the key's command, which stays when the key is refused again.
+    private func connect(from reason: KeyReason? = nil) {
         run(.connecting) { model, place in
             do {
                 try await model.steps.signIn(place)
             } catch let no as SSHSession.Refused {
-                return model.show(fromKey ? .key(.notAccepted) : no.takesPasswords ? .password(refused: false) : .key(.noPasswords))
+                if let reason { return model.show(.key(reason == .refusedThere ? reason : .notAccepted)) }
+                return model.show(no.takesPasswords ? .password(refused: false) : .key(.noPasswords))
             }
             try await model.finish(place)
         }

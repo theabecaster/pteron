@@ -13,7 +13,18 @@ final class SSHScriptTests: XCTestCase {
     private var home = URL(fileURLWithPath: "/")
     private var file: URL { home.appending(path: ".ssh/authorized_keys") }
     private let line = SSHKey(P256.Signing.PrivateKey()).publicLine
-    private var added: String { "\(line) Pteron\n" }
+    private var added: String { "\(line) \(KeyInstaller.comment(line))\n" }
+    private var b64: Substring { line.split(separator: " ")[1] }
+    /// Lines that hold the key for sshd, and lines that only look so.
+    private var holds: [String] {
+        let tabs = line.replacingOccurrences(of: " ", with: "\t")
+        return ["\(line)", "\(line) my phone\n", "restrict,port-forwarding \(line)\nssh-rsa B\n", "ssh-rsa B\n \t\(tabs)\tmy phone\n",
+                "from=\"192.0.2.1\"\t\(line)\n", "command=\"echo \\\"a b\\\" # c\",no-pty   \(tabs)\r\n"]
+    }
+    private var looksSo: [String] {
+        ["#\(line) off\n", " \t# \(line) off\n", "\t#\(line)\n", "ssh-rsa \(b64)x\n", "ssh-rsa BBBB my \(b64) key\n", "ssh-rsa BBBB \(line)\n",
+         "command=\"x \(line) y\" ssh-rsa BBBB\n", "command=\"x\\\" \(line) \" ssh-rsa BBBB\n"]
+    }
 
     override func setUpWithError() throws {
         // The name has what a shell trips over.
@@ -82,9 +93,8 @@ final class SSHScriptTests: XCTestCase {
     }
 
     func testEveryOtherLineStaysAsItWasByteForByte() throws {
-        let b64 = line.split(separator: " ")[1]
         for old in ["ssh-ed25519 AAAA someone@desk\n", "no end", "# a comment \\n $(x) `y` 'z' \"q\" !\n\n\t \r\n", "\u{feff}ünï\n\n",
-                    "from=\"*.example\",command=\"echo \\\"hi\\\"\" ssh-rsa BBBB x", "#\(line) off\n", "ssh-rsa \(b64)x\n"] {
+                    "from=\"*.example\",command=\"echo \\\"hi\\\"\" ssh-rsa BBBB x"] + looksSo {
             for shell in Self.shells {
                 try write(old, mode: 0o640)
                 XCTAssertEqual(try run(KeyInstaller.add(line), by: shell), ["added"], "\(shell) \(old)")
@@ -95,7 +105,7 @@ final class SSHScriptTests: XCTestCase {
     }
 
     func testAKeyThatIsThereWithOptionsOrAnotherNameIsNotAddedAgain() throws {
-        for old in ["\(line)", "\(line) my phone\n", "restrict,port-forwarding \(line)\nssh-rsa B\n"] {
+        for old in holds {
             for shell in Self.shells {
                 try write(old)
                 XCTAssertEqual(try run(KeyInstaller.add(line), by: shell), ["present"], shell)
@@ -156,18 +166,47 @@ final class SSHScriptTests: XCTestCase {
         }
     }
 
-    /// The command the person runs by themselves does the same in their shell.
-    func testTheCommandForThePersonAddsTheLine() throws {
+    /// The command the person runs by themselves does the same in their shell, and opens a file
+    /// that was read-only.
+    func testTheCommandForThePersonAddsTheLineOnce() throws {
         for shell in Self.shells {
-            for old in [nil, "ssh-rsa B\n", "no end"] as [String?] {
+            for (old, mode) in [(nil, 0), ("ssh-rsa B\n", 0o600), ("no end", 0o644), ("ssh-rsa B\n", 0o400)] as [(String?, Int)] {
                 try? FileManager.default.removeItem(at: home.appending(path: ".ssh"))
-                if let old { try write(old) }
-                _ = try said(KeyInstaller.command(line), by: shell)
-                let lines = content()?.split(separator: "\n").map(String.init)
-                XCTAssertEqual(lines, (old.map { [$0.trimmingCharacters(in: .newlines)] } ?? []) + ["\(line) Pteron"], shell)
-                XCTAssertEqual(try mode(file), 0o600)
+                if let old { try write(old, mode: mode) }
+                for said in ["added", "already"] {
+                    XCTAssertTrue(try self.said(KeyInstaller.command(line), by: shell).contains(said), "\(shell) \(old ?? "") \(said)")
+                    XCTAssertEqual(content(), (old ?? "") + "\n" + added, shell)
+                    XCTAssertEqual(try self.mode(file), 0o600)
+                    XCTAssertEqual(try self.mode(file.deletingLastPathComponent()), 0o700)
+                }
             }
         }
+    }
+
+    /// A key that is there, restricted or not, never gets a second line, which would lift what the
+    /// first one restricts.
+    func testTheCommandForThePersonLeavesAKeyThatIsThere() throws {
+        for shell in Self.shells {
+            for old in holds {
+                try write(old, mode: 0o400)
+                XCTAssertTrue(try said(KeyInstaller.command(line), by: shell).contains("already"), "\(shell) \(old)")
+                XCTAssertEqual(content(), old, shell)
+                XCTAssertEqual(try mode(file), 0o600)
+            }
+            for old in looksSo {
+                try write(old)
+                _ = try said(KeyInstaller.command(line), by: shell)
+                XCTAssertEqual(content(), old + "\n" + added, shell)
+            }
+        }
+    }
+
+    func testTheLinesOfTwoDevicesEndDifferently() {
+        let other = SSHKey(P256.Signing.PrivateKey()), mine = KeyInstaller.comment(line)
+        XCTAssertNotNil(mine.wholeMatch(of: /Pteron-[0-9a-f]{8}/), mine)
+        XCTAssertEqual(KeyInstaller.comment(line), mine)
+        XCTAssertNotEqual(other.lineEnd, mine)
+        XCTAssertTrue(other.command.contains(other.lineEnd))
     }
 
     // MARK: Rex

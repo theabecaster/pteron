@@ -186,14 +186,16 @@ struct SSHCards: View {
     }
 
     static func keyNote(_ reason: SSHModel.KeyReason, name: String, user: String) -> String {
-        let why: String? = switch reason {
-        case .asked: nil
-        case .noPasswords: "\(Messages.capitalized(name)) doesn't take a password."
-        case .notWritten: "\(Brand.appName) couldn't add the key on \(name)."
-        case .notAccepted: "\(Messages.capitalized(name)) doesn't accept the key of this \(DeviceWord.current) yet."
+        let computer = Messages.capitalized(name), file = "~/.ssh/authorized_keys"
+        let add = "Run this on \(name), signed in as \(user). It adds the key of this \(DeviceWord.current) to \(file)."
+        return switch reason {
+        case .asked: add
+        case .noPasswords: "\(computer) doesn't take a password. \(add)"
+        case .notWritten: "\(Brand.appName) couldn't add the key on \(name). \(add)"
+        case .notAccepted: "\(computer) doesn't accept the key of this \(DeviceWord.current) yet. \(add) If it says that the key is there already, look at its entry in that file."
+        case .refusedThere: "\(computer) has the key of this \(DeviceWord.current) but doesn't accept it: look at its entry in \(file) there. "
+            + "This command, run as \(user), corrects the file's permissions."
         }
-        return [why, "Run this on \(name), signed in as \(user). It adds the key of this \(DeviceWord.current) to ~/.ssh/authorized_keys."]
-            .compactMap { $0 }.joined(separator: " ")
     }
 
     private func keyPage(_ reason: SSHModel.KeyReason) -> some View {

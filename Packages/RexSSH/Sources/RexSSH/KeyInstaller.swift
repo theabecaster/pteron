@@ -1,11 +1,26 @@
+import CryptoKit
 import Foundation
 
 /// Adds the phone's public key to the account's `~/.ssh/authorized_keys`. The file is only ever
 /// appended to, with one write of one line: a connection that is cut leaves it as it was or with
 /// the whole line. The key goes to the script's input and never into a command.
 enum KeyInstaller {
-    /// What a sign-in line ends with, for the person who looks at the file.
-    static let comment = "Pteron"
+    /// What the line of a key ends with, for the person who looks at the file: made from the public
+    /// key, so the lines of two devices don't look alike.
+    static func comment(_ line: String) -> String {
+        let blob = line.split(separator: " ").dropFirst().first.flatMap { Data(base64Encoded: String($0)) } ?? Data()
+        return "Pteron-" + SHA256.hash(data: blob).prefix(4).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// A line of the file that holds the key, read as sshd reads it (for `grep -E`): blanks, options
+    /// if there are any, blanks, the algorithm, blanks, the key. An option may hold blanks and `\"`
+    /// between quotes. A comment holds no key, whether it is the line or comes after another key.
+    static func pattern(_ line: String) -> String {
+        let quoted = #""([^"\]|[\]+[^\])*""#
+        let options = ##"([^[:blank:]"#\]|[\]+[^[:blank:]\]|\##(quoted))+"##
+        let key = line.replacingOccurrences(of: "+", with: "[+]").replacingOccurrences(of: " ", with: "[[:blank:]]+")
+        return "^[[:blank:]]*(\(options)[[:blank:]]+)?\(key)([[:space:]]|$)"
+    }
 
     enum Outcome: String {
         case added, present
@@ -17,15 +32,14 @@ enum KeyInstaller {
     static func add(_ line: String) -> SSHCommand {
         SSHCommand([
             // The whole line and the marker after it, or nothing was asked.
-            "IFS= read -r k", "IFS= read -r e", #"if [ "$e" = "$m" ]; then :; else end; fi"#,
+            "IFS= read -r k", "IFS= read -r r", "IFS= read -r e", #"if [ "$e" = "$m" ]; then :; else end; fi"#,
             #"no() { echo refused; end; }"#,
             #"if [ -z "$HOME" ]; then no; fi"#,
-            #"d="$HOME/.ssh""#, #"a="$d/authorized_keys""#, #"b=${k#* }"#, #"b=${b%% *}"#, "umask 077",
+            #"d="$HOME/.ssh""#, #"a="$d/authorized_keys""#, "umask 077",
             #"if [ -d "$d" ]; then :; else mkdir "$d" 2>/dev/null || no; fi"#,
             // A link to nothing: making its target is nobody's wish.
             #"if [ -L "$a" ] && [ -e "$a" ]; then :; elif [ -L "$a" ]; then no; fi"#,
-            // Whether a line that isn't a comment holds the key.
-            ##"has() { while IFS= read -r l || [ -n "$l" ]; do case $l in "#"*) ;; *" $b"|*" $b "*) return 0;; esac; done <"$a"; return 1; }"##,
+            #"has() { LC_ALL=C grep -Eq -e "$r" "$a" 2>/dev/null; }"#,
             "n=1",
             #"if [ -e "$a" ]; then n=0; if [ -f "$a" ] && [ -r "$a" ] && [ -w "$a" ]; then :; else no; fi; "# +
                 #"if has; then echo present; end; fi; fi"#,
@@ -35,12 +49,22 @@ enum KeyInstaller {
             #"printf %s "$k" 2>/dev/null >>"$a" || no"#,
             #"if [ $n = 1 ] && command -v restorecon >/dev/null 2>&1; then restorecon -R "$d" >/dev/null 2>&1; fi"#,
             #"if has; then echo added; else no; fi"#,
-        ], input: { "\(line) \(comment)\n\($0)\n" })
+        ], input: { "\(line) \(comment(line))\n\(pattern(line))\n\($0)\n" })
     }
 
-    /// The same for the person to run on the computer, in any of its shells. The empty line before
-    /// it ends a last line that has no end.
+    /// For the person to run on the computer, in any of its shells: one word in single quotes for
+    /// `/bin/sh`, as `SSHCommand`'s. They are the account's owner, so it also sets the modes sshd
+    /// wants, which opens a file that was read-only. The line is added only when the key isn't there:
+    /// a second one would undo what the first one restricts. The empty line before it ends a last
+    /// line that has no end.
     static func command(_ line: String) -> String {
-        #"mkdir -p ~/.ssh && chmod 700 ~/.ssh && printf '\n%s\n' '\#(line) \#(comment)' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"#
+        let found = pattern(line).replacingOccurrences(of: "\"", with: "\\\"")
+        let steps = ["cd ~", "umask 077", "mkdir -p .ssh", "chmod 700 .ssh", "f=.ssh/authorized_keys", "touch $f", "chmod 600 $f",
+                     #"if LC_ALL=C grep -Eq "\#(found)" $f; then echo "The key is there already. If it is refused, look at its line in ~/$f."; "# +
+                         #"else printf "\n%s\n" "\#(line) \#(comment(line))" >>$f && echo "The key was added."; fi"#]
+        let script = steps.joined(separator: " && ")
+        // Two backslashes are one to fish.
+        precondition(!script.contains(where: "'!\n\r".contains) && !script.contains(#"\\"#), "a command that a shell could read in another way")
+        return "/bin/sh -c '\(script)'"
     }
 }
