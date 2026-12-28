@@ -1019,7 +1019,7 @@ struct WindowScreen: View {
         case .goTo(let scope): openGoTo(scope, w)
         case .newSession, .toggleSidebar, .toggleAgents, .jumpToWaiting, .nextAgent, .fontBigger, .fontSmaller, .fontReset, .settings,
              .nextSession, .previousSession, .renameSession, .closeSession, .closeOtherTabs, .addComputer, .newTask,
-             .navigateBack, .navigateForward, .undoClose: break
+             .navigateBack, .navigateForward, .undoClose, .newWindow, .moveTabToNewWindow: break
         }
     }
 

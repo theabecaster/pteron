@@ -21,6 +21,26 @@ final class AppWindows {
     /// Whether the device can show several windows at all. Tests say so themselves.
     @ObservationIgnored var allowed: @MainActor () -> Bool = { UIApplication.shared.supportsMultipleScenes }
 
+    /// What the window asked for shows (`open`), until its root is there.
+    struct Ticket {
+        var id: Int
+        /// The tab that moves there; nil for New Window.
+        var tab: Selection?
+        weak var from: WindowModel?
+    }
+    @ObservationIgnored private(set) var ticket: Ticket?
+    /// How long a window asked for has to come.
+    @ObservationIgnored var ticketLife: Duration = .seconds(5)
+    /// Asks the system for a window beside `scene`. Tests put their own here.
+    @ObservationIgnored var activate: @MainActor (UIWindowScene?, @escaping @MainActor () -> Void) -> Void = { scene, failed in
+        let options = UIWindowScene.ActivationRequestOptions()
+        options.requestingScene = scene
+        let request = UISceneSessionActivationRequest(role: .windowApplication, options: options)
+        UIApplication.shared.activateSceneSession(for: request) { _ in
+            Task { @MainActor in failed() }
+        }
+    }
+
     /// The window in use: its tab, its palette and its sheets are what keys and links act on.
     var front: WindowModel { inUse ?? all[0] }
     var watcher: WindowModel { watching ?? all[0] }
@@ -53,6 +73,24 @@ final class AppWindows {
 
     // MARK: Coming and going
 
+    /// Asks for another window. The tab stays where it is until that window is there: when the system
+    /// refuses, or none comes, nothing has changed.
+    func open(moving tab: Selection?, from w: WindowModel) {
+        guard ticket == nil else { return }
+        counter += 1
+        let id = counter
+        ticket = Ticket(id: id, tab: tab, from: w)
+        activate(w.uiWindow?.windowScene) { [weak self] in
+            guard let self, self.ticket?.id == id else { return }
+            self.ticket = nil
+            Notice.shared.show(Messages.noNewWindow)
+        }
+        Task { [weak self, ticketLife] in
+            try? await Task.sleep(for: ticketLife)
+            if let self, self.ticket?.id == id { self.ticket = nil }
+        }
+    }
+
     /// The window a new root shows: the one no root has, else a new one, which joins the others once
     /// its root is on screen (`found`).
     func take() -> WindowModel {
@@ -74,6 +112,8 @@ final class AppWindows {
         guard let scene = screen.windowScene, allowed() else { return }
         w.sceneID = scene.session.persistentIdentifier
         w.activeAppearance = screen.traitCollection.activeAppearance == .active
+        // The first window of a launch, which picks its tab before its scene is known.
+        if !w.later, w.selection == nil { w.ownTab = w.app.prefs.windowTabs[scene.session.persistentIdentifier] }
         w.watchAppearance { [weak self, weak w] in if let w { self?.appearance($0, of: w) } }
         // SwiftUI may be in the middle of an update, which must not start another one.
         DispatchQueue.main.async { [weak self, weak w, weak scene] in
@@ -95,10 +135,15 @@ final class AppWindows {
         }
         counter += 1
         w.lastUse = counter
+        // The window the person asked for is the one in use from its first moment, before the system
+        // draws it as the active one, or the next keys would go to the tab the old window moves on to.
+        if ticket != nil { for other in all { other.activeAppearance = other === w } }
         Notice.shared.place = { [weak self] in self?.several == true ? self?.front : nil }
         decide()
         Notice.shared.moved(from: nil, to: front)
-        app.windowJoined(w)
+        let asked = ticket
+        ticket = nil
+        app.windowJoined(w, ticket: asked)
         w.joined = true
     }
 

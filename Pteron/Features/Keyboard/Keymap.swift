@@ -135,6 +135,9 @@ enum AppAction {
         }
         if let c = FilesCommand.forAction(name) { return .files(c) }
         switch name {
+        // The terminal's where no window can open beside this one.
+        case "client.window.new": return panes.windows ? .command(.newWindow) : nil
+        case "client.tab.move_to_new_window": return panes.windows ? .command(.moveTabToNewWindow) : nil
         case "client.tab.new": return .command(.newTab)
         case "client.tab.new_task": return .command(.newTask)
         case "client.tab.close": return .command(.closeTab)
@@ -228,6 +231,7 @@ enum KeyActions {
     /// the app's wording rules differ, the app's title: "…" where a question follows (Rename Tab…),
     /// Show/Hide in place of Toggle, Rex in place of Server.
     static let all: [Info] = [
+        Info(name: "client.window.new", title: NewWindow.title, category: "Window", repeats: false),
         Info(name: "client.close", title: "Close Pane", category: "Window", repeats: false),
         Info(name: "client.palette.toggle", title: "Command Palette…", category: "App", repeats: false),
         Info(name: "client.settings", title: "Settings…", category: "App", repeats: false),
@@ -253,6 +257,7 @@ enum KeyActions {
         Info(name: "client.tab.move.forward", title: "Move Tab Forward", category: "Tab", repeats: true),
         // The app's own: the Rex app has no action that moves a tab to another session.
         Info(name: "client.tab.move_to_session", title: "Move Tab to Session…", category: "Tab", repeats: false),
+        Info(name: "client.tab.move_to_new_window", title: NewWindow.moveTitle, category: "Tab", repeats: false),
         Info(name: "pane.split", title: "Split Pane", category: "Pane", repeats: false),
         Info(name: "pane.split.left", title: "Split Pane Left", category: "Pane", repeats: false),
         Info(name: "pane.split.right", title: "Split Pane Right", category: "Pane", repeats: false),
@@ -363,6 +368,7 @@ enum KeyDefaults {
         bind(["cmd+w"], "client.close")
         bind(["cmd+,"], "client.settings")
         bind(["cmd+n"], "session.new")
+        bind(["shift+cmd+n"], "client.window.new")
         bind(["cmd+k"], "session.switch")
         bind(["cmd+t"], "client.tab.new")
         bind(["shift+cmd+t"], "session.undo_close")

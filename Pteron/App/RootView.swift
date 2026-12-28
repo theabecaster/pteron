@@ -136,6 +136,9 @@ struct RootView: View {
             }
             .onChange(of: appWindow.autoSelectInputs) { _, _ in
                 appWindow.autoSelect()
+                #if DEBUG
+                SecondWindow.open(from: appWindow)
+                #endif
             }
             // `initial`: one may have come while there was no root to show it (old and new are then
             // the same).
@@ -366,6 +369,7 @@ struct RootView: View {
                 // Wide: the launch's hold on the drawer ends, and the sidebar shows as it is.
                 if new { sidebar.resolve(inline: true) }
                 inline = new
+                appWindow.offersNewWindow = NewWindow.offered(severalWindows: model.windowList.allowed(), inline: new)
             }
             .task(id: CreaseSettle.live(division)) { await settleCrease(division) }
             // The tab was measured after a launch in book mode, or the window is wide again.
@@ -482,6 +486,12 @@ struct RootView: View {
                              onBookFits: { if bookFits != $0 { bookFits = $0 } }, strip: stripRoutes)
                     .overlay { TabOfflineOverlay(server: cur.server, sidebarVisible: sidebarBinding) }
                     .transition(.opacity)
+            } else if appWindow.selected != nil {
+                TabElsewhere(strip: stripRoutes) {
+                    Haptic.selection()
+                    if let sel = appWindow.selection { show(sel) }
+                }
+                .transition(.opacity)
             } else {
                 EmptyState(sidebarVisible: sidebarBinding, strip: stripRoutes)
                     .transition(.opacity)
@@ -573,6 +583,10 @@ struct RootView: View {
             Haptic.selection()
         case .settings: appWindow.showSettings = true
         case .addComputer: appWindow.openSettings(at: .addServer)
+        case .newWindow: appWindow.openNewWindow()
+        case .moveTabToNewWindow:
+            guard appWindow.current != nil, let sel = appWindow.selection else { Haptic.bump(); return }
+            appWindow.openNewWindow(moving: sel)
         case .nextSession, .previousSession:
             guard let sel = appWindow.selection,
                   let next = SessionNav.neighbor(model.servers, from: sel, by: r.command == .nextSession ? 1 : -1) else {

@@ -478,6 +478,10 @@ final class ServerConnection: Identifiable {
     @ObservationIgnored var leaving: [String: LeavingTab] = [:]
     /// Tabs a `window_created` says another client is moving, by tab (`TabArrival`).
     @ObservationIgnored var arrivals: [String: TabArrival] = [:]
+    /// Whether New Window's key is the app's now (`PaneSupport.windows`). Set by `AppModel`.
+    @ObservationIgnored var opensWindows = false {
+        didSet { if opensWindows != oldValue { panesSupportChanged() } }
+    }
     /// The tabs of this computer on screen, one for each of the app's windows at most. Set by `AppModel`.
     @ObservationIgnored var shownTabs: (@MainActor () -> [(session: String, window: String)])?
     /// A tab moved to another session of this computer, by this iPhone or any other client. Told

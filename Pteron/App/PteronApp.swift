@@ -187,6 +187,8 @@ private struct WindowRoot: View {
                 }
                 // Links from the controls (`rexduo:`, navigation only). The test host and
                 // the offline screens take none.
+                // A link comes to a window there is, and never makes one.
+                .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
                 .onOpenURL { model.openLink($0, in: window) }
     }
 }

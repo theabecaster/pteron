@@ -49,3 +49,17 @@ struct TabRowMoveMenu: View {
         }
     }
 }
+
+/// Move Tab to New Window in a tab's menu, where one can open beside this window (`NewWindow`).
+struct MoveToNewWindowItem: View {
+    let tab: Selection
+    @Environment(WindowModel.self) private var appWindow
+
+    var body: some View {
+        if appWindow.offersNewWindow {
+            Button { appWindow.openNewWindow(moving: tab) } label: {
+                Label(NewWindow.moveTitle, systemImage: NewWindow.symbol)
+            }
+        }
+    }
+}

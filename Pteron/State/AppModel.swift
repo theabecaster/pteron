@@ -362,6 +362,9 @@ enum RexCommand: Equatable {
     case addComputer
     /// The New Task sheet (`client.tab.new_task`, the app's own).
     case newTask
+    /// Another window of the app beside this one, empty of this one's tab (`client.window.new`) or
+    /// with it (`client.tab.move_to_new_window`).
+    case newWindow, moveTabToNewWindow
     case nextTab, previousTab, goToTab(Int), nextPane, previousPane
     case toggleZoom, clear, toggleSidebar, toggleAgents, tabOverview, jumpToWaiting
     /// The next agent that waits, failed or finished (`NextAgent`; `client.agents.next`, the app's own).
@@ -441,6 +444,7 @@ final class AppModel {
                 s.paneNews = { [weak self] s, block, meta in self?.tasks.heard(server: s.id, block: block, meta) }
                 s.tabMoved = { [weak self] s, move in self?.tabMoved(on: s, move) }
                 s.tabMoving = { [weak self] s, moving in self?.tabMoving(on: s, moving) }
+                s.opensWindows = front.offersNewWindow
                 s.shownTabs = { [weak self, weak s] in
                     (self?.windows ?? []).compactMap { w in
                         guard let sel = w.selection, sel.serverID == s?.id else { return nil }
@@ -470,10 +474,11 @@ final class AppModel {
     /// The tabs viewed, newest first, for what to show when the one on screen closes. Saved
     /// across launches, except in a test launch, which starts empty and keeps only what it opened.
     @ObservationIgnored private(set) var recentTabs: [Selection] = []
-    /// `-autoOpen`, or `-sample` in a Debug build.
+    /// `-autoOpen`, or `-secondWindow` or `-sample` in a Debug build.
     static let isTestLaunch: Bool = {
         if LaunchTab.autoOpen != nil { return true }
         #if DEBUG
+        if SecondWindow.argument != nil { return true }
         if debugSample != nil { return true }
         #endif
         return false

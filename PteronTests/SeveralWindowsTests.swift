@@ -412,6 +412,165 @@ final class SeveralWindowsTests: XCTestCase {
         XCTAssertEqual(app.windows.count, 2)
     }
 
+    // MARK: New windows
+
+    /// Stands in for the system: `come` makes the window that was asked for.
+    private func ask(_ app: AppModel) -> (asked: () -> Int, fail: () -> Void) {
+        var count = 0, failed: () -> Void = {}
+        app.windowList.activate = { _, f in
+            count += 1
+            failed = f
+        }
+        return ({ count }, { failed() })
+    }
+
+    func testAWindowIsOfferedOnlyWhereTwoLieSideBySide() throws {
+        XCTAssertTrue(NewWindow.offered(severalWindows: true, inline: true))
+        XCTAssertFalse(NewWindow.offered(severalWindows: true, inline: false), "the Duo's outer screen, a narrow window")
+        XCTAssertFalse(NewWindow.offered(severalWindows: false, inline: true), "an iPhone on its side")
+
+        let (app, s) = try app()
+        let one = app.front, asked = ask(app)
+        let chord = try XCTUnwrap(KeyChord(spelling: "shift+cmd+n"))
+        func command(_ c: KeyChord) -> RexCommand? {
+            if case .command(let c)? = s.keymap.resolve([c])?.1 { c } else { nil }
+        }
+        func rows() -> [String] {
+            var copy = GoToSource.Copy()
+            GoToCommands.add(app.servers, target: GoToTarget(serverID: s.id, sessionID: "work", windowID: "w1", blockID: "bw1"),
+                             waitingCount: 0, windows: one.offersNewWindow, into: &copy)
+            return copy.items.map(\.title)
+        }
+        func chip() -> TabChip {
+            TabChip.of(s.views["work"]!.windows[0], position: 1, count: 4, server: s, active: true, block: nil, strip: nil,
+                       newWindow: one.offersNewWindow)
+        }
+        // Not offered: no row, and the key is the terminal's.
+        XCTAssertNil(s.keymap.resolve([chord]))
+        XCTAssertFalse(AppShortcutCommands.list(app).contains { $0.command == .newWindow })
+        XCTAssertFalse(rows().contains(NewWindow.title) || rows().contains(NewWindow.moveTitle))
+        XCTAssertFalse(chip().menu.contains(.moveToNewWindow))
+        one.openNewWindow()
+        XCTAssertEqual(asked.asked(), 0)
+
+        one.offersNewWindow = true
+        XCTAssertEqual(command(chord), .newWindow)
+        XCTAssertTrue(AppShortcutCommands.list(app).contains { $0.command == .newWindow })
+        XCTAssertTrue(rows().contains(NewWindow.title) && rows().contains(NewWindow.moveTitle))
+        XCTAssertTrue(chip().menu.contains(.moveToNewWindow))
+        let new = try XCTUnwrap(KeyChord(spelling: "cmd+n")), close = try XCTUnwrap(KeyChord(spelling: "cmd+w"))
+        XCTAssertEqual(command(new), .newSession)
+        XCTAssertEqual(command(close), .closePane)
+
+        // Folded: the window in use offers none any more.
+        one.offersNewWindow = false
+        XCTAssertNil(s.keymap.resolve([chord]))
+    }
+
+    /// The tab leaves the first window only once the new one is there, and the keys with it.
+    func testATabMovesToANewWindow() throws {
+        let (app, s) = try app()
+        let one = app.front, asked = ask(app)
+        one.offersNewWindow = true
+        one.select(s, session: "work", window: "w2")
+        one.select(s, session: "work", window: "w1")
+        let tab = try XCTUnwrap(one.selection)
+        one.openNewWindow(moving: tab)
+        one.openNewWindow(moving: tab)
+        XCTAssertEqual(asked.asked(), 1, "one at a time")
+        XCTAssertEqual(one.selection, tab, "nothing moves before it is there")
+        let two = second(app)
+        XCTAssertTrue(app.front === two)
+        XCTAssertEqual(two.selection, tab)
+        XCTAssertTrue(two.holdsTab && one.holdsTab)
+        XCTAssertEqual(one.selection?.windowID, "w2", "on to its next tab, as after a close")
+        XCTAssertNil(app.windowList.ticket)
+
+        // The session's only tab: the first window is empty then.
+        s.views["work"] = tabs(["w1"], revision: 2)
+        app.windowList.sceneGone(two)
+        one.select(s, session: "work", window: "w1")
+        one.openNewWindow(moving: tab)
+        let three = second(app, "scene-3")
+        XCTAssertEqual(three.selection, tab)
+        XCTAssertNil(one.selection)
+    }
+
+    /// What is typed as the tab leaves goes to it in its new window, never to the tab left behind.
+    func testTheTabLeftBehindGetsNoKeysAfterAMove() async throws {
+        let (app, s) = try app()
+        let one = app.front
+        _ = ask(app)
+        let a = show(app, one)
+        await wait { self.host(app, s, "w1")?.window === a }
+        // The root says no: this simulator shows one window.
+        one.offersNewWindow = true
+        // The system still draws the old one as active when the new one comes.
+        one.activeAppearance = true
+        one.openNewWindow(moving: one.selection)
+        XCTAssertNotNil(app.windowList.ticket)
+        let two = second(app), b = show(app, two)
+        await wait { self.host(app, s, "w1")?.window === b && one.current != nil }
+        XCTAssertTrue(host(app, s, "w1")?.window === b)
+        let next = try XCTUnwrap(one.selection?.windowID)
+        await wait { self.host(app, s, next)?.window === a }
+        XCTAssertEqual(host(app, s, next)?.otherWindowInUse, true, "takes no keyboard")
+        XCTAssertEqual(host(app, s, "w1")?.otherWindowInUse, false)
+        await finish(app)
+    }
+
+    func testANewWindowNeverShowsTheAskersTab() throws {
+        let (app, s) = try app()
+        let one = app.front
+        _ = ask(app)
+        one.offersNewWindow = true
+        s.views["work"] = tabs(["w1"], revision: 2)
+        one.openNewWindow()
+        let two = second(app)
+        XCTAssertNil(two.selection)
+        XCTAssertEqual(one.selection?.windowID, "w1")
+    }
+
+    func testAWindowTheSystemRefusesOrNeverMakesChangesNothing() async throws {
+        let (app, _) = try app()
+        let one = app.front, asked = ask(app), tab = one.selection
+        one.offersNewWindow = true
+        one.openNewWindow(moving: tab)
+        asked.fail()
+        XCTAssertEqual(Notice.shared.message, "A new window can't open here.")
+        XCTAssertNil(app.windowList.ticket)
+        app.windowList.ticketLife = .milliseconds(20)
+        one.openNewWindow(moving: tab)
+        XCTAssertNotNil(app.windowList.ticket)
+        await wait { app.windowList.ticket == nil }
+        XCTAssertNil(app.windowList.ticket)
+        XCTAssertEqual(one.selection, tab)
+    }
+
+    func testTheWindowWithoutTheTabSaysWhereItIsAndShowsItHere() async throws {
+        let (app, s) = try app()
+        let one = app.front, two = second(app)
+        two.select(s, session: "work", window: "w1")
+        let a = show(app, one)
+        XCTAssertTrue(Hosted.setAccessibility(on: true))
+        defer { _ = Hosted.setAccessibility(on: false) }
+        func element(_ label: String) -> NSObject? { Hosted.accessibilityElements(in: a).first { $0.accessibilityLabel == label } }
+        await wait { element("Show Here") != nil }
+        XCTAssertNotNil(element("This tab is open in another window."))
+        XCTAssertNil(host(app, s, "w1"), "no terminal is made for it")
+        XCTAssertEqual(element("Show Here")?.accessibilityActivate(), true)
+        await wait { one.holdsTab && self.host(app, s, "w1")?.window === a }
+        XCTAssertTrue(one.holdsTab && !two.holdsTab)
+        XCTAssertTrue(host(app, s, "w1")?.window === a)
+        await finish(app)
+    }
+
+    func testASecondWindowOfATestLaunchNeedsAThrowawaySession() {
+        XCTAssertEqual(SecondWindow.label("zz-test"), "zz-test")
+        for real in ["work", "", "z", "ZZ-test", " zz-test"] { XCTAssertNil(SecondWindow.label(real)) }
+        XCTAssertNil(SecondWindow.label(nil))
+    }
+
     // MARK: Coming back
 
     func testALaterWindowShowsItsOwnTabElseOneNobodyShows() throws {

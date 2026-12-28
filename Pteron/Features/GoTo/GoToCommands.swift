@@ -146,20 +146,24 @@ enum GoToCommands {
     }
 
     /// `history`: whether Navigate Back and Navigate Forward have somewhere to go (`NavHistory`).
-    /// `nextAgent`: whether Next Agent has somewhere to go.
+    /// `nextAgent`: whether Next Agent has somewhere to go. `windows`: a new window can open beside
+    /// this one.
     static func add(_ servers: [ServerConnection], target: GoToTarget?, waitingCount: Int, nextAgent: Bool = false,
-                    navigation: NavigationStyle = .sidebar, pane: GoToPaneState = .init(),
+                    windows: Bool = false, navigation: NavigationStyle = .sidebar, pane: GoToPaneState = .init(),
                     history: NavAvailability = .init(), into copy: inout GoToSource.Copy) {
         let targetServer = target.flatMap { t in servers.first { $0.id == t.serverID } }
         let server = targetServer ?? servers.first { $0.phase == .online } ?? servers.first
         let keymap = server?.keymap
-        let support = server?.capabilities.paneSupport ?? .none
+        var support = server?.capabilities.paneSupport ?? .none
+        support.windows = windows
         let view = target.flatMap { t in targetServer?.views[t.sessionID] }
         let window = target.flatMap { view?.window($0.windowID) }
         let block = target?.blockID.flatMap { window?.block($0) }
         // The keys of the target pane: one bound for another type of block isn't among them.
         let creator = block?.creator ?? BlockCall.terminalCreator
-        let live = live(keymap?.bindings(in: creator) ?? KeyDefaults.resolved, panes: keymap?.panes ?? support)
+        var panes = keymap?.panes ?? support
+        panes.windows = windows
+        let live = live(keymap?.bindings(in: creator) ?? KeyDefaults.resolved, panes: panes)
         var commands: [RexCommand] = []
         var paneRows: [PaneKeyAction] = []
 
@@ -371,6 +375,8 @@ enum GoToCommands {
             }
         }
         switch c {
+        case .newWindow: return support.windows
+        case .moveTabToNewWindow: return support.windows && target != nil && server != nil
         case .newTask: return servers.contains(where: \.startsTasks)
         case .jumpToWaiting: return waitingCount > 0 || nextAgent
         case .nextAgent: return nextAgent
@@ -394,6 +400,7 @@ enum GoToCommands {
         switch c {
         case .newTab: "plus.square"
         case .newTask: TabAction.newTask.symbol
+        case .newWindow, .moveTabToNewWindow: NewWindow.symbol
         case .newSession: "plus.rectangle.on.rectangle"
         case .splitRight, .splitLeft: "rectangle.split.2x1"
         case .splitDown, .splitUp: "rectangle.split.1x2"

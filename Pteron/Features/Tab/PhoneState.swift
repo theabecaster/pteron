@@ -41,7 +41,7 @@ extension RexCommand {
         switch self {
         case .newSession, .toggleSidebar, .toggleAgents, .jumpToWaiting, .nextAgent, .fontBigger, .fontSmaller, .fontReset, .settings,
              .nextSession, .previousSession, .renameSession, .closeSession, .closeOtherTabs, .addComputer, .newTask,
-             .navigateBack, .navigateForward, .undoClose: return false
+             .navigateBack, .navigateForward, .undoClose, .newWindow, .moveTabToNewWindow: return false
         default: return true
         }
     }

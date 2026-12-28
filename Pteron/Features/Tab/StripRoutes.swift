@@ -78,7 +78,7 @@ struct StripRoutes {
         switch action {
         case .rename, .close, .closeOthers:
             guard !dialogs.asking else { return }
-        case .moveLeft, .moveRight, .moveToSession:
+        case .moveLeft, .moveRight, .moveToSession, .moveToNewWindow:
             break
         }
         switch action {
@@ -104,6 +104,8 @@ struct StripRoutes {
             }
             Haptic.selection()
             server.dragTab(session, tab, move)
+        case .moveToNewWindow:
+            appWindow.openNewWindow(moving: Selection(serverID: server.id, sessionID: session, windowID: tab))
         case .moveToSession(let dest):
             appWindow.app.moveTab(server, session: session, window: tab, to: dest)
         }

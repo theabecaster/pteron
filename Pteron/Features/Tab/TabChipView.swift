@@ -34,7 +34,7 @@ struct TabChipView: View {
         .contentShape(.contextMenuPreview, ChipCapsule())
         .contextMenu {
             ForEach(chip.menu, id: \.self) { action in
-                if action == .close {
+                if action == (chip.newWindow ? .moveToNewWindow : .close) {
                     // Before Close Tab, as in the sidebar's tab menu.
                     MoveToSessionMenu(choices: chip.moves) { onAction(.moveToSession($0)) }
                 }

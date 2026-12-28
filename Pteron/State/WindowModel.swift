@@ -61,6 +61,19 @@ final class WindowModel {
     /// The person touched it or typed in it.
     func used() { app.windowList.used(self) }
 
+    /// A new window can open beside this one (`NewWindow`). Written by the root; false on an iPhone
+    /// that shows one window.
+    var offersNewWindow = false {
+        didSet { if offersNewWindow != oldValue, app.front === self { app.newWindowOfferChanged() } }
+    }
+
+    /// Opens another window beside this one: with `tab`, which moves there, or with one no window shows.
+    func openNewWindow(moving tab: Selection? = nil) {
+        guard offersNewWindow else { return Haptic.bump() }
+        Haptic.tap()
+        app.windowList.open(moving: tab, from: self)
+    }
+
     @ObservationIgnored private var useWatch: TouchWatch?
 
     /// Sees touches and keys in it, only while there is another window.
@@ -236,6 +249,14 @@ final class WindowModel {
         moveOff(sel, on: server, order: order, movedTo: nil)
     }
 
+    /// Move Tab to New Window took the tab: this window goes on as if it had closed, and is empty when
+    /// there is no other.
+    func movedOut(_ sel: Selection) {
+        guard selection == sel else { return }
+        closedTab(sel)
+        if selection == sel { selection = nil }
+    }
+
     private func moveOff(_ sel: Selection, on server: ServerConnection, order: [String], movedTo: String?) {
         let rule = CloseNext(
             closed: sel, order: order, movedTo: movedTo,
@@ -277,6 +298,10 @@ final class WindowModel {
     /// Picks something to show on launch.
     func autoSelect() {
         if later { return selectLeftover() }
+        #if DEBUG
+        // `-secondWindow` alone: this window opens nothing real either.
+        if SecondWindow.argument != nil, LaunchTab.autoOpen == nil { return }
+        #endif
         if let t = app.autoOpenTarget() {
             autoSelected = t
             if selection != t { selection = t }
@@ -300,6 +325,12 @@ final class WindowModel {
     /// The same for a later window: its own last tab, else the one viewed last that no other window
     /// shows, else none. In a test launch none: it would be a real tab.
     private func selectLeftover() {
+        #if DEBUG
+        if selection == nil, let sel = SecondWindow.tab(in: app) {
+            autoSelected = sel
+            selection = sel
+        }
+        #endif
         guard selection == nil, !AppModel.isTestLaunch,
               LaunchTab.picksOnItsOwn(autoOpen: LaunchTab.autoOpen,
                                       arguments: UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)),

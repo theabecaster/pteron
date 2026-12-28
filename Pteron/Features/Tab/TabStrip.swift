@@ -319,13 +319,14 @@ private struct TabChipSlot: View {
     let room: CGFloat
     let theme: TermTheme
     let actions: StripActions
+    @Environment(WindowModel.self) private var appWindow
 
     var body: some View {
         #if DEBUG
         let _ = RenderCount.bump(.tabChips)
         #endif
         let chip = TabChip.of(window, position: position, count: count, server: server, active: active, block: block,
-                              strip: layout, session: sessionID)
+                              strip: layout, session: sessionID, newWindow: appWindow.offersNewWindow)
         let width = active ? layout.activeChip(room: room) : layout.chip(room: room)
         TabChipView(chip: chip, theme: theme, onTap: { actions.pick(chip.id) }, onAction: { actions.chip($0, chip.id) })
             .frame(minWidth: width.lowerBound, maxWidth: width.upperBound, maxHeight: .infinity)
