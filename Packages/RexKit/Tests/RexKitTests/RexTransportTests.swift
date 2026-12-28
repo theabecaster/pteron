@@ -113,9 +113,15 @@ final class RexTransportTests: XCTestCase {
         let control = RexControl(address: "ssh://someone@desk", client: client, clock: clock, transport: sockets, random: { 0.5 })
         var attempts = 0
         control.onAttempt = { _ in attempts += 1 }
-        do { try await control.connect(); XCTFail("connected") } catch { XCTAssertEqual((error as? ConnectionFailure)?.sshReason, .signInRefused) }
-        XCTAssertTrue(control.retryStopped)
+        // Not awaited: without the standstill it would wait for a welcome that never comes.
+        var why: (any Error)?
+        let connecting = Task { @MainActor in do { try await control.connect() } catch { why = error } }
+        defer { connecting.cancel() }
         clock.yields = 20
+        await pump()
+        XCTAssertEqual((why as? ConnectionFailure)?.sshReason, .signInRefused)
+        XCTAssertTrue(control.retryStopped)
+        guard sockets.count == 0 else { return control.disconnect() }
         await clock.advance(by: 3600)
         control.kick(.user)
         await pump()
