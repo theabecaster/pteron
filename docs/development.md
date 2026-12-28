@@ -133,7 +133,7 @@ Pull requests from forks run only after the owner approves them.
 
 `.github/workflows/ssh-library.yml` looks once a week for releases and security advisories of the
 SSH library and the packages under it, and for our patches being merged there. It keeps them in one
-GitHub issue. GitHub runs it from `main`, so it starts once `main` has it and compares with the
+GitHub issue, a look that failed too, and the run stays green. GitHub runs it from `main`, so it starts once `main` has it and compares with the
 versions `main` holds.
 
 ## Releases
