@@ -2483,6 +2483,38 @@ remove_tests() {
   [[ "$(called "^systemctl --user disable --now rex-duo-helper\$")" == 1 ]] || fail "remove with a helper: systemctl was called as $(cat "$H/tools.log")"
   linux_gone "remove with a helper"
 
+  # Entries in the agents' settings: the running helper is asked to take them out, before it is
+  # stopped. One that isn't running can't, and a sentence says what stays.
+  linux_home
+  fake_helper 9.8.7 "$bin/rex-duo-helper"
+  printf '[{"agent":"claude-code","state":"there"}]' > "$state/hooks.json"
+  (
+    for _ in {1..100}; do
+      if [[ -f "$state/hooks_off" ]]; then
+        [[ -f "$unit" ]] && : > "$H.asked"
+        printf '[{"agent":"claude-code","state":"away"}]' > "$state/hooks.json"
+        break
+      fi
+      sleep 0.1
+    done
+  ) &
+  asked=$!
+  removal "$box/linux.sh"
+  wait "$asked"
+  ends 0 "remove: the agents' hooks"
+  [[ -f "$H.asked" ]] || fail "remove with hooks: the helper was not asked before it was stopped"
+  if grep -q "agent-event" "$H.out"; then fail "remove with hooks: says that something stays: $(cat "$H.out")"; fi
+  linux_gone "remove with hooks"
+  never_run "remove with hooks"
+  linux_home
+  fake_helper 9.8.7 "$bin/rex-duo-helper"
+  printf '[{"agent":"claude-code","state":"there"}]' > "$state/hooks.json"
+  removal "$box/linux.sh"
+  ends 0 "remove: the agents' hooks, with no helper that runs"
+  says 'A hook that runs rex-duo-helper agent-event stays' "remove with hooks that stay"
+  linux_gone "remove with hooks that stay"
+  ok "remove: the running helper takes its hooks out of the agents' settings, and a sentence names what stays"
+
   # A state folder that is a link stays, with what it points to.
   linux_home
   fake_helper 9.8.7 "$bin/rex-duo-helper"

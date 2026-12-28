@@ -197,12 +197,11 @@ launch_services() {
   fi
 }
 
-# The app that was set aside goes back under the name it had, in place of a new one that did
-# not get as far as running, and is started again if its code signature was accepted. The new
-# one goes from where it was put, and from under the app's name if it took that on starting.
-# Where the names differ, Launch Services first forgets the new path and records the old one.
-# A service that had an earlier name gets it back: what the new app left under other names
-# of the service is stopped and deleted, and the earlier files are back before the start.
+# The app that was set aside goes back under its name, in place of a new one that did not get
+# as far as running, and is started again if its code signature was accepted. The new one goes
+# from where it was put, and from under the name it took on starting. Where the names differ,
+# Launch Services forgets the new path first. What the new app left under other names of the
+# service is stopped and deleted, and the earlier files are back before the start.
 put_back() {
   pb_moved=0
   if [ -n "$PLACED" ]; then
@@ -444,13 +443,13 @@ check_args() {
 
 # The setup code: 64 hex digits the app types into this tab, then Return, once the `code`
 # record says the installer waits for it. The echo is off by then, and the code is never
-# printed and never part of a command line: the shell's own `read` takes it, and its own
-# `printf` later writes it to a file for the helper.
+# printed or part of a command line: the shell's own `read` takes it, and its own `printf`
+# later writes it to a file for the helper.
 #
 # POSIX sh has no read with a time limit, so the terminal keeps the time: without line
 # editing and with `min 0 time 10`, a read that gets nothing for a second ends without a
-# line. The loop counts those seconds and keeps what came so far, so a code that arrives in
-# pieces is still one line. No other process is started while it waits.
+# line. The loop counts those seconds and keeps what came so far. No other process is started
+# while it waits.
 read_code() {
   rc_none="$PHONE_APP did not send its setup code. Nothing was installed."
   [ "$(command -v printf)" = printf ] || fail ARCH "The installer needs a shell with its own printf."
@@ -1317,9 +1316,8 @@ updating() {
 }
 
 # Sets HELPER to the helper that may be run to stop its own service. On a Mac it is the app,
-# under its name or an earlier one, looked for only where an install puts it: a real folder
-# that passes the check an install makes of an app already there. On Linux nothing installed
-# is run, so it is empty there, as on a Mac without such an app.
+# under its name or an earlier one, only where an install puts it and if it passes that
+# check. On Linux nothing installed is run: it is empty.
 find_helper() {
   HELPER=""
   [ "$OS" = Darwin ] || return 0
@@ -1409,6 +1407,9 @@ erase_app() {
   fi
 }
 
+# hooked: the helper's note says that its hook is in an agent's settings.
+hooked() { grep -qE '"state":"(there|adding)"' "$STATE/hooks.json" 2>/dev/null; }
+
 # On a Mac the app's own `uninstall` stops its service and removes the launchd entry, under
 # every name of the service it knows. With no app that may be run, when that fails, or when a
 # file of the service is left (an app from before a name of the service knows the earlier
@@ -1416,6 +1417,13 @@ erase_app() {
 # the service, and its unit file is deleted.
 stop_helper() {
   step stop 20 "Stopping $BEACON…"
+  # The running helper takes its hooks out.
+  if hooked; then : >"$STATE/hooks_off" || :; fi
+  sh_left=5
+  while hooked && [ "$sh_left" -gt 0 ]; do
+    sleep 1
+    sh_left=$((sh_left - 1))
+  done
   sh_done=0
   if [ -n "$HELPER" ] && "$HELPER" uninstall </dev/null >/dev/null 2>&1 3<&-; then sh_done=1; fi
   if [ "$OS" = Darwin ]; then
@@ -1515,6 +1523,7 @@ remove() {
   done
   find_helper
   stop_helper
+  if hooked; then say "A hook that runs $BIN_NAME agent-event stays in an agent's settings. It does nothing any more."; fi
   remove_files
   if [ ! -e "$STATE" ]; then LOCK_MINE=0; fi
   if [ -n "$STAYED" ]; then
