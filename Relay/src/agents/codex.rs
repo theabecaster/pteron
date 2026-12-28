@@ -14,14 +14,14 @@
 
 use super::choice::{differ, Choice, Choices, Given, Look, Outcome, Place, Question, Role, Tie, Told};
 use super::explain::{count, explain, At, Change, Request, Summary};
-use super::Stand;
+use super::{session, Agent, Stand};
 use crate::debug;
 use crate::platform::{LocalStream, SocketCheck};
 use crate::util::Json;
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -94,17 +94,6 @@ impl Native {
             _ => None,
         }
     }
-}
-
-/// A command as it is run, without the shell that Codex starts it with where that is certain:
-/// inside its quotes nothing stands for something else.
-pub fn command(whole: &str) -> &str {
-    let inner = ["/bin/bash -lc ", "/bin/zsh -lc ", "/bin/sh -lc ", "/usr/bin/bash -lc ", "/usr/bin/zsh -lc "].iter().find_map(|shell| {
-        let quoted = whole.strip_prefix(shell)?;
-        let within = |mark: char, not: &[char]| quoted.strip_prefix(mark)?.strip_suffix(mark).filter(|c| !c.contains(not));
-        within('\'', &['\'']).or_else(|| within('"', &['"', '\\', '$', '`', '!']))
-    });
-    inner.unwrap_or(whole)
 }
 
 /// Words as a shell would be given them, so that it can be seen where each begins and ends.
@@ -183,11 +172,11 @@ fn changes(item: &Value) -> Option<Vec<(&'static str, String)>> {
         };
         (only(change, &["path", "kind", "diff"]) && only(kind, &["type", "move_path"])).then_some(())?;
         let (path, diff) = (change.str("path")?, change.str("diff")?);
-        // Of a file that comes or goes Codex gives the text, and of one that changes the lines.
-        let text = diff.strip_suffix('\n').unwrap_or(diff);
+        // Of a file that comes or goes Codex gives the text, and of one that changes the lines. A text
+        // that ends its last line has an empty one after it.
         let (what, diff) = match (kind.str("type")?, to) {
-            ("add", None) => ("new".to_string(), super::asks::marked('+', text)),
-            ("delete", None) => ("deleted".into(), super::asks::marked('-', text)),
+            ("add", None) => ("new".to_string(), super::asks::marked('+', diff)),
+            ("delete", None) => ("deleted".into(), super::asks::marked('-', diff)),
             ("update", None) => ("changed".into(), diff.into()),
             ("update", Some(to)) => (format!("changed, and moved to {to}"), diff.into()),
             _ => return None,
@@ -246,7 +235,7 @@ fn choice(agent: &str, method: &str, p: &Value, item: Option<&Value>, at: At) ->
             ]);
             let mut details = vec![];
             let run = parts.text("command").filter(|c| !c.is_empty());
-            details.extend(run.map(|c| ("command", command(c).to_string())));
+            details.extend(run.map(|c| ("command", c.to_string())));
             let network = parts.get("networkApprovalContext", |n| only(n, &["host", "protocol"]).then(|| Some((n.str("host").filter(|h| !h.is_empty())?, n.str("protocol")?)))?);
             if let Some((host, protocol)) = network {
                 details.extend([("host", host.to_string()), ("input", format!("protocol: {protocol}"))]);
@@ -300,6 +289,12 @@ fn choice(agent: &str, method: &str, p: &Value, item: Option<&Value>, at: At) ->
     }
 }
 
+/// The service's socket, if it is this user's.
+fn socket(home: &Path) -> Option<PathBuf> {
+    let path = session::root(Agent::Codex, home)?.join(SOCKET).canonicalize().ok()?;
+    (crate::platform::check_socket(&path, crate::platform::user_id()) == SocketCheck::Ours).then_some(path)
+}
+
 /// A connection to the service.
 struct Service {
     ws: WebSocketStream<LocalStream>,
@@ -310,11 +305,10 @@ struct Service {
 }
 
 impl Service {
-    async fn connect(root: &Path) -> Option<Service> {
-        let path = root.join(SOCKET).canonicalize().ok()?;
-        if crate::platform::check_socket(&path, crate::platform::user_id()) != SocketCheck::Ours {
-            return None;
-        }
+    async fn connect(home: &Path) -> Option<Service> {
+        let home = home.to_path_buf();
+        // A home folder can take long to answer.
+        let path = tokio::task::spawn_blocking(move || socket(&home)).await.ok()??;
         let io = crate::platform::connect_local(&path).await.ok().filter(crate::platform::is_own)?;
         let limits = WebSocketConfig::default().max_message_size(Some(ROOM));
         let (ws, _) = tokio_tungstenite::client_async_with_config("ws://localhost/", io, Some(limits)).await.ok()?;
@@ -432,14 +426,14 @@ struct Joined {
 }
 
 /// Has what is open in the thread of `stand` noted in `choices`, if the service has it loaded, and
-/// stays joined while that is so. It returns once what was open is noted. `root` is Codex's folder.
-pub async fn join(choices: &Arc<Choices>, look: Look, root: &Path, home: &str, stand: Stand, place: Place, agent: &str) -> Option<()> {
-    let mut service = Service::connect(root).await?;
+/// stays joined while that is so. It returns once what was open is noted. `home`: the user's home folder.
+pub async fn join(choices: &Arc<Choices>, look: Look, home: &Path, stand: Stand, place: Place, agent: &str) -> Option<()> {
+    let mut service = Service::connect(home).await?;
     if !service.has_loaded(&stand.thread).await {
         return None;
     }
     service.call("thread/resume", json!({"threadId": stand.thread, "excludeTurns": true})).await?;
-    let mut me = Joined { service, choices: choices.clone(), look, stand, place, agent: agent.into(), folder: None, home: home.into(), came: vec![], open: vec![], items: Items::default() };
+    let mut me = Joined { service, choices: choices.clone(), look, stand, place, agent: agent.into(), folder: None, home: home.to_string_lossy().into(), came: vec![], open: vec![], items: Items::default() };
     let (to, told) = mpsc::unbounded_channel();
     let mut known = me.gather().await.is_some();
     known = known && me.note(&to).await;
@@ -627,17 +621,21 @@ mod tests {
     #[test]
     fn a_command_is_shown_with_codexs_own_decisions() {
         let (c, native) = choice("codex", RUN, &run("touch x"), None, AT).unwrap();
-        assert_eq!(c.details, [("command", "touch x".to_string()), ("folder", "/app".into())]);
+        assert_eq!(c.details, [("command", "/bin/bash -lc 'touch x'".to_string()), ("folder", "/app".into())]);
         assert!(c.whole);
         assert_eq!(c.decisions, [("Allow Once".to_string(), Role::Allow), ("Always Allow Commands That Start with `touch x`".into(), Role::AllowAlways), ("Deny and Stop".into(), Role::Deny)]);
         assert_eq!(native.result(&Given::Decision(1)), Some(json!({"decision": {"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["touch", "x"]}}})));
         assert_eq!(native.result(&Given::Decision(2)), Some(json!({"decision": "cancel"})));
         assert_eq!((native.result(&Given::Decision(3)), native.result(&Given::Answers(vec![]))), (None, None));
-        // A shell's quotes stay where they could mean something else.
-        for whole in ["/bin/zsh -lc 'a '\\''b'", "/bin/zsh -lc \"a $b\"", "/bin/zsh -lc \"a \\\"b\"", "/bin/zsh -lc 'a\"", "rm -rf x"] {
-            assert_eq!(command(whole), whole);
+        // Every character of it is shown: only the line looks through the shell.
+        for whole in ["/bin/bash -lc \"touch 'a b' && echo hi\"", "/bin/zsh -lc 'ls'", "/bin/sh -c ls", "ls"] {
+            let c = choice("codex", RUN, &with(run("x"), "command", json!(whole)), None, AT).unwrap().0;
+            assert_eq!(c.details[0].1, whole);
+            if c.summary.as_ref().unwrap().findings.is_empty() {
+                assert!(c.notice("/h").unwrap().contains(whole), "{whole}");
+            }
         }
-        assert_eq!(command("/bin/bash -lc \"touch 'a b' && echo hi\""), "touch 'a b' && echo hi");
+        assert_eq!(c.summary.as_ref().unwrap().text, "Create x, or mark it as changed now");
     }
 
     /// As Codex 0.180.0 sent them, with other ids.
@@ -647,7 +645,7 @@ mod tests {
             "command": "/bin/bash -lc \"touch 'a b' && echo hi\"", "cwd": "/app", "commandActions": [{"type": "unknown", "command": "touch 'a b' && echo hi"}],
             "proposedExecpolicyAmendment": ["touch", "a b"], "availableDecisions": ["accept", {"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["touch", "a b"]}}, "cancel"]});
         let c = choice("codex", RUN, &asks, None, AT).unwrap().0;
-        assert_eq!((c.whole, &c.details), (true, &vec![("command", "touch 'a b' && echo hi".to_string()), ("folder", "/app".into()), ("reason", "make it".into())]));
+        assert_eq!((c.whole, &c.details), (true, &vec![("command", "/bin/bash -lc \"touch 'a b' && echo hi\"".to_string()), ("folder", "/app".into()), ("reason", "make it".into())]));
         // Where each word begins and ends is a part of the rule: `touch a b` is another one.
         assert_eq!(c.decisions[1].0, "Always Allow Commands That Start with `touch 'a b'`");
 
@@ -661,7 +659,7 @@ mod tests {
         assert!(c.whole);
         assert_eq!(
             c.details,
-            [("file", "/app/gone.txt (deleted)"), ("change", "- g"), ("file", "/app/mv.txt (changed, and moved to /app/mv2.txt)"), ("change", "@@ -1 +1 @@\n-m\n+n\n\n\nMoved to: /app/mv2.txt"), ("file", "/app/new.txt (new)"), ("change", "+ one\n+ -two"), ("file", "/app/old.txt (changed)"), ("change", "@@ -1,2 +1,2 @@\n-a\n+b\n c\n")]
+            [("file", "/app/gone.txt (deleted)"), ("change", "- g\n- "), ("file", "/app/mv.txt (changed, and moved to /app/mv2.txt)"), ("change", "@@ -1 +1 @@\n-m\n+n\n\n\nMoved to: /app/mv2.txt"), ("file", "/app/new.txt (new)"), ("change", "+ one\n+ -two\n+ "), ("file", "/app/old.txt (changed)"), ("change", "@@ -1,2 +1,2 @@\n-a\n+b\n c\n")]
                 .map(|(n, t)| (n, t.to_string()))
         );
     }
@@ -705,6 +703,30 @@ mod tests {
         assert!(more.details.iter().any(|(n, t)| *n == "input" && t.contains("network")));
         assert!(choice("codex", RUN, &with(run("x"), "availableDecisions", json!(null)), None, AT).is_none());
         assert!(choice("codex", "item/permissions/requestApproval", &run("x"), None, AT).is_none());
+    }
+
+    /// Whether a new or deleted file ends its last line can be seen.
+    #[test]
+    fn a_file_that_comes_or_goes_is_shown_to_its_last_character() {
+        let shown = |kind: &str, diff: &str| changes(&json!({"changes": [{"path": "/app/a", "kind": {"type": kind}, "diff": diff}]})).unwrap().pop().unwrap().1;
+        for (kind, mark) in [("add", '+'), ("delete", '-')] {
+            assert_eq!((shown(kind, "one"), shown(kind, "one\n")), (format!("{mark} one"), format!("{mark} one\n{mark} ")));
+            assert_eq!(shown(kind, "one\n\n"), format!("{mark} one\n{mark} \n{mark} "));
+        }
+    }
+
+    /// The one thread goes on while the home folder doesn't answer.
+    #[test]
+    fn the_service_is_looked_for_beside_everything_else() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(1).build().unwrap();
+        runtime.block_on(async {
+            let (go, stalled) = std::sync::mpsc::channel::<()>();
+            let busy = tokio::task::spawn_blocking(move || stalled.recv());
+            let mut found = Box::pin(Service::connect(Path::new("/no/such/home")));
+            assert!(tokio::time::timeout(Duration::from_millis(50), &mut found).await.is_err());
+            go.send(()).unwrap();
+            assert!(found.await.is_none() && busy.await.unwrap().is_ok());
+        });
     }
 
     /// A lasting decision goes back as it came, so one with a part that isn't shown isn't offered.

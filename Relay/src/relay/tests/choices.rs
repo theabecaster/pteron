@@ -278,7 +278,7 @@ async fn what_codex_waits_with_is_answered_once() {
     assert_eq!(d.allows(&["answers", "choices"]).await, json!({"allowed": ["answers", "choices"]}));
     let found = d.choices().await;
     assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!((&found[0]["details"][0], &found[0]["whole"], &found[0]["agent"]), (&json!({"name": "command", "text": "touch secret-x"}), &json!(true), &json!("codex")));
+    assert_eq!((&found[0]["details"][0], &found[0]["whole"], &found[0]["agent"]), (&json!({"name": "command", "text": "/bin/bash -lc 'touch secret-x'"}), &json!(true), &json!("codex")));
     let id = found[0]["id"].as_str().unwrap().to_string();
     assert_eq!((d.choices().await, service.joins.load(Ordering::SeqCst)), (found.clone(), 1), "it is not joined twice");
     assert_eq!(d.asked_for(grants::Which::One(id.clone())).await.unwrap(), found);
@@ -353,7 +353,7 @@ async fn codexs_request_ends_with_its_prompt_and_with_its_service() {
     a_moment().await;
     let found = d.choices().await;
     let text = |n: usize| found[n]["details"][0]["text"].as_str().unwrap();
-    assert_eq!((found.len(), text(0), text(1)), (2, "first", "second"));
+    assert_eq!((found.len(), text(0), text(1)), (2, "/bin/bash -lc 'first'", "/bin/bash -lc 'second'"));
     assert_eq!(d.chooses(found[1]["id"].as_str().unwrap(), 'd', r#"{"decision":"d2"}"#).await, "sent");
     assert_eq!(service.answers.lock().unwrap().last(), Some(&json!({"id": 6, "result": {"decision": "cancel"}})));
     assert_eq!(d.choices().await, found[..1]);
@@ -462,7 +462,7 @@ async fn a_request_belongs_to_the_agent_that_was_asked_about() {
     service.breaks.store(true, Ordering::SeqCst);
     assert_eq!((d.choices().await, d.open()), (vec![], 0));
     let found = d.choices().await;
-    assert_eq!((found.len(), &found[0]["details"][0]["text"]), (1, &json!("mine")), "and not the other thread's");
+    assert_eq!((found.len(), &found[0]["details"][0]["text"]), (1, &json!("/bin/bash -lc 'mine'")), "and not the other thread's");
     // The pane has another thread open when the answer comes, and nothing told of it.
     resumes(resume(Desk::OTHER));
     assert_eq!(d.chooses(found[0]["id"].as_str().unwrap(), 'a', YES).await, "ended");
@@ -554,7 +554,7 @@ async fn a_push_has_buttons_only_for_the_one_request_of_a_pane() {
     d.reports("codex", "blocked");
     d.allows(&["choices"]).await;
     let device = Device { push_version: 4, ..d.r.store().get("a1b2c3d4").unwrap().clone() };
-    assert_eq!(d.offered(&device, "codex").await.unwrap().whole.as_deref(), Some("List files\nls\nIn /app"));
+    assert_eq!(d.offered(&device, "codex").await.unwrap().whole.as_deref(), Some("List files\n/bin/bash -lc 'ls'\nIn /app"));
     d.r.agents.choices.end_all();
     service.asks(1, RUN, run("pwd"));
     let ask = d.offered(&device, "codex").await.unwrap();
@@ -600,13 +600,13 @@ async fn a_questions_push_names_its_request() {
         assert_eq!(first["ask"], json!(d.r.agents.choices.of_pane(&d.r.servers[0].key(), "block:1")[0]));
         let body = first["aps"]["alert"]["body"].as_str().unwrap();
         let wanted = match (category, private) {
-            ("AGENT_CHOICE", _) => "List files\nls\nIn /app",
+            ("AGENT_CHOICE", _) => "List files\n/bin/bash -lc 'ls'\nIn /app",
             (_, true) => "An agent needs you.",
             _ => "Wants to run a command. Open to read it.",
         };
         assert_eq!(body, wanted);
         // What the app compares it with before it answers from there.
-        assert_eq!(d.choices().await[0].get("notice"), (category == "AGENT_CHOICE" || private).then(|| json!("List files\nls\nIn /app")).as_ref());
+        assert_eq!(d.choices().await[0].get("notice"), (category == "AGENT_CHOICE" || private).then(|| json!("List files\n/bin/bash -lc 'ls'\nIn /app")).as_ref());
         // An older gateway gets the question as it was.
         assert!(second.get("ask").is_none() && second["aps"]["category"].as_str().unwrap().starts_with("AGENT_BLOCKED"), "{second}");
         assert_ne!(second["aps"]["alert"]["body"], if private { "" } else { wanted });

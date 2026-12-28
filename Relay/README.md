@@ -2094,7 +2094,9 @@ sentence for each agent whose settings could not be changed; everything else was
 
 A detail's `name` is `command`, `folder`, `file`, `host`, `change` (lines that go and come, marked `-` and
 `+`), `input` (any other part of what the agent wants to do, as text) or `reason` (what the agent says of
-its request). `whole` is false when something of the request
+its request). A `command` is there exactly as the agent gave it, also with the shell that Codex starts it
+with; only the line above the request looks through that. The text of a new or deleted file ends with an
+empty marked line when the file ends with a line break. `whole` is false when something of the request
 is not in it, as with a field Beacon doesn't know: then there is no allowing decision and no
 question can be answered. Characters that hide or turn text are written out (`‹U+202E›`). A permission has
 `decisions` and no `questions`, a question the other way round.

@@ -332,8 +332,7 @@ impl Agents {
         let (stand, name) = Stand::find(conn, sense, session, block).await?;
         look.is_about(&stand.record);
         let place = choice::Place { server: server.into(), session: session.into(), block: block.into(), record: stand.record.clone() };
-        let root = session::root(Agent::Codex, &self.home)?;
-        codex::join(&self.choices, look, &root, &self.home.to_string_lossy(), stand, place, &name).await
+        codex::join(&self.choices, look, &self.home, stand, place, &name).await
     }
 
     /// The agent in a pane that started the process `pid`, a hook that names the session `id`. None
