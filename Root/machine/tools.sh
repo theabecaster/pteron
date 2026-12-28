@@ -70,7 +70,7 @@ case $ID in debian|ubuntu)
   make zz-one.2 $native; make libzz-one.2-dev $second
   dpkg --add-architecture $second
   echo "deb [trusted=yes arch=$native,$second] file:$R ./" > /etc/apt/sources.list.d/zz-test.list
-  apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/zz-test.list -o Dir::Etc::sourceparts=- update >/dev/null 2>&1
+  apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/zz-test.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 update >/dev/null 2>&1
 
   printf 'Dpkg::Use-Pty "0";\n' > /tmp/without.conf
   check "EXPECTED FAILURE: without our setting apt takes a name for another architecture as a pattern" sh -c "APT_CONFIG=/tmp/without.conf apt-get -s install -y zz-one.2:$second | grep '^Inst libzz-one.2-dev'"
@@ -81,7 +81,32 @@ case $ID in debian|ubuntu)
   check "nor does a removal read a name as a pattern" sh -c "timeout 60 $box approve apt-get remove -y zz-one.2:$second > /tmp/arch; grep -q '== exit 100' /tmp/arch"
   check "so it is still there" has zz-one.2:$native
   check "a step that wants a terminal fails at once instead of hanging" sh -c "timeout 60 $box approve apt-get install -y zz-tty > /tmp/tty; grep -q 'no terminal' /tmp/tty && grep -q '== exit 100' /tmp/tty"
-  dpkg -P --force-all zz-tty zz-one.2 >/dev/null 2>&1; dpkg --remove-architecture $second; rm -rf $W $R /etc/apt/sources.list.d/zz-test.list;;
+
+  dpkg -P --force-all zz-tty >/dev/null 2>&1
+  # A source that comes first and names libc6 for another architecture. apt has libc6 then, and
+  # one of its two lists hasn't.
+  R=$R/first; mkdir $R; make zz-first all; sed -i "/^Package: zz-first/a Depends: libc6:$second" $R/Packages
+  echo "deb [trusted=yes] file:$R ./" > /etc/apt/sources.list.d/000-zz.list
+  apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/000-zz.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 update >/dev/null 2>&1
+  check "EXPECTED FAILURE: with such a source apt-cache pkgnames leaves libc6 out" sh -c "! apt-cache pkgnames | grep -qx libc6"
+  check "libc6 is found all the same" approve apt-get install -y libc6:$native
+  check "a name that others provide never reaches the phone" quiet apt-get install -y awk
+  # The list has to come whole and to a good end, and in time. `tree` is in every one of these.
+  unread() { quiet apt-get install -y tree > /tmp/unread && grep -q "Can't read the list of packages" /tmp/unread; }
+  mv /usr/bin/apt-cache $W/apt-cache
+  check "without apt-cache nothing is asked" unread
+  list="/tmp/zz-list"; $W/apt-cache dumpavail > $list; at=$(grep -bm1 '^Package: tree$' $list | cut -d: -f1)
+  stands_in() { printf '#!/bin/sh\n%s\n' "$1" > /usr/bin/apt-cache; chmod 755 /usr/bin/apt-cache; }
+  stands_in "cat $list"; check "with its whole output the phone is asked" approve apt-get install -y tree
+  stands_in "head -c $((at + 60)) $list"; check "an output that is cut inside a record" unread
+  stands_in "cat $list; exit 1"; check "a bad end" unread
+  stands_in "cat $list; kill -9 \$\$"; check "an end by a signal" unread
+  stands_in "cat $list; exec sleep 100"; check "no end within 20 seconds" unread
+  stands_in "cat $list; exec sleep 100 >&-"; check "nor after the output has ended" unread
+  stands_in "head -c 2000000 /dev/zero; cat $list"; check "a line that is too long" unread
+  mv $W/apt-cache /usr/bin/apt-cache; rm -f $list /etc/apt/sources.list.d/000-zz.list
+  check "after all that, tree is removed" approve apt-get remove -y tree
+  dpkg -P --force-all zz-one.2 >/dev/null 2>&1; dpkg --remove-architecture $second; rm -rf $W /srv/test-packages /etc/apt/sources.list.d/zz-test.list;;
 esac
 systemctl stop zz-test; rm -f /etc/systemd/system/zz-test.service; systemctl daemon-reload
 echo "$failed failed"

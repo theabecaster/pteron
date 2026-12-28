@@ -1,6 +1,6 @@
 //! The list, line by line, and the check of the program file.
 
-use crate::list::{check, Listed, Tool};
+use crate::list::{check, Listed, Search, Tool};
 use crate::program::{file, on_disk, Entry, What};
 use std::collections::HashMap;
 use std::io;
@@ -48,7 +48,7 @@ fn these_lines_are_refused() {
     let lines = [
         // No row.
         "docker restart web", "git status", "sh", "env apt-get update", "sudo apt-get update", "/usr/bin/apt-get update", "./apt-get update", "snap install x",
-        "apt-cache pkgnames", "APT-GET update", "",
+        "apt-cache dumpavail", "APT-GET update", "",
         // apt-get: other verbs, options that change what it reads or runs, short options in one word.
         "apt-get", "apt-get -y", "apt-get purge -y x", "apt-get dist-upgrade -y", "apt-get full-upgrade -y", "apt-get build-dep -y x", "apt-get source x",
         "apt-get satisfy -y x", "apt-get reinstall -y x", "apt-get autopurge -y", "apt-get clean", "apt-get Install -y x",
@@ -138,18 +138,49 @@ fn a_refusal_says_what_would_work() {
     }
 }
 
+/// As `apt-cache dumpavail` writes it, with names that stand anywhere but in a name's place.
+const RECORDS: &str = "Package: g++\nProvides: awk, c++-compiler\nDescription: a compiler\n Package: ripgre\n\n\
+    Package: install\nVersion: 1\n\nPackage: python3.12\nVersion: 3\nReplaces: python3.1\n\nPackage: ripgrep\nVersion: 14\n\n";
+
 #[test]
 fn a_package_apt_does_not_know_is_named() {
-    let known = "g++\ninstall\npython3.12\nripgrep\n";
-    let unknown = |line: &str| ask(line).unwrap().unknown_package(known).map(String::from);
+    let unknown = |line: &str| {
+        let listed = ask(line).unwrap();
+        // However the output is cut into parts.
+        let found = [1, 7, RECORDS.len()].map(|size| {
+            let mut search = Search::new(listed.packages());
+            RECORDS.as_bytes().chunks(size).for_each(|part| search.read(part).unwrap());
+            search.end().unwrap().map(String::from)
+        });
+        assert!(found[0] == found[1] && found[1] == found[2], "{line}");
+        found[0].clone()
+    };
     assert_eq!(unknown("apt-get install -y ripgrep g++:amd64 python3.12=3.12.3-1"), None);
-    assert_eq!(unknown("apt-get install -y ripgrep python3.1"), Some("python3.1".into()));
-    assert_eq!(unknown("apt-get -y install ripgre"), Some("ripgre".into()));
+    // Unknown, a pattern for another, one that others provide, and one in a description.
+    for name in ["zz-none", "python3.1", "ripgrep.", "awk", "ripgre"] {
+        assert_eq!(unknown(&format!("apt-get install -y g++ {name}")), Some(name.into()));
+    }
     // A name that is also a verb is a name here.
     assert_eq!(unknown("apt-get install -y update"), Some("update".into()));
     assert_eq!(unknown("apt-get install -y install"), None);
-    assert_eq!(unknown("apt-get upgrade -y"), None);
-    assert_eq!(unknown("dnf install -y whatever"), None);
+    assert!(ask("apt-get upgrade -y").unwrap().packages().is_empty());
+    assert!(ask("dnf install -y whatever").unwrap().packages().is_empty());
+}
+
+#[test]
+fn a_list_of_packages_that_stops_early_is_refused() {
+    let read = |bytes: &[u8]| {
+        let mut search = Search::new(vec!["g++"]);
+        search.read(bytes).and_then(|()| search.end().map(|missing| missing.is_none()))
+    };
+    // Between two records only the program's end tells, and that is looked at as well.
+    let ends: Vec<usize> = RECORDS.match_indices("\n\n").map(|(at, _)| at + 2).collect();
+    for count in 0..=RECORDS.len() {
+        assert_eq!(read(&RECORDS.as_bytes()[..count]).is_ok(), ends.contains(&count), "{count}");
+    }
+    let long = |count: usize| [b"Package: g++\nX: ".as_slice(), &vec![b'x'; count], b"\n\n"].concat();
+    assert_eq!(read(&long(100_000)), Ok(true));
+    assert!(read(&long(Search::MOST)).is_err());
 }
 
 /// A made-up file system: root owns everything, 0755, unless a line says otherwise.

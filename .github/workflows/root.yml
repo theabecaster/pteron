@@ -55,10 +55,6 @@ jobs:
       matrix:
         os: [ubuntu-24.04, ubuntu-26.04, ubuntu-24.04-arm]
         part: [hazards, tools]
-        # A known fault, not solved yet: on this image a package source names libc6 for another
-        # architecture, `apt-cache pkgnames` then leaves libc6 out, and the program refuses to
-        # ask for it. Put this back with the fix.
-        exclude: [{ os: ubuntu-24.04-arm, part: tools }]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:

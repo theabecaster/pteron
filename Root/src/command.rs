@@ -4,7 +4,7 @@
 use crate::serve::{log, Caller};
 use crate::system::{self, now, Wait};
 use pteron_root::frame::{Ending, FromRoot, Tail};
-use pteron_root::list::{Listed, Tool};
+use pteron_root::list::{Listed, Search};
 use pteron_root::program::{self, on_disk};
 use pteron_root::state::Record;
 use std::fs::File;
@@ -19,44 +19,46 @@ use std::time::Duration;
 pub fn file(listed: &Listed) -> Result<String, String> {
     program::settings(on_disk, |path| program::read(path, program::SETTINGS_TEXT.len() + 1))?;
     let file = program::file(listed.tool(), on_disk)?;
-    if listed.tool() == Tool::AptGet && listed.names_packages() {
-        let known = known_packages()?;
-        if let Some(name) = listed.unknown_package(&known) {
-            return Err(format!("There is no package named {name}."));
+    let names = listed.packages();
+    if !names.is_empty() {
+        let missing = look(Search::new(names)).ok_or("Can't read the list of packages.")?;
+        if let Some(name) = missing {
+            return Err(format!("APT's sources have no package named {name}."));
         }
     }
     Ok(file)
 }
 
-/// What `apt-cache pkgnames` says, or why it can't be known.
-fn known_packages() -> Result<String, String> {
-    const MOST: usize = 64 << 20;
-    let failed = || "Can't read the list of packages.".to_string();
-    let file = program::program("/usr/bin/apt-cache", on_disk)?;
-    let (mut child, mut output) = system::start(&file, &["apt-cache".into(), "pkgnames".into()], false).map_err(|_| failed())?;
+/// The first package that APT doesn't know, if any. Nothing at all if there is any doubt: no
+/// `apt-cache`, an output that stops early or takes too long, or an end that isn't a good one.
+fn look(mut search: Search<'_>) -> Option<Option<&str>> {
+    let file = program::program("/usr/bin/apt-cache", on_disk).ok()?;
+    let (mut child, mut output) = system::start(&file, &["apt-cache".into(), "dumpavail".into()], false).ok()?;
     let end = now() + Duration::from_secs(20);
-    let mut known = Vec::new();
     let mut part = [0; 1 << 16];
-    let whole = loop {
+    let mut open = true;
+    while now() < end {
+        if !open {
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() => return search.end().ok(),
+                Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+                _ => return None,
+            }
+            continue;
+        }
         match output.read(&mut part) {
-            Ok(0) => break true,
-            Ok(count) => known.extend(&part[..count]),
+            Ok(0) => open = false,
+            Ok(count) if search.read(&part[..count]).is_ok() => {}
             Err(e) if e.kind() == ErrorKind::WouldBlock => {
                 system::wait([Wait { file: &output, read: true, write: false }], Duration::from_millis(200));
             }
             Err(e) if e.kind() == ErrorKind::Interrupted => {}
-            Err(_) => break false,
+            _ => break,
         }
-        if now() > end || known.len() > MOST {
-            break false;
-        }
-    };
-    if !whole {
-        let _ = child.kill();
     }
-    let well = child.wait().is_ok_and(|status| status.success());
-    let known = String::from_utf8(known).map_err(|_| failed())?;
-    if whole && well && !known.trim().is_empty() { Ok(known) } else { Err(failed()) }
+    let _ = child.kill();
+    let _ = child.wait();
+    None
 }
 
 /// Watches a command until it has ended, and hands its output on. Nothing about the caller, the

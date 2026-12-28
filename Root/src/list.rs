@@ -5,6 +5,8 @@
 //! The list keeps out what can't be shown and what goes wrong by accident. It is not a wall:
 //! an approved package or service can do anything.
 
+use crate::format::Bad;
+
 /// A tool with a row in the list. A computer has the rows whose program it has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
@@ -56,22 +58,57 @@ impl Listed {
         &self.arguments
     }
 
-    /// Whether this is an `apt-get` line with names, which `unknown_package` has to look at.
-    pub fn names_packages(&self) -> bool {
-        self.unknown_package("").is_some()
-    }
-
-    /// The first package this names that is not in `known`, the output of `apt-cache pkgnames`.
-    /// `apt-get` can read a name it doesn't know as a pattern, so such a command must not run.
-    /// The list has no architectures, so `name:arch` can still be unknown to it. For that there is
-    /// a setting (`program::SETTINGS`); this keeps the phone from ringing for a mistyped name.
-    pub fn unknown_package(&self, known: &str) -> Option<&str> {
+    /// The packages that an `apt-get` line names, without architecture and version. APT has to
+    /// know each of them, or the phone would ring for a mistyped name. APT can also read a name it
+    /// doesn't know as a pattern; `program::SETTINGS` forbids that, for every architecture.
+    pub fn packages(&self) -> Vec<&str> {
         if self.tool != Tool::AptGet {
-            return None;
+            return Vec::new();
         }
         // The tool's name and the verb come before the names.
         let names = self.arguments.iter().filter(|a| !a.starts_with('-')).skip(2);
-        names.map(|a| a.split([':', '=']).next().unwrap_or(a)).find(|name| !known.lines().any(|line| line == *name))
+        names.map(|a| a.split([':', '=']).next().unwrap_or(a)).collect()
+    }
+}
+
+/// Looks for packages in what `apt-cache dumpavail` says: one record for each package of the
+/// sources, with an empty line at its end. One that is installed and in no source isn't there. It is over 100 MB, so only the line that is
+/// being read is kept. Not `apt-cache pkgnames`: that leaves out a package that a source has under
+/// another architecture first, and with `--all-names` it has names that are no package.
+pub struct Search<'a> {
+    missing: Vec<&'a str>,
+    line: Vec<u8>,
+    /// The last line was the end of a record.
+    whole: bool,
+}
+
+impl<'a> Search<'a> {
+    /// The longest line that is read. The longest real ones have about 70,000 bytes.
+    pub const MOST: usize = 1 << 20;
+
+    pub fn new(names: Vec<&'a str>) -> Search<'a> {
+        Search { missing: names, line: Vec::new(), whole: false }
+    }
+
+    pub fn read(&mut self, bytes: &[u8]) -> Result<(), Bad> {
+        for part in bytes.split_inclusive(|b| *b == b'\n') {
+            if self.line.len() + part.len() > Self::MOST {
+                return Err(Bad::TooLarge);
+            }
+            self.line.extend(part);
+            let Some(line) = self.line.strip_suffix(b"\n") else { break };
+            if let Some(name) = line.strip_prefix(b"Package: ") {
+                self.missing.retain(|missing| missing.as_bytes() != name);
+            }
+            self.whole = line.is_empty();
+            self.line.clear();
+        }
+        Ok(())
+    }
+
+    /// The first package that wasn't there. An error if the output stopped inside a record.
+    pub fn end(self) -> Result<Option<&'a str>, Bad> {
+        if self.whole && self.line.is_empty() { Ok(self.missing.first().copied()) } else { Err(Bad::Length) }
     }
 }
 
