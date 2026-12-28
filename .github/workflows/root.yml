@@ -60,7 +60,7 @@ jobs:
           sudo DISPOSABLE=yes sh Root/machine/prepare.sh box
           sudo box/stand_in quiet systemctl restart zz-test
       - name: Normal modes, older libc and systemd
-        run: sudo sh Root/machine/ubuntu.sh
+        run: sudo DISPOSABLE=yes sh Root/machine/ubuntu.sh
       - name: Hazards
         run: sudo DISPOSABLE=yes sh Root/machine/prepare.sh box && sudo box/stand_in test
       - name: Real package tools

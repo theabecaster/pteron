@@ -1,8 +1,8 @@
 #!/bin/sh
 # Gives GitHub's Ubuntu normal modes again and installs older versions of libc and systemd, so
-# that the upgrade under test is a real one. Run as root on such a machine only.
+# that the upgrade under test is a real one. Run as root on such a machine only, with DISPOSABLE=yes.
 set -eu
-[ "${GITHUB_ACTIONS-}" = true ] || { echo "only for GitHub's machines"; exit 1; }
+[ "${DISPOSABLE-}" = yes ] || { echo "only for GitHub's machines"; exit 1; }
 echo "before: $(stat -c '%a %n' /opt /usr/share | tr '\n' ' ')"
 chmod -R go-w /opt /usr/share /usr/local 2>/dev/null || true
 . /etc/os-release
