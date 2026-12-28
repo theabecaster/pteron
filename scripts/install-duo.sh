@@ -12,7 +12,7 @@ cd "$(dirname "$0")/.."
 if [[ "${VIA:-local}" != local ]]; then
   # Checks Vendor/GhosttyVt.xcframework, generates the project and copies both with the sources.
   PTERON_BUILD_HOST=$VIA scripts/sync-macdesk.sh
-  ssh $VIA "sudo launchctl asuser \$(id -u) sudo -u \$USER zsh -lc 'cd ~/rexduo-build && xcodebuild -project Pteron.xcodeproj -scheme Pteron -configuration Release -destination id=$DEVICE -derivedDataPath build/dd -allowProvisioningUpdates -allowProvisioningDeviceRegistration CURRENT_PROJECT_VERSION=$BUILD build > build.log 2>&1' || { grep -E 'error:' ~/rexduo-build/build.log | head -20; exit 1; }
+  ssh $VIA "sudo launchctl asuser \$(id -u) sudo -u \$USER zsh -lc 'cd ~/rexduo-build && xcodebuild -project Pteron.xcodeproj -scheme Pteron -configuration Release -xcconfig scripts/release.xcconfig -destination id=$DEVICE -derivedDataPath build/dd -allowProvisioningUpdates -allowProvisioningDeviceRegistration CURRENT_PROJECT_VERSION=$BUILD build > build.log 2>&1' || { grep -E 'error:' ~/rexduo-build/build.log | head -20; exit 1; }
   /usr/bin/xcrun devicectl device install app --device $DEVICE ~/rexduo-build/build/dd/Build/Products/Release-iphoneos/Pteron.app | grep -E 'App installed'"
   echo "installed build $BUILD (via $VIA)"
   exit 0
@@ -21,7 +21,7 @@ fi
 scripts/check-ghostty.sh
 xcodegen generate --quiet
 mkdir -p build
-if ! xcodebuild -project Pteron.xcodeproj -scheme Pteron -configuration Release -destination id=$DEVICE \
+if ! xcodebuild -project Pteron.xcodeproj -scheme Pteron -configuration Release -xcconfig scripts/release.xcconfig -destination id=$DEVICE \
     -derivedDataPath build/device -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
     CURRENT_PROJECT_VERSION=$BUILD build > build/install-duo.log 2>&1; then
   grep -E 'error:' build/install-duo.log | head -20

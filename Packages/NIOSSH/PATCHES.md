@@ -21,7 +21,8 @@ releases, security advisories and patches that upstream has merged; a weekly job
 
 To move to a newer release: put the new tag and commit here and in the script, apply the patches to
 the new files (drop the ones upstream has), run its tests (`swift test --package-path Packages/NIOSSH`),
-the ones of `Packages/RexSSH`, and `scripts/ssh-check.sh`.
+the ones of `Packages/RexSSH`, and `scripts/ssh-check.sh`. A package target that is new goes into
+`scripts/release.xcconfig`.
 
 Keep `0006-change-notices` last. A patch that changes another file of theirs adds its line there: the
 check fails without it.

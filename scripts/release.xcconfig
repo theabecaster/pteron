@@ -1,0 +1,26 @@
+// Every Release build gets this with `-xcconfig`: the archive, the gate's, the one for the owner's
+// phone and the benchmark's, so what is measured is what ships. The SSH packages are built for size
+// (it saves 0.7 MB) and everything else for speed, the terminal above all. Neither a package from
+// elsewhere nor project.yml can say this about a package's targets.
+//
+// A target of theirs that isn't here is built for speed: add a new one when a package brings it.
+SWIFT_OPTIMIZATION_LEVEL = $(OPT_$(TARGET_NAME):default=-O)
+OPT_NIO = -Osize
+OPT_NIOCore = -Osize
+OPT_NIOPosix = -Osize
+OPT_NIOHTTP1 = -Osize
+OPT_NIOWebSocket = -Osize
+OPT_NIOTransportServices = -Osize
+OPT_NIOTLS = -Osize
+OPT_NIOFoundationCompat = -Osize
+OPT_NIOConcurrencyHelpers = -Osize
+OPT_NIOEmbedded = -Osize
+OPT__NIOBase64 = -Osize
+OPT__NIODataStructures = -Osize
+OPT_Crypto = -Osize
+OPT_DequeModule = -Osize
+OPT_InternalCollectionsUtilities = -Osize
+OPT_Atomics = -Osize
+OPT_SystemPackage = -Osize
+OPT_NIOSSH = -Osize
+OPT_RexSSH = -Osize

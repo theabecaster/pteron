@@ -97,6 +97,7 @@ if (( build )); then
   # configuration doesn't have it, so a shipped app has neither argument.
   # Nothing else differs from an archive build's settings.
   xcodebuild -project "$root/Pteron.xcodeproj" -scheme Pteron -configuration Release \
+    -xcconfig "$root/scripts/release.xcconfig" \
     -destination "id=$sim" -derivedDataPath "$dd" -jobs 4 ONLY_ACTIVE_ARCH=YES \
     'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) BENCH' \
     build > "$out/build.log" 2>&1 \

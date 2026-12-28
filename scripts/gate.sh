@@ -61,7 +61,7 @@ grep -E "Executed [0-9]+ tests|Test run with|\*\* TEST|error:" build/gate-test.l
 grep -E "✘|failed|recorded an issue|Expectation failed|error:" build/gate-test.log | grep -v "0 failures" | head -20
 
 # ONLY_ACTIVE_ARCH: the framework's simulator slice is arm64 only.
-xcodebuild -project Pteron.xcodeproj -scheme Pteron -configuration Release -destination id=$SIM \
+xcodebuild -project Pteron.xcodeproj -scheme Pteron -configuration Release -xcconfig scripts/release.xcconfig -destination id=$SIM \
   -derivedDataPath build/dd-gate-rel ONLY_ACTIVE_ARCH=YES build > build/gate-rel.log 2>&1
 rc=$?; echo "release build: exit $rc"; (( rc == 0 )) || FAILED+=(release)
 grep -E "error:" build/gate-rel.log | sort -u | head -10
@@ -73,7 +73,7 @@ scripts/check-brand.sh || FAILED+=(brand)
 
 # The failure lines are printed above; the logs go somewhere safe before build/ goes.
 if (( $#FAILED )); then
-  KEEP=$(mktemp -d "${TMPDIR:-/tmp}/pteron-gate.XXXXXX") && cp build/gate-test.log build/gate-rel.log build/gate-RexKit.log build/gate-RexGlance.log $KEEP/ 2>/dev/null
+  KEEP=$(mktemp -d "${TMPDIR:-/tmp}/pteron-gate.XXXXXX") && cp build/gate-test.log build/gate-rel.log build/gate-RexKit.log build/gate-RexGlance.log build/gate-RexSSH.log $KEEP/ 2>/dev/null
 fi
 cleanup
 if (( $#FAILED )); then

@@ -30,9 +30,7 @@ let package = Package(
                 .product(name: "NIOHTTP1", package: "swift-nio"),
                 .product(name: "NIOWebSocket", package: "swift-nio"),
                 .product(name: "NIOTransportServices", package: "swift-nio-transport-services"),
-            ],
-            // For size in Release, as NIOSSH.
-            swiftSettings: [.unsafeFlags(["-Osize"], .when(configuration: .release))]
+            ]
         ),
         .testTarget(
             name: "RexSSHTests",

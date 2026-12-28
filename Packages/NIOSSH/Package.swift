@@ -1,16 +1,15 @@
 // swift-tools-version: 6.1
 import PackageDescription
 
-// The SSH library: a copy of apple/swift-nio-ssh with four changes. PATCHES.md names the upstream
+// The SSH library: a copy of apple/swift-nio-ssh with our changes. PATCHES.md names the upstream
 // commit, each change and when it goes; Sources and Tests are otherwise upstream's, byte for byte
 // (scripts/check-nio-ssh.sh). Only RexSSH uses it. Don't edit it for style.
 //
-// Built for size in Release: it is most of what SSH adds to the app. Its warnings are upstream's,
-// not ours, so they are off.
+// Its warnings are upstream's, not ours, so they are off. The app's Release builds build it for size
+// (scripts/release.xcconfig).
 let settings: [SwiftSetting] = [
     .enableUpcomingFeature("MemberImportVisibility"),
     .unsafeFlags(["-suppress-warnings"]),
-    .unsafeFlags(["-Osize"], .when(configuration: .release)),
 ]
 
 let package = Package(

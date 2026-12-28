@@ -202,6 +202,10 @@ ssh <build host> "sudo launchctl asuser \$(id -u) sudo -u \$USER zsh -lc '~/rexd
 `ship-macdesk.sh` archives, exports with `destination=upload` (set `DEST=export` to only export) and
 logs to `~/rexduo-build/build/ship.log` on the build Mac. Builds appear in TestFlight 5–15 minutes later.
 
+Every Release build (this one, the gate's, `install-duo.sh`'s and the benchmark's) is made with
+`-xcconfig scripts/release.xcconfig`: the SSH packages are built for size and everything else for
+speed.
+
 The build number is required; without one the script prints its usage and exits 2. It exits 0
 only when the export or upload succeeded, and the log then ends with `== done … rc=0`. A failed
 step exits 1 and ends the log with `== ARCHIVE_FAILED`, `== SYMBOLS_FAILED`,
