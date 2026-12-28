@@ -24,10 +24,17 @@ in_vm 'getenforce; rpm -q dnf5 systemd glibc; mkdir box' || { tail -30 console; 
 scp -q "${options[@]}" -P 2222 -r "$here/machine" "$here/units" "$box/pteron-root" "$box/stand_in" admin@127.0.0.1:box/
 in_vm 'sudo DISPOSABLE=yes sh box/machine/prepare.sh box && sudo ./box/stand_in test' || exit 1
 in_vm 'sudo sh box/machine/tools.sh box' || exit 1
-in_vm 'getenforce; ls -Z /opt/pteron-root/bin/pteron-root; echo "denied: $(sudo ausearch -m avc -ts boot 2>/dev/null | grep denied | grep -c pteron)"'
 
 # The computer sleeps for longer than the 90 seconds while a request waits.
 in_vm 'sudo rm -f /run/pteron-root/counts; sudo sh -c "setsid ./box/stand_in sleep > /tmp/sleep 2>&1 < /dev/null &"; sleep 3; sudo systemctl --no-block suspend' ; sleep 100
 printf 'system_wakeup\n' | timeout 5 nc -U monitor >/dev/null
 sleep 15
-in_vm 'tail -3 /tmp/sleep; grep -q "^ok" /tmp/sleep'
+in_vm 'tail -3 /tmp/sleep; grep -q "^ok" /tmp/sleep' || exit 1
+
+# SELinux was on all the time and stopped nothing of ours, nor of a command that ours started.
+# That the log is really kept is seen from the starts of our service in it.
+in_vm 'getenforce; ls -Z /opt/pteron-root/bin/pteron-root
+  denied=$(sudo ausearch -m avc,user_avc,selinux_err -ts boot 2>/dev/null | grep -E "denied|SELINUX_ERR" | grep -E "pteron|unconfined_service_t")
+  starts=$(sudo ausearch -m service_start -ts boot 2>/dev/null | grep -c pteron-root)
+  echo "starts of the service in the log: $starts"; echo "denied: ${denied:-nothing}"
+  [ "$(getenforce)" = Enforcing ] && [ "$starts" -gt 0 ] && [ -z "$denied" ]'
