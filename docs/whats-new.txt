@@ -30,3 +30,4 @@
 - Several windows on iPad and the open iPhone Duo: New Window (⇧⌘N), or move a tab to a window of its own from its menu.
 - Pages in Pteron's browser no longer say they took too long while the phone is busy.
 - Connect to a Mac or Linux computer with SSH, without Tailscale.
+- Drag your computers into the order you want: Settings, Computers.

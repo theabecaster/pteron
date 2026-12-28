@@ -81,7 +81,7 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   reports, the newest 20), `PaneFolder` (the folder a new shell starts in), `Drafts/` (what waits
   in the panes' Compose, on disk, and `ComposeIntake`, the one way to add to it, the messages sent before, `RecentMessages`,
   and `ShareIntake`, what other apps shared, into the drafts; docs/architecture.md, Drafts), `StartStagger` (which computer a
-  launch starts first), `SessionState` (a session's top agent
+  launch starts first), `ComputerOrder` (moving a computer in the list), `SessionState` (a session's top agent
   state, for the session pickers' rows),
   `TunnelProbe` (asks Tailscale's own service on the phone, for that log only),
   `GlanceWriter` (the snapshot's one writer), `GlanceBridge` (sends each written snapshot to the

@@ -227,6 +227,21 @@ that host's address (`WindowModel.startPairing(prefilled:name:guessed:)`), named
 server's (`guessed: true`); a failed check then says to pair with a code. Without any address,
 Add opens the scanner.
 
+## The computers' order
+
+Machines are in the order of `Prefs.servers`, changed in Settings → Computers alone: drag a row
+(`.onMove`), or Move Up and Move Down with VoiceOver. Headers here don't lift. A computer that is
+down moves too, one that is added is last, and the sample computer stays after the saved ones.
+
+- `AppModel.orderComputers` changes the lists and nothing else: the connections stay the same
+  objects, nothing starts or stops, and a computer waiting its turn at a launch keeps it.
+  `rebuildServers` is for a computer that comes or goes.
+- Every list of computers follows at once, in every window: the sidebar's two modes, the board, the
+  `+` menu, New Task, the session popover, the palette's places, notification settings, and the
+  actions a control or widget can be given. What lists agents by need or by use (the waiting pill,
+  Next Agent, the widgets, the watch, the share sheet, the palette's matches, recent tabs) keeps
+  that order, and the computers' order only decides between equals.
+
 ## Reorder
 
 Tabs move within their session and sessions within their machine, by dragging their rows, as on
