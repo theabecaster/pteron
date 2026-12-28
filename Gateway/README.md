@@ -174,9 +174,11 @@ may have (`collapse_id`, `hold_if_desk`, any text or level):
 | `push_type`, `priority` | optional: `alert` and `10` |
 
 The gateway writes the notification, so a helper can put no word into it, a command least of all: the
-title `studio asks for root`, with the first part of the server's host name, or `A computer asks for
-root` when that is no such name or with `private`; the body `Open Pteron to see the command.`; the level
-`time-sensitive`, the sound, and the server as the thread. The app gets `server` beside it.
+title `studio asks for root`, with the first part of the server's host as the helper's own notifications
+have it, or `A computer asks for root` without such a host or with `private`; the body `Open Pteron to see the command.`; the level
+`time-sensitive`, the sound, and the server as the thread. The app gets `server` beside it. It also sets
+the collapse id, from a hash of `server`, so a newer request replaces the last notification of the same
+computer.
 
 ## Desk presence
 

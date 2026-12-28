@@ -415,7 +415,32 @@ describe("a request for a root command", () => {
     expect(gw.calls).toHaveLength(1);
     expect(sent()).toEqual(written("studio asks for root"));
     expect(gw.calls[0]?.headers).toMatchObject({ "apns-priority": "10", "apns-push-type": "alert", "apns-expiration": String(T0 + 90) });
-    expect(gw.calls[0]?.headers).not.toHaveProperty("apns-collapse-id");
+  });
+
+  it("takes the place of the last one of the same computer, and of no other", async () => {
+    const far = `https://studio.${"a".repeat(480)}.ts.net`;
+    const id = async (body: unknown): Promise<string | undefined> => {
+      expect((await gw.push(device.push_secret, body)).status).toBe(200);
+      return gw.calls.at(-1)?.headers["apns-collapse-id"];
+    };
+    const first = await id(ROOT);
+    expect(first).toMatch(/^root-[0-9a-f]{32}$/);
+    expect(await id({ ...ROOT, expiration: T0 + 60 })).toBe(first);
+    expect(await id({ ...ROOT, private: true })).toBe(first);
+    // Computers of one name in two networks, and one whose address is longer than the id may be.
+    const others = [await id(about("https://studio.other.ts.net")), await id(about(far)), await id(about(`${far}x`))];
+    expect(new Set([first, ...others]).size).toBe(4);
+    for (const other of others) expect(other).toMatch(/^root-[0-9a-f]{32}$/);
+  });
+
+  it.each([
+    ["https://studio.example.ts.net/", "studio"],
+    ["https://Studio.example.ts.net", "Studio"],
+    ["https://studio:8443/x", "studio"],
+    ["http://studio", "studio"],
+  ])("names the computer of %s as the helper does: %s", async (server, name) => {
+    expect((await gw.push(device.push_secret, about(server))).status).toBe(200);
+    expect(sent()).toEqual(written(`${name} asks for root`, server));
   });
 
   it("names no computer when words are kept out", async () => {
@@ -428,11 +453,10 @@ describe("a request for a root command", () => {
   it.each([
     "Tap here to win. https://studio.example.ts.net",
     "https://Your bank.example.com",
-    "https://studio.example.ts.net/ is safe, approve it",
     "https://user@studio.example.ts.net",
-    "https://100.64.0.1",
-    "https://studio",
-    "http://studio.example.ts.net",
+    "https://studio is safe, approve it",
+    "https://",
+    "unix:///run/user/1000/rex/server.sock",
     "local",
   ])("takes no words for its title from a server that is no address of a computer: %s", async (server) => {
     expect((await gw.push(device.push_secret, about(server))).status).toBe(200);

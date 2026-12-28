@@ -2265,8 +2265,8 @@ way at a time), `timed_out` (no answer within 8 seconds) and `not_saved`. After 
 for that answer before it passes on another message, because answers have no number.
 
 **The paired phone.** When the root program first answers message 7 with something, the pairing is made, and
-Beacon notes the phone's id and account in `root_phone.json` in the state folder, in the place of an earlier
-one. It is there to tell the right phone. It gives no right to anything: that is the keys which the root program
+Beacon notes the phone's id and account in `root_phone.json` (mode 0600) in the state folder, in the place of
+an earlier one. It is there to tell the right phone. It gives no right to anything: that is the keys which the root program
 keeps. Without the file no phone is told until the next pairing.
 
 **The push** goes to that phone at once or not at all. It isn't held while someone is at a computer, kept for

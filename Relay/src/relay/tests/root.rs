@@ -292,7 +292,9 @@ async fn a_pairing_is_made_with_one_phone_which_takes_the_place_of_the_last() {
     let sudo = room.asks().await;
     assert_eq!(room.seen.lock().unwrap()[0].header("authorization"), Some(format!("Bearer {SECRET}b1b2c3d4").as_str()));
     drop(sudo);
-    // It outlives this Beacon, and holds no key.
+    // It outlives this Beacon, holds no key, and is for this account only.
+    let mode = std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&file).unwrap().permissions());
+    assert_eq!(mode & 0o777, 0o600);
     let kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     assert_eq!(kept, json!({"device_id": "b1b2c3d4", "owner": ALEX}));
     let base = devices(&room.r)[0].gateway.clone();

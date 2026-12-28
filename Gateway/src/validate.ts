@@ -1,4 +1,4 @@
-import { isKey, utf8 } from "./encoding";
+import { isKey, sha256Hex, utf8 } from "./encoding";
 import { MAX_LEASE_SECONDS, TAG } from "./presence";
 
 export type Environment = "sandbox" | "production";
@@ -238,12 +238,12 @@ function payloadProblem(payload: Record<string, unknown>): string | null {
 
 /**
  * The first part of the host in a Rex server's address, by which people know the computer:
- * "https://studio.example.ts.net" reads "studio". Null for anything else. It goes into a title,
- * so nothing but a host's own characters gets through.
+ * "https://studio.example.ts.net" reads "studio", as in the helper's own notifications
+ * (`computer_name` in Relay/src/push.rs). Null for anything else. It goes into a title, so
+ * nothing but a host's own characters gets through.
  */
 function computerName(server: string): string | null {
-  const name = /^https:\/\/([a-z0-9-]{1,63})(?:\.[a-z0-9-]{1,63})+(?::\d{1,5})?\/?$/i.exec(server)?.[1];
-  return name === undefined || /^\d+$/.test(name) ? null : name;
+  return /^https?:\/\/([a-z0-9-]{1,63})(?:[.:/]|$)/i.exec(server)?.[1] ?? null;
 }
 
 /**
@@ -251,14 +251,15 @@ function computerName(server: string): string | null {
  * notification itself: the helper is not trusted with a word of it. It names the category, the
  * server and when it ends, and, with `private`, that the computer's name stays out of the text.
  * Every other field is refused, also one that other pushes may have beside their payload: this
- * push is never held at a desk, never at the low priority and never kept for longer.
+ * push is never held at a desk, never at the low priority and never kept for longer. A newer
+ * one takes the place of the last of the same server, which leads to nothing any more.
  */
-function parseRootRequest(
+async function parseRootRequest(
   body: Record<string, unknown>,
   payload: Record<string, unknown>,
   aps: Record<string, unknown>,
   now: number,
-): Parsed<PushRequest> {
+): Promise<Parsed<PushRequest>> {
   const known: [Record<string, unknown>, string[], string][] = [
     [body, ["payload", "push_type", "priority", "expiration", "private"], "The body"],
     [payload, ["aps", "server"], "payload"],
@@ -300,7 +301,9 @@ function parseRootRequest(
   };
   // The helper's clock may be ahead by up to a minute, which must not lengthen this.
   const expiration = Math.min(at, now + ROOT_KEEP_SECONDS);
-  return { ok: true, value: { payload: JSON.stringify(notification), pushType: "alert", priority: 10, expiration } };
+  // A hash, because an address can be longer than Apple's limit for the id.
+  const collapseId = `root-${(await sha256Hex(server)).slice(0, 32)}`;
+  return { ok: true, value: { payload: JSON.stringify(notification), pushType: "alert", priority: 10, collapseId, expiration } };
 }
 
 /**
@@ -309,7 +312,7 @@ function parseRootRequest(
  * payload is passed on only when it is the notification the helper sends. `now` is the
  * gateway's clock, which `expiration` is measured against.
  */
-export function parsePush(body: unknown, now: number): Parsed<PushRequest> {
+export async function parsePush(body: unknown, now: number): Promise<Parsed<PushRequest>> {
   if (!isObject(body)) return invalid("The body must be a JSON object.");
 
   if (!isObject(body.payload)) return invalid("payload must be a JSON object.");

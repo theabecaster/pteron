@@ -528,7 +528,7 @@ async function pushOnce({ request, env, deps }: Call): Promise<Reply> {
   const body = await readJson(request, MAX_BODY_BYTES);
   if (!body.ok) return body.reply;
   const now = deps.now();
-  const parsed = parsePush(body.value, now);
+  const parsed = await parsePush(body.value, now);
   if (!parsed.ok) {
     return fail(parsed.status, parsed.status === 413 ? "payload_too_large" : "invalid_request", parsed.message);
   }
