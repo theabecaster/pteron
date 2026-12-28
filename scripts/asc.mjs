@@ -8,4 +8,4 @@ const sig=crypto.sign('sha256',Buffer.from(h+'.'+p),{key,dsaEncoding:'ieee-p1363
 const jwt=`${h}.${p}.${sig}`;
 const [method,path,body]=process.argv.slice(2);
 const r=await fetch('https://api.appstoreconnect.apple.com'+path,{method,headers:{Authorization:'Bearer '+jwt,'Content-Type':'application/json'},body:body||undefined});
-console.log(r.status); console.log((await r.text()).slice(0,4000));
+console.log(r.status); console.log(await r.text());

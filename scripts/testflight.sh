@@ -9,7 +9,8 @@
 #   notes-file     the "What to Test" text, read once at the start (at most 4000 characters)
 #   --build N      the build number (default: date +%y%m%d%H%M); higher than the last upload
 #   --skip-upload  don't sync or archive: carry on with build N, already uploaded (needs --build)
-#   --newest       like --skip-upload, with the newest uploaded build of project.yml's version
+#   --newest       like --skip-upload, with the newest uploaded build of project.yml's version; notes
+#                  the build already has stay as they are
 #   --dry-run      print the steps and check the setup with read-only App Store Connect calls;
 #                  nothing is copied, built, uploaded or changed
 #
@@ -77,8 +78,8 @@ set -a; source "$ASC_ENV" >/dev/null; set +a
 [[ -n ${ASC_ISS:-} ]] || die "$ASC_ENV does not set ASC_ISS"
 
 # asc METHOD PATH [BODY]: prints the response body, and fails with the status and Apple's error
-# text unless the status is 2xx. asc.mjs prints the status on its first line and cuts the body at
-# 4000 characters, so every GET asks for only the fields it reads.
+# text unless the status is 2xx; the body is printed then too, for a caller that tells errors apart.
+# asc.mjs prints the status on its first line.
 asc() {
   local out code body
   out=$(node scripts/asc.mjs "$@") || { echo "testflight.sh: $1 $2 did not complete" >&2; return 1; }
@@ -86,6 +87,7 @@ asc() {
   [[ $out == *$'\n'* ]] && body=${out#*$'\n'} || body=""
   if [[ $code != 2?? ]]; then
     echo "testflight.sh: $1 $2 answered $code: $(print -r -- "$body" | json 'd.errors?.map(e=>(e.code||"")+" "+(e.detail||e.title)).join("; ")' 2>/dev/null)" >&2
+    print -r -- "$body"
     return 1
   fi
   print -r -- "$body"
@@ -95,10 +97,15 @@ json() {
   node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{const d=JSON.parse(s);const v=new Function("d","return ("+process.argv[1]+")")(d);console.log(v??"")})' "$1"
 }
 # The build's id and processing state, "<id> <state>", or nothing while App Store Connect has no
-# such build yet.
+# such build yet. Another version may have a build with the same number, so it is looked up by both,
+# and by its id once that is known.
 build_state() {
-  asc GET "/v1/builds?filter[app]=$APP_ID&filter[version]=$BUILD&fields[builds]=processingState,version&limit=1" \
-    | json 'd.data?.[0] ? d.data[0].id+" "+d.data[0].attributes.processingState : ""'
+  if [[ -n $ID ]]; then
+    asc GET "/v1/builds/$ID?fields[builds]=processingState" | json 'd.data.id+" "+d.data.attributes.processingState'
+  else
+    asc GET "/v1/builds?filter[app]=$APP_ID&filter[preReleaseVersion.version]=$VERSION&filter[version]=$BUILD&fields[builds]=processingState&limit=1" \
+      | json 'd.data[0] ? d.data[0].id+" "+d.data[0].attributes.processingState : ""'
+  fi
 }
 # The build's Beta App Review state, or nothing when it has not been submitted (Apple answers 200
 # with no data then, so an error is a real one).
@@ -112,12 +119,14 @@ in_group() {
     | json 'd.data[0]?.attributes.version'
 }
 
+VERSION=$(sed -n 's/^ *MARKETING_VERSION: *"\([0-9.]*\)".*/\1/p' project.yml)
+[[ -n $VERSION ]] || die "no MARKETING_VERSION in project.yml"
+ID=""
 if (( NEWEST )); then
-  VERSION=$(sed -n 's/^ *MARKETING_VERSION: *"\([0-9.]*\)".*/\1/p' project.yml)
-  [[ -n $VERSION ]] || die "no MARKETING_VERSION in project.yml"
-  BUILD=$(asc GET "/v1/builds?filter[app]=$APP_ID&filter[preReleaseVersion.version]=$VERSION&filter[expired]=false&sort=-uploadedDate&limit=1&fields[builds]=version" \
-    | json 'd.data[0]?.attributes.version') || die "could not look up the newest build of $VERSION"
-  [[ -n $BUILD ]] || die "App Store Connect has no build of $VERSION"
+  R=$(asc GET "/v1/builds?filter[app]=$APP_ID&filter[preReleaseVersion.version]=$VERSION&filter[expired]=false&sort=-uploadedDate&limit=1&fields[builds]=version" \
+    | json 'd.data[0] ? d.data[0].id+" "+d.data[0].attributes.version : ""') || die "could not look up the newest build of $VERSION"
+  [[ -n $R ]] || die "App Store Connect has no build of $VERSION"
+  ID=${R%% *} BUILD=${R#* }
 fi
 
 SHIP="sudo launchctl asuser \$(id -u) sudo -u \$USER zsh -lc '~/rexduo-build/scripts/ship-macdesk.sh $BUILD'"
@@ -143,7 +152,7 @@ if (( DRY )); then
     say "would run: ssh $HOST \"$SHIP\""
   fi
   say "would poll build $BUILD every 30 s until VALID (up to 45 min)"
-  say "would set whatsNew (${#NOTES} characters from $NOTES_FILE)"
+  say "would set whatsNew (${#NOTES} characters from $NOTES_FILE)$( (( NEWEST )) && echo ' where the build has none')"
   say "would submit for Beta App Review, or stop there if Apple still reviews an earlier build"
   say "would add the build to group $GROUP_ID (5 tries, 30 s apart)"
   exit 0
@@ -161,7 +170,6 @@ if (( ! SKIP_UPLOAD )); then
   fi
 fi
 
-ID=""
 for i in {1..90}; do
   R=$(build_state) || R=""
   ST=${R#* }
@@ -173,20 +181,23 @@ for i in {1..90}; do
 done
 [[ -n $ID && $ST == VALID ]] || die "build $BUILD did not become VALID in 45 minutes"
 
-# Each build has one localization per test language; App Store Connect usually makes en-US.
-LOCS=$(asc GET "/v1/builds/$ID/betaBuildLocalizations?fields[betaBuildLocalizations]=locale" \
-  | json 'd.data.map(x=>x.id).join(" ")') || die "could not read the build's localizations"
+# Each build has one localization per test language; App Store Connect usually makes en-US. The
+# newest build may come from an older commit than the notes file, so notes it has are its own.
+LOCS=$(asc GET "/v1/builds/$ID/betaBuildLocalizations?fields[betaBuildLocalizations]=whatsNew" \
+  | json 'd.data.map(x=>x.id+(x.attributes.whatsNew?.trim() ? ":has" : ":none")).join(" ")') || die "could not read the build's localizations"
 NOTES_JSON=$(print -r -- "$NOTES" | node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>console.log(JSON.stringify(s.replace(/\n$/,""))))')
 if [[ -z $LOCS ]]; then
   asc POST /v1/betaBuildLocalizations "{\"data\":{\"type\":\"betaBuildLocalizations\",\"attributes\":{\"locale\":\"en-US\",\"whatsNew\":$NOTES_JSON},\"relationships\":{\"build\":{\"data\":{\"type\":\"builds\",\"id\":\"$ID\"}}}}}" >/dev/null \
     || die "could not set the notes"
 else
   for LOC in ${=LOCS}; do
+    (( NEWEST )) && [[ $LOC == *:has ]] && continue
+    LOC=${LOC%:*}
     asc PATCH "/v1/betaBuildLocalizations/$LOC" "{\"data\":{\"type\":\"betaBuildLocalizations\",\"id\":\"$LOC\",\"attributes\":{\"whatsNew\":$NOTES_JSON}}}" >/dev/null \
       || die "could not set the notes"
   done
 fi
-say "notes set"
+say "the build has its notes"
 
 # Off by hand in App Store Connect, the approved build would wait for someone to press Notify Testers.
 DETAIL=$(asc GET "/v1/builds/$ID/buildBetaDetail?fields[buildBetaDetails]=autoNotifyEnabled" \
@@ -200,9 +211,9 @@ fi
 RS=$(review_state $ID) || die "could not read the review state of build $BUILD"
 [[ $RS == REJECTED ]] && die "Beta App Review rejected build $BUILD"
 if [[ -z $RS ]]; then
-  if ERR=$(asc POST /v1/betaAppReviewSubmissions "{\"data\":{\"type\":\"betaAppReviewSubmissions\",\"relationships\":{\"build\":{\"data\":{\"type\":\"builds\",\"id\":\"$ID\"}}}}}" 2>&1 >/dev/null); then
+  if R=$(asc POST /v1/betaAppReviewSubmissions "{\"data\":{\"type\":\"betaAppReviewSubmissions\",\"relationships\":{\"build\":{\"data\":{\"type\":\"builds\",\"id\":\"$ID\"}}}}}"); then
     say "submitted for Beta App Review"
-  elif [[ $ERR == *ANOTHER_BUILD_IN_REVIEW* ]]; then
+  elif [[ $(print -r -- "$R" | json 'd.errors.length>0 && d.errors.every(e=>e.code.split(".").pop()==="ANOTHER_BUILD_IN_REVIEW")' 2>/dev/null) == true ]]; then
     # Apple reviews one build of a version at a time. That is no fault, and waiting here could take
     # a day: the next push submits its own, newer build. Only the last push needs the command.
     MSG="Build $BUILD is uploaded but not submitted: Apple still reviews an earlier build of this version. The next push to dev submits its own build. If none follows, run this once that review is over: gh workflow run testflight.yml --ref dev -f submit=true"
@@ -211,7 +222,6 @@ if [[ -z $RS ]]; then
     [[ -z ${GITHUB_STEP_SUMMARY:-} ]] || print -r -- "$MSG" >> "$GITHUB_STEP_SUMMARY"
     exit 0
   else
-    print -r -- "$ERR" >&2
     die "could not submit build $BUILD for Beta App Review"
   fi
 else
