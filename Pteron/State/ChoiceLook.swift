@@ -154,6 +154,7 @@ final class ChoiceLook {
     var isThere: Bool { parts.isThere() }
 
     func start() {
+        guard phase == .reading, work == nil else { return }
         if parts.isAllowed() == false { askPermission() } else { read() }
     }
 
@@ -162,8 +163,7 @@ final class ChoiceLook {
         phase = .permission(problem: nil)
     }
 
-    func read() {
-        guard phase != .closed else { return }
+    private func read() {
         phase = .reading
         work = Task { show(await parts.read(query)) }
     }

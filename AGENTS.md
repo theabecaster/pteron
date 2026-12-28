@@ -106,7 +106,8 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   lines that go into its Compose; `State/ChangesChannel`, `State/ChangesReview`; docs/changes.md), NewTask (a folder, an agent
   and a first message, started in a new tab; docs/new-task.md), Agents (an agent's last answer as text, read by
   its computer's Beacon, and the permission for it; `State/LastAnswer`, `State/AnswerText`,
-  `State/AgentAccess`; docs/last-answer.md).
+  `State/AgentAccess`; docs/last-answer.md; and answering what it asks, `State/AgentChoice`, `State/ChoiceLook`,
+  `State/ChoiceAnswers`; docs/agent-choices.md).
 - `Pteron/App`: entry point, `RootView` (sidebar and tab for the window and the fold), launch
   transition.
 - `Pteron/DesignSystem`: terminal themes, chrome colors derived from them, fonts, glass, the
@@ -285,6 +286,8 @@ is for users. Read the one for the area you touch:
   they go to.
 - [docs/last-answer.md](docs/last-answer.md): an agent's last answer: when it is offered, the permission, how a wrong
   or late one is kept out.
+- [docs/agent-choices.md](docs/agent-choices.md): answering an agent's permission or question from the sheet and the
+  notification: the permission, what is refused, and how an answer goes once.
 - [docs/duo-layout.md](docs/duo-layout.md): sidebar, postures and the Duo's vertical bar.
 - [docs/tab-mode.md](docs/tab-mode.md): tab mode: the strip, the chips, the session popover,
   where the sidebar's things are, the crease, the dismissal wait.

@@ -103,7 +103,7 @@ struct ChoiceLookTests {
         let look = try await w.asking(), first = look.choice
         w.reads = [.choice(other)]
         look.start()
-        look.read()
+        look.tryAgain()
         await look.work?.value
         #expect(look.choice == first && w.readCount == 1)
         look.answer(Self.allow)

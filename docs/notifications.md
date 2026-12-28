@@ -302,6 +302,7 @@ wire contract, and how to verify by hand.
 | Event | Category | Level |
 |---|---|---|
 | Agent becomes `blocked` | `AGENT_BLOCKED_ACT`; `AGENT_BLOCKED` when the push can't name the wait | time-sensitive, sound |
+| An open request that can be answered from the phone | `AGENT_CHOICE` when the notification shows it whole, else `AGENT_PICK`, for an app that registered with `push_version` 4 ([agent-choices.md](agent-choices.md)) | time-sensitive, sound |
 | Agent reports `done` or `error` | `AGENT_DONE`; `AGENT_DONE_ACT` for an app that registered with `push_version` 3 | passive |
 | Desktop notification (OSC 9 / 777) | `NOTICE` | active, sound |
 
@@ -702,7 +703,8 @@ also carries `record` (the id of the status record that reports the wait, left o
 record has none), `fp` (the wait's
 fingerprint, 16 hex characters) and, from Beacon 0.10.0, `at` (the time of its newest report, as
 Rex wrote it), so an action can answer it and no other. From Beacon 0.11.0 a finish carries them too,
-with the category `AGENT_DONE_ACT`, but only for an app that registers with `push_version` 3. The gateway sets the APNs topic, the
+with the category `AGENT_DONE_ACT`, but only for an app that registers with `push_version` 3. `AGENT_CHOICE` and `AGENT_PICK` carry `ask`, the id of
+the request, for an app that registers with 4. The gateway sets the APNs topic, the
 bundle id `dev.abrahamgonzalez.rexduo`. The full payload is in Relay/README.md, step 7.
 
 ## The app's side
@@ -827,8 +829,8 @@ A push about an agent stays in Notification Center after the agent was answered 
 While the app is in front, `NotificationTidier` (`State/NotificationTidy.swift`) removes the ones
 that say nothing true any more, with `removeDeliveredNotifications`. It shows and plays nothing.
 
-- Only `AGENT_BLOCKED`, `AGENT_BLOCKED_ACT`, `AGENT_DONE`, `AGENT_DONE_ACT` and `AGENT_REPLY_KEPT` are
-  ever removed. A `NOTICE` is its only copy and always stays, and so does the test notification.
+- Only `AGENT_BLOCKED`, `AGENT_BLOCKED_ACT`, `AGENT_DONE`, `AGENT_DONE_ACT`, `AGENT_CHOICE`,
+  `AGENT_PICK` and `AGENT_REPLY_KEPT` are ever removed. A `NOTICE` is its only copy and always stays, and so does the test notification.
 - `AGENT_REPLY_KEPT` holds a reply that waits as a draft: it goes once that draft was seen, sent or
   emptied, whatever the agent does, and only while its pane is there. When the pane or its session is
   gone the draft may be gone with it, so the notification, the last copy of the person's words, stays.
@@ -877,10 +879,14 @@ cold-launched the app; the route waits there until the app attaches its model.
 `PushRoute(userInfo:)` reads `server`, `session_id`, `window_id`, `block_id`. `AppModel.open(_:)`
 finds the server by host (as entered, or the Tailscale name it reports), waits up to 30 s for the
 session to load, focuses the pane and sets `openRequest`; `RootView` closes any sheet and shows that
-tab. `AGENT_BLOCKED`, `AGENT_DONE`, `NOTICE` and `AGENT_REPLY_KEPT` are
-registered without actions; iOS groups by the payload's `thread-id`.
+tab. With `ask` in the payload, the sheet for that request opens over the pane, after the lock
+([agent-choices.md](agent-choices.md)). `AGENT_BLOCKED`, `AGENT_DONE`, `NOTICE`, `AGENT_REPLY_KEPT`, `AGENT_PICK` and
+`QUESTION` are registered without actions; iOS groups by the payload's `thread-id`.
 
 ### Answering from a notification
+
+Deny and Allow Once on a request that Beacon can answer are in [agent-choices.md](agent-choices.md). This is
+about the question that it can only name.
 
 A question's notification has two actions, Enter and Interrupt: Return (`\r`), or the
 key that stops the agent and keeps it open (Esc for the agents the app knows but aider, Ctrl-C for

@@ -1,0 +1,109 @@
+# Answering an agent's request
+
+An agent that waits for a permission, or has a question, can be answered from a sheet or from its
+notification, instead of by keys typed into its terminal. The Beacon on the agent's computer reads the
+request and gives the answer to the agent. The phone shows the request and sends what the person decided.
+
+The one rule: an answer goes only to exactly the request the person saw, once, never by itself after a
+reconnect, and never while any part of the request could not be shown.
+
+## Where it shows
+
+**Answer** is in the Pane Actions menu and in the menu of a waiting agent's row (touch and hold), and a tap on
+a request's notification opens the same sheet over the pane. `ServerConnection.offersAnswer` decides, without
+asking the computer: the pane's top record says `blocked` and was read on this connection, the pane is a
+terminal of that computer itself, and Beacon said that it can answer this agent, or could once the phone is
+allowed (`AgentAccess.offers`). An older Beacon says nothing of it, and nothing new shows.
+
+Nothing opens by itself, nothing counts down, and after an answer no next request comes until the person asks.
+
+## The permission
+
+There is one permission per computer, for every agent there, and no setting. The first time, the sheet asks
+"Answer Agents From This iPhone?" and says what is read, what a notification then holds, and that Beacon adds an
+entry to the settings of Claude Code and Qwen Code. Allow works as Last Answer's does
+([last-answer.md](last-answer.md), The permission) and covers last answers too: the phone asks for exactly the names
+the question described (`AgentAccess.Offer`). A Beacon that knows last answers only gets the older question and
+the older request. What Beacon couldn't change in an agent's settings is said on the sheet.
+
+Settings → Notifications → the computer's menu → **Agent Access…** takes all of it back.
+
+## Reading a request
+
+`AgentChoice` (`State/AgentChoice.swift`) takes what Beacon sends strictly.
+
+- A kind, role or detail the app has no name for, an id of another form, or the same id or words twice:
+  the request is for the pane ("Answer this one in the pane.").
+- Beacon says it isn't whole, a field is there that the app doesn't know, a character in it can't be seen, or
+  there is nothing to show of what would be allowed: it is shown with "Part of this can't be shown here. Answer
+  it in the pane." and only its no can be given.
+- Beacon's line for what a request does (`summary`) is the headline, with its warnings under it. Without one, or
+  with a damaged one, the headline is the request's title.
+
+Several requests in one pane come oldest first, and only the oldest is shown: it is the one the agent waits with.
+
+## The sheet
+
+`ChoiceSheet` is one scroll view: the line, the warnings, the command or the file and its change, the folder, what
+else there is, and last what the agent says about it, marked as the agent's words. The buttons come after all of
+it and are not pinned, so a long command has to be scrolled past. A command breaks at any character and is never
+cut (`CodeText`). VoiceOver reads it with its punctuation, and a change's lines as "Removed" and "Added".
+
+`ChoiceLook` (`State/ChoiceLook.swift`) is one look at one request. What the sheet shows is never replaced by another
+request; a notification for another one closes the sheet and opens a new one. The buttons take a touch only once
+the sheet has stood still for half a second, so a touch meant for what was there before allows nothing.
+
+| What came back | What the sheet does |
+|---|---|
+| sent | closes, "Sent." |
+| ended | "Already answered.", Show Pane |
+| unsure | "It may have been answered. Look in the pane.", Show Pane |
+| nothing left, or Beacon was busy | "Couldn't reach studio.", Try Again |
+| anything else | "Answer this one in the pane.", Show Pane |
+
+Closing the sheet doesn't take back an answer that is on its way; a notice then says how it ended. When the app
+locks, or the computer is removed, the sheet goes and an answer that hasn't left stays here.
+
+## Once
+
+`ChoiceAnswers` (`State/ChoiceAnswers.swift`) is the only way an answer leaves, from the sheet and from a
+notification. Before it leaves, its random `action_id` is written to `choice-answers.json` in the app's support
+folder, with the request's id and nothing of its text or the answer's. What can't be written down isn't sent.
+
+- Certain that nothing arrived: Try Again sends the same answer with the same id, and Beacon takes an id once.
+- Not certain (the connection dropped after it left, no reply, the app ended meanwhile): it is over, "may have been
+  answered", and no launch, reconnect or button sends anything for that request again.
+
+Every read and every answer is signed with the key the computer's Allow gave the phone (`AgentProof.choices`,
+`AgentProof.choiceAnswer`), over the ids of the current connection. The wire is in `Relay/fixtures/choices.json`, which
+Beacon's tests make and the app's tests read.
+
+## From the notification
+
+An app that registers with `push_version` 4 gets three more categories.
+
+- `AGENT_CHOICE`: the notification shows the request whole. It has **Deny** and **Allow Once**, both only on the
+  unlocked phone. Deny is first and not marked destructive: a Double Tap on the watch runs the first action that
+  isn't, and must never allow anything.
+- `AGENT_PICK`: any other open request. No buttons; a tap opens the sheet.
+- `QUESTION`: the question of one of Rex's own actions. No buttons; a tap opens the pane.
+
+`ask` in the payload is the request's id. A button answers that request on the one computer the notification came
+from, never one found by its pane. `AppModel.answerChoice` reads the request first and allows it only when it is
+whole, has one Allow Once, and has none of the warnings that belong on the sheet (`Finding.sheetOnly`). In
+the background it uses one short connection of its own (`OneShotHelper`), which proves Beacon's pinned key anew, and none
+at all to a computer that has stopped answering ([architecture.md](architecture.md), Offline).
+
+What ended well removes the notification. Everything else puts it back without a sound, with the words of the table
+above and no buttons; only when nothing was sent does a tap open the sheet again. Under Require Face ID nothing
+leaves from a notification.
+
+## Testing
+
+`AgentChoiceTests`, `ChoiceLookTests` and `ChoiceNotificationTests` hold the rules above. `-choiceDemo`
+([debug-args.md](debug-args.md)) shows each state with a made-up request.
+
+How much of a command the Lock Screen shows has to be measured on a phone: send one notification of category
+`AGENT_CHOICE` whose text is numbered lines, to the Lock Screen and expanded, at the standard and at the largest
+text size, and count the lines and characters. Beacon's limit for "short enough to show whole" must stay below
+the smallest count.
