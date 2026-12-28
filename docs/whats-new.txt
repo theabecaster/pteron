@@ -31,4 +31,4 @@
 - Pages in Pteron's browser no longer say they took too long while the phone is busy.
 - Connect to a Mac or Linux computer with SSH, without Tailscale.
 - Adding a computer with SSH goes on by itself after you allow the local network, and says more clearly what to do when it can't be found.
-- Drag your computers into the order you want: Settings, Computers.
+- Put your computers in the order you want: Settings, Computers, Edit.

@@ -172,8 +172,35 @@ import UIKit
         #expect(names(m) == ["mini", "desk", "laptop"])
     }
 
-    @Test func theHintShowsOnlyWithSomethingToReorder() {
-        #expect(ServersPage.footer(computers: 2) == "Drag to reorder. " + ServersPage.footer)
-        #expect(ServersPage.footer(computers: 1) == ServersPage.footer)
+    /// Edit is there with two to move, and ends by itself when the second goes.
+    @Test func editingEndsWithFewerThanTwoToMove() async throws {
+        try #require(Hosted.setAccessibility(on: true), "the simulator's accessibility runtime")
+        defer { _ = Hosted.setAccessibility(on: false) }
+        let (m, _, _) = try launch(sample: true)
+        let page = Hosted.window(NavigationStack { ServersPage(theme: ThemeStore.fallback) }
+            .environment(m).environment(m.front).environment(m.prefs))
+        defer { page.isHidden = true }
+        func button(_ label: String) -> NSObject? {
+            Hosted.accessibilityElements(in: page).first { $0.accessibilityLabel == label && $0.accessibilityTraits.contains(.button) }
+        }
+        // A bar's button answers its control's events, and not accessibilityActivate.
+        let edit = try await Hosted.eventually { button("Edit") }
+        var view = edit as? UIView
+        while let v = view, !(v is UIControl) { view = v.superview }
+        try #require(view as? UIControl, "\(type(of: edit))").sendActions(for: .touchUpInside)
+        _ = try await Hosted.eventually { button("Done") }
+        // Move Up and Move Down stay.
+        #expect(run(try await action("Move Down", on: "desk", in: page)))
+        #expect(names(m).dropLast() == ["laptop", "desk", "mini"])
+
+        m.prefs.servers.removeAll { $0.name != "mini" }
+        m.rebuildServers()
+        await eventually { button("Done") == nil && button("Edit") == nil }
+        #expect(button("Done") == nil && button("Edit") == nil, "the sample can't be moved")
+        // One more again: the page isn't editing.
+        #expect(m.addServer(ServerConfig(name: "attic", url: "http://127.0.0.1:2")))
+        _ = try await Hosted.eventually { button("Edit") }
+        #expect(button("Done") == nil)
+        for s in m.servers { s.stop() }
     }
 }

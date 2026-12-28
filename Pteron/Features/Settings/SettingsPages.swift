@@ -6,8 +6,9 @@ import SwiftUI
 // section header that would only repeat it is left out; Notifications keeps its own, as its
 // screen was (docs/notifications.md).
 
-/// Settings → Computers: the list, which drags into order, with swipe and long-press actions, and
-/// Add Computer.
+/// Settings → Computers: the list, with swipe and long-press actions, and Add Computer. Edit shows
+/// the handles that move the computers, and takes the rows' own actions away meanwhile: a menu
+/// under a dragging finger would catch it, with Remove Computer in it.
 struct ServersPage: View {
     @Environment(AppModel.self) private var model
     @Environment(WindowModel.self) private var appWindow
@@ -19,22 +20,21 @@ struct ServersPage: View {
     @State private var removing: ServerConfig?
     /// Sign In Again…, over this page.
     @State private var showPairing = false
+    @State private var editMode = EditMode.inactive
+    private var editing: Bool { editMode.isEditing }
 
     static let footer = "Each computer runs Rex. " + PairingCopy.showCode + " Then scan the code."
 
-    /// The hint comes first: after how to pair it would read as one more step of that.
-    static func footer(computers: Int) -> String { computers > 1 ? "Drag to reorder. " + footer : footer }
-
     var body: some View {
+        let computers = model.movableComputers, movable = computers.count > 1
         SettingsList(theme: theme) {
             Section {
-                let computers = model.movableComputers
                 ForEach(computers) { s in
                     serverRow(s)
-                        .modifier(SidebarStepActions(enabled: computers.count > 1) { d in
+                        .modifier(SidebarStepActions(enabled: movable) { d in
                             withAnimation { model.orderComputers(ComputerOrder.stepped(model.movableComputers.map(\.id), s.id, by: d)) }
                         })
-                        .moveDisabled(computers.count < 2)
+                        .moveDisabled(!editing)
                 }
                 .onMove { from, to in
                     var ids = computers.map(\.id)
@@ -57,15 +57,22 @@ struct ServersPage: View {
                     .accessibilityHint(ExploreSampleLink.hint)
                 }
             } footer: {
-                let footer = Self.footer(computers: model.movableComputers.count)
-                SettingsFooter(footer, theme)
-                    .accessibilityLabel(PairingCopy.spoken(footer))
+                SettingsFooter(Self.footer, theme)
+                    .accessibilityLabel(PairingCopy.spoken(Self.footer))
             }
             .settingsRows(theme)
         }
         .navigationTitle("Computers")
         .navigationBarTitleDisplayMode(.inline)
         .settingsBar(theme)
+        .toolbar {
+            if movable { ToolbarItem(placement: .topBarTrailing) { EditButton() } }
+        }
+        .environment(\.editMode, $editMode)
+        // The button goes with the last computer there was to move past, so it can't end it.
+        .onChange(of: movable) { _, movable in
+            if !movable { withAnimation { editMode = .inactive } }
+        }
         .noticeHost(theme: theme)
         .pairingCover(isPresented: $showPairing, appWindow: appWindow) {}
         .alert("Remove \(removing?.name ?? "")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
@@ -147,31 +154,33 @@ struct ServersPage: View {
             }
         }
         .swipeActions {
-            if saved {
+            if saved, !editing {
                 // Destructive, the list would take the row away before the question is answered.
                 Button(role: s.config.ssh == nil ? .destructive : nil, action: remove) { Label("Remove", systemImage: "trash") }
                     .tint(.red)
             }
         }
         .contextMenu {
-            if s.offersReconnect {
-                Button { s.reconnect() } label: { Label("Reconnect", systemImage: "arrow.clockwise") }
-            }
-            if s.config.ssh != nil, s.phase != .online {
-                Button {
-                    appWindow.sshStart = .init(again: s.config)
-                    showPairing = true
-                } label: { Label("Sign In Again…", systemImage: "key") }
-            }
-            if let awake {
-                // The check mark is Beacon's word, so a tap alone never moves it.
-                Toggle(isOn: Binding(get: { awake.on }, set: { setKeepAwake(s, $0) })) {
-                    Label(Self.keepAwakeTitle, systemImage: "cup.and.saucer")
+            if !editing {
+                if s.offersReconnect {
+                    Button { s.reconnect() } label: { Label("Reconnect", systemImage: "arrow.clockwise") }
                 }
-                .disabled(changing)
-            }
-            if saved {
-                Button(role: .destructive, action: remove) { Label("Remove Computer", systemImage: "trash") }
+                if s.config.ssh != nil, s.phase != .online {
+                    Button {
+                        appWindow.sshStart = .init(again: s.config)
+                        showPairing = true
+                    } label: { Label("Sign In Again…", systemImage: "key") }
+                }
+                if let awake {
+                    // The check mark is Beacon's word, so a tap alone never moves it.
+                    Toggle(isOn: Binding(get: { awake.on }, set: { setKeepAwake(s, $0) })) {
+                        Label(Self.keepAwakeTitle, systemImage: "cup.and.saucer")
+                    }
+                    .disabled(changing)
+                }
+                if saved {
+                    Button(role: .destructive, action: remove) { Label("Remove Computer", systemImage: "trash") }
+                }
             }
         }
     }
