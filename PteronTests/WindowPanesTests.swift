@@ -23,15 +23,8 @@ final class WindowPanesTests: XCTestCase {
         screens = []
         let allowed = panesBefore + (paneHadKeyboard ? 1 : 0)
         paneHadKeyboard = false
-        let gone = await wait { GhosttyRenderThread.shared.paneCount <= allowed }
+        let gone = await eventually { GhosttyRenderThread.shared.paneCount <= allowed }
         XCTAssertTrue(gone, "panes left behind")
-    }
-
-    @discardableResult
-    private func wait(_ done: () -> Bool) async -> Bool {
-        let giveUp = ContinuousClock.now + .seconds(10)
-        while !done(), ContinuousClock.now < giveUp { try? await Task.sleep(for: .milliseconds(10)) }
-        return done()
     }
 
     private func makeHost() -> TerminalHost {
@@ -118,10 +111,10 @@ final class WindowPanesTests: XCTestCase {
         let (app, s) = try app()
         let key = TerminalHostPool.Key(server: s.id, session: "work", block: "b0")
         let first = showRoot(app)
-        await wait { app.pool.host(for: key)?.window === first && app.front.panes != nil }
+        await eventually { app.pool.host(for: key)?.window === first && app.front.panes != nil }
         let host = try XCTUnwrap(app.pool.host(for: key))
         host.appActiveChanged(true)
-        await wait { host.isFrontPane }
+        await eventually { host.isFrontPane }
         XCTAssertTrue(host.isFrontPane)
         // The board, a sheet, and the lock's cover that went while no scene was there.
         app.front.panes?.setCovered(true)
@@ -129,13 +122,13 @@ final class WindowPanesTests: XCTestCase {
         app.pool.setKeyBarsHidden(true)
         XCTAssertTrue(host.covered)
         remove(first)
-        await wait { host.window == nil && (host.isWarm || host.isParked) }
+        await eventually { host.window == nil && (host.isWarm || host.isParked) }
         XCTAssertTrue(host.window == nil && (host.isWarm || host.isParked), "off screen the pane is kept, as after any tab switch")
 
         let second = showRoot(app)
-        await wait { host.window === second }
+        await eventually { host.window === second }
         XCTAssertTrue(app.pool.host(for: key) === host && host.window === second, "the same terminal")
-        await wait { host.isFrontPane && host.keyBar.alpha == 1 }
+        await eventually { host.isFrontPane && host.keyBar.alpha == 1 }
         XCTAssertFalse(host.covered)
         XCTAssertTrue(host.isFrontPane, "nothing lies over it any more")
         XCTAssertEqual(host.keyBar.alpha, 1)
@@ -154,14 +147,14 @@ final class WindowPanesTests: XCTestCase {
         place.addSubview(host)
         host.layoutIfNeeded()
         host.removeFromSuperview()
-        await wait { !(app.pool.warm + app.pool.parked).isEmpty }
+        await eventually { !(app.pool.warm + app.pool.parked).isEmpty }
         XCTAssertEqual(app.pool.warm + app.pool.parked, [gone])
         let screen = showRoot(app)
-        await wait { app.pool.host(for: gone) == nil }
+        await eventually { app.pool.host(for: gone) == nil }
         XCTAssertNil(app.pool.host(for: gone))
         remove(screen)
         app.pool.evictParked()
-        await wait { app.pool.host(for: .init(server: s.id, session: "work", block: "b0"))?.window == nil }
+        await eventually { app.pool.host(for: .init(server: s.id, session: "work", block: "b0"))?.window == nil }
         app.pool.host(for: .init(server: s.id, session: "work", block: "b0"))?.evict()
     }
 
@@ -175,15 +168,17 @@ final class WindowPanesTests: XCTestCase {
         host.frame = place.bounds
         place.addSubview(host)
         host.layoutIfNeeded()
-        // Long enough for a slow machine to show the root in.
-        host.leaveTiming.settle = 4
+        // Not before the root is there, however long a slow machine takes.
+        host.leaveTiming.settle = 600
         host.removeFromSuperview()
         let screen = showRoot(app)
         let shown = TerminalHostPool.Key(server: s.id, session: "work", block: "b0")
-        await wait { app.pool.host(for: shown)?.window === screen && app.front.panes != nil }
+        await eventually { app.pool.host(for: shown)?.window === screen && app.front.panes != nil }
         XCTAssertTrue(app.pool.host(for: shown)?.window === screen)
         XCTAssertTrue(app.pool.host(for: gone) === host && !host.isWarm && !host.isParked, "still in its grace period")
-        await wait { app.pool.host(for: gone) == nil }
+        host.leaveTiming.settle = 0.02
+        host.scheduleStop()
+        await eventually { app.pool.host(for: gone) == nil }
         XCTAssertNil(app.pool.host(for: gone), "dropped, not kept")
         XCTAssertFalse(host.isWarm || host.isParked)
         remove(screen)
@@ -213,14 +208,14 @@ final class WindowPanesTests: XCTestCase {
             let (made, s) = try self.app()
             let key = TerminalHostPool.Key(server: s.id, session: "work", block: "b0")
             let screen = showRoot(made)
-            await wait { made.pool.host(for: key)?.window === screen && made.pool.host(for: key)?.onSwipe != nil }
+            await eventually { made.pool.host(for: key)?.window === screen && made.pool.host(for: key)?.onSwipe != nil }
             let host = try XCTUnwrap(made.pool.host(for: key))
             XCTAssertTrue(host.window === screen && host.onSwipe != nil && host.onFocus != nil)
             // Its delayed give-back holds the pane that long, whatever became of the rest.
             host.leaveTiming.claimGrace = 1
             let root = rootGoesFirst ? nil : screen.rootViewController
             if rootGoesFirst { remove(screen) } else { screen.rootViewController = nil }
-            await wait { host.isWarm || host.isParked }
+            await eventually { host.isWarm || host.isParked }
             XCTAssertTrue(host.isWarm || host.isParked, "the pool keeps it")
             if let root {
                 XCTAssertTrue(host.superview != nil && host.isDescendant(of: root.view), "still in its place")
@@ -228,7 +223,7 @@ final class WindowPanesTests: XCTestCase {
             }
             (app, pool, pane) = (made, made.pool, host)
         }
-        await wait { app == nil && pool == nil && pane == nil }
+        await eventually { app == nil && pool == nil && pane == nil }
         XCTAssertNil(app)
         XCTAssertNil(pool)
         XCTAssertNil(pane)
@@ -240,25 +235,25 @@ final class WindowPanesTests: XCTestCase {
         let (app, s) = try app()
         let key = TerminalHostPool.Key(server: s.id, session: "work", block: "b0")
         let first = showRoot(app)
-        await wait { app.pool.host(for: key)?.window === first && app.pool.host(for: key)?.onSwipe != nil }
+        await eventually { app.pool.host(for: key)?.window === first && app.pool.host(for: key)?.onSwipe != nil }
         let host = try XCTUnwrap(app.pool.host(for: key))
         XCTAssertTrue(host.onFocus != nil && host.onSwipe != nil)
 
         let root = first.rootViewController
         first.rootViewController = nil
-        await wait { host.isWarm || host.isParked }
+        await eventually { host.isWarm || host.isParked }
         XCTAssertTrue(host.isWarm || host.isParked)
         XCTAssertTrue(host.onFocus == nil && host.onSwipe == nil, "off screen it has no view's")
         first.rootViewController = root
-        await wait { host.window === first && host.onSwipe != nil }
+        await eventually { host.window === first && host.onSwipe != nil }
         XCTAssertTrue(host.window === first)
         XCTAssertTrue(host.onFocus != nil && host.onSwipe != nil, "back in the same view")
 
         remove(first)
-        await wait { host.isWarm || host.isParked }
+        await eventually { host.isWarm || host.isParked }
         XCTAssertTrue(host.onFocus == nil && host.onSwipe == nil)
         let second = showRoot(app)
-        await wait { host.window === second && host.onSwipe != nil }
+        await eventually { host.window === second && host.onSwipe != nil }
         XCTAssertTrue(host.window === second)
         XCTAssertTrue(host.onFocus != nil && host.onSwipe != nil, "in the next root's")
         remove(second)
@@ -289,7 +284,7 @@ final class WindowPanesTests: XCTestCase {
     /// The tab's pane once `screen` shows it. The pool is asked each time: a pane that never came
     /// on screen may be made anew.
     private func shown(_ t: Tab, in screen: UIWindow, _ app: AppModel) async throws -> TerminalHost {
-        await wait { app.pool.host(for: t.key)?.window === screen && app.pool.host(for: t.key)?.isActive == true }
+        await eventually { app.pool.host(for: t.key)?.window === screen && app.pool.host(for: t.key)?.isActive == true }
         let host = try XCTUnwrap(app.pool.host(for: t.key))
         XCTAssertTrue(host.window === screen && host.isActive)
         // Without one, a pane takes the keyboard only if it had it or is owed it.
@@ -304,13 +299,13 @@ final class WindowPanesTests: XCTestCase {
     /// panes' object, which it owns.
     private func pickAndLoseTheRoot(_ app: AppModel, _ s: ServerConnection, from: Tab, to: Tab) async throws -> Old {
         let last = Old(app.front.panes), screen = showRoot(app)
-        await wait { app.front.panes != nil && app.front.panes !== last.panes }
+        await eventually { app.front.panes != nil && app.front.panes !== last.panes }
         let host = try await shown(from, in: screen, app)
         host.retakeKeyboard(.shown)
-        await wait { host.keyboardUp }
+        await eventually { host.keyboardUp }
         try XCTSkipUnless(host.keyboardUp, "the test host gave no first responder")
         app.front.palette.open(.anything, target: GoToTarget(serverID: s.id, sessionID: "work", windowID: from.window, blockID: from.key.block))
-        await wait { app.front.goTo?.field?.isFirstResponder == true }
+        await eventually { app.front.goTo?.field?.isFirstResponder == true }
         XCTAssertEqual(app.front.goTo?.field?.isFirstResponder, true)
         app.front.palette.close(.other(to.key))
         app.front.openPane(s, session: "work", window: to.window, block: to.key.block)
@@ -326,12 +321,12 @@ final class WindowPanesTests: XCTestCase {
     func testOfFiveRootsThatWentAsThePaletteClosedOneIsLeftAtMost() async throws {
         try letPanesHaveTheKeyboard()
         let (app, s) = try app()
-        // A slow machine may take longer to show the next root.
-        app.front.owedKeyboard.lifetime = 30
+        // Longer than a slow machine takes to show the next root.
+        app.front.owedKeyboard.lifetime = 600
         let tabs = tabs(s)
         var old: [Old] = []
         for n in 0..<5 { old.append(try await pickAndLoseTheRoot(app, s, from: tabs[n % 2], to: tabs[(n + 1) % 2])) }
-        await wait { old.count { $0.panes != nil } <= 1 }
+        await eventually { old.count { $0.panes != nil } <= 1 }
         XCTAssertLessThanOrEqual(old.count { $0.panes != nil }, 1)
         for t in tabs { app.pool.host(for: t.key)?.evict() }
     }
@@ -339,18 +334,18 @@ final class WindowPanesTests: XCTestCase {
     func testAPickedPaneGetsItsKeyboardInTheNextRoot() async throws {
         try letPanesHaveTheKeyboard()
         let (app, s) = try app()
-        // A slow machine may take longer to show the next root.
-        app.front.owedKeyboard.lifetime = 30
+        // Longer than a slow machine takes to show the next root.
+        app.front.owedKeyboard.lifetime = 600
         let tabs = tabs(s)
         _ = try await pickAndLoseTheRoot(app, s, from: tabs[0], to: tabs[1])
         let picked = try await shown(tabs[1], in: showRoot(app), app)
-        await wait { picked.term.isFirstResponder }
+        await eventually { picked.term.isFirstResponder }
         XCTAssertTrue(picked.keyboardUp, "the keyboard, shown as it was")
         XCTAssertNotEqual(app.pool.host(for: tabs[0].key)?.term.isFirstResponder, true)
-        await wait { !app.front.palette.padHold.active }
+        await eventually { !app.front.palette.padHold.active }
         XCTAssertFalse(app.front.palette.padHold.active, "the pane that took it ended the hold")
         for w in screens { remove(w) }
-        await wait { picked.isWarm || picked.isParked }
+        await eventually { picked.isWarm || picked.isParked }
         for t in tabs { app.pool.host(for: t.key)?.evict() }
     }
 }
