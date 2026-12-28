@@ -209,6 +209,8 @@ import UIKit
         let world = World()
         let (model, window) = try hosted(world)
         defer { window.isHidden = true }
+        let trace = KeyboardTrace()
+        defer { trace.stop() }
         let field = UITextField(frame: CGRect(x: 0, y: 0, width: 100, height: 30))
         window.rootViewController?.view.addSubview(field)
         field.becomeFirstResponder()
@@ -228,7 +230,10 @@ import UIKit
         world.answer(.passed)
         await world.settle()
         // The keyboard may take a slow simulator longer than a few turns.
-        for _ in 0..<100 where !field.isFirstResponder { try await Task.sleep(for: .milliseconds(50)) }
+        for _ in 0..<100 where !field.isFirstResponder {
+            try await Task.sleep(for: .milliseconds(50))
+            try await trace.giveBack()
+        }
         #expect(!LockWindow.isUp && !window.accessibilityElementsHidden && field.isFirstResponder)
     }
 

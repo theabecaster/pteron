@@ -926,6 +926,8 @@ Around that:
   terminal is first responder, as on a Mac, and takes it back when it comes free (pane switch,
   fold, a text field done, the app active again). Never from a text field, under a sheet, or
   after the key bar's hide key. Without a hardware keyboard a pane only keeps what it had.
+  What a cover took it gets back as the cover goes; if the app is not in front then (left as a
+  sheet closes), when it is in front again, however long that is.
 - The keymap's app commands are also menu shortcuts (`AppShortcutCommands`), so ⌘/ and the rest
   work with no terminal first responder (no tab open, keyboard put away). `AppDelegate`
   replaces the system's Settings item, whose ⌘, would open the Settings app before the keymap

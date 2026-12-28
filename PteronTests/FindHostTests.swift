@@ -7,6 +7,7 @@ import XCTest
 @MainActor
 final class FindHostTests: XCTestCase {
     private var window: UIWindow!
+    private var trace: KeyboardTrace!
     private var hardware = true
     private var panes = PaneBaseline()
 
@@ -20,6 +21,7 @@ final class FindHostTests: XCTestCase {
     }
 
     override func setUp() async throws {
+        trace = KeyboardTrace()
         panes = PaneBaseline()
         window = UIWindow(frame: CGRect(x: 0, y: 0, width: 400, height: 700))
         if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first { window.windowScene = scene }
@@ -29,6 +31,7 @@ final class FindHostTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        trace.stop()
         UIResponder.rexCurrentFirstResponder()?.resignFirstResponder()
         // UIKit keeps the last responder whose input views it showed until another takes the
         // keyboard: hand it to a throwaway field and let go, so the hosts can go.
@@ -48,18 +51,20 @@ final class FindHostTests: XCTestCase {
         XCTAssertTrue(gone, "LEAKCHECK \(name): \(panes.left) panes left")
     }
 
-    private func settle(_ turns: Int = 6) async {
+    private func settle(_ turns: Int = 6) async throws {
         for _ in 0..<turns {
             await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
         }
+        try await trace.giveBack()
     }
 
     /// Waits up to `seconds` for `condition`, a main-queue turn at a time.
-    private func eventually(_ seconds: Double = 2, _ condition: () -> Bool) async -> Bool {
+    private func eventually(_ seconds: Double = 2, _ condition: () -> Bool) async throws -> Bool {
         let end = Date().addingTimeInterval(seconds)
         while Date() < end {
+            try await trace.giveBack()
             if condition() { return true }
-            try? await Task.sleep(nanoseconds: 10_000_000)
+            try await Task.sleep(nanoseconds: 10_000_000)
         }
         return condition()
     }
@@ -72,6 +77,7 @@ final class FindHostTests: XCTestCase {
         host.keymap = KeymapStore(control: control)
         host.frame = small ? CGRect(x: 0, y: 0, width: 10, height: 10) : CGRect(x: 0, y: 0, width: 360, height: 500)
         window.rootViewController?.view.addSubview(host)
+        trace.follow(host)
         return host
     }
 
@@ -91,30 +97,30 @@ final class FindHostTests: XCTestCase {
         host.term.feed(text: "an error here\r\n")
         host.openFind(text: "error", focus: false)
         let find = try XCTUnwrap(host.term.core.find)
-        let made = await eventually { find.hasHandle && host.term.findResult.total == 1 }
+        let made = try await eventually { find.hasHandle && host.term.findResult.total == 1 }
         XCTAssertTrue(made)
         host.closeFind()
-        let freed = await eventually { !find.hasHandle && !host.term.findResult.open }
+        let freed = try await eventually { !find.hasHandle && !host.term.findResult.open }
         XCTAssertTrue(freed)
         XCTAssertFalse(host.findOpen)
     }
 
-    func testStoppingThePaneClosesFind() async {
+    func testStoppingThePaneClosesFind() async throws {
         let host = makeHost()
         host.openFind(text: "x", focus: false)
         host.stop()
         XCTAssertFalse(host.findOpen)
-        let freed = await eventually { host.term.core.find?.hasHandle == false }
+        let freed = try await eventually { host.term.core.find?.hasHandle == false }
         XCTAssertTrue(freed)
     }
 
     // MARK: Keys
 
-    func testWithFindClosedNextAndPreviousDoNothing() async {
+    func testWithFindClosedNextAndPreviousDoNothing() async throws {
         let host = makeHost()
         host.performFind(.next)
         host.performFind(.previous)
-        await settle()
+        try await settle()
         XCTAssertNil(host.finder, "nothing made")
         XCTAssertNil(host.term.core.find)
     }
@@ -122,7 +128,7 @@ final class FindHostTests: XCTestCase {
     func testWhileTheOverlayFieldEditsTheKeyCommandsAreTheAllowlist() async throws {
         let host = makeHost()
         host.isActive = true
-        await settle()
+        try await settle()
         try XCTSkipUnless(host.term.isFirstResponder, "the test host gave no first responder")
         let before = Set((host.keyCommands ?? []).compactMap { $0.propertyList as? String })
         XCTAssertTrue(before.contains("edit:paste"))
@@ -130,7 +136,7 @@ final class FindHostTests: XCTestCase {
         // Quiet (path C): the field in the pane takes the keyboard.
         host.hideKeyboard()
         host.performFind(.open)
-        let editing = await eventually { host.findFieldHoldingKeyboard == .overlay }
+        let editing = try await eventually { host.findFieldHoldingKeyboard == .overlay }
         XCTAssertTrue(editing)
         let during = Set((host.keyCommands ?? []).compactMap { $0.propertyList as? String })
         XCTAssertFalse(during.contains("edit:paste"), "⌘V is the field's")
@@ -158,7 +164,7 @@ final class FindHostTests: XCTestCase {
         // Escape on an empty field closes.
         field.text = ""
         host.performFind(.open)
-        _ = await eventually { host.findFieldHoldingKeyboard != nil }
+        _ = try await eventually { host.findFieldHoldingKeyboard != nil }
         host.findFieldEscape(field)
         XCTAssertFalse(host.findOpen)
     }
@@ -175,17 +181,17 @@ final class FindHostTests: XCTestCase {
                 hardware = path != "none-software"
                 if alternate { host.term.feed(text: "\u{1b}[?1049h") }
                 host.layoutIfNeeded()
-                await settle(10)
+                try await settle(10)
                 let start = transport.resizes.count
                 XCTAssertLessThanOrEqual(start, 1)
                 host.isActive = true
-                await settle()
+                try await settle()
                 switch path {
                 case "quiet": host.hideKeyboard()
                 case "none-hardware", "none-software": _ = host.term.resignFirstResponder()
                 default: host.focusKeyboard()
                 }
-                await settle()
+                try await settle()
                 let steps: [(String, () -> Void)] = [
                     ("open", { host.performFind(.open) }),
                     ("type", { host.findBar(host.finder!.overlay.content, changed: "error", committed: true) }),
@@ -202,16 +208,16 @@ final class FindHostTests: XCTestCase {
                 for (name, step) in steps {
                     step()
                     forceLayout(host)
-                    await settle(8)
+                    try await settle(8)
                     forceLayout(host)
-                    await settle(8)
+                    try await settle(8)
                     XCTAssertEqual(transport.resizes.count, start, "\(path) alternate=\(alternate) after \(name): \(transport.calls)")
                 }
                 XCTAssertNil(host.findHold, "no hold outlives find")
                 // A fit pane started its stream: stop it, as a closed pane is.
                 host.stop()
                 host.removeFromSuperview()
-                await settle()
+                try await settle()
             }
         }
         hardware = true
@@ -220,7 +226,7 @@ final class FindHostTests: XCTestCase {
     /// A request still settling is superseded by the claimed size when a layout finds that size
     /// again, under find's hold as without one (a layout on the way, as a fold passes through): it
     /// never lands later.
-    func testUnderTheHoldALayoutReRequestsTheClaimedSizeWhileARequestSettles() async {
+    func testUnderTheHoldALayoutReRequestsTheClaimedSizeWhileARequestSettles() async throws {
         for withHold in [true, false] {
             let transport = Transport()
             var gates: [CheckedContinuation<Void, Never>] = []
@@ -228,9 +234,9 @@ final class FindHostTests: XCTestCase {
             let host = makeHost(sizing: .fit, claim: claim, small: false)
             host.layoutIfNeeded()
             // The first request settles and lands: the pane has its size, on the server too.
-            _ = await eventually { !gates.isEmpty }
+            _ = try await eventually { !gates.isEmpty }
             gates.removeFirst().resume()
-            _ = await eventually { transport.resizes.count == 1 }
+            _ = try await eventually { transport.resizes.count == 1 }
             let first = transport.resizes
             guard let wanted = claim.wanted else { return XCTFail("nothing claimed") }
             host.streamResized(cols: wanted.cols, rows: wanted.rows, owner: nil)
@@ -241,14 +247,14 @@ final class FindHostTests: XCTestCase {
             }
             // Another size is asked for (a layout mid-animation) and settles slowly.
             claim.request(cols: wanted.cols, rows: wanted.rows - 3)
-            _ = await eventually { gates.count == 1 }
+            _ = try await eventually { gates.count == 1 }
             host.relayoutAfterHold()
             host.layoutIfNeeded()
-            await settle()
+            try await settle()
             XCTAssertEqual(gates.count, 2, withHold ? "the held size is asked for again" : "the claimed size is asked for again")
             for g in gates { g.resume() }
             gates = []
-            await settle(10)
+            try await settle(10)
             XCTAssertEqual(transport.resizes, first, "the settling size never went out")
             host.closeFind(giveBack: false)
             host.stop()
@@ -259,7 +265,7 @@ final class FindHostTests: XCTestCase {
     func testAFontChangeAndTheWidthEndTheHold() async throws {
         let host = makeHost(sizing: .fit, claim: FitClaim(transport: Transport(), settle: {}), small: false)
         host.layoutIfNeeded()
-        await settle(10)
+        try await settle(10)
         let f = host.finder ?? {
             host.openFind(text: "", focus: false)
             return host.finder!
@@ -288,21 +294,21 @@ final class FindHostTests: XCTestCase {
         let transport = Transport()
         let host = makeHost(sizing: .fit, claim: FitClaim(transport: transport, settle: {}), small: false)
         host.layoutIfNeeded()
-        await settle(10)
+        try await settle(10)
         let resizes = transport.resizes.count
         // Keyboard down, no hardware keyboard (path E): the hold is taken at once.
         host.isActive = true
-        await settle()
+        try await settle()
         _ = host.term.resignFirstResponder()
         host.openFind(text: "", focus: true)
         let held = host.findHold != nil
         // Closed before the bar reached the keyboard's window.
         host.closeFind()
         XCTAssertNil(host.findHold, "closing releases the hold")
-        await settle(10)
+        try await settle(10)
         XCTAssertNil(host.findFieldHoldingKeyboard, "the cancelled hand-over never ran")
         // Taken again, and the terminal loses the keyboard before the bar shows.
-        _ = await eventually(3) { host.finder?.accessory.window == nil }
+        _ = try await eventually(3) { host.finder?.accessory.window == nil }
         host.openFind(text: "", focus: true)
         XCTAssertTrue(host.finder!.accessory.handOverPending, "the bar isn't in the keyboard's window yet")
         _ = host.term.resignFirstResponder()
@@ -311,7 +317,7 @@ final class FindHostTests: XCTestCase {
         XCTAssertFalse(host.finder!.accessory.handOverPending)
         XCTAssertTrue(held || !host.fitted, "the hold was taken")
         forceLayout(host)
-        await settle(10)
+        try await settle(10)
         XCTAssertEqual(transport.resizes.count, resizes, "no new size went out")
         hardware = true
     }
@@ -339,21 +345,21 @@ final class FindHostTests: XCTestCase {
     func testThePanesOwnFieldKeepsTheKeyboardAndAnotherPaneTakesIt() async throws {
         let a = makeHost(), b = makeHost()
         a.isActive = true
-        await settle()
+        try await settle()
         try XCTSkipUnless(a.term.isFirstResponder, "the test host gave no first responder")
         a.hideKeyboard()
         a.performFind(.open)
-        let editing = await eventually { a.findFieldHoldingKeyboard == .overlay }
+        let editing = try await eventually { a.findFieldHoldingKeyboard == .overlay }
         XCTAssertTrue(editing)
         // The moments the keyboard may be free don't take it from the pane's own field.
         NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.post(name: UIWindow.didBecomeKeyNotification, object: nil)
-        await settle()
+        try await settle()
         XCTAssertEqual(a.findFieldHoldingKeyboard, .overlay)
         // B becomes active: it takes the keyboard from A's field; A's bar stays open.
         a.isActive = false
         b.isActive = true
-        await settle()
+        try await settle()
         XCTAssertTrue(b.term.isFirstResponder)
         XCTAssertNil(a.findFieldHoldingKeyboard)
         XCTAssertTrue(a.findOpen)
@@ -362,16 +368,16 @@ final class FindHostTests: XCTestCase {
     func testTheBoardCoversAFieldWithAHardwareKeyboardAndGivesItBack() async throws {
         let host = makeHost()
         host.isActive = true
-        await settle()
+        try await settle()
         try XCTSkipUnless(host.term.isFirstResponder, "the test host gave no first responder")
         host.hideKeyboard()
         host.performFind(.open)
-        _ = await eventually { host.findFieldHoldingKeyboard == .overlay }
+        _ = try await eventually { host.findFieldHoldingKeyboard == .overlay }
         host.setCovered(true)
         XCTAssertNil(host.findFieldHoldingKeyboard, "covered, the field takes no key")
         XCTAssertTrue(host.finder!.overlay.isHidden, "no bar over the board")
         host.setCovered(false)
-        await settle()
+        try await settle()
         XCTAssertFalse(host.finder!.overlay.isHidden)
         XCTAssertTrue(host.findOpen)
     }
