@@ -1,7 +1,7 @@
 //! The phone and Beacon. The phone's side is written from `08-wire.md` and doesn't use what the
 //! root program seals with.
 
-use crate::app::{Read as _, Write as _};
+use crate::app::{Read as _, Write as _, OLDEST};
 use hpke::{Deserializable, Kem as _, OpModeR, Serializable};
 use pteron_root::format::{Account, Asked, Request, Word};
 use pteron_root::frame::{frame, Frames};
@@ -357,6 +357,7 @@ impl Call<'_> {
         assert!(self.phone.open(1, &[0; 16], &sealed).is_none(), "opens for another question");
         assert_eq!((asked.request.computer, &asked.request.account), (self.phone.id, &self.phone.account));
         assert_eq!(asked.request.surroundings, 1);
+        assert!(asked.request.program_version >= OLDEST, "too old for the app");
         asked.request
     }
 

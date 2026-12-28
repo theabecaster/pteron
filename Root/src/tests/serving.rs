@@ -311,3 +311,9 @@ fn the_socket_unit_names_the_account_once() {
     let unit = include_str!("../../units/pteron-root.socket");
     assert_eq!((unit.matches("=ACCOUNT\n").count(), unit.contains("\nSocketMode=0600\n")), (1, true));
 }
+
+#[test]
+fn the_app_takes_requests_of_this_version() {
+    let version: Vec<u16> = env!("CARGO_PKG_VERSION").split('.').map(|part| part.parse().unwrap()).collect();
+    assert!(version[..] >= app::OLDEST[..], "{version:?}");
+}

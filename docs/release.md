@@ -489,6 +489,8 @@ Root/package.sh                           # both programs into Root/dist; publis
 - `Root/dist` then holds the static programs for x86_64 and aarch64, `build.txt` with the commit, the run
   and both SHA-256, and for each program the line that installs it (`Root/setup.txt` with the SHA-256
   filled in). The app carries those two lines word for word.
+- The version is the one in `Root/Cargo.toml` and `Root/Cargo.lock`. It goes into every request, and the app
+  shows no request of a version below the oldest it takes (`RootVersion.oldest`, 1.0.0).
 - `licences.txt` has the notices of the crates, Rust's standard library and musl. Each program carries
   it and prints it (`pteron-root --licences`). After a change of the crates or of the Rust that builds it
   (`RUSTUP_TOOLCHAIN` in `root.yml`), that workflow fails until `Root/licences.py` has written it anew

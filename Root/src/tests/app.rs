@@ -6,6 +6,9 @@ use pteron_root::format::{Account, Asked, Bad, Request, Word, MAX_NAME};
 use pteron_root::pairing::{Offer, PublicKey};
 use pteron_root::phone::FromPhone;
 
+/// The oldest program that the app takes a request from (`RootVersion.oldest`).
+pub const OLDEST: [u16; 3] = [1, 0, 0];
+
 pub trait Read: Sized {
     /// The message, if this is the one way to write it.
     fn decode(bytes: &[u8]) -> Result<Self, Bad>;
