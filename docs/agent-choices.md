@@ -40,6 +40,10 @@ Settings → Notifications → the computer's menu → **Agent Access…** takes
 - Beacon's line for what a request does (`summary`) is the headline, with its warnings under it. Without one, or
   with a damaged one, the headline is the request's title.
 
+Codex's request doesn't say when the agent asked for a command to run outside its sandbox (`require_escalated`):
+the app server of Codex 0.180.0 leaves it out, and Codex's own prompt doesn't show it either. So the phone can't
+warn of it.
+
 Several requests in one pane come oldest first, and only the oldest is shown: it is the one the agent waits with.
 
 ## The sheet
