@@ -75,6 +75,9 @@ struct ChoiceNotificationTests {
         }
         // Display Zoom on the smallest ones.
         #expect(Self.room(.large, 320, 693).showsWhole == false && Self.room(.large, 320, 568).showsWhole == false && Self.room(.large, 402, 600).showsWhole == false)
+        // The folded Duo, the Duo open either way, and an iPad mini.
+        #expect(Self.room(.large, 466, 678).showsWhole == true && Self.room(.extraLarge, 466, 678).showsWhole == false)
+        for (width, height) in [(678.0, 951.0), (951, 678), (756, 1158)] { #expect(Self.room(.large, width, height).showsWhole == false) }
         // A watch shows it too, and until it is known that there is none it isn't certain.
         #expect(Self.room(watch: true).showsWhole == false && Self.room(watch: nil).showsWhole == nil)
     }

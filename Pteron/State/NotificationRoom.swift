@@ -15,11 +15,13 @@ struct NotificationRoom: Equatable {
     /// was whole at every size but the accessibility ones.
     static let smallest = CGSize(width: 375, height: 667)
     static let tall: CGFloat = 844
+    /// Wider is an iPad or the open Duo, which show a notification in another form that wasn't measured.
+    static let widest: CGFloat = 500
 
     /// Nil: not known yet. A notification shows on the watch as well, with its buttons, and nothing tells the
     /// app where one was tapped. How much of the text is seen there isn't known.
     var showsWhole: Bool? {
-        guard !text.isAccessibilityCategory, text != .unspecified, screen.width >= Self.smallest.width, screen.height >= Self.smallest.height,
+        guard !text.isAccessibilityCategory, text != .unspecified, (Self.smallest.width...Self.widest).contains(screen.width), screen.height >= Self.smallest.height,
               text <= .large || screen.height >= Self.tall else { return false }
         return hasWatch.map { !$0 }
     }

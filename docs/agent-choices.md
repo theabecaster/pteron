@@ -128,7 +128,8 @@ from, never one found by its pane. The words in a notification came through the 
 signature covers the id and the answer, not the words. So `AppModel.answerChoice` first asks Beacon for the
 request, and `ChoiceNotice` lets the answer go only when Beacon's own text for a notification (`notice`) is the body byte for byte,
 the request is whole, exactly one decision has the role that was tapped, and, for Allow, none of the warnings
-is one that belongs on the sheet (`Finding.sheetOnly`). Anything else sends nothing, also when Beacon can't be asked or
+is one that belongs on the sheet (`Finding.sheetOnly`). Allow Once also needs a phone that showed the notification whole
+([below](#what-a-notification-shows-whole)). Anything else sends nothing, also when Beacon can't be asked or
 the time runs out. Any new way to answer that doesn't show Beacon's own text has to go through the same check. In
 the background it uses one short connection of its own (`OneShotHelper`), which proves Beacon's pinned key anew, and none
 at all to a computer that has stopped answering ([architecture.md](architecture.md), Offline).
@@ -143,12 +144,58 @@ leaves from a notification.
 `AgentChoiceTests`, `ChoiceLookTests` and `ChoiceNotificationTests` hold the rules above. `-choiceDemo`
 ([debug-args.md](debug-args.md)) shows each state with a made-up request.
 
-How much of a command the Lock Screen shows has to be measured on a phone: send one notification of category
-`AGENT_CHOICE` whose text is numbered lines, to the Lock Screen and expanded, at the standard and at the largest
-text size, and count the lines and characters. Beacon's limit for "short enough to show whole" must stay below
-the smallest count.
+## What a notification shows whole
 
-On the simulated iPhone 17 (iOS 27.2) the closed notification showed four lines of the text at the standard size,
-about 130 characters, and six short lines at the largest; the rest was cut with an ellipsis. A text at Beacon's
-limit of 240 characters and 6 lines is therefore not whole on the Lock Screen until the notification is held
-open, which is also where its buttons are. The opened notification has not been measured yet.
+iOS cuts an opened notification at a fixed height. It shows no ellipsis and doesn't scroll, and Allow Once stays in
+reach. So a request goes whole into a notification only within a limit that was measured, and the app
+looks again when Allow Once is tapped.
+
+**Beacon's limit** (`columns` and the constants beside it in `Relay/src/push.rs`; Relay/README.md, step 13): 100
+columns and 6 lines for the body, all of it counted, 28 columns for the title and 20 for the subtitle. Wide
+characters count 2 and a line break 8, so the limit is one of height: ten lines at the largest ordinary text size.
+Characters of unknown size aren't let through. No word has more than 20 columns, because iOS breaks a longer one at the
+end of the line and adds a hyphen that isn't in the command. What is over the limit is `AGENT_PICK`, or for Qwen Code its
+own dialog.
+
+**The app's check** (`NotificationRoom`, asked in `NotificationActions.choose`). Allow Once sends nothing, and the
+notification says "Not sent. Open Pteron to see the request.", when
+
+- the text size is an accessibility size, or isn't known;
+- the screen is lower than 844 points and the text is larger than the standard size, or the screen is smaller than
+  375 × 667 points, as with Display Zoom;
+- the screen is wider than 500 points: an iPad and the open Duo weren't measured;
+- a watch is paired, or the system hasn't said yet whether one is. iOS shows a notification with its buttons on the
+  watch too, and tells the app nothing about where one was tapped. How the watch shows the text wasn't measured;
+- the title, the subtitle or the body is over Beacon's limit. The first two came through the push gateway unchecked.
+
+It is asked before Beacon is, and again as the last thing before the answer leaves; what isn't known by then is a
+no. Deny isn't held back. Where the check would refuse, the category is registered without Allow Once
+(`AppDelegate.notificationCategories(allows:)`), at launch and whenever the text size or the watch changes. That is only
+to spare the person a button that does nothing: a suspended app may hear late of a new text size, so the check at the
+tap is what counts. On the simulator the size was right from the first moment of the action, also in an app that was in
+the background when it changed or wasn't running.
+
+**Measured** on simulators with iOS 27.2, with `simctl push`, opened by a swipe and View in Notification Center and by
+a long press on the banner. While a keyboard is up the banner has the least room, so that is what the limit is
+for. The numbers are points: the most the opened notification shows, and what the worst text within the limit takes.
+
+| Screen | Text size | Most, no keyboard | Most, keyboard up | Worst text |
+|---|---|---|---|---|
+| iPhone SE, 375 × 667 | standard | 477 | 293 | 196 |
+| iPhone 13 mini, 375 × 812 | standard | 522 | 321 | 196 |
+| iPhone 13 mini, 375 × 812 | largest ordinary | 522 | 321 | 305 |
+| iPhone 17e, 390 × 844 | largest ordinary | 548 | 354 | 305, with Bold Text 305 |
+| iPhone 17, 402 × 874 | largest ordinary | 560 | 365 | 306 |
+| iPhone Duo folded, 466 × 678 | standard | 459 | more than 205 | 205 |
+
+On the 13 mini that leaves less than a line, so the app asks for 844 points there. On its side an iPhone shows the
+worst text whole too.
+
+Not measured: a real phone, its locked Lock Screen, a watch, an iPad, the open Duo, and Display Zoom, which the app sees only as a smaller screen. A text size
+that is set for Pteron alone (Settings → Accessibility → Per-App Settings) is what the app reads, while iOS draws the notification
+in its own. After a change to the limit, or with a new iOS, measure again with the widest characters, the most lines, the
+longest title and subtitle, and a mark at the end.
+
+On the simulated iPhone 17 the closed notification showed four lines of the text at the standard size,
+about 130 characters, and six short lines at the largest; the rest was cut with an ellipsis. Its buttons show only
+once it is opened.
