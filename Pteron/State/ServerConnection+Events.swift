@@ -197,7 +197,12 @@ extension ServerConnection {
         // Newer than the answer of any metadata read that is out now.
         let fields = MetaFields.set(byBlockEvent: name)
         if !fields.isEmpty {
-            for read in metaReads.keys { metaReads[read]?[bid, default: []].formUnion(fields) }
+            let records = name == "program_status_removed" ? (e["ids"] as? [String]) ?? []
+                : name == "program_status_changed" ? [e.str("id") ?? ""] : []
+            for read in metaReads.keys {
+                metaReads[read]?[bid, default: MetaHeard()].fields.formUnion(fields)
+                metaReads[read]?[bid, default: MetaHeard()].records.formUnion(records)
+            }
         }
         if fields.contains(.foreground) { knownMeta[bid, default: []].insert(.foreground) }
         if FrontProgram(m) != FrontProgram(before) || MessageRule.mayAskForSecret(m) { frontDoubts.changed(bid) }

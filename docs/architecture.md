@@ -41,7 +41,9 @@ and `PteronShare/Views` to draw them), and
    loads block metadata (program status, title, process), hosts and the keymap. The first sync
    with a server process also reads the creator list.
 4. Server events update `ServerConnection` (`ServerConnection+Events.swift`). For an event the
-   server had to drop, only what it would have changed is read again. Block events are coalesced
+   server had to drop, only what it would have changed is read again. An event that comes while its
+   pane is read is newer than the answer: the title, the program or the status records it names stay
+   as it said, and the answer gives the rest, so nothing is read twice for it. Block events are coalesced
    (about 150 ms) and a status stays on screen at least a second, except a new "blocked", which
    shows at once. Each block's metadata sits in its own observable box, so one pane's change
    re-renders only its readers.

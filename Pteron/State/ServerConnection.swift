@@ -32,6 +32,14 @@ struct MetaFields: OptionSet {
     }
 }
 
+/// What live events said of a block while a metadata read is out.
+struct MetaHeard {
+    var fields: MetaFields = []
+    /// The status records they set or removed: one event tells of its own records only, so the
+    /// read's answer still holds for the others.
+    var records: Set<String> = []
+}
+
 /// `server.meta[blockID]` reads and writes a block's metadata through its own observable box.
 @MainActor
 struct MetaTable {
@@ -413,7 +421,7 @@ final class ServerConnection: Identifiable {
     @ObservationIgnored var droppedBlocksTask: Task<Void, Never>?
     /// What live events changed in each block while a metadata read is out, per read, so the
     /// read's older answer doesn't replace it. Each read has all of its blocks here.
-    @ObservationIgnored var metaReads: [Int: [String: MetaFields]] = [:]
+    @ObservationIgnored var metaReads: [Int: [String: MetaHeard]] = [:]
     @ObservationIgnored private var nextMetaRead = 0
     /// What of each pane's program is known on this connection: its foreground program read or
     /// heard, and all of its statuses as the server gave them. A failed read, or an event that
@@ -1135,11 +1143,8 @@ final class ServerConnection: Identifiable {
     /// it superseded, and only an answer that came then asks for one more. A failure, or a
     /// connection that changed, ends it: the pane stays unread until a sync reads it. On
     /// cellular it waits its turn behind the sync's reads (`syncCalls`).
-    ///
-    /// `isNew`: a new pane, read the same way when an event came during its first read, though
-    /// it isn't one of `unreadStates`.
-    func rereadStatuses(_ sid: String, _ bid: String, isNew: Bool = false) {
-        guard isNew || unreadStates.contains(bid) || statusRereads[bid] != nil, control.state == .connected else { return }
+    func rereadStatuses(_ sid: String, _ bid: String) {
+        guard unreadStates.contains(bid) || statusRereads[bid] != nil, control.state == .connected else { return }
         if statusRereads[bid] != nil {
             statusRereads[bid]?.superseded = true
             return
@@ -1180,7 +1185,7 @@ final class ServerConnection: Identifiable {
         guard case .some(let answer?) = sent else { return }
         // An event came while it was out, whole or not: the answer is older than the event.
         if superseded || frontDoubts.mayPredate(bid, askedAt: reread.doubts) {
-            rereadStatuses(sid, bid, isNew: !metaKnown(bid))
+            rereadStatuses(sid, bid)
             return
         }
         var cur = pendingMeta[bid] ?? meta[bid] ?? BlockMeta()
@@ -1392,7 +1397,7 @@ final class ServerConnection: Identifiable {
             return
         }
         apply(view: v)
-        await loadNewMeta(v.windows.flatMap(\.allBlocks).filter(drawsAsTerminal).map { (sessionID, $0.id) })
+        await loadMeta(v.windows.flatMap(\.allBlocks).filter(drawsAsTerminal).map { (sessionID, $0.id) })
     }
 
     func apply(view: SessionView) {
@@ -1525,25 +1530,17 @@ final class ServerConnection: Identifiable {
         return found
     }
 
-    /// `loadMeta` for new panes. Where an event during it left the statuses in doubt, they are
-    /// read once more: nothing else would until the next full read.
-    func loadNewMeta(_ blocks: [(session: String, block: String)]) async {
-        await loadMeta(blocks)
-        for b in blocks where knownMeta[b.block]?.contains(.foreground) == true && !metaKnown(b.block) && statusRereads[b.block] == nil {
-            rereadStatuses(b.session, b.block, isNew: true)
-        }
-    }
-
     /// Reads status, title and process for the blocks, in their order, and replaces what we had
     /// for them: three calls for each block, each block applied when its three have answered.
     /// On Wi-Fi every call goes out in one turn; on cellular four are under way at a time
     /// (`syncCalls`). What a live event changed while the read was out is newer than the read's
-    /// answer and is kept.
+    /// answer and is kept. Of the statuses that is the records the events named: with the answer's
+    /// others every record is known, however often the status changes, and nothing is read again.
     func loadMeta(_ blocks: [(session: String, block: String)]) async {
         nextMetaRead += 1
         let read = nextMetaRead
         // Asked now: `applyMeta` tells an answer older than what was missed since.
-        metaReads[read] = Dictionary(blocks.map { ($0.block, []) }, uniquingKeysWith: { a, _ in a })
+        metaReads[read] = Dictionary(blocks.map { ($0.block, MetaHeard()) }, uniquingKeysWith: { a, _ in a })
         let doubts = frontDoubts.count
         defer { metaReads[read] = nil }
         let creators = otherCreators(blocks)
@@ -1597,7 +1594,7 @@ final class ServerConnection: Identifiable {
 
     private func applyMeta(_ sid: String, _ bid: String, _ a: MetaAnswer, read: Int, doubts: Int, isShell: Bool) {
         if a.statuses == nil || a.process == nil { readFailed = true }
-        let live = metaReads[read]?[bid] ?? []
+        let heard = metaReads[read]?[bid] ?? MetaHeard(), live = heard.fields
         var cur = pendingMeta[bid] ?? meta[bid] ?? BlockMeta()
         if let title = a.title, !live.contains(.title) { cur.title = title }
         cur.isShell = isShell
@@ -1607,25 +1604,22 @@ final class ServerConnection: Identifiable {
         }
         // It exited while no connection was there to say so (`child_exited`).
         if a.process?.exited == true { cur.exited = true }
-        defer {
-            var known: MetaFields = a.process != nil || live.contains(.foreground) ? .foreground : []
-            // An answer that gave way to an event may still say what is held: then nothing was missed.
-            func said(_ s: [String: ProgramStatus]) -> [String: [String?]] { s.mapValues { [$0.state, $0.waitingFor] } }
-            if let read = a.statuses, said(read.statuses) == said(cur.statuses) { known.insert(.statuses) }
-            // Asked before something was missed, it may be older than that.
-            knownMeta[bid] = frontDoubts.mayPredate(bid, askedAt: doubts) ? nil : known
+        if let read = a.statuses {
+            let kept = cur.statuses.filter { heard.records.contains($0.key) }
+            applyRead(read.statuses.filter { !heard.records.contains($0.key) }.merging(kept) { _, held in held }, to: &cur, bid)
         }
+        var known: MetaFields = a.process != nil || live.contains(.foreground) ? .foreground : []
+        if a.statuses != nil { known.insert(.statuses) }
+        // Asked before something was missed, it may be older than that.
+        knownMeta[bid] = frontDoubts.mayPredate(bid, askedAt: doubts) ? nil : known
         guard !touchedBlocks.contains(bid) else {
-            // An event during the sync: the statuses of this answer are not applied. What the
-            // event left on its way to the screen stays on its way (`flush`).
+            // An event during the sync: what it left on its way to the screen stays on its way
+            // (`flush`). In the first full read after a connect the pickers wait for a read of
+            // the statuses alone.
             if pendingMeta[bid] != nil { pendingMeta[bid] = cur } else { meta[bid] = cur }
-            // Read on their own only in the first full read after a connect. Another creator's
-            // pane has none to read.
-            if statesLoaded, isShell { readFailed = true }
             statusesNotApplied(sid, bid, failed: a.statuses == nil)
             return
         }
-        if let statuses = a.statuses, !live.contains(.statuses) { applyRead(statuses.statuses, to: &cur, bid) }
         pendingMeta[bid] = nil
         statusShownAt[bid] = Date()
         meta[bid] = cur
