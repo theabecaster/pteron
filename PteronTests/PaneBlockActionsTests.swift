@@ -83,7 +83,7 @@ final class PaneBlockActionsTests: XCTestCase {
     @MainActor
     private final class Panes {
         let rig: ServerEventsTests.Rig
-        let pool = TerminalHostPool()
+        let pool: TerminalHostPool
         let window: UIWindow
         var copied: [String] = []
 
@@ -92,7 +92,7 @@ final class PaneBlockActionsTests: XCTestCase {
             UserDefaults.standard.set("none", forKey: "focus")
             let model = rig.model
             model.servers = [rig.server]
-            model.front.palette.pool = pool
+            pool = model.pool
             let panes = HStack {
                 ForEach(["block:f", "block:g"], id: \.self) {
                     PaneView(server: rig.server, sessionID: "session:1", blockID: $0, active: $0 == "block:f", onFocus: {})
