@@ -166,6 +166,8 @@ cargo test --manifest-path Relay/Cargo.toml       # helper: push policy, payload
   window is laid out as the Duo's open screen when wide and as its folded screen when narrow;
   check a small window too (window controls, docs/duo-layout.md, iPad).
 - Run app tests serially, never with parallel-testing flags: parallel workers give false failures.
+- A test waits for something that must happen with `eventually` (`PteronTests/Eventually.swift`), never
+  with a loop or a limit of its own.
 - After a change to the feed path, the renderer or the host's main-thread work, run
   `scripts/bench/run.sh <sim-id>` (about 5 minutes, no server). It fails when a number passes its
   budget (docs/ghostty-engine.md, Measurements).

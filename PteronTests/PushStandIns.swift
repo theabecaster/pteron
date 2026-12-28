@@ -552,12 +552,6 @@ final class PushWorld {
         return r
     }
 
-    /// Waits for work that started by itself.
-    func eventually(_ done: () -> Bool) async {
-        let giveUp = ContinuousClock.now + .seconds(10)
-        for _ in 0..<400 where !done() && ContinuousClock.now < giveUp { try? await Task.sleep(nanoseconds: 5_000_000) }
-    }
-
     /// Long enough for anything that was going to happen by itself to have happened.
     func quiet() async {
         for _ in 0..<20 { await Task.yield() }

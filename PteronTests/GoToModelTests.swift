@@ -66,15 +66,6 @@ final class GoToModelTests: XCTestCase {
         return c
     }
 
-    private func eventually(_ seconds: Double = 3, _ condition: () -> Bool) async -> Bool {
-        let end = Date().addingTimeInterval(seconds)
-        while Date() < end {
-            if condition() { return true }
-            try? await Task.sleep(nanoseconds: 20_000_000)
-        }
-        return condition()
-    }
-
     private func wait(_ ms: UInt64) async { try? await Task.sleep(nanoseconds: ms * 1_000_000) }
 
     // MARK: What it lists
@@ -774,7 +765,7 @@ final class GoToModelTests: XCTestCase {
             XCTAssertTrue(hold.offer(.pad, 300), "a new value waits aside while open (\(name))")
             close()
             XCTAssertNil(m.front.goTo, name)
-            let ended = await eventually(1) { !hold.active }
+            let ended = await eventually { !hold.active }
             XCTAssertTrue(ended, name)
             XCTAssertEqual(applied, [300], name)
             XCTAssertFalse(hold.offer(.pad, 0), "no hold once closed (\(name))")
@@ -805,7 +796,7 @@ final class GoToModelTests: XCTestCase {
         m.front.palette.close()
         XCTAssertTrue(hold.active, "it waits for the keyboard")
         _ = hold.offer(.pad, 336)
-        let ended = await eventually(0.2) { !hold.active }
+        let ended = await within(0.2) { !hold.active }
         XCTAssertTrue(ended, "well before the 300 ms")
         XCTAssertEqual(applied, [336])
     }
@@ -966,7 +957,7 @@ final class GoToModelTests: XCTestCase {
         pool.onOwedSettled = { settled += 1 }
         pool.owe(key, quiet: false)
         XCTAssertNil(pool.takeOwed(TerminalHostPool.Key(server: UUID(), session: "s", block: "x")), "another pane's")
-        let expired = await eventually(3) { settled == 1 }
+        let expired = await eventually { settled == 1 }
         XCTAssertTrue(expired)
         XCTAssertNil(pool.takeOwed(key))
     }
@@ -1101,10 +1092,7 @@ final class GoToModelTests: XCTestCase {
 
         func connect() async {
             server.start()
-            let deadline = Date().addingTimeInterval(5)
-            while Date() < deadline, !(server.synced && fake.count("client.keymap") >= 1) {
-                try? await Task.sleep(nanoseconds: 20_000_000)
-            }
+            await eventually { server.synced && fake.count("client.keymap") >= 1 }
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
 
@@ -1285,7 +1273,7 @@ final class GoToModelTests: XCTestCase {
         rig.fake.send(event: "client_prompt_requested", prompt("call:2"))
         _ = await eventually { rig.model.front.goTo?.prompt?.callID == "call:2" }
         rig.fake.dropAll()
-        let gone = await eventually(8) { rig.model.front.goTo == nil }
+        let gone = await eventually { rig.model.front.goTo == nil }
         XCTAssertTrue(gone, "a new connection closes the old one's question")
         XCTAssertEqual(rig.fake.count("client.reply"), 0)
         rig.stop()
@@ -1357,7 +1345,7 @@ final class GoToModelTests: XCTestCase {
         let rig = try await holding()
         rig.model.front.palette.settles = 0.4
         XCTAssertNil(Notice.shared.message, "one answered at once on the Mac never shows")
-        let noticed = await eventually(5) { Notice.shared.message == "Dev Layout asks: Branch" }
+        let noticed = await eventually { Notice.shared.message == "Dev Layout asks: Branch" }
         XCTAssertTrue(noticed)
         XCTAssertEqual(Notice.shared.actionTitle, "Answer")
         Notice.shared.runAction()
@@ -1456,11 +1444,11 @@ final class GoToModelTests: XCTestCase {
         rig.model.front.palette.openHeld(try XCTUnwrap(rig.model.front.palette.outside.held).id)
         let serial = rig.server.connectionSerial
         rig.fake.dropAll()
-        let closed = await eventually(8) { rig.model.front.goTo == nil }
+        let closed = await eventually { rig.model.front.goTo == nil }
         XCTAssertTrue(closed)
         XCTAssertEqual(Notice.shared.message, OutsideQuestion.connectionDropped)
         XCTAssertNil(rig.model.front.palette.outside.held)
-        let back = await eventually(15) { rig.server.connectionSerial > serial && rig.server.synced }
+        let back = await eventually { rig.server.connectionSerial > serial && rig.server.synced }
         XCTAssertTrue(back)
         await wait(200)
         XCTAssertNil(rig.model.front.goTo)
@@ -1671,7 +1659,7 @@ final class GoToModelTests: XCTestCase {
         let front = rig.model.front, other = second(rig)
         XCTAssertNil(other.palette.outside.held)
         rig.fake.send(event: "client_prompt_requested", prompt("1"))
-        let noticed = await eventually(5) { Notice.shared.actionTitle == "Answer" }
+        let noticed = await eventually { Notice.shared.actionTitle == "Answer" }
         XCTAssertTrue(noticed)
         XCTAssertEqual(front.palette.outside.held?.callID, "1")
         XCTAssertNil(other.palette.outside.held)

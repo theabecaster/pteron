@@ -98,12 +98,12 @@ final class ShareCompatibilityTests: XCTestCase {
             XCTAssertEqual(Notice.shared.actionTitle, "Try Again")
 
             // Retry: a fresh `format` on the new connection.
-            _ = await eventually(8) { rig.server.connectionSerial > serial && rig.server.phase == .online }
+            _ = await eventually { rig.server.connectionSerial > serial && rig.server.phase == .online }
             await rig.settle(keymapLoads: 2)
             rig.fake.delay(OutputReader.blobRead, seconds: 0)
             let formats = rig.fake.count(OutputReader.format)
             Notice.shared.runAction()
-            _ = await eventually(5) { rig.fake.count(OutputReader.format) == formats + 1 && rig.fake.count(OutputReader.blobRead) >= 2 }
+            _ = await eventually { rig.fake.count(OutputReader.format) == formats + 1 && rig.fake.count(OutputReader.blobRead) >= 2 }
             XCTAssertEqual(rig.fake.count(OutputReader.format), formats + 1, "revision \(revision)")
             _ = await eventually { !Notice.shared.jobRunning }
             XCTAssertFalse(Notice.shared.jobRunning)
@@ -124,7 +124,7 @@ final class ShareCompatibilityTests: XCTestCase {
         let task = Task { @MainActor in
             do { try await rig.server.formatChunks("session:1", "block:1a", form: .text, reader: reader) } catch { failure = error as? OutputReadFailure }
         }
-        _ = await eventually(0.5) { false }
+        try? await Task.sleep(for: .milliseconds(500))
         XCTAssertEqual(rig.fake.count(OutputReader.format), 0, "the read waits for the keystroke")
         let dropped = Date()
         rig.fake.dropAll()
@@ -156,15 +156,9 @@ final class ShareCompatibilityTests: XCTestCase {
         _ = await eventually { notice.progress != nil }
         XCTAssertEqual(notice.message?.hasPrefix("Sending zz.txt"), true, notice.message ?? "")
         XCTAssertEqual(notice.actionTitle, "Cancel")
-        _ = await eventually(4) { !sender.busy }
+        _ = await eventually { !sender.busy }
         XCTAssertEqual(notice.message, "Update Rex on this computer to send files.")
         XCTAssertNil(notice.progress)
         rig.stop()
-    }
-
-    private func eventually(_ seconds: Double = 5, _ condition: () -> Bool) async -> Bool {
-        let end = Date().addingTimeInterval(seconds)
-        while !condition(), Date() < end { try? await Task.sleep(for: .milliseconds(10)) }
-        return condition()
     }
 }

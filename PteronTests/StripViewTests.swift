@@ -390,7 +390,7 @@ import UIKit
         .ignoresSafeArea()
         let window = Hosted.window(row, size: CGSize(width: 750, height: 300))
         defer { window.isHidden = true }
-        _ = await Hosted.settle { !log.session.isEmpty && !log.chips.isEmpty }
+        _ = await eventually { !log.session.isEmpty && !log.chips.isEmpty }
         for _ in 0..<20 {
             window.layoutIfNeeded()
             await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }

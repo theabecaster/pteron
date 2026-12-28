@@ -537,8 +537,7 @@ final class GhosttyPerfTests: XCTestCase {
         view.feed(text: "idle\u{1b}[2 q")
         view.core.sync()
         let renderer = view.renderer
-        let drawn = Date().addingTimeInterval(10)
-        while renderer.framesDrawn == 0, Date() < drawn { try await Task.sleep(nanoseconds: 10_000_000) }
+        await eventually { renderer.framesDrawn > 0 }
         XCTAssertGreaterThan(renderer.framesDrawn, 0)
         try await Task.sleep(nanoseconds: 700_000_000)
 
@@ -554,8 +553,7 @@ final class GhosttyPerfTests: XCTestCase {
         let immediate = thread.immediateFrames.load(ordering: .relaxed)
         view.feed(text: "\r\nmore")
         view.core.sync()
-        let deadline = Date().addingTimeInterval(10)
-        while renderer.framesDrawn == frames && Date() < deadline { try await Task.sleep(nanoseconds: 2_000_000) }
+        await eventually { renderer.framesDrawn > frames }
         XCTAssertEqual(renderer.framesDrawn, frames + 1)
         XCTAssertEqual(thread.immediateFrames.load(ordering: .relaxed), immediate + 1)
 

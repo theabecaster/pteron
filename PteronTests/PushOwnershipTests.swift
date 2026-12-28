@@ -171,7 +171,7 @@ struct PushOwnershipTests {
         await r.run(studio)
         #expect(secretPuts(w).count == 2)
         r.cameToFront()
-        await w.eventually { flag(w, studio) == true }
+        await eventually { flag(w, studio) == true }
         #expect(flag(w, studio) == true && secretPuts(w).count == 3)
     }
 
@@ -192,7 +192,7 @@ struct PushOwnershipTests {
             return who.own
         }
         await r.run(studio)
-        await w.eventually { w.gateway.devices.values.first?.secrets[secretID] == nil && w.store.value?.retired == nil }
+        await eventually { w.gateway.devices.values.first?.secrets[secretID] == nil && w.store.value?.retired == nil }
         #expect(w.gateway.devices.values.first?.secrets.isEmpty == true)
         #expect(w.store.value?.servers[studio.uuidString] == nil && w.store.value?.retired == nil)
     }

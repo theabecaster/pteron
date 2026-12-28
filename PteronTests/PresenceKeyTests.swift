@@ -132,13 +132,13 @@ struct PresenceKeyTests {
         w.prefs.pushEnabled = true
         let first = registrar()
         await first.refresh()
-        await w.eventually { w.helpers[studio].presenceKey != nil }
+        await eventually { w.helpers[studio].presenceKey != nil }
         let key = try #require(w.store.value?.presenceKey)
         #expect(w.helpers[studio].presenceKey == key.wireValue)
         w.helpers[studio].serial = 2
         let second = registrar()
         await second.refresh()
-        await w.eventually { w.helpers[studio].presenceKeys.count >= 2 }
+        await eventually { w.helpers[studio].presenceKeys.count >= 2 }
         await w.quiet()
         #expect(w.store.value?.presenceKey == key)
         #expect(w.helpers[studio].presenceKeys.allSatisfy { $0 == key.wireValue })

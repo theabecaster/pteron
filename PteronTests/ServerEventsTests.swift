@@ -120,21 +120,20 @@ final class ServerEventsTests: XCTestCase {
         /// The server process the next bootstrap names (`instance_id`).
         func setInstance(_ id: String) { listed.instance = id }
 
-        /// Connects and waits until the sync has made its last call. The 90 s only guard a hang:
-        /// on a busy machine the first connection to the fake has gone unanswered, and the app's
-        /// retry was in more than 15 s later. A test that went on without it sent its events to
-        /// no one.
+        /// Connects and waits until the sync has made its last call. On a busy machine the first
+        /// connection to the fake has gone unanswered, and the app's retry was in more than 15 s
+        /// later. A test that went on without it sent its events to no one.
         func connect() async {
             server.start()
-            await settle(seconds: 90)
+            await settle()
         }
 
         /// Waits for a sync to finish (the keymap is its last read, and the sync ends once its
         /// answer is in) and the creator list to land. The fake counts the keymap read when it
         /// is asked: a sync still waiting for that answer takes a sync asked of it meanwhile for
         /// one more after it, not one of its own.
-        func settle(keymapLoads: Int = 1, seconds: Double = 15) async {
-            _ = await eventually(seconds: seconds) {
+        func settle(keymapLoads: Int = 1) async {
+            _ = await eventually {
                 self.fake.count("client.keymap") >= keymapLoads && self.server.synced && !self.server.syncing
                     && self.server.creatorsTask == nil
             }
@@ -237,7 +236,7 @@ final class ServerEventsTests: XCTestCase {
         await sync.value
         XCTAssertEqual(Set(rig.server.views.keys), ["session:1", "session:2"], "the last screen stays")
         XCTAssertEqual(Array(snapshot(rig.server).components(separatedBy: "\n").dropFirst()), Array(before))
-        let synced = await eventually(seconds: 60) { Set(rig.server.views.keys) == ["session:1"] }
+        let synced = await eventually { Set(rig.server.views.keys) == ["session:1"] }
         XCTAssertTrue(synced, "a session that is gone goes with the next full read")
         rig.stop()
     }
@@ -973,13 +972,13 @@ final class ServerEventsTests: XCTestCase {
     /// The agent is known after `idleDuringARead`, from that one read, and a message to it is listed.
     private func expectListed(_ rig: Rig) async {
         let s = rig.server
-        let known = await eventually(seconds: 5) { s.agentInFront("block:1a") != nil }
+        let known = await eventually { s.agentInFront("block:1a") != nil }
         XCTAssertTrue(known, snapshot(s))
         XCTAssertEqual(s.currentMeta("block:1a")?.statuses.mapValues(\.state), ["claude": "idle", "other": "idle"],
                        "the event's record, and the answer's other one")
         var sent: [String] = []
         deliver("fix it", rig, "block:1a") { sent.append($0) }
-        let listed = await eventually(seconds: 5) { !sent.isEmpty }
+        let listed = await eventually { !sent.isEmpty }
         XCTAssertTrue(listed)
         await quiet()
         XCTAssertEqual(statusReads(rig, "block:1a"), 1, "nothing was read again")
@@ -1013,7 +1012,7 @@ final class ServerEventsTests: XCTestCase {
 
         rig.setStatus("block:1a", [Self.idle("claude")])
         drop(rig, "block_event", session: "session:1", block: "block:1a", name: "program_status_removed")
-        let gone = await eventually(seconds: 5) { s.currentMeta("block:1a")?.statuses.count == 1 && s.agentInFront("block:1a") != nil }
+        let gone = await eventually { s.currentMeta("block:1a")?.statuses.count == 1 && s.agentInFront("block:1a") != nil }
         XCTAssertTrue(gone, snapshot(s))
     }
 
@@ -1799,7 +1798,7 @@ final class ServerEventsTests: XCTestCase {
         rig.server.push = push
         await rig.connect()
         await push.refresh()
-        await world.eventually { world.helpers[rig.server.id].secret != nil }
+        await eventually { world.helpers[rig.server.id].secret != nil }
         await world.quiet()
 
         // Nothing the registrar follows: it asks the helper nothing.
@@ -1812,7 +1811,7 @@ final class ServerEventsTests: XCTestCase {
         for type in ["client_changed", "client_joined", "client_left"] {
             asked = world.helpers[rig.server.id].calls.count
             drop(rig, type)
-            await world.eventually { world.helpers[rig.server.id].calls.count > asked }
+            await eventually { world.helpers[rig.server.id].calls.count > asked }
             XCTAssertGreaterThan(world.helpers[rig.server.id].calls.count, asked, "\(type): the helper is looked at again")
             await world.quiet()
         }
@@ -2012,7 +2011,7 @@ final class ServerEventsTests: XCTestCase {
         XCTAssertEqual(rig.fake.count("session.bootstrap"), 1)
 
         rig.fake.close(code: 1008, reason: "event backlog exceeded")
-        let back = await eventually(seconds: 8) { rig.server.connectionSerial == 2 && rig.fake.count("session.bootstrap") == 2 }
+        let back = await eventually { rig.server.connectionSerial == 2 && rig.fake.count("session.bootstrap") == 2 }
         XCTAssertTrue(back, "the phone fell behind: it connects again by itself, as for any drop")
         await rig.settle(keymapLoads: 2)
         XCTAssertEqual(rig.server.phase, .online)
@@ -2056,7 +2055,7 @@ final class ServerEventsTests: XCTestCase {
         await rig.connect()
         // The sync of the connect is over, however long it took: a sync asked for while one
         // is under way only marks that one to run again, and reads nothing itself.
-        _ = await eventually(seconds: 60) { !rig.server.syncing }
+        _ = await eventually { !rig.server.syncing }
         return rig
     }
 
@@ -2139,10 +2138,10 @@ final class ServerEventsTests: XCTestCase {
         XCTAssertLessThan(before, 24, "most reads still wait")
         rig.fake.dropAll()
         await sync.value
-        _ = await eventually(seconds: 8) { server.connectionSerial == 2 && server.control.state == .connected }
+        _ = await eventually { server.connectionSerial == 2 && server.control.state == .connected }
         // Until every sync that followed is done.
         var last = -1
-        _ = await eventually(seconds: 10) {
+        _ = await eventually {
             let now = self.metaCount(rig) + rig.fake.count("client.keymap")
             defer { last = now }
             return now == last && server.syncCalls.inFlight == 0 && server.synced
@@ -2362,13 +2361,4 @@ final class ServerCapabilitiesTests: XCTestCase {
 private func holdTheMainActor(seconds: Double, until done: () -> Bool) {
     let end = Date().addingTimeInterval(seconds)
     while !done(), Date() < end { usleep(5000) }
-}
-
-/// Waits until `condition` holds. The 15 s only guard a hang: a reconnect and its sync take
-/// seconds on a busy machine.
-@MainActor
-private func eventually(seconds: Double = 15, _ condition: @MainActor () -> Bool) async -> Bool {
-    let end = Date().addingTimeInterval(seconds)
-    while !condition(), Date() < end { try? await Task.sleep(for: .milliseconds(10)) }
-    return condition()
 }

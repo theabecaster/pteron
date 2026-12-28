@@ -557,7 +557,7 @@ import Testing
         #expect(await stops() == ["b1"])
         // Seen, and left.
         m.results.look(pane, due: m.results.due(in: pane, on: [s]))
-        try #require(await Poll.until(timeout: 10) { m.results.due(in: pane, on: [s]).isEmpty ? true : nil } != nil)
+        try #require(await eventually { m.results.due(in: pane, on: [s]).isEmpty })
         m.results.look([], due: [])
         #expect(await stops() == [])
         rig.set("b1", "done", "2")
@@ -582,7 +582,7 @@ import Testing
 
     private func loaded(_ rig: Rig) async -> Bool {
         rig.results.load()
-        return await Poll.until { rig.results.computers[Rig.id] != nil ? true : nil } ?? false
+        return await eventually { rig.results.computers[Rig.id] != nil }
     }
 
     @Test func aRelaunchKnowsWhatWasSeenAndWhatFinishedMeanwhile() async throws {
@@ -630,7 +630,7 @@ import Testing
         let rig = try Rig(store: SeenResultsStore(file: url))
         #expect(await loaded(rig))
         func written() async -> Bool {
-            await Poll.until { FileManager.default.fileExists(atPath: url.path) ? true : nil } ?? false
+            await eventually { FileManager.default.fileExists(atPath: url.path) }
         }
         func see(_ block: String) async {
             rig.hear(block, "done", "1")

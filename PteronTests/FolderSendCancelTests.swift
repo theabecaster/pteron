@@ -65,15 +65,6 @@ struct FolderSendCancelTests {
         return Outgoing(url: url, name: name, isFolder: true, owned: false, scoped: false)
     }
 
-    private func eventually(seconds: Double = 5, _ condition: () -> Bool) async -> Bool {
-        let start = ContinuousClock.now
-        while ContinuousClock.now - start < .seconds(seconds) {
-            if condition() { return true }
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-        return condition()
-    }
-
     private func sendTree(_ s: FileSender, _ item: Outgoing, _ sent: Sent) {
         s.sendTree([item], over: nil) { paths, _ in sent.paths.append(paths) }
     }

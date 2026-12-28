@@ -201,10 +201,7 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
     private var forwardButton: UIButton?
     private var reloadButton: UIButton?
     #if DEBUG
-    /// Called after the chrome, the error page or what is shown over the page changed, and
-    /// `gone` when the browser is released: tests wait on these, not on the clock. Debug builds
-    /// only; the shipped class has neither.
-    var onChange: (() -> Void)?
+    /// Called when the browser is released, for the tests. The shipped class doesn't have it.
     var gone: (@Sendable () -> Void)?
     #endif
     /// Where pages keep their cookies and storage: the app's one store, so a login on a dev
@@ -746,9 +743,6 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
             // Said outright, so VoiceOver hears "dimmed" whatever UIKit works out by itself.
             button.accessibilityTraits = on ? .button : [.button, .notEnabled]
         }
-        #if DEBUG
-        onChange?()
-        #endif
     }
 
     #if DEBUG
@@ -1059,12 +1053,7 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
                 answer.resume(returning: (.useCredential, URLCredential(user: user, password: password, persistence: .forSession)))
             })
             // UIKit shows it once the sheet has finished rising, when it asks sooner than that.
-            #if DEBUG
-            present(alert, animated: true) { [weak self] in self?.onChange?() }
-            onChange?()
-            #else
             present(alert, animated: true)
-            #endif
         }
     }
 
@@ -1117,12 +1106,7 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
             try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
             return
         }
-        #if DEBUG
-        present(sheet, animated: true) { [weak self] in self?.onChange?() }
-        onChange?()
-        #else
         present(sheet, animated: true)
-        #endif
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {

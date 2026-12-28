@@ -29,12 +29,6 @@ final class FitTenureHostTests: XCTestCase {
         wait(for: [done], timeout: seconds + 60)
     }
 
-    private func eventually(_ seconds: TimeInterval = 3, _ condition: () -> Bool) -> Bool {
-        let end = Date().addingTimeInterval(seconds)
-        while !condition(), Date() < end { pause(0.01) }
-        return condition()
-    }
-
     /// One pane: its host, its claim and the calls the claim made.
     private struct Pane {
         let host: TerminalHost
@@ -73,10 +67,10 @@ final class FitTenureHostTests: XCTestCase {
         host.frame = window.bounds
         window.addSubview(host)
         host.layoutIfNeeded()
-        XCTAssertTrue(eventually { transport.calls.count == 2 }, "own and resize")
+        XCTAssertTrue(eventuallyOnRunLoop { transport.calls.count == 2 }, "own and resize")
         let size = try XCTUnwrap(host.claimWanted)
         host.streamResized(cols: size.cols, rows: size.rows, owner: phone)
-        XCTAssertTrue(eventually { !host.stream.isClaimPending })
+        XCTAssertTrue(eventuallyOnRunLoop { !host.stream.isClaimPending })
         if current {
             host.streamSnapshot("$ ")
             pause(0.1)
@@ -123,8 +117,8 @@ final class FitTenureHostTests: XCTestCase {
         let p = try pane()
         let cell = p.host.term.cellSize, before = resizes(p)
         window.traitOverrides.displayScale = p.host.term.displayScale == 2 ? 3 : 2
-        XCTAssertTrue(eventually { p.host.term.cellSize != cell })
-        XCTAssertTrue(eventually { self.resizes(p) == before + 1 }, "one resize")
+        XCTAssertTrue(eventuallyOnRunLoop { p.host.term.cellSize != cell })
+        XCTAssertTrue(eventuallyOnRunLoop { self.resizes(p) == before + 1 }, "one resize")
         let wanted = try XCTUnwrap(p.host.claimWanted)
         let fits = TerminalLayout.fitGrid(in: p.host.bounds.size, cell: p.host.term.cellSize)
         XCTAssertEqual(wanted.cols, fits.cols)
@@ -144,10 +138,10 @@ final class FitTenureHostTests: XCTestCase {
         dropAndReturnAsANewClient(p)
         p.host.streamResized(cols: 211, rows: 57, owner: mac)
         XCTAssertNil(p.host.statusChipText, "no chip: nobody asked for the pane")
-        XCTAssertTrue(eventually { self.takes(p) == 2 && self.resizes(p) == 2 }, "one take, one resize")
+        XCTAssertTrue(eventuallyOnRunLoop { self.takes(p) == 2 && self.resizes(p) == 2 }, "one take, one resize")
         XCTAssertEqual(p.transport.calls.last, "resize \(mine.cols)x\(mine.rows)")
         try echo(p, as: "client:phone-2")
-        XCTAssertTrue(eventually { !p.host.stream.isClaimPending })
+        XCTAssertTrue(eventuallyOnRunLoop { !p.host.stream.isClaimPending })
         pause(0.3)
         XCTAssertNil(p.host.statusChipText)
         XCTAssertEqual(disowns(p), 0, "the phone never left the line")
@@ -173,10 +167,10 @@ final class FitTenureHostTests: XCTestCase {
         XCTAssertEqual(gate.waiting, 1)
         XCTAssertNil(p.host.statusChipText, "no chip while it waits")
         gate.attach()
-        XCTAssertTrue(eventually { self.takes(p) == 2 && self.resizes(p) == 2 }, "one take, one resize")
+        XCTAssertTrue(eventuallyOnRunLoop { self.takes(p) == 2 && self.resizes(p) == 2 }, "one take, one resize")
         XCTAssertEqual(p.transport.calls.last, "resize \(mine.cols)x\(mine.rows)")
         try echo(p, as: "client:phone-2")
-        XCTAssertTrue(eventually { !p.host.stream.isClaimPending })
+        XCTAssertTrue(eventuallyOnRunLoop { !p.host.stream.isClaimPending })
         pause(0.3)
         XCTAssertNil(p.host.statusChipText, "the pane is the phone's again, without a word")
         XCTAssertTrue(p.host.fitted)
@@ -211,9 +205,9 @@ final class FitTenureHostTests: XCTestCase {
         let p = try pane()
         dropAndReturnAsANewClient(p)
         p.host.streamResized(cols: 211, rows: 57, owner: mac)
-        XCTAssertTrue(eventually { self.takes(p) == 2 && self.resizes(p) == 2 })
+        XCTAssertTrue(eventuallyOnRunLoop { self.takes(p) == 2 && self.resizes(p) == 2 })
         try echo(p, as: "client:phone-2")
-        XCTAssertTrue(eventually { !p.host.stream.isClaimPending })
+        XCTAssertTrue(eventuallyOnRunLoop { !p.host.stream.isClaimPending })
         pause(0.3)
         XCTAssertNil(p.host.statusChipText)
         // The Mac's size again, on a connection that has not dropped since: that is the Mac.
@@ -231,7 +225,7 @@ final class FitTenureHostTests: XCTestCase {
         p.host.ownerChanged(change(.take, owner: mac, previous: phone))
         p.host.streamResized(cols: 211, rows: 57, owner: mac)
         XCTAssertEqual(p.host.statusChipText, Self.lostText)
-        XCTAssertTrue(eventually { self.disowns(p) == 1 }, "the phone leaves the line")
+        XCTAssertTrue(eventuallyOnRunLoop { self.disowns(p) == 1 }, "the phone leaves the line")
         pause(0.3)
         XCTAssertEqual(takes(p), 1, "never taken back by itself")
         XCTAssertEqual(resizes(p), 1)
@@ -243,7 +237,7 @@ final class FitTenureHostTests: XCTestCase {
     func testATakeAtTheSameSizeShowsTheChipToo() throws {
         let p = try pane()
         p.host.ownerChanged(change(.take, owner: mac, previous: phone))
-        XCTAssertTrue(eventually(1) { p.host.statusChipText == Self.lostText }, "the event alone says who has the pane")
+        XCTAssertTrue(eventuallyOnRunLoop { p.host.statusChipText == Self.lostText }, "the event alone says who has the pane")
         XCTAssertEqual(takes(p), 1)
         p.host.removeFromSuperview()
     }
@@ -253,8 +247,8 @@ final class FitTenureHostTests: XCTestCase {
         let p = try pane()
         dropAndReturnAsANewClient(p)
         p.host.streamResized(cols: 211, rows: 57, owner: mac)
-        XCTAssertTrue(eventually { self.takes(p) == 2 && self.resizes(p) == 2 })
-        XCTAssertTrue(eventually(1) { p.host.statusChipText == Self.lostText })
+        XCTAssertTrue(eventuallyOnRunLoop { self.takes(p) == 2 && self.resizes(p) == 2 })
+        XCTAssertTrue(eventuallyOnRunLoop { p.host.statusChipText == Self.lostText })
         pause(0.3)
         XCTAssertEqual(takes(p), 2, "one take back, then no fight")
         p.host.removeFromSuperview()
@@ -280,7 +274,7 @@ final class FitTenureHostTests: XCTestCase {
         dropAndReturnContinued(p)
         p.host.streamResized(cols: 211, rows: 57, owner: mac)
         XCTAssertNil(p.host.statusChipText, "the phone's own size may still follow")
-        XCTAssertTrue(eventually(1) { p.host.statusChipText == Self.lostText }, "it did not")
+        XCTAssertTrue(eventuallyOnRunLoop { p.host.statusChipText == Self.lostText }, "it did not")
         XCTAssertEqual(takes(p), 1, "not taken back")
         p.host.removeFromSuperview()
     }
@@ -290,7 +284,7 @@ final class FitTenureHostTests: XCTestCase {
     func testAPaneThatLeftTheScreenIsNotTakenBack() throws {
         let p = try pane()
         p.host.removeFromSuperview()
-        XCTAssertTrue(eventually { p.host.isParked }, "off screen, inside the claim's grace")
+        XCTAssertTrue(eventuallyOnRunLoop { p.host.isParked }, "off screen, inside the claim's grace")
         dropAndReturnAsANewClient(p)
         p.host.streamResized(cols: 211, rows: 57, owner: mac)
         pause(0.3)
@@ -303,7 +297,7 @@ final class FitTenureHostTests: XCTestCase {
     func testAPaneOfAnAppInTheBackgroundIsNotTakenBack() throws {
         let p = try pane()
         NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
-        XCTAssertTrue(eventually { self.disowns(p) == 1 }, "given back as the app leaves, as before")
+        XCTAssertTrue(eventuallyOnRunLoop { self.disowns(p) == 1 }, "given back as the app leaves, as before")
         dropAndReturnAsANewClient(p)
         p.host.streamResized(cols: 211, rows: 57, owner: mac)
         pause(0.3)
@@ -340,7 +334,7 @@ final class FitTenureHostTests: XCTestCase {
         // Back as a new client: one take back, at the look the welcome asks for.
         down = false
         dropAndReturnAsANewClient(p)
-        XCTAssertTrue(eventually { self.takes(p) == 2 && self.resizes(p) == 2 })
+        XCTAssertTrue(eventuallyOnRunLoop { self.takes(p) == 2 && self.resizes(p) == 2 })
         try echo(p, as: "client:phone-2")
         pause(0.3)
         XCTAssertEqual(p.transport.calls.count, 4, "one take and one resize, not one per look")
@@ -353,13 +347,13 @@ final class FitTenureHostTests: XCTestCase {
         p.transport.answers = ["own": [.offline]]
         dropAndReturnAsANewClient(p)
         p.host.streamResized(cols: 211, rows: 57, owner: mac)
-        XCTAssertTrue(eventually { p.transport.waitsForConnection })
+        XCTAssertTrue(eventuallyOnRunLoop { p.transport.waitsForConnection })
         let calls = p.transport.calls.count
         pause(0.5)
         XCTAssertEqual(p.transport.calls.count, calls, "no attempt of its own: it waits for the connection")
         XCTAssertEqual(takes(p), 2)
         p.transport.connect()
-        XCTAssertTrue(eventually { self.takes(p) == 3 && self.resizes(p) == 2 })
+        XCTAssertTrue(eventuallyOnRunLoop { self.takes(p) == 3 && self.resizes(p) == 2 })
         try echo(p, as: "client:phone-2")
         pause(0.3)
         XCTAssertNil(p.host.statusChipText)
@@ -377,10 +371,10 @@ final class FitTenureHostTests: XCTestCase {
         let mine = try XCTUnwrap(p.host.claimWanted)
         p.claim.reported = { (mine.cols, mine.rows) }
         NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
-        XCTAssertTrue(eventually { self.disowns(p) == 1 })
+        XCTAssertTrue(eventuallyOnRunLoop { self.disowns(p) == 1 })
         NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
         p.host.layoutIfNeeded()
-        XCTAssertTrue(eventually { self.takes(p) == 2 && !p.host.stream.isClaimPending }, "the take alone was the claim")
+        XCTAssertTrue(eventuallyOnRunLoop { self.takes(p) == 2 && !p.host.stream.isClaimPending }, "the take alone was the claim")
         XCTAssertEqual(resizes(p), 1, "the resize was left out")
         XCTAssertTrue(p.host.isCatchingUp)
         p.claim.reported = { (211, 57) }
@@ -399,14 +393,14 @@ final class FitTenureHostTests: XCTestCase {
         let mine = try XCTUnwrap(p.host.claimWanted)
         p.claim.reported = { (mine.cols, mine.rows) }
         NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
-        XCTAssertTrue(eventually { self.disowns(p) == 1 })
+        XCTAssertTrue(eventuallyOnRunLoop { self.disowns(p) == 1 })
         NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
         p.host.layoutIfNeeded()
-        XCTAssertTrue(eventually { self.takes(p) == 2 && !p.host.stream.isClaimPending })
+        XCTAssertTrue(eventuallyOnRunLoop { self.takes(p) == 2 && !p.host.stream.isClaimPending })
         p.claim.reported = { (70, 20) }
         p.host.streamResized(cols: 70, rows: 20, owner: phone)
         XCTAssertNil(p.host.statusChipText)
-        XCTAssertTrue(eventually { self.resizes(p) == 2 }, "sent after all")
+        XCTAssertTrue(eventuallyOnRunLoop { self.resizes(p) == 2 }, "sent after all")
         p.host.removeFromSuperview()
     }
 

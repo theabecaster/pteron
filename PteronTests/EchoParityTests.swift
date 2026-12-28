@@ -47,22 +47,8 @@ final class EchoParityTests: XCTestCase {
 
     /// The panes of a run are gone when it ends.
     override func tearDown() async throws {
-        var turns = 0
-        let giveUp = ContinuousClock.now + .seconds(10)
-        while GhosttyRenderThread.shared.paneCount > panesBefore, turns < 1500, ContinuousClock.now < giveUp {
-            turns += 1
-            try? await Task.sleep(for: .milliseconds(2))
-        }
+        await eventually { GhosttyRenderThread.shared.paneCount <= panesBefore }
         XCTAssertEqual(GhosttyRenderThread.shared.paneCount, panesBefore, "LEAKCHECK \(name)")
-    }
-
-    private func wait(_ what: String, _ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
-        let giveUp = ContinuousClock.now + .seconds(16)
-        for _ in 0..<4000 where ContinuousClock.now < giveUp {
-            if condition() { return }
-            try? await Task.sleep(for: .milliseconds(2))
-        }
-        XCTFail("timed out waiting for \(what)", file: file, line: line)
     }
 
     /// Types `text` into a pane key by key, each echoed by the scripted shell before the next.

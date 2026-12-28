@@ -43,10 +43,10 @@ struct SystemSchemeTests {
             window.rootViewController?.dismiss(animated: false)
             window.isHidden = true
         }
-        #expect(await Hosted.settle { seen.last == .dark && window.rootViewController?.presentedViewController != nil })
+        #expect(await eventually { seen.last == .dark && window.rootViewController?.presentedViewController != nil })
         for (style, scheme) in [(UIUserInterfaceStyle.light, ColorScheme.light), (.dark, .dark), (.light, .light)] {
             scene.traitOverrides.userInterfaceStyle = style
-            #expect(await Hosted.settle { seen.last == scheme })
+            #expect(await eventually { seen.last == scheme })
             #expect(window.traitCollection.userInterfaceStyle == .light)
         }
     }
@@ -54,9 +54,9 @@ struct SystemSchemeTests {
     @Test func theWindowTakesTheThemesModeWhenTheThemeChanges() async throws {
         let window = Hosted.window(SystemSchemeReader(isDark: true) { _ in })
         defer { window.isHidden = true }
-        #expect(await Hosted.settle { window.overrideUserInterfaceStyle == .dark })
+        #expect(await eventually { window.overrideUserInterfaceStyle == .dark })
         let host = try #require(window.rootViewController as? UIHostingController<SystemSchemeReader>)
         host.rootView = SystemSchemeReader(isDark: false) { _ in }
-        #expect(await Hosted.settle { window.overrideUserInterfaceStyle == .light })
+        #expect(await eventually { window.overrideUserInterfaceStyle == .light })
     }
 }
