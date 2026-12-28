@@ -28,6 +28,7 @@ final class ReconnectPolicyTests: XCTestCase {
         XCTAssertEqual([p.pongDeadline(expensive: false), p.pongDeadline(expensive: true)], [10, 20])
         XCTAssertEqual([p.wakePongDeadline(expensive: false), p.wakePongDeadline(expensive: true)], [2.5, 5])
         XCTAssertEqual([p.activityTimeout(expensive: false), p.activityTimeout(expensive: true)], [5, 10])
+        XCTAssertEqual(p.pongDeadlineHeard, 60)
         XCTAssertEqual(p.idlePing, 30)
         XCTAssertFalse(p.worksInBackground)
         XCTAssertTrue(p.retriesAtOnceAfterWake)
@@ -95,6 +96,27 @@ final class ReconnectPolicyTests: XCTestCase {
                   url(.networkConnectionLost, close: 1008, reason: "no common API revision: update the server"),
                   ConnectionFailure.invalidAddress("x")] {
             XCTAssertEqual(p.kind(of: f), .final, f.detail)
+        }
+    }
+
+    /// Over SSH: what the person has to mend is final at the first time, a sign-in that was cut
+    /// like one that was refused. Rex not being there is not.
+    func testWhichOfSSHsReasonsAreFinal() {
+        let final: Set<ConnectionFailure.SSHReason> = [.hostKeyUnknown, .hostKeyChanged, .signInRefused, .signInCut, .noCommonAlgorithm]
+        for reason in ConnectionFailure.SSHReason.allCases {
+            let f = ConnectionFailure(domain: ConnectionFailure.sshDomain, code: reason.rawValue, message: "x")
+            XCTAssertEqual(p.kind(of: f), final.contains(reason) ? .final : .answered, "\(reason)")
+            XCTAssertTrue(f.peerAnswered)
+        }
+        XCTAssertNil(ConnectionFailure(domain: "Other", code: 3, message: "x").sshReason)
+    }
+
+    func testWhichNamesAndAddressesAreTheTailnets() {
+        for host in ["desk.example.ts.net", "Desk.Example.TS.net.", "desk", "100.64.0.1", "100.127.255.255", "fd7a:115c:a1e0::1", "fd7a:115c:a1e0::1%utun4"] {
+            XCTAssertTrue(TailnetRange.isReached(at: host), host)
+        }
+        for host in ["", "desk.local", "example.com", "ts.net.example.com", "192.168.1.20", "100.128.0.1", "100.63.255.255", "fe80::1%en0", "::1"] {
+            XCTAssertFalse(TailnetRange.isReached(at: host), host)
         }
     }
 

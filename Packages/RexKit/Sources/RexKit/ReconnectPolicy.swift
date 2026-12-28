@@ -78,6 +78,9 @@ public struct ReconnectPolicy: Sendable, Equatable {
     /// How long a ping waits for its pong before the connection counts as dead.
     public var pongDeadline: Double = 10
     public var pongDeadlineExpensive: Double = 20
+    /// While other bytes come from the computer over the connection the pong must take too
+    /// (`RexTransport.heard`), its wait is renewed, up to this long in all: the pong is behind them.
+    public var pongDeadlineHeard: Double = 60
     /// The pong wait of the ping sent when the app returns to the foreground.
     public var wakePongDeadline: Double = 2.5
     public var wakePongDeadlineExpensive: Double = 5
@@ -158,8 +161,8 @@ public struct ReconnectPolicy: Sendable, Equatable {
         /// ordinary close. The normal schedule, and never dormant.
         case answered
         /// Trying again can't help until something is changed: not allowed, a 4xx, no common
-        /// API revision, TLS time after time while other hosts answer. Retries stop; only the
-        /// user asks again.
+        /// API revision, TLS time after time while other hosts answer, a sign-in over SSH that was
+        /// refused or cut, or an identity nobody trusts. Retries stop; only the user asks again.
         case final
     }
 
@@ -173,6 +176,14 @@ public struct ReconnectPolicy: Sendable, Equatable {
         case .http: return (400...499).contains(cause.code) ? .final : .answered
         case .policy: return [4001, 4003, 4401, 4403].contains(cause.code) ? .final : .answered
         case .refused, .closed: return .answered
+        case .ssh:
+            switch f.sshReason {
+            // A computer that hangs up at the sign-in may be saying no: offered again and again,
+            // the key or the password could lock the account.
+            case .hostKeyUnknown, .hostKeyChanged, .signInRefused, .signInCut, .noCommonAlgorithm: return .final
+            // Rex may start later.
+            case .socketRefused, .protocolBroken, nil: return .answered
+            }
         default: return f.peerAnswered ? .answered : .silent
         }
     }

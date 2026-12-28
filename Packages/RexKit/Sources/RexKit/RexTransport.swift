@@ -14,9 +14,29 @@ public protocol RexTransport: AnyObject {
     /// (`TunnelSession`). Nil for a computer that has no tunnels.
     func tunnelSession(handshakeDeadline: @escaping @MainActor @Sendable () -> Double,
                        gate: @escaping @MainActor @Sendable () -> Bool) -> TunnelSession?
+    /// Why no attempt may be made at all until the person does something, nil when one may. Asked
+    /// before each attempt: with an answer nothing is dialled, and the connection stops as with
+    /// that failure.
+    var standstill: (any Error)? { get }
+    /// The person saw how the last attempt ended and asks for another one.
+    func personAsks()
+    /// Grows whenever anything at all comes from the computer, on whichever socket. For a
+    /// transport whose sockets share one connection, where a pong can wait behind other bytes; it
+    /// stays 0 on one whose sockets don't.
+    var heard: UInt64 { get }
+    /// Whether the way to the computer is the tailnet. Its silence then says something about the
+    /// tunnel and its welcome too (`ReconnectGovernor`).
+    var sharesTailnet: Bool { get }
     /// No socket is asked for after this. `closing`, the last control socket, was just asked to
     /// close: what it runs on is freed once it has.
     func finish(closing: (any ControlSocket)?)
+}
+
+extension RexTransport {
+    public var standstill: (any Error)? { nil }
+    public func personAsks() {}
+    public var heard: UInt64 { 0 }
+    public var sharesTailnet: Bool { true }
 }
 
 /// WebSockets to the server's address, on one URLSession that the control socket and the data

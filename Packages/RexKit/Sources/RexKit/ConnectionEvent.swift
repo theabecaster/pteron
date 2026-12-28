@@ -94,6 +94,8 @@ public struct ConnectionEvent: Equatable, Sendable {
         case local
         /// Anything else. `code`: the error's code.
         case other
+        /// SSH's own failure. `code`: the `ConnectionFailure.SSHReason`.
+        case ssh
     }
 
     public enum Scene: UInt8, Sendable {
@@ -388,6 +390,7 @@ extension ConnectionEvent.Cause {
     public static func of(_ f: ConnectionFailure) -> (cause: ConnectionEvent.Cause, code: Int, under: Int32) {
         let under = Int32(clamping: f.posixCode ?? f.streamCode ?? f.underlyingCode ?? 0)
         if f.isInvalidAddress { return (.badAddress, 0, 0) }
+        if f.sshReason != nil { return (.ssh, f.code, 0) }
         if f.revisionRefusal != nil { return (.revision, f.closeCode ?? 0, under) }
         if let s = f.httpStatus { return ([401, 403, 407].contains(s) ? .auth : .http, s, under) }
         if let c = f.closeCode { return ([1008, 4001, 4003, 4401, 4403].contains(c) ? .policy : .closed, c, under) }

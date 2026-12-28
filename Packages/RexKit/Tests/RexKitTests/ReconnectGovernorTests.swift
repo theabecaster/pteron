@@ -206,6 +206,44 @@ final class ReconnectGovernorTests: XCTestCase {
         XCTAssertEqual(hosts[2].control.state, .connected)
     }
 
+    // MARK: Hosts that aren't on the tailnet
+
+    /// Leaving home silences two computers on the Wi-Fi together. That says nothing about the
+    /// tunnel: the breaker stays closed, and nobody is held.
+    func testTwoHostsOutsideTheTailnetGoingSilentDoNotOpenTheBreaker() async {
+        makeHosts(3)
+        for h in hosts[0...1] { h.sockets.sharesTailnet = false }
+        await connectAll()
+        hosts[2].sockets.last.failReceive(refused)
+        for h in hosts[0...1] { h.sockets.last.failReceive() }
+        await pump()
+        XCTAssertFalse(governor.breakerOpen)
+        XCTAssertFalse(hosts.contains { $0.control.isHeld })
+    }
+
+    /// And the other way: with the tunnel down they are not held and not asked to test it, and
+    /// their welcome doesn't close the breaker.
+    func testAHostOutsideTheTailnetIsNotHeldAndItsWelcomeSaysNothing() async {
+        makeHosts(4)
+        hosts[3].sockets.sharesTailnet = false
+        await connectAll()
+        for h in hosts[0...2] { h.sockets.last.failReceive() }
+        await pump()
+        XCTAssertTrue(governor.breakerOpen, "that it is up doesn't show that the tunnel is")
+        XCTAssertEqual(hosts[3].control.state, .connected)
+
+        hosts[3].sockets.last.failReceive()
+        await pump()
+        XCTAssertFalse(hosts[3].control.isHeld)
+        let before = hosts[3].sockets.count
+        for _ in 0..<5 where hosts[3].sockets.count == before { await clock.advance(by: 1) }
+        XCTAssertEqual(hosts[3].sockets.count, before + 1)
+        hosts[3].sockets.last.welcome()
+        await pump()
+        XCTAssertEqual(hosts[3].control.state, .connected)
+        XCTAssertTrue(governor.breakerOpen)
+    }
+
     // MARK: A dead host never holds healthy ones (the turn-taking)
 
     /// When each attempt of `h` began since `from`, and that from the third on each began 120 s
