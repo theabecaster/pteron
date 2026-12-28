@@ -12,7 +12,7 @@
 //! connection it came on. Beacon never refuses or answers one it can't show, and does not claim
 //! that a person sits here (`requiredHumanApproval`).
 
-use super::choice::{Choice, Choices, Given, Look, Outcome, Place, Question, Role, Tie, Told};
+use super::choice::{differ, Choice, Choices, Given, Look, Outcome, Place, Question, Role, Tie, Told};
 use super::Stand;
 use crate::debug;
 use crate::platform::{LocalStream, SocketCheck};
@@ -210,7 +210,7 @@ fn question(q: &Value) -> Option<(Question, String)> {
     let other = parts.get("isOther", Value::as_bool).unwrap_or(false) || options.is_empty();
     let header = parts.text("header").unwrap_or("").into();
     let (id, text) = (parts.text("id")?.to_string(), parts.text("question")?.to_string());
-    parts.fine.then_some((Question { header, text, multiple: false, other, options }, id))
+    (parts.fine && differ(&options)).then_some((Question { header, text, multiple: false, other, options }, id))
 }
 
 /// A request of the service as a choice, and what answers it. `item` is what it is about, where
@@ -352,11 +352,32 @@ impl Service {
 }
 
 /// The notifications that are looked at.
-const HEARD: [&str; 3] = ["item/started", "item/completed", "serverRequest/resolved"];
+const HEARD: [&str; 4] = ["item/started", "item/fileChange/patchUpdated", "item/completed", "serverRequest/resolved"];
+
+/// The changes of files that are under way, by their ids, and their lengths.
+#[derive(Default)]
+struct Items(HashMap<String, (Value, usize)>);
+
+impl Items {
+    /// Keeps one of `len` bytes. Without its item a request is not whole, so one there is no room for
+    /// is left out.
+    fn add(&mut self, item: &Value, len: usize) {
+        let Some(id) = item.str("id") else { return };
+        if self.0.len() < KEPT && self.0.values().map(|(_, len)| len).sum::<usize>() + len <= ROOM {
+            self.0.insert(id.into(), (item.clone(), len));
+        }
+    }
+
+    fn get(&self, id: &str) -> Option<&Value> {
+        self.0.get(id).map(|(item, _)| item)
+    }
+}
 
 /// A request that came and isn't noted yet.
 struct Came {
     native: Value,
+    /// The item it is about.
+    item: String,
     choice: Choice,
     answers: Native,
     asked: i64,
@@ -371,15 +392,14 @@ struct Joined {
     place: Place,
     agent: String,
     came: Vec<Came>,
-    /// The service's id of each request that is noted, with ours.
-    open: Vec<(Value, String, Native)>,
-    /// The changes of files that are under way, by their ids, and their lengths.
-    items: HashMap<String, (Value, usize)>,
+    /// Those that are noted, with our ids.
+    open: Vec<(Came, String)>,
+    items: Items,
 }
 
 impl Drop for Joined {
     fn drop(&mut self) {
-        self.open.iter().for_each(|(_, id, _)| self.choices.ended(id));
+        self.open.iter().for_each(|(_, id)| self.choices.ended(id));
     }
 }
 
@@ -391,7 +411,7 @@ pub async fn join(choices: &Arc<Choices>, look: Look, root: &Path, stand: Stand,
         return None;
     }
     service.call("thread/resume", json!({"threadId": stand.thread, "excludeTurns": true})).await?;
-    let mut me = Joined { service, choices: choices.clone(), look, stand, place, agent: agent.into(), came: vec![], open: vec![], items: HashMap::new() };
+    let mut me = Joined { service, choices: choices.clone(), look, stand, place, agent: agent.into(), came: vec![], open: vec![], items: Items::default() };
     let (to, told) = mpsc::unbounded_channel();
     let mut known = me.gather().await.is_some();
     known = known && me.note(&to).await;
@@ -442,8 +462,8 @@ impl Joined {
         }
         for c in std::mem::take(&mut self.came) {
             // None: it went on meanwhile, or too many are open.
-            if let Some(id) = self.choices.add(Some(&self.look), c.choice, self.place.clone(), Tie::Blocked, c.asked, to.clone()) {
-                self.open.push((c.native, id, c.answers));
+            if let Some(id) = self.choices.add(Some(&self.look), c.choice.clone(), self.place.clone(), Tie::Blocked, c.asked, to.clone()) {
+                self.open.push((c, id));
             }
         }
         true
@@ -457,28 +477,31 @@ impl Joined {
         }
         let item = || p.get("item").filter(|i| i.str("type") == Some("fileChange"));
         if method == "item/started" {
-            let item = item()?;
-            // Without its item a request is not whole.
-            if self.items.len() < KEPT && self.items.values().map(|(_, len)| len).sum::<usize>() + len <= ROOM {
-                self.items.insert(item.str("id")?.into(), (item.clone(), len));
-            }
+            self.items.add(item()?, len);
         } else if method == "item/completed" {
-            self.items.remove(item()?.str("id")?);
+            self.items.0.remove(item()?.str("id")?);
+        } else if method == "item/fileChange/patchUpdated" {
+            // It is another change now than the one that was shown. What it became is not put together here.
+            let item = p.str("itemId")?;
+            self.items.0.remove(item);
+            self.came.retain(|c| c.item != item);
+            self.open.iter().filter(|(c, _)| c.item == item).for_each(|(_, id)| self.choices.ended(id));
+            self.open.retain(|(c, _)| c.item != item);
         } else if method == "serverRequest/resolved" {
             let native = p.get("requestId")?;
             self.came.retain(|c| c.native != *native);
-            let n = self.open.iter().position(|(known, ..)| known == native)?;
-            let (_, id, _) = self.open.remove(n);
+            let n = self.open.iter().position(|(c, _)| c.native == *native)?;
+            let (_, id) = self.open.remove(n);
             self.choices.ended(&id);
             return Some(id);
         } else if let Some(native) = m.get("id") {
-            if self.open.iter().any(|(known, ..)| known == native) || self.came.iter().any(|c| c.native == *native) || self.came.len() >= KEPT {
+            if self.open.iter().map(|(c, _)| c).chain(&self.came).any(|c| c.native == *native) || self.came.len() >= KEPT {
                 return None;
             }
-            let item = p.str("itemId").and_then(|i| self.items.get(i)).map(|(item, _)| item);
-            let (choice, answers) = choice(&self.agent, method, p, item)?;
+            let item = p.str("itemId").unwrap_or("");
+            let (choice, answers) = choice(&self.agent, method, p, self.items.get(item))?;
             let asked = p.int("startedAtMs").map_or_else(|| crate::util::now() as i64, |ms| ms / 1000);
-            self.came.push(Came { native: native.clone(), choice, answers, asked });
+            self.came.push(Came { native: native.clone(), item: item.into(), choice, answers, asked });
         }
         None
     }
@@ -516,9 +539,9 @@ impl Joined {
         while let Some(Some((m, len))) = self.service.next().now_or_never() {
             self.take(&m, len);
         }
-        let found = self.open.iter().find(|(_, id, _)| *id == t.id).filter(|_| stands).and_then(|(native, _, answers)| Some((native.clone(), answers.result(&t.given)?)));
+        let found = self.open.iter().find(|(_, id)| *id == t.id).filter(|_| stands).and_then(|(c, _)| Some((c.native.clone(), c.answers.result(&t.given)?)));
         let Some((native, result)) = found else {
-            self.open.retain(|(_, id, _)| *id != t.id);
+            self.open.retain(|(_, id)| *id != t.id);
             let _ = t.back.send(Outcome::Ended);
             return;
         };
@@ -537,13 +560,13 @@ impl Joined {
             Ok(Some(())) => Outcome::Sent,
             _ => Outcome::Unsure,
         };
-        self.open.retain(|(_, id, _)| *id != t.id);
+        self.open.retain(|(_, id)| *id != t.id);
         let _ = t.back.send(outcome);
     }
 
     /// Leaves the thread, so that the service may unload it when it wants to. Its requests end first.
     async fn leave(mut self) {
-        for (_, id, _) in std::mem::take(&mut self.open) {
+        for (_, id) in std::mem::take(&mut self.open) {
             self.choices.ended(&id);
         }
         let thread = json!({"threadId": self.stand.thread});
@@ -682,5 +705,30 @@ mod tests {
             assert!(ask(&bad).is_none(), "{k} {v}");
         }
         assert!(ask(&with(q, "until", json!(5))).is_none());
+    }
+
+    /// What a request is about is kept only within a limit, and one left out makes it not whole.
+    #[test]
+    fn the_changes_that_are_kept_have_a_limit() {
+        let item = |id: usize| json!({"type": "fileChange", "id": format!("i{id}"), "changes": []});
+        let mut items = Items::default();
+        (0..=KEPT).for_each(|n| items.add(&item(n), 10));
+        assert!(items.get("i0").is_some() && items.get(&format!("i{KEPT}")).is_none());
+        let mut items = Items::default();
+        items.add(&item(0), ROOM - 1);
+        items.add(&item(1), 2);
+        items.add(&item(2), 1);
+        assert!(items.get("i0").is_some() && items.get("i1").is_none() && items.get("i2").is_some());
+    }
+
+    /// An agent is told the label, so two that look the same can't be offered.
+    #[test]
+    fn options_that_look_the_same_are_not_offered() {
+        let ask = |second: &str| {
+            let options = json!([{"label": "Yes", "description": "one"}, {"label": second, "description": "two"}]);
+            let q = json!({"id": "a", "header": "", "question": "Which?", "isOther": false, "isSecret": false, "options": options});
+            choice("codex", "item/tool/requestUserInput", &json!({"threadId": "t", "turnId": "u", "itemId": "i", "questions": [q]}), None).is_some()
+        };
+        assert!(ask("No") && !ask("Yes") && !ask("Yes "));
     }
 }

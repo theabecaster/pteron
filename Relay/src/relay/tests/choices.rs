@@ -19,6 +19,8 @@ struct Service {
     late: Mutex<Vec<Value>>,
     /// What happens before it says how the thread is, once.
     during: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// What it says to who joins, before the requests.
+    first: Mutex<Vec<Value>>,
     /// The connection ends right after that.
     breaks: AtomicBool,
     joined: AtomicBool,
@@ -134,6 +136,7 @@ impl Service {
                 });
             }
             if method == "thread/resume" {
+                self.first.lock().unwrap().iter().for_each(|m| drop(out.send(m.clone())));
                 for (id, method, params) in self.open.lock().unwrap().iter().filter(|(_, _, p)| of_thread(p)) {
                     let _ = out.send(json!({"id": id, "method": method, "params": params}));
                 }
@@ -436,6 +439,13 @@ async fn a_request_belongs_to_the_agent_that_was_asked_about() {
         d.born(4242, "10.5");
         assert!(until(|| !service.joined.load(Ordering::SeqCst)).await, "{what}");
     }
+    // More comes than there is room for, while a call waits for its answer.
+    let flood = service.clone();
+    *service.during.lock().unwrap() = Some(Box::new(move || {
+        let out = flood.out.lock().unwrap().clone().unwrap();
+        (0..300).for_each(|n| drop(out.send(json!({"id": 1000 + n, "method": RUN, "params": {"threadId": "another"}}))));
+    }));
+    assert_eq!((d.choices().await, d.open()), (vec![], 0));
     // The service goes away while it tells what is open: the next look finds it.
     service.breaks.store(true, Ordering::SeqCst);
     assert_eq!((d.choices().await, d.open()), (vec![], 0));
@@ -471,6 +481,33 @@ async fn a_request_belongs_to_the_agent_that_was_asked_about() {
     d.r.servers[0].st.lock().unwrap().client_id = Some("client:helper".into());
     assert_eq!(d.chooses(&id, 'c', YES).await, "ended");
     assert!(service.answers.lock().unwrap().len() == 1 && service.late.lock().unwrap().is_empty());
+    d.end().await;
+}
+
+/// A change of files is shown as it is, and no more once it became another.
+#[tokio::test]
+async fn a_change_of_files_that_became_another_can_not_be_allowed_any_more() {
+    let d = Desk::new("codex-files").await;
+    let service = d.codex();
+    d.allows(&["choices"]).await;
+    let changes = |text: &str| json!([{"path": "/app/a", "kind": {"type": "add"}, "diff": text}]);
+    let updated = json!({"method": "item/fileChange/patchUpdated", "params": {"threadId": THREAD, "turnId": "u", "itemId": "f", "changes": changes("two\n")}});
+    let started = json!({"method": "item/started", "params": {"threadId": THREAD, "turnId": "u", "item": {"type": "fileChange", "id": "f", "status": "inProgress", "changes": changes("one\n")}}});
+    service.asks(0, "item/fileChange/requestApproval", json!({"turnId": "u", "itemId": "f", "startedAtMs": 1_798_406_746_000_i64}));
+    *service.first.lock().unwrap() = vec![started.clone()];
+    d.reports("codex", "blocked");
+    a_moment().await;
+    let found = d.choices().await;
+    assert!(found[0]["whole"] == true && found[0]["details"][1]["text"] == "+ one", "{}", found[0]);
+    service.out.lock().unwrap().as_ref().unwrap().send(updated.clone()).unwrap();
+    assert!(until(|| d.open() == 0).await);
+    assert_eq!(d.chooses(found[0]["id"].as_str().unwrap(), 'a', YES).await, "ended");
+    // It changed before it was asked about.
+    *service.first.lock().unwrap() = vec![started, updated];
+    let found = d.choices().await;
+    let roles: Vec<&Value> = found[0]["decisions"].as_array().unwrap().iter().map(|d| &d["role"]).collect();
+    assert_eq!((&found[0]["whole"], roles), (&json!(false), vec![&json!("deny")]));
+    assert!(service.answers.lock().unwrap().is_empty());
     d.end().await;
 }
 
@@ -660,12 +697,87 @@ async fn a_hook_of_another_process_or_session_is_not_heard() {
     d.end().await;
 }
 
+/// What hooks bring is allowed by a name of its own, and goes with it.
+#[tokio::test]
+async fn a_hooks_request_is_only_for_a_phone_that_was_allowed_hooks() {
+    let d = Desk::new("claude-names").await;
+    d.notes(Some(Desk::SESSION));
+    d.allows(&["choices", "hooks"]).await;
+    tokio::spawn(d.r.clone().hooks_watch());
+    assert!(d.is_open().await);
+    let (s, alex) = (&d.r.servers[0], app("a1b2c3d4", Some(ALEX)));
+    let ask = async || {
+        let io = d.hook("claude-code", &bash("ls")).await;
+        assert!(until(|| d.open() == 1).await);
+        d.says("blocked").await;
+        (io, d.r.agents.choices.of_pane(&s.key(), "block:1")[0].clone())
+    };
+    let (mut io, id) = ask().await;
+    assert_eq!(d.choices().await.len(), 1);
+    // Another phone still has both names, so the hook stays, and this one is not told of it.
+    let theirs = grants::Grant { allows: vec!["choices".into(), "hooks".into()], ..d.r.store().get("a1b2c3d4").unwrap().grant.clone().unwrap() };
+    assert!(d.r.store().allow("b1b2c3d4", Some(theirs)).unwrap());
+    d.allows(&["choices"]).await;
+    let status = d.r.act(s, "helper_status", &json!({}), &alex).await.0.unwrap()["agents"].clone();
+    assert!(!status["choices"].as_array().unwrap().contains(&json!("claude-code")) && status["hooks"] == json!({"claude-code": true}), "{status}");
+    assert_eq!((d.choices().await, d.asked_for(grants::Which::One(id.clone())).await, d.open()), (vec![], Ok(vec![]), 1));
+    assert_eq!(d.chooses(&id, 'a', YES).await, "not_allowed");
+    // Nobody has the name any more, though one still has `choices`.
+    assert!(d.r.store().allow("b1b2c3d4", None).unwrap());
+    d.allows(&["choices"]).await;
+    assert_eq!((d.open(), said(&mut io).await), (0, None));
+    d.end().await;
+}
+
+/// However many come, and whatever they do, no more than so many are kept, and none for long
+/// while Rex is silent.
+#[tokio::test]
+async fn hooks_have_a_limit_in_number_and_in_time() {
+    let d = Desk::new("claude-many").await;
+    d.notes(Some(Desk::SESSION));
+    d.allows(&["choices", "hooks"]).await;
+    tokio::spawn(d.r.clone().hooks_watch());
+    assert!(d.is_open().await);
+    a_moment().await;
+    let mut held = vec![];
+    for _ in 0..16 {
+        held.push(d.hook("claude-code", &bash("ls")).await);
+        assert!(until(|| d.open() == 1).await);
+    }
+    // Each took the place of the one before, which is let go.
+    assert!(said(&mut held.remove(0)).await.is_none());
+    held.clear();
+    assert!(until(|| d.open() == 0).await);
+    let knock = async || BufReader::new(crate::platform::knock(&d.dir).await.unwrap());
+    for _ in 0..16 {
+        held.push(knock().await);
+    }
+    a_moment().await;
+    let began = Instant::now();
+    assert!(said(&mut knock().await).await.is_none() && began.elapsed() < Duration::from_secs(1), "there is no room");
+    held.clear();
+    a_moment().await;
+
+    *d.rex.silent.lock().unwrap() = Some(("com.superlogical.terminal.program_status", "block:1"));
+    let (mut io, began) = (d.hook("claude-code", &bash("ls")).await, Instant::now());
+    assert!(said(&mut io).await.is_none() && began.elapsed() < Duration::from_secs(7));
+    assert_eq!(d.open(), 0);
+    d.end().await;
+}
+
 /// Qwen Code shows nothing while its hook runs, so it is held only when nobody can be looking.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn qwen_codes_hook_waits_only_while_nobody_can_look() {
     let d = Desk::new("qwen-hook").await;
-    std::fs::create_dir_all(d.dir.join("home/.qwen")).unwrap();
+    let note = |id: &str| {
+        let folder = d.dir.join("home/.qwen/projects/-app/chats");
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let note = json!({"schema_version": 1, "pid": 4242, "proc_start": "10.5", "session_id": id, "started_at": 1001.5});
+        std::fs::write(folder.join(format!("{id}.runtime.json")), note.to_string()).unwrap();
+    };
+    note(Desk::OTHER);
     let (base, seen) = serve(vec![crate::net::testing::canned(200, r#"{"status":200}"#)]).await;
     d.r.store().register(Device { push_version: 4, ..phone("a1b2c3d4", &base) }).unwrap();
     d.allows(&["choices", "hooks"]).await;
@@ -674,6 +786,9 @@ async fn qwen_codes_hook_waits_only_while_nobody_can_look() {
     d.reports("qwen", "working");
     a_moment().await;
     let input = json!({"hook_event_name": "PermissionRequest", "session_id": Desk::SESSION, "cwd": "/app", "tool_name": "run_shell_command", "tool_input": {"command": "ls"}});
+    let mut io = d.hook("qwen-code", &input).await;
+    assert_eq!((said(&mut io).await, sent(&seen)), (None, 0), "its note names another session");
+    note(Desk::SESSION);
     let viewer = json!({"client_id": "client:mac", "connection_state": "connected", "info": {"kind": "app", "platform": "macos", "label": "Mac"}});
     d.rex.clients.lock().unwrap().push(viewer);
     let mut io = d.hook("qwen-code", &input).await;
@@ -689,18 +804,67 @@ async fn qwen_codes_hook_waits_only_while_nobody_can_look() {
         answer
     });
     assert!(result == "sent" && output["output"].as_str().unwrap().contains("deny"));
-    // Somebody comes to look.
+    // It is held once the phone was told, over the next looks, until somebody comes.
+    let mut io = d.hook("qwen-code", &input).await;
+    assert!(until(|| sent(&seen) == 2).await);
+    let mut line = vec![];
+    assert!(tokio::time::timeout(Duration::from_secs(5), io.read_until(b'\n', &mut line)).await.is_err() && line.is_empty() && d.open() == 1);
+    d.rex.clients.lock().unwrap().push(json!({"client_id": "client:tui", "connection_state": "connected", "session_ids": ["session:1"], "info": {"kind": "other"}}));
+    assert_eq!(tokio::time::timeout(Duration::from_secs(5), io.read_until(b'\n', &mut line)).await.expect("it is let go in time").unwrap(), 0);
+    assert!(line.is_empty() && until(|| d.open() == 0).await);
+    // The gateway does not answer, and Rex does not say any more who is there.
+    d.rex.clients.lock().unwrap().pop();
+    let slow = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    d.r.store().register(Device { push_version: 4, ..phone("a1b2c3d4", &format!("http://{}", slow.local_addr().unwrap())) }).unwrap();
+    d.allows(&["choices", "hooks"]).await;
     let mut io = d.hook("qwen-code", &input).await;
     assert!(until(|| d.open() == 1).await);
-    d.rex.clients.lock().unwrap().push(json!({"client_id": "client:tui", "connection_state": "connected", "session_ids": ["session:1"], "info": {"kind": "other"}}));
-    assert_eq!(said(&mut io).await, None);
+    let began = Instant::now();
+    *d.rex.silent.lock().unwrap() = Some(("client.list", ""));
+    assert!(said(&mut io).await.is_none() && began.elapsed() < Duration::from_secs(7));
     d.end().await;
 }
 
-#[test]
-fn a_dry_run_with_the_usual_state_folder_changes_no_settings() {
-    let hooks = Hooks { home: std::path::Path::new("/none"), state_dir: std::path::Path::new("/none"), program: std::path::Path::new("/x"), elsewhere: false };
-    assert!(hooks.found().is_empty() && hooks.settle(false).is_empty());
+/// Every file under `dir` with what is in it.
+fn all_in(dir: &std::path::Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = std::collections::BTreeMap::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(all_in(&path));
+        } else {
+            found.insert(path.clone(), std::fs::read(&path).unwrap_or_default());
+        }
+    }
+    found
+}
+
+/// A dry run beside an installed Beacon: that one's hooks, notes and marks are left as they are.
+#[tokio::test]
+async fn a_dry_run_with_the_usual_state_folder_changes_no_settings() {
+    for (dry_run, usual) in [(true, true), (false, true), (true, false)] {
+        let dir = temp(&format!("dry-hooks-{dry_run}-{usual}")).canonicalize().unwrap();
+        let settings = dir.join("home/.claude/settings.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(&settings, "{\"env\": {\"A\": \"1\"}}\n").unwrap();
+        let program = dir.join("beacon");
+        std::fs::write(&program, "").unwrap();
+        assert!(Hooks { home: &dir.join("home"), state_dir: &dir, program: &program, elsewhere: false }.add().is_empty());
+        std::fs::write(dir.join("hooks_off"), "").unwrap();
+        let mut r = relay_with(&dir, dry_run, Sender::DryRun, &[GATEWAY]);
+        Arc::get_mut(&mut r).unwrap().state_is_usual = usual;
+        r.store().register(phone("a1b2c3d4", GATEWAY)).unwrap();
+        let before = all_in(&dir);
+        assert!(before[&settings].len() > 30 && before.contains_key(&dir.join("hooks.json")));
+        // No phone may have hooks here, so a real run takes them out, and one that may puts them back.
+        let watch = tokio::spawn(r.clone().hooks_watch());
+        a_moment().await;
+        assert!(r.hooks_allowed(&["choices".into(), "hooks".into()]).await.is_ok() && r.hooks_allowed(&["choices".into()]).await.is_ok());
+        a_moment().await;
+        assert_eq!(all_in(&dir) == before, dry_run && usual, "{dry_run} {usual}");
+        watch.abort();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 /// `fixtures/choices.json`, which the app's tests read too: what a phone signs, and requests as

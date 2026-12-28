@@ -429,6 +429,8 @@ pub struct Relay {
     tests: Mutex<HashMap<String, Instant>>,
     os: String,
     state_dir: PathBuf,
+    /// Whether that is the state folder of an installed Beacon.
+    state_is_usual: bool,
     dry_run: bool,
     identity: Identity,
     due_task: Mutex<Option<JoinHandle<()>>>,
@@ -559,6 +561,7 @@ impl Relay {
             tests: Mutex::new(HashMap::new()),
             os: o.os,
             state_dir: o.state_dir.clone(),
+            state_is_usual: o.state_dir == crate::config::default_state_dir(),
             dry_run: o.dry_run,
             identity,
             due_task: Mutex::new(None),

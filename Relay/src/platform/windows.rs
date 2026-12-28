@@ -912,9 +912,12 @@ pub async fn knock(state_dir: &Path) -> std::io::Result<LocalStream> {
     connect_pipe(&door_name(state_dir)).await
 }
 
-/// The process that started this one never changes on Windows.
-pub fn parent_id() -> u32 {
-    0
+/// The process that started this one, with when it did, while it runs. Windows goes on naming it once
+/// it ended, and may give its id to another.
+pub fn parent() -> Option<(u32, String)> {
+    static STARTED_BY: OnceLock<Option<u32>> = OnceLock::new();
+    let pid = (*STARTED_BY.get_or_init(|| snapshot().into_iter().find(|(id, _, _)| *id == std::process::id()).map(|(_, by, _)| by)))?;
+    birth(pid).filter(|_| process_alive(pid.into())).map(|b| (pid, b.mark))
 }
 
 /// Why the pipe at `path` is not this user's Rex, from its owner and the process that made

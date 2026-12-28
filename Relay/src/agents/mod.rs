@@ -336,8 +336,8 @@ impl Agents {
     }
 
     /// The agent in a pane that started the process `pid`, a hook that names the session `id`. None
-    /// unless that is one agent, which runs in that pane, and nothing says that it has another
-    /// session open.
+    /// unless that is one agent, which runs in that pane, and Rex or the agent's own note says that it
+    /// has this session open. Rex is told nothing of Qwen Code's, so there only the note counts.
     pub async fn hook_of(&self, conn: &Conn, sense: Arc<dyn Sense>, session: &str, block: &str, agent: Agent, pid: u32, id: &str) -> Option<Hooked> {
         let records = Pane::records(conn, session, block).await.ok()?;
         let mut found = vec![];
@@ -345,7 +345,7 @@ impl Agents {
             let pane = Pane::of(conn, session, block, &record).await.ok()?;
             found.push((record, pane));
         }
-        let (home, id) = (self.home.clone(), id.to_string());
+        let (home, id, until) = (self.home.clone(), id.to_string(), Instant::now() + LOOK);
         tokio::task::spawn_blocking(move || {
             found.retain(|(_, pane)| session::process(&*sense, pid, pane.pid).is_some() && session::process(&*sense, pane.pid, pane.child).is_some());
             // An agent may have records of its helpers' beside its own, which has no id.
@@ -353,9 +353,12 @@ impl Agents {
                 found.retain(|(record, _)| record.str("id").unwrap_or("").is_empty());
             }
             let (record, pane) = found.pop().filter(|_| found.is_empty())?;
-            let told = pane.resumed().is_none_or(|open| open == id);
-            let noted = agent != Agent::Claude || session::agrees(&session::root(agent, &home)?, pane.pid, &id);
-            (told && noted).then(|| Hooked::of(&record))
+            let root = session::root(agent, &home)?;
+            let is_open = match agent {
+                Agent::Qwen => session::noted(&root, &session::process(&*sense, pane.pid, pane.child)?, Search::new(until))?.id == id,
+                _ => session::is_open(&root, pane.pid, pane.resumed().as_deref(), &id),
+            };
+            is_open.then(|| Hooked::of(&record))
         })
         .await
         .ok()?

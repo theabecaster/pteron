@@ -44,14 +44,24 @@ async fn say(io: &mut (impl AsyncWrite + Unpin), message: Value) -> std::io::Res
 /// Runs the hook of `agent`. `state_dir`: that of the Beacon it asks.
 /// None: it printed nothing.
 pub async fn command(agent: &str, state_dir: &Path) -> Option<()> {
-    let input = crate::util::aside("input", || {
+    let life = super::hooks::life(super::hooks::named(agent)?);
+    let input = || {
         let mut data = vec![];
         std::io::stdin().lock().take(MESSAGE).read_to_end(&mut data).ok()?;
         serde_json::from_slice::<Value>(&data).ok()
-    })?;
-    let input = tokio::time::timeout(INPUT, input).await.ok()?.ok()??;
+    };
+    let print = |output: String| {
+        let mut out = std::io::stdout();
+        out.write_all(output.as_bytes()).and_then(|()| out.flush()).is_ok()
+    };
     let block = std::env::var("REX_BLOCK").ok()?;
-    let started_by = crate::platform::parent_id();
+    tokio::time::timeout(life, pass_on(agent, &block, state_dir, input, print)).await.ok()?
+}
+
+/// Gives Beacon what `input` reads and `print` its answer, and tells it that this was done.
+async fn pass_on(agent: &str, block: &str, state_dir: &Path, input: impl FnOnce() -> Option<Value> + Send + 'static, print: impl FnOnce(String) -> bool + Send + 'static) -> Option<()> {
+    let input = tokio::time::timeout(INPUT, crate::util::aside("input", input)?).await.ok()?.ok()??;
+    let started_by = crate::platform::parent();
     let came = async {
         let io = crate::platform::knock(state_dir).await.ok()?;
         let mut io = BufReader::new(io);
@@ -65,14 +75,16 @@ pub async fn command(agent: &str, state_dir: &Path) -> Option<()> {
         loop {
             tokio::select! {
                 answer = &mut answer => break answer?,
-                () = tokio::time::sleep(LOOK) => if crate::platform::parent_id() != started_by { return None },
+                () = tokio::time::sleep(LOOK) => if crate::platform::parent() != started_by { return None },
             }
         }
     };
-    let mut out = std::io::stdout();
-    out.write_all(answer.str("output")?.as_bytes()).and_then(|()| out.flush()).ok()?;
-    let _ = tokio::time::timeout(PRINT, say(&mut io, json!({"printed": true}))).await;
-    Some(())
+    let output = answer.str("output")?.to_string();
+    let printed = tokio::time::timeout(PRINT, crate::util::aside("output", || print(output))?).await.ok()?.ok()?;
+    if printed {
+        let _ = tokio::time::timeout(PRINT, say(&mut io, json!({"printed": true}))).await;
+    }
+    printed.then_some(())
 }
 
 // MARK: Beacon's side
@@ -93,8 +105,12 @@ pub struct Visit<T> {
 impl<T: AsyncRead + AsyncWrite + Unpin> Visit<T> {
     /// Hears what the hook came with, and says that Beacon is there.
     pub async fn hear(io: T) -> Option<(Request, Visit<T>)> {
+        tokio::time::timeout(INPUT, Self::heard(io)).await.ok()?
+    }
+
+    async fn heard(io: T) -> Option<(Request, Visit<T>)> {
         let mut io = BufReader::new(io);
-        let message = tokio::time::timeout(INPUT, line(&mut io)).await.ok()??;
+        let message = line(&mut io).await?;
         let get = |k: &str| message.str(k).filter(|v| v.len() <= 200).map(String::from);
         let request = Request { agent: get("agent")?, block: get("block")?, input: message.get("input")?.clone() };
         say(&mut io, json!({"held": true})).await.ok()?;
@@ -110,7 +126,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Visit<T> {
     /// Gives the hook its answer. True: it printed it. False: it was gone before. None: it can't
     /// be told.
     pub async fn give(mut self, output: &str) -> Option<bool> {
-        if say(&mut self.io, json!({"output": output})).await.is_err() {
+        if tokio::time::timeout(PRINT, say(&mut self.io, json!({"output": output}))).await.ok()?.is_err() {
             return Some(false);
         }
         let printed = tokio::time::timeout(PRINT, line(&mut self.io)).await.ok()??;
@@ -152,5 +168,59 @@ mod tests {
         drop(door);
         assert!(knock(&dir).await.is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The command itself, against Beacon's side as the system has it.
+    #[tokio::test]
+    async fn the_command_prints_an_answer_and_ends_without_one() {
+        use std::sync::mpsc::channel;
+        let dir = std::env::temp_dir().join(format!("door-command-{}-{}", std::process::id(), crate::util::now()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut door = Door::open(&dir).unwrap();
+        let run = |input: Option<Value>, fine: bool| {
+            let (to, printed) = channel();
+            let command = pass_on("claude-code", "block:1", &dir, move || input, move |o| to.send(o).is_ok() && fine);
+            async move { (command.await, printed.try_recv().ok()) }
+        };
+        // It printed the answer, and it couldn't.
+        for (fine, told) in [(true, Some(true)), (false, None)] {
+            let (command, given) = tokio::join!(run(Some(json!({"a": "é"})), fine), async {
+                let (request, visit) = Visit::hear(door.next().await.unwrap().0).await.unwrap();
+                assert_eq!((request.agent.as_str(), request.block.as_str(), request.input), ("claude-code", "block:1", json!({"a": "é"})));
+                visit.give("{\"yes\": 1}").await
+            });
+            assert_eq!((command, given), ((fine.then_some(()), Some("{\"yes\": 1}".into())), told));
+        }
+        // Beacon lets it go, says nothing at all, or is not asked.
+        let (command, ()) = tokio::join!(run(Some(json!(1)), true), async { drop(Visit::hear(door.next().await.unwrap().0).await.unwrap()) });
+        assert_eq!(command, (None, None));
+        let began = std::time::Instant::now();
+        let (command, _silent) = tokio::join!(run(Some(json!(1)), true), door.next());
+        assert!(command == (None, None) && began.elapsed() < Duration::from_secs(5));
+        assert_eq!(run(None, true).await, (None, None));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Whoever comes and does not read, or says nothing, is not waited for.
+    #[tokio::test(start_paused = true)]
+    async fn a_hook_is_not_waited_for_without_end() {
+        let (_quiet, io) = tokio::io::duplex(64);
+        assert!(Visit::hear(io).await.is_none());
+        let (_deaf, io) = tokio::io::duplex(64);
+        assert_eq!(Visit { io: BufReader::new(io) }.give(&"x".repeat(1000)).await, None);
+        let (mut deaf, io) = tokio::io::duplex(64);
+        deaf.write_all(b"{\"agent\":\"a\",\"block\":\"b\",\"input\":1}\n").await.unwrap();
+        assert!(Visit::hear(io).await.is_some());
+    }
+
+    /// Beacon is done with a hook before that ends by itself, and that before its agent stops it.
+    #[test]
+    fn each_side_has_its_limit() {
+        use super::super::{hooks, Agent};
+        for (agent, most) in [(Agent::Claude, 3600), (Agent::Qwen, 60)] {
+            assert!(hooks::patience(agent) + INPUT + THERE + PRINT + PRINT < hooks::life(agent) && hooks::life(agent) < Duration::from_secs(most));
+        }
+        assert!(crate::platform::parent().is_some());
+        assert_eq!(crate::platform::parent(), crate::platform::parent());
     }
 }

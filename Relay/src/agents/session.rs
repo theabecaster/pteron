@@ -281,11 +281,20 @@ pub fn file(agent: Agent, root: &Path, session: &Session, mut search: Search) ->
 /// Whether Claude Code's own note of what process `pid` has open, under its folder `root`, does
 /// not speak against the session `id`. It is no documented file, so it may be missing.
 pub fn agrees(root: &Path, pid: u32, id: &str) -> bool {
-    match below(root, "sessions") {
-        Ok(None) => true,
-        Ok(Some(folder)) => small(&folder.join(format!("{pid}.json"))).is_ok_and(|note| note.is_none_or(|n| n.str("sessionId") == Some(id))),
-        Err(Unsure) => false,
-    }
+    note_of(root, pid).is_ok_and(|note| note.is_none_or(|n| n.str("sessionId") == Some(id)))
+}
+
+/// Whether Claude Code's process `pid` is known to have the session `id` open: Rex says so, whose word
+/// is `told`, or its own note, and neither of them names another.
+pub fn is_open(root: &Path, pid: u32, told: Option<&str>, id: &str) -> bool {
+    let Ok(note) = note_of(root, pid) else { return false };
+    let words = [told.map(Some), note.as_ref().map(|n| n.str("sessionId"))];
+    words.iter().any(Option::is_some) && words.iter().flatten().all(|w| *w == Some(id))
+}
+
+/// That note, if there is one.
+fn note_of(root: &Path, pid: u32) -> Sure<Option<Value>> {
+    below(root, "sessions")?.map_or(Ok(None), |folder| small(&folder.join(format!("{pid}.json"))))
 }
 
 /// The session Claude Code's process has open, by its own note alone. Claude Code tells Rex nothing
@@ -580,12 +589,16 @@ mod tests {
         let home = home("note");
         std::fs::create_dir_all(home.join(".claude")).unwrap();
         let fine = || agrees(&root(Agent::Claude, &home).unwrap(), 500, ID);
+        let is_open = |told: Option<&str>| super::is_open(&root(Agent::Claude, &home).unwrap(), 500, told, ID);
         assert!(fine(), "no such folder");
+        // One of the two has to name it, and neither may name another.
+        assert!(is_open(Some(ID)) && !is_open(None) && !is_open(Some(OTHER)));
         put(&home, ".claude/sessions/501.json", &json!({"pid": 501, "sessionId": OTHER}).to_string());
         assert!(fine(), "no note of this process");
         for (note, as_it_should) in [(json!({"sessionId": ID}).to_string(), true), (json!({"sessionId": OTHER}).to_string(), false), (json!({"pid": 500}).to_string(), false), ("{\"sess".into(), false)] {
             put(&home, ".claude/sessions/500.json", &note);
             assert_eq!(fine(), as_it_should, "{note}");
+            assert_eq!((is_open(Some(ID)), is_open(None), is_open(Some(OTHER))), (as_it_should, as_it_should, false), "{note}");
         }
         std::fs::remove_dir_all(home).unwrap();
     }

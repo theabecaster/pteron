@@ -997,8 +997,8 @@ pub async fn knock(state_dir: &Path) -> std::io::Result<LocalStream> {
 }
 
 /// The process that started this one, as it is now: another once that one ended.
-pub fn parent_id() -> u32 {
-    std::os::unix::process::parent_id()
+pub fn parent() -> Option<(u32, String)> {
+    Some((std::os::unix::process::parent_id(), String::new()))
 }
 
 /// A named pipe is how Rex listens on Windows; there is none here.

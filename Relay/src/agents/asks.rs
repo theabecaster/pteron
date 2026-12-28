@@ -6,7 +6,7 @@
 //! is allowed or denied and nothing more: no rule, mode or changed input is ever sent back. The
 //! questions go back as they came, with the answers beside them.
 
-use super::choice::{Choice, Given, Question, Role};
+use super::choice::{differ, Choice, Given, Question, Role};
 use super::Agent;
 use crate::util::Json;
 use serde_json::{json, Map, Value};
@@ -73,6 +73,9 @@ fn questions(input: &Value) -> Option<(Vec<Question>, bool)> {
         }
         let text = q.str("question").filter(|t| !t.is_empty())?;
         if found.iter().any(|f| f.text == text) {
+            return None;
+        }
+        if !differ(&options) {
             return None;
         }
         whole &= knows(q, &["question", "header", "options", "multiSelect"]);
@@ -260,6 +263,16 @@ mod tests {
         assert_eq!(said(0), json!({"hookEventName": EVENT, "decision": {"behavior": "allow"}}));
         assert_eq!(said(1)["decision"]["behavior"], "deny");
         assert_eq!(a.output(&Given::Decision(2)), None);
+    }
+
+    /// The agent is told the label, so two that look the same can't be offered.
+    #[test]
+    fn options_that_look_the_same_are_not_offered() {
+        let ask = |second: &str| {
+            let options = json!([{"label": "Yes", "description": "one"}, {"label": second, "description": "two"}]);
+            questions(&json!({"questions": [{"question": "Which?", "header": "H", "multiSelect": false, "options": options}]})).is_some()
+        };
+        assert!(ask("No") && !ask("Yes") && !ask(" Yes"));
     }
 
     #[test]

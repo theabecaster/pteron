@@ -18,14 +18,28 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 const NOTES: &str = "hooks.json";
 /// The largest settings file that is changed.
 const SETTINGS: u64 = 4 << 20;
+
 /// How long an agent lets the hook run, in seconds. Claude Code goes on while it does, and Qwen
-/// Code waits for it (`WAIT` in relay/choices.rs is shorter).
-const CLAUDE_LIMIT: u64 = 3600;
-const QWEN_LIMIT: u64 = 60;
+/// Code waits for it.
+fn limit(agent: Agent) -> u64 {
+    if agent == Agent::Qwen { 60 } else { 3600 }
+}
+
+/// How long Beacon holds a hook at most, from when it came. The rest of the agent's own limit is for
+/// what comes before that and for giving an answer.
+pub fn patience(agent: Agent) -> Duration {
+    Duration::from_secs(limit(agent) - 10)
+}
+
+/// How long the hook runs at most, from its start, whatever Beacon does.
+pub fn life(agent: Agent) -> Duration {
+    Duration::from_secs(limit(agent) - 3)
+}
 
 /// Why an entry was not added or removed, for the person.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,7 +189,7 @@ impl Hooks<'_> {
     /// happens to this program, its end included, the agent gets no answer and goes on. On Windows
     /// Claude Code starts the program itself, and is told to go on when that fails.
     fn entry(&self, agent: Agent) -> Value {
-        let limit = if agent == Agent::Qwen { QWEN_LIMIT * 1000 } else { CLAUDE_LIMIT };
+        let limit = limit(agent) * if agent == Agent::Qwen { 1000 } else { 1 };
         let mut words = vec!["agent-event".to_string(), name(agent).into()];
         if self.elsewhere {
             words.extend(["--state-dir".into(), self.state_dir.to_string_lossy().into_owned()]);

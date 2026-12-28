@@ -120,6 +120,13 @@ pub fn plain(text: &str) -> String {
     out
 }
 
+/// Whether a person can tell these options apart. An agent is told by its label what was chosen.
+pub fn differ(options: &[(String, String)]) -> bool {
+    let mut labels: Vec<String> = options.iter().map(|(label, _)| plain(label).trim().to_string()).collect();
+    labels.sort_unstable();
+    labels.windows(2).all(|two| two[0] != two[1])
+}
+
 /// Controls, marks of direction, characters without a width and other blanks than the space.
 fn hides(c: char) -> bool {
     matches!(c, '\u{80}'..='\u{a0}' | '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{1680}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
@@ -320,6 +327,12 @@ struct Asking {
     record: Option<String>,
 }
 
+impl Open {
+    fn is_hooks(&self) -> bool {
+        !matches!(self.tie, Tie::Blocked)
+    }
+}
+
 impl Asking {
     fn is_about(&self, server: &str, block: &str, is: impl Fn(&str) -> bool) -> bool {
         (self.server.as_str(), self.block.as_str()) == (server, block) && self.record.as_deref().is_none_or(is)
@@ -411,6 +424,16 @@ impl Choices {
 
     pub fn end_all(&self) {
         self.state.lock().unwrap().end(|_| true, |_| false, |_| true);
+    }
+
+    /// No phone may have the requests of hooks any more.
+    pub fn end_hooks(&self) {
+        self.state.lock().unwrap().end(|o| o.is_hooks(), |_| false, |_| false);
+    }
+
+    /// Whether a hook brought this request.
+    pub fn is_hooks(&self, id: &str) -> bool {
+        self.state.lock().unwrap().open.iter().any(|o| o.id == id && o.is_hooks())
     }
 
     /// The connection to that server ended: what its agents did since is not known.
