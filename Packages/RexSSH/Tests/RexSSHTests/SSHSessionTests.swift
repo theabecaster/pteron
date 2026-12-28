@@ -1,5 +1,8 @@
 import CryptoKit
+import dnssd
+import Network
 import NIOCore
+import RexKit
 import XCTest
 @testable import RexSSH
 
@@ -12,11 +15,12 @@ final class SSHSessionTests: XCTestCase {
     private lazy var memory = SSHMemory(store: store)
     private let key = SSHKey(P256.Signing.PrivateKey())
     private let password = "correct horse"
+    private let hostKey = P256.Signing.PrivateKey()
 
     override func setUp() async throws {
         home = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "home \(UUID().uuidString)")
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-        server = TestSSHServer(secret: password)
+        server = TestSSHServer(secret: password, hostKey: hostKey)
         server.home = home
         place.port = try await server.start()
     }
@@ -77,6 +81,102 @@ final class SSHSessionTests: XCTestCase {
         }
         XCTAssertEqual(server.commands, commands + 1)
         XCTAssertEqual(SSHMemory(store: store).socket(place), TestSSHServer.path)
+    }
+
+    // MARK: The system's question about the local network
+
+    /// The first attempt found nobody while the app was held up: it is made once more by itself when
+    /// that is over, and the password goes out once.
+    func testAnAttemptThatWasHeldUpIsMadeOnceMore() async throws {
+        try trust()
+        let port = place.port
+        server.stop()
+        let pause = AppPause(), once = OneTimePassword(password), place = place, memory = memory
+        pause.begin()
+        let opening = Task { try await SSHSession.open(place, .password(once), memory: memory, within: 10, pause: pause) }
+        // It waits for the person, however long: nothing is said and nothing is spent.
+        await until { pause.isAwaited }
+        XCTAssertFalse(once.isSpent)
+        let back = TestSSHServer(secret: password, hostKey: hostKey)
+        defer { back.stop() }
+        _ = try await back.start(port: port)
+        pause.end()
+        try await opening.value.close()
+        XCTAssertEqual(back.offers.map(\.secret), [password])
+    }
+
+    /// With no answer and no error, as for a name nobody answers to, the end of the pause starts it over.
+    func testASilentAttemptStartsOverWhenThePauseEnds() async throws {
+        try trust()
+        // TEST-NET-1: nobody answers there. The second attempt goes there too and ends with its deadline.
+        let pause = AppPause(), silent = SSHPlace(host: "192.0.2.1", user: "u"), memory = memory, key = key
+        let start = ContinuousClock.now
+        let opening = Task { try await SSHSession.open(silent, .key(key), memory: memory, within: 2, pause: pause) }
+        await until { pause.isWatched }
+        pause.begin()
+        pause.end()
+        // Later pauses start nothing more.
+        pause.begin()
+        pause.end()
+        do { _ = try await opening.value; XCTFail("no such computer") } catch { XCTAssertNotEqual((error as? SSHSession.NotReached)?.reason.code ?? .cancelled, .cancelled) }
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(6), "two attempts at most")
+    }
+
+    /// Once the computer was reached there is no second attempt, whatever became of the first.
+    func testAnAttemptThatReachedTheComputerIsNotMadeAgain() async throws {
+        try trust()
+        server.mood = .waits
+        let pause = AppPause(), place = place, memory = memory, key = key, server = server!
+        let opening = Task { try await SSHSession.open(place, .key(key), memory: memory, within: 10, pause: pause) }
+        await until { server.offers.count == 1 }
+        pause.begin()
+        pause.end()
+        server.answerWaiting()
+        do { _ = try await opening.value; XCTFail("signed in") } catch { XCTAssertEqual(error as? SSHSession.Refused, .init(takesPasswords: true)) }
+        XCTAssertEqual(server.offers.count, 1)
+        XCTAssertEqual(server.accepted, 1)
+    }
+
+    /// Only a computer that was never reached is one that wasn't found.
+    func testATimeoutSaysWhetherTheComputerWasReached() async throws {
+        try trust()
+        server.mood = .waits
+        do {
+            _ = try await SSHSession.open(place, .key(key), memory: memory, within: 1)
+            XCTFail("signed in")
+        } catch { XCTAssertEqual((error as? URLError)?.code, .timedOut) }
+        server.stop()
+        let error = await refusal(.key(key))
+        XCTAssertEqual((error as? SSHSession.NotReached)?.reason.code, .cannotConnectToHost)
+    }
+
+    /// The person went back while the app was held up: no attempt follows.
+    func testNothingFollowsACancelDuringThePause() async throws {
+        try trust()
+        let port = place.port
+        server.stop()
+        let pause = AppPause(), place = place, memory = memory, key = key
+        pause.begin()
+        let opening = Task { try await SSHSession.open(place, .key(key), memory: memory, within: 10, pause: pause) }
+        await until { pause.isAwaited }
+        opening.cancel()
+        do { _ = try await opening.value; XCTFail("went on") } catch { XCTAssertTrue(error is CancellationError) }
+        let back = TestSSHServer(secret: password, hostKey: hostKey)
+        defer { back.stop() }
+        _ = try await back.start(port: port)
+        pause.end()
+        XCTAssertEqual(back.accepted, 0)
+    }
+
+    func testAMissingPermissionIsToldFromAMissingNetwork() {
+        XCTAssertTrue(SSHFailure.isLocalNetworkOff(.posix(.ENETDOWN), path: .localNetworkDenied))
+        XCTAssertTrue(SSHFailure.isLocalNetworkOff(.dns(DNSServiceErrorType(kDNSServiceErr_PolicyDenied)), path: nil))
+        XCTAssertFalse(SSHFailure.isLocalNetworkOff(.posix(.ENETDOWN), path: .notAvailable))
+        XCTAssertFalse(SSHFailure.isLocalNetworkOff(.dns(DNSServiceErrorType(kDNSServiceErr_NoSuchRecord)), path: nil))
+        let off = ConnectionFailure(SSHFailure.localNetworkOff)
+        XCTAssertTrue(off.isLocalNetworkOff && !off.peerAnswered && !off.foundNobody)
+        XCTAssertEqual(ReconnectPolicy.standard.kind(of: off), .silent)
+        XCTAssertFalse(ConnectionFailure(URLError(.notConnectedToInternet)).isLocalNetworkOff)
     }
 
     /// Whatever becomes of the sign-in, the password is used up, and nothing kept has it.

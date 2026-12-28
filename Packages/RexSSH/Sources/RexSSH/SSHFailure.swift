@@ -1,3 +1,4 @@
+import dnssd
 import Foundation
 import NIOCore
 import NIOHTTP1
@@ -102,6 +103,19 @@ extension SSHFailure {
         default:
             return protocolBroken("\(type(of: error))")
         }
+    }
+
+    /// Whether an attempt waits because the app may not use the local network: refused by the person,
+    /// or not answered yet. Apple's TN3179 names both signs, the path's for a connection and the
+    /// error for a `.local` name.
+    static func isLocalNetworkOff(_ error: NWError, path: NWPath.UnsatisfiedReason?) -> Bool {
+        if case .dns(let code) = error, Int(code) == kDNSServiceErr_PolicyDenied { return true }
+        return path == .localNetworkDenied
+    }
+
+    /// As URLSession says it, no connection, with the reason beneath.
+    static var localNetworkOff: any Error {
+        URLError(.notConnectedToInternet, userInfo: [NSUnderlyingErrorKey: NSError(domain: ConnectionFailure.localNetworkDomain, code: 1)])
     }
 
     static var lost: any Error { url(.networkConnectionLost) }

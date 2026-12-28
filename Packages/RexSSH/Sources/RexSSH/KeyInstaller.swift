@@ -61,14 +61,22 @@ struct KeyInstaller {
     /// file that was read-only. It adds nothing where the key stands in the file in any way, even in
     /// a comment: a second line would undo what the first one restricts, and the person can look.
     /// The empty line before it ends a last line that has no end.
-    func command(_ line: String) -> String {
+    ///
+    /// First it looks for `computer`, the host key the person trusted, among the computer's own, so on
+    /// another computer it changes nothing. It can't tell another one from one that keeps its host keys
+    /// elsewhere, so it only says what it looks like. `host`: the computer's address, for that.
+    /// `folder`: where sshd keeps the host keys, on a Mac and on Linux.
+    func command(_ line: String, on computer: HostKey, at host: String, folder: String = "/etc/ssh") -> String {
         let parts = line.split(separator: " ")
-        let script = ["cd", "mkdir -p .ssh", "chmod 700 .ssh", "cd .ssh", "touch authorized_keys", "chmod 600 authorized_keys",
+        // Only what means nothing to a shell between quotes.
+        let name = host.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || ".-_:".contains($0)) } ? host : "that computer"
+        let check = #"grep -qsF "$2" \#(folder)/ssh_host_*.pub || { echo "This does not look like \#(name). Nothing was added."; exit 1; }; "#
+        let script = check + ["cd", "mkdir -p .ssh", "chmod 700 .ssh", "cd ./.ssh", "touch authorized_keys", "chmod 600 authorized_keys",
                       #"if grep -qF "$1" authorized_keys; then echo "The key is there already."; "# +
                           #"else printf "\n%s\n" "\#(parts[0]) $1 \#(comment(line))" >>authorized_keys && echo "The key was added."; fi"#]
             .joined(separator: " && ")
         // Two backslashes are one to fish.
         precondition(!script.contains(where: "'!\n\r".contains) && !script.contains(#"\\"#), "a command that a shell could read in another way")
-        return "/bin/sh -c '\(script)' sh \(parts[1])"
+        return "/bin/sh -c '\(script)' sh \(parts[1]) \(computer.blob.base64EncodedString())"
     }
 }

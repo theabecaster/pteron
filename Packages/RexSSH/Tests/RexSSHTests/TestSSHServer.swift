@@ -120,7 +120,7 @@ final class TestSSHServer: @unchecked Sendable {
     func socket(at path: String = TestSSHServer.path) -> Socket? { lock.withLock { _sockets[path] } }
 
     /// Starts listening and returns the port.
-    func start() async throws -> Int {
+    func start(port: Int = 0) async throws -> Int {
         let listener = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
             .childChannelInitializer { channel in
@@ -136,7 +136,7 @@ final class TestSSHServer: @unchecked Sendable {
                     ])
                 }
             }
-            .bind(host: "127.0.0.1", port: 0).get()
+            .bind(host: "127.0.0.1", port: port).get()
         lock.withLock { self.listener = listener }
         return listener.localAddress!.port!
     }
