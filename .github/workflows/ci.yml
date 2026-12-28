@@ -60,8 +60,12 @@ jobs:
       # (the scheme marks nothing parallelizable), as in the gate. The plain runtime only, as
       # in the gate: the image also has a 27.2 runtime for one model (…iOS-27-2-iPhone19-4,
       # the iPhone Duo), listed first on some runs, and the suite is not written for that
-      # model's screen.
+      # model's screen. A test that hangs is to name itself: xcodebuild fails an XCTest over its
+      # allowance (a slow honest test under load took about 4 minutes), the step ends before the
+      # job does (a good run takes up to 35 minutes), and all output goes unbuffered to a file
+      # that `Last tests started` reads.
       - name: App tests
+        timeout-minutes: 50
         run: |
           RUNTIMES=$(xcrun simctl list runtimes -j)
           RUNTIME=$(echo "$RUNTIMES" | jq -r '[.runtimes[] | select(.platform == "iOS" and (.version == "27.2" or (.version | startswith("27.2."))) and .isAvailable and (.identifier | test("SimRuntime\\.iOS-[0-9]+(-[0-9]+)*$")))] | first | .identifier // empty')
@@ -71,10 +75,31 @@ jobs:
           SIM=$(xcrun simctl create "ci-pteron-$GITHUB_RUN_ID" "$DEVICE" "$RUNTIME")
           echo "simulator $SIM: $DEVICE on $RUNTIME"
           trap 'xcrun simctl delete "$SIM" >/dev/null 2>&1' EXIT
-          xcodebuild test -project Pteron.xcodeproj -scheme Pteron -destination "id=$SIM" \
-            -derivedDataPath build/dd -quiet -resultBundlePath build/tests.xcresult
-      # -quiet names a failing test but not what failed in it: each failure's message, from the
-      # result bundle, with the test's time. A Swift Testing test with arguments keeps its
+          mkdir -p build
+          if NSUnbufferedIO=YES xcodebuild test -project Pteron.xcodeproj -scheme Pteron -destination "id=$SIM" \
+            -derivedDataPath build/dd -resultBundlePath build/tests.xcresult -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 600 -maximum-test-execution-time-allowance 600 \
+            > build/tests.log 2>&1; then PASSED=0; else PASSED=$?; fi
+          grep -aE '(error|warning): |^Test [Cc]ase .* failed|^✘ |^\*\* TEST|^Testing failed|^Restarting after' build/tests.log | awk '!seen[$0]++' || true
+          exit "$PASSED"
+      # When the tests ended with no result (a hang): the errors so far, the tests that started and
+      # never ended, newest last, and the end of the output.
+      - name: Last tests started
+        if: always()
+        run: |
+          [ -f build/tests.log ] || exit 0
+          if grep -aqE '^\*\* TEST (SUCCEEDED|FAILED)' build/tests.log; then exit 0; fi
+          echo "No result. Errors so far:"
+          grep -a 'error: ' build/tests.log | tail -20 || true
+          echo "Started and never ended:"
+          perl -ne '
+            if (/Test [Cc]ase .(-\[.+?\]). started/ or /◇ Test (.+) started\./) { $open{$1}++; $at{$1} = $. }
+            elsif (/Test [Cc]ase .(-\[.+?\]). (?:passed|failed|skipped)/ or /Test (.+?) (?:passed after|failed after|skipped)/) { $open{$1}-- }
+            END { print "$_\n" for grep { $open{$_} > 0 } sort { $at{$a} <=> $at{$b} } keys %open }' build/tests.log | tail -20
+          echo "The last lines:"
+          tail -40 build/tests.log
+      # The lines above name a failing test but not what failed in it: each failure's message,
+      # from the result bundle, with the test's time. A Swift Testing test with arguments keeps its
       # messages a level down, under each argument.
       - name: What failed
         if: failure()
