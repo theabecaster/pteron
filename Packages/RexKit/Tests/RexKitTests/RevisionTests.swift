@@ -19,8 +19,8 @@ final class RevisionTests: XCTestCase {
     // MARK: Hello
 
     func testTheHelloOffersOurRevisionAndNoMinimum() async throws {
-        let server = try FakeRexServer(revision: 47, serverRevision: 47)
-        let address = await server.start()
+        let server = try FakeRexServer(revision: 69, serverRevision: 69)
+        let address = try await server.start()
         defer { server.stop() }
         // The longest label Rex keeps is 64 bytes.
         let c = control(address, label: String(repeating: "x", count: 55) + " #a1b2c3d4")
@@ -28,7 +28,7 @@ final class RevisionTests: XCTestCase {
         try await c.connect()
 
         let hello = try XCTUnwrap(server.lastHello)
-        XCTAssertEqual(hello.int("api_revision"), 47)
+        XCTAssertEqual(hello.int("api_revision"), 69)
         XCTAssertNil(hello["api_min_revision"], "no minimum: a server on any revision connects, as before")
         XCTAssertEqual(Set(hello.keys), ["type", "api_revision", "client"])
         XCTAssertEqual(hello.obj("client")?.str("name"), "Sample App")
@@ -57,18 +57,20 @@ final class RevisionTests: XCTestCase {
             (24, 24, 24, 24),
             (31, 31, 31, 31),
             (46, 46, 46, 46),
-            (47, 65, 47, 65),    // a newer server translates down to ours
+            (47, 47, 47, 47),
+            (65, 65, 65, 65),    // the previews of 1.1 before its last
+            (69, 75, 69, 75),    // a newer server translates down to ours
         ]
         for (revision, newest, wantNegotiated, wantServer) in cases {
             let server = try FakeRexServer(revision: revision, serverRevision: newest)
-            let address = await server.start()
+            let address = try await server.start()
             let c = control(address)
             try await c.connect()
             XCTAssertEqual(c.state, .connected, "revision \(String(describing: revision))")
             XCTAssertEqual(c.negotiatedRevision, wantNegotiated)
             XCTAssertEqual(c.serverRevision, wantServer)
             XCTAssertEqual(c.features, [])
-            XCTAssertEqual(server.lastHello?.int("api_revision"), 47, "the hello is the same for every server")
+            XCTAssertEqual(server.lastHello?.int("api_revision"), 69, "the hello is the same for every server")
             c.disconnect()
             server.stop()
         }
@@ -76,7 +78,7 @@ final class RevisionTests: XCTestCase {
 
     func testFeaturesAndUnknownWelcomeFieldsAreKeptOrIgnored() async throws {
         let server = try FakeRexServer(revision: 18, serverRevision: 19, features: ["some_future_thing", "another"])
-        let address = await server.start()
+        let address = try await server.start()
         defer { server.stop() }
         let c = control(address)
         defer { c.disconnect() }
@@ -87,7 +89,7 @@ final class RevisionTests: XCTestCase {
 
     func testAReconnectToAnotherRevisionReplacesTheOldOne() async throws {
         let server = try FakeRexServer(revision: 18, serverRevision: 18)
-        let address = await server.start()
+        let address = try await server.start()
         defer { server.stop() }
         let c = control(address)
         defer { c.disconnect() }
@@ -116,7 +118,7 @@ final class RevisionTests: XCTestCase {
 
     func testACallBelowItsRevisionFailsHereAndIsNeverSent() async throws {
         let server = try FakeRexServer(revision: 13, serverRevision: 13)
-        let address = await server.start()
+        let address = try await server.start()
         defer { server.stop() }
         let c = control(address)
         defer { c.disconnect() }
@@ -147,7 +149,7 @@ final class RevisionTests: XCTestCase {
             [(14, 0, 1, 0, 0, 0), (15, 1, 1, 0, 0, 0), (18, 1, 1, 0, 0, 0), (19, 1, 1, 1, 0, 0), (20, 1, 1, 1, 1, 0),
              (22, 1, 1, 1, 1, 1), (24, 1, 1, 1, 1, 1)] {
             let server = try FakeRexServer(revision: revision)
-            let address = await server.start()
+            let address = try await server.start()
             server.replyOtherwise(.result([:]))
             let c = control(address)
             try await c.connect()
@@ -168,7 +170,7 @@ final class RevisionTests: XCTestCase {
 
     func testAServerWithoutAMethodAnswersMethodNotFound() async throws {
         let server = try FakeRexServer(revision: 18)
-        let address = await server.start()
+        let address = try await server.start()
         defer { server.stop() }
         let c = control(address)
         defer { c.disconnect() }
@@ -193,7 +195,7 @@ final class RevisionTests: XCTestCase {
             ("no common API revision: nothing in common", .unclear),
         ] {
             let server = try FakeRexServer()
-            let address = await server.start()
+            let address = try await server.start()
             server.refuse(code: 1008, reason: reason)
             // The taps below come seconds apart; the 10 s between one host's taps is another
             // test's subject (`ControlTimingTests.testTapsOnOneHostAreTenSecondsApart`).
@@ -243,7 +245,7 @@ final class RevisionTests: XCTestCase {
 
     func testEventBacklogExceededReconnectsAsAnyDropDoes() async throws {
         let server = try FakeRexServer()
-        let address = await server.start()
+        let address = try await server.start()
         defer { server.stop() }
         let c = control(address)
         defer { c.disconnect() }
@@ -286,7 +288,7 @@ final class RevisionTests: XCTestCase {
 
     func testPostSendsInTheCallersTurnAndIgnoresTheAnswer() async throws {
         let server = try FakeRexServer()
-        let address = await server.start()
+        let address = try await server.start()
         defer { server.stop() }
         let c = control(address)
         XCTAssertFalse(c.post("client.reply", PromptRequest.decline(callID: "x")), "not connected: nothing to send on")

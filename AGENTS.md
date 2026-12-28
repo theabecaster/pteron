@@ -89,7 +89,8 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   mode; docs/sidebar.md), Tab (window screen, title bar gestures, split math, floating windows, and tab mode's strip:
   `TabStrip`, its layout `StripLayout`, the chips, the session popover, `StripRoutes` and
   `DismissalWait`; docs/tab-mode.md),
-  Terminal (`PaneView` → UIKit `TerminalHost` → `GhosttyTerminalView`; `TerminalHostPool` keeps the panes on screen and parks the ones that left it last (docs/terminal.md, Parking); `Ghostty/` is the engine,
+  Terminal (`PaneView` → UIKit `TerminalHost` → `GhosttyTerminalView`; `PaneBlockActions` lists what a pane
+  that isn't a shell can do; `TerminalHostPool` keeps the panes on screen and parks the ones that left it last (docs/terminal.md, Parking); `Ghostty/` is the engine,
   `Selection/` the touch selection UI, `Predict/` predicted echo on a slow link (docs/terminal.md, Predicted echo), `Find/` find in history (docs/terminal.md, Find), `Perf/` the benchmark's replay and probe), KeyBar (the key bar's three capsules, the setup Settings arranges and Compose; docs/terminal.md, Input and Compose), Keyboard
   (hardware keys, Rex's keymap, `TypingAids`: the system keyboard's corrections in an agent's prompt), Settings, Notifications (toasts), Offline, Lock (the cover of Require
   Face ID), Onboarding (the
@@ -100,7 +101,7 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   tunnel: the pane menu's row and tapped `localhost` links, and Mark Up Page; docs/terminal.md, Ports), Links (the
   notice for a link a program asks to open, decided by `State/LinkCenter`, and the in-app page of a
   sign-in that comes back to the computer; docs/terminal.md, Links a program opens), GoTo (Go to
-  Anything, Change Session and the command palette, and the questions of actions the phone ran;
+  Anything, Change Session and the command palette, and the questions Rex actions ask;
   docs/goto.md), RunAction (the card that asks before a Rex action from a control,
   a widget or a shortcut runs; docs/glance.md, Run Rex Action), Changes (a pane's Git changes, read by its computer's Beacon, and comments on their
   lines that go into its Compose; `State/ChangesChannel`, `State/ChangesReview`; docs/changes.md), NewTask (a folder, an agent

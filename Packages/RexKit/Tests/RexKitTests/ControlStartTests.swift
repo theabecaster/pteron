@@ -14,7 +14,7 @@ final class ControlStartTests: XCTestCase {
     }
 
     private func connected(_ server: FakeRexServer) async throws -> RexControl {
-        let address = await server.start()
+        let address = try await server.start()
         let c = RexControl(address: address, client: ClientInfo(name: "Sample App", version: "0.1.0", label: "test"))
         try await c.connect()
         return c

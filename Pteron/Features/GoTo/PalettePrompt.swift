@@ -8,21 +8,30 @@ struct PaletteOrigins {
     struct Run: Equatable {
         var id: Int
         var serverID: UUID
-        /// The connection the run went out on (`ServerConnection.connectionSerial`).
-        var serial: Int
+        /// The pane it runs on; nil for a run with no pane.
+        var blockID: String?
         var action: String
         /// The title to show for it.
         var title: String
-        var started: Date
+        /// When its request left, and the connection it went out on
+        /// (`ServerConnection.connectionSerial`). Nil while it waits: no question is its own yet.
+        var sent: Sent?
         /// Its `client.action` hasn't answered yet.
         var inFlight = true
-        /// How long after it started a prompt still counts as its own.
+        /// How long after it left a prompt still counts as its own.
         var window = PaletteOrigins.window
         /// This phone answered a prompt from this run (an action that asks twice).
         var answered = false
+        /// How much had been typed on this phone when it was asked for (`GoToCenter.typedCount`).
+        var typed: Int?
+
+        struct Sent: Equatable {
+            var serial: Int
+            var at: Date
+        }
     }
 
-    /// How long after a run starts a prompt counts as its own.
+    /// How long after a run leaves a prompt counts as its own.
     static let window: TimeInterval = 10
     /// The same for a run whose card covers the app until it ends (`RunActionModel`): as long as
     /// Rex lets an action take.
@@ -31,15 +40,20 @@ struct PaletteOrigins {
     private(set) var runs: [Run] = []
     private var next = 0
 
-    /// A run left this phone. Returns its id, for `ended`.
-    mutating func started(server: UUID, serial: Int, action: String, title: String, at date: Date,
-                          window: TimeInterval = Self.window) -> Int {
+    /// A run was asked for. Returns its id, for `left` and `ended`.
+    mutating func started(server: UUID, block: String?, action: String, title: String, window: TimeInterval = Self.window) -> Int {
         next += 1
-        runs.append(Run(id: next, serverID: server, serial: serial, action: action, title: title, started: date, window: window))
-        // Runs that answered and are out of the window can't own a prompt any more.
-        runs.removeAll { !$0.inFlight && date.timeIntervalSince($0.started) > $0.window }
+        // One that ended can't own a prompt any more.
+        runs.removeAll { !$0.inFlight }
+        runs.append(Run(id: next, serverID: server, blockID: block, action: action, title: title, window: window))
         if runs.count > 32 { runs.removeFirst(runs.count - 32) }
         return next
+    }
+
+    /// Its request leaves this phone, on this connection.
+    mutating func left(_ id: Int, serial: Int, at date: Date) {
+        guard let i = runs.firstIndex(where: { $0.id == id }) else { return }
+        runs[i].sent = Run.Sent(serial: serial, at: date)
     }
 
     /// The run's `client.action` answered (or failed).
@@ -48,22 +62,28 @@ struct PaletteOrigins {
         runs[i].inFlight = false
     }
 
+    mutating func noteTyped(_ id: Int, _ count: Int) {
+        guard let i = runs.firstIndex(where: { $0.id == id }) else { return }
+        runs[i].typed = count
+    }
+
     /// This phone answered a prompt of run `id`; the run may ask again.
     mutating func answered(_ id: Int) {
         guard let i = runs.firstIndex(where: { $0.id == id }) else { return }
         runs[i].answered = true
     }
 
-    /// The run a prompt belongs to, or nil to decline it: same server, same connection, same
-    /// action, its `client.action` still waiting, and started within the window (or answered
-    /// from here since). A prompt with no action, or of a kind the app can't show, or one that
-    /// arrives while the tent board shows, is never the phone's.
-    func owner(of p: PromptRequest, server: UUID, now: Date, boardShown: Bool) -> Run? {
-        guard !boardShown, p.isKnownKind, let action = p.action else { return nil }
-        return runs.last { r in
-            r.serverID == server && r.serial == p.connectionSerial && r.action == action && r.inFlight
-                && (r.answered || now.timeIntervalSince(r.started) <= r.window)
-        }
+    /// The run a prompt belongs to: same server, connection and action, on the pane that asks
+    /// where the server names it, its `client.action` gone out and still waiting, and that within
+    /// the window (or answered from here since). Of several, the one that left last. A prompt with
+    /// no action, or of a kind the app can't show, is never the phone's.
+    func owner(of p: PromptRequest, server: UUID, now: Date) -> Run? {
+        guard p.isKnownKind, let action = p.action else { return nil }
+        return runs.filter { r in
+            guard let sent = r.sent, r.inFlight, r.serverID == server, sent.serial == p.connectionSerial,
+                  r.action == action, p.blockID == nil || p.blockID == r.blockID else { return false }
+            return r.answered || now.timeIntervalSince(sent.at) <= r.window
+        }.max { ($0.sent?.at ?? .distantPast, $0.id) < ($1.sent?.at ?? .distantPast, $1.id) }
     }
 }
 
@@ -82,11 +102,22 @@ struct PalettePrompt: Identifiable {
         case pick(items: [Item], multiple: Bool, allowOther: Bool, selected: Set<String>)
     }
 
-    var id: String { callID }
+    enum Source: Equatable {
+        /// A run of this phone (`PaletteOrigins.Run.id`).
+        case ownRun(Int)
+        /// This action, run by someone else (`OutsideQuestion`).
+        case elsewhere(String)
+    }
+
+    /// Each connection counts its own `call_id`s: two computers may use one at a time, and a
+    /// computer uses it again on its next connection.
+    var id: String { Self.id(callID, server: serverID, serial: serial) }
+    static func id(_ callID: String, server: UUID, serial: Int) -> String { "\(server.uuidString) \(serial) \(callID)" }
     var callID: String
     var serverID: UUID
     var serial: Int
-    var runID: Int
+    var source: Source
+    var isElsewhere: Bool { if case .elsewhere = source { true } else { false } }
     var title: String
     /// The action's title, as the keymap lists it: the heading's subtitle.
     var actionTitle: String
@@ -95,17 +126,23 @@ struct PalettePrompt: Identifiable {
     /// When to stop showing it, from its arrival.
     var deadline: Date
 
-    init?(_ r: PromptRequest, serverID: UUID, runID: Int, actionTitle: String) {
+    init?(_ r: PromptRequest, serverID: UUID, source: Source, actionTitle: String) {
         let p = r.prompt
+        // What is only shown; ids and a value to edit stay as they came.
+        func shown(_ o: JSONObject, _ key: String, _ limit: Int) -> String? {
+            let s = LabelText.clean(o.str(key) ?? "", limit: limit)
+            return s.isEmpty ? nil : s
+        }
         let kind: Kind
         switch r.kind {
         case "input":
-            kind = .input(placeholder: p.str("placeholder"), value: p.str("value"))
+            kind = .input(placeholder: shown(p, "placeholder", 200), value: p.str("value"))
         case "pick":
             let multiple = p.bool("multiple") ?? false
             let items = p.arr("items").compactMap { o -> Item? in
                 guard let id = o.str("id"), !id.isEmpty else { return nil }
-                return Item(id: id, title: o.str("title") ?? id, subtitle: o.str("subtitle"), detail: o.str("detail"),
+                return Item(id: id, title: shown(o, "title", 200) ?? LabelText.clean(id, limit: 200),
+                            subtitle: shown(o, "subtitle", 200), detail: shown(o, "detail", 80),
                             symbol: Self.symbol(o.str("icon")))
             }
             let selected = multiple ? Set(p.arr("items").filter { $0.bool("selected") == true }.compactMap { $0.str("id") }) : []
@@ -116,10 +153,10 @@ struct PalettePrompt: Identifiable {
         callID = r.callID
         self.serverID = serverID
         serial = r.connectionSerial
-        self.runID = runID
-        title = p.str("title") ?? actionTitle
-        self.actionTitle = actionTitle
-        confirm = p.str("confirm").flatMap { $0.isEmpty ? nil : $0 }
+        self.source = source
+        title = shown(p, "title", 1000) ?? LabelText.clean(actionTitle, limit: 1000)
+        self.actionTitle = LabelText.clean(actionTitle, limit: 80)
+        confirm = shown(p, "confirm", 40)
         self.kind = kind
         deadline = r.receivedAt.addingTimeInterval(Double(max(r.timeoutMS, 0)) / 1000)
     }
@@ -169,9 +206,9 @@ struct PromptQueue {
 
     /// Takes a prompt away (answered, ended, timed out). Returns the one to show next, if the
     /// shown one went and another waits whose time hasn't run out.
-    mutating func remove(_ callID: String, now: Date) -> PalettePrompt? {
-        waiting.removeAll { $0.callID == callID }
-        guard shown?.callID == callID else { return nil }
+    mutating func remove(_ id: String, now: Date) -> PalettePrompt? {
+        waiting.removeAll { $0.id == id }
+        guard shown?.id == id else { return nil }
         shown = nil
         waiting.removeAll { $0.deadline <= now }
         guard !waiting.isEmpty else { return nil }
@@ -187,12 +224,11 @@ struct PromptQueue {
         return gone
     }
 
-    /// After `dropAll` took the shown one: the next to show.
-    mutating func advance(now: Date) -> PalettePrompt? {
-        guard shown == nil else { return nil }
+    /// Takes the one shown, else the first one waiting, out of the line; none shows then.
+    mutating func take(now: Date) -> PalettePrompt? {
+        defer { shown = nil }
+        if let shown { return shown }
         waiting.removeAll { $0.deadline <= now }
-        guard !waiting.isEmpty else { return nil }
-        shown = waiting.removeFirst()
-        return shown
+        return waiting.isEmpty ? nil : waiting.removeFirst()
     }
 }

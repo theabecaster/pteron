@@ -377,7 +377,7 @@ final class StreamHandshakeTests: XCTestCase {
     /// On real sockets: the server takes the connection and never answers the HELLO.
     func testATunnelConnectionWithNoWelcomeEndsAtItsDeadline() async throws {
         let server = try FakeRexServer()
-        let address = await server.start()
+        let address = try await server.start()
         defer { server.stop() }
         let base = try XCTUnwrap(RexControl.webSocketBase(for: address))
         let session = TunnelSession(base: base, handshakeDeadline: { 0.4 }, gate: { true })
@@ -399,7 +399,7 @@ final class StreamHandshakeTests: XCTestCase {
     /// waiting, is dropped with it, as a terminal's and a tunnel's are.
     func testADeadControlSocketDropsAFilesDataSocketToo() async throws {
         let server = try FakeRexServer()
-        let address = await server.start()
+        let address = try await server.start()
         defer { server.stop() }
         let real = RexControl(address: address, client: ClientInfo(name: "test", version: "0", label: "test"))
         try await real.connect()

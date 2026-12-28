@@ -85,7 +85,7 @@ final class MessageSizeTests: XCTestCase {
     /// one after another, byte-exact and in order, and the connection never closes.
     private func pasteArrivesWhole(limit: Int, bytes: Int) async throws {
         let server = try FakeRexServer(revision: 19, serverRevision: 19, maxMessageBytes: limit)
-        let address = await server.start()
+        let address = try await server.start()
         defer { server.stop() }
         server.reply(Self.write, [:])
         let c = control(address)
@@ -122,7 +122,7 @@ final class MessageSizeTests: XCTestCase {
 
     func testARequestOverTheLimitFailsAloneAndTheConnectionStays() async throws {
         let server = try FakeRexServer(revision: 19, serverRevision: 19, maxMessageBytes: 65_536)
-        let address = await server.start()
+        let address = try await server.start()
         defer { server.stop() }
         server.reply("session.list", ["sessions": [JSONObject]()])
         let c = control(address)

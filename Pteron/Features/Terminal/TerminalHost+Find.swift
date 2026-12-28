@@ -113,7 +113,10 @@ extension TerminalHost: FindBarOwner {
         term.findHook = { [weak self] r in self?.findResultArrived(r) }
         yieldContentSwipeBack()
         f.accessory.content.field.findCommands = { [weak self] in self?.accessoryFindCommands() ?? [] }
-        f.accessory.content.field.findAction = { [weak self] chord in self?.keymap?.resolve([chord])?.1 }
+        f.accessory.content.field.findAction = { [weak self] chord in
+            guard let self else { return nil }
+            return self.keymap?.resolve([chord], in: self.stream.creator)?.1
+        }
         return f
     }
 
@@ -131,7 +134,7 @@ extension TerminalHost: FindBarOwner {
 
     /// The keymap's chords for the find actions, for a field in the keyboard's window.
     private func findKeyCommands() -> [UIKeyCommand] {
-        let bindings = keymap?.bindings ?? KeyDefaults.resolved
+        let bindings = keymap?.bindings(in: stream.creator) ?? KeyDefaults.resolved
         var decided = Set<KeyChord>()
         var out: [UIKeyCommand] = []
         for b in bindings where b.chord.mods.contains(.cmd) && !decided.contains(b.chord) {

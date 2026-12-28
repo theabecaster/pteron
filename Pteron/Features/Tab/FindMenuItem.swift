@@ -11,7 +11,7 @@ struct FindMenuItem: View {
     var body: some View {
         Button(action: action) {
             Label("Find…", systemImage: "magnifyingglass")
-            if let key = KeyLabel.for(action: "client.find.open", in: keymap.bindings) {
+            if let key = KeyLabel.for(action: "client.find.open", in: keymap.bindings()) {
                 Text(key)
             }
         }

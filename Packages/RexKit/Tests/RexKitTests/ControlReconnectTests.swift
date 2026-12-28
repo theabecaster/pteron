@@ -33,17 +33,7 @@ final class ControlReconnectTests: XCTestCase {
             }
         }
 
-        func start() async -> UInt16 {
-            await withCheckedContinuation { done in
-                listener.stateUpdateHandler = { [listener] state in
-                    if case .ready = state {
-                        listener.stateUpdateHandler = nil
-                        done.resume(returning: listener.port?.rawValue ?? 0)
-                    }
-                }
-                listener.start(queue: queue)
-            }
-        }
+        func start() async throws -> UInt16 { try await listener.listen(on: queue) }
 
         private func receive(_ c: NWConnection) {
             c.receiveMessage { [weak self] data, _, _, error in
@@ -86,7 +76,7 @@ final class ControlReconnectTests: XCTestCase {
 
     func testObserversHearEveryConnectAndCallsFailByWhetherTheyLeft() async throws {
         let server = try Server()
-        let port = await server.start()
+        let port = try await server.start()
         defer { server.stop() }
         let control = RexControl(address: "http://127.0.0.1:\(port)", client: ClientInfo(name: "test", version: "0", label: "test"),
                                  governor: Self.steady())
@@ -138,7 +128,7 @@ final class ControlReconnectTests: XCTestCase {
 
     func testEveryConnectStartsTheEchoGateAgain() async throws {
         let server = try Server()
-        let port = await server.start()
+        let port = try await server.start()
         defer { server.stop() }
         let control = RexControl(address: "http://127.0.0.1:\(port)", client: ClientInfo(name: "test", version: "0", label: "test"),
                                  governor: Self.steady())
@@ -162,7 +152,7 @@ final class ControlReconnectTests: XCTestCase {
 
     func testWakeKeepsALiveConnection() async throws {
         let server = try Server()
-        let port = await server.start()
+        let port = try await server.start()
         defer { server.stop() }
         let control = RexControl(address: "http://127.0.0.1:\(port)", client: ClientInfo(name: "test", version: "0", label: "test"),
                                  governor: Self.steady())
@@ -183,7 +173,7 @@ final class ControlReconnectTests: XCTestCase {
         // replies to pings by itself, and on a busy machine it can do so before `dropAll`)
         // rightly sends the drop that follows it through the backoff.
         let server = try Server(answersPings: false)
-        let port = await server.start()
+        let port = try await server.start()
         defer { server.stop() }
         let control = RexControl(address: "http://127.0.0.1:\(port)", client: ClientInfo(name: "test", version: "0", label: "test"),
                                  governor: Self.steady())
@@ -206,7 +196,7 @@ final class ControlReconnectTests: XCTestCase {
 
     func testWakeDropsAConnectionThatDoesNotAnswer() async throws {
         let server = try Server(answersPings: false)
-        let port = await server.start()
+        let port = try await server.start()
         defer { server.stop() }
         let control = RexControl(address: "http://127.0.0.1:\(port)", client: ClientInfo(name: "test", version: "0", label: "test"),
                                  governor: Self.steady())

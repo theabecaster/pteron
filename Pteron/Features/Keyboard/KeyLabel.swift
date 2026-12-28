@@ -1,4 +1,5 @@
 import Foundation
+import RexKit
 
 /// The chord text a keymap binds to an action, as a menu shows it beside the item (`⌘F`).
 ///
@@ -20,8 +21,8 @@ enum KeyLabel {
     }
 
     @MainActor
-    static func `for`(action: String, in keymap: KeymapStore?) -> String? {
-        `for`(action: action, in: keymap?.bindings ?? KeyDefaults.resolved, panes: keymap?.panes ?? .none)
+    static func `for`(action: String, in keymap: KeymapStore?, creator: String = BlockCall.terminalCreator) -> String? {
+        `for`(action: action, in: keymap?.bindings(in: creator) ?? KeyDefaults.resolved, panes: keymap?.panes ?? .none)
     }
 
     /// `shift+cmd+g` as `⇧⌘G`, in Apple's order: ⌃ ⌥ ⇧ ⌘.

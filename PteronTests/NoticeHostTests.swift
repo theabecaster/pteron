@@ -26,6 +26,21 @@ struct NoticeHostTests {
         #expect(!n.draws(in: sheet))
     }
 
+    /// A question's notice shows only in the window that answers it, whatever sheet another one has up.
+    @Test func aWindowsNoticeShowsInThatWindowOnly() {
+        let app = AppModel(prefs: Prefs(defaults: UserDefaults(suiteName: "PteronTests.\(UUID().uuidString)")!), connect: false)
+        let one = app.front, two = WindowModel(app: app)
+        let n = Notice()
+        n.show("Deploy asks: Branch", in: one)
+        #expect(n.draws(in: nil, of: one) && !n.draws(in: nil, of: two))
+        let others = n.claimHost(in: two)
+        #expect(n.draws(in: nil, of: one) && !n.draws(in: others, of: two))
+        let own = n.claimHost(in: one)
+        #expect(n.draws(in: own, of: one) && !n.draws(in: nil, of: one) && !n.draws(in: others, of: two))
+        n.show("Tab closed.")
+        #expect(n.window == nil && n.draws(in: own, of: one), "any other notice shows as before")
+    }
+
     /// A pushed folder hosts it before the folder it left lets go, and either may go first.
     @Test func theNewestHostDrawsWhateverOrderTheyGoIn() {
         let n = Notice()

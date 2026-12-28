@@ -104,7 +104,7 @@ struct AppShortcutCommands: Commands {
     /// The shortcuts of the server on screen, else the first server's, else the built-in defaults.
     static func list(_ model: AppModel) -> [AppShortcut] {
         let keymap = (model.front.current?.server ?? model.servers.first)?.keymap
-        return AppShortcuts.list(keymap?.bindings ?? KeyDefaults.resolved, panes: keymap?.panes ?? .none)
+        return AppShortcuts.list(keymap?.bindings() ?? KeyDefaults.resolved, panes: keymap?.panes ?? .none)
     }
 
     static func run(_ command: RexCommand, _ model: AppModel) {

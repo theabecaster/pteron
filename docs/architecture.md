@@ -96,6 +96,8 @@ What a window shows is `WindowModel`'s; what the app knows is `AppModel`'s.
   the window holds the window `unowned` or weakly, so neither keeps the other. A closure the root
   gives the window's palette captures the one binding it writes, never the root. Work that waits runs on
   `AppModel` and keeps the window that was in front when it began.
+- What a server has one hook for goes through the app: `Questions` gives each question of an action to
+  one window ([goto.md](goto.md), Questions). `Notice.show(in:)` keeps a notice to one window.
 - Code that needs the `UIWindow` (what covers it, what to present over, which panes are in view)
   asks `WindowModel.uiWindow`, which the root sets (`WindowReader`), not for the key window.
 
@@ -190,6 +192,21 @@ the app shows is still what the server has:
   the proof again, and then nothing is read. No pong is a drop, and the new connection reads.
 - Anything else, a suspension above all, is read at once. Events that came meanwhile may still
   be on their way in when the pong is here, so the pong alone doesn't prove a screen fresh.
+
+## Light and Dark Mode
+
+The theme follows the system's mode (`Prefs.systemScheme`), and the app shows the theme's own mode,
+since a dark theme can be the one chosen for Light Mode. `SystemSchemeReader`, a zero-size view in
+the root, does both: it puts the theme's mode on the window (`overrideUserInterfaceStyle`) and
+reads the system's from the window scene, on every change of the scene's trait and as the scene
+comes to the front.
+
+- **Never `preferredColorScheme` on the root.** SwiftUI puts it on the window scene too. The
+  scene then reports the theme's mode, and no change of the system's reaches the app; `UIScreen`
+  still has the right value, but tells nobody when it changes. Sheets may use it.
+- **A scene in the background is not read.** The system turns it to both modes in turn for the
+  app switcher's pictures.
+- A window of the app's own beside the root's (the lock's cover) sets its mode itself.
 
 ## The snapshot for the widgets
 

@@ -38,7 +38,8 @@ struct KeyChordTests {
     }
 }
 
-/// A key bound for one type of block (`block_type`) belongs to that block's panes, not to every pane.
+/// A key bound for one type of block (`block_type`, from revision 69) belongs to that block's panes, not
+/// to every pane. Below 69 the action's creator says the same.
 @MainActor
 struct BlockTypeBindingTests {
     private let rename = "com.superlogical.fs.rename"
@@ -50,10 +51,49 @@ struct BlockTypeBindingTests {
         return s
     }
 
-    @Test func aKeyForOneBlockTypeStaysWithTheTerminal() {
-        let s = store([["keys": ["n"], "action": rename, "block_type": "com.superlogical.fs"]])
-        #expect(s.bindings.isEmpty)
-        #expect(s.resolve(press: n) == nil)
+    private let browser = "com.superlogical.fs"
+    private let shell = "com.superlogical.terminal"
+
+    private func runs(_ s: KeymapStore, _ press: KeyInput.Press, in creator: String) -> String? {
+        s.resolve(press: press, in: creator)?.0.action
+    }
+
+    @Test func aKeyForOneBlockTypeIsTakenOnlyInItsPanes() {
+        let s = store([["keys": ["n"], "action": rename, "block_type": browser]])
+        #expect(runs(s, n, in: browser) == rename)
+        for other in [shell, "", "com.superlogical.viewer", "com.example.zz"] { #expect(runs(s, n, in: other) == nil, "\(other)") }
+        #expect(s.resolve(press: n) == nil, "with no pane it is no key")
+    }
+
+    /// Rex marks its own terminal's actions too, and spells their keys with `super`: the person's
+    /// Clear Terminal key stays, in shells.
+    @Test func aKeyForShellsStaysInShells() throws {
+        let clear = "com.superlogical.terminal.clear"
+        let s = store([["keys": ["super+k"], "action": clear, "block_type": shell],
+                       ["keys": ["cmd+k"], "action": "session.switch"]])
+        let k = KeyInput.Press(usage: 14, flags: .command, characters: "k", charactersIgnoringModifiers: "k")
+        #expect(runs(s, k, in: shell) == clear)
+        #expect(runs(s, k, in: "") == clear, "a server that names no creator has shells only")
+        #expect(runs(s, k, in: browser) == "session.switch")
+        #expect(KeyLabel.for(action: clear, in: s) == "⌘K")
+        #expect(KeyLabel.for(action: "session.switch", in: s) == nil)
+        #expect(KeyLabel.for(action: "session.switch", in: s, creator: browser) == "⌘K")
+        #expect(!AppShortcuts.list(s.bindings()).contains { $0.command == .goTo(.sessions) }, "the menu leaves a shell its key")
+    }
+
+    /// A server below 69 marks nothing. Its creator list says whose method the action is.
+    @Test func belowTheMarkTheActionsCreatorDecides() {
+        let s = store([["keys": ["n"], "action": rename], ["keys": ["n"], "action": "client.tab.new"], ["keys": ["m"], "action": "ask"]])
+        #expect(runs(s, n, in: shell) == rename, "no list yet: as the server says")
+        let before = s.generation
+        s.know(CreatorCatalog(creators: [CreatorInfo(name: browser), CreatorInfo(name: shell)]))
+        #expect(s.generation > before, "a pane's kept key commands are made again")
+        #expect(runs(s, n, in: shell) == "client.tab.new")
+        #expect(runs(s, n, in: browser) == rename)
+        let m = KeyInput.Press(usage: 16, flags: [], characters: "m", charactersIgnoringModifiers: "m")
+        #expect(runs(s, m, in: shell) == "ask" && runs(s, m, in: browser) == "ask")
+        s.know(CreatorCatalog(creators: [CreatorInfo(name: shell)]))
+        #expect(runs(s, n, in: shell) == rename, "an action of no listed creator stays the server's to judge")
     }
 
     @Test func itDoesNotHideAnotherBindingOnTheSameKey() {

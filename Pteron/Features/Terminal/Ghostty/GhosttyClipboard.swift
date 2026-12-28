@@ -81,6 +81,16 @@ final class GhosttyClipboard: @unchecked Sendable {
         if start { DispatchQueue.main.async { self.flush() } }
     }
 
+    /// Writes text the person asked for (an action of the pane that copies) at once, past the gate:
+    /// the caller has checked that they are still there.
+    @MainActor
+    func write(_ text: String) {
+        lock.lock()
+        let sink = sink
+        lock.unlock()
+        sink(text)
+    }
+
     @MainActor
     private func flush() {
         lock.lock()
