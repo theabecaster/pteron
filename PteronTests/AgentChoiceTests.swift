@@ -17,7 +17,7 @@ struct AgentChoiceTests {
     static let id = "00112233445566ff"
 
     static func permission(_ details: [(String, String)] = [("command", "npm test"), ("folder", "/app")], id: String = AgentChoiceTests.id,
-                           roles: [String] = ["allow", "deny"], _ more: JSONObject = [:]) -> JSONObject {
+                           roles: [String] = ["allow", "deny"], more: JSONObject = [:]) -> JSONObject {
         let decisions = roles.enumerated().map { ["id": "d\($0.offset)", "label": "\($0.element) \($0.offset)", "role": $0.element] as JSONObject }
         return ["id": id, "agent": "codex", "session": "s1", "block": "b1", "kind": "permission", "title": "Run a command?",
                 "details": details.map { ["name": $0.0, "text": $0.1] as JSONObject }, "whole": true, "decisions": decisions,
@@ -35,7 +35,7 @@ struct AgentChoiceTests {
 
     @Test func whatBeaconGivesIsReadAsItIsMeant() throws {
         let requests = try #require(try Self.contract().obj("requests"))
-        func read(_ name: String) throws -> AgentChoice { try #require(AgentChoice(try #require(requests.obj(name))), "\(name)") }
+        func read(_ name: String) throws -> AgentChoice { try #require(requests.obj(name).flatMap(AgentChoice.init), "\(name)") }
         let command = try read("a command")
         #expect(command.whole && command.kind == .permission && command.agent == "claude-code" && command.session == "session:1" && command.block == "block:1")
         #expect(command.details.map(\.name) == [.command, .folder, .reason])
@@ -52,7 +52,15 @@ struct AgentChoiceTests {
         #expect(!cut.whole && cut.only(.allow) == nil && cut.only(.deny)?.id == "d1")
         let questions = try read("questions")
         #expect(questions.kind == .question && questions.whole && questions.questions.map(\.multiple) == [false, true] && questions.questions.allSatisfy(\.other))
-        for name in requests.keys { #expect(AgentChoice(try #require(requests.obj(name))) != nil, "\(name)") }
+        // Every one is read, and a notification may answer exactly those with a `notice`.
+        for name in requests.keys.sorted() {
+            let choice = try read(name), raw = try #require(requests.obj(name))
+            #expect(choice.notice == raw.str("notice") && choice.details.count == raw.arr("details").count, "\(name)")
+            #expect(choice.headline == (raw.obj("summary")?.str("text") ?? raw.str("title")), "\(name)")
+            let verdict = ChoiceNotice(.allow, shown: raw.str("notice") ?? "", read: .choice(choice))
+            #expect((verdict == .sheet(.onlyInPane)) == (raw.str("notice") == nil), "\(name)")
+        }
+        #expect(requests.values.contains { ($0 as? JSONObject)?["notice"] != nil })
         #expect(try Self.contract()["results"] as? [String] == ["sent", "ended", "unsure"])
     }
 
@@ -70,12 +78,13 @@ struct AgentChoiceTests {
         func check(_ made: Data, _ o: JSONObject?) throws {
             let o = try #require(o)
             #expect(String(decoding: made, as: UTF8.self) == o.str("signed"))
-            #expect(key.isValidSignature(try #require(o.str("signature").flatMap { Data(base64Encoded: $0) }), for: made))
+            let signature = try #require(o.str("signature").flatMap { Data(base64Encoded: $0) })
+            #expect(key.isValidSignature(signature, for: made))
         }
         try check(AgentProof.choices(.pane(session: "session:1", block: "block:1"), helper: "relay-1", requester: "app-client-1"), all.obj("choices")?.obj("pane"))
         try check(AgentProof.choices(.ask(Self.id), helper: "relay-1", requester: "app-client-1"), all.obj("choices")?.obj("ask"))
-        let command = try #require(AgentChoice(try #require(all.obj("requests")?.obj("a command"))))
-        let questions = try #require(AgentChoice(try #require(all.obj("requests")?.obj("questions"))))
+        let command = try #require(all.obj("requests")?.obj("a command").flatMap(AgentChoice.init))
+        let questions = try #require(all.obj("requests")?.obj("questions").flatMap(AgentChoice.init))
         let given: [(ChoiceAnswer, AgentChoice)] = [
             (.decision("d0"), command),
             (.answers([.init(question: "q0", options: ["o1"]), .init(question: "q1", options: ["o1", "o0"], text: " é 漢\n")]), questions),
@@ -95,8 +104,8 @@ struct AgentChoiceTests {
         let whole = try #require(AgentChoice(Self.permission(roles: ["allow", "allow_always", "deny"])))
         #expect(whole.whole && whole.decisions.count == 3)
         var odd: [(String, JSONObject)] = [
-            ("said so", Self.permission(roles: ["allow", "allow_always", "deny"], ["whole": false])),
-            ("a new field", Self.permission(["limits": "none"])),
+            ("said so", Self.permission(roles: ["allow", "allow_always", "deny"], more: ["whole": false])),
+            ("a new field", Self.permission(more: ["limits": "none"])),
             ("a hidden character", Self.permission([("command", "rm \u{202E}x")])),
             ("no width", Self.permission([("command", "npm test"), ("folder", "/a\u{200B}pp")])),
             ("an escape", Self.permission([("command", "a\u{1B}[2K")])),
@@ -121,23 +130,23 @@ struct AgentChoiceTests {
     @Test func whatTheAppHasNoNameForIsForThePane() {
         #expect(AgentChoice(Self.permission()) != nil && AgentChoice(Self.question()) != nil)
         let odd: [(String, JSONObject)] = [
-            ("kind", Self.permission(["kind": "plan"])), ("role", Self.permission(roles: ["allow_forever", "deny"])),
+            ("kind", Self.permission(more: ["kind": "plan"])), ("role", Self.permission(roles: ["allow_forever", "deny"])),
             ("detail", Self.permission([("command", "ls"), ("network", "all")])), ("no id", Self.permission(id: "")),
             ("an id of another form", Self.permission(id: "00112233445566FF")), ("nothing to decide", Self.permission(roles: [])),
-            ("whole as a number", Self.permission(["whole": 1])), ("no title", Self.permission(["title": ""])),
-            ("details as text", Self.permission(["details": "ls"])), ("details of text", Self.permission(["details": ["ls"]])),
-            ("both kinds", Self.permission(["questions": Self.question()["questions"]!])),
-            ("no pane", Self.permission(["block": ""])), ("no questions", Self.question(["questions": [JSONObject]()])),
+            ("whole as a number", Self.permission(more: ["whole": 1])), ("no title", Self.permission(more: ["title": ""])),
+            ("details as text", Self.permission(more: ["details": "ls"])), ("details of text", Self.permission(more: ["details": ["ls"]])),
+            ("both kinds", Self.permission(more: ["questions": Self.question()["questions"]!])),
+            ("no pane", Self.permission(more: ["block": ""])), ("no questions", Self.question(["questions": [JSONObject]()])),
             ("too much", Self.permission([("command", String(repeating: "x", count: AgentChoice.limit + 1))])),
-            ("the same id twice", Self.permission(["decisions": [["id": "d0", "label": "Allow", "role": "allow"], ["id": "d0", "label": "Deny", "role": "deny"]] as [JSONObject]])),
-            ("the same words twice", Self.permission(["decisions": [["id": "d0", "label": "Yes", "role": "allow"], ["id": "d1", "label": "Yes", "role": "deny"]] as [JSONObject]])),
+            ("the same id twice", Self.permission(more: ["decisions": [["id": "d0", "label": "Allow", "role": "allow"], ["id": "d0", "label": "Deny", "role": "deny"]] as [JSONObject]])),
+            ("the same words twice", Self.permission(more: ["decisions": [["id": "d0", "label": "Yes", "role": "allow"], ["id": "d1", "label": "Yes", "role": "deny"]] as [JSONObject]])),
         ]
         for (what, o) in odd { #expect(AgentChoice(o) == nil, "\(what)") }
     }
 
     /// Beacon's line, where there is one that holds, and else the title. The rest works either way.
     @Test func theLineIsBeaconsOrTheTitle() throws {
-        func made(_ summary: Any) throws -> AgentChoice { try #require(AgentChoice(Self.permission(["summary": summary]))) }
+        func made(_ summary: Any) throws -> AgentChoice { try #require(AgentChoice(Self.permission(more: ["summary": summary]))) }
         let good = try made(["text": "Run the project's script \"test\" with npm", "findings": [["name": "sends", "text": "Sends data out"]] as [JSONObject]] as JSONObject)
         #expect(good.headline == "Run the project's script \"test\" with npm" && good.findings.map(\.text) == ["Sends data out"] && good.whole)
         #expect(good.only(.allow) != nil, "a note doesn't take the button away")
@@ -155,14 +164,15 @@ struct AgentChoiceTests {
         #expect(AgentChoice.Finding.sheetOnly.count == 6)
         for name in AgentChoice.Finding.sheetOnly {
             let summary: JSONObject = ["text": "Run a command", "findings": [["name": name, "text": "x"]] as [JSONObject]]
-            let choice = try #require(AgentChoice(Self.permission(["summary": summary])))
+            let choice = try #require(AgentChoice(Self.permission(more: ["summary": summary])))
             #expect(choice.only(.allow) == nil && choice.only(.deny) != nil, "\(name)")
             #expect(choice.decisions.contains { $0.role == .allow }, "the sheet has it")
         }
         // Two of a kind: which one the button means can't be told.
         let two = try #require(AgentChoice(Self.permission(roles: ["allow", "allow", "deny", "deny"])))
         #expect(two.only(.allow) == nil && two.only(.deny) == nil)
-        #expect(try #require(AgentChoice(Self.question())).only(.deny) == nil)
+        let question = try #require(AgentChoice(Self.question()))
+        #expect(question.only(.deny) == nil)
     }
 
     // MARK: What is asked for and what comes
@@ -177,7 +187,7 @@ struct AgentChoiceTests {
         #expect(read([Self.permission()], .pane(session: "s1", block: "b2")) == .onlyInPane)
         #expect(read([], pane) == .none && read([], .ask(Self.id)) == .none)
         // The oldest is what the agent waits with: the next is no way past it.
-        #expect(read([Self.permission(["kind": "plan"]), Self.permission()], pane) == .onlyInPane)
+        #expect(read([Self.permission(more: ["kind": "plan"]), Self.permission()], pane) == .onlyInPane)
         #expect(ChoiceRead(.success([:]), for: pane) == .onlyInPane && ChoiceRead(nil, for: pane) == .unreached)
         for (code, end) in [("not_allowed", ChoiceRead.notAllowed), ("not_registered", .onlyInPane), ("not_available", .onlyInPane),
                             ("not_supported", .onlyInPane), ("busy", .unreached), ("timeout", .unreached), ("", .unreached)] {

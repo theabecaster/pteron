@@ -464,7 +464,7 @@ struct LastAnswerTests {
         look.allow()
         await look.work?.value
         #expect(look.phase == .permission(problem: AccessCopy.notAllowed("desk")))
-        w.outcome = .allowed
+        w.outcome = .allowed(note: nil)
         look.allow()
         await look.work?.value
         #expect(look.phase == .allowed(note: nil) && w.asked.isEmpty)
