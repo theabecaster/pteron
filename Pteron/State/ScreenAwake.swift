@@ -169,11 +169,8 @@ final class ScreenAwake {
 /// runs it.
 struct AwakeWatcher: View {
     @Environment(AppModel.self) private var model
-    @Environment(WindowModel.self) private var appWindow
     @Environment(\.scenePhase) private var phase
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
-    /// The sidebar's drawer lies over the tab.
-    let drawer: Bool
 
     private struct Key: Equatable {
         var phase: ScenePhase
@@ -200,7 +197,7 @@ struct AwakeWatcher: View {
     static func phase(_ phase: ScenePhase, hidden: Bool) -> ScenePhase { hidden && phase == .active ? .inactive : phase }
 
     var body: some View {
-        let key = Key(phase: Self.phase(phase, hidden: model.lock.hides), lowPower: lowPower, working: !drawer && Self.working(appWindow))
+        let key = Key(phase: Self.phase(phase, hidden: model.lock.hides), lowPower: lowPower, working: model.windows.contains { $0.onScreen && !$0.drawerUp && Self.working($0) })
         Color.clear
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)

@@ -278,7 +278,7 @@ private struct TentDriver: View {
             .onDisappear {
                 panes.onKeyPress = nil
                 // The screen may sleep again, whatever happens to this view.
-                model.awake.want(.board, false)
+                model.board(in: appWindow, keepsAwake: false)
             }
             #if DEBUG
             .task {
@@ -325,7 +325,7 @@ private struct TentDriver: View {
     /// The screen stays awake while the board shows, except in Low Power Mode, when the app
     /// isn't active or when it is locked.
     private func updateAwake() {
-        model.awake.want(.board, BoardAwake.keepsAwake(shown: tent.presence.shown, lowPower: lowPower, active: phase == .active && !model.lock.hides))
+        model.board(in: appWindow, keepsAwake: BoardAwake.keepsAwake(shown: tent.presence.shown, lowPower: lowPower, active: phase == .active && !model.lock.hides))
     }
 }
 

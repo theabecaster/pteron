@@ -73,6 +73,24 @@ struct LaunchTab {
         return anyTab().map(Pick.show) ?? .none
     }
 
+    /// The tab a window made after the app's first shows: its own last one (`last`), else the one viewed
+    /// last that is still there. `machines` come without the tabs other windows show. A machine that
+    /// hasn't answered yet is waited for, so a tab shown isn't swapped for another.
+    func leftover(recent: [Selection]) -> Pick {
+        for sel in [last].compactMap({ $0 }) + recent {
+            guard let here = machines.first(where: { $0.id == sel.serverID }) else { continue }
+            switch here.state {
+            case .waiting: return .wait
+            case .down: continue
+            case .synced:
+                if let s = here.sessions.first(where: { $0.windows.contains(sel.windowID) }) {
+                    return .show(Selection(serverID: here.id, sessionID: s.id, windowID: sel.windowID))
+                }
+            }
+        }
+        return .none
+    }
+
     /// Rules 1 to 3, on the machine viewed last.
     private func restore(_ last: Selection, on m: Machine) -> Selection? {
         if let s = m.sessions.first(where: { $0.id == last.sessionID }), let top = s.windows.first {

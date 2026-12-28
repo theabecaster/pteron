@@ -195,7 +195,7 @@ struct PairingProblem: Equatable {
         guard !onTailnet, PairingCode.tailnet(of: url) != nil else { return false }
         switch problem.kind {
         case .offPrivateNetwork, .hostNotFound, .notAnswering, .unknown, .tunnelDown: return true
-        case .noInternet, .notAllowed, .insecure, .updateServer, .updateApp, .badAddress,
+        case .noInternet, .localNetworkOff, .notAllowed, .insecure, .updateServer, .updateApp, .badAddress,
              .signInRefused, .signInCut, .identityUnknown, .identityChanged, .sshTooOld,
              .rexClosed, .rexStopped, .forwardingRefused, .rexNotRunning: return false
         }
@@ -241,7 +241,7 @@ struct PairingProblem: Equatable {
                                   message: "The secure connection to that computer failed, so \(Brand.appName) stopped there.",
                                   detail: problem.detail, actions: [.tryAgain])
         case .signInRefused, .signInCut, .identityUnknown, .identityChanged, .sshTooOld,
-             .rexClosed, .rexStopped, .forwardingRefused, .rexNotRunning:
+             .rexClosed, .rexStopped, .forwardingRefused, .rexNotRunning, .localNetworkOff:
             return ssh(problem, name: "that computer", url: "")
         // A check of one address never finds `tunnelDown`.
         case .badAddress, .unknown, .tunnelDown:
@@ -252,9 +252,18 @@ struct PairingProblem: Equatable {
     }
 
     /// A computer at an SSH address (Connect with SSH). It is never added without an answer: the
-    /// sign-in is part of adding it.
-    static func ssh(_ problem: ConnectionProblem, name: String, url: String) -> PairingProblem {
+    /// sign-in is part of adding it. `typed`: the name in the address the person typed a moment ago.
+    static func ssh(_ problem: ConnectionProblem, name: String, url: String, typed: String? = nil) -> PairingProblem {
         switch problem.kind {
+        case .hostNotFound where typed != nil:
+            // Nobody can tell a name that doesn't exist from a computer that is off. A `.local` name
+            // is asked for on the local network, and iOS doesn't always say when it didn't allow that.
+            let local = typed!.hasSuffix(".local")
+                ? " Also check that \(Brand.appName) is on in Settings → Privacy & Security → Local Network." : ""
+            return PairingProblem(symbol: "network.slash", title: "Can't find \(typed!)",
+                                  message: "Nothing answered at that name. Try the computer's IP address instead, or check that it's awake "
+                                      + "and on the same network or VPN as this \(DeviceWord.current).\(local)",
+                                  actions: [.tryAgain])
         case .noInternet, .unknown:
             var plain = of(problem, foreignTailnet: false)
             plain.actions = [.tryAgain]

@@ -120,11 +120,13 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                 self.stream.whenCurrent(body)
             }
             files?.bracketedPaste = { [weak self] in self?.term.core.input.modes.bracketedPaste ?? false }
-            files?.keyboard = (capture: { [weak self] in self.map(KeyboardRecord.capture) ?? .none },
-                               retake: { [weak self] record in self?.retakeKeyboard(record) })
+            files?.lendKeyboard = { [weak self] in self?.lendKeyboard() ?? {} }
             files?.drafts.slot = { [weak self] in self?.composeSlot }
             files?.drafts.onChange = { [weak self] in self?.showDraft() }
-            keyBar.attachMenu = { [weak self] in self?.files?.menu() ?? UIMenu() }
+            keyBar.attachMenu = { [weak self] in
+                self?.used()
+                return self?.files?.menu() ?? UIMenu()
+            }
             refreshFiles()
         }
     }
@@ -160,7 +162,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private var atPane: Bool {
         let closing = Date().timeIntervalSince(pickedAt) < Self.menuCloses
         return window != nil && isActive && appActive && !leftScreen && !isParked && !covered && !locked && !underGuide
-            && !underCover && !underPalette && (!dimmed || closing) && !KeyboardFocusPolicy.sheetUp(in: window)
+            && !underCover && !underPalette && !otherWindowInUse && (!dimmed || closing) && !KeyboardFocusPolicy.sheetUp(in: window)
     }
 
     /// Sharing this pane's output: Share… in the edit menu and Share ▸ in the pane menu. Nil
@@ -388,6 +390,12 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private var uncoverRelayout: DispatchWorkItem?
     /// The window that shows the pane, or showed it last (`WindowPanes.take`). Nil outside the app's layout.
     weak var windowPanes: WindowPanes?
+    /// The pane's window is off the screen while another window of the app is on it. The app stays in
+    /// the foreground, so its own notifications don't come (`setWindowAway`).
+    private(set) var windowAway = false
+    /// Another window of the app is the one in use: this pane is not the front one, and takes no
+    /// keyboard by itself.
+    private(set) var otherWindowInUse = false
     /// Called for every hardware key press that reaches the pane. Read from the window: a view of it
     /// owns this one, and a pane kept off screen must not keep it.
     var onKeyPress: (() -> Void)? { windowPanes?.onKeyPress }
@@ -560,6 +568,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         keyBar.terminal = term
         keyBar.onPaste = { [weak self] in self?.pasteFromClipboard() }
         term.pasteHook = { [weak self] in self?.pasteFromClipboard() }
+        keyBar.onKey = { [weak self] in self?.used() }
         keyBar.onHideKeyboard = { [weak self] in self?.hideKeyboard() }
         keyBar.onShortcut = { [weak self] press, isRepeat in self?.keyBarShortcut(press, isRepeat: isRepeat) ?? false }
         term.inputAccessoryView = keyBar
@@ -1275,9 +1284,10 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             term.scrollToPrompt(next: true)
         case .server(let name, let args):
             let run = following(onServerRun?(name, keymap?.title(forAction: name) ?? name))
+            let place = PanePlace(self)
             stream.perform(action: name, args: args, first: beforeServerRun, left: run.left, ended: run.ended) { [weak self] queued in
                 // A configuration-file action may ask this client to perform its own actions.
-                self?.performQueued(queued)
+                if place.holds { self?.performQueued(queued) }
             }
         case .forwardKey:
             if let press { stream.forward(key: KeyInput.clientKeyEvent(press)) }
@@ -1340,9 +1350,9 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                         run: ServerRun, skipped: @escaping @MainActor (Int) -> Void) {
         used()
         picked()
-        let run = following(run)
+        let run = following(run), place = PanePlace(self)
         stream.perform(action: name, args: args, origin: .palette, title: title, first: beforeServerRun, left: run.left, ended: run.ended) { [weak self] queued in
-            skipped(self?.performQueued(queued) ?? 0)
+            skipped(place.holds ? self?.performQueued(queued) ?? 0 : 0)
         }
     }
 
@@ -1365,6 +1375,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         KeyboardFocusPolicy.Situation(
             paneActive: isActive, inWindow: window != nil,
             appActive: appInFront(),
+            otherWindowInUse: otherWindowInUse,
             holdsKeyboard: term.isFirstResponder || findFieldHoldingKeyboard != nil || composeHoldsKeyboard,
             hardwareKeyboard: hardwareKeyboard(),
             hadKeyboard: hadKeyboard, userHidKeyboard: userHidKeyboard,
@@ -1375,22 +1386,23 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// The terminal has the keyboard and shows it (the system keyboard or the key bar).
     var keyboardUp: Bool { term.isFirstResponder && !keyboardQuiet }
 
-    /// The pane the user is working in: active, on screen, in the app in front, with nothing
-    /// lying over it (`PaneFront`). The program's focus and its right to write the pasteboard
+    /// The pane the user is working in: active, on screen, in the app in front and its
+    /// window in use, with nothing lying over it (`PaneFront`). The program's focus and its right to write the pasteboard
     /// both follow it.
     var isFrontPane: Bool { window != nil && hasProgramFocus }
 
     /// The same for the program's focus, with one difference: a pane out of its window for a
     /// moment (a fold) is still on screen to its program (`leftScreen`).
-    var hasProgramFocus: Bool { isFront(active: isActive, appActive: appActive) }
+    var hasProgramFocus: Bool { isFront(active: isActive, appActive: appActive, otherWindowInUse: otherWindowInUse) }
 
     /// On screen with nothing lying over it, by the same rule: the active pane or another of its
     /// splits, whether or not the app is in front.
-    var inView: Bool { isFront(active: true, appActive: true) }
+    var inView: Bool { !windowAway && isFront(active: true, appActive: true, otherWindowInUse: false) }
 
-    private func isFront(active: Bool, appActive: Bool) -> Bool {
+    private func isFront(active: Bool, appActive: Bool, otherWindowInUse: Bool) -> Bool {
         PaneFront(active: active, onScreen: !leftScreen && !isParked, appActive: appActive,
-                  underBoard: covered, underSheet: dimmed || underGuide || underCover || locked, underPalette: underPalette).isFront
+                  underBoard: covered, underSheet: dimmed || underGuide || underCover || locked, underPalette: underPalette,
+                  otherWindowInUse: otherWindowInUse).isFront
     }
 
     /// Tells the engine whether this is the front pane now; a program that asked for focus
@@ -1424,8 +1436,37 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         refreshProgramFocus()
     }
 
-    @objc private func appBecameActive() { appActiveChanged(true) }
+    @objc private func appBecameActive() { if !windowAway { appActiveChanged(true) } }
     @objc private func appLeftFront() { appActiveChanged(false) }
+
+    /// Another window of the app became the one in use, or this pane's own did.
+    ///
+    /// Each window has a first responder of its own, and iOS shows the key bar of each. A pane that has
+    /// the keyboard keeps it, and its bar, as on the Mac: the bar takes rows, so letting go would resize
+    /// the pane on the computer at every switch. What was to come back meanwhile comes now.
+    func setOtherWindowInUse(_ on: Bool) {
+        guard on != otherWindowInUse else { return }
+        otherWindowInUse = on
+        refreshProgramFocus()
+        if on {
+            stopKeyRepeats()
+        } else {
+            coverMoved(covered: coveredForKeyboard)
+            reclaimKeyboard()
+        }
+    }
+
+    /// The keyboard is handed back (`retakeKeyboard`) while another window is in use: noted, for when
+    /// this one is again. True when it was; with nobody to give it to there is nothing to wait for.
+    func waitsForWindow(with record: KeyboardRecord) -> Bool {
+        guard otherWindowInUse else { return false }
+        switch record {
+        case .none: return false
+        case .shown, .quiet: if !term.isFirstResponder { resignedUnderCover = true }
+        case .ownFindField(let accessory): finder?.fieldHadKeyboard = accessory ? .accessory : .overlay
+        }
+        return true
+    }
 
     /// The app came to the front, or is leaving it.
     func appActiveChanged(_ active: Bool) {
@@ -1462,7 +1503,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             guard let self else { return }
             // The palette showed this pane with the keyboard up: it takes it, as it was.
             if self.isActive, self.window != nil, !self.term.isFirstResponder, !self.covered, !self.locked, !self.underGuide, !self.drawerTookKeyboard,
-               !KeyboardFocusPolicy.sheetUp(in: self.window), let quiet = self.takeOwedKeyboard?(asked) {
+               !self.otherWindowInUse, !KeyboardFocusPolicy.sheetUp(in: self.window), let quiet = self.takeOwedKeyboard?(asked) {
                 self.setKeyboardQuiet(quiet)
                 _ = self.term.becomeFirstResponder()
                 return
@@ -1472,7 +1513,18 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             if let hadSince, hadSince == self.movedWithKeyboardAt { situation.hadKeyboard = true }
             if self.keyboardWaitsForApp { situation.hadKeyboard = true }
             guard KeyboardFocusPolicy.takesKeyboard(situation) else {
-                if !situation.appActive {
+                if situation.otherWindowInUse {
+                    // Only the other window stands in the way, whatever has the keyboard there: later,
+                    // then. The second of `hadKeyboard` would be over.
+                    situation.otherWindowInUse = false
+                    situation.appActive = true
+                    situation.holder = .nobody
+                    if situation.hadKeyboard, KeyboardFocusPolicy.takesKeyboard(situation) {
+                        self.keyboardWaitsForApp = false
+                        self.resignedUnderCover = true
+                        if afterMove { self.findWaitsAfterMove() }
+                    }
+                } else if !situation.appActive {
                     // Only the app not being in front stands in the way: later, then.
                     situation.appActive = true
                     if situation.hadKeyboard, KeyboardFocusPolicy.takesKeyboard(situation) { self.keyboardWaitsForApp = true }
@@ -1586,7 +1638,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             dimmed = covered
             refreshProgramFocus()
         }
-        coverMoved(covered: covered || locked || underGuide || drawerTookKeyboard)
+        coverMoved(covered: coveredForKeyboard)
     }
 
     /// The setup guide came over the app, or went. It is no sheet, so UIKit dims nothing under
@@ -1597,9 +1649,18 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         refreshProgramFocus()
         // The sheet went first and the keyboard is on its way back: it waits for the guide too.
         if up, hadKeyboard { resignedUnderCover = true }
-        coverMoved(covered: dimmed || locked || up || drawerTookKeyboard)
-        // A hardware keyboard may have come while the guide was up: the policy looks again.
-        if !up { reclaimKeyboard() }
+        if up {
+            // SwiftUI says so while it updates its views. Letting go of the keyboard lays the window out
+            // at once, which in the middle of that update never ends: a turn later, then.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.underGuide else { return }
+                self.coverMoved(covered: true)
+            }
+        } else {
+            coverMoved(covered: coveredForKeyboard)
+            // A hardware keyboard may have come while the guide was up: the policy looks again.
+            reclaimKeyboard()
+        }
     }
 
     /// The app was locked, or opened again (`TerminalHostPool.setLocked`). Locked, the pane gives
@@ -1611,7 +1672,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         refreshProgramFocus()
         // The keyboard is on its way back from a sheet: it waits for the lock too.
         if on, hadKeyboard { resignedUnderCover = true }
-        coverMoved(covered: dimmed || on || underGuide || drawerTookKeyboard)
+        coverMoved(covered: coveredForKeyboard)
         // Only now: Compose's field hands its keyboard to the terminal first, which must take it.
         if on { term.locked = true } else { reclaimKeyboard() }
     }
@@ -1635,7 +1696,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                 keyboardWaitsForApp = false
                 finder?.fieldHadKeyboard = nil
             }
-            coverMoved(covered: dimmed || locked || underGuide)
+            coverMoved(covered: coveredForKeyboard)
         }
     }
 
@@ -1646,7 +1707,11 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             || holder?.textInputMode?.primaryLanguage == "dictation"
     }
 
-    /// Gives the keyboard up under a cover, and takes it back when the last one is gone.
+    /// Something lies over the pane that the keyboard goes away for.
+    private var coveredForKeyboard: Bool { dimmed || locked || underGuide || drawerTookKeyboard }
+
+    /// Gives the keyboard up under a cover, and takes it back when the last one is gone: once its window
+    /// is the one in use (`setOtherWindowInUse`).
     private func coverMoved(covered: Bool) {
         if covered {
             stopKeyRepeats()
@@ -1665,6 +1730,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             guard term.isFirstResponder else { return }
             resignedUnderCover = true
             _ = term.resignFirstResponder()
+        } else if otherWindowInUse {
+            return
         } else if findRetakesAfterCover() {
             resignedUnderCover = false
         } else if resignedUnderCover {
@@ -1785,8 +1852,29 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     // MARK: App state
 
+    /// The pane's window left the screen, or came back, with the app in the foreground because of
+    /// another window: for this pane that is the app leaving and returning.
+    func setWindowAway(_ on: Bool) {
+        guard on != windowAway else { return }
+        if on {
+            if backgroundedAt == nil { didBackground() }
+            windowAway = true
+            term.windowAway = true
+        } else {
+            windowAway = false
+            term.windowAway = false
+            willForeground()
+            if appInFront() { appActiveChanged(true) }
+        }
+    }
+
+    /// The app, or the pane's window, is in the background: no layout claims a size.
+    var isAway: Bool { backgroundedAt != nil }
+
     /// Hand fitted panes back to the Mac while the app is in the background.
     @objc private func didBackground() {
+        // It left with its window.
+        guard !windowAway else { return }
         backgroundedAt = CACurrentMediaTime()
         quietUntil = .infinity
         // Said when the app left the front; again here for a background that came without it.
@@ -1805,6 +1893,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     }
 
     @objc private func willForeground() {
+        // Its window comes back on its own.
+        guard !windowAway else { return }
         // The socket may have died while the app was suspended. The stream checks it and, if it
         // has, resumes where it stopped (no new snapshot), so the screen on show stays until then.
         if backgroundedAt != nil, started, window != nil {

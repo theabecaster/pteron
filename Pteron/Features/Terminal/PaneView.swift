@@ -54,13 +54,6 @@ struct PaneHostView: UIViewRepresentable {
     @Environment(\.handleStrips) private var handleStrips
     @Environment(\.tabCovered) private var tabCovered
 
-    /// App-level commands from this pane (hardware keyboard shortcuts, two-finger tap). A pane off
-    /// screen keeps it, for a late answer that asks for one: it holds no view, and the window weakly.
-    private var commandHandler: ((RexCommand) -> Void)? {
-        guard let appWindow else { return nil }
-        return { [weak appWindow] in appWindow?.perform($0) }
-    }
-
     func makeUIView(context: Context) -> Container {
         let key = TerminalHostPool.Key(server: server.id, session: sessionID, block: blockID)
         // A fold or unfold rebuilt the layout: take over the pane's live host instead of starting over.
@@ -68,7 +61,8 @@ struct PaneHostView: UIViewRepresentable {
             let c = Container(host, key: key, pool: pool, windowPanes: windowPanes)
             connect(c)
             pool.attach(c)
-            apply(host)
+            // A root that may not have the pane changes nothing about it either.
+            if c.mayTake { apply(host) }
             return c
         }
         let p = prefs
@@ -136,9 +130,11 @@ struct PaneHostView: UIViewRepresentable {
         if let model { host.messages = PaneMessages(model: model, server: server, sessionID: sessionID, blockID: blockID) }
         // A file viewer or a plugin's pane has no program to send a file to: no attach key, no drops.
         if block?.isShell != false { host.files = PaneFiles(server: server, sessionID: sessionID, blockID: blockID) }
+        // The window that shows the pane, which may be another than the one it was made in.
+        let place: @MainActor () -> WindowModel? = { [weak host, weak appWindow] in host?.windowPanes?.appWindow ?? appWindow }
         if block?.isShell == false {
-            host.blockActions = PaneBlockActions(server: server, sessionID: sessionID, blockID: blockID) { [weak appWindow, id = server.id, sessionID, blockID] a in
-                appWindow?.palette.runServer(id, name: a.name, args: nil, title: a.title,
+            host.blockActions = PaneBlockActions(server: server, sessionID: sessionID, blockID: blockID) { [id = server.id, sessionID, blockID] a in
+                place()?.palette.runServer(id, name: a.name, args: nil, title: a.title,
                                              target: GoToTarget(serverID: id, sessionID: sessionID, windowID: "", blockID: blockID))
             }
         }
@@ -161,17 +157,24 @@ struct PaneHostView: UIViewRepresentable {
             guard let model, let server else { return nil }
             return model.ports.markup(server, block: blockID)
         }
-        host.onUse = { [weak model] in model?.awake.acted() }
+        host.onUse = { [weak model] in
+            model?.awake.acted()
+            // The key bar and the software keyboard are no touch in the window.
+            place()?.used()
+        }
         host.onInView = { [weak model, id = server.id, blockID] on in
             model?.awake.pane(.init(server: id, block: blockID), inView: on)
         }
-        if let center = appWindow?.palette {
-            host.onServerRun = { [weak center, weak server, blockID] name, title in
-                guard let center, let server else { return nil }
+        if appWindow != nil {
+            // App-level commands from this pane (hardware keyboard shortcuts, two-finger tap). A pane off
+            // screen keeps it, for a late answer that asks for one: it holds no view, and the window weakly.
+            host.onCommand = { place()?.perform($0) }
+            host.onServerRun = { [weak server, blockID] name, title in
+                guard let center = place()?.palette, let server else { return nil }
                 return center.keyRun(server, block: blockID, action: name, title: title)
             }
-            host.beforeServerRun = { [weak center, weak server] in
-                if let center, let server { await center.clearTheWay(server) }
+            host.beforeServerRun = { [weak server] in
+                if let center = place()?.palette, let server { await center.clearTheWay(server) }
             }
         }
         apply(host)
@@ -188,14 +191,15 @@ struct PaneHostView: UIViewRepresentable {
 
     func updateUIView(_ c: Container, context: Context) {
         connect(c)
-        // A newer PaneView shows this host now; this one is on its way out.
-        guard c.owns else { return }
+        // A newer PaneView shows this host now, or a newer root; this one is on its way out.
+        guard c.owns, !c.retired else { return }
         apply(c.host)
     }
 
     private func connect(_ c: Container) {
         c.onFocus = onFocus
         c.onSwipe = onSwipe
+        c.applyLate = { apply($0) }
         c.giveCallbacks()
     }
 
@@ -209,7 +213,6 @@ struct PaneHostView: UIViewRepresentable {
         host.setSizing(p.sizing)
         host.setRestSize(restSize)
         host.setSheetCover(sheetCover)
-        host.onCommand = commandHandler
         // Under the palette no pane is the front pane (`PaneFront`). Set before `isActive`
         // and told after it, so a palette that closes onto another pane is one change.
         host.underPalette = appWindow?.goTo != nil
@@ -242,12 +245,15 @@ struct PaneHostView: UIViewRepresentable {
         var key: TerminalHostPool.Key
         weak var pool: TerminalHostPool?
         /// The window this container is made for: the host becomes that window's with it.
-        private weak var windowPanes: WindowPanes?
+        private(set) weak var windowPanes: WindowPanes?
         /// What the view does on a tap and a swipe. They hold the view, and with it the app, which
         /// owns the pool: the host has them only from here, and gives them up once it has settled
         /// off screen (`TerminalHost.settledOffScreen`).
         var onFocus: (() -> Void)?
         var onSwipe: ((Int) -> Void)?
+        /// Tells the host what the view wants of it, for a container that could take it only later.
+        var applyLate: ((TerminalHost) -> Void)?
+        private var waited = false
 
         init(_ host: TerminalHost, key: TerminalHostPool.Key, pool: TerminalHostPool?, windowPanes: WindowPanes? = nil) {
             self.host = host
@@ -262,6 +268,13 @@ struct PaneHostView: UIViewRepresentable {
         /// This container shows the host now.
         var owns: Bool { host.superview === self }
 
+        /// Whether its root may have the pane now (`WindowPanes.mayTake`).
+        var mayTake: Bool { windowPanes?.mayTake(inWindow: window != nil) ?? true }
+        var retired: Bool { windowPanes?.retired ?? false }
+
+        /// It asked for the pane while its root might not have it.
+        func waits() { waited = true }
+
         func adopt() {
             guard !owns else { return }
             // UIKit takes the keyboard from a view it moves; the host takes it back where it lands.
@@ -270,6 +283,10 @@ struct PaneHostView: UIViewRepresentable {
             host.frame = bounds
             addSubview(host)
             giveCallbacks()
+            if waited {
+                waited = false
+                applyLate?(host)
+            }
         }
 
         /// Also when this container comes back into a window with the host still in it, as after a
@@ -432,7 +449,9 @@ final class TerminalHostPool {
             // Its callbacks name its key: added again under the new one. The vertical bar's Hide
             // Keyboard goes to the new key too.
             host.windowPanes?.hideKeyboard.set(old, shown: false)
+            let shown = unshown.remove(old) == nil
             add(host, for: new)
+            if shown { unshown.remove(new) }
             if host.barHidesKeyboard { host.windowPanes?.hideKeyboard.set(new, shown: true) }
             host.moved(to: to)
         }
@@ -444,7 +463,7 @@ final class TerminalHostPool {
         guard let host = hosts[key] else { return }
         // Its computer was removed or its session closed before it settled: there is nothing to come
         // back to. Which computer is selected doesn't count here: going back at once finds the pane.
-        if let known, ParkPolicy.isStale(server: key.server, session: key.session, selected: nil,
+        if let known, ParkPolicy.isStale(server: key.server, session: key.session, selected: [],
                                          servers: known.servers, sessions: known.sessions) { return host.evict() }
         guard warmLimit > 0 else { return host.park() }
         warm.removeAll { $0 == key }
@@ -466,9 +485,9 @@ final class TerminalHostPool {
         }
     }
 
-    /// What the app shows changed: parked panes of a server the user left, of a server that is
+    /// What the app shows changed: parked panes of a server the user left in every window, of a server that is
     /// gone, and of a session that closed are let go (`ParkPolicy.isStale`).
-    func keep(selected: UUID?, servers: Set<UUID>, sessions: [UUID: Set<String>]) {
+    func keep(selected: Set<UUID>, servers: Set<UUID>, sessions: [UUID: Set<String>]) {
         known = (servers, sessions)
         evictParked { key in
             ParkPolicy.isStale(server: key.server, session: key.session, selected: selected, servers: servers, sessions: sessions)
@@ -523,6 +542,7 @@ final class TerminalHostPool {
     }
 
     func add(_ host: TerminalHost, for key: Key) {
+        if hosts[key] !== host, host.superview == nil { unshown.insert(key) }
         hosts[key] = host
         hostsChanged &+= 1
         host.setLocked(locked)
@@ -557,6 +577,7 @@ final class TerminalHostPool {
             self.hosts[key] = nil
             self.hostsChanged &+= 1
             self.containers[key] = nil
+            self.unshown.remove(key)
             host.windowPanes?.drop(host, key: key)
             self.parked.removeAll { $0 == key }
             self.warm.removeAll { $0 == key }
@@ -566,18 +587,30 @@ final class TerminalHostPool {
     @ObservationIgnored private var showing: Set<Key> = []
     @ObservationIgnored private var showAgain: Set<Key> = []
 
+    /// The panes no container has shown yet: made for a root that may not have them now.
+    @ObservationIgnored private var unshown: Set<Key> = []
+
     /// A new container for the pane.
     func attach(_ c: PaneHostView.Container) {
         containers[c.key, default: []].removeAll { $0.c == nil || $0.c === c }
         containers[c.key, default: []].append(Weak(c))
+        if !c.mayTake { c.waits() }
         show(c.key)
+    }
+
+    /// The window of `panes` is back on screen: what its tab got meanwhile shows.
+    func show(panesOf panes: WindowPanes) {
+        for (key, boxes) in containers where boxes.contains(where: { $0.c?.windowPanes === panes }) { show(key) }
     }
 
     /// A container went away. If it showed the host, the host goes back to one that is left.
     func detach(_ c: PaneHostView.Container) {
         containers[c.key]?.removeAll { $0.c == nil || $0.c === c }
-        guard c.owns else { return }
-        if Self.target(live(c.key)) != nil {
+        guard c.owns else {
+            if unshown.contains(c.key), live(c.key).isEmpty { hosts[c.key]?.evict() }
+            return
+        }
+        if Self.target(live(c.key).filter(\.mayTake)) != nil {
             show(c.key)
         } else {
             c.host.scheduleStop()
@@ -589,7 +622,8 @@ final class TerminalHostPool {
     /// The container that shows the host: the newest one in a window, else the newest. SwiftUI
     /// builds containers it never puts on screen (to measure a transition, or for a layout it then
     /// drops) and doesn't always tear them down; one of those must not take the host from the
-    /// container on screen, or the pane goes blank and loses the keyboard.
+    /// container on screen, or the pane goes blank and loses the keyboard. Only containers whose
+    /// root may have a pane are asked (`WindowPanes.mayTake`).
     static func target<C: UIView>(_ containers: [C]) -> C? {
         containers.last { $0.window != nil } ?? containers.last
     }
@@ -603,7 +637,10 @@ final class TerminalHostPool {
         defer { showing.remove(key) }
         repeat {
             showAgain.remove(key)
-            Self.target(live(key))?.adopt()
+            if let c = Self.target(live(key).filter(\.mayTake)) {
+                unshown.remove(key)
+                c.adopt()
+            }
         } while showAgain.contains(key)
     }
 }
@@ -613,10 +650,10 @@ final class TerminalHostPool {
 /// server and the session lists, so nothing else re-renders for it.
 struct ParkWatcher: View {
     @Environment(AppModel.self) private var model
-    @Environment(WindowModel.self) private var appWindow
 
     private struct Facts: Equatable {
-        var selected: UUID?
+        /// The computers the app's windows have selected.
+        var selected: Set<UUID>
         var servers: Set<UUID>
         /// The sessions of each server that is online.
         var sessions: [UUID: Set<String>]
@@ -626,7 +663,7 @@ struct ParkWatcher: View {
     }
 
     var body: some View {
-        let facts = Facts(selected: appWindow.selection?.serverID, servers: Set(model.servers.map(\.id)),
+        let facts = Facts(selected: Set(model.windows.compactMap { $0.selection?.serverID }), servers: Set(model.servers.map(\.id)),
                           sessions: Dictionary(model.servers.filter { $0.phase == .online }.map { ($0.id, Set($0.sessions.map(\.id))) },
                                                uniquingKeysWith: { a, _ in a }),
                           synced: Set(model.servers.filter(\.synced).map(\.id)))

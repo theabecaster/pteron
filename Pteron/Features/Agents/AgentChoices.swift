@@ -5,8 +5,8 @@ import SwiftUI
 /// it, and takes it away when the app locks. Owned by `WindowModel`.
 @MainActor
 final class AgentChoices {
-    private unowned let appWindow: WindowModel
-    private var app: AppModel { appWindow.app }
+    private weak var appWindow: WindowModel?
+    private var app: AppModel? { appWindow?.app }
     private weak var sheet: UIViewController?
     private(set) weak var shown: ChoiceLook?
     /// What to show once the sheet that is up has gone.
@@ -31,7 +31,7 @@ final class AgentChoices {
         coming?.cancel()
         coming = Task { [weak self, weak server] in
             let end = ContinuousClock.now + .seconds(Self.comes)
-            while let self, self.appWindow.waits(tab) || self.isLeaving {
+            while let self, self.appWindow?.waits(tab) == true || self.isLeaving {
                 guard ContinuousClock.now < end else { return }
                 try? await Task.sleep(for: .milliseconds(30))
                 if Task.isCancelled { return }
@@ -42,7 +42,7 @@ final class AgentChoices {
     }
 
     /// A sheet is on its way off the screen: nothing can be presented yet.
-    private var isLeaving: Bool { appWindow.uiWindow?.rootViewController?.presentedViewController?.isBeingDismissed == true }
+    private var isLeaving: Bool { appWindow?.uiWindow?.rootViewController?.presentedViewController?.isBeingDismissed == true }
 
     private func open(_ server: ServerConnection, _ query: ChoiceQuery, session: String, block: String, host: TerminalHost? = nil,
                       over tab: OpenRequest? = nil) {
@@ -76,7 +76,7 @@ final class AgentChoices {
 
     func present(_ server: ServerConnection, _ query: ChoiceQuery, session: String, block: String, _ parts: ChoiceLook.Parts,
                  agent known: String? = nil, host: TerminalHost? = nil, over asked: OpenRequest? = nil) {
-        guard !app.lock.hides, asked.map(appWindow.shows) ?? true else { return }
+        guard let model = app, let appWindow, !model.lock.hides, asked.map(appWindow.shows) ?? true else { return }
         if let sheet {
             // The same one stays. Another never takes its place on the sheet: that goes, and a new one comes.
             guard shown?.query != query else { return }
@@ -101,7 +101,7 @@ final class AgentChoices {
             then = { Notice.shared.show(ChoiceCopy.sent, style: .neutral) }
             close()
         }
-        look.onLate = { [weak model = self.app, computer = look.computer] end in
+        look.onLate = { [weak model, computer = look.computer] end in
             model?.lock.whenOpen(.outcome) { Self.say(end, computer) }
         }
         let showPane = { [weak appWindow, weak server] in
@@ -118,7 +118,7 @@ final class AgentChoices {
         sheet.sheetPresentationController?.detents = [.large()]
         sheet.onGone = { [weak self, weak host] in
             look.close()
-            if let keyboard, self?.app.lock.hides == false { host?.retakeKeyboard(keyboard) }
+            if let keyboard, self?.app?.lock.hides == false { host?.retakeKeyboard(keyboard) }
             then()
             self?.sheet = nil
             let next = self?.next

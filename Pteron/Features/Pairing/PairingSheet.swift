@@ -290,7 +290,7 @@ struct PairingSheet: View {
 
     private func leave(_ config: ServerConfig) {
         finish()
-        model.land(on: config)
+        model.land(on: config, in: appWindow)
     }
 
     /// One camera and one set of instructions in one stack, whichever way it runs, so a fold, a
@@ -434,8 +434,8 @@ struct PairingSheet: View {
             probe: { [model] url in await model.check(url) },
             onExisting: { [model] saved in
                 finish()
-                Notice.shared.show("\(saved.name) is already added.", style: .neutral)
-                model.show(saved)
+                Notice.shared.show("\(saved.name) is already added.", style: .neutral, in: appWindow)
+                model.show(saved, in: appWindow)
             },
             onAdd: { [model] config in
                 model.addServer(config)
@@ -467,7 +467,7 @@ struct PairingSheet: View {
                     try? await Task.sleep(nanoseconds: 450_000_000)
                     guard !Task.isCancelled else { return }
                     finish()
-                    model.exploreSample()
+                    model.exploreSample(in: appWindow)
                 }
             },
             same: { [model] in model.sameServer($0, at: $1) })
@@ -521,6 +521,7 @@ struct PairingSheet: View {
             })
         ssh = setup
         model.ssh.began(setup)
+        appWindow.sshSetup = setup
     }
 
     /// Done: back to the sidebar, where the server is, closing Settings when the scan started there.

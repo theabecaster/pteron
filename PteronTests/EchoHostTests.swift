@@ -451,7 +451,7 @@ final class EchoHostTests: XCTestCase {
         case .computerRemoved:
             pool.add(p.host, for: TerminalHostPool.Key(server: server, session: "s", block: "b"))
             p.host.park()
-            pool.keep(selected: nil, servers: [], sessions: [:])
+            pool.keep(selected: [], servers: [], sessions: [:])
             XCTAssertNil(pool.host(for: TerminalHostPool.Key(server: server, session: "s", block: "b")), "the pool let the pane go")
         case .gateResetThenStopped:
             p.gate.reset()

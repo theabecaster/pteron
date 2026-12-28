@@ -83,7 +83,7 @@ extension TerminalHost {
         while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
         guard !(top is RecentMessagesScreen) else { return }
         messages.list.tidy()
-        let record = KeyboardRecord.capture(self)
+        let handBack = lendKeyboard(), place = PanePlace(self)
         var picked: String?
         weak var sheet: RecentMessagesScreen?
         let list = RecentMessagesList(messages: messages.list, theme: theme, pick: {
@@ -95,10 +95,10 @@ extension TerminalHost {
         screen.onGone = { [weak self] in
             if let self {
                 // Another pane may be in front by now.
-                if self.isActive { self.retakeKeyboard(record) }
+                if self.isActive { handBack() }
                 self.showDraft()
             }
-            if let picked { messages.add(picked) }
+            if let picked, place.takes() { messages.add(picked) }
         }
         sheet = screen
         top.present(screen, animated: true)

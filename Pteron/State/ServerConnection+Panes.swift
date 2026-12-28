@@ -11,7 +11,8 @@ extension ServerConnection {
     /// Hands the keymap what this server can do, so a key bound to a command it lacks falls
     /// through. Called on every connection and when a call finds a method missing.
     func panesSupportChanged() {
-        let s = capabilities.paneSupport
+        var s = capabilities.paneSupport
+        s.windows = opensWindows
         if keymap.panes != s { keymap.panes = s }
     }
 

@@ -180,6 +180,11 @@ final class AppLock {
     /// The cover follows this: called in the turn the state changes, and when a scene connects
     /// under it.
     @ObservationIgnored var changed: @MainActor () -> Void = {}
+    /// The scenes that are in the background while the app may be in front with another: covered, since
+    /// iOS takes the app switcher's picture of each as it goes. Empty with the setting off.
+    @ObservationIgnored private var away = NSHashTable<UIScene>.weakObjects()
+    /// One of them left, or came back. The lock's own state is the same.
+    @ObservationIgnored var awayChanged: @MainActor () -> Void = {}
     @ObservationIgnored private var rules: LockRules
     @ObservationIgnored private let parts: Parts
     /// The check under way. A check whose number is no longer this one was cut off.
@@ -197,6 +202,9 @@ final class AppLock {
     /// Something hides the app: nothing in it is seen, and nothing typed or tapped reaches it.
     var hides: Bool { state == .covered || state == .locked }
 
+    /// Whether `scene` alone is covered.
+    func isAway(_ scene: UIScene) -> Bool { away.contains(scene) }
+
     var method: LockMethod { parts.method() }
 
     /// How often the app has locked (`LockRules.locks`). What the person started and that waited meanwhile
@@ -213,18 +221,34 @@ final class AppLock {
     /// Follows the app from now on. Nothing with the setting off.
     func start() {
         guard rules.state != .off, observers.isEmpty else { return }
-        observe(UIApplication.willResignActiveNotification) { $0.resigned() }
-        observe(UIApplication.didEnterBackgroundNotification) { $0.enteredBackground() }
-        observe(UIApplication.willEnterForegroundNotification) { $0.willEnterForeground() }
-        observe(UIApplication.didBecomeActiveNotification) { $0.becameActive() }
-        observe(UIScene.willConnectNotification) { if $0.hides { $0.changed() } }
+        observe(UIApplication.willResignActiveNotification) { lock, _ in lock.resigned() }
+        observe(UIApplication.didEnterBackgroundNotification) { lock, _ in lock.enteredBackground() }
+        observe(UIApplication.willEnterForegroundNotification) { lock, _ in lock.willEnterForeground() }
+        observe(UIApplication.didBecomeActiveNotification) { lock, _ in lock.becameActive() }
+        observe(UIScene.willConnectNotification) { lock, _ in if lock.hides { lock.changed() } }
+        observe(UIScene.didEnterBackgroundNotification) { lock, scene in lock.scene(scene, away: true) }
+        observe(UIScene.willEnterForegroundNotification) { lock, scene in lock.scene(scene, away: false) }
+        // Whatever came before it: no cover stays over a window that is in use.
+        observe(UIScene.didActivateNotification) { lock, scene in lock.scene(scene, away: false) }
+        // Turned on with a window in the background: its picture is taken again, covered.
+        for scene in UIApplication.shared.connectedScenes where scene.activationState == .background {
+            self.scene(scene, away: true)
+            UIApplication.shared.requestSceneSessionRefresh(scene.session)
+        }
     }
 
-    private func observe(_ name: Notification.Name, _ body: @escaping @MainActor (AppLock) -> Void) {
+    private func scene(_ scene: UIScene?, away gone: Bool) {
+        guard let scene, gone != away.contains(scene) else { return }
+        if gone { away.add(scene) } else { away.remove(scene) }
+        awayChanged()
+    }
+
+    private func observe(_ name: Notification.Name, _ body: @escaping @MainActor (AppLock, UIScene?) -> Void) {
         // No queue: UIKit posts these on the main thread, and the cover must be up before the
         // post returns, or the app switcher's picture shows the app.
-        observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
-            MainActor.assumeIsolated { if let self { body(self) } }
+        observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] n in
+            let scene = n.object as? UIScene
+            MainActor.assumeIsolated { if let self { body(self, scene) } }
         })
     }
 
@@ -276,6 +300,8 @@ final class AppLock {
         } else {
             observers.forEach(NotificationCenter.default.removeObserver)
             observers = []
+            away.removeAllObjects()
+            awayChanged()
         }
         return .passed
     }

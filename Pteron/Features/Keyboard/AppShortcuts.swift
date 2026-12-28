@@ -104,12 +104,16 @@ struct AppShortcutCommands: Commands {
     /// The shortcuts of the server on screen, else the first server's, else the built-in defaults.
     static func list(_ model: AppModel) -> [AppShortcut] {
         let keymap = (model.front.current?.server ?? model.servers.first)?.keymap
-        return AppShortcuts.list(keymap?.bindings() ?? KeyDefaults.resolved, panes: keymap?.panes ?? .none)
+        // With no computer the window's own part is known all the same.
+        var panes = keymap?.panes ?? .none
+        panes.windows = model.front.offersNewWindow
+        return AppShortcuts.list(keymap?.bindings() ?? KeyDefaults.resolved, panes: panes)
     }
 
     static func run(_ command: RexCommand, _ model: AppModel) {
         // No key acts on what the lock's cover hides.
         guard !model.lock.hides else { return }
+        model.windowList.followKeyboard()
         // The palette's own keys reach it first, from its field too: the same key closes it,
         // another palette key switches its scope. Every other menu key waits until it closes.
         if model.front.goTo != nil {

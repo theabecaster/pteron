@@ -6,10 +6,14 @@ import UIKit
 extension AppModel {
     func makeLinks() -> LinkCenter {
         let links = LinkCenter()
-        links.screen = { [weak self] in
-            LinkCenter.Screen(active: UIApplication.shared.applicationState != .background,
-                              panes: VisiblePanes.onScreen(in: self?.front.uiWindow),
-                              covered: self?.lock.hides == true || ScreenInspector.modalPresented(over: self?.front.uiWindow) || self?.front.boardShown == true || self?.front.goTo != nil || self?.front.guide != nil)
+        links.screen = { [weak self] block in
+            guard let self else { return LinkCenter.Screen() }
+            // The window that shows the pane says what covers it.
+            let shown = self.windows.filter(\.onScreen).map { (window: $0, panes: VisiblePanes.onScreen(in: $0.uiWindow)) }
+            let w = shown.first { $0.panes.contains(block) }?.window ?? self.front
+            return LinkCenter.Screen(active: UIApplication.shared.applicationState != .background,
+                                     panes: shown.reduce(into: []) { $0.formUnion($1.panes) },
+                                     covered: self.lock.hides || ScreenInspector.modalPresented(over: w.uiWindow) || w.boardShown || w.goTo != nil || w.guide != nil)
         }
         links.reaches = { [weak self] place in
             self?.server(place.serverID).flatMap { LinkCenter.place(place.blockID, on: $0) }?.reachesPorts == true

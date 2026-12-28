@@ -45,9 +45,13 @@ SDK (iOS 27.1+): `UITraitCollection.verticalBarEdge`, SwiftUI `EnvironmentValues
 - **iPad.** No iPad-only layout: a window is laid out by its size as everywhere else. Full screen
   it is the unfolded Duo (sidebar inline); a narrow window (half or a third of the screen, Slide
   Over) is the folded Duo (drawer). Resizing a window by its corner, tiling it or making it full
-  screen is a window resize: fit mode sends one resize once it settles, as for a fold. One scene
-  only (`UIApplicationSupportsMultipleScenes` is false): one connection per computer and one claim
-  per pane.
+  screen is a window resize: fit mode sends one resize once it settles, as for a fold.
+- **Several windows** (`NewWindow`; [architecture.md](architecture.md), Windows). A new window is
+  offered only where two can lie side by side: the device shows several, and this window is laid
+  out as the open screen (`Arrangement.inline`, from its size and the fold). On the Duo's outer
+  screen, in a narrow iPad window and on every other iPhone there is no row, and ⇧⌘N goes to the
+  terminal. A window that already exists stays when the phone folds. However many there are, a
+  computer has one connection and a pane one claim.
 - **Window controls** (`WindowControls`). A window smaller than the screen has close, minimize
   and full screen in its top leading corner. iOS 26 reports them in the root's container corner
   insets, together with the rounded corners of the window and the screen; only a top leading

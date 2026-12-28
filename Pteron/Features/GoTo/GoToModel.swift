@@ -116,7 +116,7 @@ final class GoToModel {
         }
         GoToCommands.add(model.servers, target: target, waitingCount: NextAgent.stops(appWindow, waitingOnScreen: true).count,
                          nextAgent: !NextAgent.stops(appWindow).isEmpty,
-                         navigation: model.prefs.navigation, pane: pane,
+                         windows: appWindow.offersNewWindow, navigation: model.prefs.navigation, pane: pane,
                          history: NavAvailability(back: appWindow.canNavigate(back: true), forward: appWindow.canNavigate(back: false)),
                          into: &copy)
         if first { held = center?.outside.held }

@@ -36,10 +36,11 @@ private struct AgentToasts: ViewModifier {
                 .animation(.snappy(duration: 0.25), value: state.toast?.id)
             }
             .onChange(of: model.notifier.latest?.id) { _, _ in
-                if let a = model.notifier.latest { consider(a) }
+                if inUse, let a = model.notifier.latest { consider(a) }
             }
             .onChange(of: model.notifier.noticeSerial) { _, _ in
                 // Every notice of the turn, in order.
+                guard inUse else { return }
                 for n in model.notifier.takeNotices() { considerNotice(n) }
             }
             // The board takes the screen: a waiting toast already up goes, a notice toast waits
@@ -51,16 +52,25 @@ private struct AgentToasts: ViewModifier {
                 }
             }
             .onChange(of: phase, initial: true) { _, p in if p == .active { state.activeSince = Date() } }
-            .task(id: state.held.map(\.id)) { await offerHeld() }
-            .task(id: state.noticesWaiting) { await releaseNotices() }
+            // What waits, waits also for this window to be in use again.
+            .task(id: Waits(what: state.held.map(\.id), here: inUse)) { await offerHeld() }
+            .task(id: Waits(what: state.noticesWaiting, here: inUse)) { await releaseNotices() }
     }
+
+    private struct Waits<What: Equatable>: Equatable {
+        var what: What
+        var here: Bool
+    }
+
+    /// Toasts come up in the window in use and in no other.
+    private var inUse: Bool { model.front === appWindow }
 
     /// A sheet or the lock's cover is over the app's screen.
     private var covered: Bool { model.lock.hides || ScreenInspector.modalPresented(over: appWindow.uiWindow) }
 
     private var context: ToastPolicy.Context {
         ToastPolicy.Context(appActive: phase == .active,
-                            visibleBlocks: VisiblePanes.onScreen(in: appWindow.uiWindow),
+                            visibleBlocks: VisiblePanes.onScreen(in: model),
                             modalPresented: covered,
                             boardShowing: appWindow.boardShown)
     }
@@ -88,9 +98,9 @@ private struct AgentToasts: ViewModifier {
     /// Re-offers held waiting alerts once nothing covers the screen.
     private func offerHeld() async {
         guard !state.held.isEmpty else { return }
-        while !Task.isCancelled {
+        while !Task.isCancelled, inUse {
             try? await Task.sleep(nanoseconds: 1_000_000_000)
-            guard !Task.isCancelled, !covered else { continue }
+            guard !Task.isCancelled, inUse, !covered else { continue }
             let ready = state.takeHeld(stillWaiting: { a in
                 model.server(a.serverID)?.meta[a.blockID]?.topStatus?.state == "blocked"
             }, now: Date())
@@ -102,9 +112,9 @@ private struct AgentToasts: ViewModifier {
     /// Shows waiting notices as one toast once they may show: after held waiting alerts, with
     /// nothing over the screen and no toast up.
     private func releaseNotices() async {
-        while state.noticesWaiting, !Task.isCancelled {
+        while state.noticesWaiting, inUse, !Task.isCancelled {
             try? await Task.sleep(nanoseconds: 500_000_000)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, inUse else { return }
             // The cheap checks first: the screen walk (`context`) runs only when the notices may
             // show, not every half second while a gap, the quiet or a held alert says no.
             let now = Date()

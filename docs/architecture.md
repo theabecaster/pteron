@@ -94,9 +94,10 @@ What a window shows is `WindowModel`'s; what the app knows is `AppModel`'s.
   [terminal.md](terminal.md), Fit and mirror), settings, the lock, notifications, shares,
   drafts, replies, tasks, results, ports and link notices, and the runs of actions that go on
   behind their card.
-- `AppModel` makes the one window (`front`) and owns it, before any scene exists: a link, a tapped
+- `AppModel` makes the first window and owns it, before any scene exists: a link, a tapped
   notification or a widget may come first. The window holds the app `unowned`, and what lives in
-  the window holds the window `unowned` or weakly, so neither keeps the other. A closure the root
+  the window holds the window weakly, so neither keeps the other and an answer that comes after the
+  window closed finds none. A closure the root
   gives the window's palette captures the one binding it writes, never the root. Work that waits runs on
   `AppModel` and keeps the window that was in front when it began.
 - What a server has one hook for goes through the app: `Questions` gives each question of an action to
@@ -116,6 +117,55 @@ What a window shows is `WindowModel`'s; what the app knows is `AppModel`'s.
   bar, or whose palette had closed before, none was left after 2 s. So nothing may count on an old
   root being gone: the palette's field drops its closures as it closes (`PaletteField.letGo`), and
   work that must end belongs to the window or the app.
+
+### Several windows
+
+`AppWindows` (`AppModel.windowList`) holds every window. Each rule below begins with "another
+window of ours", so with one window none of them applies.
+
+- **The window in use** (`AppModel.front`, `FrontWindow`): of the windows on screen the active one,
+  then the one used last (a touch or a key). A window that was asked for comes before both until the
+  person uses another or the system draws another as active anew. `isKeyWindow` is true for
+  every window at once and decides nothing. Shortcuts, the palette's commands, links, notices and
+  toasts go to it.
+- **One tab, one window** (`TabHolder`). A pane has one size on its computer, so a tab is live in
+  one window: among those that have it, one on screen comes before one that isn't, then the last to
+  take it. The other shows `TabElsewhere`, with Show Here. When the holder leaves the screen the
+  other shows the tab again, and keeps it when the first returns.
+- **What began in a window acts there or not at all** (`WindowModel.mayAct`, `PanePlace`). A pick in
+  the palette, a question over a pane, a split or a move that comes back, a sheet that hands the
+  keyboard back: each asks at the moment it acts whether its window still has the pane's tab. If not,
+  nothing happens, and a notice says where the tab is when the person asked for it. What was sent to
+  a pane itself (a message, files) goes to that pane, wherever it shows. A computer
+  that was added opens its tab in the window that added it, however long it takes to connect
+  (`AppModel.land`), and Connect with SSH ends with its window (`AppModel.windowClosed`).
+- **One keyboard.** iOS keeps a first responder for each window, each with its key bar. Switching
+  windows resizes nothing, moves nothing and doesn't make the keyboard blink: a pane that has the
+  keyboard keeps it and its bar while another window is in use, as on the Mac, because the bar takes
+  rows and letting go would resize the pane on the computer. A key on the bar goes to the bar's own
+  pane and brings its window into use (`KeyBar.onKey`). No pane *takes* the keyboard while another
+  window is in use: what a sheet, find, the guide or a move in the layout hands back is noted, and
+  taken once the pane's window is in use again (`TerminalHost.setOtherWindowInUse`, `waitsForWindow`).
+- **A window off the screen** draws nothing, claims nothing and wakes no computer: its panes get
+  what they get when the app goes to the background (`TerminalHost.setWindowAway`). The app's scene
+  phase changes only when the last window goes or the first one comes.
+- **Who may take a pane** (`WindowPanes.mayTake`). The system can keep an old root for a while, and it
+  still follows the tab. A root whose window is gone, that another root replaced, or whose window is
+  in the background takes, changes and parks no pane; the pool asks before it moves a terminal. A
+  window that comes back gets then what its tab asked for meanwhile.
+- **Watchers run once**, in `AppWindows.watcher` (`AppWatchers`): waiting agents, the widgets'
+  snapshot, keeping the screen on, results seen and parked panes.
+- **A new window** (`AppWindows.open`): a ticket says what it shows, a tab to move or nothing. The
+  tab leaves its window only when the new one is there, which is then the window in use, so nothing
+  typed lands in the tab left behind. The ticket's number travels in the request's user activity
+  (`WindowRequest`), and `AppDelegate` reads it from the scene the system makes: a window that comes
+  back by itself meanwhile takes nothing. A refusal or 5 s without a window drops the ticket.
+- **After a restart** each window shows its own last tab (`Prefs.windowTabs`, by scene session),
+  else the most recent one no other window shows, else the empty state. When the system let go of
+  every window but the app ran on, the model of the last one goes on in the next root: with its tab
+  in the same scene, with that scene's own in another (`WindowModel.came`).
+- **A link never makes a window** (`handlesExternalEvents` on the root). A tapped notification
+  opens where its tab already shows, else in the window it was tapped in, else in the one in use.
 
 ## Which tab a launch opens
 
@@ -263,6 +313,9 @@ Require Face ID) works too, but it leaves the widgets, the watch and the notific
   sheets, covers, alerts and the keyboard's window with Compose. It goes up in the turn of
   `willResignActive`, before iOS takes the app switcher's picture, and goes without animation.
   Code that looks for the app's window asks its `WindowModel.uiWindow`, never for the key window.
+  A window that goes to the background alone, while the app stays in front with another, is covered
+  in the turn of its scene's `didEnterBackground` and until it is back (`AppLock.isAway`): iOS takes
+  a picture of each. The app stays open, so no check is asked for and nothing else changes.
 - **Covered** only hides: nothing under it changes, so Control Center or iOS's own panel moves
   nothing. **Locked** also takes the keyboard away, with the root's keyboard room held
   (`PadHold`), so no pane is resized, and gives it back afterwards.
@@ -884,12 +937,21 @@ computer is `AppModel.sshSteps`, and tests give their own. What runs underneath 
 3. **The phone's key is tried.** Where it is in already, the password never shows.
 4. **Password.** It goes out once, the key is added, and a sign-in with the key proves it. The
    field is emptied at the tap, and `SSHModel` has no copy.
-5. **Use a Key**, with one command to run there: where no password is taken, the key can't be
-   written or isn't accepted, or the person chose it.
+5. **Use a Key**, with one command to run on the computer whose address the page names: where no
+   password is taken, the key can't be written or isn't accepted, or the person chose it.
 6. **The computer's card**, Add & Open and the Beacon offer, as above.
 
 - **Again.** Sign In Again…, Review… and Start Rex on the offline screen (`OfflineAction`) open the
   same pages for a saved computer, without the form, and end with a reconnect.
+- **iOS's question about the local network** comes with the first attempt, which may find nobody while it
+  is open. The app is inactive then (`PauseWatch`): system alerts do that, though Apple doesn't promise it
+  for this one. When the app is active again `SSHSession.open` makes the attempt once more by itself
+  (`AppPause`), only if the first never reached the computer: nothing was sent, so the key or the password
+  still goes out once. When the system says that the permission is missing (`SSHFailure.isLocalNetworkOff`,
+  after 2 s in which iOS may still go on with the connection), the page says where to turn it on. For a
+  `.local` name iOS may say nothing, so the page for a name nobody answers to mentions the permission as
+  well, and suggests the IP address (`SSHModel.typedName`). It
+  shows only when the computer was never reached (`SSHSession.NotReached`).
 - **One offer per tap.** Try Again after a password starts with the key and asks for the password anew.
 - **`ServerConfig`** keeps `ssh://user@host[:port]` as its address and nothing else. An app version that
   knows no SSH shows such a computer as an address that won't work and keeps it. A new phone gets
@@ -991,7 +1053,9 @@ Tailscale can try the whole app: App Review uses it, and the store screenshots c
 - **`~/.ssh/authorized_keys`** is only appended to (`KeyInstaller`), with one write of one line, so
   a cut connection leaves the file as it was or with the whole line. A file that can't be written, a
   link to nothing or something that is no file is left alone, and the person gets the command to
-  run there instead, which also sets the modes. Neither adds a second line for a key that is there,
+  run there instead, which also sets the modes. That command first looks for the trusted host key in
+  `/etc/ssh/ssh_host_*.pub`, and where it isn't changes nothing and says so. That is another computer, or
+  one that keeps its host keys elsewhere, which then needs a password. Neither adds a second line for a key that is there,
   which would lift what the first one restricts. The app finds it as sshd reads the file, options and
   all (`KeyInstaller.pattern`); the person's command, which must stay short enough to be read, takes
   the key anywhere in the file for it, even in a comment. The line ends in `Pteron-` and a short id of the key, so the removal

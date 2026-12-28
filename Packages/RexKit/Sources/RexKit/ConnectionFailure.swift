@@ -8,6 +8,9 @@ public struct ConnectionFailure: Error, Equatable, Sendable, CustomStringConvert
     /// The domain of the failures that are SSH's own. `code` is an `SSHReason`.
     public static let sshDomain = "RexSSH"
 
+    /// The domain beneath a failure of the network when the phone doesn't let the app onto the local one.
+    public static let localNetworkDomain = "RexLocalNetwork"
+
     /// Why SSH, and not the network, ended a connection. The numbers are fixed: the connection
     /// log keeps them.
     public enum SSHReason: Int, Sendable, CaseIterable {
@@ -121,6 +124,15 @@ public struct ConnectionFailure: Error, Equatable, Sendable, CustomStringConvert
     }
 
     public var isInvalidAddress: Bool { domain == Self.rexDomain && code == 1 }
+
+    /// The person hasn't allowed the app to use the local network.
+    public var isLocalNetworkOff: Bool { underlyingDomain == Self.localNetworkDomain }
+
+    /// Nothing answered at the address, or nothing has it: no answer in time, no such name, no route.
+    public var foundNobody: Bool {
+        guard domain == NSURLErrorDomain, !peerAnswered else { return false }
+        return [NSURLErrorTimedOut, NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed, NSURLErrorCannotConnectToHost].contains(code)
+    }
 
     /// SSH's own reason, when it is one of those.
     public var sshReason: SSHReason? { domain == Self.sshDomain ? SSHReason(rawValue: code) : nil }

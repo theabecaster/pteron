@@ -62,6 +62,10 @@ enum PaneCommand: CaseIterable, Sendable {
 struct PaneSupport: Equatable, Sendable {
     var revision: Int
     var absent: Set<String> = []
+    /// A new window of the app can open beside the one in use (`NewWindow`). No matter of the
+    /// server's, but like the rest it decides whether a key bound to the command is the app's or the
+    /// terminal's.
+    var windows = false
 
     /// The pane commands' methods are in revision 13, but for those `RexAPI` lists with a later
     /// one (`session.transfer_window`, 22). Below 13 nothing is known, so they stay away,

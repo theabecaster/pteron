@@ -72,7 +72,8 @@ A chip shows up to three pane icons, the tab's title and its status (`TabChip`, 
   the terminal goes on to another tab ([terminal.md](terminal.md), Gestures).
 - Touch and hold: Rename Tab…, Move Tab Backward, Move Tab Forward, Move to Session (a submenu
   of the computer's other sessions, in sidebar order, on a computer at revision 22 or later;
-  [sidebar.md](sidebar.md), Move to Session), Close Tab, Close Other Tabs. They run what the
+  [sidebar.md](sidebar.md), Move to Session), Move Tab to New Window (where one can open beside this
+  one; [duo-layout.md](duo-layout.md), Several windows), Close Tab, Close Other Tabs. They run what the
   sidebar's tab rows run (`StripRoutes`). VoiceOver's actions on a chip add "Move to <session>"
   for each session (`TabChip.spokenActions`). A tab with an agent, or with two panes or more,
   asks before it closes, as everywhere (`CloseTabAsk`); Close Other Tabs always asks.

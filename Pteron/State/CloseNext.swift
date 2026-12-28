@@ -24,6 +24,24 @@ struct CloseNext {
         /// Tab ids, in the session's order.
         var windows: [String]
         var active: String?
+
+        /// The machines without the tabs in `shown`.
+        static func leaving(_ shown: Set<TabKey>, out machines: [Machine]) -> [Machine] {
+            machines.map { m in
+                var m = m
+                m.sessions = without(shown, m.sessions, on: m.id)
+                return m
+            }
+        }
+
+        static func without(_ shown: Set<TabKey>, _ sessions: [Session], on machine: UUID) -> [Session] {
+            guard !shown.isEmpty else { return sessions }
+            return sessions.map { s in
+                var s = s
+                s.windows.removeAll { shown.contains(TabKey(server: machine, window: $0)) }
+                return s
+            }
+        }
     }
 
     struct Machine: Equatable {
@@ -44,8 +62,16 @@ struct CloseNext {
     var recent: [Selection]
     /// Whether a session never viewed may be picked (rule 4).
     var anySession: Bool
+    /// The tabs the app's other windows show: never picked, as if they weren't there.
+    var elsewhere: Set<TabKey> = []
 
     func next() -> Selection? {
+        guard elsewhere.isEmpty else {
+            var rest = self
+            rest.elsewhere = []
+            rest.machines = Session.leaving(elsewhere, out: machines)
+            return rest.next()
+        }
         guard let here = machines.first(where: { $0.id == closed.serverID }) else {
             return recentSession(on: others) ?? firstSession(on: others)
         }

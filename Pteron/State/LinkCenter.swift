@@ -69,7 +69,8 @@ final class LinkCenter {
     @ObservationIgnored private var hide: Task<Void, Never>?
     @ObservationIgnored private var waiting: Task<Void, Never>?
 
-    @ObservationIgnored var screen: @MainActor () -> Screen = { Screen() }
+    /// For the pane a request names.
+    @ObservationIgnored var screen: @MainActor (String) -> Screen = { _ in Screen() }
     @ObservationIgnored var open: @MainActor (Item, Way) -> Void = { _, _ in }
     /// Whether the computer's ports can be reached from the place now.
     @ObservationIgnored var reaches: @MainActor (Place) -> Bool = { $0.reachesPorts }
@@ -94,7 +95,7 @@ final class LinkCenter {
         do { link = try OpenLink(args: request.args) } catch { return .refused(error.message) }
         guard let place else { return .refused(Self.offScreen) }
         if case .failure(let why) = Self.way(link, place) { return .refused(why.message) }
-        let screen = self.screen()
+        let screen = self.screen(place.blockID)
         guard screen.active, screen.panes.contains(place.blockID) else { return .refused(Self.offScreen) }
         guard limiter.take(now: now()) else { return .refused("Too many links in a minute. Try again later.") }
         lastID += 1
@@ -214,7 +215,7 @@ final class LinkCenter {
     /// Shows the held link once nothing covers its pane. False when none is held any more.
     private func offerHeld() -> Bool {
         guard let held else { return false }
-        let screen = self.screen()
+        let screen = self.screen(held.item.place.blockID)
         if screen.active, !screen.covered, screen.panes.contains(held.item.place.blockID) {
             show(held.item)
             return false

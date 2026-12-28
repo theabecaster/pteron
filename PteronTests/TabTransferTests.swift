@@ -562,7 +562,7 @@ final class TabTransferTests: XCTestCase {
         sourceCloses(rig)
         let held = await eventually { rig.server.views["session:1"]?.revision == 4 }
         XCTAssertTrue(held)
-        XCTAssertNotNil(rig.server.leaving, "the source's view came first: the tab is held")
+        XCTAssertFalse(rig.server.leaving.isEmpty, "the source's view came first: the tab is held")
         XCTAssertEqual(rig.server.views["session:1"]?.windows.map(\.id), ["window:1", "window:2"], "the old frame stays")
         destinationOpens(rig)
         let followed = await eventually { rig.model.front.selection == self.onScreen(rig, "session:2") }
@@ -571,7 +571,7 @@ final class TabTransferTests: XCTestCase {
         XCTAssertEqual(w.shown, [onScreen(rig), onScreen(rig, "session:2")], "never another tab, never the empty state")
         XCTAssertFalse(w.inNeither)
         XCTAssertNil(rig.server.views["session:1"]?.window("window:2"))
-        XCTAssertNil(rig.server.leaving)
+        XCTAssertTrue(rig.server.leaving.isEmpty)
         XCTAssertTrue(rig.server.arrivals.isEmpty)
         XCTAssertNil(Notice.shared.message)
     }
@@ -593,7 +593,7 @@ final class TabTransferTests: XCTestCase {
         XCTAssertEqual(rig.model.front.selection, onScreen(rig, "session:2"))
         XCTAssertEqual(w.shown, [onScreen(rig), onScreen(rig, "session:2")])
         XCTAssertFalse(w.inNeither)
-        XCTAssertNil(rig.server.leaving)
+        XCTAssertTrue(rig.server.leaving.isEmpty)
     }
 
     func testAWindowCreatedDuringTheWaitHoldsUntilItsSlowViewLands() async throws {
@@ -604,7 +604,7 @@ final class TabTransferTests: XCTestCase {
         let w = watch(rig)
 
         sourceCloses(rig)
-        _ = await eventually { rig.server.leaving != nil }
+        _ = await eventually { !rig.server.leaving.isEmpty }
         // The destination's view takes longer than the wait: its `window_created` says to wait on.
         rig.fake.delay("session.view", seconds: LeavingTab.wait + 0.4)
         destinationOpens(rig)
@@ -624,7 +624,7 @@ final class TabTransferTests: XCTestCase {
         rig.model.front.selection = onScreen(rig)
 
         sourceCloses(rig)
-        _ = await eventually { rig.server.leaving != nil }
+        _ = await eventually { !rig.server.leaving.isEmpty }
         let start = Date()
         XCTAssertEqual(rig.model.front.selection, onScreen(rig), "nothing new during the wait")
         let closed = await eventually { rig.model.front.selection == self.onScreen(rig, "session:1", "window:1") }
@@ -634,7 +634,7 @@ final class TabTransferTests: XCTestCase {
         XCTAssertGreaterThan(took, LeavingTab.wait - 0.1)
         XCTAssertLessThan(took, LeavingTab.wait + 0.5, "a real close stays quick")
         XCTAssertNil(rig.server.views["session:1"]?.window("window:2"))
-        XCTAssertNil(rig.server.leaving)
+        XCTAssertTrue(rig.server.leaving.isEmpty)
     }
 
     func testACreateAfterTheWaitMovesTheTabButNotTheScreen() async throws {
@@ -675,7 +675,7 @@ final class TabTransferTests: XCTestCase {
 
         XCTAssertTrue(closed)
         XCTAssertEqual(heldAtClose, false, "moved off in the turn the view landed")
-        XCTAssertNil(rig.server.leaving)
+        XCTAssertTrue(rig.server.leaving.isEmpty)
     }
 }
 

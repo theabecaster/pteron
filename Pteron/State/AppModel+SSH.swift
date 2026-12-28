@@ -3,6 +3,7 @@ import Foundation
 import GlanceModel
 import RexKit
 import RexSSH
+import UIKit
 
 /// Computers reached over SSH (docs/architecture.md, SSH).
 extension AppModel {
@@ -39,8 +40,10 @@ extension AppModel {
         if let simulated = SSHModel.Steps.simulated { return simulated }
         #endif
         let key = ssh.key, memory = ssh.memory
-        @Sendable func session(_ place: SSHPlace, _ credential: SSHCredential) async throws -> SSHSession {
-            try await SSHSession.open(place, credential, memory: memory, within: Self.signInLimit)
+        @MainActor func session(_ place: SSHPlace, _ credential: SSHCredential) async throws -> SSHSession {
+            let watch = PauseWatch()
+            defer { watch.stop() }
+            return try await SSHSession.open(place, credential, memory: memory, within: Self.signInLimit, pause: watch.pause)
         }
         return SSHModel.Steps(
             signIn: { place in
@@ -68,8 +71,34 @@ extension AppModel {
             },
             trust: { try memory.trust($0, host: $1.host, port: $1.port) },
             trusted: { memory.trustedKey(host: $0.host, port: $0.port) },
-            command: { try key.readOrMake().command(for: Brand.appName) })
+            command: { place in
+                // Never one that would run on any computer. The page comes after the trust.
+                guard let computer = memory.trustedKey(host: place.host, port: place.port), !computer.blob.isEmpty else {
+                    throw CocoaError(.fileNoSuchFile)
+                }
+                return try key.readOrMake().command(for: Brand.appName, on: computer, at: place.host)
+            })
     }
+}
+
+/// Tells an attempt when the app is held up: a system alert, as iOS's question about the local
+/// network, leaves the app inactive until it is answered. Apple doesn't promise that for this one.
+/// Without it nothing is tried again, and the page with Try Again shows.
+@MainActor
+private final class PauseWatch {
+    let pause = AppPause()
+    private var observers: [any NSObjectProtocol] = []
+
+    init() {
+        if UIApplication.shared.applicationState != .active { pause.begin() }
+        let center = NotificationCenter.default
+        observers = [
+            center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: nil) { [pause] _ in pause.begin() },
+            center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil) { [pause] _ in pause.end() },
+        ]
+    }
+
+    func stop() { for o in observers { NotificationCenter.default.removeObserver(o) } }
 }
 
 #if DEBUG
@@ -100,7 +129,7 @@ extension SSHModel.Steps {
                 return AppModel.simulatedIdentity
             },
             startRex: { _ in true }, trust: { _, _ in desk.trusted = true }, trusted: { _ in page == "changed" ? before : nil },
-            command: { SSHKey(try P256.Signing.PrivateKey(rawRepresentation: Data(repeating: 1, count: 32))).command(for: Brand.appName) })
+            command: { SSHKey(try P256.Signing.PrivateKey(rawRepresentation: Data(repeating: 1, count: 32))).command(for: Brand.appName, on: shown, at: $0.host) })
     }
 }
 

@@ -148,9 +148,10 @@ struct AppActionTests {
 
     @Test func everyDefaultBindingParsesAndResolves() {
         #expect(KeyDefaults.resolved.count == KeyDefaults.layer.count)
-        // The tab moves and the floating-window minimizes resolve where the server can.
+        // The tab moves and the floating-window minimizes resolve where the server can, New
+        // Window where a window can open beside this one.
         for b in KeyDefaults.resolved {
-            #expect(AppAction.resolve(b.action, b.args, panes: PaneSupport(revision: 18)) != nil, "\(b.chord.spelling) → \(b.action)")
+            #expect(AppAction.resolve(b.action, b.args, panes: PaneSupport(revision: 18, windows: true)) != nil, "\(b.chord.spelling) → \(b.action)")
         }
     }
 }

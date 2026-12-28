@@ -24,7 +24,7 @@ import UIKit
 
         init() {
             links.now = { [unowned self] in time }
-            links.screen = { [unowned self] in screen }
+            links.screen = { [unowned self] _ in screen }
             links.open = { [unowned self] in opened.append(($0.link.shown, $1)) }
             links.announce = { _ in }
             links.reaches = { [unowned self] in $0.reachesPorts && reaches }

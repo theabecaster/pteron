@@ -44,7 +44,7 @@ struct MacPaletteTests {
             KeyDefaults.layer.filter { $0.1 == action && $0.2 == nil }.map(\.0)
         }
         #expect(keys("session.new") == ["cmd+n"])
-        #expect(!KeyDefaults.layer.contains { $0.0 == "shift+cmd+n" }, "the Mac's New Window: none here")
+        #expect(keys("client.window.new") == ["shift+cmd+n"])
         #expect(keys("pane.split.left") == ["shift+cmd+left"])
         #expect(keys("pane.split.up") == ["shift+cmd+up"])
         #expect(keys("client.tab.move.backward") == ["ctrl+shift+pageup"])

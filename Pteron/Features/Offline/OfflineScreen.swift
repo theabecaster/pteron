@@ -34,6 +34,10 @@ struct OfflineCopy: Equatable {
             return OfflineCopy(symbol: "antenna.radiowaves.left.and.right.slash", title: Messages.outOfRangeShort,
                                message: "Can't reach \(server) from this network.",
                                hint: "Connect this \(DeviceWord.current) to the same network or VPN as \(server), then try again.")
+        case .localNetworkOff:
+            return OfflineCopy(symbol: "wifi.exclamationmark", title: "\(Brand.appName) can't use your local network",
+                               message: "This \(DeviceWord.current) doesn't allow it, so \(server) can't be reached.",
+                               hint: "Turn on \(Brand.appName) in Settings → Privacy & Security → Local Network, then try again.")
         case .hostNotFound where tailnet:
             // On a tailnet, but not the computer's: another Tailscale account.
             return OfflineCopy(symbol: "network.slash", title: "Can't find \(server)",
@@ -124,6 +128,7 @@ struct OfflineCopy: Equatable {
         switch kind {
         case .noInternet: return "No internet connection"
         case .offPrivateNetwork: return Messages.outOfRangeShort
+        case .localNetworkOff: return "Local network is off"
         case .hostNotFound: return "Not found"
         case .notAnswering: return Messages.asleepShort
         case .notAllowed: return "Not allowed in"
@@ -178,7 +183,7 @@ enum OfflineAction: Equatable {
     static func secondary(for kind: ConnectionProblem.Kind, address: String = "") -> OfflineAction? {
         switch kind {
         case .offPrivateNetwork where TailscaleApp.isTailnetAddress(address): return .getTailscale
-        case .noInternet, .offPrivateNetwork: return .openSettings
+        case .noInternet, .offPrivateNetwork, .localNetworkOff: return .openSettings
         case .hostNotFound, .insecure: return .serverSettings
         case .signInCut: return .signInAgain
         case .badAddress, .notAllowed, .notAnswering, .updateServer, .updateApp, .unknown, .tunnelDown,

@@ -43,7 +43,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
     private weak var model: AppModel?
     private var notifications: NotificationDelegate?
-    private var pendingRoute: PushRoute?
+    private var pendingRoute: (route: PushRoute, scene: String?)?
     private let actions = NotificationActions()
     /// Whether the registered category has Allow Once.
     private var offersAllow = true
@@ -108,8 +108,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
-        let n = NotificationDelegate(onOpen: { [weak self] route in
-            Task { @MainActor in self?.open(route) }
+        let n = NotificationDelegate(onOpen: { [weak self] route, scene in
+            Task { @MainActor in self?.open(route, scene: scene?.session.persistentIdentifier) }
         }, onAction: { [weak self] response, done in
             Task { @MainActor in
                 guard let self else { return done() }
@@ -123,6 +123,16 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(registerCategories), name: UIContentSizeCategory.didChangeNotification, object: nil)
         takeLaunchModel()
         return true
+    }
+
+    /// Before a scene connects: says which one is the window the person asked for (`AppWindows.open`).
+    /// The configuration is the system's own, which SwiftUI completes.
+    func application(_ application: UIApplication, configurationForConnecting connectingSceneSession: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        if let ticket = WindowRequest.ticket(in: options.userActivities) {
+            (model ?? Self.launchModel)?.windowList.requested(ticket, by: connectingSceneSession.persistentIdentifier)
+        }
+        return UISceneConfiguration(name: connectingSceneSession.configuration.name, sessionRole: connectingSceneSession.role)
     }
 
     /// Puts ⌘, in the place of the system's Settings item (`AppShortcuts.settingsItem`). The rest of
@@ -159,14 +169,15 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         #endif
         if let r = pendingRoute {
             pendingRoute = nil
-            open(r)
+            open(r.route, scene: r.scene)
         }
         model.releaseLinks()
     }
 
-    private func open(_ route: PushRoute) {
-        guard let model else { pendingRoute = route; return }
-        Task { await model.open(route) }
+    /// `scene`: the one the system brought to the front for the tap.
+    private func open(_ route: PushRoute, scene: String?) {
+        guard let model else { pendingRoute = (route, scene); return }
+        Task { await model.open(route, scene: scene) }
     }
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
@@ -210,10 +221,10 @@ struct ResponseHandled: @unchecked Sendable {
 /// is called once the action has ended. It holds only Sendable closures, so iOS may call it on
 /// any queue.
 final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate, Sendable {
-    private let onOpen: @Sendable (PushRoute) -> Void
+    private let onOpen: @Sendable (PushRoute, UIScene?) -> Void
     private let onAction: @Sendable (PushActionResponse, ResponseHandled) -> Void
 
-    init(onOpen: @escaping @Sendable (PushRoute) -> Void,
+    init(onOpen: @escaping @Sendable (PushRoute, UIScene?) -> Void,
          onAction: @escaping @Sendable (PushActionResponse, ResponseHandled) -> Void) {
         self.onOpen = onOpen
         self.onAction = onAction
@@ -237,7 +248,7 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate, Se
         if PushAction.opens(response.actionIdentifier),
            var route = PushRoute(userInfo: response.notification.request.content.userInfo) {
             route.compose = response.notification.request.content.categoryIdentifier == PushAction.replyKept
-            onOpen(route)
+            onOpen(route, response.targetScene)
         }
         completionHandler()
     }

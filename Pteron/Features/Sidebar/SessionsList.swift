@@ -635,6 +635,7 @@ struct TabRow: View, Equatable {
                 appWindow.addTab(server, session: sid, from: ActivePane.of(w, phone: model.focusedPane[w.id]))
             } label: { Label("New Tab", systemImage: "plus.square") }
             TabRowMoveMenu(server: server, sessionID: sid, windowID: w.id)
+            MoveToNewWindowItem(tab: Selection(serverID: server.id, sessionID: sid, windowID: w.id))
             Button(role: .destructive, action: close) { Label("Close Tab", systemImage: "xmark") }
         }
         .modifier(SidebarLift(enabled: canDrag) { actions.drag.lift(.tab(server: server.id, session: sid, window: w.id)) })

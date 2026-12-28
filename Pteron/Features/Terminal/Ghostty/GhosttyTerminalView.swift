@@ -513,12 +513,18 @@ final class GhosttyTerminalView: UIView {
     /// (in a window, in the foreground, uncovered), the app is active, and the stream is not
     /// catching up.
     var programCoastMayRun: Bool {
-        window != nil && inForeground && appActive && !covered && !catchingUp
+        window != nil && inForeground && !windowAway && appActive && !covered && !catchingUp
     }
+
+    /// The view's window is off the screen while another of the app's is on it (`TerminalHost.setWindowAway`).
+    var windowAway = false { didSet { if windowAway != oldValue { updateVisibility() } } }
+
+    /// Whether it draws now (`updateVisibility`).
+    var isDrawing: Bool { renderer.isVisible.load(ordering: .relaxed) }
 
     /// Draw only on screen, in the foreground and uncovered. Parsing continues either way.
     private func updateVisibility() {
-        let visible = window != nil && inForeground && !covered
+        let visible = window != nil && inForeground && !windowAway && !covered
         if visible && !registered {
             registered = true
             GhosttyRenderThread.shared.add(renderer)

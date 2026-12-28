@@ -118,6 +118,7 @@ wins); the keys below are the defaults the app sends, which are the Mac's.
 | Group | Command | Key | Shows when |
 |---|---|---|---|
 | App | Settings… | ⌘, | always |
+| Window | New Window | ⇧⌘N | a window can open beside this one |
 | Session | New Session | ⌘N | always |
 | Session | Change Session… | ⌘K | always (switches the palette to sessions) |
 | Session | Next Session, Previous Session | | a session lies that way, in sidebar order across computers; no wrap |
@@ -132,6 +133,7 @@ wins); the keys below are the defaults the app sends, which are the Mac's.
 | Tab | Go to Tab 1–8, Go to Last Tab | ⌘1–⌘9 | that tab exists |
 | Tab | Show All Tabs (the app's own) | ⇧⌘\ | a tab |
 | Tab | Move Tab Backward, Move Tab Forward | ⌃⇧⇞ ⌃⇧⇟ | the server can, another tab |
+| Tab | Move Tab to New Window | | a tab, and a window can open beside this one |
 | Tab | Move Tab to Session… (the app's own) | | the computer moves tabs (revision 22) and has another session (below) |
 | Pane | Split Pane Left, Right, Up, Down | ⇧⌘← ⌘D ⇧⌘↑ ⇧⌘D | a pane |
 | Pane | Split Pane Best Fit | ⌘↩ | a terminal pane |
@@ -165,7 +167,9 @@ Rex for Send Key to Server, Add Computer… for Add Remote Host…. Pane command
 pane exactly as their keys do (`TerminalHost.performFromPalette`), behind the keys typed before.
 
 The Mac's ⇧⌘G also opens Go to Directory… while find is closed; here a key runs one binding, so
-⇧⌘G stays Find Previous. The Mac's ⇧⌘N is New Window; here ⌘N is New Session and ⇧⌘N nothing.
+⇧⌘G stays Find Previous. ⌘N is New Session. ⇧⌘N is New Window, as on the Mac, where one can open beside this window
+([duo-layout.md](duo-layout.md), Several windows); elsewhere the key is the terminal's, and New
+Window and Move Tab to New Window are not listed.
 
 Not here, with the reason:
 

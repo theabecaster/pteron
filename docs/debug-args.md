@@ -10,6 +10,10 @@ where an entry says otherwise; `-autoOpen` and `-sizing` also work in the benchm
 - `-autoOpen <session label>`: open that session's first tab. A label that doesn't exist opens
   nothing. Such a launch asks only that session's ports what they answer ([terminal.md](terminal.md),
   Ports, "Which ports show"), so it makes no tunnel in another session.
+- `-secondWindow <session label>`: where a new window is offered, open one on that session's first
+  tab. A label that doesn't start with `zz-` is refused. It counts as a test launch by itself: no
+  window opens a real tab. Use it with `-autoOpen zz-…`. `-secondWindowTimes <n>` closes the
+  window and opens it again, `n` in all; the log says `SECOND_WINDOW <n> windows=… panes=…`.
 - `-sizing mirror`: keep the Mac's pane sizes instead of fitting panes to the phone.
 - `-servers 'Name=https://…,Other=http://127.0.0.1:8765'`: use these servers instead of the saved
   ones. A missing `.ts.net` host, a closed port or a 403 shows the real offline screens. Such a

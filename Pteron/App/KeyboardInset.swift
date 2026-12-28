@@ -90,6 +90,7 @@ enum KeyboardInset {
 struct KeyboardInsetReader: UIViewRepresentable {
     /// The palette's hold, which ends with a fresh measure instead of the value it kept.
     var padHold: PadHold?
+    var ignoresScreen: (UIScreen?) -> Bool = { _ in false }
     /// The window's bottom inset under the view (`KeyboardInset.home`), its side insets and its
     /// bottom corners (`WindowBottom`), when they change.
     var onBottom: (WindowBottom) -> Void = { _ in }
@@ -115,11 +116,14 @@ struct KeyboardInsetReader: UIViewRepresentable {
     }
 
     private func connect(_ p: Probe) {
+        p.ignoresScreen = ignoresScreen
         padHold?.remeasure[.pad] = { [weak p] in p?.remeasure() }
     }
 
     final class Probe: UIView {
         var onChange: ((CGFloat) -> Void)?
+        /// A keyboard on that screen is another window's (`WindowModel.ignoresKeyboard`).
+        var ignoresScreen: (UIScreen?) -> Bool = { _ in false }
         var onBottom: ((WindowBottom) -> Void)?
         var onCard: ((CGFloat) -> Void)?
         private var reportedBottom: WindowBottom?
@@ -162,7 +166,8 @@ struct KeyboardInsetReader: UIViewRepresentable {
         required init?(coder: NSCoder) { fatalError() }
 
         @objc private func keyboardChanged(_ n: Notification) {
-            guard let end = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+            guard let end = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+                  !ignoresScreen(n.object as? UIScreen) else { return }
             keyboard(end, name: n.name)
         }
 
@@ -190,6 +195,8 @@ struct KeyboardInsetReader: UIViewRepresentable {
 
         /// A key bar came into a window, left one, moved, or was hidden. Internal for tests.
         func keyBarMoved(_ bar: UIView) {
+            // Another window of the app has its own.
+            if bar !== keyBar, let theirs = bar.window?.windowScene, let own = window?.windowScene, theirs !== own { return }
             if bar.window != nil, !bar.isHidden {
                 keyBar = bar
             } else if bar === keyBar {

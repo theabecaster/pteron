@@ -39,16 +39,16 @@ final class EchoParityTests: XCTestCase {
         }
     }
 
-    private var panesBefore = 0
+    private var panes = PaneBaseline()
 
     override func setUp() async throws {
-        panesBefore = GhosttyRenderThread.shared.paneCount
+        panes = PaneBaseline()
     }
 
     /// The panes of a run are gone when it ends.
     override func tearDown() async throws {
-        await eventually { GhosttyRenderThread.shared.paneCount <= panesBefore }
-        XCTAssertEqual(GhosttyRenderThread.shared.paneCount, panesBefore, "LEAKCHECK \(name)")
+        let gone = await panes.cleared()
+        XCTAssertTrue(gone, "LEAKCHECK \(name): \(panes.left) panes left")
     }
 
     /// Types `text` into a pane key by key, each echoed by the scripted shell before the next.

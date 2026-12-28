@@ -8,14 +8,21 @@ import UIKit
 /// Covered, it only hides: the app is not active, and a quick return must move nothing. Locked,
 /// it also takes the keyboard from whoever has it, with the root's keyboard room held
 /// (`PadHold`), so no pane is resized, and gives it back when it goes.
+///
+/// A window that goes to the background alone, while the app stays in front with another, gets its cover
+/// too, and loses it as it comes back (`AppLock.isAway`). The app is open then: nothing else changes.
 @MainActor
 final class LockCover {
     private unowned let model: AppModel
     private var windows: [LockWindow] = []
+    /// It is up over the whole app, not only over windows that are away.
+    private var up = false
     /// The windows VoiceOver may not read while the cover is up.
     private var quieted: [UIWindow] = []
     private var holding = false
     private var holdsPad = false
+    /// The window in use as it locked, which has the keyboard.
+    private weak var held: WindowModel?
     /// The app's own text field that had the keyboard, to give it back.
     private weak var field: UIResponder?
     private var keyObserver: NSObjectProtocol?
@@ -26,30 +33,39 @@ final class LockCover {
     /// Brings the screen in line with the lock.
     func update() {
         guard model.lock.hides else { return lift() }
-        UIView.performWithoutAnimation { show() }
+        up = true
+        UIView.performWithoutAnimation {
+            model.pool.setKeyBarsHidden(true)
+            cover(scenes)
+        }
+        quiet()
         if model.lock.state == .locked { hold() }
     }
 
-    private func show() {
+    private var scenes: [UIWindowScene] { UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene } }
+
+    /// Covers these scenes and no other.
+    private func cover(_ scenes: [UIWindowScene]) {
+        for w in windows where !scenes.contains(where: { $0 === w.windowScene }) {
+            w.isHidden = true
+            w.windowScene = nil
+        }
         windows.removeAll { $0.windowScene == nil }
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         for scene in scenes where !windows.contains(where: { $0.windowScene === scene }) {
             windows.append(LockWindow(scene: scene, lock: model.lock))
         }
-        model.pool.setKeyBarsHidden(true)
         for w in windows {
+            w.overApp = up
             // The status bar over the cover takes its color from the window.
             w.overrideUserInterfaceStyle = model.prefs.theme.isDark ? .dark : .light
             w.screenView.refresh(model.prefs.theme)
             w.isHidden = false
             w.layoutIfNeeded()
         }
-        quiet()
     }
 
     /// Hides the app's windows from VoiceOver.
     private func quiet() {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         for w in scenes.flatMap(\.windows) where !(w is LockWindow) && !w.accessibilityElementsHidden {
             w.accessibilityElementsHidden = true
             quieted.append(w)
@@ -59,22 +75,24 @@ final class LockCover {
     private func hold() {
         guard !holding else { return }
         holding = true
-        let app = model.front.uiWindow
-        if UIResponder.rexCurrentFirstResponder() != nil, model.front.goTo == nil {
+        let front = model.front
+        held = front
+        let app = front.uiWindow
+        if UIResponder.rexCurrentFirstResponder() != nil, front.goTo == nil {
             holdsPad = true
             FitHoldDeferral.set(true, in: app)
-            model.front.palette.padHold.begin()
+            front.palette.padHold.begin()
         }
         model.pool.setLocked(true)
         if let r = UIResponder.rexCurrentFirstResponder(), !(r is GhosttyTerminalView || r is TerminalHost) {
             field = r
             _ = r.resignFirstResponder()
         }
-        windows.first?.makeKey()
+        keyCover?.makeKey()
         // SwiftUI makes its own window the key one at a launch, after the cover is up.
         keyObserver = NotificationCenter.default.addObserver(forName: UIWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.holding, let cover = self.windows.first, !cover.isKeyWindow else { return }
+                guard let self, self.holding, let cover = self.keyCover, !cover.isKeyWindow else { return }
                 cover.makeKey()
             }
         }
@@ -86,21 +104,27 @@ final class LockCover {
         }
     }
 
+    /// The cover that takes the keys: the one over the window that had them.
+    private var keyCover: LockWindow? {
+        windows.first { $0.windowScene === held?.uiWindow?.windowScene } ?? windows.first
+    }
+
     private func lift() {
-        guard !windows.isEmpty else { return }
-        let app = model.front.uiWindow
+        // A window that is away still keeps its cover.
+        let away = scenes.filter { model.lock.isAway($0) }
+        guard up else { return UIView.performWithoutAnimation { cover(away) } }
+        up = false
+        let front = held ?? model.front
+        held = nil
+        let app = front.uiWindow
         if let keyObserver { NotificationCenter.default.removeObserver(keyObserver) }
         keyObserver = nil
         if let showObserver { NotificationCenter.default.removeObserver(showObserver) }
         showObserver = nil
         UIView.performWithoutAnimation {
             model.pool.setKeyBarsHidden(false)
-            for w in windows {
-                w.isHidden = true
-                w.windowScene = nil
-            }
+            cover(away)
         }
-        windows = []
         for w in quieted { w.accessibilityElementsHidden = false }
         quieted = []
         if holding {
@@ -114,7 +138,7 @@ final class LockCover {
                 // Once the pane has the keyboard back, which it takes a turn later.
                 DispatchQueue.main.async { FitHoldDeferral.set(false, in: app) }
                 // A palette opened meanwhile holds the room until it closes.
-                if model.front.goTo == nil { model.front.palette.padHold.release() }
+                if front.goTo == nil { front.palette.padHold.release() }
             }
         }
         UIAccessibility.post(notification: .screenChanged, argument: nil)
@@ -128,6 +152,8 @@ final class LockWindow: UIWindow {
     static let level = UIWindow.Level(rawValue: 10_000_000)
 
     let screenView: LockScreenView
+    /// It is one of those over the whole app; else only its own window is away.
+    fileprivate(set) var overApp = false
 
     init(scene: UIWindowScene, lock: AppLock) {
         screenView = LockScreenView(lock: lock)
@@ -143,7 +169,7 @@ final class LockWindow: UIWindow {
 
     /// The cover is up over the app: what is announced aloud would tell what it hides.
     static var isUp: Bool {
-        UIApplication.shared.connectedScenes.contains { ($0 as? UIWindowScene)?.windows.contains { $0 is LockWindow && !$0.isHidden } == true }
+        UIApplication.shared.connectedScenes.contains { ($0 as? UIWindowScene)?.windows.contains { ($0 as? LockWindow)?.overApp == true && !$0.isHidden } == true }
     }
 }
 

@@ -9,10 +9,13 @@ extension AppModel {
             guard let self else { return }
             self.lockCover.update()
             if self.lock.state == .locked {
-                self.front.answers.locked()
-                self.front.choices.locked()
+                for w in self.windows {
+                    w.answers.locked()
+                    w.choices.locked()
+                }
             }
         }
+        lock.awayChanged = { [weak self] in self?.lockCover.update() }
         glance.redacts = { [prefs] in prefs.requireFaceID }
         actionList.redacts = { [prefs] in prefs.requireFaceID }
         choiceAnswers.locks = { [lock] in lock.locks }

@@ -195,6 +195,11 @@ final class Prefs {
     var lastSelection: Selection? {
         didSet { d.set(lastSelection.flatMap { try? JSONEncoder().encode($0) }, forKey: "lastSelection") }
     }
+    /// The tab each of the app's windows showed last, by its scene (`AppModel.keepTab`). Empty where
+    /// the app has one window.
+    @ObservationIgnored var windowTabs: [String: Selection] {
+        didSet { d.set(try? JSONEncoder().encode(windowTabs), forKey: "windowTabs") }
+    }
     /// The tabs viewed lately, newest first (`TabHistory`): where the app goes when the tab on
     /// screen closes. Nothing draws it, so a change re-renders nothing.
     @ObservationIgnored var recentTabs: [Selection] {
@@ -362,6 +367,7 @@ final class Prefs {
         taskAgents = d.dictionary(forKey: "taskAgents") as? [String: [String]] ?? [:]
         sidebarMode = d.string(forKey: "sidebarMode").flatMap(SidebarMode.init(rawValue:)) ?? .sessions
         lastSelection = d.data(forKey: "lastSelection").flatMap { try? JSONDecoder().decode(Selection.self, from: $0) }
+        windowTabs = d.data(forKey: "windowTabs").flatMap { try? JSONDecoder().decode([String: Selection].self, from: $0) } ?? [:]
         recentTabs = d.data(forKey: "recentTabs").flatMap { try? JSONDecoder().decode([Selection].self, from: $0) } ?? []
         goToRecents = d.data(forKey: "goToRecents").flatMap { try? JSONDecoder().decode([GoToRecent].self, from: $0) } ?? []
         systemScheme = UITraitCollection.current.userInterfaceStyle == .light ? .light : .dark

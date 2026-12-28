@@ -84,6 +84,12 @@ extension SSHPlace {
     /// `alex@studio.local`.
     var shown: String { "\(user)@\(hostAndPort)" }
 
+    /// The host when it is a name: not an IP address, nor a name of Tailscale's, which has its own words.
+    var hostName: String? {
+        let isIP = host.contains(":") || host.allSatisfy { $0 == "." || $0.isASCII && $0.isNumber }
+        return isIP || TailscaleApp.isTailnetAddress(url) ? nil : host
+    }
+
     /// What the computer is called until the person names it.
     var name: String { URL(string: url).map(ServerConfig.name) ?? host }
 }

@@ -65,8 +65,8 @@ final class SSHModel {
         var startRex: @MainActor (SSHPlace) async throws -> Bool
         var trust: @MainActor (HostKey, SSHPlace) throws -> Void
         var trusted: @MainActor (SSHPlace) -> HostKey?
-        /// The command that adds the key, for the person to run there.
-        var command: @MainActor () throws -> String
+        /// The command that adds the key, for the person to run there. It does nothing on another computer.
+        var command: @MainActor (SSHPlace) throws -> String
     }
 
     var address: String
@@ -107,7 +107,10 @@ final class SSHModel {
         return a.place
     }
 
-    var command: String? { try? steps.command() }
+    var command: String? { place.flatMap { try? steps.command($0) } }
+
+    /// The name in the address that was typed here. A saved computer's can't be changed on these pages.
+    var typedName: String? { again == nil ? place?.hostName : nil }
 
     // MARK: What the person does
 
@@ -235,7 +238,12 @@ final class SSHModel {
         switch error {
         case SSHFailure.hostKeyUnknown(let key): step = .identify(key, trusted: nil)
         case SSHFailure.hostKeyChanged(let key): step = .identify(key, trusted: place.flatMap(steps.trusted))
-        default: step = .problem(.classify(ConnectionFailure(error), network: network()))
+        default:
+            let unreached = error as? SSHSession.NotReached
+            let failure = ConnectionFailure(unreached?.reason ?? error)
+            var problem = ConnectionProblem.classify(failure, network: network())
+            if unreached != nil, typedName != nil, failure.foundNobody, problem.kind != .noInternet { problem.kind = .hostNotFound }
+            step = .problem(problem)
         }
     }
 }

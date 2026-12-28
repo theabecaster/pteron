@@ -42,6 +42,9 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
             syncModifiers()
         }
     }
+    /// A key of the bar was used, before what it does: its pane's window is the one in use, also for
+    /// a modifier, which sends nothing itself.
+    var onKey: (() -> Void)?
     var onPaste: (() -> Void)?
     /// Runs a key pressed with the bar's cmd through the keymap, as the hardware keyboard's press
     /// (`TerminalHost.keyBarShortcut`). `isRepeat`: a held key's repeat. True when a binding was found.
@@ -802,6 +805,7 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
     /// A key's tap. Internal for tests.
     func fire(_ key: String) {
         guard key == "hide" || !blocked else { return }
+        onKey?()
         switch key {
         case "ctrl", "alt", "shift", "cmd": tapModifier(key)
         case "paste":
@@ -827,6 +831,7 @@ final class KeyBar: UIInputView, UIInputViewAudioFeedback, UIScrollViewDelegate 
     func fire(shortcut s: Shortcut) {
         guard !blocked else { return }
         if let key = s.barKey { return fire(key) }
+        onKey?()
         switch s.send {
         case .text(let text):
             if composeEditing {

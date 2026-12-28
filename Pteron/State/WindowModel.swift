@@ -12,8 +12,10 @@ final class WindowModel {
     /// It owns this one, and outlives it.
     @ObservationIgnored unowned let app: AppModel
 
-    init(app: AppModel) {
+    /// `later`: not the app's first window (`AppWindows.take`).
+    init(app: AppModel, later: Bool = false) {
         self.app = app
+        self.later = later
         owedKeyboard.onSettled = { [weak self] in self?.palette.padHold.release() }
     }
 
@@ -21,10 +23,130 @@ final class WindowModel {
     @ObservationIgnored weak var uiWindow: UIWindow?
     /// What is this window's about its panes. Its root's; nil while there is none.
     @ObservationIgnored weak var panes: WindowPanes? {
-        didSet { panes?.owedKeyboard = owedKeyboard }
+        didSet {
+            guard let panes else { return }
+            panes.owedKeyboard = owedKeyboard
+            panes.appWindow = self
+            panes.setAway(!onScreen)
+            panes.setOtherInUse(joined && app.front !== self)
+        }
     }
     /// The keyboard its palette owes a pane, which outlives the root that showed the palette.
     @ObservationIgnored let owedKeyboard = OwedKeyboard()
+
+    // MARK: Among the app's windows
+
+    /// Made after the app's first window: it launches nothing, and picks its tab by rules of its own
+    /// (`LaunchTab.leftover`).
+    @ObservationIgnored let later: Bool
+    /// One of the app's windows (`AppWindows`). Until then its root draws nothing.
+    var joined = false
+    /// The system let go of it while the app has others. For good: a scene that comes later has a window
+    /// of its own.
+    @ObservationIgnored var closed = false
+    /// A root shows it.
+    @ObservationIgnored var rooted = false
+    /// The system's name for its scene, where the device can show several.
+    @ObservationIgnored var sceneID: String?
+    /// Its scene is on the screen. With one window it always counts as that.
+    var onScreen = true
+    @ObservationIgnored var activeAppearance = false
+    @ObservationIgnored var lastUse = 0
+    /// When the person last picked its tab here (`TabHolder`).
+    var took = 0
+    /// The sidebar's drawer lies over its tab. Written by the root.
+    var drawerUp = false
+
+    var tab: TabKey? { selection?.tab }
+    /// It shows its tab; false while another window of the app does.
+    var holdsTab: Bool { app.windowList.holds(self) }
+
+    /// Whether what began here may act now on a pane (`block`) or a tab: a pick in the palette, a question
+    /// that was answered, a split that comes back, the keyboard handed back. The one rule for them all,
+    /// asked at the moment they act. Another window may have the tab by then, with somebody typing in
+    /// it, or this one is gone. With one window it is always yes. What the person sent to a pane itself
+    /// (a message, files) doesn't ask: it is the pane's, wherever that shows.
+    func mayAct(onBlock block: String) -> Bool {
+        mayAct { $0.allBlocks.contains { $0.id == block } }
+    }
+
+    func mayAct(onTab id: String) -> Bool { mayAct { $0.id == id } }
+
+    private func mayAct(_ shows: (WindowInfo) -> Bool) -> Bool {
+        guard !closed else { return false }
+        guard app.windowList.several else { return true }
+        return current.map { shows($0.window) } == true
+    }
+
+    /// Nobody picked another tab here since something began that shows a tab of its own.
+    func stays(on shown: Selection?) -> Bool { !closed && selection == shown }
+
+    /// The person touched it or typed in it.
+    func used() { app.windowList.used(self) }
+
+    /// A new window can open beside this one (`NewWindow`). Written by the root; false on an iPhone
+    /// that shows one window.
+    var offersNewWindow = false {
+        didSet { if offersNewWindow != oldValue, app.front === self { app.newWindowOfferChanged() } }
+    }
+
+    /// Opens another window beside this one: with `tab`, which moves there, or with one no window shows.
+    func openNewWindow(moving tab: Selection? = nil) {
+        guard offersNewWindow else { return Haptic.bump() }
+        Haptic.tap()
+        app.windowList.open(moving: tab, from: self)
+    }
+
+    @ObservationIgnored private var useWatch: TouchWatch?
+
+    /// Sees touches and keys in it, only while there is another window.
+    func watchUse() {
+        guard let uiWindow, useWatch?.view !== uiWindow else { return }
+        stopWatchingUse()
+        let watch = TouchWatch()
+        watch.onTouch = { [weak self] in self?.used() }
+        uiWindow.addGestureRecognizer(watch)
+        useWatch = watch
+    }
+
+    func stopWatchingUse() {
+        if let useWatch { useWatch.view?.removeGestureRecognizer(useWatch) }
+        useWatch = nil
+    }
+
+    /// The window is held weakly: it holds its root, and that this model.
+    private struct AppearanceWatch {
+        weak var window: UIWindow?
+        let token: any UITraitChangeRegistration
+    }
+    @ObservationIgnored private var appearanceWatch: AppearanceWatch?
+
+    /// Tells when the system draws it as the active window, or no longer.
+    func watchAppearance(_ changed: @escaping @MainActor (Bool) -> Void) {
+        guard let uiWindow, appearanceWatch?.window !== uiWindow else { return }
+        stopWatchingAppearance()
+        let token = uiWindow.registerForTraitChanges([UITraitActiveAppearance.self]) { (w: UIWindow, _) in
+            changed(w.traitCollection.activeAppearance == .active)
+        }
+        appearanceWatch = AppearanceWatch(window: uiWindow, token: token)
+    }
+
+    func stopWatchingAppearance() {
+        if let old = appearanceWatch { old.window?.unregisterForTraitChanges(old.token) }
+        appearanceWatch = nil
+    }
+
+    /// It covers its screen, so nothing beside it is seen.
+    var fillsScreen: Bool {
+        guard let uiWindow, let screen = uiWindow.windowScene?.screen else { return false }
+        return uiWindow.bounds.size == screen.bounds.size
+    }
+
+    /// A keyboard on another screen, where another window of the app is, is that window's.
+    func ignoresKeyboard(on screen: UIScreen?) -> Bool {
+        guard app.windowList.several, let screen, let own = uiWindow?.windowScene?.screen, own !== screen else { return false }
+        return app.windows.contains { $0 !== self && $0.uiWindow?.windowScene?.screen === screen }
+    }
 
     // MARK: Commands
 
@@ -59,7 +181,7 @@ final class WindowModel {
             // Whatever tab shows now, it is no longer on its way from Navigate Back.
             arriving = nil
             noteVisit()
-            app.showed(selection)
+            app.showed(selection, in: self)
         }
     }
     /// The panes that tab shows. Written by `WindowScreen`, read by `AwakeWatcher` and `ResultLooker`.
@@ -83,7 +205,13 @@ final class WindowModel {
         return r
     }
 
+    /// The tab it shows; nil also while another window of the app shows the selected one.
     var current: (server: ServerConnection, view: SessionView, window: WindowInfo)? {
+        holdsTab ? selected : nil
+    }
+
+    /// The selected tab, whichever window shows it.
+    var selected: (server: ServerConnection, view: SessionView, window: WindowInfo)? {
         guard let sel = selection, let s = app.server(sel.serverID), let v = s.views[sel.sessionID],
               let w = v.window(sel.windowID) else { return nil }
         return (s, v, w)
@@ -93,15 +221,19 @@ final class WindowModel {
     /// closed and the next one shows): that is no tap, and asks no connection for an attempt.
     func select(_ server: ServerConnection, session: String, window: String, block: String? = nil,
                 byUser: Bool = true) {
+        guard !closed else { return }
         let tap = AppModel.isTap(from: selection?.serverID, to: server.id, byUser: byUser)
         if byUser {
             app.awake.chose()
             requestDone = openRequest?.id
+            left = nil
+            app.windowList.took(self)
+            used()
         }
         selection = Selection(serverID: server.id, sessionID: session, windowID: window)
         if let block { app.focusedPane[window] = block }
         // The sample is no computer the reconnect budget knows.
-        app.reconnect.select(server.isSample ? nil : server.control)
+        if app.front === self { app.reconnect.select(server.isSample ? nil : server.control) }
         // A computer the user opens does not wait its turn.
         app.startNow(server.id)
         if tap { server.opened() }
@@ -112,6 +244,7 @@ final class WindowModel {
     /// the tab holding the block. `compose`: with its draft open. False while the session or tab isn't loaded.
     @discardableResult
     func openPane(_ s: ServerConnection, session sid: String, window wid: String?, block bid: String?, compose: Bool = false) -> Bool {
+        guard !closed else { return false }
         app.startNow(s.id)
         // A place named before its tab moved to another session (a notification, a widget, a
         // recent): the tab and its panes keep their IDs, so the session that holds them now.
@@ -160,6 +293,14 @@ final class WindowModel {
         moveOff(sel, on: server, order: order, movedTo: nil)
     }
 
+    /// Move Tab to New Window took the tab: this window goes on as if it had closed, and is empty when
+    /// there is no other.
+    func movedOut(_ sel: Selection) {
+        guard selection == sel else { return }
+        closedTab(sel)
+        if selection == sel { selection = nil }
+    }
+
     private func moveOff(_ sel: Selection, on server: ServerConnection, order: [String], movedTo: String?) {
         let rule = CloseNext(
             closed: sel, order: order, movedTo: movedTo,
@@ -172,7 +313,7 @@ final class WindowModel {
                     }
                 })
             },
-            recent: app.recentTabs, anySession: !AppModel.isTestLaunch)
+            recent: app.recentTabs, anySession: !AppModel.isTestLaunch, elsewhere: app.windowList.elsewhere(from: self))
         guard let next = rule.next(), let s = app.server(next.serverID) else { return }
         // The app moves on by itself: not a tap.
         select(s, session: next.sessionID, window: next.windowID, byUser: false)
@@ -195,8 +336,36 @@ final class WindowModel {
     }
     @ObservationIgnored private(set) var autoSelects = 0
 
+    /// The tab this window had when the system put it away or the app ended (`AppModel.windowTab`).
+    @ObservationIgnored var ownTab: Selection?
+    /// The scene the app's last window was in, and its tab then, while it has none.
+    @ObservationIgnored private var left: (scene: String?, tab: Selection?)?
+
+    /// The app's last window lost its scene. It stays, for the next root.
+    func leftScene() {
+        left = (sceneID, selection)
+        sceneID = nil
+    }
+
+    /// Its root is in the scene `id`. Where that is another one than it left, it shows that scene's own
+    /// last tab, if it has one, unless something was opened meanwhile.
+    func came(to id: String) {
+        sceneID = id
+        guard let was = left else { return }
+        left = nil
+        guard was.scene != id, was.scene != nil, selection == was.tab, let own = app.prefs.windowTabs[id], own != selection else { return }
+        ownTab = own
+        selection = nil
+        autoSelect()
+    }
+
     /// Picks something to show on launch.
     func autoSelect() {
+        if later { return selectLeftover() }
+        #if DEBUG
+        // `-secondWindow` alone: this window opens nothing real either.
+        if SecondWindow.argument != nil, LaunchTab.autoOpen == nil { return }
+        #endif
         if let t = app.autoOpenTarget() {
             autoSelected = t
             if selection != t { selection = t }
@@ -212,7 +381,24 @@ final class WindowModel {
         else { return }
         guard selection == nil else { return }
         // The tab viewed last, else the top tab nearest it (`LaunchTab`).
-        guard case .show(let sel) = app.launchTab.pick() else { return }
+        guard case .show(let sel) = app.launchTab(for: self).pick() else { return }
+        autoSelected = sel
+        selection = sel
+    }
+
+    /// The same for a later window: its own last tab, else the one viewed last that no other window
+    /// shows, else none. In a test launch none: it would be a real tab.
+    private func selectLeftover() {
+        #if DEBUG
+        if selection == nil, let sel = SecondWindow.tab(in: app) {
+            autoSelected = sel
+            selection = sel
+        }
+        #endif
+        guard selection == nil, !AppModel.isTestLaunch,
+              LaunchTab.picksOnItsOwn(autoOpen: LaunchTab.autoOpen,
+                                      arguments: UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)),
+              case .show(let sel) = app.launchTab(for: self).leftover(recent: app.recentTabs) else { return }
         autoSelected = sel
         selection = sel
     }
@@ -374,11 +560,15 @@ final class WindowModel {
     var showPairing = false
     /// A full-screen cover of the root's is up: pairing or an install. The panes under it get no
     /// sign of it from UIKit (`TerminalHost.underCover`), so a new cover there goes in here.
-    var coverShown: Bool { showPairing || app.helperSetup.active != nil }
+    var coverShown: Bool { showPairing || installShown }
+    /// An install's sheet is up, in this window.
+    var installShown: Bool { app.helperSetup.active != nil && app.setupWindow === self }
     /// A computer picked from the sidebar's known hosts: the scanner opens straight at its check.
     var pairingStart: PairingStart?
     /// Connect with SSH: the pairing sheet opens at its first page instead of the camera.
     var sshStart: SSHModel.Start?
+    /// Connect with SSH as it is open here, to end with the window (`AppModel.windowClosed`).
+    @ObservationIgnored weak var sshSetup: SSHModel?
 
     struct PairingStart: Equatable {
         var candidate: PairingCode.Candidate

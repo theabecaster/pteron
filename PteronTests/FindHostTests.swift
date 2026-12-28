@@ -212,6 +212,30 @@ final class FindHostTests: XCTestCase {
         hardware = true
     }
 
+    /// The pane moves while its overlay field has the keyboard and another window is in use: the field
+    /// has it again with its own window, not the terminal.
+    func testAMovedPaneGivesItsFieldTheKeyboardOnceItsWindowIsInUse() async throws {
+        let host = makeHost()
+        host.isActive = true
+        try await settle()
+        host.hideKeyboard()
+        host.performFind(.open)
+        try await settle()
+        try XCTSkipUnless(host.findFieldHoldingKeyboard == .overlay, "the test host gave no first responder")
+        host.setOtherWindowInUse(true)
+        let view = try XCTUnwrap(host.superview)
+        host.removeFromSuperview()
+        view.addSubview(host)
+        try await Task.sleep(for: .milliseconds(1200))
+        XCTAssertNil(host.findFieldHoldingKeyboard)
+        host.setOtherWindowInUse(false)
+        _ = try await eventually(after: trace.giveBack) { host.findFieldHoldingKeyboard == .overlay }
+        XCTAssertEqual(host.findFieldHoldingKeyboard, .overlay)
+        host.closeFind(giveBack: false)
+        host.stop()
+        host.removeFromSuperview()
+    }
+
     /// A request still settling is superseded by the claimed size when a layout finds that size
     /// again, under find's hold as without one (a layout on the way, as a fold passes through): it
     /// never lands later.

@@ -18,7 +18,7 @@ extension AppModel {
         share.whenOpen = { [lock] in lock.whenOpen(.share, $0) }
         share.show = { [weak self] key in
             guard let self, let server = self.server(key.server) else { return false }
-            return self.front.openPane(server, session: key.session, window: nil, block: key.block)
+            return self.window(holding: key.block, tab: nil, on: server).openPane(server, session: key.session, window: nil, block: key.block)
         }
         share.ask = { [weak self] in self?.pickAgent(for: $0) }
         guard share.isOn else { return }

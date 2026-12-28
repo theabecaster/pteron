@@ -69,7 +69,8 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   Lock Screen views and the timeline of `PteronWidgets`. `PteronWatchTests`: their tests, run
   on a watchOS simulator with the scheme `PteronWatch`.
 - `Pteron/State`: `AppModel` (what the app knows), `WindowModel` (what one window shows;
-  docs/architecture.md, Windows), one `ServerConnection` per server, `Prefs`, `AgentNotifier`,
+  docs/architecture.md, Windows), `AppWindows` (every window: which is in use, which shows a tab, new
+  ones), one `ServerConnection` per server, `Prefs`, `AgentNotifier`,
   `TerminalFonts` (the panes' font; docs/architecture.md), `PushRegistrar`,
   `SSHAccess` (this phone's key and what it remembers of computers over SSH; docs/architecture.md, SSH),
   `ComputerReadings` (Keep Awake and whether a computer is busy, as its Beacon says;
@@ -80,7 +81,7 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   reports, the newest 20), `PaneFolder` (the folder a new shell starts in), `Drafts/` (what waits
   in the panes' Compose, on disk, and `ComposeIntake`, the one way to add to it, the messages sent before, `RecentMessages`,
   and `ShareIntake`, what other apps shared, into the drafts; docs/architecture.md, Drafts), `StartStagger` (which computer a
-  launch starts first), `SessionState` (a session's top agent
+  launch starts first), `ComputerOrder` (moving a computer in the list), `SessionState` (a session's top agent
   state, for the session pickers' rows),
   `TunnelProbe` (asks Tailscale's own service on the phone, for that log only),
   `GlanceWriter` (the snapshot's one writer), `GlanceBridge` (sends each written snapshot to the

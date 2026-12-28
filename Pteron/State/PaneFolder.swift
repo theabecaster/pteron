@@ -60,8 +60,8 @@ extension WindowModel {
     /// they left before the request.
     func newTab(_ server: ServerConnection, session sid: String, from pane: String? = nil) async -> Selection? {
         let shown = selection
-        guard let wid = await server.newWindow(sid, from: pane, focus: { selection == shown }),
-              await Poll.until({ server.views[sid]?.window(wid) }) != nil, selection == shown else { return nil }
+        guard let wid = await server.newWindow(sid, from: pane, focus: { stays(on: shown) }),
+              await Poll.until({ server.views[sid]?.window(wid) }) != nil, stays(on: shown) else { return nil }
         return Selection(serverID: server.id, sessionID: sid, windowID: wid)
     }
 
@@ -69,6 +69,6 @@ extension WindowModel {
     /// is. The pane and the tab on screen are those of the tap.
     func addTab(_ server: ServerConnection, session sid: String, from pane: String? = nil) {
         let pane = pane ?? server.currentPane(in: sid), shown = selection
-        Task { await server.newWindow(sid, from: pane, focus: { selection == shown }) }
+        Task { await server.newWindow(sid, from: pane, focus: { stays(on: shown) }) }
     }
 }

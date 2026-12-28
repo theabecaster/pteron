@@ -25,6 +25,8 @@ struct TabChip: Identifiable, Equatable {
         case rename, close, closeOthers, moveLeft, moveRight
         /// Move to Session's row for that session (`moves`).
         case moveToSession(String)
+        /// Where a window can open beside this one (`newWindow`).
+        case moveToNewWindow
 
         /// The menu's own rows; Move to Session's are the chip's `moves`.
         static var allCases: [Action] { [.rename, .close, .closeOthers, .moveLeft, .moveRight] }
@@ -37,6 +39,7 @@ struct TabChip: Identifiable, Equatable {
             case .moveLeft: "Move Tab Backward"
             case .moveRight: "Move Tab Forward"
             case .moveToSession: MoveToSessionMenu.title
+            case .moveToNewWindow: NewWindow.moveTitle
             }
         }
 
@@ -48,6 +51,7 @@ struct TabChip: Identifiable, Equatable {
             case .moveLeft: "arrow.left"
             case .moveRight: "arrow.right"
             case .moveToSession: MoveToSessionMenu.symbol
+            case .moveToNewWindow: NewWindow.symbol
             }
         }
 
@@ -81,6 +85,8 @@ struct TabChip: Identifiable, Equatable {
     /// The sessions of the computer the tab can move to, in sidebar order: Move to Session's
     /// submenu. Empty where the computer can't move tabs between sessions.
     var moves: [SessionChoice]
+    /// Move Tab to New Window applies here (`NewWindow`).
+    var newWindow = false
 
     /// - Parameters:
     ///   - panes: every pane's agent, in the tab's order; nil for a shell.
@@ -148,6 +154,7 @@ struct TabChip: Identifiable, Equatable {
             if position > 1 { a.append(.moveLeft) }
             if position < count { a.append(.moveRight) }
         }
+        if newWindow { a.append(.moveToNewWindow) }
         a.append(.close)
         if count > 1 { a.append(.closeOthers) }
         return a
@@ -192,10 +199,10 @@ extension TabChip {
     @MainActor
     ///   - session: the tab's session, for Move to Session; nil leaves the submenu out.
     static func of(_ window: WindowInfo, position: Int, count: Int, server: ServerConnection, active: Bool,
-                   block: String?, strip: StripLayout?, session: String? = nil) -> TabChip {
+                   block: String?, strip: StripLayout?, session: String? = nil, newWindow: Bool = false) -> TabChip {
         let status = active ? block.flatMap { server.meta[$0]?.topStatus?.state } : server.windowStatus(window)?.state
         let blocks = window.allBlocks
-        return TabChip(id: window.id, title: WindowTitle.of(window, server: server), active: active,
+        var chip = TabChip(id: window.id, title: WindowTitle.of(window, server: server), active: active,
                        position: position, count: count,
                        panes: blocks.map { server.meta[$0.id]?.agentKind }, paneIDs: blocks.map(\.id),
                        front: active ? block : ActivePane.of(window, phone: nil),
@@ -204,6 +211,8 @@ extension TabChip {
                        movable: PaneArrange.isAvailable(.moveTab, target: nil, support: server.capabilities.paneSupport),
                        moves: session.map { SessionChoice.destinations(server, from: $0) } ?? [],
                        strip: strip)
+        chip.newWindow = newWindow
+        return chip
     }
 
     /// The bars of the panes that report no agent status, read only when no agent status

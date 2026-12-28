@@ -23,6 +23,8 @@ final class WindowPanes {
         host.windowPanes?.drop(host, key: key)
         host.windowPanes = self
         hosts.add(host)
+        host.setWindowAway(away)
+        host.setOtherWindowInUse(otherInUse)
         host.setCovered(covered)
         host.setUnderDrawer(false, restore: false)
         if host.barHidesKeyboard { hideKeyboard.set(key, shown: true) }
@@ -33,6 +35,42 @@ final class WindowPanes {
         hosts.remove(host)
         host.windowPanes = nil
         hideKeyboard.set(key, shown: false)
+    }
+
+    /// The window whose panes these are.
+    @ObservationIgnored weak var appWindow: WindowModel?
+    /// The root is in no window now, after it was in one: its window is gone, or a full-screen cover
+    /// lies over it. Written by the root.
+    @ObservationIgnored var outOfWindow = false
+    /// The app's window closed for good (`AppWindows.sceneGone`).
+    @ObservationIgnored var closed = false
+    /// Another root shows this window now, or the window is gone: what this one still asks of its panes
+    /// counts no more.
+    var retired: Bool { closed || appWindow?.panes.map { $0 !== self } == true }
+
+    /// Whether a container of this root may show a pane's one terminal (`TerminalHostPool.target`). The
+    /// system can keep an old root for a while, and it still follows the tab: it, and a root in the
+    /// background, must not take a pane from the window that shows it. A container that is in a window
+    /// itself proves its root is there.
+    func mayTake(inWindow: Bool) -> Bool { !retired && !away && (inWindow || !outOfWindow) }
+
+    /// The window left the screen while another of the app's stayed: its panes draw and claim nothing.
+    @ObservationIgnored private(set) var away = false
+    /// Another of the app's windows is the one in use (`AppWindows.front`).
+    @ObservationIgnored private(set) var otherInUse = false
+
+    func setAway(_ on: Bool) {
+        guard on != away else { return }
+        away = on
+        for host in hosts.allObjects { host.setWindowAway(on) }
+        // Panes its tab got meanwhile.
+        if !on { appWindow?.app.pool.show(panesOf: self) }
+    }
+
+    func setOtherInUse(_ on: Bool) {
+        guard on != otherInUse else { return }
+        otherInUse = on
+        for host in hosts.allObjects { host.setOtherWindowInUse(on) }
     }
 
     /// The agent board covers every pane (`TerminalHost.setCovered`), the ones made later too.

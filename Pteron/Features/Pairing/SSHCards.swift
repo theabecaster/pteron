@@ -25,7 +25,7 @@ struct SSHCards: View {
         case .identify(let key, let trusted): identify(key, trusted: trusted)
         case .password(let refused): passwordPage(refused: refused)
         case .key(let reason): keyPage(reason)
-        case .problem(let problem): problemPage(.ssh(problem, name: model.name, url: model.place?.url ?? ""))
+        case .problem(let problem): problemPage(.ssh(problem, name: model.name, url: model.place?.url ?? "", typed: model.typedName))
         case .done: EmptyView()
         }
     }
@@ -152,12 +152,7 @@ struct SSHCards: View {
             SecondaryButton(title: "Cancel", theme: theme, action: back)
         } header: {
             VStack(spacing: 10) {
-                Text((model.place?.shown ?? "").breakingAnywhere)
-                    .accessibilityLabel(model.place?.shown ?? "")
-                    .font(.system(.footnote, design: .monospaced))
-                    .foregroundStyle(theme.chrome.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
+                account
                 SecureField("Password", text: $password, prompt: Text("Password").foregroundStyle(theme.chrome.tertiary))
                     .focused($focus, equals: .password)
                     .submitLabel(.go)
@@ -177,6 +172,16 @@ struct SSHCards: View {
         .onDisappear { password = "" }
     }
 
+    /// The user and the computer, as `alex@studio.local`.
+    private var account: some View {
+        Text((model.place?.shown ?? "").breakingAnywhere)
+            .accessibilityLabel(model.place?.shown ?? "")
+            .font(.system(.footnote, design: .monospaced))
+            .foregroundStyle(theme.chrome.secondary)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
     private func signIn() {
         guard !password.isEmpty else { return }
         Haptic.tap()
@@ -185,22 +190,25 @@ struct SSHCards: View {
         model.signIn(password: typed)
     }
 
-    static func keyNote(_ reason: SSHModel.KeyReason, name: String, user: String) -> String {
+    /// `address`: the one that is being added. The person has several computers, and the command
+    /// belongs on this one.
+    static func keyNote(_ reason: SSHModel.KeyReason, name: String, user: String, address: String) -> String {
         let computer = Messages.capitalized(name), file = "~/.ssh/authorized_keys"
-        let add = "Run this on \(name), signed in as \(user). It adds the key of this \(DeviceWord.current) to \(file)."
+        let add = "Run this on the computer at \(address), signed in there as \(user). "
+            + "It adds the key of this \(DeviceWord.current) to \(file). On any other computer it adds nothing."
         return switch reason {
         case .asked: add
         case .noPasswords: "\(computer) doesn't take a password. \(add)"
         case .notWritten: "\(Brand.appName) couldn't add the key on \(name). \(add)"
         case .notAccepted: "\(computer) doesn't accept the key of this \(DeviceWord.current) yet. \(add) If it says that the key is there already, look at its entry in that file."
         case .refusedThere: "\(computer) has the key of this \(DeviceWord.current) but doesn't accept it: look at its entry in \(file) there. "
-            + "This command, run as \(user), corrects the file's permissions."
+            + "This command, run on the computer at \(address) as \(user), corrects the file's permissions."
         }
     }
 
     private func keyPage(_ reason: SSHModel.KeyReason) -> some View {
         PairingCard(theme: theme, glyph: .symbol("key"), title: "Use a Key",
-                    message: Self.keyNote(reason, name: model.name, user: model.place?.user ?? "")) {
+                    message: Self.keyNote(reason, name: model.name, user: model.place?.user ?? "", address: model.place?.host ?? "")) {
             if let command = model.command {
                 CommandChip(command: command, theme: theme)
                 ShareLink(item: command) {
@@ -222,6 +230,8 @@ struct SSHCards: View {
                 model.tryAgain()
             }
             SecondaryButton(title: "Cancel", theme: theme, action: back)
+        } header: {
+            account.padding(.bottom, 10)
         }
     }
 

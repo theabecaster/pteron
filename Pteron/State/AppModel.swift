@@ -66,6 +66,15 @@ final class Notice {
     @ObservationIgnored private var slot = Slot.empty
     /// The window of the last plain notice.
     @ObservationIgnored private var plainWindow: ObjectIdentifier?
+    /// It was shown for that window (a question's), not for the one that was in use.
+    @ObservationIgnored private var plainStays = false
+    /// The window of the transfer's progress, up or held, and of the job.
+    @ObservationIgnored private var progressWindow: ObjectIdentifier?
+    @ObservationIgnored private var jobWindow: ObjectIdentifier?
+    /// The window in use while there are several, where what is shown with no window named goes.
+    /// Nil with one window (`AppWindows`).
+    @ObservationIgnored var place: (@MainActor () -> WindowModel?)?
+    private var used: ObjectIdentifier? { place?().map { ObjectIdentifier($0) } }
     /// One plain notice, whatever it says: another may say the same.
     struct PlainID: Equatable {
         fileprivate let raw: Int
@@ -106,8 +115,11 @@ final class Notice {
     @ObservationIgnored private var laneWaiters: [(id: Int, resume: CheckedContinuation<Bool, Never>)] = []
 
     func show(_ text: String, style: Style = .error, action: Action? = nil, in place: WindowModel? = nil) {
+        // One that has closed shows nothing: the window in use does.
+        let place = place.flatMap { $0.closed ? nil : $0 }
         slot = .plain(text, style, action)
-        plainWindow = place.map { ObjectIdentifier($0) }
+        plainWindow = place.map { ObjectIdentifier($0) } ?? used
+        plainStays = place != nil
         lastPlain = PlainID(raw: lastPlain.raw + 1)
         shownAt = Date()
         heldProgress = nil
@@ -126,6 +138,11 @@ final class Notice {
     /// `show` or `dismiss`. A plain notice that is up stays up: this shows when it hides.
     func showProgress(_ text: String, fraction: Double, cancel: @escaping @MainActor () -> Void) {
         let a = Action(title: "Cancel", run: cancel)
+        // The next report of the same transfer stays where it is.
+        switch slot {
+        case .plain where heldProgress != nil, .progress: break
+        default: progressWindow = used
+        }
         if case .plain = slot {
             heldProgress = (text, fraction, a)
             return
@@ -237,6 +254,7 @@ final class Notice {
             }
         }
         let id = JobID(raw: raw)
+        jobWindow = used
         job = Job(id: id, text: text, fraction: 0, cancel: Action(title: "Cancel", run: cancel), shown: false)
         return id
     }
@@ -248,6 +266,7 @@ final class Notice {
         guard job == nil else { return nil }
         nextJob += 1
         let id = JobID(raw: nextJob)
+        jobWindow = used
         job = Job(id: id, text: text, fraction: nil, cancel: nil, shown: true)
         if case .empty = slot { render() }
         return id
@@ -287,6 +306,16 @@ final class Notice {
         laneWaiters.remove(at: i).resume.resume(returning: false)
     }
 
+    /// A second window came (`old` nil), or `old` closed or left the screen: what it showed goes on in
+    /// `now`. A question's notice stays with its window while there is one.
+    func moved(from old: WindowModel?, to now: WindowModel, closed: Bool = false, last: Bool = false) {
+        let from = old.map { ObjectIdentifier($0) }, to = last ? nil : ObjectIdentifier(now)
+        if plainWindow == from || last, !plainStays || closed { plainWindow = to }
+        if progressWindow == from || last { progressWindow = to }
+        if jobWindow == from || last { jobWindow = to }
+        render()
+    }
+
     // MARK: What shows
 
     private func render() {
@@ -297,7 +326,11 @@ final class Notice {
         case .empty:
             if let j = job, j.shown { next = (j.text, .neutral, j.fraction, j.cancel) }
         }
-        let place: ObjectIdentifier? = if case .plain = slot { plainWindow } else { nil }
+        let place: ObjectIdentifier? = switch slot {
+        case .plain: plainWindow
+        case .progress: progressWindow
+        case .empty: next == nil ? nil : jobWindow
+        }
         if window != place { window = place }
         guard let next else {
             if message != nil { message = nil }
@@ -331,6 +364,9 @@ enum RexCommand: Equatable {
     case addComputer
     /// The New Task sheet (`client.tab.new_task`, the app's own).
     case newTask
+    /// Another window of the app beside this one, empty of this one's tab (`client.window.new`) or
+    /// with it (`client.tab.move_to_new_window`).
+    case newWindow, moveTabToNewWindow
     case nextTab, previousTab, goToTab(Int), nextPane, previousPane
     case toggleZoom, clear, toggleSidebar, toggleAgents, tabOverview, jumpToWaiting
     /// The next agent that waits, failed or finished (`NextAgent`; `client.agents.next`, the app's own).
@@ -385,9 +421,15 @@ struct OpenRequest: Equatable {
 @MainActor
 @Observable
 final class AppModel {
-    /// The window in use: its tab, its palette and its sheets. Made here, before any scene, because
-    /// a launch in the background needs it too; the root takes it.
-    @ObservationIgnored private(set) lazy var front = WindowModel(app: self)
+    /// The app's windows. The first is made in `init`, before any scene, because a launch in the
+    /// background needs it too; the first root takes it.
+    @ObservationIgnored let windowList = AppWindows()
+    var windows: [WindowModel] { windowList.all }
+    /// The window in use: its tab, its palette and its sheets.
+    var front: WindowModel { windowList.front }
+    /// The window whose install sheet is up, as it was asked for there.
+    private weak var askedSetup: WindowModel?
+    var setupWindow: WindowModel { windows.first { $0 === askedSetup } ?? front }
     /// Hands each question a server asks to one window.
     @ObservationIgnored private(set) lazy var questions = Questions(app: self)
 
@@ -404,21 +446,27 @@ final class AppModel {
                 s.paneNews = { [weak self] s, block, meta in self?.tasks.heard(server: s.id, block: block, meta) }
                 s.tabMoved = { [weak self] s, move in self?.tabMoved(on: s, move) }
                 s.tabMoving = { [weak self] s, moving in self?.tabMoving(on: s, moving) }
-                s.shownTab = { [weak self, weak s] in
-                    guard let sel = self?.front.selection, sel.serverID == s?.id else { return nil }
-                    return (sel.sessionID, sel.windowID)
+                s.opensWindows = front.offersNewWindow
+                s.shownTabs = { [weak self, weak s] in
+                    (self?.windows ?? []).compactMap { w in
+                        guard let sel = w.selection, sel.serverID == s?.id else { return nil }
+                        return (sel.sessionID, sel.windowID)
+                    }
                 }
             }
         }
     }
     /// A window shows this tab now. Remembered, so the next launch opens it again; not in a test
     /// launch (`-autoOpen`), whose throwaway session must not replace the tab the owner had open.
-    func showed(_ selection: Selection) {
+    func showed(_ selection: Selection, in window: WindowModel) {
         recentTabs = TabHistory.visiting(selection, recentTabs)
         shareListMayHaveChanged()
         guard !Self.isTestLaunch else { return }
         // The sample computer's tabs are never remembered: its content starts fresh.
-        if !SampleComputer.isSample(selection.serverID) { prefs.lastSelection = selection }
+        if !SampleComputer.isSample(selection.serverID) {
+            if window === front { prefs.lastSelection = selection }
+            keepTab(of: window)
+        }
         saveRecentTabs()
     }
     /// Saves the tabs viewed, without the sample computer's.
@@ -428,10 +476,11 @@ final class AppModel {
     /// The tabs viewed, newest first, for what to show when the one on screen closes. Saved
     /// across launches, except in a test launch, which starts empty and keeps only what it opened.
     @ObservationIgnored private(set) var recentTabs: [Selection] = []
-    /// `-autoOpen`, or `-sample` in a Debug build.
+    /// `-autoOpen`, or `-secondWindow` or `-sample` in a Debug build.
     static let isTestLaunch: Bool = {
         if LaunchTab.autoOpen != nil { return true }
         #if DEBUG
+        if SecondWindow.argument != nil { return true }
         if debugSample != nil { return true }
         #endif
         return false
@@ -439,13 +488,15 @@ final class AppModel {
     /// The pane shown when only one pane fits (compact width), per window.
     var focusedPane: [String: String] = [:] {
         didSet {
-            front.noteVisit()
+            for w in windows { w.noteVisit() }
             awake.chose()
         }
     }
 
     /// Keeps the screen on: the one owner of the idle timer. Tests put their own.
     @ObservationIgnored var awake = ScreenAwake()
+    /// The windows whose agent board keeps it on.
+    @ObservationIgnored var awakeBoards: Set<ObjectIdentifier> = []
     /// The latest card, and every earlier one whose run goes on.
     @ObservationIgnored var actionCards: [RunActionModel] = []
     /// How runs without a card ended while the app was not in front, to be said there.
@@ -564,20 +615,23 @@ final class AppModel {
                              release: ReleaseCheck(fetcher: fetcher))
         helperSetup = HelperSetupCenter(push: push, prefs: prefs, fetcher: fetcher)
         network = connect ? NetworkWatch(log: log) : nil
+        windowList.begin(self)
         // The sample computer has no Beacon and never registers for push.
         push.servers = { [weak self] in self?.servers.filter { !$0.isSample } ?? [] }
         push.setup = helperSetup
         // An install's sheet takes the screen once Settings has closed.
         push.presentSetup = { [weak self] id, kind in
+            self?.askedSetup = self?.front
             self?.helperSetup.request(id, kind: kind)
             self?.front.showSettings = false
         }
         push.showSetup = { [weak self] id, details in
+            self?.askedSetup = self?.front
             self?.helperSetup.show(id, details: details)
             self?.front.showSettings = false
         }
         helperSetup.servers = { [weak self] in self?.servers.filter { !$0.isSample } ?? [] }
-        helperSetup.sheetIsUp = { [weak self] in self?.front.sheetUp == true }
+        helperSetup.sheetIsUp = { [weak self] in self?.setupWindow.sheetUp == true }
         helperSetup.shownSession = { [weak self] server in
             guard let self else { return nil }
             if let sel = self.front.selection, sel.serverID == server.id { return sel.sessionID }
@@ -609,7 +663,12 @@ final class AppModel {
             return (Set(self.servers.map(\.id)), { id in self.server(id).flatMap(Self.draftPlace) })
         }
         compose.pool = pool
-        compose.owe = { [weak self] in self?.front.panes?.owe($0, quiet: false) }
+        compose.owe = { [weak self] key in
+            guard let self else { return }
+            // The window that shows the pane, or was just asked to.
+            let shows = self.windows.first { $0.holdsTab && $0.selected?.window.block(key.block) != nil }
+            (shows ?? self.front).panes?.owe(key, quiet: false)
+        }
         compose.inFront = { UIApplication.shared.applicationState == .active }
         compose.whenOpen = { [lock = self.lock] in lock.whenOpen(.reply, $0) }
         messages.servers = { [weak self] in self.map { Set($0.servers.map(\.id)) } }
@@ -701,9 +760,10 @@ final class AppModel {
         }
         results.keep(Set(configs.map(\.id)))
         // The tab on screen went with its computer: pick one as at a launch.
-        if let sel = front.selection, server(sel.serverID) == nil {
-            front.selection = nil
-            front.autoSelect()
+        for w in windows {
+            guard let sel = w.selection, server(sel.serverID) == nil else { continue }
+            w.selection = nil
+            w.autoSelect()
         }
         #if DEBUG
         if let kind = Self.simulatedProblem {
@@ -921,18 +981,18 @@ final class AppModel {
     /// Explore a Sample Computer (the welcome, the checklist, the empty state) and the sample's
     /// pairing code: the guide goes, without ending the first run, the sample computer joins the
     /// app beside any real one, and its active tab shows once it has loaded.
-    func exploreSample() {
-        front.guide = nil
+    func exploreSample(in window: WindowModel? = nil) {
+        for w in windows { w.guide = nil }
         if !prefs.sampleComputer { prefs.sampleComputer = true }
         if !hasSample { rebuildServers() }
-        land(on: SampleComputer.config)
+        land(on: SampleComputer.config, in: window)
     }
 
     /// Remove, from the sample's menus. No question: the entry brings it back, fresh. The tab on
     /// screen and the tabs remembered that are the sample's go with it.
     func removeSample() {
         if prefs.sampleComputer { prefs.sampleComputer = false }
-        if SampleComputer.isSample(front.selection?.serverID) { front.selection = nil }
+        for w in windows where SampleComputer.isSample(w.selection?.serverID) { w.selection = nil }
         recentTabs.removeAll { SampleComputer.isSample($0.serverID) }
         rebuildServers()
     }
@@ -946,7 +1006,7 @@ final class AppModel {
         if let url = config.address, PairingCode.existing(url, in: prefs.servers) != nil { return false }
         prefs.servers.append(config)
         rebuildServers()
-        front.closeGuide()
+        for w in windows { w.closeGuide() }
         return true
     }
 
@@ -988,24 +1048,25 @@ final class AppModel {
     #endif
 
     /// A server was just added: land on its active tab once it has connected and its sessions
-    /// are in. One landing at a time; a new one replaces it.
-    func land(on config: ServerConfig) {
+    /// are in. One landing at a time; a new one replaces it. `window`: where it was added, which
+    /// may not be the one in use by then.
+    func land(on config: ServerConfig, in window: WindowModel? = nil) {
         landing?.cancel()
-        landing = Task { [weak self] in await self?.openWhenReady(config) }
+        landing = Task { [weak self, window = window ?? front] in await self?.openWhenReady(config, in: window) }
     }
 
     /// Waits for `config`'s server to be online with a tab to show, then shows it. Ends without
     /// showing anything after `timeout`, when its task is cancelled, or as soon as the person has
     /// opened something themselves; the launch landing on the last tab by itself is no such move
-    /// (`autoSelected`). True when it showed the tab.
+    /// (`autoSelected`), or closed the window. True when it showed the tab.
     @discardableResult
-    func openWhenReady(_ config: ServerConfig, timeout: Double = 15, poll: Double = 0.2) async -> Bool {
-        let window = front, before = window.selection
+    func openWhenReady(_ config: ServerConfig, in window: WindowModel? = nil, timeout: Double = 15, poll: Double = 0.2) async -> Bool {
+        let window = window ?? front, before = window.selection
         let landings = window.autoSelects
         let end = Date().addingTimeInterval(timeout)
-        while Date() < end, !Task.isCancelled,
+        while Date() < end, !Task.isCancelled, !window.closed,
               window.selection == before || window.autoSelects > landings && window.selection == window.autoSelected {
-            if let s = server(config.id), s.phase == .online, show(config) { return true }
+            if let s = server(config.id), s.phase == .online, show(config, in: window) { return true }
             try? await Task.sleep(nanoseconds: UInt64(poll * 1_000_000_000))
         }
         return false
@@ -1014,12 +1075,12 @@ final class AppModel {
     /// Shows a server's active tab: a saved server that was scanned again, or one just added. A
     /// server that is down is tried now instead. True when a tab was shown.
     @discardableResult
-    func show(_ config: ServerConfig) -> Bool {
+    func show(_ config: ServerConfig, in window: WindowModel? = nil) -> Bool {
         guard let s = server(config.id) else { return false }
         guard s.phase == .online else { s.reconnect(); return false }
         for e in s.sessions {
             if let w = s.views[e.id]?.activeWindow {
-                front.openRequest = OpenRequest(selection: Selection(serverID: s.id, sessionID: e.id, windowID: w.id))
+                (window ?? front).openRequest = OpenRequest(selection: Selection(serverID: s.id, sessionID: e.id, windowID: w.id))
                 return true
             }
         }
@@ -1152,7 +1213,8 @@ final class AppModel {
     /// A server's views changed: a new task's tab, and what the window shows.
     private func viewsChanged(on server: ServerConnection, old: [String: SessionView]) {
         if tasks.count > 0 { tasks.viewsChanged(on: server, old: old) }
-        front.viewsChanged(on: server, old: old)
+        // One after the other: a tab that closed in both moves each to a tab of its own.
+        for w in windows { w.viewsChanged(on: server, old: old) }
     }
 
     // MARK: Moving a tab to another session
@@ -1170,7 +1232,8 @@ final class AppModel {
             return
         }
         if haptic { Haptic.tap() }
-        let focus = front.selection == Selection(serverID: server.id, sessionID: sid, windowID: wid)
+        let moving = Selection(serverID: server.id, sessionID: sid, windowID: wid)
+        let focus = windows.contains { $0.selection == moving }
         Task { await server.transferTab(sid, wid, to: dest, before: before, focus: focus) }
     }
 
@@ -1182,15 +1245,15 @@ final class AppModel {
         pool.moved(server: server.id, blocks: m.blocks, from: m.from, to: m.to)
         let old = Selection(serverID: server.id, sessionID: m.from, windowID: m.window)
         let new = Selection(serverID: server.id, sessionID: m.to, windowID: m.window)
-        front.placesMoved(m, on: server)
+        for w in windows { w.placesMoved(m, on: server) }
         if recentTabs.contains(old) {
             recentTabs = TabHistory.moved(old, to: new, in: recentTabs)
             if !Self.isTestLaunch { saveRecentTabs() }
         }
-        if front.selection == old {
-            front.selection = new
-        } else if !Self.isTestLaunch, prefs.lastSelection == old {
-            prefs.lastSelection = new
+        for w in windows where w.selection == old { w.selection = new }
+        if !Self.isTestLaunch {
+            if prefs.lastSelection == old { prefs.lastSelection = new }
+            for (id, sel) in prefs.windowTabs where sel == old { prefs.windowTabs[id] = new }
         }
     }
 
@@ -1253,8 +1316,8 @@ final class AppModel {
                       // As last heard: the row may not show it yet.
                       server.currentMeta(look.pane.block)?.result == look.result else { return false }
                 return self.awake.inViewNow.contains(look.pane)
-                    && self.results.due(in: ResultLooker.panes(self.front), on: [server]).contains(look)
-                    && VisiblePanes.onScreen(in: self.front.uiWindow).contains(look.pane.block)
+                    && self.results.due(in: ResultLooker.panes(self), on: [server]).contains(look)
+                    && VisiblePanes.onScreen(in: self).contains(look.pane.block)
             })
     }
 
@@ -1313,8 +1376,10 @@ final class AppModel {
     /// split, a floating window). A pane that zoom or paging hides is not on screen.
     func isOnScreen(_ block: String, _ server: ServerConnection) -> Bool {
         if pool.isShown(server: server.id, block: block) { return true }
-        guard let c = front.current, c.server === server else { return false }
-        return ActivePane.of(c.window, phone: focusedPane[c.window.id]) == block
+        return windows.contains { w in
+            guard w.onScreen, let c = w.current, c.server === server else { return false }
+            return ActivePane.of(c.window, phone: focusedPane[c.window.id]) == block
+        }
     }
 
     /// The way to the pane an action from the watch names. Nil: the server is not one of the
@@ -1372,7 +1437,7 @@ final class AppModel {
             targets.end()
         }
         links.clear()
-        front.leftAction()
+        for w in windows { w.leftAction() }
         tidy.enteredBackground()
         for s in servers { s.enteredBackground() }
         // The seconds in front don't run on through the background.
@@ -1407,17 +1472,20 @@ final class AppModel {
     // MARK: Opening a pane from a push or toast
 
     /// Opens the pane a push points at. After a cold launch the server may still be connecting, so
-    /// this waits up to `timeout` for the session to load. False if it never did.
+    /// this waits up to `timeout` for the session to load. False if it never did. `scene`: the one
+    /// the system brought to the front for the tap (`AppWindows.window(for:asked:)`).
     @discardableResult
-    func open(_ route: PushRoute, timeout: Double = 30) async -> Bool {
+    func open(_ route: PushRoute, scene: String? = nil, timeout: Double = 30) async -> Bool {
         let end = Date().addingTimeInterval(timeout)
         while true {
-            if let s = servers.first(where: { route.matches(serverURL: $0.config.url, hostName: $0.hostName) }),
-               front.openPane(s, session: route.sessionID, window: route.windowID, block: route.blockID, compose: route.compose) {
-                if let ask = route.ask, let block = route.blockID, let tab = front.openRequest {
-                    lock.whenOpen(.request) { [weak self] in self?.front.choices.open(s, ask: ask, session: route.sessionID, block: block, over: tab) }
+            if let s = servers.first(where: { route.matches(serverURL: $0.config.url, hostName: $0.hostName) }) {
+                let w = window(holding: route.blockID, tab: route.windowID, on: s, asked: windowList.window(scene: scene))
+                if w.openPane(s, session: route.sessionID, window: route.windowID, block: route.blockID, compose: route.compose) {
+                    if let ask = route.ask, let block = route.blockID, let tab = w.openRequest {
+                        lock.whenOpen(.request) { [weak w] in w?.choices.open(s, ask: ask, session: route.sessionID, block: block, over: tab) }
+                    }
+                    return true
                 }
-                return true
             }
             guard Date() < end else { return false }
             try? await Task.sleep(nanoseconds: 250_000_000)
@@ -1430,7 +1498,8 @@ final class AppModel {
     /// that names a pane, and `ActionLink` the one that asks about an action. Links only
     /// navigate, and a URL of another scheme does nothing. A link that arrives before the app's
     /// first screen is up waits for `releaseLinks()`, as a tapped push waits in `AppDelegate`.
-    func openLink(_ url: URL) {
+    /// `place`: the window the system gave it to.
+    func openLink(_ url: URL, in place: WindowModel? = nil) {
         let link: Link
         if let pane = PaneLink(url) {
             link = .pane(pane)
@@ -1459,7 +1528,7 @@ final class AppModel {
             if link != .plain(.open) { pendingLink = link }
             return
         }
-        run(link)
+        run(link, in: place)
     }
 
     /// A link the app takes.
@@ -1485,10 +1554,11 @@ final class AppModel {
         run(link)
     }
 
-    private func run(_ link: Link) {
+    private func run(_ link: Link, in place: WindowModel? = nil) {
+        let front = windowList.window(for: nil, asked: place)
         // Adding a computer asks something of the person, who is not known yet under the lock.
         if lock.hides, link == .plain(.pair) || link == .plain(.sample) {
-            return lock.whenOpen(.link) { [weak self] in self?.run(link) }
+            return lock.whenOpen(.link) { [weak self, weak place] in self?.run(link, in: place) }
         }
         switch link {
         case .plain(.open):
@@ -1513,13 +1583,13 @@ final class AppModel {
             front.guide = nil
         case .action(let action):
             // The card names a computer and an action, and has a button that runs it.
-            lock.whenOpen(.link) { [weak self] in self?.front.openAction(action) }
+            lock.whenOpen(.link) { [weak front] in front?.openAction(action) }
         case .pane(let pane):
             // One link at a time; a new one replaces it.
             jump?.cancel()
             jump = Task { [weak self] in
                 guard let self else { return }
-                let step = await self.openPane(link: pane)
+                let step = await self.openPane(link: pane, in: front)
                 #if DEBUG
                 NSLog("OPEN_PANE %@", String(describing: step))
                 #else
@@ -1531,7 +1601,7 @@ final class AppModel {
             jump?.cancel()
             jump = Task { [weak self] in
                 guard let self else { return }
-                let step = await self.openWaiting()
+                let step = await self.openWaiting(in: front)
                 #if DEBUG
                 NSLog("OPEN_WAITING %@", String(describing: step))
                 #else
@@ -1554,9 +1624,9 @@ final class AppModel {
     /// does nothing at all: no notice and no haptic, unlike the pill and the shortcut.
     /// Returns the step that ended the wait.
     @discardableResult
-    func openWaiting(clock: OpenWaiting.Clock = .system, poll: TimeInterval = 0.1) async -> OpenWaiting.Step {
+    func openWaiting(in place: WindowModel? = nil, clock: OpenWaiting.Clock = .system, poll: TimeInterval = 0.1) async -> OpenWaiting.Step {
         startAllWaiting()
-        let window = front
+        let window = place ?? front
         var wait = OpenWaiting(began: clock.now(), arrived: Date(), before: window.selection)
         let landings = window.autoSelects
         while true {
@@ -1581,7 +1651,9 @@ final class AppModel {
                 guard let key = waiting[target.server].first(where: { $0.blockID == target.block }) else {
                     return .nothing(.noneWaiting)
                 }
-                window.openRequest = OpenRequest(selection: Waiting.prepare(self, Waiting.Item(server: servers[target.server], key: key)))
+                let server = servers[target.server]
+                windowList.window(for: TabKey(server: server.id, window: key.windowID), asked: window)
+                    .openRequest = OpenRequest(selection: Waiting.prepare(self, Waiting.Item(server: server, key: key)))
                 return step
             case .nothing:
                 return step
@@ -1606,9 +1678,10 @@ final class AppModel {
     /// one the app has loaded or one the snapshot lists as waiting, for which this waits until
     /// its session has loaded. Anything else does nothing. Returns the step that ended it.
     @discardableResult
-    func openPane(link: PaneLink, clock: OpenWaiting.Clock = .system, poll: TimeInterval = 0.1) async -> OpenPaneLink.Step {
+    func openPane(link: PaneLink, in place: WindowModel? = nil, clock: OpenWaiting.Clock = .system,
+                  poll: TimeInterval = 0.1) async -> OpenPaneLink.Step {
         if let id = UUID(uuidString: link.server) { startNow(id) }
-        let window = front
+        let window = place ?? front
         let wait = OpenPaneLink(began: clock.now(), before: window.selection)
         let landings = window.autoSelects
         // Read once: what the widget showed when it was tapped.
@@ -1631,7 +1704,8 @@ final class AppModel {
                 if Task.isCancelled { return .nothing(.replaced) }
             case .open:
                 // The tab that holds the pane now, whatever tab the link named.
-                guard let server, window.openPane(server, session: session, window: nil, block: link.block) else {
+                guard let server, self.window(holding: link.block, tab: nil, on: server, asked: window)
+                    .openPane(server, session: session, window: nil, block: link.block) else {
                     return .nothing(.unknownPane)
                 }
                 return step
@@ -1663,13 +1737,15 @@ final class AppModel {
         return nil
     }
 
-    /// What `autoSelect()` decides from: the tab viewed last and what each server has synced.
-    var launchTab: LaunchTab {
-        LaunchTab(last: prefs.lastSelection, machines: servers.map { s in
+    /// What `autoSelect()` decides from: the tab viewed last and what each server has synced, without
+    /// the tabs other windows show.
+    func launchTab(for window: WindowModel) -> LaunchTab {
+        let shown = windowList.elsewhere(from: window)
+        return LaunchTab(last: window.ownTab ?? (window.later ? nil : prefs.lastSelection), machines: servers.map { s in
             LaunchTab.Machine(id: s.id, state: s.synced ? .synced : s.showsOffline ? .down : .waiting,
-                              sessions: s.sessions.compactMap { e in
+                              sessions: CloseNext.Session.without(shown, s.sessions.compactMap { e in
                                   s.views[e.id].map { CloseNext.Session(id: e.id, windows: $0.windows.map(\.id), active: $0.activeWindowID) }
-                              })
+                              }, on: s.id))
         })
     }
 

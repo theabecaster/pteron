@@ -35,6 +35,16 @@ import UIKit
 
         func settle() async { for _ in 0..<20 { await Task.yield() } }
 
+        /// Unlock is tapped and iOS lets the person in.
+        func pass(_ lock: AppLock) async {
+            let before = asked.count
+            lock.unlock()
+            await eventually { asked.count > before }
+            answer(.passed)
+            await eventually { !lock.hides }
+            await settle()
+        }
+
         /// A check of `lock` that iOS answers with `a`, its panel over the app meanwhile.
         func panel(_ lock: AppLock, _ a: AppLock.Answer) async {
             await settle()
@@ -188,10 +198,7 @@ import UIKit
         world.answer(.noPasscode)
         await world.settle()
         #expect(lock.state == .locked && lock.needsPasscode)
-        lock.unlock()
-        await world.settle()
-        world.answer(.passed)
-        await world.settle()
+        await world.pass(lock)
         #expect(lock.state == .open && !lock.needsPasscode)
     }
 
@@ -203,10 +210,7 @@ import UIKit
         lock.whenOpen(.pane) { ran.append("pane") }
         lock.whenOpen(.tab) { ran.append("tab") }
         #expect(ran.isEmpty)
-        lock.unlock()
-        await world.settle()
-        world.answer(.passed)
-        await world.settle()
+        await world.pass(lock)
         #expect(ran == ["tab", "pane", "link"])
         lock.whenOpen(.tab) { ran.append("now") }
         #expect(ran.last == "now")
@@ -257,10 +261,7 @@ import UIKit
         #expect(!cover.screenView.button.isHidden)
         #expect(cover.hitTest(CGPoint(x: 3, y: 3), with: nil) != nil)
 
-        model.lock.unlock()
-        await world.settle()
-        world.answer(.passed)
-        await world.settle()
+        await world.pass(model.lock)
         // The keyboard may take a slow simulator longer than a few turns.
         try await eventually(after: trace.giveBack) { field.isFirstResponder }
         #expect(!LockWindow.isUp && !window.accessibilityElementsHidden && field.isFirstResponder)
@@ -285,11 +286,52 @@ import UIKit
             #expect(await model.open(route, timeout: 1))
         }
         #expect(model.focusedPane["w1"] == "new" && !slot("new").open && !slot("old").open)
-        model.lock.unlock()
-        await world.settle()
-        world.answer(.passed)
-        await world.settle()
+        await world.pass(model.lock)
         #expect(slot("new").open && !slot("old").open)
+    }
+
+    /// One window goes to the background while the app stays in front with another: iOS takes a picture
+    /// of it for the app switcher as the post returns.
+    @Test func aWindowThatGoesAloneIsCoveredUntilItIsBack() async throws {
+        let world = World()
+        let (model, window) = try hosted(world)
+        defer { window.isHidden = true }
+        let scene = try #require(window.windowScene)
+        func covers() -> [LockWindow] { scene.windows.compactMap { $0 as? LockWindow }.filter { !$0.isHidden } }
+        func post(_ name: Notification.Name) { NotificationCenter.default.post(name: name, object: scene) }
+        model.lock.start()
+        await world.pass(model.lock)
+        #expect(model.lock.state == .open && covers().isEmpty)
+        window.rootViewController?.present(UIViewController(), animated: false)
+
+        post(UIScene.didEnterBackgroundNotification)
+        #expect(covers().count == 1 && covers().first?.windowLevel == LockWindow.level, "over its sheets too")
+        #expect(covers().first?.screenView.button.isHidden == true)
+        #expect(!LockWindow.isUp && !window.accessibilityElementsHidden, "the app itself is open")
+        // The app leaves and comes back with the other window only.
+        model.lock.resigned()
+        #expect(LockWindow.isUp && covers().count == 1)
+        model.lock.becameActive()
+        #expect(covers().count == 1 && !LockWindow.isUp)
+
+        post(UIScene.willEnterForegroundNotification)
+        #expect(covers().isEmpty)
+        // Back while the app is locked: the cover stays until the check.
+        post(UIScene.didEnterBackgroundNotification)
+        model.lock.resigned()
+        post(UIScene.willEnterForegroundNotification)
+        #expect(covers().count == 1 && LockWindow.isUp)
+        model.lock.becameActive()
+        #expect(covers().isEmpty)
+    }
+
+    @Test func aWindowThatGoesAloneIsNotCoveredWithTheSettingOff() throws {
+        let model = AppModel(prefs: Prefs(defaults: UserDefaults(suiteName: "PteronTests.\(UUID().uuidString)")!), connect: false)
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        model.lock.start()
+        NotificationCenter.default.post(name: UIScene.didEnterBackgroundNotification, object: scene)
+        #expect(!scene.windows.contains { $0 is LockWindow })
+        NotificationCenter.default.post(name: UIScene.willEnterForegroundNotification, object: scene)
     }
 
     /// A launch: SwiftUI shows the app's window after the cover is up.
@@ -304,10 +346,7 @@ import UIKit
         window.makeKeyAndVisible()
         #expect(window.accessibilityElementsHidden && !window.isKeyWindow)
 
-        model.lock.unlock()
-        await world.settle()
-        world.answer(.passed)
-        await world.settle()
+        await world.pass(model.lock)
         #expect(!LockWindow.isUp && !window.accessibilityElementsHidden)
     }
 
@@ -318,10 +357,7 @@ import UIKit
         let (model, window) = try hosted(world)
         defer { window.isHidden = true }
         model.lock.start()
-        model.lock.unlock()
-        await world.settle()
-        world.answer(.passed)
-        await world.settle()
+        await world.pass(model.lock)
         let server = ServerConnection(config: ServerConfig(name: "desk", url: "https://desk-rex.tail1234.ts.net"),
                                       prefs: model.prefs, notifier: model.notifier, deviceID: "a1b2c3d4")
         model.front.answers.present(server, LastAnswerTests.place, LastAnswerDemo.parts("text"))
@@ -369,10 +405,7 @@ import UIKit
         let world = World()
         let (model, window) = try hosted(world)
         defer { window.isHidden = true }
-        model.lock.unlock()
-        await world.settle()
-        world.answer(.passed)
-        await world.settle()
+        await world.pass(model.lock)
         let field = UITextField(frame: CGRect(x: 0, y: 0, width: 100, height: 30))
         window.rootViewController?.view.addSubview(field)
         field.becomeFirstResponder()

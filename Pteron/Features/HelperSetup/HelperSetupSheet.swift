@@ -241,11 +241,11 @@ private struct HelperSetupCover: ViewModifier {
     func body(content: Content) -> some View {
         let center = appWindow.app.helperSetup
         content
-            .fullScreenCover(item: Binding(get: { center.active }, set: { if $0 == nil { center.active = nil } })) { run in
+            .fullScreenCover(item: Binding(get: { appWindow.installShown ? center.active : nil }, set: { if $0 == nil, appWindow.installShown { center.active = nil } })) { run in
                 HelperSetupSheet(run: run).environment(appWindow.app).environment(appWindow).environment(prefs)
             }
             #if DEBUG
-            .fullScreenCover(isPresented: Binding(get: { center.simulatedOffer != nil }, set: { if !$0 { center.simulatedOffer = nil } })) {
+            .fullScreenCover(isPresented: Binding(get: { center.simulatedOffer != nil && !appWindow.later }, set: { if !$0 { center.simulatedOffer = nil } })) {
                 HelperOfferPage(name: center.simulatedOffer ?? "", onInstall: { center.simulatedOffer = nil },
                                 onSkip: {}, onLeave: { center.simulatedOffer = nil })
                     .environment(prefs)
