@@ -82,7 +82,9 @@ struct SystemSchemeReader: UIViewRepresentable {
             guard let scene else { return }
             let state = entering ? .foregroundInactive : scene.activationState
             guard let scheme = SystemSchemeReader.scheme(scene.traitCollection.userInterfaceStyle, in: state) else { return }
-            // Not inside the view update that may have put this view in its window.
+            // On the way to the screen at once, for the first picture. Else not inside the view
+            // update that may have put this view in its window.
+            if entering { return onSystem(scheme) }
             DispatchQueue.main.async { [weak self] in self?.onSystem(scheme) }
         }
     }
