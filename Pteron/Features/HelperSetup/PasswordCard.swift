@@ -63,7 +63,7 @@ struct PasswordCard: View {
                 }
                 VStack(spacing: 2) {
                     PrimaryButton(title: "Continue", busyTitle: "Sending…", busy: sending, theme: theme, action: submit)
-                        .opacity(password.isEmpty && !sending ? 0.5 : 1)
+                        .disabled(password.isEmpty && !sending)
                     SetupTextButton(title: "Type the password on \(name) instead", theme: theme, action: onTypeThere)
                     SetupTextButton(title: "Not Now", theme: theme, action: onNotNow)
                 }

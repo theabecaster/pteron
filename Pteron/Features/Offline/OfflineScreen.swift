@@ -499,8 +499,17 @@ struct PrimaryButton: View {
             .background(Capsule().fill(theme.accent.opacity(busy ? 0.85 : 1)))
             .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(Look())
         .animation(.easeInOut(duration: 0.15), value: busy)
         .accessibilityLabel(busy ? busyTitle : title)
+    }
+
+    /// Disabled, it is one shade paler as a whole: `.plain` fades the title alone, which is then
+    /// lost in the capsule.
+    private struct Look: ButtonStyle {
+        @Environment(\.isEnabled) private var isEnabled
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label.opacity(!isEnabled ? 0.5 : configuration.isPressed ? 0.75 : 1)
+        }
     }
 }

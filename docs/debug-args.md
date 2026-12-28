@@ -82,7 +82,7 @@ where an entry says otherwise; `-autoOpen` and `-sizing` also work in the benchm
   flow at that address, as a tap on a known computer does.
 - `-simulateSSH <page>`: open Connect with SSH at that page, with a made-up computer: `form`,
   `identify`, `changed`, `password`, `refused` (a wrong password), `key` (no passwords there),
-  `readOnly` (the key can't be written), a `ConnectionProblem.Kind` such as `rexStopped`, or `card`
+  `readOnly` (the key can't be written), `refusedThere` (it is there and refused), a `ConnectionProblem.Kind` such as `rexStopped`, or `card`
   with `-simulateIdentity`. Nothing is sent and nothing is kept.
 - `-simulateHelperSetup <state>`: show the helper install sheet in that state, with no server and
   nothing running. States: `offer`, `preparing`, `download`, `verify`, `install`, `connecting`,

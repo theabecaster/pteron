@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import RexKit
 @testable import RexSSH
+import SwiftUI
 import Testing
 @testable import Pteron
 
@@ -285,6 +286,31 @@ struct SSHAddTests {
         let stays = ServersPage.keyStays(on: "studio", lineEnd: "Pteron-0a1b2c3d")
         #expect(stays.contains("~/.ssh/authorized_keys") && stays.contains("the line that ends in Pteron-0a1b2c3d "))
         #expect(!ServersPage.keyStays(on: "studio", lineEnd: nil).contains("line"))
+    }
+
+    /// VoiceOver says that the main button can't be used yet, here and on the Beacon's password card.
+    @Test func anEmptyFieldDisablesTheMainButton() async throws {
+        try #require(Hosted.setAccessibility(on: true), "the simulator's accessibility runtime")
+        defer { _ = Hosted.setAccessibility(on: false) }
+        let theme = ThemeStore.fallback, desk = Desk()
+        desk.keyAnswers = [SSHSession.Refused(takesPasswords: true)]
+        let empty = desk.model(.init()), typed = desk.model(), password = desk.model()
+        password.proceed()
+        await password.task?.value
+        let beacon = PasswordCard(name: "studio", account: nil, wrong: false, onComputer: false, sending: false, theme: theme,
+                                  onContinue: { _ in }, onTypeThere: {}, onNotNow: {})
+        let pages: [(AnyView, String, Bool)] = [(AnyView(SSHCards(model: empty, theme: theme) {}), "Continue", false),
+                                                (AnyView(SSHCards(model: typed, theme: theme) {}), "Continue", true),
+                                                (AnyView(SSHCards(model: password, theme: theme) {}), "Sign In", false),
+                                                (AnyView(beacon), "Continue", false)]
+        for (page, title, usable) in pages {
+            let window = Hosted.window(page)
+            defer { window.isHidden = true }
+            let button = try await Hosted.eventually {
+                Hosted.accessibilityElements(in: window).first { $0.accessibilityLabel == title && $0.accessibilityTraits.contains(.button) }
+            }
+            #expect(button.accessibilityTraits.contains(.notEnabled) != usable, "\(title) \(usable)")
+        }
     }
 
     // MARK: In the app

@@ -74,7 +74,7 @@ extension AppModel {
 #if DEBUG
 extension SSHModel.Steps {
     /// `-simulateSSH <page>` (testing): a made-up computer that leads Connect with SSH to that page:
-    /// `form`, `identify`, `changed`, `password`, `refused`, `key`, `readOnly`, `card`, or a
+    /// `form`, `identify`, `changed`, `password`, `refused`, `key`, `readOnly`, `refusedThere`, `card`, or a
     /// `ConnectionProblem.Kind`. Nothing is sent and nothing is kept.
     @MainActor static var simulated: SSHModel.Steps? {
         guard let page = UserDefaults.standard.string(forKey: "simulateSSH") else { return nil }
@@ -91,6 +91,7 @@ extension SSHModel.Steps {
             },
             addKey: { _, _ in
                 if page == "readOnly" { return false }
+                if page == "refusedThere" { return true }
                 throw SSHSession.Refused(takesPasswords: true)
             },
             identity: { _ in
@@ -108,7 +109,7 @@ extension SSHModel {
         guard let page = UserDefaults.standard.string(forKey: "simulateSSH"), page != "form" else { return }
         proceed()
         await task?.value
-        guard page == "refused" || page == "readOnly" else { return }
+        guard ["refused", "readOnly", "refusedThere"].contains(page) else { return }
         signIn(password: "made up")
         await task?.value
     }
