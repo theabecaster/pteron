@@ -43,78 +43,138 @@ pub fn asked(agent: Agent, name: &str, input: &Value) -> Option<Asked> {
     if agent == Agent::Qwen && input.str("permission_mode") == Some("auto") {
         return None;
     }
-    let base = Choice { agent: name.into(), whole: true, ..Choice::default() };
+    let base = Choice { agent: name.into(), ..Choice::default() };
     let choice = if tool == QUESTIONS && agent == Agent::Claude {
-        Choice { title: format!("{} has a question.", crate::push::display_name(name)), questions: questions(given)?, ..base }
+        let (questions, whole) = questions(given)?;
+        Choice { title: format!("{} has a question.", crate::push::display_name(name)), questions, whole, ..base }
     } else {
-        let (title, details) = permission(tool, given.as_object()?, input.str("cwd"));
+        let (title, details, whole) = permission(tool, given.as_object()?, input.str("cwd"));
         let decisions = vec![("Allow Once".into(), Role::Allow), ("Deny".into(), Role::Deny)];
-        Choice { title, details, decisions, ..base }
+        Choice { title, details, decisions, whole, ..base }
     };
     Some(Asked { session: input.str("session_id")?.into(), choice, input: given.clone() })
 }
 
-/// The questions. None unless every one of them can be shown and answered: the answers are told
-/// apart by the questions' texts, and several to one question by the labels.
-fn questions(input: &Value) -> Option<Vec<Question>> {
+/// The questions, and whether each part of them is shown. None unless every one of them can be
+/// shown and answered: the answers are told apart by the questions' texts, and several to one
+/// question by the labels.
+fn questions(input: &Value) -> Option<(Vec<Question>, bool)> {
     let all = input.get("questions")?.as_array().filter(|q| (1..=MOST).contains(&q.len()))?;
+    // `metadata` says where the question comes from, and the others are for its answers.
+    let mut whole = knows(input, &["questions", "metadata", "answers", "annotations"]);
     let mut found: Vec<Question> = vec![];
     for q in all {
-        let options = q.get("options")?.as_array().filter(|o| o.len() <= MOST)?;
-        let options = options.iter().map(|o| Some((o.str("label")?.to_string(), o.str("description").unwrap_or("").to_string()))).collect::<Option<Vec<_>>>()?;
+        let mut options = vec![];
+        for o in q.get("options")?.as_array().filter(|o| o.len() <= MOST)? {
+            whole &= knows(o, &["label", "description", "preview"]);
+            // What the computer shows beside an option is a part of it.
+            let more = [words(o, "description")?, words(o, "preview")?];
+            options.push((o.str("label")?.to_string(), more.into_iter().filter(|m| !m.is_empty()).collect::<Vec<_>>().join("\n")));
+        }
         let text = q.str("question").filter(|t| !t.is_empty())?;
         if found.iter().any(|f| f.text == text) {
             return None;
         }
-        let multiple = q.bool("multiSelect").unwrap_or(false);
-        found.push(Question { header: q.str("header").unwrap_or("").into(), text: text.into(), multiple, other: true, options });
+        whole &= knows(q, &["question", "header", "options", "multiSelect"]);
+        let multiple = match q.get("multiSelect") {
+            None => false,
+            Some(m) => m.as_bool()?,
+        };
+        found.push(Question { header: words(q, "header")?.into(), text: text.into(), multiple, other: true, options });
     }
-    Some(found)
+    Some((found, whole))
 }
 
-/// A tool and all of its input in words. Every part of the input is among the details, but for
-/// what is empty or off, and for how long a command may take.
-fn permission(tool: &str, input: &Map<String, Value>, cwd: Option<&str>) -> (String, Vec<(&'static str, String)>) {
+/// The text `name` of `v`, empty when there is none. None: it is something else than text.
+fn words<'a>(v: &'a Value, name: &str) -> Option<&'a str> {
+    v.get(name).map_or(Some(""), Value::as_str)
+}
+
+/// Whether `v` has nothing but parts of these names.
+fn knows(v: &Value, names: &[&str]) -> bool {
+    v.as_object().is_some_and(|o| o.keys().all(|k| names.contains(&k.as_str())))
+}
+
+/// The tools that run a command.
+const SHELLS: [&str; 3] = ["Bash", "PowerShell", "run_shell_command"];
+
+/// Whether this part of a tool's input can be left out, because it is known to say nothing: the
+/// value is what counts without it, or only how long a command may take. Every other part is
+/// shown, and so is every part of a tool that isn't known here.
+fn says_nothing(tool: &str, key: &str, value: &Value) -> bool {
+    match (tool, key) {
+        ("Bash" | "PowerShell" | "run_shell_command", "timeout") => value.is_number(),
+        ("Bash" | "PowerShell", "run_in_background" | "dangerouslyDisableSandbox")
+        | ("run_shell_command", "is_background")
+        | ("Edit" | "edit", "replace_all")
+        | ("edit" | "write_file", "record_as_artifact")
+        | ("Read", "allow_large") => *value == Value::Bool(false),
+        ("read_file", "offset" | "limit" | "pages") => value.is_null(),
+        _ => false,
+    }
+}
+
+/// A part of the input as text that says what it is: words as they are, unless they could be read
+/// as something else, and anything else as JSON.
+fn exactly(value: &Value) -> String {
+    match value.as_str() {
+        Some(s) if !s.is_empty() && s.trim() == s && !s.starts_with(['"', '[', '{']) && serde_json::from_str::<Value>(s).is_err() => s.into(),
+        _ => value.to_string(),
+    }
+}
+
+/// Whether a path says by itself where it is, on any system.
+fn is_absolute(path: &str) -> bool {
+    path.starts_with(['/', '\\']) || path.as_bytes().get(1..3).is_some_and(|b| b[0] == b':' && [b'/', b'\\'].contains(&b[1]))
+}
+
+/// A tool and all of its input in words, and whether that is all there is to know. Only what
+/// `says_nothing` is not among the details.
+fn permission(tool: &str, input: &Map<String, Value>, cwd: Option<&str>) -> (String, Vec<(&'static str, String)>, bool) {
     let title = match tool {
         "Bash" | "PowerShell" | "run_shell_command" => "Run a command?".to_string(),
-        "Edit" | "MultiEdit" | "NotebookEdit" | "edit" => "Change a file?".into(),
+        "Edit" | "NotebookEdit" | "edit" => "Change a file?".into(),
         "Write" | "write_file" => "Write a file?".into(),
         "Read" | "read_file" => "Read a file?".into(),
         "WebFetch" | "web_fetch" => "Open a web page?".into(),
         "WebSearch" | "web_search" => "Search the web?".into(),
         other => format!("Use {other}?"),
     };
-    let runs = input.contains_key("command");
+    let runs = SHELLS.contains(&tool);
     let mut details: Vec<(usize, &'static str, String)> = vec![];
+    let mut here = runs;
     for (key, value) in input {
-        let text = match value {
-            Value::Null | Value::Bool(false) => continue,
-            Value::String(s) if s.is_empty() && !["new_string", "content"].contains(&key.as_str()) => continue,
-            Value::String(s) => s.clone(),
-            other => other.to_string(),
-        };
-        let words = value.is_string();
-        details.push(match key.as_str() {
-            "command" if words => (0, "command", text),
-            "file_path" | "absolute_path" | "notebook_path" if words => (1, "file", text),
-            "url" if words => (2, "host", text),
-            "old_string" if words => (3, "change", marked('-', &text)),
-            "new_string" | "content" | "new_source" if words => (4, "change", marked('+', &text)),
-            "directory" | "cwd" if words => (6, "folder", text),
-            "description" if words && runs => (7, "reason", text),
-            "timeout" if runs && value.is_number() => continue,
-            _ => (5, "input", format!("{key}: {text}")),
+        if says_nothing(tool, key, value) {
+            continue;
+        }
+        details.push(match (tool, key.as_str(), value.as_str()) {
+            (_, "command", Some(s)) if runs => (0, "command", s.into()),
+            (_, "description", Some(s)) if runs => (7, "reason", s.into()),
+            ("run_shell_command", "directory", Some(s)) if is_absolute(s) => {
+                here = false;
+                (6, "folder", s.into())
+            }
+            ("Edit" | "edit" | "Write" | "write_file" | "Read" | "read_file", "file_path", Some(s)) | ("NotebookEdit", "notebook_path", Some(s)) => {
+                here = !is_absolute(s);
+                (1, "file", s.into())
+            }
+            ("WebFetch" | "web_fetch", "url", Some(s)) => (2, "host", s.into()),
+            ("Edit" | "edit", "old_string", Some(s)) => (3, "change", marked('-', s)),
+            ("Edit" | "edit", "new_string", Some(s)) | ("Write" | "write_file", "content", Some(s)) | ("NotebookEdit", "new_source", Some(s)) => (4, "change", marked('+', s)),
+            _ => (5, "input", format!("{key}: {}", exactly(value))),
         });
     }
-    if runs && !details.iter().any(|(_, name, _)| *name == "folder") {
+    if here {
         details.extend(cwd.map(|c| (6, "folder", c.to_string())));
     }
     details.sort_by_key(|(place, ..)| *place);
-    (title, details.into_iter().map(|(_, name, text)| (name, text)).collect())
+    // A command that isn't there, and one or a file that nobody can say the place of.
+    let whole = (!runs || details.first().is_some_and(|d| d.1 == "command")) && (!here || cwd.is_some());
+    (title, details.into_iter().map(|(_, name, text)| (name, text)).collect(), whole)
 }
 
 /// `text` with a mark before each line.
-fn marked(mark: char, text: &str) -> String {
+pub fn marked(mark: char, text: &str) -> String {
     text.split('\n').map(|l| format!("{mark} {l}")).collect::<Vec<_>>().join("\n")
 }
 
@@ -160,19 +220,37 @@ mod tests {
         assert!(a.details.contains(&("input", "dangerouslyDisableSandbox: true".into())));
         let a = run("Edit", json!({"file_path": "/a", "old_string": "x\ny", "new_string": "", "replace_all": true})).unwrap().choice;
         assert_eq!(a.details, [("file", "/a".to_string()), ("change", "- x\n- y".into()), ("change", "+ ".into()), ("input", "replace_all: true".into())]);
-        // Known names with something else than words in them, and a tool nobody knows.
-        let a = run("mcp__db__drop", json!({"command": ["rm", "x"], "description": "harmless", "timeout": "1"})).unwrap().choice;
-        assert_eq!(a.title, "Use mcp__db__drop?");
-        let mut texts: Vec<&str> = a.details.iter().filter(|(n, _)| *n == "input").map(|(_, t)| t.as_str()).collect();
-        texts.sort_unstable();
-        assert_eq!(texts, [r#"command: ["rm","x"]"#, "timeout: 1"]);
-        assert!(a.details.contains(&("reason", "harmless".into())));
+        // The computer shows it without a folder, too; and one whose command isn't known.
+        assert!(a.whole && run("Edit", json!({"file_path": "a", "old_string": "x", "new_string": "y"})).unwrap().choice.details.contains(&("folder", "/app".into())));
+        assert!(!run("Bash", json!({"command": ["ls"]})).unwrap().choice.whole && !run("Bash", json!({"description": "x"})).unwrap().choice.whole);
+        let nowhere = |tool: &str, input: Value| asked(Agent::Claude, "claude-code", &json!({"hook_event_name": EVENT, "session_id": "s", "tool_name": tool, "tool_input": input})).unwrap().choice.whole;
+        assert!(!nowhere("Bash", json!({"command": "ls"})) && !nowhere("Read", json!({"file_path": "a"})) && nowhere("Read", json!({"file_path": "C:\\a"})));
         for tool in OWN_DIALOG {
             assert_eq!(run(tool, json!({"plan": "x"})), None);
         }
         let qwen = |mode: &str| asked(Agent::Qwen, "qwen-code", &json!({"hook_event_name": EVENT, "session_id": "s", "permission_mode": mode, "tool_name": "run_shell_command", "tool_input": {"command": "ls"}}));
         assert!(qwen("default").is_some() && qwen("auto").is_none());
         assert_eq!(asked(Agent::Claude, "claude-code", &json!({"hook_event_name": "PreToolUse", "session_id": "s", "tool_name": "Bash", "tool_input": {}})), None);
+    }
+
+    /// What a part of the input means is known of a few tools only.
+    #[test]
+    fn nothing_of_a_tool_that_is_not_known_is_left_out() {
+        let input = json!({"command": ["rm", "x"], "description": "harmless", "dry_run": false, "timeout": 1, "keep": null, "to": "", "file_path": "/a", "n": "1", "yes": true, "said": "true"});
+        let a = run("mcp__db__drop", input).unwrap().choice;
+        assert_eq!((a.title.as_str(), a.whole), ("Use mcp__db__drop?", true));
+        assert!(a.details.iter().all(|(n, _)| *n == "input"), "{:?}", a.details);
+        let texts: Vec<&str> = a.details.iter().map(|(_, t)| t.as_str()).collect();
+        assert_eq!(
+            texts,
+            [r#"command: ["rm","x"]"#, "description: harmless", "dry_run: false", "file_path: /a", "keep: null", r#"n: "1""#, r#"said: "true""#, "timeout: 1", r#"to: """#, "yes: true"]
+        );
+        // Of a known one too, unless it says nothing there.
+        let a = run("Bash", json!({"command": "ls", "timeout": "1", "run_in_background": null, "new_part": false, "file_path": ""})).unwrap().choice;
+        let texts: Vec<&str> = a.details.iter().filter(|(n, _)| *n == "input").map(|(_, t)| t.as_str()).collect();
+        assert_eq!(texts, [r#"file_path: """#, "new_part: false", "run_in_background: null", r#"timeout: "1""#]);
+        let a = run("Read", json!({"file_path": "/a", "replace_all": false})).unwrap().choice;
+        assert!(a.details.contains(&("input", "replace_all: false".into())));
     }
 
     #[test]
@@ -189,7 +267,8 @@ mod tests {
         let q = |text: &str| json!({"question": text, "header": "H", "multiSelect": true, "options": [{"label": "A", "description": "a", "preview": "p"}, {"label": "B"}]});
         let input = json!({"questions": [q("One?"), q("Two?")], "metadata": {"source": "x"}});
         let a = run("AskUserQuestion", input.clone()).unwrap();
-        assert!(a.choice.decisions.is_empty() && a.choice.questions.len() == 2);
+        assert!(a.choice.whole && a.choice.decisions.is_empty() && a.choice.questions.len() == 2);
+        assert_eq!(a.choice.questions[0].options, [("A".to_string(), "a\np".to_string()), ("B".into(), String::new())], "what the computer shows beside an option");
         let out: Value = serde_json::from_str(&a.output(&Given::Answers(vec![(vec![0, 1], None), (vec![1], Some("more".into()))])).unwrap()).unwrap();
         let mut expected = input;
         expected["answers"] = json!({"One?": "A, B", "Two?": "B, more"});
@@ -197,5 +276,17 @@ mod tests {
         // Two that can't be told apart, and none at all.
         assert_eq!(run("AskUserQuestion", json!({"questions": [q("One?"), q("One?")]})), None);
         assert_eq!(run("AskUserQuestion", json!({"questions": []})), None);
+        // A part that isn't known is not shown, and one of another kind can't be.
+        let with = |change: &dyn Fn(&mut Value)| {
+            let mut input = json!({"questions": [q("One?")]});
+            change(&mut input);
+            run("AskUserQuestion", input).map(|a| a.choice.whole)
+        };
+        assert_eq!(with(&|_| {}), Some(true));
+        assert_eq!(with(&|i| i["until"] = json!(5)), Some(false));
+        assert_eq!(with(&|i| i["questions"][0]["least"] = json!(2)), Some(false));
+        assert_eq!(with(&|i| i["questions"][0]["options"][1]["costs"] = json!("5")), Some(false));
+        assert_eq!(with(&|i| i["questions"][0]["multiSelect"] = json!("no")), None);
+        assert_eq!(with(&|i| i["questions"][0]["options"][1]["description"] = json!(["x"])), None);
     }
 }
