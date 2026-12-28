@@ -70,8 +70,12 @@ struct RootSetupSheet: View {
         case .about(let problem):
             title(RootSetupCopy.title)
             ForEach(RootSetupCopy.about(computer, setup.methodName), id: \.self) { text($0) }
-            if let problem { warning(problem) }
-            strong("Continue", setup.start)
+            if setup.notificationsAreOff {
+                warning(RootSetupCopy.off(computer))
+            } else {
+                if let problem { warning(problem) }
+                strong("Continue", setup.start)
+            }
         case .waiting:
             title(RootSetupCopy.runTitle(computer))
             text(RootSetupCopy.plainTerminal)
@@ -107,7 +111,9 @@ struct RootSetupSheet: View {
             if let problem { warning(problem) }
             text(RootSetupCopy.tellAgents)
             line(nil, RootSetupCopy.instructions)
-            if setup.lines != nil {
+            if setup.notificationsAreOff {
+                warning(RootSetupCopy.off(computer))
+            } else if setup.lines != nil {
                 Button(action: setup.start) { RootWide(title: "Pair Again") }.buttonStyle(.bordered).padding(.top, 8)
             }
             Button(role: .destructive) { forgets = true } label: { RootWide(title: "Forget…") }.buttonStyle(.bordered)

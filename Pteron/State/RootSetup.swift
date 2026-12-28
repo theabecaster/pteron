@@ -62,6 +62,8 @@ enum RootSetupCopy {
          "\(computer) may ask for your password during setup."]
     }
 
+    /// A command could then never be shown here.
+    static func off(_ computer: String) -> String { "Notifications from \(computer) are off on this \(DeviceWord.current). Turn them on first." }
     static func runTitle(_ computer: String) -> String { "Run These on \(computer)" }
     static func waiting(_ computer: String) -> String { "Waiting for \(computer)…" }
     static func proof(_ method: String) -> String { "Confirm with \(method)" }
@@ -114,6 +116,7 @@ final class RootSetup {
     @ObservationIgnored private let center: RootCenter
     @ObservationIgnored private let method: @MainActor () -> String
     @ObservationIgnored private let isInFront: @MainActor () async -> Bool
+    @ObservationIgnored private let isOff: @MainActor () -> Bool
     @ObservationIgnored private var attempt: Attempt?
     @ObservationIgnored private var attempts = 0
     @ObservationIgnored private var proof: (any RootProof)?
@@ -125,18 +128,22 @@ final class RootSetup {
     static let again = Duration.seconds(2)
 
     init(id: UUID, computer: String, arch: RootArch?, hashes: [RootArch: String] = RootProgram.hashes, center: RootCenter,
-         method: @escaping @MainActor () -> String = { LockMethod.read().name }, isInFront: @escaping @MainActor () async -> Bool) {
+         method: @escaping @MainActor () -> String = { LockMethod.read().name }, isOff: @escaping @MainActor () -> Bool = { false },
+         isInFront: @escaping @MainActor () async -> Bool) {
         self.id = id
         self.computer = computer
         self.arch = arch
         self.center = center
         self.method = method
         self.isInFront = isInFront
+        self.isOff = isOff
         lines = arch.flatMap { arch in hashes[arch].map { (RootProgram.download(arch), RootProgram.install(arch, hash: $0)) } }
         phase = center.pairings[id] == nil ? .about(problem: nil) : .paired(problem: nil)
     }
 
     var methodName: String { method() }
+    /// The computer's notifications are turned off on this phone, so it would never be asked.
+    var notificationsAreOff: Bool { isOff() }
 
     /// Buttons that appear by themselves take a touch only after a moment.
     func moved() { still = center.now() }
@@ -146,7 +153,7 @@ final class RootSetup {
 
     /// Continue, and Pair Again: one tap, one attempt.
     func start() {
-        guard lines != nil else { return }
+        guard lines != nil, !isOff() else { return }
         switch phase {
         case .about, .paired, .refused: break
         default: return

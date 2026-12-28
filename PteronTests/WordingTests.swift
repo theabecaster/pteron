@@ -56,7 +56,7 @@ import Testing
             RootSetupCopy.title, RootSetupCopy.runTitle("studio"), RootSetupCopy.check, RootSetupCopy.tellAgents, RootSetupCopy.instructions, RootSetupCopy.tooMany,
             RootSetupCopy.late, RootSetupCopy.broke, RootSetupCopy.unheard("studio"), RootSetupCopy.lost("studio"), RootSetupCopy.silent("studio"), RootSetupCopy.other, RootSetupCopy.otherPhone, RootSetupCopy.notSaved,
             RootSetupCopy.remove, RootSetupCopy.waiting("studio"), RootSetupCopy.answered("studio"), RootSetupCopy.question("studio"), RootSetupCopy.refused("studio"),
-            RootSetupCopy.forgetMessage("studio"),
+            RootSetupCopy.forgetMessage("studio"), RootSetupCopy.off("studio"),
         ]
         for text in sheet + setup {
             for word in ["safe", "harmless", "secure", "trust", "hook", "socket", "server", "model", "beacon", "!"] {

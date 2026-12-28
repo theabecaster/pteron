@@ -243,6 +243,19 @@ struct RootSetupTests {
         setup.close()
     }
 
+    @Test func aComputerWhoseNotificationsAreOffIsNotPaired() async throws {
+        let w = RootWorld(), setup = w.setup()
+        w.isOff = true
+        #expect(setup.notificationsAreOff)
+        setup.start()
+        await w.settle()
+        #expect(setup.phase == .about(problem: nil) && w.computer.heard.isEmpty)
+        w.isOff = false
+        setup.start()
+        #expect(!setup.notificationsAreOff && setup.phase == .waiting)
+        setup.close()
+    }
+
     @Test func forgetDeletesTheKeys() async throws {
         let folder = URL.temporaryDirectory.appending(path: "root-\(UUID().uuidString)"), file = folder.appending(path: "pairings.json")
         defer { try? FileManager.default.removeItem(at: folder) }

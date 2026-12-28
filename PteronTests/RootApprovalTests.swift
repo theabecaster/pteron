@@ -276,6 +276,33 @@ import UIKit
         #expect(command.accessibilityAttributedValue?.attribute(.accessibilitySpeechPunctuation, at: 0, effectiveRange: nil) as? Bool == true)
     }
 
+    /// What the app can't say in a sentence is shown whole, with Deny alone.
+    @Test func withoutASentenceThereIsNoApprove() async throws {
+        try #require(Hosted.setAccessibility(on: true))
+        defer { _ = Hosted.setAccessibility(on: false) }
+        let look = try await shown("unexplained"), window = Hosted.window(sheet(look, try prefs()))
+        defer { window.isHidden = true }
+        var labels: [String] = []
+        #expect(await Hosted.settle {
+            labels = Hosted.accessibilityElements(in: window).compactMap(\.accessibilityLabel)
+            return labels.contains(RootCopy.deny)
+        })
+        #expect(labels.contains(RootCopy.unexplained) && labels.contains("Command") && labels.contains("Program: /usr/bin/apt-get"))
+        #expect(!labels.contains(RootCopy.approve) && !labels.contains { $0.hasPrefix(RootCopy.warning) })
+    }
+
+    /// Removing the computer from the app takes its pairing and both keys along, and no other's.
+    @Test func aRemovedComputerTakesItsKeysAlong() async throws {
+        let model = AppModel(prefs: try prefs(), connect: false), keys = TestRootKeys(), computer = RootStandIn()
+        let gone = ServerConfig(name: "Desk", url: Self.address), stays = ServerConfig(name: "Attic", url: "https://attic.tail1234.ts.net")
+        model.prefs.servers = [gone, stays]
+        model.rebuildServers()
+        for id in [gone.id, stays.id] { try model.root.pairings.put(id, computer.pair(try await keys.make())) }
+        model.prefs.servers = [stays]
+        model.rebuildServers()
+        #expect(model.root.pairings[gone.id] == nil && model.root.pairings[stays.id] != nil)
+    }
+
     /// Hazard 15: Approve comes after the whole command, at any text size.
     @Test(arguments: [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge])
     func approveAfterTheEnd(_ size: UIContentSizeCategory) async throws {
@@ -311,7 +338,7 @@ import UIKit
             let view: AnyView
             if let step = RootDemo.steps[state] {
                 let setup = RootSetup(id: UUID(), computer: "Studio", arch: .x86, hashes: [.x86: RootDemo.hash], center: RootWorld().center,
-                                      method: { "Face ID" }, isInFront: { false })
+                                      method: { "Face ID" }, isOff: { state == "setup-off" }, isInFront: { false })
                 setup.simulate(step)
                 view = AnyView(RootSetupSheet(setup: setup, theme: prefs.theme))
             } else {

@@ -166,7 +166,8 @@ struct NotificationSettingsSection: View {
             Task { sheet = .details(name: row.name, rows: await push.details(for: row.id)?.rows() ?? []) }
         case .agentAccess: confirmAccess(row)
         case .rootCommands:
-            sheet = .root(RootSetup(id: row.id, computer: row.name, arch: push.rootArch(row.id), center: model.root, isInFront: RootApprovals.isInFront))
+            sheet = .root(RootSetup(id: row.id, computer: row.name, arch: push.rootArch(row.id), center: model.root,
+                                    isOff: { [prefs = model.prefs] in prefs.notificationsOff.contains(row.id) }, isInFront: RootApprovals.isInFront))
         case .remove:
             Task {
                 let copy = await push.removeConfirm(for: row.id)
