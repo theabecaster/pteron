@@ -7,6 +7,8 @@ app relies on; update it when you use a new method or event.
 
 - `wss://<server>/api/control`, subprotocol `rex.control.v1`. Only servers with Rex's Tailscale on
   are reachable (`rex server tailscale on`), and the phone must be on the same tailnet and user.
+- Over SSH the same endpoints are `ws://localhost/api/…` on Rex's Unix socket
+  ([architecture.md](architecture.md), SSH). Nothing else differs.
 - The client sends `hello` with `api_revision` (`RexControl.apiRevision`, 47), `client`
   (`kind`, `platform`, `name` "Pteron", `version`, `label` = device name) and
   `reconnect_token` when resuming, and no `api_min_revision` (see API revisions). The server

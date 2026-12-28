@@ -2,12 +2,14 @@
 
 ## Layers
 
-App → Features → State → RexKit. Features also use DesignSystem. Nothing points back up.
+App → Features → State → RexKit. State also uses RexSSH, which uses RexKit. Features also use DesignSystem. Nothing points back up.
 The app and its extensions use `Packages/RexGlance`, which uses nothing of ours.
 
 | Layer | Owns | Doesn't |
 |---|---|---|
 | `Packages/RexKit` | sockets, RPC, JSON → models, terminal byte stream | import UIKit or SwiftUI, read settings |
+| `Packages/RexSSH` | the sockets of a computer reached over SSH: the connection, the host key check, the sign-in, WebSockets over its channels (SSH, below) | decide when to connect or try again (`RexControl`), store a key or a password, ask the person anything |
+| `Packages/NIOSSH` | the SSH protocol: a copy of swift-nio-ssh with our patches | get used by anything but RexSSH |
 | `Pteron/State` | `AppModel`, one `ServerConnection` per server, `Prefs`, `AgentNotifier`, `PushRegistrar` and its `PushReconciler` | build views |
 | `Pteron/Features` | screens, and UIKit where the terminal needs it | talk to `RexControl` for session changes (go through `ServerConnection`) |
 | `Pteron/DesignSystem` | `TermTheme`, chrome colors, fonts, reading a theme file (`ThemeImport`) and making its colors readable in the interface | hold state |
@@ -866,6 +868,37 @@ Tailscale can try the whole app: App Review uses it, and the store screenshots c
   real computer left the empty state returns, with Setup Guide.
 - **Screenshots:** `-sample <session>/<tab>` ([debug-args.md](debug-args.md)).
 
+## SSH
+
+`SSHTransport` reaches Rex through the computer's own SSH server and Rex's Unix socket there. No
+command runs on the computer.
+
+- **One link per attempt.** Each control socket gets a new `SSHLink` (one TCP and SSH connection),
+  and the terminals, files and tunnels of that connection are channels of the same link. When the
+  control socket ends, the link does, and with it every channel: Rex sees streams that vanished
+  and keeps them for a RESUME.
+- **A socket is a channel** of the kind OpenSSH calls `direct-streamlocal` to Rex's socket, on
+  which `SSHWebSocket` asks for `ws://localhost/api/…` as a program on the computer would. It
+  behaves as a `URLSessionWebSocketTask`, so nothing above it knows the difference.
+- **The host key comes first.** Without a trusted key nothing is sent, not the user's name either:
+  `SSHTransport.hostKey` reads the key for the person to look at and hangs up. `HostKeyCheck` has
+  three answers (trusted, first use, changed), and a changed key marks the host in the app's one
+  `HostPins`: from then on no link dials it until the person trusts it anew. The library asks
+  again at every later key exchange, so the answer never waits for anyone.
+- **One credential, once.** A refused sign-in ends the attempt; a second offer could lock the
+  person out.
+- **Failures.** The network's are the `URLError`s URLSession would give, with the POSIX code
+  beneath, so the reconnect rules and the log sort them as before. SSH's own are `SSHFailure`, with
+  fixed numbers. SSH says the same of a socket that isn't there and of forwarding that isn't
+  allowed (`socketRefused`).
+- **A write that failed may have arrived.** While new keys are agreed the library holds messages
+  back, so a send's error says nothing of what left: it is never taken for unsent.
+- **Flow.** A channel's window is 256 KiB, which bounds how long a pane's flood holds up a key in
+  another pane. A socket nobody reads holds 256 KiB of messages and then stops reading, and the
+  computer waits.
+- **Limits against a hostile server:** 64 KiB for the answer to the upgrade, the socket's
+  `maximumMessageSize` for a message (whole or in fragments), one pong waiting at a time.
+
 ## Concurrency
 
 - Swift 6 language mode for the app and RexKit.
@@ -880,8 +913,12 @@ Tailscale can try the whole app: App Review uses it, and the store screenshots c
 - `RexControl` gets its sockets from a `RexTransport` (`RexTransport.swift`): the control socket
   of each attempt, the data sockets and a browser's tunnel session. A transport only makes them;
   when one may open, and everything after that (the gate, the generations, the deadlines, the
-  retries), stays in `RexControl` and `TerminalStream`. There are two: `URLSessionTransport` for
-  every real computer and `SampleTransport` for the sample computer.
+  retries), stays in `RexControl` and `TerminalStream`. There are three: `URLSessionTransport` for
+  a computer with an HTTPS address, `SSHTransport` (RexSSH) for one reached over SSH and
+  `SampleTransport` for the sample computer.
+- An SSH link and all its channels run on one event loop of their own, off the main actor. Whole
+  messages come from it, as from URLSession's queue. An `SSHWebSocket`'s state belongs to that
+  loop; what other threads read of it is under a lock.
 - Time and the control socket are seams for tests too (`ControlSeam.swift`): a `ControlClock`
   (now, a wait, a repeating timer) and `ControlSocket`, whose requirements are
   `URLSessionWebSocketTask`'s own methods. Tests pass a clock they move by hand and a transport

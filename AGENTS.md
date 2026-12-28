@@ -8,8 +8,10 @@ macOS, Linux and Windows that sends push notifications for Rex events, and `Gate
 Cloudflare Worker that passes them to Apple.
 
 Stack: Swift 6 language mode, SwiftUI + UIKit, iOS 18, Xcode 27.2, XcodeGen, libghostty-vt (a
-static xcframework built locally), Swift Testing and XCTest. No other app dependencies. Beacon
-is Rust (tokio, rustls; `Relay/Cargo.lock` pins them) and the gateway is TypeScript on Cloudflare
+static xcframework built locally), Swift Testing and XCTest. For Rex over SSH, and only for that:
+a patched copy of Apple's swift-nio-ssh (`Packages/NIOSSH`) and the Apple packages it needs, at
+exact versions. No other app dependencies; a new one needs the owner's yes. Beacon is Rust
+(tokio, rustls; `Relay/Cargo.lock` pins them) and the gateway is TypeScript on Cloudflare
 Workers with D1. Bundle id `dev.abrahamgonzalez.rexduo`
 stays fixed: App Store Connect and the APNs topic depend on it.
 
@@ -39,6 +41,13 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   folder listing (`DirLister`), `ShellEscape`, the connection log (`ConnectionLog`) and the reconnect rules (`ReconnectPolicy`, `RouteWatch`,
   `ReconnectGovernor`; docs/architecture.md, Offline). Foundation only,
   so it tests on macOS.
+- `Packages/RexSSH`: Rex over SSH (docs/architecture.md, SSH): `SSHTransport`, the `RexTransport` whose
+  sockets are channels of one `SSHLink` (`SSHWebSocket`), the host key check, the sign-in and
+  `SSHFailure`. A package of its own, so RexKit stays Foundation only. Its tests run an SSH
+  server in the process; `scripts/ssh-check.sh` runs some of them against a real `sshd`.
+- `Packages/NIOSSH`: the SSH library, a copy of swift-nio-ssh with our patches (`PATCHES.md` there).
+  Only RexSSH imports it. Never edit it by hand without its patch: `scripts/check-nio-ssh.sh`
+  compares it with upstream, and a weekly job reports upstream's news.
 - `Packages/RexGlance`: what the app shares with its extensions (docs/glance.md). `GlanceModel`
   holds `Brand` (the product's names), the `rexduo:` links that open the app (`DeepLink`,
   `PaneLink`), and the snapshot of the agents that the app writes and the widgets read, with
@@ -141,6 +150,8 @@ xcodebuild -project Pteron.xcodeproj -scheme Pteron -destination id=<sim-id> \
   -derivedDataPath build/dd build         # `test` instead of `build` runs PteronTests (~1 min)
 swift test --package-path Packages/RexKit         # protocol and stream tests on macOS, ~15 s
 swift test --package-path Packages/RexGlance      # links, the snapshot, the watch's rules and the widgets' colors, on macOS
+swift test --package-path Packages/RexSSH         # Rex over SSH, against a server in the process, ~20 s (fetches its packages once)
+scripts/ssh-check.sh                              # the same against a real sshd of its own on 127.0.0.1, never the system's
 xcodebuild -project Pteron.xcodeproj -scheme PteronWatch -destination id=<watch-sim-id> \
   -derivedDataPath build/dd-watch test    # the watch app's tests; needs a watchOS simulator runtime
 cargo test --manifest-path Relay/Cargo.toml       # helper: push policy, payloads, gateway client, updates
@@ -175,7 +186,7 @@ cargo test --manifest-path Relay/Cargo.toml       # helper: push policy, payload
 - Releases (device installs, TestFlight, Beacon's packaging): [docs/release.md](docs/release.md).
   Every push to `dev` that passes CI goes to TestFlight and its testers by itself, so push only
   what is ready for them and update `docs/whats-new.txt` with it.
-- CI (`.github/workflows/ci.yml`) runs the app tests (job `build`), the RexKit and RexGlance tests
+- CI (`.github/workflows/ci.yml`) runs the app tests (job `build`), the package tests
   (`packages`) and the watch app's (`watch`) on GitHub's `xcode-27` runners, the brand check and `cargo test` on Linux (job `helper`), and `cargo test` and
   install.ps1's test on Windows (job `helper-windows`), for pushes to main and dev and pull requests.
   Fork pull requests run only after the owner approves them. The owner and their agents may merge
