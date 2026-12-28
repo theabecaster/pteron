@@ -29,11 +29,13 @@ if [ "${1:-}" = --news ]; then
   new=$(release swift-nio-ssh)
   [ "$new" = "$TAG" ] || echo "- **swift-nio-ssh** $new is out. The copy is of $TAG."
   advisories swift-nio-ssh
+  # On its own, where its failure ends the script: a list that can't be read isn't one with no news.
+  packages=$(jq -er '.pins | select(length > 0)[] | "\(.identity) \(.state.version // error("no version"))"' Packages/RexSSH/Package.resolved)
   while read -r name version; do
     new=$(release "$name")
     [ "$new" = "$version" ] || echo "- **$name** $new is out. The app has $version."
     advisories "$name"
-  done < <(jq -r '.pins[] | "\(.identity) \(.state.version)"' Packages/RexSSH/Package.resolved)
+  done <<<"$packages"
   for pull in $PULLS; do
     now=$(gh api "repos/apple/swift-nio-ssh/pulls/${pull%%:*}" --jq 'if .merged then "merged" elif .state == "closed" then "closed" else .head.sha end')
     [ "$now" = "${pull#*:}" ] || echo "- swift-nio-ssh pull request ${pull%%:*}, which a patch is from, is now at: $now"
@@ -50,6 +52,13 @@ for patch in "$PWD"/Packages/NIOSSH/patches/*.patch; do git -C "$tmp" apply --wh
 for path in Sources/NIOSSH Tests/NIOSSHTests LICENSE.txt; do
   diff -r "$tmp/$path" "Packages/NIOSSH/$path" || {
     echo "Packages/NIOSSH/$path is not swift-nio-ssh $TAG with our patches: put the change into a patch"
+    exit 1
+  }
+done
+# The licence asks for a word in each file of theirs that we changed (Apache-2.0 §4b).
+git -C "$tmp" diff --name-only -z --diff-filter=M | while IFS= read -r -d '' file; do
+  grep -q '^// Changed for Pteron: ' "$tmp/$file" || {
+    echo "$file is changed and doesn't say so"
     exit 1
   }
 done
