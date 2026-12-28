@@ -1,7 +1,8 @@
 # The root program under systemd, as root, on machines that are thrown away afterwards: every
-# hazard with a stand-in for the phone, then the real package tools, up to replacing libc and
+# hazard with a stand-in for the phone, and the real package tools, up to replacing libc and
 # systemd under the program that runs the upgrade. Only when Root/ changes, and TestFlight
-# doesn't wait for it: nothing here is part of the app.
+# doesn't wait for it: nothing here is part of the app. Root/package.sh does: it packages only a
+# commit that this was green for.
 name: Root
 
 on:
@@ -21,51 +22,50 @@ concurrency:
 
 jobs:
   program:
-    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - { arch: x86_64, os: ubuntu-24.04 }
+          - { arch: aarch64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       # Static, so that one file runs on every system and an upgrade of libc can't touch it.
       - name: Build
         working-directory: Root
+        env: { TARGET: "${{ matrix.arch }}-unknown-linux-musl" }
         run: |
-          rustup target add x86_64-unknown-linux-musl
+          rustup target add "$TARGET"
           sudo apt-get install -y -q musl-tools > /dev/null
           cargo test --locked --release
-          cargo build --locked --release --bins --examples --target x86_64-unknown-linux-musl
-          mkdir box && cp target/x86_64-unknown-linux-musl/release/pteron-root target/x86_64-unknown-linux-musl/release/examples/stand_in box/
+          cargo build --locked --release --bins --examples --target "$TARGET"
+          mkdir box && cp "target/$TARGET/release/pteron-root" "target/$TARGET/release/examples/stand_in" box/
           file box/*; ls -l box
           file box/pteron-root | grep -q 'static'
       - uses: actions/upload-artifact@v4
-        with: { name: box, path: Root/box, retention-days: 1 }
+        with: { name: "box-${{ matrix.arch }}", path: Root/box, retention-days: 1 }
 
+  # In two parts that run side by side: `hazards` has a probe in place of the package tools, and
+  # goes through install, pair, remove and every request; `tools` has the real ones.
   ubuntu:
     needs: program
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-26.04]
+        os: [ubuntu-24.04, ubuntu-26.04, ubuntu-24.04-arm]
+        part: [hazards, tools]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: box, path: box }
+        with: { name: "box-${{ endsWith(matrix.os, '-arm') && 'aarch64' || 'x86_64' }}", path: box }
       - run: chmod 755 box/*
-      # GitHub lets everybody write to /opt. As long as that is so, nothing may be asked.
-      - name: Refused where others can change its folders
-        run: |
-          stat -c '%a %n' /opt
-          sudo chmod o+w /opt
-          sudo DISPOSABLE=yes sh Root/machine/prepare.sh box
-          sudo box/stand_in quiet systemctl restart zz-test
-      - name: Normal modes, older libc and systemd
-        run: sudo DISPOSABLE=yes sh Root/machine/ubuntu.sh
-      - name: Hazards
-        run: sudo DISPOSABLE=yes sh Root/machine/prepare.sh box && sudo box/stand_in test
-      - name: Real package tools
-        if: success() || failure()
-        run: sudo sh Root/machine/tools.sh box
+      - name: Normal modes, and older libc and systemd for the tools
+        run: sudo DISPOSABLE=yes sh Root/machine/ubuntu.sh ${{ matrix.part }}
+      - name: Test
+        run: sudo DISPOSABLE=yes sh Root/machine/test.sh ${{ matrix.part }} box
 
   container:
     needs: program
@@ -73,31 +73,33 @@ jobs:
       fail-fast: false
       matrix:
         system: [debian, arch]
+        part: [hazards, tools]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: box, path: box }
+        with: { name: box-x86_64, path: box }
       - name: Start
         run: |
           chmod 755 box/*
           docker build -q -t box -f Root/machine/${{ matrix.system }}.Dockerfile Root/machine
           docker run -d --name box --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp:exec -v "$PWD:/work:ro" box
           sleep 5; docker exec box systemctl is-system-running --wait || true
-      - name: Hazards
-        run: docker exec box sh -c 'DISPOSABLE=yes sh /work/Root/machine/prepare.sh /work/box && /work/box/stand_in test'
-      - name: Real package tools
-        if: success() || failure()
-        run: docker exec box sh /work/Root/machine/tools.sh /work/box
+      - name: Test
+        run: docker exec -e DISPOSABLE=yes box sh /work/Root/machine/test.sh ${{ matrix.part }} /work/box
 
   fedora:
     needs: program
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [hazards, tools]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: box, path: box }
-      - name: Hazards and real package tools, with SELinux
-        run: chmod 755 box/*; bash Root/machine/fedora.sh box
+        with: { name: box-x86_64, path: box }
+      - name: Test, with SELinux
+        run: chmod 755 box/*; bash Root/machine/fedora.sh ${{ matrix.part }} box

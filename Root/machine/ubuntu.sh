@@ -1,10 +1,12 @@
 #!/bin/sh
 # Gives GitHub's Ubuntu normal modes again and installs older versions of libc and systemd, so
-# that the upgrade under test is a real one. Run as root on such a machine only, with DISPOSABLE=yes.
+# that the upgrade under test is a real one. Run as root on such a machine only.
+#   DISPOSABLE=yes ubuntu.sh hazards|tools     hazards: only the modes
 set -eu
 [ "${DISPOSABLE-}" = yes ] || { echo "only for GitHub's machines"; exit 1; }
 echo "before: $(stat -c '%a %n' /opt /usr/share | tr '\n' ' ')"
 chmod -R go-w /opt /usr/share /usr/local 2>/dev/null || true
+[ "$1" = tools ] || exit 0
 . /etc/os-release
 apt-get update -q >/dev/null
 command -v needrestart >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y -q needrestart >/dev/null
