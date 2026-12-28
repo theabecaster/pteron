@@ -2,22 +2,23 @@ import GlanceModel
 import RexKit
 import SwiftUI
 
-/// Shows `AppModel.runAction` in a sheet, out of the way while its action asks a question.
+/// Shows `WindowModel.runAction` in a sheet, out of the way while its action asks a question.
 struct RunActionSheet: ViewModifier {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
 
     func body(content: Content) -> some View {
-        content.sheet(item: Binding(get: { model.runAction.flatMap { $0.aside ? nil : $0 } }, set: {
+        content.sheet(item: Binding(get: { appWindow.runAction.flatMap { $0.aside ? nil : $0 } }, set: {
             // Swiped down, or put away for a tapped notification.
-            if $0 == nil, let card = model.runAction, !card.aside { card.close() }
+            if $0 == nil, let card = appWindow.runAction, !card.aside { card.close() }
         }), onDismiss: {
-            model.runAction?.dismissed()
+            appWindow.runAction?.dismissed()
             model.helperSetup.presentPending()
         }) { RunActionCard(card: $0) }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in model.runAction?.resigned() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in appWindow.runAction?.resigned() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in model.returnedToAction() }
         #if DEBUG
-        .onAppear { if let state = UserDefaults.standard.string(forKey: "runActionDemo") { model.runAction = .demo(state, in: model) } }
+        .onAppear { if let state = UserDefaults.standard.string(forKey: "runActionDemo") { appWindow.runAction = .demo(state, in: appWindow) } }
         #endif
     }
 }
@@ -168,7 +169,7 @@ struct RunActionCard: View {
 extension RunActionModel {
     /// `-runActionDemo <state>`: the card with a made-up action of a made-up computer, for
     /// screenshots. Nothing is asked of a computer and nothing runs.
-    static func demo(_ state: String, in model: AppModel) -> RunActionModel {
+    static func demo(_ state: String, in appWindow: WindowModel) -> RunActionModel {
         let runs = ["running", "ran", "failed", "unknown"].contains(state)
         let action = LuaAction(name: "deploy", title: "Deploy", description: "Builds the site and puts it online.",
                                category: "Work", keywords: nil, needsArguments: false)
@@ -187,7 +188,7 @@ extension RunActionModel {
                     return .unknown
                 }
             },
-            tell: { _ in }, closed: { [weak model] in model?.runAction = nil }, active: { true })
+            tell: { _ in }, closed: { [weak appWindow] in appWindow?.runAction = nil }, active: { true })
         // Time stands still for "ran" and "connecting", and has run out for "unreachable".
         parts.clock.now = { state == "unreachable" ? Date().timeIntervalSince1970 * 1000 : 0 }
         parts.clock.sleep = { try? await Task.sleep(for: .seconds($0 == Self.lingers ? 600 : $0)) }

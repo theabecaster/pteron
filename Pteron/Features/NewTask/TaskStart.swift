@@ -148,7 +148,7 @@ extension ServerConnection {
     func localAgent(session: String, block: String) -> AgentKind? {
         guard let b = blockInfo(session: session, block: block), isLocal(b), let m = currentMeta(block),
               let program = m.foreground, !ProcessNames.isRemoteWrapper(program) else { return nil }
-        return m.agentKind
+        return m.provenKind
     }
 
     /// The agents seen on this computer, the one a task used last first.
@@ -169,7 +169,8 @@ extension ServerConnection {
     func rememberTask(folder: String?, agent: AgentKind) {
         guard !isSample else { return }
         let servers = prefs.servers.map(\.id)
-        prefs.taskAgents = PathRecents.adding(agent.rawValue, key: agentsKey, to: prefs.taskAgents, servers: servers)
+        prefs.taskAgents = PathRecents.adding(agent.rawValue, key: agentsKey, to: prefs.taskAgents, servers: servers,
+                                              limit: AgentKind.allCases.count)
         if let folder {
             prefs.taskFolders = PathRecents.adding(folder, key: agentsKey, to: prefs.taskFolders, servers: servers)
         }

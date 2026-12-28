@@ -271,13 +271,14 @@ struct StatusTests {
 
     @Test func interruptIsOneKeyThatKeepsTheAgentOpen() {
         for working in [true, false] {
-            for kind in [AgentKind.claude, .codex, .gemini, .cursor] {
+            for kind in [AgentKind.claude, .codex, .gemini, .cursor, .pi] {
                 #expect(AgentInterrupt.key(for: kind, working: working) == "\u{1b}")
             }
             for kind in [AgentKind.aider, nil] { #expect(AgentInterrupt.key(for: kind, working: working) == "\u{03}") }
         }
-        // They want Esc twice while they work, and the second could land on something else.
-        for kind in [AgentKind.opencode, .amp] {
+        // The first two want Esc twice while they work, and the second could land on something else.
+        // Qwen Code has no key that always stops it and never quits it.
+        for kind in [AgentKind.opencode, .amp, .qwen] {
             #expect(AgentInterrupt.key(for: kind, working: false) == "\u{1b}")
             #expect(AgentInterrupt.key(for: kind, working: true) == nil)
         }
@@ -293,10 +294,38 @@ struct StatusTests {
         #expect(m.agentKind == .claude)
     }
 
+    /// A folder, a user or a script may be called `pi`: that title proves nothing about the pane.
+    /// The other agents' names are their own, and over ssh the title is all there is.
+    @Test(arguments: [("pi", "pi", AgentKind.pi), ("qwen --continue", "qwen", .qwen)])
+    func aCommonNameInATitleProvesNoAgent(title: String, program: String, kind: AgentKind) {
+        var m = BlockMeta()
+        m.title = title
+        for front in [nil, "zsh", "ssh", "apt"] {
+            m.foreground = front
+            #expect(m.agentKind == kind && m.provenKind == nil)
+            m.statuses = ["x": status("blocked", app: "installer")]
+            #expect(m.provenKind == nil)
+            m.statuses = ["x": status("blocked", app: program)]
+            #expect(m.provenKind == kind)
+            m.statuses = [:]
+        }
+        m.foreground = program
+        #expect(m.provenKind == kind)
+        m.isShell = false
+        #expect(m.provenKind == nil)
+        for (title, kind) in [("Claude Code", AgentKind.claude), ("codex", .codex), ("amp --resume", .amp), ("aider", .aider)] {
+            var m = BlockMeta()
+            m.title = title
+            m.foreground = "ssh"
+            #expect(m.provenKind == kind)
+        }
+    }
+
     @Test(arguments: [
         ("claude", AgentKind.claude), ("claude-code", .claude), ("codex", .codex), ("gemini", .gemini),
         ("gemini.js", .gemini), ("gemini-cli", .gemini), ("opencode", .opencode), ("amp", .amp),
-        ("aider", .aider), ("cursor-agent", .cursor),
+        ("aider", .aider), ("cursor-agent", .cursor), ("pi", .pi), ("pi.exe", .pi), ("pi-coding-agent", .pi),
+        ("qwen", .qwen), ("qwen-code", .qwen),
     ])
     func programsByTheirWholeName(name: String, kind: AgentKind) {
         #expect(AgentKind.fromProgram(name) == kind)
@@ -304,10 +333,21 @@ struct StatusTests {
 
     @Test(arguments: [
         ("claude-code", AgentKind.claude), ("Claude Code", .claude), ("codex", .codex), ("gemini-cli", .gemini),
-        ("opencode", .opencode), ("cursor-agent", .cursor),
+        ("opencode", .opencode), ("cursor-agent", .cursor), ("pi", .pi), ("qwen-code", .qwen),
     ])
     func appsAsAgentsNameThemselves(app: String, kind: AgentKind) {
         #expect(AgentKind.fromApp(app) == kind)
+    }
+
+    @Test(arguments: ["pi-hole", "pi hole", "pip", "raspi", "qwen-server", "installer"])
+    func appsThatOnlyBeginLikeAnAgent(app: String) {
+        #expect(AgentKind.fromApp(app) == nil)
+    }
+
+    @Test func namesPeopleRead() {
+        #expect(AgentKind.fromApp("pi")?.displayName == "Pi")
+        #expect(AgentKind.fromApp("qwen-code")?.displayName == "Qwen Code")
+        #expect(AgentKind.fromApp("claude-code")?.displayName == "Claude")
     }
 
     @Test(arguments: [
@@ -323,13 +363,14 @@ struct StatusTests {
     @Test(arguments: [
         ("claude", AgentKind.claude), ("claude --resume", .claude), ("codex", .codex), ("codex resume --last", .codex),
         ("amp --resume", .amp), ("aider --model sonnet", .aider), ("aider", .aider), ("gemini", .gemini),
-        ("opencode", .opencode), ("cursor-agent", .cursor),
+        ("opencode", .opencode), ("cursor-agent", .cursor), ("pi --continue", .pi), ("qwen", .qwen),
     ])
     func commandLinesThatRunAnAgent(title: String, kind: AgentKind) {
         #expect(AgentKind.fromTitle(title) == kind)
     }
 
-    @Test(arguments: ["sample", "campaign", "cursor", "zsh", "", "claude-notes", "codex-fork", "amp-config", "index.js"])
+    @Test(arguments: ["sample", "campaign", "cursor", "zsh", "", "claude-notes", "codex-fork", "amp-config", "index.js",
+                      "pi.py", "pi.js", "qwen.py", "pip", "pi-hole"])
     func programsThatOnlyContainAnAgentsName(name: String) {
         #expect(AgentKind.fromProgram(name) == nil)
     }
@@ -338,7 +379,7 @@ struct StatusTests {
         "theabecaster@mac:~/claude-notes", "~/code/codex-fork", "/private/tmp/claude-501/scratchpad", "vim claude.md",
         "clear; cursor-agent", "Sleep command test", "⠙ theabecaster", "⠙ build tools", "notes about Claude Code",
         "vim CLAUDE.md", "vim claude.md", "cat codex.log", "Codex review notes", "Claude's plan", "claude-notes",
-        "~/.local/bin/claude", "/usr/local/bin/codex --resume", "",
+        "~/.local/bin/claude", "/usr/local/bin/codex --resume", "", "pi@raspberrypi: ~/code", "python pi.py", "Pi day",
     ])
     func titlesThatAreNotAnAgentsOwn(title: String) {
         #expect(AgentKind.fromTitle(title) == nil)

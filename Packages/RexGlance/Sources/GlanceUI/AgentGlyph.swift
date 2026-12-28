@@ -13,7 +13,7 @@ import SwiftUI
 /// has every mark in `marked`. Each mark identifies its own agent only (Brand/agents/README.md).
 public enum AgentGlyph {
     /// The kinds (`AgentKind`'s raw values) that have a mark in the catalog. Amp has none: its
-    /// maker publishes only a wordmark, so it keeps its SF Symbol.
+    /// maker publishes only a wordmark, so it keeps its SF Symbol. Nor have Pi and Qwen Code.
     public static let marked: Set<String> = ["claude", "codex", "gemini", "opencode", "aider", "cursor"]
 
     private static let prefix = "agent."

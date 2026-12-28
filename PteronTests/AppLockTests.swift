@@ -201,6 +201,7 @@ import UIKit
         let window = UIWindow(windowScene: scene)
         window.rootViewController = UIViewController()
         window.makeKeyAndVisible()
+        model.front.uiWindow = window
         return (model, window)
     }
 
@@ -217,7 +218,7 @@ import UIKit
         #expect(cover.isKeyWindow && cover.accessibilityViewIsModal)
         #expect(LockWindow.isUp && window.accessibilityElementsHidden)
         #expect(!(ScreenInspector.keyWindow is LockWindow))
-        #expect(!field.isFirstResponder && model.palette.padHold.active, "the keyboard goes, and its room stays")
+        #expect(!field.isFirstResponder && model.front.palette.padHold.active, "the keyboard goes, and its room stays")
         // Unlock is all there is to touch, and no other point of it lets a touch through.
         #expect(!cover.screenView.button.isHidden)
         #expect(cover.hitTest(CGPoint(x: 3, y: 3), with: nil) != nil)
@@ -289,9 +290,9 @@ import UIKit
         await world.settle()
         let server = ServerConnection(config: ServerConfig(name: "desk", url: "https://desk-rex.tail1234.ts.net"),
                                       prefs: model.prefs, notifier: model.notifier, deviceID: "a1b2c3d4")
-        model.answers.present(server, LastAnswerTests.place, LastAnswerDemo.parts("text"))
+        model.front.answers.present(server, LastAnswerTests.place, LastAnswerDemo.parts("text"))
         let text = try await Hosted.eventually { Hosted.views(AnswerUITextView.self, in: window).first { $0.window != nil } }
-        let look = try #require(model.answers.shown)
+        let look = try #require(model.front.answers.shown)
         #expect(!LockWindow.isUp && text.window === window && !window.accessibilityElementsHidden)
         try? await Task.sleep(for: .milliseconds(700))
         try Hosted.draw(window.windowScene, to: "answer-shots", "lock-before")
@@ -343,7 +344,7 @@ import UIKit
         field.becomeFirstResponder()
         model.lock.resigned()
         let cover = try #require(window.windowScene?.windows.compactMap { $0 as? LockWindow }.first { !$0.isHidden })
-        #expect(cover.screenView.button.isHidden && field.isFirstResponder && !model.palette.padHold.active)
+        #expect(cover.screenView.button.isHidden && field.isFirstResponder && !model.front.palette.padHold.active)
         model.lock.becameActive()
         #expect(!LockWindow.isUp && field.isFirstResponder)
     }

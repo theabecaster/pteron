@@ -50,7 +50,7 @@ struct MetaTable {
             server.typingAids.metaChanged(id, from: old, to: newValue)
             // A reason alone counts too: a permission that becomes a question reaches the pickers.
             // So does another result in the same state: the agent worked in between, unseen here.
-            if old?.agentKind != newValue?.agentKind || old?.topStatus?.state != newValue?.topStatus?.state
+            if old?.agentKind != newValue?.agentKind || old?.provenKind != newValue?.provenKind || old?.topStatus?.state != newValue?.topStatus?.state
                 || old?.waitingWhy != newValue?.waitingWhy || old?.exited != newValue?.exited
                 || old?.result != newValue?.result {
                 server.agentsMayHaveChanged()
@@ -72,6 +72,8 @@ struct AgentKey: Equatable, Identifiable {
     var windowID: String
     var blockID: String
     var kind: AgentKind?
+    /// The agent as far as a key may rest on it (`BlockMeta.provenKind`).
+    var provenKind: AgentKind? = nil
     var state: String?
     /// What it waits for while blocked (`BlockMeta.waitingWhy`): "permission", "question", "auth".
     var why: String? = nil
@@ -575,7 +577,7 @@ final class ServerConnection: Identifiable {
                 for b in w.allBlocks where b.isTerminal {
                     let m = metaBoxes[b.id]?.value ?? BlockMeta()
                     guard m.agentKind != nil || m.topStatus != nil else { continue }
-                    keys.append(AgentKey(sessionID: s.id, windowID: w.id, blockID: b.id, kind: m.agentKind,
+                    keys.append(AgentKey(sessionID: s.id, windowID: w.id, blockID: b.id, kind: m.agentKind, provenKind: m.provenKind,
                                          state: m.topStatus?.state, why: m.waitingWhy, exited: m.exited, result: m.result))
                 }
             }

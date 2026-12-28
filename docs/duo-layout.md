@@ -64,7 +64,7 @@ SDK (iOS 27.1+): `UITraitCollection.verticalBarEdge`, SwiftUI `EnvironmentValues
   sidebar mode, and only with a tab to show: the tab viewed last on a computer still added, the
   sample computer's when it is the only computer (its tabs are never saved), or the `-autoOpen`
   session's. It is decided from saved state when the model is made
-  (`AppModel.launchHold`), so the first frame already has it, and only the first window takes
+  (`WindowModel.launchHold`), so the first frame already has it, and only the first window takes
   it: not a scene the system rebuilds, a return from the background or tab mode. Only the
   drawer: beside the tab the sidebar shows as at any launch. Never saved. The first change to the
   sidebar ends it, and so does the window turning wide, where the sidebar makes room in the

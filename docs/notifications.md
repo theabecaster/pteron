@@ -33,7 +33,7 @@ Progress and notices).
   agent stops waiting). The same pane toasts at most once per 30 s.
 - No toast while the agent board shows (tent mode, [duo-layout.md](duo-layout.md)): it lists
   every waiting agent itself. A toast already up goes when the board comes.
-- It fades after 6 s and can be swiped up. A tap opens the pane (`AppModel.openPane`).
+- It fades after 6 s and can be swiped up. A tap opens the pane (`WindowModel.openPane`).
 
 Waiting alerts read `AgentNotifier.latest`, so posts in one main-actor turn collapse to the
 newest and nothing queues behind them (`WaitingSequenceTests`). Notices have their own rules
@@ -876,8 +876,8 @@ opens the pane; there is no `record` and no `fp`, so there is no Enter and no In
 cold-launched the app; the route waits there until the app attaches its model.
 `PushRoute(userInfo:)` reads `server`, `session_id`, `window_id`, `block_id`. `AppModel.open(_:)`
 finds the server by host (as entered, or the Tailscale name it reports), waits up to 30 s for the
-session to load, focuses the pane and sets `openRequest`; `RootView` shows that tab, and the toast
-modifier closes any sheet. `AGENT_BLOCKED`, `AGENT_DONE`, `NOTICE` and `AGENT_REPLY_KEPT` are
+session to load, focuses the pane and sets `openRequest`; `RootView` closes any sheet and shows that
+tab. `AGENT_BLOCKED`, `AGENT_DONE`, `NOTICE` and `AGENT_REPLY_KEPT` are
 registered without actions; iOS groups by the payload's `thread-id`.
 
 ### Answering from a notification

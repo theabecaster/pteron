@@ -8,8 +8,8 @@ extension AppModel {
         let links = LinkCenter()
         links.screen = { [weak self] in
             LinkCenter.Screen(active: UIApplication.shared.applicationState != .background,
-                              panes: VisiblePanes.onScreen(),
-                              covered: self?.lock.hides == true || ScreenInspector.modalPresented() || self?.boardShown == true || self?.goTo != nil || self?.guide != nil)
+                              panes: VisiblePanes.onScreen(in: self?.front.uiWindow),
+                              covered: self?.lock.hides == true || ScreenInspector.modalPresented(over: self?.front.uiWindow) || self?.front.boardShown == true || self?.front.goTo != nil || self?.front.guide != nil)
         }
         links.reaches = { [weak self] place in
             self?.server(place.serverID).flatMap { LinkCenter.place(place.blockID, on: $0) }?.reachesPorts == true
@@ -25,7 +25,7 @@ extension AppModel {
                 let listed = server.ports.value(place.blockID)?.entry(back.port)?.dialHost
                 let dial = listed.flatMap { OpenLink.isLoopback($0) ? $0 : nil } ?? back.dialHost
                 let target = PortForward.Target(sessionID: place.sessionID, port: back.port, dialHost: dial)
-                let signIn = LinkSignIn(forward: self.forward)
+                let signIn = LinkSignIn(forward: self.forward, in: self.front)
                 Task { await signIn.start(item.link, target: target, on: server) }
             }
         }

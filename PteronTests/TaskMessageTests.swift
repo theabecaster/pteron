@@ -52,6 +52,8 @@ struct TaskMessageTests {
         #expect(TaskAgent.command(for: .claude, message: "Do it now") == ["claude", "Do it now"])
         #expect(TaskAgent.command(for: .codex, message: "Do it now") == ["codex", "Do it now"])
         #expect(TaskAgent.command(for: .opencode, message: "Do it now") == ["opencode", "--prompt", "Do it now"])
+        #expect(TaskAgent.command(for: .pi, message: "Do it now") == ["pi"])
+        #expect(TaskAgent.command(for: .qwen, message: "Do it now") == ["qwen"])
         for agent in AgentKind.allCases {
             #expect(TaskAgent.command(for: agent, message: nil) == [TaskAgent.program(agent)])
             #expect(AgentKind.fromProgram(TaskAgent.program(agent)) == agent)

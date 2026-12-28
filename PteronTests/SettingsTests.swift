@@ -69,9 +69,9 @@ import UIKit
     @Test func openSettingsAtAPageStartsThere() throws {
         let m = try model()
         for page in SettingsPage.allCases {
-            m.showSettings = false
-            m.openSettings(at: page)
-            #expect(m.showSettings && m.settingsStart == page)
+            m.front.showSettings = false
+            m.front.openSettings(at: page)
+            #expect(m.front.showSettings && m.front.settingsStart == page)
         }
     }
 
@@ -125,14 +125,14 @@ import UIKit
         ]
         for page in SettingsPage.allCases {
             let m = try model(servers: 2)
-            m.openSettings(at: page)
-            let window = Hosted.window(SettingsView().environment(m).environment(m.prefs))
+            m.front.openSettings(at: page)
+            let window = Hosted.window(SettingsView().environment(m).environment(m.front).environment(m.prefs))
             defer { window.isHidden = true }
             let nav = try await Hosted.eventually { Hosted.navigationController(in: window.rootViewController) }
             let landed = await Hosted.settle { nav.viewControllers.count == page.path.count + 1 }
             #expect(landed, "\(page): \(nav.viewControllers.count) pages")
             #expect(nav.topViewController?.navigationItem.title == titles[page], "\(page)")
-            #expect(m.settingsStart == nil, "Settings took the start")
+            #expect(m.front.settingsStart == nil, "Settings took the start")
         }
     }
 
@@ -155,7 +155,7 @@ import UIKit
         var needed: [CGFloat] = []
         for (screen, size, mayScroll) in cases {
             let m = try model(servers: 3)
-            let window = Hosted.window(SettingsView().environment(m).environment(m.prefs), size: screen.size,
+            let window = Hosted.window(SettingsView().environment(m).environment(m.front).environment(m.prefs), size: screen.size,
                                        category: size, safeArea: screen.safeArea)
             defer { window.isHidden = true }
             let list = try await Hosted.eventually { Hosted.views(UICollectionView.self, in: window).first { $0.contentSize.height > 0 } }
@@ -173,7 +173,7 @@ import UIKit
         defer { _ = Hosted.setAccessibility(on: false) }
         let m = try model()
         m.prefs.navigation = .tabs
-        let window = Hosted.window(NavigationStack { AppearancePage(theme: m.prefs.theme) }.environment(m).environment(m.prefs))
+        let window = Hosted.window(NavigationStack { AppearancePage(theme: m.prefs.theme) }.environment(m).environment(m.front).environment(m.prefs))
         defer { window.isHidden = true }
         // The row is one element, as VoiceOver lands on it: the name, then the style picked.
         let tabs = try await Hosted.eventually {

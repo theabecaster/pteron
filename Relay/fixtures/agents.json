@@ -59,17 +59,20 @@
  "beacon": {
   "answers": {
    "macos": [
+    "claude-code",
     "claude",
     "codex",
     "pi"
    ],
    "linux": [
+    "claude-code",
     "claude",
     "codex",
     "pi",
     "qwen-code"
    ],
    "windows": [
+    "claude-code",
     "claude",
     "pi"
    ]
@@ -85,6 +88,7 @@
     "agents": {
      "allowed": [],
      "answers": [
+      "claude-code",
       "claude",
       "codex",
       "pi"
@@ -99,6 +103,7 @@
       "answers"
      ],
      "answers": [
+      "claude-code",
       "claude",
       "codex",
       "pi"
@@ -113,6 +118,7 @@
       "answers"
      ],
      "answers": [
+      "claude-code",
       "claude",
       "codex",
       "pi"

@@ -36,6 +36,7 @@ struct WindowScreen: View {
     }
 
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
     @Environment(\.colorScheme) private var scheme
     @Environment(Prefs.self) private var prefs
     @Environment(\.verticalSizeClass) private var vSize
@@ -188,6 +189,7 @@ struct WindowScreen: View {
                 onOpen(sel)
             }
             .environment(model)
+            .environment(appWindow)
         }
         // Every frame change, not only "will show": a keyboard can grow from the key bar alone to its
         // full height without showing again, and the panes' layout must not follow it.
@@ -199,12 +201,12 @@ struct WindowScreen: View {
             let up = covered > 150
             liveKeyboard.up = up
             // The palette keeps the tab as it was while it is open (`PadHold`).
-            if model.palette.padHold.active { return }
+            if appWindow.palette.padHold.active { return }
             if up != keyboardUp { keyboardUp = up }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             liveKeyboard.up = false
-            if model.palette.padHold.active { return }
+            if appWindow.palette.padHold.active { return }
             if keyboardUp { keyboardUp = false }
         }
         .onReceive(NotificationCenter.default.publisher(for: PadHold.ended)) { _ in
@@ -213,7 +215,7 @@ struct WindowScreen: View {
         .onChange(of: ScreenAwake.Panes(tab: Selection(serverID: server.id, sessionID: sessionID, windowID: windowID),
                                         blocks: window.map { visiblePanes($0, p) } ?? [],
                                         covered: window.map { coveredPanes($0, p) } ?? []),
-                  initial: true) { _, panes in model.awake.panes = panes }
+                  initial: true) { _, panes in appWindow.shownPanes = panes }
         .onChange(of: bookFits, initial: true) { _, fits in onBookFits(fits) }
         .onChange(of: window.flatMap { activeBlock($0) }, initial: true) { _, b in noteTiled(b) }
         // The server's view put the raised float in front: its order holds from here.
@@ -230,7 +232,7 @@ struct WindowScreen: View {
         #endif
         #if DEBUG
         .onAppear { PanesTest.run(panesTestActions) }
-        .onAppear { GoToDebug.launch(model) }
+        .onAppear { GoToDebug.launch(appWindow) }
         #endif
     }
 
@@ -496,8 +498,8 @@ struct WindowScreen: View {
     private func split(vertical: Bool, before: Bool = false, anchor a: String? = nil) {
         guard let w = window, let anchor = a ?? activeBlock(w) else { return }
         let server = server, sid = sessionID, wid = windowID
-        let shown = model.selection, active = activeBlock(w)
-        let stayed: @MainActor () -> Bool = { model.selection == shown && window.flatMap { activeBlock($0) } == active }
+        let shown = appWindow.selection, active = activeBlock(w)
+        let stayed: @MainActor () -> Bool = { appWindow.selection == shown && window.flatMap { activeBlock($0) } == active }
         Haptic.tap()
         Task {
             guard let new = await server.split(sid, anchor: anchor, vertical: vertical, before: before, focus: stayed),
@@ -507,12 +509,12 @@ struct WindowScreen: View {
         }
     }
 
-    /// Opens a tab in this session and shows it once it exists (`AppModel.newTab`).
+    /// Opens a tab in this session and shows it once it exists (`WindowModel.newTab`).
     private func newTab() {
-        let model = model, server = server, sid = sessionID, open = onOpen, pane = window.flatMap { activeBlock($0) }
+        let appWindow = appWindow, server = server, sid = sessionID, open = onOpen, pane = window.flatMap { activeBlock($0) }
         Haptic.tap()
         Task {
-            if let sel = await model.newTab(server, session: sid, from: pane) { open(sel) }
+            if let sel = await appWindow.newTab(server, session: sid, from: pane) { open(sel) }
         }
     }
 
@@ -533,10 +535,12 @@ struct WindowScreen: View {
     /// Closes this tab. The model then shows the tab viewed before it, else its neighbour, as it
     /// does whenever the tab on screen closes (`CloseNext`).
     private func closeTab() {
-        let server = server, sid = sessionID, wid = windowID, model = model
+        let server = server, sid = sessionID, wid = windowID, appWindow = appWindow
+        // The window doesn't keep the app.
+        let app = appWindow.app
         Task {
             guard await server.closeWindow(sid, wid) else { return }
-            model.closedTab(Selection(serverID: server.id, sessionID: sid, windowID: wid))
+            withExtendedLifetime(app) { appWindow.closedTab(Selection(serverID: server.id, sessionID: sid, windowID: wid)) }
         }
     }
 
@@ -546,7 +550,7 @@ struct WindowScreen: View {
     /// the first (`TabNav.step`). Read from the model, not from this screen's values: a pane
     /// still sliding out belongs to a tab no longer on screen, and its swipe does nothing.
     private func swipe(from b: String, by dir: Int, paged: Bool) {
-        guard model.selection?.serverID == server.id, let sel = model.selection,
+        guard appWindow.selection?.serverID == server.id, let sel = appWindow.selection,
               let w = server.views[sel.sessionID]?.window(sel.windowID), w.block(b) != nil,
               w.visibleFloating.isEmpty else { return }
         switch TabNav.step(pages: paged ? w.pageBlockIDs : [], from: b, by: dir) {
@@ -571,7 +575,7 @@ struct WindowScreen: View {
     /// hears the tab change alone, as for any tab change, and its focus stays where it was.
     private func finishTab(_ s: TabStep) {
         tabStep = nil
-        guard model.selection == Selection(serverID: server.id, sessionID: s.session, windowID: s.from),
+        guard appWindow.selection == Selection(serverID: server.id, sessionID: s.session, windowID: s.from),
               let tw = server.views[s.session]?.window(s.to) else { return }
         if pagesPanes(tw), let land = TabNav.landing(pages: tw.pageBlockIDs, forward: s.forward), land != activeBlock(tw) {
             model.focusedPane[tw.id] = land
@@ -649,14 +653,14 @@ struct WindowScreen: View {
             },
             sheet: { verb in sheetTest(verb) },
             // The tab on screen now, which may be another than this screen's first.
-            swipe: { [model] d in
-                guard let sel = model.selection, let w = server.views[sel.sessionID]?.window(sel.windowID),
+            swipe: { [appWindow] d in
+                guard let sel = appWindow.selection, let w = server.views[sel.sessionID]?.window(sel.windowID),
                       let b = activeBlock(w) else { return }
                 swipe(from: b, by: d, paged: pagesPanes(w))
             },
-            state: { [model] in
-                let shownTab = model.selection.flatMap { server.views[$0.sessionID]?.window($0.windowID) }
-                return PanesTest.describe(server.views[sid], current: model.selection?.windowID ?? "")
+            state: { [appWindow] in
+                let shownTab = appWindow.selection.flatMap { server.views[$0.sessionID]?.window($0.windowID) }
+                return PanesTest.describe(server.views[sid], current: appWindow.selection?.windowID ?? "")
                     + " shown=" + (shownTab.flatMap { activeBlock($0) }.map { String($0.suffix(4)) } ?? "-")
                     + " macFocus=" + (shownTab?.focusedBlockID.map { String($0.suffix(4)) } ?? "-")
                     + " sheet=" + (window.flatMap { sheetLayer(presentation($0)) }.map { String($0.suffix(4)) } ?? "-")
@@ -978,7 +982,7 @@ struct WindowScreen: View {
 
     /// Runs the tab-scoped `RexCommand`s; RootView runs the app-wide ones.
     private func handle(_ r: CommandRequest) {
-        guard r.command.isWindowCommand, PhoneState.shared.claim(r) else { return }
+        guard r.command.isWindowCommand, appWindow.claim(r) else { return }
         guard let w = window else { return }
         switch r.command {
         case .newTab: newTab()
@@ -1018,7 +1022,7 @@ struct WindowScreen: View {
 
     /// Opens the palette on this tab's active pane: its commands and actions run there.
     private func openGoTo(_ scope: GoToScope, _ w: WindowInfo) {
-        model.palette.open(scope, target: GoToTarget(serverID: server.id, sessionID: sessionID, windowID: windowID,
+        appWindow.palette.open(scope, target: GoToTarget(serverID: server.id, sessionID: sessionID, windowID: windowID,
                                                      blockID: activeBlock(w), canZoom: canZoom(w),
                                                      canSwitchPane: activeBlock(w).map { paneGroup(w, from: $0).count > 1 }))
     }
@@ -1061,10 +1065,10 @@ struct WindowScreen: View {
     private func header(_ w: WindowInfo?, _ theme: TermTheme, _ p: TabPresentation?) -> some View {
         bar(w, theme, p)
             // The palette opens just below the bar: where it ends, read at open.
-            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { [palette = model.palette] in
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { [palette = appWindow.palette] in
                 palette.titleBarBottom = $0
             }
-            .onDisappear { [palette = model.palette] in palette.titleBarBottom = nil }
+            .onDisappear { [palette = appWindow.palette] in palette.titleBarBottom = nil }
     }
 
     @ViewBuilder
@@ -1216,7 +1220,7 @@ struct WindowScreen: View {
             }
             Section {
                 LastAnswerMenuItem(server: server, sessionID: sessionID, block: block) {
-                    model.answers.open(server, session: sessionID, block: block, host: host(block))
+                    appWindow.answers.open(server, session: sessionID, block: block, host: host(block))
                 }
                 NextAgentMenuItem()
             }
@@ -1624,7 +1628,7 @@ struct PaneDots: View {
 
 /// Every tab on the server as cards with a live text preview, like Safari's tab overview.
 struct TabOverview: View {
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
     @Environment(\.colorScheme) private var scheme
     @Environment(Prefs.self) private var prefs
     @Environment(\.dismiss) private var dismiss
@@ -1686,9 +1690,9 @@ struct TabOverview: View {
     /// Opens a tab in that session and goes straight to it.
     private func newTab(in sid: String) {
         Haptic.tap()
-        let model = model, server = server, open = onOpen
+        let appWindow = appWindow, server = server, open = onOpen
         Task {
-            if let sel = await model.newTab(server, session: sid) { open(sel) }
+            if let sel = await appWindow.newTab(server, session: sid) { open(sel) }
         }
     }
 }

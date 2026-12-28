@@ -1,7 +1,7 @@
 # New Task
 
 Starts an agent in a new tab with its first message: a folder, an agent, the message, Start. One
-sheet (`NewTaskSheet`, `NewTaskModel`), opened with `AppModel.showNewTask()`.
+sheet (`NewTaskSheet`, `NewTaskModel`), opened with `WindowModel.showNewTask()`.
 
 ## Where it is
 
@@ -29,7 +29,8 @@ Rex and the sample computer don't.
   changes by itself. A folder is written whole until the computer has said where its home folder
   is, then as `~/web-app`.
 - **Agent**: the one in the pane on screen, else the one a task used last. The list is the agents
-  seen on the computer itself, not through ssh (`Prefs.taskAgents`), and those one look finds: four
+  seen on the computer itself, not through ssh (`Prefs.taskAgents`, room for every kind; Pi and Qwen
+  Code by their status or program, never by a title alone), and those one look finds: four
   `list_dir` calls through a local shell pane, matched by exact file name (`AgentLook`). Nothing is
   run. The look belongs to the connection, so a sheet opened again goes on with it, and a listing
   is asked once. What is found shows as it comes; after 5 s the row stops waiting. On cellular it
@@ -83,7 +84,7 @@ agent started here asks for permission as it does by default.
 | Claude Code | `claude <message>` | Answered after its trust screen (2.1.358) |
 | Codex | `codex <message>` | The same (0.177.4) |
 | OpenCode | `opencode --prompt <message>` | Sent (1.18.23) |
-| Cursor, Gemini CLI, Amp, Aider | the program alone | Not proven: the message waits in Compose |
+| Cursor, Gemini CLI, Amp, Aider, Pi, Qwen Code | the program alone | Not proven: the message waits in Compose |
 
 `TaskMessage` prepares it: a leading `-` gets a space before it, so it is no option; a single word
 gets a space after it, so it is no command of the program ("update"); control characters other than

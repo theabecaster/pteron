@@ -23,8 +23,8 @@ title. No pull-down, no standing button.
 Code: `Pteron/Features/GoTo/`.
 
 - `GoToCenter`: opens, runs and closes; the keyboard hold and hand-back; the running notice;
-  questions. Owned by `AppModel` (`palette`).
-- `GoToModel`: one opening (`AppModel.goTo`): scope, target, query, rows, selection, question.
+  questions. One for each window (`WindowModel.palette`).
+- `GoToModel`: one opening (`WindowModel.goTo`): scope, target, query, rows, selection, question.
 - `GoToSource`, `GoToCommands`: the copy of what it lists, made on the main actor.
 - `GoToSearcher` (actor), `FuzzyMatch`, `GoToRanker`, `GoToRecents`: matching and ranking, off
   the main actor and pure.
@@ -191,11 +191,11 @@ Not here, with the reason:
 
 ## Running
 
-- A session opens its active tab, a tab its tab, a pane its pane: through `AppModel.openPane`
+- A session opens its active tab, a tab its tab, a pane its pane: through `WindowModel.openPane`
   and the tab selection, which move the Mac's focused pane and active tab exactly as a pane
   switch, Agents mode and Jump to Waiting do (`session.focus_block`, `session.focus_window`).
   Nothing new reaches the Mac.
-- An app command runs as its key does (`AppModel.perform`).
+- An app command runs as its key does (`WindowModel.perform`).
 - A Lua or block action runs on the target pane through its input queue, behind the keys typed
   before it, with `origin: "palette"`. With no tab, a Lua action runs with no `session_id`.
   Without a connection it fails at once with "Didn't run Dev Layout: the connection dropped."
