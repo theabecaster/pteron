@@ -81,7 +81,7 @@ final class WindowPanesTests: XCTestCase {
 
     // MARK: A root the system builds anew
 
-    /// One computer with a tab of one pane, on screen.
+    /// One computer with two tabs of one pane each, the first on screen.
     private func app() throws -> (AppModel, ServerConnection) {
         let prefs = Prefs(defaults: try XCTUnwrap(UserDefaults(suiteName: "WindowPanesTests-\(UUID().uuidString)")))
         let app = AppModel(prefs: prefs, connect: false)
@@ -89,7 +89,7 @@ final class WindowPanesTests: XCTestCase {
                                  prefs: prefs, notifier: app.notifier, deviceID: "a1b2c3d4")
         app.servers.append(s)
         s.sessions = [SessionEntry(id: "work", label: "work")]
-        s.views["work"] = CloseNextTests.view("work", ["w1"], blocks: ["w1": ["b0"]])
+        s.views["work"] = CloseNextTests.view("work", ["w1", "w2"], blocks: ["w1": ["b0"], "w2": ["b1"]])
         s.phase = .online
         s.synced = true
         s.agentsWereRead()
@@ -159,5 +159,148 @@ final class WindowPanesTests: XCTestCase {
         app.pool.evictParked()
         await wait { app.pool.host(for: .init(server: s.id, session: "work", block: "b0"))?.window == nil }
         app.pool.host(for: .init(server: s.id, session: "work", block: "b0"))?.evict()
+    }
+
+    /// As above, but the next root is there before the pane has settled off screen: it was neither
+    /// parked nor warm when the root said which sessions there are.
+    func testAPaneWhoseSessionClosedGoesThoughTheNextRootCameFirst() async throws {
+        let (app, s) = try app()
+        let gone = TerminalHostPool.Key(server: s.id, session: "closed", block: "x")
+        let host = makeHost(), place = UIWindow(frame: CGRect(x: 0, y: 0, width: 300, height: 300))
+        app.pool.add(host, for: gone)
+        host.frame = place.bounds
+        place.addSubview(host)
+        host.layoutIfNeeded()
+        // Long enough for a slow machine to show the root in.
+        host.leaveTiming.settle = 4
+        host.removeFromSuperview()
+        let screen = showRoot(app)
+        let shown = TerminalHostPool.Key(server: s.id, session: "work", block: "b0")
+        await wait { app.pool.host(for: shown)?.window === screen && app.front.panes != nil }
+        XCTAssertTrue(app.pool.host(for: shown)?.window === screen)
+        XCTAssertTrue(app.pool.host(for: gone) === host && !host.isWarm && !host.isParked, "still in its grace period")
+        await wait { app.pool.host(for: gone) == nil }
+        XCTAssertNil(app.pool.host(for: gone), "dropped, not kept")
+        XCTAssertFalse(host.isWarm || host.isParked)
+        remove(screen)
+        app.pool.host(for: shown)?.evict()
+        host.evict()
+    }
+
+    // MARK: A kept pane and its view
+
+    /// The pane a root showed is kept when the root goes. It holds nothing of that root, and through
+    /// it the app: once nobody else has the app, all of it goes, with no pane let go by hand.
+    func testAKeptPaneKeepsNeitherItsRootNorTheApp() async throws {
+        weak var app: AppModel?
+        weak var pool: TerminalHostPool?
+        weak var pane: TerminalHost?
+        do {
+            let (made, s) = try self.app()
+            let key = TerminalHostPool.Key(server: s.id, session: "work", block: "b0")
+            let screen = showRoot(made)
+            await wait { made.pool.host(for: key)?.window === screen && made.pool.host(for: key)?.onSwipe != nil }
+            let host = try XCTUnwrap(made.pool.host(for: key))
+            XCTAssertTrue(host.window === screen && host.onSwipe != nil && host.onFocus != nil)
+            // Its delayed give-back holds the pane that long, whatever became of the rest.
+            host.leaveTiming.claimGrace = 1
+            remove(screen)
+            await wait { host.isWarm || host.isParked }
+            XCTAssertTrue(host.isWarm || host.isParked, "the pool keeps it")
+            (app, pool, pane) = (made, made.pool, host)
+        }
+        await wait { app == nil && pool == nil && pane == nil }
+        XCTAssertNil(app)
+        XCTAssertNil(pool)
+        XCTAssertNil(pane)
+    }
+
+    /// A pane that settled off screen answers taps and swipes again when it is back: in the view
+    /// that had it, as after a full-screen cover, and in another root's.
+    func testAPaneThatComesBackHasItsViewsCallbacksAgain() async throws {
+        let (app, s) = try app()
+        let key = TerminalHostPool.Key(server: s.id, session: "work", block: "b0")
+        let first = showRoot(app)
+        await wait { app.pool.host(for: key)?.window === first && app.pool.host(for: key)?.onSwipe != nil }
+        let host = try XCTUnwrap(app.pool.host(for: key))
+        XCTAssertTrue(host.onFocus != nil && host.onSwipe != nil)
+
+        let root = first.rootViewController
+        first.rootViewController = nil
+        await wait { host.isWarm || host.isParked }
+        XCTAssertTrue(host.isWarm || host.isParked)
+        XCTAssertTrue(host.onFocus == nil && host.onSwipe == nil, "off screen it has no view's")
+        first.rootViewController = root
+        await wait { host.window === first && host.onSwipe != nil }
+        XCTAssertTrue(host.window === first)
+        XCTAssertTrue(host.onFocus != nil && host.onSwipe != nil, "back in the same view")
+
+        remove(first)
+        await wait { host.isWarm || host.isParked }
+        XCTAssertTrue(host.onFocus == nil && host.onSwipe == nil)
+        let second = showRoot(app)
+        await wait { host.window === second && host.onSwipe != nil }
+        XCTAssertTrue(host.window === second)
+        XCTAssertTrue(host.onFocus != nil && host.onSwipe != nil, "in the next root's")
+        remove(second)
+        host.evict()
+    }
+
+    // MARK: The palette's hand-over when the root goes
+
+    /// A root with the keyboard in its pane, the palette opened on it, the other tab's pane picked,
+    /// and the root gone before that pane showed. Returns the picked pane.
+    private func pickAndLoseTheRoot(_ app: AppModel, _ s: ServerConnection) async throws -> (from: TerminalHost, picked: TerminalHost) {
+        UserDefaults.standard.removeObject(forKey: "focus")
+        try XCTSkipUnless(UIApplication.shared.applicationState == .active, "the test host is not in the foreground")
+        func pane(_ block: String) -> (TerminalHostPool.Key, TerminalHost) {
+            let key = TerminalHostPool.Key(server: s.id, session: "work", block: block), host = makeHost()
+            // Without one, a pane takes the keyboard only if it had it or is owed it.
+            host.hardwareKeyboard = { false }
+            app.pool.add(host, for: key)
+            return (key, host)
+        }
+        let (_, from) = pane("b0"), (key, picked) = pane("b1")
+        let screen = showRoot(app)
+        await wait { from.window === screen && from.isActive && app.front.panes != nil }
+        from.retakeKeyboard(.shown)
+        await wait { from.keyboardUp }
+        try XCTSkipUnless(from.keyboardUp, "the test host gave no first responder")
+        app.front.palette.open(.anything, target: GoToTarget(serverID: s.id, sessionID: "work", windowID: "w1", blockID: "b0"))
+        await wait { app.front.goTo?.field?.isFirstResponder == true }
+        XCTAssertEqual(app.front.goTo?.field?.isFirstResponder, true)
+        app.front.palette.close(.other(key))
+        app.front.openPane(s, session: "work", window: "w2", block: "b1")
+        remove(screen)
+        XCTAssertTrue(app.front.palette.padHold.active, "the hand-over is under way")
+        XCTAssertFalse(picked.term.isFirstResponder)
+        return (from, picked)
+    }
+
+    func testAPickedPaneGetsItsKeyboardInTheNextRoot() async throws {
+        let (app, s) = try app()
+        // A slow machine may take longer to show the next root.
+        app.front.owedKeyboard.lifetime = 30
+        let (from, picked) = try await pickAndLoseTheRoot(app, s)
+        let second = showRoot(app)
+        await wait { picked.window === second && picked.term.isFirstResponder }
+        XCTAssertTrue(picked.window === second)
+        XCTAssertTrue(picked.keyboardUp, "the keyboard, shown as it was")
+        XCTAssertFalse(from.term.isFirstResponder)
+        await wait { !app.front.palette.padHold.active }
+        XCTAssertFalse(app.front.palette.padHold.active, "the pane that took it ended the hold")
+        remove(second)
+        from.evict()
+        picked.evict()
+    }
+
+    func testAHandOverEndsWithNoRootToComeBackTo() async throws {
+        let (app, s) = try app()
+        let (from, picked) = try await pickAndLoseTheRoot(app, s)
+        await wait { !app.front.palette.padHold.active }
+        XCTAssertFalse(app.front.palette.padHold.active, "it ran out")
+        XCTAssertFalse(picked.term.isFirstResponder)
+        from.evict()
+        picked.evict()
     }
 }
