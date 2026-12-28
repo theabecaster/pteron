@@ -895,6 +895,28 @@ struct PairingTests {
         #expect(model.front.openRequest == nil)
     }
 
+    /// The computer takes a while to connect, and the person goes on in another window meanwhile.
+    @Test func aComputerOpensInTheWindowThatAddedIt() async throws {
+        let (model, config, server) = try landingModel()
+        let one = model.front, two = WindowModel(app: model, later: true)
+        two.rooted = true
+        model.windowList.join(two)
+        one.used()
+        model.land(on: config, in: one)
+        two.used()
+        #expect(model.front === two)
+        server.sessions = [SessionEntry(id: "s1", label: "api")]
+        server.views = ["s1": view("s1", active: "w1")]
+        server.phase = .online
+        await eventually { one.openRequest != nil }
+        #expect(one.openRequest?.selection.serverID == config.id && two.openRequest == nil)
+        // A window that has closed opens nothing, in no other window either.
+        one.openRequest = nil
+        model.windowList.sceneGone(one)
+        #expect(await model.openWhenReady(config, in: one, timeout: 0.3, poll: 0.02) == false)
+        #expect(one.openRequest == nil && two.openRequest == nil)
+    }
+
     @Test func aNewLandingReplacesTheOneBefore() async throws {
         let (model, config, server) = try landingModel()
         let other = ServerConfig(name: "Gone", url: "https://gone-rex.tail1234.ts.net")

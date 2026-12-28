@@ -136,7 +136,9 @@ window of ours", so with one window none of them applies.
   the palette, a question over a pane, a split or a move that comes back, a sheet that hands the
   keyboard back: each asks at the moment it acts whether its window still has the pane's tab. If not,
   nothing happens, and a notice says where the tab is when the person asked for it. What was sent to
-  a pane itself (a message, files) goes to that pane, wherever it shows.
+  a pane itself (a message, files) goes to that pane, wherever it shows. A computer
+  that was added opens its tab in the window that added it, however long it takes to connect
+  (`AppModel.land`), and Connect with SSH ends with its window (`AppModel.windowClosed`).
 - **One keyboard.** iOS keeps a first responder for each window, each with its key bar. Switching
   windows resizes nothing, moves nothing and doesn't make the keyboard blink: a pane that has the
   keyboard keeps it and its bar while another window is in use, as on the Mac, because the bar takes

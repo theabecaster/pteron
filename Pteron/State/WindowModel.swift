@@ -559,6 +559,8 @@ final class WindowModel {
     var pairingStart: PairingStart?
     /// Connect with SSH: the pairing sheet opens at its first page instead of the camera.
     var sshStart: SSHModel.Start?
+    /// Connect with SSH as it is open here, to end with the window (`AppModel.windowClosed`).
+    @ObservationIgnored weak var sshSetup: SSHModel?
 
     struct PairingStart: Equatable {
         var candidate: PairingCode.Candidate

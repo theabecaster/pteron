@@ -402,6 +402,22 @@ struct SSHAddTests {
         #expect(memory.trustedKey(host: "studio.local", port: 22) == nil)
     }
 
+    /// The window closes with the pages open: what runs there stops, and nothing is kept of it.
+    @Test func aSetupEndsWithItsWindow() async throws {
+        let app = app(.init()), desk = Desk(), setup = desk.model(), memory = app.ssh.memory
+        let two = WindowModel(app: app, later: true)
+        two.rooted = true
+        app.windowList.join(two)
+        app.ssh.began(setup)
+        two.sshSetup = setup
+        setup.proceed()
+        await setup.task?.value
+        try memory.trust(Self.key, host: "studio.local", port: 22)
+        app.windowList.sceneGone(two)
+        #expect(two.closed && app.ssh.setups.isEmpty)
+        #expect(memory.trustedKey(host: "studio.local", port: 22) == nil)
+    }
+
     @Test func removingAComputerForgetsWhatIsKeptOfIt() throws {
         let keychain = PushGatewayTests.KeychainRecorder()
         let app = app(keychain)

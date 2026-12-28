@@ -979,11 +979,11 @@ final class AppModel {
     /// Explore a Sample Computer (the welcome, the checklist, the empty state) and the sample's
     /// pairing code: the guide goes, without ending the first run, the sample computer joins the
     /// app beside any real one, and its active tab shows once it has loaded.
-    func exploreSample() {
+    func exploreSample(in window: WindowModel? = nil) {
         for w in windows { w.guide = nil }
         if !prefs.sampleComputer { prefs.sampleComputer = true }
         if !hasSample { rebuildServers() }
-        land(on: SampleComputer.config)
+        land(on: SampleComputer.config, in: window)
     }
 
     /// Remove, from the sample's menus. No question: the entry brings it back, fresh. The tab on
@@ -1046,24 +1046,25 @@ final class AppModel {
     #endif
 
     /// A server was just added: land on its active tab once it has connected and its sessions
-    /// are in. One landing at a time; a new one replaces it.
-    func land(on config: ServerConfig) {
+    /// are in. One landing at a time; a new one replaces it. `window`: where it was added, which
+    /// may not be the one in use by then.
+    func land(on config: ServerConfig, in window: WindowModel? = nil) {
         landing?.cancel()
-        landing = Task { [weak self] in await self?.openWhenReady(config) }
+        landing = Task { [weak self, window = window ?? front] in await self?.openWhenReady(config, in: window) }
     }
 
     /// Waits for `config`'s server to be online with a tab to show, then shows it. Ends without
     /// showing anything after `timeout`, when its task is cancelled, or as soon as the person has
     /// opened something themselves; the launch landing on the last tab by itself is no such move
-    /// (`autoSelected`). True when it showed the tab.
+    /// (`autoSelected`), or closed the window. True when it showed the tab.
     @discardableResult
-    func openWhenReady(_ config: ServerConfig, timeout: Double = 15, poll: Double = 0.2) async -> Bool {
-        let window = front, before = window.selection
+    func openWhenReady(_ config: ServerConfig, in window: WindowModel? = nil, timeout: Double = 15, poll: Double = 0.2) async -> Bool {
+        let window = window ?? front, before = window.selection
         let landings = window.autoSelects
         let end = Date().addingTimeInterval(timeout)
-        while Date() < end, !Task.isCancelled,
+        while Date() < end, !Task.isCancelled, !window.closed,
               window.selection == before || window.autoSelects > landings && window.selection == window.autoSelected {
-            if let s = server(config.id), s.phase == .online, show(config) { return true }
+            if let s = server(config.id), s.phase == .online, show(config, in: window) { return true }
             try? await Task.sleep(nanoseconds: UInt64(poll * 1_000_000_000))
         }
         return false
@@ -1072,12 +1073,12 @@ final class AppModel {
     /// Shows a server's active tab: a saved server that was scanned again, or one just added. A
     /// server that is down is tried now instead. True when a tab was shown.
     @discardableResult
-    func show(_ config: ServerConfig) -> Bool {
+    func show(_ config: ServerConfig, in window: WindowModel? = nil) -> Bool {
         guard let s = server(config.id) else { return false }
         guard s.phase == .online else { s.reconnect(); return false }
         for e in s.sessions {
             if let w = s.views[e.id]?.activeWindow {
-                front.openRequest = OpenRequest(selection: Selection(serverID: s.id, sessionID: e.id, windowID: w.id))
+                (window ?? front).openRequest = OpenRequest(selection: Selection(serverID: s.id, sessionID: e.id, windowID: w.id))
                 return true
             }
         }
