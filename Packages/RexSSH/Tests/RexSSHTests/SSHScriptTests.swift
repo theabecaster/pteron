@@ -183,22 +183,24 @@ final class SSHScriptTests: XCTestCase {
         }
     }
 
-    /// A key that is there, restricted or not, never gets a second line, which would lift what the
-    /// first one restricts.
+    /// A key that is there in any way, restricted or in a comment, never gets a second line, which
+    /// would lift what the first one restricts.
     func testTheCommandForThePersonLeavesAKeyThatIsThere() throws {
         for shell in Self.shells {
-            for old in holds {
+            for old in holds + looksSo {
                 try write(old, mode: 0o400)
                 XCTAssertTrue(try said(KeyInstaller.command(line), by: shell).contains("already"), "\(shell) \(old)")
                 XCTAssertEqual(content(), old, shell)
                 XCTAssertEqual(try mode(file), 0o600)
             }
-            for old in looksSo {
-                try write(old)
-                _ = try said(KeyInstaller.command(line), by: shell)
-                XCTAssertEqual(content(), old + "\n" + added, shell)
-            }
         }
+    }
+
+    /// Nobody should run what they can't read.
+    func testTheCommandForThePersonIsShortAndHasTheKeyOnce() {
+        let command = KeyInstaller.command(line)
+        XCTAssertEqual(command.components(separatedBy: b64).count, 2)
+        XCTAssertLessThan(command.count - b64.count, 340)
     }
 
     func testTheLinesOfTwoDevicesEndDifferently() {

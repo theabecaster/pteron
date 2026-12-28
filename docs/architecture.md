@@ -975,8 +975,9 @@ Tailscale can try the whole app: App Review uses it, and the store screenshots c
   a cut connection leaves the file as it was or with the whole line. A file that can't be written, a
   link to nothing or something that is no file is left alone, and the person gets the command to
   run there instead, which also sets the modes. Neither adds a second line for a key that is there,
-  which would lift what the first one restricts: `KeyInstaller.pattern` finds it as sshd reads the
-  file, options and all. The line ends in `Pteron-` and a short id of the key, so the removal
+  which would lift what the first one restricts. The app finds it as sshd reads the file, options and
+  all (`KeyInstaller.pattern`); the person's command, which must stay short enough to be read, takes
+  the key anywhere in the file for it, even in a comment. The line ends in `Pteron-` and a short id of the key, so the removal
   question can name this device's own.
 - **Failures.** The network's are the `URLError`s URLSession would give, with the POSIX code
   beneath, so the reconnect rules and the log sort them as before. SSH's own are `SSHFailure`, with

@@ -53,18 +53,19 @@ enum KeyInstaller {
     }
 
     /// For the person to run on the computer, in any of its shells: one word in single quotes for
-    /// `/bin/sh`, as `SSHCommand`'s. They are the account's owner, so it also sets the modes sshd
-    /// wants, which opens a file that was read-only. The line is added only when the key isn't there:
-    /// a second one would undo what the first one restricts. The empty line before it ends a last
-    /// line that has no end.
+    /// `/bin/sh`, as `SSHCommand`'s, and the key after it. Short, because nobody should run what they
+    /// can't read. They are the account's owner, so it also sets the modes sshd wants, which opens a
+    /// file that was read-only. It adds nothing where the key stands in the file in any way, even in
+    /// a comment: a second line would undo what the first one restricts, and the person can look.
+    /// The empty line before it ends a last line that has no end.
     static func command(_ line: String) -> String {
-        let found = pattern(line).replacingOccurrences(of: "\"", with: "\\\"")
-        let steps = ["cd ~", "umask 077", "mkdir -p .ssh", "chmod 700 .ssh", "f=.ssh/authorized_keys", "touch $f", "chmod 600 $f",
-                     #"if LC_ALL=C grep -Eq "\#(found)" $f; then echo "The key is there already. If it is refused, look at its line in ~/$f."; "# +
-                         #"else printf "\n%s\n" "\#(line) \#(comment(line))" >>$f && echo "The key was added."; fi"#]
-        let script = steps.joined(separator: " && ")
+        let parts = line.split(separator: " ")
+        let script = ["cd", "mkdir -p .ssh", "chmod 700 .ssh", "cd .ssh", "touch authorized_keys", "chmod 600 authorized_keys",
+                      #"if grep -qF "$1" authorized_keys; then echo "The key is there already."; "# +
+                          #"else printf "\n%s\n" "\#(parts[0]) $1 \#(comment(line))" >>authorized_keys && echo "The key was added."; fi"#]
+            .joined(separator: " && ")
         // Two backslashes are one to fish.
         precondition(!script.contains(where: "'!\n\r".contains) && !script.contains(#"\\"#), "a command that a shell could read in another way")
-        return "/bin/sh -c '\(script)'"
+        return "/bin/sh -c '\(script)' sh \(parts[1])"
     }
 }
