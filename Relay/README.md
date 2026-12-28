@@ -2062,7 +2062,9 @@ anything else is answered in the pane.
 
 **Who may.** `allow_agents` (step 12) takes two more names in `allow`: `choices`, and with it
 `hooks`. The list replaces what the phone was allowed before, so it names all that is wanted; the seal
-covers it as it is sent. `hooks` without `choices` is `bad_request`.
+covers it as it is sent. `hooks` without `choices` is `bad_request`. Each name counts for the phone it was
+given to: a request that came by a hook is shown to, told to and answered by a phone with `hooks` only.
+What a phone may do is read again when it answers, and right before each request to the gateway.
 
 | Agent | `app` | How Beacon gets the request | Systems |
 |---|---|---|---|
@@ -2071,7 +2073,7 @@ covers it as it is sent. `hooks` without `choices` is `bad_request`.
 | Qwen Code | `qwen-code` | a hook, with `hooks`; permissions only | Linux |
 
 `helper_status` carries `agents` for the caller's phone: `allowed` (the names it was allowed),
-`answers` (step 12), `choices` (the `app` names whose requests can be answered now) and `hooks`, an
+`answers` (step 12), `choices` (the `app` names whose requests this phone can answer now) and `hooks`, an
 object with the agents here that need a hook (`claude-code`, `qwen-code`) and whether it is there.
 `allow_agents`, `revoke_agents` and `unregister_push` may answer with `hooks_left`, an object with a
 sentence for each agent whose settings could not be changed; everything else was done.
@@ -2083,14 +2085,16 @@ sentence for each agent whose settings could not be changed; everything else was
 
 ```
 {"id": "<16 hex>", "agent": "codex", "session", "block", "kind": "permission" | "question",
- "title", "details": [{"name", "text"}], "whole": true,
+ "title", "summary": {"text", "findings": [{"name", "text"}]}, "notice",
+ "details": [{"name", "text"}], "whole": true,
  "decisions": [{"id": "d0", "label", "role": "allow" | "allow_always" | "deny"}],
  "questions": [{"id": "q0", "header", "text", "multiple", "other", "options": [{"id": "o0", "label", "description"}]}],
  "asked_at"}
 ```
 
-`name` is `command`, `folder`, `reason`, `file`, `host`, `change` (lines that go and come) or `input`
-(any other part of what the agent wants to do, as text). `whole` is false when something of the request
+A detail's `name` is `command`, `folder`, `file`, `host`, `change` (lines that go and come, marked `-` and
+`+`), `input` (any other part of what the agent wants to do, as text) or `reason` (what the agent says of
+its request). `whole` is false when something of the request
 is not in it, as with a field Beacon doesn't know: then there is no allowing decision and no
 question can be answered. Characters that hide or turn text are written out (`‹U+202E›`). A permission has
 `decisions` and no `questions`, a question the other way round.
@@ -2111,18 +2115,46 @@ A request's id is used up before the answer leaves, and ends with Beacon. The sa
 gets the first result and sends nothing. The error codes are those of step 12; `bad_request` means
 that the answer doesn't fit the request, which stays open.
 
+**The line above a request** (`agents/explain.rs`). `summary`, of a permission only, is Beacon's own: `text`
+says in plain words what is asked for, and `findings` what Beacon recognized, those that need the app first.
+Fixed rules (`agents/explain/rules.rs`) read the command itself. A rule knows a program and each flag it may
+have; anything else has no rule, and the line is "Run a command". A line never says what will come of a
+command, that it does no harm, or that something wasn't found. What the agent says has no part in it. The
+reader takes a strict part of the shell's language, runs nothing, reads no file, and stops at 8 KB.
+`fixtures/explain.json` has requests with their lines, and commands that must have none.
+
+| Finding | When | Allowed from a notification |
+|---|---|---|
+| `admin` | `sudo`, `doas`, `su`, `runas`, `pkexec`, wherever a program can stand | no |
+| `internet_code` | a download goes into a shell or an interpreter, also by way of a file | no |
+| `deletes_outside` | a delete that leaves the folder, or takes all of it or `.git`, or whose place isn't known | no |
+| `rewrites` | a push that forces or deletes | no |
+| `unlimited` | the agent asks to run without its sandbox or with more permissions | no |
+| `unclear` | substitutions, a shell in a shell, several lines, hidden characters, long gaps, over 8 KB, PowerShell | no |
+| `deletes`, `installs`, `sends` | only where the line doesn't say so itself | yes |
+| `outside` | a file outside the folder is written or changed | yes |
+
+Paths are compared as text, and links are not followed.
+
 **The push.** A question's push names the request in `ask` when the phone was allowed `choices` and
 registered with `push_version` 4. `AGENT_CHOICE` shows a permission whole, and the app offers Allow Once
-and Deny on it: exactly one decision allows it once and one denies it, and the title and every detail
-fit into 240 characters and 6 lines. **The command is then in the push**, which passes through the gateway
-and Apple. Everything else is `AGENT_PICK`, with the text the push has without this, and so is every request
-for a phone that wants no names and words. Neither carries `record`, `fp` or `at`. A gateway that doesn't
+and Deny on it. Its text is `notice`: the line, each file, command, host and change, `In` and the folder,
+and every other input as `name: value`. `reason` is not in it. There is a `notice` only for a request that is
+`whole`, with exactly one decision that allows it once and one that denies it, no finding that needs the
+app, no line break but between the lines of a change, no gap of 8 blanks, and 240 characters and 6 lines at
+most; it is pushed only while no other request is open in the pane, and never cut. **The command is then in the push**, which passes through the gateway
+and Apple. Any other permission is `AGENT_PICK` with fixed words for its kind ("Wants to run a command. Open to
+read it."), and a question `AGENT_PICK` with the text it has without this. A phone that wants no names and words
+gets `AGENT_PICK` with the usual neutral ones. Before the app answers from a notification it asks for the
+request by its id and compares `notice` with the text it shows. Neither carries `record`, `fp` or `at`. A gateway that doesn't
 know them answers 400, and the push goes once more as today's.
 
 **Codex.** Codex keeps its threads in one service of the user's
 (`~/.codex/app-server-control/app-server-control.sock`). When the pane's status says `blocked`, Beacon
 joins the thread that Rex's resume record names for the pane's process, if it is loaded, and is sent what
-is open in it. It stays only while something is, and leaves with `thread/unsubscribe`. The prompt in the
+is open in it. It stays only while something is, and leaves with `thread/unsubscribe`. The request to change
+files names no changes; Beacon takes them from the item it belongs to, and without that, or once the
+item was changed, the request is not whole. The prompt in the
 pane stays usable. The service says when a request is settled, whoever did it. So there is nothing in a new
 session's first turn, with full access or with `--no-daemon`: Rex knows no session then, or the service
 has no such thread. Codex's only no ends its turn, so that decision is called Deny and Stop. A question
@@ -2147,8 +2179,13 @@ it does without a hook.
 - A removal that can't take it out, for example on Linux when Beacon doesn't run, ends with 15 and
   names the settings file. It deletes the rest of the state folder and leaves `hooks.json`, by which the
   next install takes the entry out. Once the entry is gone, the same removal goes through.
-- A hook is heard only from a process that the pane's agent started, for the session Rex or the
-  agent's own note names, where one of them does.
+- A hook is heard only from a process that the pane's agent started, and only when Rex or the agent's own
+  note names its session and neither names another. One without a session is not heard.
+- Any program that the agent runs is such a process too, so it can ask in the agent's name. All it gets is
+  the answer to what it asked itself.
+- 16 hooks are held at once; one more gets no answer, and the agent asks as without a hook. No hook runs
+  longer than the time in its entry, whatever Beacon does.
+- When the last phone with `hooks` loses it, what came by a hook is over at once.
 - A permission is answered with yes or no and nothing more: no rule, no mode, no changed input.
 
 Claude Code shows its dialog while the hook runs, and whichever answers first counts. The hook waits for up

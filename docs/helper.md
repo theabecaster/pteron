@@ -375,7 +375,16 @@ agent the answer chosen on the phone, for that request only. The prompt in the p
 answer counts.
 
 A short permission is shown whole in the notification, with its command, so the gateway and Apple pass that
-on. With notifications without names and words it is not in there.
+on. Longer ones, and those that need a closer look, only say what kind of request it is. With notifications
+without names and words nothing of it is in there.
+
+### The line above a request
+
+Beacon writes one plain line above each permission, such as "Delete build and everything in it". It works that
+out on the computer, by fixed rules, from the command itself, and never from what the agent says about it. The
+line says what is asked for, not what will come of it. Where no rule fits for certain it is "Run a command".
+Beacon also names what it recognizes, such as "Runs as administrator" or "Hard to check. Read it closely.". That
+nothing is named doesn't mean that a request does no harm: read the command.
 
 - Codex (macOS and Linux) needs nothing more.
 - Claude Code, and Qwen Code on Linux, need an entry in their settings, which Beacon adds only when that is
