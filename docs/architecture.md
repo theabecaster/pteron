@@ -460,7 +460,8 @@ writer.
     the network, the return, the breaker letting a host go). Only a tap goes past it.
   - *Kinds of failure:* silent (a timeout, no route, a lost connection), answered (a refused
     port, a 5xx, an ordinary close: the normal schedule), final (not allowed, a 4xx, no common
-    API revision: retries stop and only the user asks again). A TLS failure is tried again on
+    API revision, and of SSH's own a sign-in that was refused or cut, a host key that isn't
+    trusted and no common algorithm: retries stop and only the user asks again). A TLS failure is tried again on
     the normal schedule, and is final only at the third in a row while another host is
     connected: a tunnel that is half up fails TLS too. For the breaker it is an answer (bytes
     came back from the host), never a silence.
@@ -481,6 +482,8 @@ writer.
     comes back is found within about 10 min however many others are away; dormant hosts that
     come due together go 500 ms apart and within the budget. Any welcome or answer from any host
     closes it, and the held hosts go 500 ms apart, each when its floor and the budget allow.
+    A host that isn't reached through the tailnet (`RexTransport.sharesTailnet`: SSH on the same
+    Wi-Fi) has no part in any of this: leaving home silences two of those together.
   - *Triggers:* a tap is Try Again, a pull to refresh, or moving to another server (a tab or a
     pane of the same server is not one). It is one attempt now, past the floor, the budget and
     the breaker, at most once per 10 s per host and with fewer than 2 attempts under way; a pull
@@ -499,7 +502,9 @@ writer.
     the same attempt, with the old socket dropped, a full deadline for the new one and the floor
     counted from it. A launch opens one socket per server (`ControlKickTests`).
   - *Liveness:* a ping when nothing came in for 30 s, and at once when a request got nothing
-    back for 5 s (10 s on cellular); no pong in 10 s (20 s) is a dead connection. The connect
+    back for 5 s (10 s on cellular); no pong in 10 s (20 s) is a dead connection. Over SSH
+    every socket shares one connection, so a pong can be behind a pane's flood: while bytes
+    come (`RexTransport.heard`) its wait is renewed, up to 60 s in all. The connect
     deadline is 10 s (15 s), the wake pong 2.5 s (5 s), and the hold on a drop after a return
     (`ForegroundWake.grace`) 5 s (8 s). One watchdog per connection, not a deadline per call
     (Slow calls and the watchdog, below). It neither waits nor fires in the background, and a
@@ -883,21 +888,31 @@ command runs on the computer.
 - **The host key comes first.** Without a trusted key nothing is sent, not the user's name either:
   `SSHTransport.hostKey` reads the key for the person to look at and hangs up. `HostKeyCheck` has
   three answers (trusted, first use, changed), and a changed key marks the host in the app's one
-  `HostPins`: from then on no link dials it until the person trusts it anew. The library asks
-  again at every later key exchange, so the answer never waits for anyone.
-- **One credential, once.** A refused sign-in ends the attempt; a second offer could lock the
-  person out.
+  `SSHMemory`: from then on no link dials it until the person trusts it anew. The library asks
+  again at every later key exchange, so the answer never waits for anyone; a key that changes
+  there ends every socket of the connection with that reason (`SSHLink.failure`).
+- **One credential, once.** Another offer of a key or a password that was refused could lock the
+  account, and a computer that hangs up at the sign-in may be saying no. Both are final and kept
+  in `SSHMemory`, which outlives the process because iOS ends the app while it is away: no retry,
+  change of network, move to the computer or launch offers it again. `RexControl` asks the
+  transport before each attempt (`RexTransport.standstill`), and then nothing is dialled and
+  nothing counts as an attempt; a link asks again before it dials. Try Again
+  (`RexControl.tryAgain`) is good for one more offer, and not for a changed host key.
 - **Failures.** The network's are the `URLError`s URLSession would give, with the POSIX code
   beneath, so the reconnect rules and the log sort them as before. SSH's own are `SSHFailure`, with
   fixed numbers. SSH says the same of a socket that isn't there and of forwarding that isn't
   allowed (`socketRefused`).
 - **A write that failed may have arrived.** While new keys are agreed the library holds messages
-  back, so a send's error says nothing of what left: it is never taken for unsent.
+  back, so the error of a send the channel had says nothing of what left. It ends with
+  `SendFateUnknown`, and `RexControl` doesn't call the request unsent. A socket that ends tells
+  its senders at once: the channel may keep a message for as long as the computer reads nothing.
 - **Flow.** A channel's window is 256 KiB, which bounds how long a pane's flood holds up a key in
   another pane. A socket nobody reads holds 256 KiB of messages and then stops reading, and the
   computer waits.
 - **Limits against a hostile server:** 64 KiB for the answer to the upgrade, the socket's
-  `maximumMessageSize` for a message (whole or in fragments), one pong waiting at a time.
+  `maximumMessageSize` for a message (whole or in fragments), one pong waiting at a time, no channel the computer opens, and no messages that pile up where the
+  window doesn't count them (patch 0005). "Nothing more comes" on a channel ends its socket,
+  whether or not the computer closes the channel.
 
 ## Concurrency
 
