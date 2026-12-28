@@ -1649,9 +1649,18 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         refreshProgramFocus()
         // The sheet went first and the keyboard is on its way back: it waits for the guide too.
         if up, hadKeyboard { resignedUnderCover = true }
-        coverMoved(covered: coveredForKeyboard)
-        // A hardware keyboard may have come while the guide was up: the policy looks again.
-        if !up { reclaimKeyboard() }
+        if up {
+            // SwiftUI says so while it updates its views. Letting go of the keyboard lays the window out
+            // at once, which in the middle of that update never ends: a turn later, then.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.underGuide else { return }
+                self.coverMoved(covered: true)
+            }
+        } else {
+            coverMoved(covered: coveredForKeyboard)
+            // A hardware keyboard may have come while the guide was up: the policy looks again.
+            reclaimKeyboard()
+        }
     }
 
     /// The app was locked, or opened again (`TerminalHostPool.setLocked`). Locked, the pane gives
