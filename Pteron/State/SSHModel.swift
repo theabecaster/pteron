@@ -239,9 +239,10 @@ final class SSHModel {
         case SSHFailure.hostKeyUnknown(let key): step = .identify(key, trusted: nil)
         case SSHFailure.hostKeyChanged(let key): step = .identify(key, trusted: place.flatMap(steps.trusted))
         default:
-            let failure = ConnectionFailure(error)
+            let unreached = error as? SSHSession.NotReached
+            let failure = ConnectionFailure(unreached?.reason ?? error)
             var problem = ConnectionProblem.classify(failure, network: network())
-            if typedName != nil, failure.foundNobody, problem.kind != .noInternet { problem.kind = .hostNotFound }
+            if unreached != nil, typedName != nil, failure.foundNobody, problem.kind != .noInternet { problem.kind = .hostNotFound }
             step = .problem(problem)
         }
     }

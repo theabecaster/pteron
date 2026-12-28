@@ -947,7 +947,8 @@ computer is `AppModel.sshSteps`, and tests give their own. What runs underneath 
   still goes out once. When the system says that the permission is missing (`SSHFailure.isLocalNetworkOff`,
   after 2 s in which iOS may still go on with the connection), the page says where to turn it on. For a
   `.local` name iOS may say nothing, so the page for a name nobody answers to mentions the permission as
-  well, and suggests the IP address (`SSHModel.typedName`).
+  well, and suggests the IP address (`SSHModel.typedName`). It
+  shows only when the computer was never reached (`SSHSession.NotReached`).
 - **One offer per tap.** Try Again after a password starts with the key and asks for the password anew.
 - **`ServerConfig`** keeps `ssh://user@host[:port]` as its address and nothing else. An app version that
   knows no SSH shows such a computer as an address that won't work and keeps it. A new phone gets
@@ -1050,7 +1051,8 @@ Tailscale can try the whole app: App Review uses it, and the store screenshots c
   a cut connection leaves the file as it was or with the whole line. A file that can't be written, a
   link to nothing or something that is no file is left alone, and the person gets the command to
   run there instead, which also sets the modes. That command first looks for the trusted host key in
-  `/etc/ssh/*.pub`, and on a computer without it changes nothing and says so. Neither adds a second line for a key that is there,
+  `/etc/ssh/ssh_host_*.pub`, and where it isn't changes nothing and says so. That is another computer, or
+  one that keeps its host keys elsewhere, which then needs a password. Neither adds a second line for a key that is there,
   which would lift what the first one restricts. The app finds it as sshd reads the file, options and
   all (`KeyInstaller.pattern`); the person's command, which must stay short enough to be read, takes
   the key anywhere in the file for it, even in a comment. The line ends in `Pteron-` and a short id of the key, so the removal

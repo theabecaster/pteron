@@ -16,7 +16,7 @@ final class SSHScriptTests: XCTestCase {
     private let installer = KeyInstaller(app: "App")
     private let computer = HostKey(blob: Data("a host key + / of this computer".utf8))
     /// The person's command, on a computer whose host keys are in the home folder's `host`.
-    private var personal: String { installer.command(line, on: computer, hostKeys: #""$HOME"/host/*.pub"#) }
+    private var personal: String { installer.command(line, on: computer, at: "studio.local", folder: #""$HOME"/host"#) }
     private var added: String { "\(line) \(installer.comment(line))\n" }
     private var b64: Substring { line.split(separator: " ")[1] }
     /// Lines that hold the key for sshd, and lines that only look so.
@@ -210,20 +210,47 @@ final class SSHScriptTests: XCTestCase {
         }
     }
 
+    /// `cd` looks in `CDPATH` first, for a name that doesn't say where it is.
+    func testTheCommandForThePersonStaysInTheHomeFolder() throws {
+        try host(computer)
+        let other = home.appending(path: "other/.ssh")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        for shell in Self.shells {
+            try? FileManager.default.removeItem(at: home.appending(path: ".ssh"))
+            XCTAssertTrue(try said(#"env CDPATH="$HOME/other" "# + personal, by: shell).contains("added"), shell)
+            XCTAssertEqual(content(), "\n" + added, shell)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: other.path), [], shell)
+        }
+    }
+
+    /// An address that a shell could read as something else is not in the command.
+    func testTheCommandNamesOnlyAPlainAddress() {
+        for host in ["studio.local", "10.0.0.139", "fd00::7"] {
+            XCTAssertTrue(installer.command(line, on: computer, at: host).contains("look like \(host). "))
+        }
+        for host in ["$(x)", "a\"b", "a'b", "a`b", "a b"] {
+            XCTAssertTrue(installer.command(line, on: computer, at: host).contains("look like that computer. "))
+        }
+    }
+
     /// Pasted on another computer it changes nothing and says so: one with other host keys, and one
     /// with none, as a Mac whose Remote Login was never on.
     func testTheCommandForThePersonDoesNothingOnAnotherComputer() throws {
         for shell in Self.shells {
             for others in [true, false] {
                 try? FileManager.default.removeItem(at: home.appending(path: "host"))
-                if others { try host(HostKey(blob: Data("another host key".utf8))) }
+                if others {
+                    try host(HostKey(blob: Data("another host key".utf8)))
+                    // A key it only knows of is not its own.
+                    try Data("ssh-ed25519 \(computer.blob.base64EncodedString())\n".utf8).write(to: home.appending(path: "host/old-server.pub"))
+                }
                 try? FileManager.default.removeItem(at: home.appending(path: ".ssh"))
                 for _ in 0..<2 {
-                    XCTAssertEqual(try said(personal, by: shell), "This is another computer. Nothing was added.\n", shell)
+                    XCTAssertEqual(try said(personal, by: shell), "This does not look like studio.local. Nothing was added.\n", shell)
                     XCTAssertFalse(FileManager.default.fileExists(atPath: home.appending(path: ".ssh").path), shell)
                 }
                 try write("ssh-rsa B", mode: 0o640)
-                XCTAssertEqual(try said(personal, by: shell), "This is another computer. Nothing was added.\n", shell)
+                XCTAssertEqual(try said(personal, by: shell), "This does not look like studio.local. Nothing was added.\n", shell)
                 XCTAssertEqual(content(), "ssh-rsa B", shell)
                 XCTAssertEqual(try mode(file), 0o640, shell)
             }
@@ -232,10 +259,10 @@ final class SSHScriptTests: XCTestCase {
 
     /// Nobody should run what they can't read.
     func testTheCommandForThePersonIsShortAndHasTheKeyOnce() {
-        let command = installer.command(line, on: computer), host = computer.blob.base64EncodedString()
+        let command = installer.command(line, on: computer, at: "studio.local"), host = computer.blob.base64EncodedString()
         XCTAssertEqual(command.components(separatedBy: b64).count, 2)
         XCTAssertEqual(command.components(separatedBy: host).count, 2)
-        XCTAssertTrue(command.contains("/etc/ssh/*.pub"))
+        XCTAssertTrue(command.contains("/etc/ssh/ssh_host_*.pub"))
         XCTAssertLessThan(command.count - b64.count - host.count, 450)
     }
 
@@ -244,7 +271,7 @@ final class SSHScriptTests: XCTestCase {
         XCTAssertNotNil(mine.wholeMatch(of: /App-[0-9a-f]{8}/), mine)
         XCTAssertEqual(installer.comment(line), mine)
         XCTAssertNotEqual(other.lineEnd(for: "App"), mine)
-        XCTAssertTrue(other.command(for: "App", on: computer).contains(other.lineEnd(for: "App")))
+        XCTAssertTrue(other.command(for: "App", on: computer, at: "studio.local").contains(other.lineEnd(for: "App")))
     }
 
     // MARK: Rex

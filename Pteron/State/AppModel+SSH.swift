@@ -76,7 +76,7 @@ extension AppModel {
                 guard let computer = memory.trustedKey(host: place.host, port: place.port), !computer.blob.isEmpty else {
                     throw CocoaError(.fileNoSuchFile)
                 }
-                return try key.readOrMake().command(for: Brand.appName, on: computer)
+                return try key.readOrMake().command(for: Brand.appName, on: computer, at: place.host)
             })
     }
 }
@@ -129,7 +129,7 @@ extension SSHModel.Steps {
                 return AppModel.simulatedIdentity
             },
             startRex: { _ in true }, trust: { _, _ in desk.trusted = true }, trusted: { _ in page == "changed" ? before : nil },
-            command: { _ in SSHKey(try P256.Signing.PrivateKey(rawRepresentation: Data(repeating: 1, count: 32))).command(for: Brand.appName, on: shown) })
+            command: { SSHKey(try P256.Signing.PrivateKey(rawRepresentation: Data(repeating: 1, count: 32))).command(for: Brand.appName, on: shown, at: $0.host) })
     }
 }
 

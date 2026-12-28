@@ -118,7 +118,7 @@ final class SSHSessionTests: XCTestCase {
         // Later pauses start nothing more.
         pause.begin()
         pause.end()
-        do { _ = try await opening.value; XCTFail("no such computer") } catch { XCTAssertNotEqual((error as? URLError)?.code, .cancelled) }
+        do { _ = try await opening.value; XCTFail("no such computer") } catch { XCTAssertNotEqual((error as? SSHSession.NotReached)?.reason.code ?? .cancelled, .cancelled) }
         XCTAssertLessThan(ContinuousClock.now - start, .seconds(6), "two attempts at most")
     }
 
@@ -137,6 +137,19 @@ final class SSHSessionTests: XCTestCase {
         XCTAssertEqual(server.accepted, 1)
     }
 
+    /// Only a computer that was never reached is one that wasn't found.
+    func testATimeoutSaysWhetherTheComputerWasReached() async throws {
+        try trust()
+        server.mood = .waits
+        do {
+            _ = try await SSHSession.open(place, .key(key), memory: memory, within: 1)
+            XCTFail("signed in")
+        } catch { XCTAssertEqual((error as? URLError)?.code, .timedOut) }
+        server.stop()
+        let error = await refusal(.key(key))
+        XCTAssertEqual((error as? SSHSession.NotReached)?.reason.code, .cannotConnectToHost)
+    }
+
     /// The person went back while the app was held up: no attempt follows.
     func testNothingFollowsACancelDuringThePause() async throws {
         try trust()
@@ -147,7 +160,7 @@ final class SSHSessionTests: XCTestCase {
         let opening = Task { try await SSHSession.open(place, .key(key), memory: memory, within: 10, pause: pause) }
         await until { pause.isAwaited }
         opening.cancel()
-        do { _ = try await opening.value; XCTFail("went on") } catch { XCTAssertTrue(error is CancellationError || (error as? URLError)?.code == .cancelled) }
+        do { _ = try await opening.value; XCTFail("went on") } catch { XCTAssertTrue(error is CancellationError) }
         let back = TestSSHServer(secret: password, hostKey: hostKey)
         defer { back.stop() }
         _ = try await back.start(port: port)

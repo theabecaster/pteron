@@ -311,7 +311,7 @@ struct SSHAddTests {
     @Test func aNameNobodyAnswersToSaysSoAndOffersTheIPAddress() async throws {
         for (net, code) in [(false, URLError.Code.timedOut), (true, .timedOut), (false, .cannotFindHost)] {
             let desk = Desk()
-            desk.keyAnswers = [URLError(code)]
+            desk.keyAnswers = [SSHSession.NotReached(URLError(code))]
             let model = desk.model(network: NetworkSnapshot(reachable: true, onPrivateNetwork: net))
             model.proceed()
             await model.task?.value
@@ -338,16 +338,34 @@ struct SSHAddTests {
             (.init(address: "fd00::7", user: "alex"), URLError(.timedOut), off, .offPrivateNetwork),
             (.init(address: "studio.tail1234.ts.net", user: "alex"), URLError(.timedOut), off, .offPrivateNetwork),
             (saved, URLError(.timedOut), off, .offPrivateNetwork), (named, refused, off, .notAnswering),
-            (named, URLError(.networkConnectionLost), off, .offPrivateNetwork),
             (named, URLError(.timedOut), NetworkSnapshot(reachable: false, onPrivateNetwork: false), .noInternet),
         ] as [(SSHModel.Start, URLError, NetworkSnapshot, ConnectionProblem.Kind)] {
             let desk = Desk()
-            desk.keyAnswers = [error]
+            desk.keyAnswers = [SSHSession.NotReached(error)]
             let model = desk.model(start, network: net)
             model.proceed()
             await model.task?.value
             guard case .problem(let problem) = model.step else { Issue.record("\(model.step)"); continue }
             #expect(problem.kind == kind, "\(start.address)")
+        }
+    }
+
+    /// The computer was reached, and then it took too long: it was found.
+    @Test func aTimeoutOnceItWasReachedIsNoMissingName() async {
+        for atPassword in [true, false] {
+            let desk = Desk()
+            let model = desk.model(network: NetworkSnapshot(reachable: true, onPrivateNetwork: false))
+            if atPassword { desk.keyAnswers = [SSHSession.Refused(takesPasswords: true)] }
+            desk.passwordAnswer = URLError(.timedOut)
+            desk.identityAnswer = URLError(.timedOut)
+            model.proceed()
+            await model.task?.value
+            if atPassword {
+                model.signIn(password: "x")
+                await model.task?.value
+            }
+            guard case .problem(let problem) = model.step else { Issue.record("\(model.step)"); continue }
+            #expect(problem.kind == .offPrivateNetwork)
         }
     }
 

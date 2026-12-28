@@ -16,6 +16,13 @@ public final class SSHSession: Sendable {
         public init(takesPasswords: Bool) { self.takesPasswords = takesPasswords }
     }
 
+    /// The network's reason why the computer was never reached. An error of the network that comes
+    /// without this one is of a connection that stood.
+    public struct NotReached: Error {
+        public var reason: URLError
+        public init(_ reason: URLError) { self.reason = reason }
+    }
+
     private init(_ link: SSHLink, _ place: SSHPlace) {
         self.link = link
         self.place = place
@@ -54,6 +61,9 @@ public final class SSHSession: Sendable {
             }
         } catch SSHFailure.signInRefused {
             throw Refused(takesPasswords: try await link.loop.submit { link.takesPasswords }.get())
+        } catch let error as URLError {
+            guard try await link.loop.submit({ link.isConnected }).get() else { throw NotReached(error) }
+            throw error
         }
         return SSHSession(link, place)
     }
@@ -131,8 +141,10 @@ public final class AppPause: @unchecked Sendable {
 
 extension SSHKey {
     /// One command that adds this key to an account, for the person to run on the computer whose
-    /// host key is `computer`. On any other it adds nothing.
-    public func command(for app: String, on computer: HostKey) -> String { KeyInstaller(app: app).command(publicLine, on: computer) }
+    /// host key is `computer` and whose address is `host`. On any other it adds nothing.
+    public func command(for app: String, on computer: HostKey, at host: String) -> String {
+        KeyInstaller(app: app).command(publicLine, on: computer, at: host)
+    }
     /// What its line in `authorized_keys` ends with.
     public func lineEnd(for app: String) -> String { KeyInstaller(app: app).comment(publicLine) }
 }
