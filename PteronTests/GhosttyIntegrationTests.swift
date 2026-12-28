@@ -293,7 +293,8 @@ final class GhosttyIntegrationTests: XCTestCase {
     private func wait(_ seconds: TimeInterval) {
         let done = expectation(description: "waited")
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { done.fulfill() }
-        wait(for: [done], timeout: seconds + 5)
+        // Only a pause, not a check: a loaded runner can hold the main thread for many seconds.
+        wait(for: [done], timeout: seconds + 60)
     }
 
     private func makeWindow() -> UIWindow {
