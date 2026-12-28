@@ -348,7 +348,7 @@ extension ServerConnection {
         for (bid, wait) in due {
             Task {
                 if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
-                await loadMeta([(sid, bid)])
+                await loadNewMeta([(sid, bid)])
             }
         }
     }

@@ -1024,7 +1024,7 @@ and paths stay as typed. Only a tap on ✎ opens it.
     a sent message costs, only for one that passed so far, and nothing waits for it. In doubt, or
     without an answer, the message isn't listed.
   - **A new pane** is read when its view arrives, whatever events came first: what isn't known
-    isn't listed. An event during a read of a pane leaves its statuses known: its own records are
+    isn't listed. A status read of it that failed is asked once more (`loadNewMeta`). An event during a read of a pane leaves its statuses known: its own records are
     the event's, the others the answer's (`applyMeta`).
 - **A reply from a finished agent's notification** that isn't known to be sent is a draft here, behind one
   that is there already, and ✎ shows it as any draft. A tap on the notification that says so opens the

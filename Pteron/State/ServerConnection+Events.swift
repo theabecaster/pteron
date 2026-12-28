@@ -196,9 +196,12 @@ extension ServerConnection {
         if syncing { touchedBlocks.insert(bid) }
         // Newer than the answer of any metadata read that is out now.
         let fields = MetaFields.set(byBlockEvent: name)
+        let records: Set<String> = switch name {
+        case "program_status_changed": [e.str("id") ?? ""]
+        case "program_status_removed": Set((e["ids"] as? [String]) ?? [])
+        default: []
+        }
         if !fields.isEmpty {
-            let records = name == "program_status_removed" ? (e["ids"] as? [String]) ?? []
-                : name == "program_status_changed" ? [e.str("id") ?? ""] : []
             for read in metaReads.keys {
                 metaReads[read]?[bid, default: MetaHeard()].fields.formUnion(fields)
                 metaReads[read]?[bid, default: MetaHeard()].records.formUnion(records)
@@ -211,7 +214,7 @@ extension ServerConnection {
         scheduleFlush(after: Self.coalesce)
         // An event changes one reporter: a pane whose records weren't read is read, after this
         // event, so the event doesn't count as newer than the answer.
-        if fields.contains(.statuses) { rereadStatuses(sid, bid) }
+        if fields.contains(.statuses) { rereadStatuses(sid, bid, records: records) }
     }
 
     // MARK: Coalescing
