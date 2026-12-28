@@ -240,6 +240,17 @@ final class HelperStandIn: HelperChannel {
         /// The code from this computer that the helper holds, and the phone's key it was given with
         /// one (`allow_agents`): who may read answers.
         var allowCode: String?
+        /// What it can let a phone do, what it let this one, and its sentence for each agent's settings
+        /// that it couldn't change.
+        var knows: Set<String> = ["answers"]
+        var allowed: [String] = []
+        var hooksLeft: [String: String] = [:]
+        /// Its open requests, oldest first, and how it answers the next answers (`sent` when there is none left).
+        var requests: [JSONObject] = []
+        var choiceTurns: [Result<JSONObject, HelperFailure>] = []
+        /// Every `choices` and `choice_answer`, as it was asked.
+        var choicesAsked: [JSONObject] = []
+        var choiceAnswers: [JSONObject] = []
         var answerKey: Curve25519.Signing.PublicKey?
         /// The next `revoke_agents` can't be saved.
         var revokeFails = false
@@ -322,7 +333,7 @@ final class HelperStandIn: HelperChannel {
 
     func perform(_ computer: UUID, relay: String, action: String, args: JSONObject, timeout: Int) async -> Result<JSONObject, HelperFailure> {
         guard let c = all[computer], c.serial != nil, c.installed, relay == c.relay else {
-            return .failure(HelperFailure(code: "", message: "not connected"))
+            return .failure(HelperFailure(code: "", message: "not connected", neverSent: true))
         }
         func refuse(_ code: String) -> Result<JSONObject, HelperFailure> { .failure(HelperFailure(code: code, message: code)) }
         if c.latency > 0 { try? await Task.sleep(nanoseconds: c.latency) }
@@ -346,7 +357,7 @@ final class HelperStandIn: HelperChannel {
             if let hides = c.hidesText { status["private"] = hides }
             status.merge(c.statusSays) { $1 }
             if var agents = status.obj("agents") {
-                agents["allowed"] = c.answerKey == nil ? [String]() : ["answers"]
+                agents["allowed"] = c.answerKey == nil ? [String]() : c.allowed
                 status["agents"] = agents
             }
             await c.beforeStatus?()
@@ -417,19 +428,48 @@ final class HelperStandIn: HelperChannel {
             c.allowsAsked.append(args)
             guard c.secret != nil else { return refuse("not_registered") }
             guard let code = c.allowCode, let secret = SetupProof.bytes(hex: code), let key = args.str("key"),
-                  let raw = Data(base64Encoded: key), args["allow"] as? [String] == ["answers"] else { return refuse("not_allowed") }
+                  let raw = Data(base64Encoded: key) else { return refuse("not_allowed") }
+            guard let names = args["allow"] as? [String], !names.isEmpty, c.knows.isSuperset(of: names) else { return refuse("bad_request") }
             c.allowCode = nil
-            let lines = Data("rexduo-agents-allow-v1\nanswers\n\(key)\nabcd1234\n\(relay)\n\(Self.app)".utf8)
+            let lines = Data("rexduo-agents-allow-v1\n\(names.joined(separator: ","))\n\(key)\nabcd1234\n\(relay)\n\(Self.app)".utf8)
             let mac = Data(HMAC<SHA256>.authenticationCode(for: lines, using: SymmetricKey(data: secret))).base64EncodedString()
             guard args.str("seal") == mac else { return refuse("not_allowed") }
             c.answerKey = try? Curve25519.Signing.PublicKey(rawRepresentation: raw)
-            return .success(["allowed": ["answers"]])
+            c.allowed = names
+            var reply: JSONObject = ["allowed": names]
+            if !c.hooksLeft.isEmpty { reply["hooks_left"] = c.hooksLeft }
+            return .success(reply)
         case "revoke_agents":
             c.calls.append(action)
             guard c.secret != nil else { return refuse("not_registered") }
             if c.revokeFails { return refuse("not_saved") }
             c.answerKey = nil
-            return .success(["allowed": [String]()])
+            c.allowed = []
+            var reply: JSONObject = ["allowed": [String]()]
+            if !c.hooksLeft.isEmpty { reply["hooks_left"] = c.hooksLeft }
+            return .success(reply)
+        case "choices", "choice_answer":
+            c.calls.append(action)
+            // The lines of Relay/README.md, step 13, written out here a second time.
+            func signed(_ lines: [String]) -> Bool {
+                guard c.allowed.contains("choices"), let signature = args.str("signature").flatMap({ Data(base64Encoded: $0) }) else { return false }
+                return c.answerKey?.isValidSignature(signature, for: Data(lines.joined(separator: "\n").utf8)) == true
+            }
+            if action == "choices" {
+                c.choicesAsked.append(args)
+                guard c.secret != nil else { return refuse("not_registered") }
+                let ask = args.str("ask"), session = args.str("session") ?? "", block = args.str("block") ?? ""
+                guard signed(["rexduo-agents-choices-v1", relay, Self.app] + (ask.map { ["ask:" + $0] } ?? ["pane:" + session, block])) else { return refuse("not_allowed") }
+                return .success(["choices": c.requests.filter { ask.map { a in $0.str("id") == a } ?? ($0.str("session") == session && $0.str("block") == block) }])
+            }
+            c.choiceAnswers.append(args)
+            guard c.secret != nil else { return refuse("not_registered") }
+            let hash = SHA256.hash(data: Data((args.str("answer") ?? "").utf8)).map { String(format: "%02x", $0) }.joined()
+            guard signed(["rexduo-agents-choice-answer-v1", relay, Self.app, args.str("id") ?? "", args.str("action_id") ?? "", hash]) else { return refuse("not_allowed") }
+            guard c.choiceTurns.isEmpty else { return c.choiceTurns.removeFirst() }
+            guard let at = c.requests.firstIndex(where: { $0.str("id") == args.str("id") }) else { return .success(["result": "ended"]) }
+            c.requests.remove(at: at)
+            return .success(["result": "sent"])
         case "last_answer":
             c.calls.append(action)
             c.answersAsked.append(args)

@@ -22,6 +22,8 @@ struct NotificationSettingsSection: View {
         let id = UUID()
         var copy: NotificationCopy.Confirm
         var destructive: Bool
+        /// It only says something: one button.
+        var saysOnly = false
         var action: () -> Void
     }
 
@@ -119,7 +121,7 @@ struct NotificationSettingsSection: View {
         .alert(confirm?.copy.title ?? "", isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }),
                presenting: confirm) { pending in
             Button(pending.copy.confirm, role: pending.destructive ? .destructive : nil) { pending.action() }
-            Button(pending.copy.cancel, role: .cancel) {}
+            if !pending.saysOnly { Button(pending.copy.cancel, role: .cancel) {} }
         } message: { pending in
             Text(pending.copy.message)
         }
@@ -169,8 +171,15 @@ struct NotificationSettingsSection: View {
     }
 
     private func confirmAccess(_ row: ComputerRow, failed: Bool = false) {
-        confirm = Pending(copy: NotificationCopy.agentAccess(name: row.name, failed: failed), destructive: !failed) {
-            Task { if await !model.push.revokeAnswers(row.id) { confirmAccess(row, failed: true) } }
+        let requests = model.push.agentAccess(row.id)?.answersRequests == true
+        confirm = Pending(copy: NotificationCopy.agentAccess(name: row.name, requests: requests, failed: failed), destructive: !failed) {
+            Task {
+                switch await model.push.revokeAgents(row.id) {
+                case .failed: confirmAccess(row, failed: true)
+                case .done(let note?): confirm = Pending(copy: NotificationCopy.accessRemoved(note: note), destructive: false, saysOnly: true) {}
+                case .done(nil): break
+                }
+            }
         }
     }
 

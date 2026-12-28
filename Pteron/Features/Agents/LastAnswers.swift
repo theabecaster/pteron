@@ -16,11 +16,12 @@ final class LastAnswers {
     func open(_ server: ServerConnection, session: String, block: String, host: TerminalHost? = nil) {
         guard let place = server.answerPlace(session: session, block: block) else { return }
         let parts = LastAnswer.Parts(
-            isAllowed: { [weak server] in server.flatMap { $0.push?.agentAccess($0.id)?.allowed } == true },
+            isAllowed: { [weak server] in server.flatMap { $0.push?.agentAccess($0.id)?.readsAnswers } == true },
             ask: { [weak server] in await server?.push?.lastAnswer(server?.id ?? UUID(), $0) },
-            allow: { [weak app, weak server] opened in
+            offer: { [weak server] in server.flatMap { $0.push?.agentAccess($0.id)?.offer } ?? .answers },
+            allow: { [weak app, weak server] offer, opened in
                 guard let app, let server else { return .failed }
-                return await app.helperSetup.allowAnswers(on: server, opened: opened)
+                return await app.helperSetup.allowAgents(offer, on: server, opened: opened)
             },
             standing: { [weak app, weak server] in
                 // The computer was removed, or its address changed: this one is nobody's any more.

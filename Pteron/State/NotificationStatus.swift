@@ -255,8 +255,8 @@ struct ComputerFacts: Equatable, Sendable {
     /// The app's release list names a newer version than this helper's, and this one may still
     /// run (`LatestRelease.standing`). One that may not is `tooOld`.
     var updateAvailable = false
-    /// This phone may read agents' answers there.
-    var readsAnswers = false
+    /// This phone may read agents' answers there, or answer their requests.
+    var hasAccess = false
 }
 
 extension ComputerFacts {
@@ -318,7 +318,7 @@ struct ComputerStatus: Equatable, Sendable {
     static func make(_ f: ComputerFacts) -> ComputerStatus {
         var status = rowState(f)
         // In any state in which something can be done there: it has nothing to do with notifications.
-        if f.readsAnswers, !status.menu.isEmpty {
+        if f.hasAccess, !status.menu.isEmpty {
             status.menu.insert(.agentAccess, at: (status.menu.firstIndex(of: .showDetails) ?? -1) + 1)
         }
         guard !f.installable else { return status }
@@ -782,14 +782,19 @@ enum NotificationCopy {
     }
 
     static let agentAccessTitle = "Agent Access"
-    static let agentAccessFooter = "This \(DeviceWord.current) can read agents' last answers on these computers. Tap a computer to remove access."
+    static let agentAccessFooter = "Tap a computer to remove this \(DeviceWord.current)'s access to its agents."
 
     /// "Agent Access…": what this phone is allowed there, and the way to take it back. `failed`: the
-    /// last try changed nothing.
-    static func agentAccess(name: String, failed: Bool = false) -> Confirm {
+    /// last try changed nothing. `requests`: it may also answer what they ask.
+    static func agentAccess(name: String, requests: Bool = false, failed: Bool = false) -> Confirm {
         Confirm(title: failed ? "Couldn't Remove Access" : agentAccessTitle,
-                message: "This \(DeviceWord.current) can \(failed ? "still " : "")read agents' last answers on \(name).",
+                message: "This \(DeviceWord.current) can \(failed ? "still " : "")read agents' last answers\(requests ? " and answer their requests" : "") on \(name).",
                 confirm: failed ? "Try Again" : "Remove Access")
+    }
+
+    /// Access is gone, and something is left in an agent's settings: Beacon's own sentence.
+    static func accessRemoved(note: String) -> Confirm {
+        Confirm(title: "Access Removed", message: note, confirm: "OK")
     }
 
     /// The title over the steps of "How", the button beside "Install Beacon by hand".

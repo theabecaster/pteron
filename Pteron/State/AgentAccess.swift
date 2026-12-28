@@ -3,34 +3,93 @@ import Foundation
 import GlanceModel
 import RexKit
 
-// Reading agents' answers, without the network in it: what a computer's Beacon says it can do, what
-// the phone signs, and the command that lets it (docs/last-answer.md; Relay/README.md, step 12).
+// What a phone may do with a computer's agents, without the network in it: what the computer's Beacon
+// says it can do, what the phone signs, and the command that lets it (docs/last-answer.md,
+// docs/agent-choices.md; Relay/README.md, steps 12 and 13).
 
-/// What a computer's Beacon says of reading agents' answers for this phone (`helper_status.agents`).
+/// What a computer's Beacon says of its agents for this phone (`helper_status.agents`).
 struct AgentAccess: Equatable, Sendable {
-    /// The one thing a phone can be allowed so far.
-    static let answers = "answers"
+    /// What a phone can be allowed: to read an agent's last answer, to see and answer its requests,
+    /// and for the agents that need it an entry in their settings, without which Beacon hears of no request.
+    static let answers = "answers", choices = "choices", hooks = "hooks"
+
+    /// What one question asks for, all of it at once. Fixed when the question is shown, so the phone never
+    /// asks for more than the person read.
+    enum Offer: Equatable, Sendable {
+        /// A Beacon that knows last answers only.
+        case answers
+        case all
+
+        /// In the order they are signed.
+        var names: [String] {
+            switch self {
+            case .answers: [AgentAccess.answers]
+            case .all: [AgentAccess.answers, AgentAccess.choices, AgentAccess.hooks]
+            }
+        }
+    }
 
     /// The agents whose answers it can read, by the name in their status record.
     var readable: Set<String>
-    var allowed: Bool
+    /// The agents whose requests can be answered now. Nil from a Beacon that knows nothing of requests.
+    var choosable: Set<String>?
+    /// The agents there that need an entry in their settings, and whether it is there.
+    var hooks: [String: Bool] = [:]
+    var allowed: Set<String>
 
-    init(readable: Set<String>, allowed: Bool) {
+    init(readable: Set<String>, choosable: Set<String>? = nil, hooks: [String: Bool] = [:], allowed: Set<String> = []) {
         self.readable = readable
+        self.choosable = choosable
+        self.hooks = hooks
         self.allowed = allowed
     }
 
     /// Nil from a Beacon that doesn't say: one from before this, or one that can't.
     init?(_ status: JSONObject) {
         guard let o = status.obj("agents") else { return nil }
-        readable = Set((o["answers"] as? [Any] ?? []).compactMap { $0 as? String })
-        allowed = Self.isAllowed(o)
+        self.init(readable: Self.names(o["answers"]), choosable: o["choices"] is [Any] ? Self.names(o["choices"]) : nil,
+                  hooks: (o.obj("hooks") ?? [:]).compactMapValues { $0 as? Bool }, allowed: Self.allowed(o))
     }
 
+    private static func names(_ list: Any?) -> Set<String> { Set((list as? [Any] ?? []).compactMap { $0 as? String }) }
+
     /// The `allowed` of a status, or of the answer to `allow_agents` and `revoke_agents`.
-    static func isAllowed(_ o: JSONObject) -> Bool {
-        (o["allowed"] as? [Any] ?? []).contains { $0 as? String == answers }
+    static func allowed(_ o: JSONObject) -> Set<String> { names(o["allowed"]) }
+
+    var readsAnswers: Bool { allowed.contains(Self.answers) }
+    var answersRequests: Bool { allowed.contains(Self.choices) }
+    var offer: Offer { choosable == nil ? .answers : .all }
+
+    /// Whether a request of `app` can be answered from here, or could be once the person allows it.
+    /// An agent that needs an entry in its settings is among `choosable` only while that is there.
+    func offers(_ app: String) -> Bool {
+        guard let choosable else { return false }
+        if choosable.contains(app) { return true }
+        guard !answersRequests else { return false }
+        return hooks.keys.contains { $0 == app || AgentKind.fromApp($0).map { $0 == AgentKind.fromApp(app) } == true }
     }
+
+    /// An agent as the app's sentences call it, by the name in its status record.
+    static func name(_ app: String) -> String {
+        AgentKind.fromApp(app)?.displayName ?? (app == "qwen-code" ? "Qwen Code" : app)
+    }
+
+    /// What could not be changed in an agent's settings, in Beacon's words (`hooks_left`).
+    static func left(_ o: JSONObject) -> String? {
+        let said = (o.obj("hooks_left") ?? [:]).sorted { $0.key < $1.key }.compactMap { app, why -> String? in
+            guard let why = why as? String else { return nil }
+            let text = AnswerText.clean(why).trimmingCharacters(in: .whitespacesAndNewlines).prefix(300)
+            return text.isEmpty ? nil : "\(name(app)): \(text)"
+        }
+        return said.isEmpty ? nil : said.joined(separator: "\n")
+    }
+}
+
+/// How a change of what a phone may do ended.
+enum AccessChange: Equatable {
+    /// `note`: what could not be changed in an agent's settings. What was asked for holds all the same.
+    case done(note: String?)
+    case failed
 }
 
 /// What the phone puts its name to. Both client ids are those of the current connection, so what
@@ -38,12 +97,14 @@ struct AgentAccess: Equatable, Sendable {
 enum AgentProof {
     static let allowVersion = "rexduo-agents-allow-v1"
     static let answerVersion = "rexduo-agents-answer-v1"
+    static let choicesVersion = "rexduo-agents-choices-v1"
+    static let choiceAnswerVersion = "rexduo-agents-choice-answer-v1"
 
-    /// `allow_agents`: the computer's code vouches for the phone's public `key`. Nil for a code that
-    /// isn't 64 hex digits.
-    static func seal(code: String, key: String, device: String, helper: String, requester: String) -> String? {
+    /// `allow_agents`: the computer's code vouches for the phone's public `key`, for these `names`. Nil
+    /// for a code that isn't 64 hex digits.
+    static func seal(code: String, names: [String], key: String, device: String, helper: String, requester: String) -> String? {
         guard let secret = SetupProof.bytes(hex: code), secret.count == 32 else { return nil }
-        let message = [allowVersion, AgentAccess.answers, key, device, helper, requester].joined(separator: "\n")
+        let message = [allowVersion, names.joined(separator: ","), key, device, helper, requester].joined(separator: "\n")
         return Data(HMAC<SHA256>.authenticationCode(for: Data(message.utf8), using: SymmetricKey(data: secret))).base64EncodedString()
     }
 
@@ -52,6 +113,29 @@ enum AgentProof {
         let record = place.record.isEmpty ? "root" : "id:" + place.record
         return Data([answerVersion, helper, requester, place.session, place.block, record, place.at].joined(separator: "\n").utf8)
     }
+
+    /// What `choices` is signed over.
+    static func choices(_ query: ChoiceQuery, helper: String, requester: String) -> Data {
+        let about = switch query {
+        case .pane(let session, let block): ["pane:" + session, block]
+        case .ask(let id): ["ask:" + id]
+        }
+        return Data(([choicesVersion, helper, requester] + about).joined(separator: "\n").utf8)
+    }
+
+    /// What `choice_answer` is signed over: this answer to this request, and no other.
+    static func choiceAnswer(id: String, action: String, answer: String, helper: String, requester: String) -> Data {
+        let hash = SHA256.hash(data: Data(answer.utf8)).map { String(format: "%02x", $0) }.joined()
+        return Data([choiceAnswerVersion, helper, requester, id, action, hash].joined(separator: "\n").utf8)
+    }
+}
+
+/// Which open requests are asked for.
+enum ChoiceQuery: Equatable, Sendable {
+    /// All of a pane's, oldest first.
+    case pane(session: String, block: String)
+    /// One, by its id (`ask` in a notification).
+    case ask(String)
 }
 
 /// One finished turn of an agent: the pane, and the report that says so.
@@ -105,7 +189,8 @@ struct AllowTab: Equatable {
 
 /// How a try to allow this phone ended.
 enum AllowOutcome: Equatable {
-    case allowed
+    /// `note`: what could not be changed in an agent's settings.
+    case allowed(note: String?)
     /// The computer's Rex can't run the command, or its Beacon doesn't know it.
     case unsupported
     /// Anything else. Another try makes a new code.

@@ -30,10 +30,10 @@ enum LastAnswerDemo {
         LastAnswer.Parts(
             isAllowed: { state != "ask" && state != "allowing" },
             ask: { _ in state == "failed" ? nil : .success(["text": text, "cut": state == "cut"]) },
-            allow: { opened in
+            allow: { _, opened in
                 if let tab { opened(tab) }
                 try? await Task.sleep(for: .seconds(state == "allowing" ? 600 : 2))
-                return .allowed
+                return .allowed(note: nil)
             },
             standing: { _ in state == "moved" ? .moved : .same },
             connection: { 0 })

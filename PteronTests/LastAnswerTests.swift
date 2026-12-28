@@ -21,7 +21,7 @@ struct LastAnswerTests {
         var allowed = true
         var standing = AnswerStanding.same
         var connection = 1
-        var outcome = AllowOutcome.allowed
+        var outcome = AllowOutcome.allowed(note: nil)
         var asked: [AnswerPlace] = []
         /// What happens right before the pane is looked at for the nth time.
         var onLook: [Int: () -> Void] = [:]
@@ -36,7 +36,7 @@ struct LastAnswerTests {
                     self.asked.append(place)
                     return await withCheckedContinuation { self.reply = $0 }.value
                 },
-                allow: { _ in self.outcome }, standing: { _ in
+                allow: { _, _ in self.outcome }, standing: { _ in
                     self.looks += 1
                     self.onLook[self.looks]?()
                     return self.standing
@@ -59,11 +59,11 @@ struct LastAnswerTests {
 
     @Test func theProofsAreTheLinesBeaconChecks() throws {
         let code = String(repeating: "0f", count: 32)
-        let seal = try #require(AgentProof.seal(code: code, key: "S0VZ", device: "a1b2c3d4", helper: "relay-1", requester: "app-1"))
+        let seal = try #require(AgentProof.seal(code: code, names: ["answers"], key: "S0VZ", device: "a1b2c3d4", helper: "relay-1", requester: "app-1"))
         let lines = Data("rexduo-agents-allow-v1\nanswers\nS0VZ\na1b2c3d4\nrelay-1\napp-1".utf8)
         let mac = HMAC<SHA256>.authenticationCode(for: lines, using: SymmetricKey(data: Data(repeating: 0x0F, count: 32)))
         #expect(seal == Data(mac).base64EncodedString())
-        #expect(AgentProof.seal(code: "0f", key: "k", device: "d", helper: "h", requester: "r") == nil)
+        #expect(AgentProof.seal(code: "0f", names: ["answers"], key: "k", device: "d", helper: "h", requester: "r") == nil)
 
         var place = Self.place
         #expect(String(decoding: AgentProof.question(place, helper: "relay-1", requester: "app-1"), as: UTF8.self)
@@ -77,8 +77,8 @@ struct LastAnswerTests {
     @Test func anOlderBeaconSaysNothingOfAnswers() throws {
         #expect(AgentAccess(["version": "0.11.0"]) == nil)
         let access = try #require(AgentAccess(["agents": ["allowed": ["answers", "later"], "answers": ["claude", "pi"]] as JSONObject]))
-        #expect(access == AgentAccess(readable: ["claude", "pi"], allowed: true))
-        #expect(AgentAccess(["agents": ["allowed": [String](), "answers": ["claude"]] as JSONObject])?.allowed == false)
+        #expect(access == AgentAccess(readable: ["claude", "pi"], allowed: ["answers", "later"]))
+        #expect(AgentAccess(["agents": ["allowed": [String](), "answers": ["claude"]] as JSONObject])?.allowed == [])
     }
 
     @Test func aRegistrationSavedBeforeThisStillReads() throws {
@@ -102,7 +102,7 @@ struct LastAnswerTests {
                                  system: NotificationChoiceTests.Phone().system)
         await push.refresh()
         await w.eventually { push.agentAccess(studio) != nil }
-        #expect(push.agentAccess(studio) == AgentAccess(readable: ["claude"], allowed: false))
+        #expect(push.agentAccess(studio) == AgentAccess(readable: ["claude"]))
 
         // Never allowed: it isn't even asked, and no key is made for it.
         guard case .failure(let f)? = await push.lastAnswer(studio, Self.place) else { return #expect(Bool(false), "answered") }
@@ -111,28 +111,28 @@ struct LastAnswerTests {
 
         // Another code than the computer's.
         beacon.allowCode = SetupCode.make()
-        #expect(await push.allowAnswers(studio, code: SetupCode.make()) == false)
+        #expect(await push.allowAgents(studio, .answers, code: SetupCode.make()) == .failed)
         let code = SetupCode.make()
         beacon.allowCode = code
-        #expect(await push.allowAnswers(studio, code: code))
+        #expect(await push.allowAgents(studio, .answers, code: code) == .done(note: nil))
         await w.quiet()
-        #expect(push.agentAccess(studio)?.allowed == true)
+        #expect(push.agentAccess(studio)?.readsAnswers == true)
         let key = try #require(w.store.value?.servers[studio.uuidString]?.answerKey)
         guard case .success(let o)? = await push.lastAnswer(studio, Self.place) else { return #expect(Bool(false), "refused") }
         #expect(o.str("text") == "Done." && beacon.answersAsked.first?.str("at") == Self.place.at)
 
         // Taking it back: said only when it is so.
         beacon.revokeFails = true
-        #expect(await push.revokeAnswers(studio) == false)
-        #expect(push.agentAccess(studio)?.allowed == true)
+        #expect(await push.revokeAgents(studio) == .failed)
+        #expect(push.agentAccess(studio)?.readsAnswers == true)
         beacon.revokeFails = false
-        #expect(await push.revokeAnswers(studio))
+        #expect(await push.revokeAgents(studio) == .done(note: nil))
         await w.quiet()
-        #expect(push.agentAccess(studio)?.allowed == false)
+        #expect(push.agentAccess(studio)?.allowed == [])
         guard case .failure? = await push.lastAnswer(studio, Self.place) else { return #expect(Bool(false), "answered") }
         // Allowed again: the same key, not a second one.
         beacon.allowCode = code
-        #expect(await push.allowAnswers(studio, code: code))
+        #expect(await push.allowAgents(studio, .answers, code: code) == .done(note: nil))
         #expect(w.store.value?.servers[studio.uuidString]?.answerKey == key)
     }
 
@@ -170,7 +170,7 @@ struct LastAnswerTests {
         let push = await signedUp(w, studio)
         w.store.value?.servers[studio.uuidString]?.answerKey = raw.base64EncodedString()
         beacon.allowCode = code
-        #expect(await push.allowAnswers(studio, code: code))
+        #expect(await push.allowAgents(studio, .answers, code: code) == .done(note: nil))
         #expect(beacon.allowsAsked.last.map { NSDictionary(dictionary: $0) } == app.obj("allow").map { NSDictionary(dictionary: $0) })
 
         let key = try Curve25519.Signing.PrivateKey(rawRepresentation: raw).publicKey
@@ -197,10 +197,11 @@ struct LastAnswerTests {
         let status = try #require(beacon.obj("status"))
         func access(_ name: String) throws -> AgentAccess? { AgentAccess(try #require(status.obj(name))) }
         #expect(try access("a phone it doesn't know") == nil)
-        #expect(try access("not allowed") == AgentAccess(readable: ["claude-code", "claude", "codex", "pi"], allowed: false))
-        for name in ["allowed", "allowed, notifications off"] { #expect(try access(name) == AgentAccess(readable: ["claude-code", "claude", "codex", "pi"], allowed: true)) }
+        func readable(_ name: String) throws -> Set<String>? { try access(name)?.readable }
+        #expect(try readable("not allowed") == ["claude-code", "claude", "codex", "pi"] && access("not allowed")?.allowed == [])
+        for name in ["allowed", "allowed, notifications off"] { #expect(try readable(name) == ["claude-code", "claude", "codex", "pi"] && access(name)?.allowed == ["answers"]) }
         let allowed = try #require(beacon.obj("allowed")), revoked = try #require(beacon.obj("revoked"))
-        #expect(AgentAccess.isAllowed(allowed) && !AgentAccess.isAllowed(revoked))
+        #expect(AgentAccess.allowed(allowed) == ["answers"] && AgentAccess.allowed(revoked).isEmpty)
 
         // Whole answers, through the same envelope as in the app.
         let reply = try #require(beacon.obj("answer")?.obj("reply")), text = try #require(reply.str("text"))
@@ -248,7 +249,7 @@ struct LastAnswerTests {
         let studio = UUID(), w = world(studio), beacon = w.helpers[studio], code = SetupCode.make(), phone = NotificationChoiceTests.Phone()
         var push = await signedUp(w, studio, phone)
         beacon.allowCode = code
-        #expect(await push.allowAnswers(studio, code: code))
+        #expect(await push.allowAgents(studio, .answers, code: code) == .done(note: nil))
         await w.quiet()
         switch which {
         case "one": push.setComputer(studio, on: false)
@@ -273,14 +274,14 @@ struct LastAnswerTests {
             }
             push.servers = { [computer] }
             await w.eventually { push.agentAccess(studio) != nil }
-            #expect(push.agentAccess(studio)?.allowed == true, "launch \(launch)")
+            #expect(push.agentAccess(studio)?.readsAnswers == true, "launch \(launch)")
             #expect(push.status(for: studio)?.menu.contains(.agentAccess) == true)
             #expect(push.accessWithoutRows.map(\.id) == (which == "one" ? [] : [studio]))
             guard case .success? = await push.lastAnswer(studio, Self.place) else { return #expect(Bool(false), "refused") }
         }
-        #expect(await push.revokeAnswers(studio))
+        #expect(await push.revokeAgents(studio) == .done(note: nil))
         await w.quiet()
-        #expect(push.agentAccess(studio)?.allowed == false && push.accessWithoutRows.isEmpty && beacon.answerKey == nil)
+        #expect(push.agentAccess(studio)?.allowed == [] && push.accessWithoutRows.isEmpty && beacon.answerKey == nil)
     }
 
     /// As after Send Test: the phone signs up again, and what it was allowed is gone.
@@ -288,7 +289,7 @@ struct LastAnswerTests {
         let studio = UUID(), w = world(studio), beacon = w.helpers[studio], code = SetupCode.make()
         let push = await signedUp(w, studio)
         beacon.allowCode = code
-        #expect(await push.allowAnswers(studio, code: code))
+        #expect(await push.allowAgents(studio, .answers, code: code) == .done(note: nil))
         await w.quiet()
         beacon.secret = nil
         beacon.answerKey = nil
@@ -297,7 +298,7 @@ struct LastAnswerTests {
         #expect(f.code == "not_registered" && push.agentAccess(studio) == nil)
         await w.eventually { push.agentAccess(studio) != nil }
         #expect(beacon.count("register_push") == before + 1 && beacon.secret != nil)
-        #expect(push.agentAccess(studio)?.allowed == false)
+        #expect(push.agentAccess(studio)?.allowed == [])
 
         let world = World(), look = world.look()
         look.start()
@@ -351,7 +352,7 @@ struct LastAnswerTests {
         var end: CheckedContinuation<AllowOutcome, Never>?
         let look = LastAnswer(place: Self.place, agent: "Claude", detail: "desk", computer: "desk", parts: .init(
             isAllowed: { false }, ask: { _ in nil },
-            allow: { tell in
+            allow: { _, tell in
                 opened = tell
                 return await withCheckedContinuation { end = $0 }
             }, standing: { _ in .same }, connection: { 1 }))
@@ -365,9 +366,9 @@ struct LastAnswerTests {
         #expect(look.phase == .allowing(tab: tab))
         let host = try await Hosted.eventually { Hosted.views(TerminalHost.self, in: window).first }
         #expect(host.stream.blockID == "b1" && !host.isUserInteractionEnabled && host.bounds.height > 200)
-        end?.resume(returning: .allowed)
+        end?.resume(returning: .allowed(note: nil))
         await look.work?.value
-        #expect(look.phase == .allowed)
+        #expect(look.phase == .allowed(note: nil))
         #expect(await Hosted.settle { Hosted.views(TerminalHost.self, in: window).isEmpty })
     }
 
@@ -462,11 +463,11 @@ struct LastAnswerTests {
         w.outcome = .failed
         look.allow()
         await look.work?.value
-        #expect(look.phase == .permission(problem: AnswerCopy.notAllowed("desk")))
+        #expect(look.phase == .permission(problem: AccessCopy.notAllowed("desk")))
         w.outcome = .allowed
         look.allow()
         await look.work?.value
-        #expect(look.phase == .allowed && w.asked.isEmpty)
+        #expect(look.phase == .allowed(note: nil) && w.asked.isEmpty)
     }
 
     // MARK: The pane
@@ -649,7 +650,7 @@ struct LastAnswerTests {
     @Test func settingsOffersToTakeItBackOnlyWhereItWasGiven() {
         var facts = ComputerFacts(name: "desk", version: "0.12.0")
         #expect(!ComputerStatus.make(facts).menu.contains(.agentAccess))
-        facts.readsAnswers = true
+        facts.hasAccess = true
         #expect(ComputerStatus.make(facts).menu == [.sendTest, .showDetails, .agentAccess, .reinstall, .remove])
         facts.choice = false
         #expect(ComputerStatus.make(facts).menu == [.showDetails, .agentAccess, .remove])
