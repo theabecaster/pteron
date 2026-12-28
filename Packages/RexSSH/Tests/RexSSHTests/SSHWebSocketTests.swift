@@ -252,6 +252,10 @@ final class SSHWebSocketTests: XCTestCase {
         let broken: [(String, [UInt8])] = [
             ("masked by the server", [0x82, 0x81, 0, 0, 0, 0, 1]),
             ("a reserved bit", [0xC2, 1, 1]),
+            ("masked in its first fragment", [0x02, 0x81, 0, 0, 0, 0, 1, 0x80, 0]),
+            ("masked in a later fragment", [0x02, 1, 1, 0x80, 0x81, 0, 0, 0, 0, 1]),
+            ("a reserved bit in the first fragment", [0x42, 1, 1, 0x80, 0]),
+            ("a reserved bit in a later fragment", [0x02, 1, 1, 0x90, 1, 1]),
             ("an unknown opcode", [0x83, 1, 1]),
             ("text that is no UTF-8", [0x81, 2, 0xFF, 0xFE]),
             ("a continuation of nothing", [0x80, 1, 1]),

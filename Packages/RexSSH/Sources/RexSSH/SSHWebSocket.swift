@@ -215,6 +215,7 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
                 guard self.answered(head) else { throw URLError(.badServerResponse) }
                 self.answerLeft = nil
                 try channel.pipeline.syncOperations.addHandlers([
+                    FrameRules(socket: self),
                     NIOWebSocketFrameAggregator(minNonFinalFragmentSize: 1, maxAccumulatedFrameCount: 65_536, maxAccumulatedFrameSize: limit),
                     Frames(socket: self),
                 ])
@@ -278,9 +279,6 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
     }
 
     fileprivate func arrived(_ frame: WebSocketFrame) {
-        guard frame.maskKey == nil, !frame.rsv1, !frame.rsv2, !frame.rsv3 else {
-            return end(SSHFailure.protocolBroken("frame"))
-        }
         let closing: Bool
         switch phase {
         case .open: closing = false
@@ -461,6 +459,24 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
             _ = socket.answered(head)
             // As URLSession: the status is in `response`.
             socket.end(URLError(.badServerResponse))
+        }
+    }
+
+    /// What every frame of the server's must be: not masked, and with no bit of an extension
+    /// (RFC 6455 §5.1, §5.2). Before the aggregator, which makes one frame of a message's
+    /// fragments and keeps neither.
+    private final class FrameRules: ChannelInboundHandler {
+        typealias InboundIn = WebSocketFrame
+        typealias InboundOut = WebSocketFrame
+        private let socket: SSHWebSocket
+        init(socket: SSHWebSocket) { self.socket = socket }
+
+        func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+            let frame = unwrapInboundIn(data)
+            guard frame.maskKey == nil, !frame.rsv1, !frame.rsv2, !frame.rsv3 else {
+                return socket.end(SSHFailure.protocolBroken("frame"))
+            }
+            context.fireChannelRead(data)
         }
     }
 
