@@ -291,6 +291,29 @@ import UIKit
         #expect(!labels.contains(RootCopy.approve) && !labels.contains { $0.hasPrefix(RootCopy.warning) })
     }
 
+    private func labels(_ step: String) async throws -> (labels: [String], codes: [String]) {
+        let setup = RootSetup(id: UUID(), computer: "Studio", arch: .x86, hashes: [.x86: RootDemo.hash], center: RootWorld().center,
+                              method: { "Face ID" }, isInFront: { false })
+        setup.simulate(try #require(RootDemo.steps[step]))
+        let window = Hosted.window(RootSetupSheet(setup: setup, theme: try prefs().theme), size: CGSize(width: 402, height: 2400))
+        defer { window.isHidden = true }
+        var labels: [String] = []
+        #expect(await Hosted.settle {
+            labels = Hosted.accessibilityElements(in: window).compactMap(\.accessibilityLabel)
+            return !Hosted.views(CodeText.View.self, in: window).isEmpty && labels.contains { $0.contains("Studio") }
+        })
+        return (labels, Hosted.views(CodeText.View.self, in: window).map(\.text))
+    }
+
+    /// The install line pairs nobody at a computer that is paired already, with this phone or a lost one.
+    @Test func theSetupShowsTheLineThatPairs() async throws {
+        try #require(Hosted.setAccessibility(on: true))
+        defer { _ = Hosted.setAccessibility(on: false) }
+        let page = try await labels("setup-lines")
+        #expect(page.codes == [RootProgram.download(.x86), RootProgram.install(.x86, hash: RootDemo.hash), RootProgram.pair])
+        #expect(page.labels.contains(RootSetupCopy.thenPair))
+    }
+
     /// Removing the computer from the app takes its pairing and both keys along, and no other's.
     @Test func aRemovedComputerTakesItsKeysAlong() async throws {
         let model = AppModel(prefs: try prefs(), connect: false), keys = TestRootKeys(), computer = RootStandIn()

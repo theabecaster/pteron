@@ -6,7 +6,7 @@ enum RootArch: String, CaseIterable, Sendable {
     case x86 = "x86_64", arm = "aarch64"
 }
 
-/// The two lines that a person runs at the computer. Everything in them was put into this app when it was
+/// The lines that a person runs at the computer. Everything in them was put into this app when it was
 /// built: nothing comes from a computer, and nothing here runs them.
 enum RootProgram {
     static let version = "1.0.0"
@@ -23,6 +23,9 @@ enum RootProgram {
         #"/usr/bin/sudo -k /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root ACCOUNT="$(/usr/bin/id -u)" /bin/sh -c 'trap : INT; umask 077; d=$(mktemp -d /root/pteron.XXXXXX) && cp "$0" $d/p && cd $d && echo "\#(hash)  p" | sha256sum -c --quiet && chmod 700 p && ./p install; e=$?; rm -r $d; exit $e' "$PWD/\#(file(arch))""#
     }
 
+    /// For a computer that is paired already: there the install line only updates the program and pairs nobody.
+    /// `Root/src/setup.rs` prints the same line.
+    static let pair = "sudo /opt/pteron-root/bin/pteron-root pair"
     static let remove = "sudo /opt/pteron-root/bin/pteron-root remove"
 
     private static func file(_ arch: RootArch) -> String { "pteron-root-\(arch.rawValue)" }
@@ -33,6 +36,7 @@ enum RootSetupCopy {
     static let title = "Approve Root Commands"
     static let plainTerminal = "Use a plain terminal on the computer itself, or SSH from a computer you trust. Rex and tmux don't work for this."
     static let check = "Before you run the second one, check that all of it is the same as here."
+    static let thenPair = "If it says that no other iPhone was paired, run this too:"
     static let tellAgents = "Tell your agents to use `pteron-sudo`. Add this to their instructions:"
     /// Copied as it is. The program at the computer says the same words.
     static let instructions = """

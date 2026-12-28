@@ -82,8 +82,10 @@ struct RootSetupSheet: View {
             if let lines = setup.lines {
                 line("1", lines.download)
                 line("2", lines.install)
+                text(RootSetupCopy.check)
+                text(RootSetupCopy.thenPair)
+                line("3", RootProgram.pair)
             }
-            text(RootSetupCopy.check)
             HStack(spacing: 10) {
                 ProgressView().controlSize(.small)
                 text(RootSetupCopy.waiting(computer))

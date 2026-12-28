@@ -311,6 +311,11 @@ struct RootSetupTests {
             #expect(line == text.replacingOccurrences(of: "<sha256>", with: hash).replacingOccurrences(of: "<arch>", with: arch.rawValue))
             #expect(RootProgram.download(arch).hasSuffix("/root-v1.0.0/pteron-root-\(arch.rawValue)") && !line.contains("\n"))
         }
+        #expect(RootProgram.pair == "sudo /opt/pteron-root/bin/pteron-root pair")
+        // The program's own words, once its source is in this tree.
+        if let source = try? String(contentsOf: root.appendingPathComponent("Root/src/setup.rs"), encoding: .utf8) {
+            #expect(source.contains("\"\(RootProgram.pair)\"") && source.contains("No other iPhone was paired."))
+        }
         for status in ["x86_64; rm -rf /", "X86_64", "armv7l", "", "x86_64\n"] { #expect(RootArch(rawValue: status) == nil) }
         // The computer's own name is in the titles alone.
         let w = RootWorld(), named = RootSetup(id: w.id, computer: "$(evil)", arch: .arm, hashes: [.arm: "aa"], center: w.center, isInFront: { true })

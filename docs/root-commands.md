@@ -80,9 +80,11 @@ Settings → Notifications → the computer's menu → **Approve Root Commands�
 says `root` with one of two words (`RootArch`) and the program for it is published, or when this phone is paired. Nothing else in the app
 mentions it.
 
-The app shows two lines to run at the computer and runs nothing itself. Both are fixed when the app is built
-(`RootProgram`): the download, and `Root/setup.txt` letter for letter with the file's name and SHA-256 in it. Nothing in
-them comes from a computer. `RootSetupTests` compares the line with the file.
+The app shows the lines to run at the computer and runs nothing itself. All are fixed when the app is built
+(`RootProgram`): the download, and `Root/setup.txt` letter for letter with the file's name and SHA-256 in it. On a computer that is
+paired already the second one only updates the program, so the third, `pteron-root pair`, follows for that case: a new phone, or
+**Pair Again**. On a new computer the second line waits for the phone, and the page is gone before the third matters. No line
+holds anything that came from a computer. `RootSetupTests` compares the second with the file.
 
 **For a release of the root program**: `Root/package.sh` writes `Root/dist/setup-<arch>.txt`. Put both hashes into
 `RootProgram.hashes` and the version of `Root/Cargo.toml` into `RootProgram.version`; it must not be older than `RootVersion.oldest`,
