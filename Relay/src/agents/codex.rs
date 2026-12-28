@@ -87,15 +87,31 @@ impl Native {
     }
 }
 
-/// A command as it is run, without the shell that Codex starts it with where that is certain.
-fn command(whole: &str) -> &str {
-    let inner = ["/bin/bash -lc '", "/bin/zsh -lc '", "/bin/sh -lc '", "/usr/bin/bash -lc '", "/usr/bin/zsh -lc '"].iter().find_map(|shell| whole.strip_prefix(shell)?.strip_suffix('\''));
-    inner.filter(|c| !c.contains('\'')).unwrap_or(whole)
+/// A command as it is run, without the shell that Codex starts it with where that is certain:
+/// inside its quotes nothing stands for something else.
+pub fn command(whole: &str) -> &str {
+    let inner = ["/bin/bash -lc ", "/bin/zsh -lc ", "/bin/sh -lc ", "/usr/bin/bash -lc ", "/usr/bin/zsh -lc "].iter().find_map(|shell| {
+        let quoted = whole.strip_prefix(shell)?;
+        let within = |mark: char, not: &[char]| quoted.strip_prefix(mark)?.strip_suffix(mark).filter(|c| !c.contains(not));
+        within('\'', &['\'']).or_else(|| within('"', &['"', '\\', '$', '`', '!']))
+    });
+    inner.unwrap_or(whole)
 }
 
-/// A decision of `availableDecisions` as Codex words it. None: not one that is known.
+/// Words as a shell would be given them, so that it can be seen where each begins and ends.
+fn quoted(words: &[&str]) -> String {
+    let plain = |w: &str| !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./:=@%+,".contains(&b));
+    words.iter().map(|w| if plain(w) { w.to_string() } else { format!("'{}'", w.replace('\'', "'\\''")) }).collect::<Vec<_>>().join(" ")
+}
+
+/// The value of the one part `name` that `v` has.
+fn one<'a>(v: &'a Value, name: &str) -> Option<&'a Value> {
+    v.as_object().filter(|o| o.len() == 1)?.get(name)
+}
+
+/// A decision of `availableDecisions` as Codex words it, with all that a lasting one covers. None:
+/// not one that is known in every part.
 fn decision(d: &Value) -> Option<(String, Role)> {
-    let one = |name: &str| d.as_object().filter(|o| o.len() == 1)?.get(name);
     match d.as_str() {
         Some("accept") => return Some(("Allow Once".into(), Role::Allow)),
         Some("acceptForSession") => return Some(("Allow for This Session".into(), Role::AllowAlways)),
@@ -104,13 +120,13 @@ fn decision(d: &Value) -> Option<(String, Role)> {
         Some(_) => return None,
         None => {}
     }
-    if let Some(a) = one("acceptWithExecpolicyAmendment") {
-        let words: Vec<&str> = a.get("execpolicy_amendment")?.as_array()?.iter().map(Value::as_str).collect::<Option<_>>()?;
-        return (!words.is_empty()).then(|| (format!("Always Allow Commands That Start with `{}`", words.join(" ")), Role::AllowAlways));
+    if let Some(a) = one(d, "acceptWithExecpolicyAmendment") {
+        let words: Vec<&str> = one(a, "execpolicy_amendment")?.as_array()?.iter().map(Value::as_str).collect::<Option<_>>()?;
+        return (!words.is_empty()).then(|| (format!("Always Allow Commands That Start with `{}`", quoted(&words)), Role::AllowAlways));
     }
-    let rule = one("applyNetworkPolicyAmendment")?.get("network_policy_amendment")?;
-    (rule.str("action") == Some("allow")).then_some(())?;
-    Some((format!("Always Allow {}", rule.str("host")?), Role::AllowAlways))
+    let rule = one(one(d, "applyNetworkPolicyAmendment")?, "network_policy_amendment")?;
+    (only(rule, &["action", "host"]) && rule.str("action") == Some("allow")).then_some(())?;
+    Some((format!("Always Allow Every Command to Reach {}", rule.str("host").filter(|h| !h.is_empty())?), Role::AllowAlways))
 }
 
 /// The texts of the list `name` in `v`.
@@ -118,75 +134,127 @@ fn texts<'a>(v: &'a Value, name: &str) -> Vec<&'a str> {
     v.get(name).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default()
 }
 
-/// Whether `params` has nothing but `known` names, or what it has is empty.
-fn only(params: &Value, known: &[&str]) -> bool {
-    params.as_object().is_some_and(|o| o.iter().all(|(k, v)| v.is_null() || known.contains(&k.as_str())))
+/// Whether `v` is an object that has nothing but `known` names, or what it has is empty.
+fn only(v: &Value, known: &[&str]) -> bool {
+    v.as_object().is_some_and(|o| o.iter().all(|(k, v)| v.is_null() || known.contains(&k.as_str())))
 }
 
-/// The changes of a `fileChange` item. None: one can't be read.
+/// The parts of a request, read by the kind each has to have.
+struct Parts<'a> {
+    of: &'a Value,
+    /// Each of them could be read.
+    fine: bool,
+}
+
+impl<'a> Parts<'a> {
+    fn new(of: &'a Value, known: &[&str]) -> Parts<'a> {
+        Parts { of, fine: only(of, known) }
+    }
+
+    fn get<T>(&mut self, name: &str, read: impl Fn(&'a Value) -> Option<T>) -> Option<T> {
+        let value = self.of.get(name).filter(|v| !v.is_null())?;
+        let read = read(value);
+        self.fine &= read.is_some();
+        read
+    }
+
+    fn text(&mut self, name: &str) -> Option<&'a str> {
+        self.get(name, Value::as_str)
+    }
+}
+
+/// The changes of a `fileChange` item, each line of them with its mark. None: one can't be read.
 fn changes(item: &Value) -> Option<Vec<(&'static str, String)>> {
     let mut found = vec![];
     for change in item.get("changes")?.as_array()? {
-        let kind = change.get("kind").and_then(|k| k.str("type").or(k.as_str()))?;
-        let to = change.get("kind").and_then(|k| k.str("move_path"));
-        let path = change.str("path")?;
-        found.push(("file", to.map_or_else(|| format!("{path} ({kind})"), |to| format!("{path} ({kind}, to {to})"))));
-        found.push(("change", change.str("diff")?.to_string()));
+        let kind = change.get("kind")?;
+        let to = match kind.get("move_path").filter(|to| !to.is_null()) {
+            None => None,
+            Some(to) => Some(to.as_str()?),
+        };
+        (only(change, &["path", "kind", "diff"]) && only(kind, &["type", "move_path"])).then_some(())?;
+        let (path, diff) = (change.str("path")?, change.str("diff")?);
+        // Of a file that comes or goes Codex gives the text, and of one that changes the lines.
+        let text = diff.strip_suffix('\n').unwrap_or(diff);
+        let (what, diff) = match (kind.str("type")?, to) {
+            ("add", None) => ("new".to_string(), super::asks::marked('+', text)),
+            ("delete", None) => ("deleted".into(), super::asks::marked('-', text)),
+            ("update", None) => ("changed".into(), diff.into()),
+            ("update", Some(to)) => (format!("changed, and moved to {to}"), diff.into()),
+            _ => return None,
+        };
+        found.push(("file", format!("{path} ({what})")));
+        found.push(("change", diff));
     }
     (!found.is_empty()).then_some(found)
+}
+
+/// A question as Codex asks it, with its id. None: it is secret, or a part of it isn't known.
+fn question(q: &Value) -> Option<(Question, String)> {
+    // Something nobody should see on the way.
+    (only(q, &["id", "header", "question", "isOther", "isSecret", "options"]) && q.bool("isSecret") == Some(false)).then_some(())?;
+    let mut parts = Parts::new(q, &["id", "header", "question", "isOther", "isSecret", "options"]);
+    let options = parts.get("options", |o| {
+        let options = o.as_array()?.iter();
+        options.map(|o| only(o, &["label", "description"]).then(|| Some((o.str("label")?.to_string(), o.str("description")?.to_string())))?).collect::<Option<Vec<_>>>()
+    });
+    let options = options.unwrap_or_default();
+    let other = parts.get("isOther", Value::as_bool).unwrap_or(false) || options.is_empty();
+    let header = parts.text("header").unwrap_or("").into();
+    let (id, text) = (parts.text("id")?.to_string(), parts.text("question")?.to_string());
+    parts.fine.then_some((Question { header, text, multiple: false, other, options }, id))
 }
 
 /// A request of the service as a choice, and what answers it. `item` is what it is about, where
 /// the service told that. None: Beacon doesn't know it, or may not show it.
 fn choice(agent: &str, method: &str, p: &Value, item: Option<&Value>) -> Option<(Choice, Native)> {
     let base = Choice { agent: agent.into(), whole: true, ..Choice::default() };
-    let reason = p.str("reason").filter(|r| !r.is_empty()).map(|r| ("reason", r.to_string()));
     match method {
         "item/commandExecution/requestApproval" => {
-            let known = [
+            // `commandActions` and the two that are proposed say again what is in the command and in the
+            // decisions, and the ids say which request it is.
+            let mut parts = Parts::new(p, &[
                 "kind", "threadId", "turnId", "itemId", "startedAtMs", "approvalId", "environmentId", "reason", "networkApprovalContext", "command", "cwd", "commandActions", "additionalPermissions",
                 "proposedExecpolicyAmendment", "proposedNetworkPolicyAmendments", "availableDecisions",
-            ];
+            ]);
             let mut details = vec![];
-            details.extend(p.str("command").map(|c| ("command", command(c).to_string())));
-            let network = p.obj("networkApprovalContext");
-            details.extend(network.and_then(|n| n.str("host")).map(|h| ("host", h.to_string())));
-            details.extend(p.str("cwd").map(|c| ("folder", c.to_string())));
+            let run = parts.text("command").filter(|c| !c.is_empty());
+            details.extend(run.map(|c| ("command", command(c).to_string())));
+            let network = parts.get("networkApprovalContext", |n| only(n, &["host", "protocol"]).then(|| Some((n.str("host").filter(|h| !h.is_empty())?, n.str("protocol")?)))?);
+            if let Some((host, protocol)) = network {
+                details.extend([("host", host.to_string()), ("input", format!("protocol: {protocol}"))]);
+            }
+            let folder = parts.text("cwd").filter(|c| !c.is_empty());
+            details.extend(folder.map(|c| ("folder", c.to_string())));
             details.extend(p.get("additionalPermissions").filter(|a| !a.is_null()).map(|a| ("input", format!("additional permissions: {a}"))));
-            details.extend(reason);
-            let here = p.str("environmentId").is_none_or(|e| e == "local");
-            let whole = only(p, &known) && here && p.str("kind").is_none_or(|k| k == "command") && (p.str("command").is_some() || network.is_some());
-            let (labels, natives) = p.get("availableDecisions")?.as_array()?.iter().filter_map(|d| Some((decision(d)?, d.clone()))).unzip();
-            let title = if network.is_some() { "Reach the network?" } else { "Run a command?" };
-            Some((Choice { title: title.into(), details, whole, decisions: labels, ..base }, Native::Decisions(natives)))
+            details.extend(parts.text("reason").filter(|r| !r.is_empty()).map(|r| ("reason", r.to_string())));
+            let here = parts.text("environmentId").is_none_or(|e| e == "local");
+            let runs = parts.text("kind").is_none_or(|k| k == "command");
+            let whole = parts.fine && here && runs && if run.is_some() { folder.is_some() } else { network.is_some() };
+            let (decisions, natives) = p.get("availableDecisions")?.as_array()?.iter().filter_map(|d| Some((decision(d)?, d.clone()))).unzip();
+            let title = if p.get("networkApprovalContext").is_some_and(|n| !n.is_null()) { "Reach the network?" } else { "Run a command?" };
+            Some((Choice { title: title.into(), details, whole, decisions, ..base }, Native::Decisions(natives)))
         }
         "item/fileChange/requestApproval" => {
+            let mut parts = Parts::new(p, &["threadId", "turnId", "itemId", "startedAtMs", "reason"]);
             let changed = item.filter(|i| i.str("type") == Some("fileChange")).and_then(changes);
-            let whole = changed.is_some() && only(p, &["threadId", "turnId", "itemId", "startedAtMs", "reason"]);
+            let known = changed.is_some();
             let mut details = changed.unwrap_or_default();
-            details.extend(reason);
+            details.extend(parts.text("reason").filter(|r| !r.is_empty()).map(|r| ("reason", r.to_string())));
             // What its own prompt offers, without what it says is unclear to be kept to.
             let natives = vec![json!("accept"), json!("cancel")];
             let decisions = natives.iter().filter_map(decision).collect();
-            Some((Choice { title: "Change files?".into(), details, whole, decisions, ..base }, Native::Decisions(natives)))
+            Some((Choice { title: "Change files?".into(), details, whole: known && parts.fine, decisions, ..base }, Native::Decisions(natives)))
         }
         "item/tool/requestUserInput" => {
-            let (mut questions, mut natives) = (vec![], vec![]);
-            for q in p.get("questions")?.as_array()? {
-                // Something nobody should see on the way.
-                if q.bool("isSecret") != Some(false) {
-                    return None;
-                }
-                let options = q.get("options").and_then(Value::as_array).map_or(&[][..], |o| o);
-                let options: Vec<(String, String)> = options.iter().map(|o| Some((o.str("label")?.to_string(), o.str("description").unwrap_or("").to_string()))).collect::<Option<_>>()?;
-                natives.push((q.str("id")?.to_string(), options.iter().map(|(label, _)| label.clone()).collect::<Vec<_>>()));
-                let other = q.bool("isOther").unwrap_or(false) || options.is_empty();
-                questions.push(Question { header: q.str("header").unwrap_or("").into(), text: q.str("question")?.into(), multiple: false, other, options });
-            }
-            let mut ids: Vec<&String> = natives.iter().map(|(id, _)| id).collect();
-            ids.sort_unstable();
-            ids.dedup();
-            (!questions.is_empty() && ids.len() == questions.len()).then_some(())?;
+            // The last two say how long Codex waits.
+            only(p, &["threadId", "turnId", "itemId", "questions", "autoResolutionMs", "isBlocking"]).then_some(())?;
+            let (questions, ids): (Vec<Question>, Vec<String>) = p.get("questions")?.as_array()?.iter().map(question).collect::<Option<Vec<_>>>()?.into_iter().unzip();
+            let natives = ids.iter().zip(&questions).map(|(id, q)| (id.clone(), q.options.iter().map(|(label, _)| label.clone()).collect())).collect();
+            let mut apart: Vec<&String> = ids.iter().collect();
+            apart.sort_unstable();
+            apart.dedup();
+            (!questions.is_empty() && apart.len() == questions.len()).then_some(())?;
             Some((Choice { title: "Codex has a question.".into(), questions, ..base }, Native::Questions(natives)))
         }
         _ => None,
@@ -432,52 +500,113 @@ mod tests {
     fn a_command_is_shown_with_codexs_own_decisions() {
         let (c, native) = choice("codex", RUN, &run("touch x"), None).unwrap();
         assert_eq!(c.details, [("command", "touch x".to_string()), ("folder", "/app".into())]);
-        assert!(c.whole && c.notice().is_some());
+        assert!(c.whole);
         assert_eq!(c.decisions, [("Allow Once".to_string(), Role::Allow), ("Always Allow Commands That Start with `touch x`".into(), Role::AllowAlways), ("Deny and Stop".into(), Role::Deny)]);
         assert_eq!(native.result(&Given::Decision(1)), Some(json!({"decision": {"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["touch", "x"]}}})));
         assert_eq!(native.result(&Given::Decision(2)), Some(json!({"decision": "cancel"})));
         assert_eq!((native.result(&Given::Decision(3)), native.result(&Given::Answers(vec![]))), (None, None));
         // A shell's quotes stay where they could mean something else.
-        assert_eq!(command("/bin/zsh -lc 'a '\\''b'"), "/bin/zsh -lc 'a '\\''b'");
-        assert_eq!(command("rm -rf x"), "rm -rf x");
+        for whole in ["/bin/zsh -lc 'a '\\''b'", "/bin/zsh -lc \"a $b\"", "/bin/zsh -lc \"a \\\"b\"", "/bin/zsh -lc 'a\"", "rm -rf x"] {
+            assert_eq!(command(whole), whole);
+        }
+        assert_eq!(command("/bin/bash -lc \"touch 'a b' && echo hi\""), "touch 'a b' && echo hi");
+    }
+
+    /// As Codex 0.180.0 sent them, with other ids.
+    #[test]
+    fn real_requests_are_shown_whole() {
+        let asks = json!({"kind": "command", "threadId": "t", "turnId": "u", "itemId": "call_1", "startedAtMs": 1_798_430_313_065_i64, "environmentId": "local", "reason": "make it",
+            "command": "/bin/bash -lc \"touch 'a b' && echo hi\"", "cwd": "/app", "commandActions": [{"type": "unknown", "command": "touch 'a b' && echo hi"}],
+            "proposedExecpolicyAmendment": ["touch", "a b"], "availableDecisions": ["accept", {"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["touch", "a b"]}}, "cancel"]});
+        let c = choice("codex", RUN, &asks, None).unwrap().0;
+        assert_eq!((c.whole, &c.details), (true, &vec![("command", "touch 'a b' && echo hi".to_string()), ("folder", "/app".into()), ("reason", "make it".into())]));
+        // Where each word begins and ends is a part of the rule: `touch a b` is another one.
+        assert_eq!(c.decisions[1].0, "Always Allow Commands That Start with `touch 'a b'`");
+
+        let item = json!({"type": "fileChange", "id": "call_1", "status": "inProgress", "startedAtMs": 1, "completedAtMs": null, "changes": [
+            {"path": "/app/gone.txt", "kind": {"type": "delete"}, "diff": "g\n"},
+            {"path": "/app/mv.txt", "kind": {"type": "update", "move_path": "/app/mv2.txt"}, "diff": "@@ -1 +1 @@\n-m\n+n\n\n\nMoved to: /app/mv2.txt"},
+            {"path": "/app/new.txt", "kind": {"type": "add"}, "diff": "one\n-two\n"},
+            {"path": "/app/old.txt", "kind": {"type": "update", "move_path": null}, "diff": "@@ -1,2 +1,2 @@\n-a\n+b\n c\n"}]});
+        let p = json!({"threadId": "t", "turnId": "u", "itemId": "call_1", "startedAtMs": 1, "reason": null, "grantRoot": null});
+        let c = choice("codex", "item/fileChange/requestApproval", &p, Some(&item)).unwrap().0;
+        assert!(c.whole);
+        assert_eq!(
+            c.details,
+            [("file", "/app/gone.txt (deleted)"), ("change", "- g"), ("file", "/app/mv.txt (changed, and moved to /app/mv2.txt)"), ("change", "@@ -1 +1 @@\n-m\n+n\n\n\nMoved to: /app/mv2.txt"), ("file", "/app/new.txt (new)"), ("change", "+ one\n+ -two"), ("file", "/app/old.txt (changed)"), ("change", "@@ -1,2 +1,2 @@\n-a\n+b\n c\n")]
+                .map(|(n, t)| (n, t.to_string()))
+        );
     }
 
     #[test]
     fn what_is_not_known_is_not_whole() {
-        for (k, v) in [("newField", json!(1)), ("environmentId", json!("remote-1")), ("kind", json!("other")), ("command", json!(null))] {
-            assert!(!choice("codex", RUN, &with(run("x"), k, v), None).unwrap().0.whole, "{k}");
+        let whole = |k: &str, v: Value| choice("codex", RUN, &with(run("x"), k, v), None).unwrap().0.whole;
+        for (k, v) in [
+            ("newField", json!(1)), ("environmentId", json!("remote-1")), ("environmentId", json!(5)), ("kind", json!("writeStdin")), ("kind", json!(["command"])), ("command", json!(null)), ("command", json!(["x"])),
+            ("cwd", json!(null)), ("cwd", json!(5)), ("reason", json!({"a": 1})), ("networkApprovalContext", json!({"host": "a.b"})), ("networkApprovalContext", json!({"host": 5, "protocol": "http"})),
+            ("networkApprovalContext", json!({"host": "a.b", "protocol": "http", "port": 5})), ("networkApprovalContext", json!("a.b")),
+        ] {
+            assert!(!whole(k, v.clone()), "{k} {v}");
         }
+        assert!(whole("networkApprovalContext", json!({"host": "a.b", "protocol": "http"})) && whole("environmentId", json!(null)));
         let more = choice("codex", RUN, &with(run("x"), "additionalPermissions", json!({"network": true})), None).unwrap().0;
         assert!(more.details.iter().any(|(n, t)| *n == "input" && t.contains("network")));
-        let odd = with(run("x"), "availableDecisions", json!(["accept", "obliterate", {"accept": 1, "b": 2}]));
-        assert_eq!(choice("codex", RUN, &odd, None).unwrap().0.decisions.len(), 1);
         assert!(choice("codex", RUN, &with(run("x"), "availableDecisions", json!(null)), None).is_none());
         assert!(choice("codex", "item/permissions/requestApproval", &run("x"), None).is_none());
-        let host = json!({"action": "allow", "host": "example.com"});
-        let net = with(with(run("x"), "networkApprovalContext", json!({"host": "example.com", "protocol": "https"})), "availableDecisions", json!([{"applyNetworkPolicyAmendment": {"network_policy_amendment": host}}]));
-        let c = choice("codex", RUN, &net, None).unwrap().0;
-        assert_eq!((c.title.as_str(), &c.decisions[0].0), ("Reach the network?", &"Always Allow example.com".to_string()));
+    }
+
+    /// A lasting decision goes back as it came, so one with a part that isn't shown isn't offered.
+    #[test]
+    fn a_lasting_decision_says_all_that_it_covers() {
+        let label = |d: Value| choice("codex", RUN, &with(run("x"), "availableDecisions", json!(["accept", d])), None).unwrap().0.decisions.get(1).map(|d| d.0.clone());
+        let words = |w: Value| label(json!({"acceptWithExecpolicyAmendment": {"execpolicy_amendment": w}}));
+        assert_eq!(words(json!(["git", "it's", ""])).as_deref(), Some(r"Always Allow Commands That Start with `git 'it'\''s' ''`"));
+        assert_ne!(words(json!(["rm", "a b"])), words(json!(["rm", "a", "b"])));
+        let reach = |rule: Value| label(json!({"applyNetworkPolicyAmendment": {"network_policy_amendment": rule}}));
+        assert_eq!(reach(json!({"action": "allow", "host": "example.com"})).as_deref(), Some("Always Allow Every Command to Reach example.com"));
+        for hidden in [
+            words(json!([])),
+            words(json!(["rm", 5])),
+            label(json!({"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["rm"], "everywhere": true}})),
+            label(json!({"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["rm"]}, "more": 1})),
+            reach(json!({"action": "deny", "host": "example.com"})),
+            reach(json!({"action": "allow", "host": "example.com", "subdomains": true})),
+            reach(json!({"action": "allow", "host": ""})),
+            label(json!({"applyNetworkPolicyAmendment": {"network_policy_amendment": {"action": "allow", "host": "a.b"}, "more": 1}})),
+            label(json!("obliterate")),
+        ] {
+            assert_eq!(hidden, None);
+        }
     }
 
     #[test]
     fn a_change_of_files_is_whole_with_its_changes_only() {
         let p = json!({"threadId": "t", "turnId": "u", "itemId": "c", "startedAtMs": 1, "reason": null, "grantRoot": null});
-        let item = json!({"type": "fileChange", "id": "c", "changes": [{"path": "/app/a", "kind": {"type": "update", "move_path": "/app/b"}, "diff": "-x\n+y"}], "status": "inProgress"});
-        let ask = |p: &Value, item| choice("codex", "item/fileChange/requestApproval", p, item).unwrap().0;
-        let c = ask(&p, Some(&item));
-        assert_eq!((c.whole, &c.details), (true, &vec![("file", "/app/a (update, to /app/b)".to_string()), ("change", "-x\n+y".into())]));
-        assert!(!ask(&p, None).whole && !ask(&with(p.clone(), "grantRoot", json!("/")), Some(&item)).whole);
+        let item = |change: Value| json!({"type": "fileChange", "id": "c", "changes": [change], "status": "inProgress"});
+        let good = json!({"path": "/app/a", "kind": {"type": "update"}, "diff": "-x\n+y"});
+        let ask = |p: &Value, item: Option<Value>| choice("codex", "item/fileChange/requestApproval", p, item.as_ref()).unwrap().0;
+        assert!(ask(&p, Some(item(good.clone()))).whole);
+        assert!(!ask(&p, None).whole && !ask(&with(p.clone(), "grantRoot", json!("/")), Some(item(good.clone()))).whole);
+        for (k, v) in [("kind", json!({"type": "link"})), ("kind", json!("update")), ("kind", json!({"type": "update", "mode": 5})), ("kind", json!({"type": "add", "move_path": "/x"})), ("kind", json!({"type": "update", "move_path": 5})), ("mode", json!("0777")), ("diff", json!(null))] {
+            let c = ask(&p, Some(item(with(good.clone(), k, v.clone()))));
+            assert!(!c.whole && c.details.is_empty(), "{k} {v}");
+        }
     }
 
     #[test]
     fn questions_are_answered_by_label() {
-        let q = json!({"questions": [{"id": "db", "header": "DB", "question": "Which?", "isOther": true, "isSecret": false, "options": [{"label": "A", "description": "a"}]}, {"id": "n", "header": "", "question": "Name?", "isSecret": false, "options": null}]});
-        let (c, native) = choice("codex", "item/tool/requestUserInput", &q, None).unwrap();
+        let ask = |q: &Value| choice("codex", "item/tool/requestUserInput", q, None);
+        let q = json!({"threadId": "t", "isBlocking": true, "questions": [{"id": "db", "header": "DB", "question": "Which?", "isOther": true, "isSecret": false, "options": [{"label": "A", "description": "a"}]}, {"id": "n", "header": "", "question": "Name?", "isSecret": false, "options": null}]});
+        let (c, native) = ask(&q).unwrap();
         assert!(c.questions[0].other && c.questions[1].other && c.questions[1].options.is_empty());
         assert_eq!(native.result(&Given::Answers(vec![(vec![0], None), (vec![], Some("x".into()))])), Some(json!({"answers": {"db": {"answers": ["A"]}, "n": {"answers": ["user_note: x"]}}})));
         assert_eq!(native.result(&Given::Answers(vec![(vec![], Some("y".into())), (vec![], Some("x".into()))])).unwrap()["answers"]["db"], json!({"answers": [OTHER, "user_note: y"]}));
-        let mut secret = q;
-        secret["questions"][1]["isSecret"] = json!(true);
-        assert!(choice("codex", "item/tool/requestUserInput", &secret, None).is_none());
+        // One that is secret, and what isn't known: options that can't be read are no reason to take words.
+        for (k, v) in [("isSecret", json!(true)), ("isSecret", json!(null)), ("options", json!("A")), ("options", json!([{"label": "A"}])), ("options", json!([{"label": "A", "description": "a", "danger": true}])), ("isOther", json!("no")), ("least", json!(2)), ("header", json!(5)), ("id", json!("n"))] {
+            let mut bad = q.clone();
+            bad["questions"][0][k] = v.clone();
+            assert!(ask(&bad).is_none(), "{k} {v}");
+        }
+        assert!(ask(&with(q, "until", json!(5))).is_none());
     }
 }
