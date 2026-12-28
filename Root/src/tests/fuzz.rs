@@ -4,8 +4,10 @@
 
 use super::*;
 use crate::format::{Asked, Bad, Word};
+use crate::frame::{frame, Ending, Frames, FromRoot, ToRoot};
 use crate::pairing::{Offer, Reply};
 use crate::phone::FromPhone;
+use crate::stored::Pairing;
 
 const ROUNDS: usize = 1_000_000;
 
@@ -71,6 +73,34 @@ fn no_reader_panics_or_takes_two_forms_of_one_message() {
     throw(&[Word::Started.encode().to_vec(), Word::Paired.encode().to_vec()], Word::decode, |w| w.encode().to_vec());
     let from_phone = [FromPhone::Ask([1; 16]), FromPhone::Approve { about, signature: [5; 64] }, FromPhone::Deny(about), FromPhone::Pair, FromPhone::Reply(reply)];
     throw(&from_phone.map(|m| m.encode()), FromPhone::decode, FromPhone::encode);
+    // Between the caller's side and the root program, with the type in front.
+    let split = |bytes: &[u8]| bytes.split_first().map(|(kind, body)| (*kind, body.to_vec())).ok_or(Bad::Length);
+    let to_root = [ToRoot::Ask(["apt-get", "update"].map(String::from).to_vec()), ToRoot::Result(4821), ToRoot::FromPhone(vec![1, 4])];
+    throw(&to_root.map(|m| m.encode()[4..].to_vec()), |b| split(b).and_then(|(kind, body)| ToRoot::decode(kind, &body)), |m| m.encode()[4..].to_vec());
+    let from_root = [FromRoot::Waiting(4821), FromRoot::Started, FromRoot::Gap(7), FromRoot::Ended(Ending::Signal(9)), FromRoot::NotRun("no".into())];
+    throw(&from_root.map(|m| m.encode()[4..].to_vec()), |b| split(b).and_then(|(kind, body)| FromRoot::decode(kind, &body)), |m| m.encode()[4..].to_vec());
+    throw(&[super::serving::pairing().encode()], Pairing::decode, Pairing::encode);
+}
+
+#[test]
+fn frames_come_out_as_they_went_in_however_they_are_cut() {
+    let mut dice = Dice(0x5eed_0000_0000_0003);
+    for _ in 0..20_000 {
+        let sent: Vec<(u8, Vec<u8>)> = (0..dice.roll(6)).map(|i| (i as u8, vec![dice.roll(256) as u8; dice.roll(60)])).collect();
+        let mut bytes: Vec<u8> = sent.iter().flat_map(|(kind, body)| frame(*kind, body)).collect();
+        let mut frames = Frames::default();
+        let mut got = Vec::new();
+        while !bytes.is_empty() {
+            let rest = bytes.split_off(dice.roll(bytes.len()) + 1);
+            frames.add(&bytes);
+            bytes = rest;
+            while frames.has_one() {
+                got.push(frames.take().unwrap().unwrap());
+            }
+            assert_eq!(frames.take(), Ok(None));
+        }
+        assert_eq!(got, sent);
+    }
 }
 
 #[test]

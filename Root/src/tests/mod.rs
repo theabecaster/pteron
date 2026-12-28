@@ -2,6 +2,7 @@ mod commands;
 mod fuzz;
 mod messages;
 mod sealing;
+mod serving;
 
 use crate::format::{Account, Request};
 use crate::pairing::PublicKey;

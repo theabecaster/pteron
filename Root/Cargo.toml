@@ -4,13 +4,17 @@ version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-only"
 publish = false
-description = "The formats and checks for approving one root command from the paired phone."
+description = "Runs one root command after the paired phone approved it."
 
 [dependencies]
 # SHA-256, random bytes and P-256 signatures. Relay pins the same version.
 ring = "0.17"
 # HPKE (RFC 9180) as CryptoKit speaks it. It had no paid audit, so the version is exact.
 hpke = { version = "=0.15.3", default-features = false, features = ["alloc", "getrandom", "nistp", "aes"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The calls to Linux that the standard library doesn't have. All of them are in `system.rs`.
+libc = "0.2"
 
 [dev-dependencies]
 serde_json = "1"

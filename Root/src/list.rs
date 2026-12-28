@@ -56,6 +56,11 @@ impl Listed {
         &self.arguments
     }
 
+    /// Whether this is an `apt-get` line with names, which `unknown_package` has to look at.
+    pub fn names_packages(&self) -> bool {
+        self.unknown_package("").is_some()
+    }
+
     /// The first package this names that is not in `known`, the output of `apt-cache pkgnames`.
     /// `apt-get` reads a name it doesn't know as a pattern, so such a command must not run.
     pub fn unknown_package(&self, known: &str) -> Option<&str> {

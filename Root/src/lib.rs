@@ -1,9 +1,12 @@
 //! What a computer and its paired phone say to each other so that a person can approve one
 //! root command, and which commands can be asked for: the bytes of each message (`format`,
 //! `phone`), how they are sealed for the phone (`seal`), the phone's signature (`approve`),
-//! the pairing (`pairing`), the list (`list`) and the check of the program file (`program`).
+//! the pairing (`pairing`, `stored`), the list (`list`) and the check of the files that count
+//! (`program`). Also what the root program needs around one request: how it talks to its caller
+//! (`frame`), when nothing can be asked (`counts`) and what it keeps (`state`).
 //!
-//! Nothing here runs a command, changes a file, opens a socket or needs any privilege.
+//! Nothing here runs a command, opens a socket or needs any privilege. The program itself is
+//! `main.rs`, for Linux.
 //!
 //! `fixtures/` holds the same messages as bytes. `fixtures/fixtures.swift` writes one half with
 //! CryptoKit and a writer of its own, the tests here write the other, and each language checks
@@ -11,12 +14,16 @@
 #![forbid(unsafe_code)]
 
 pub mod approve;
+pub mod counts;
 pub mod format;
+pub mod frame;
 pub mod list;
 pub mod pairing;
 pub mod phone;
 pub mod program;
 pub mod seal;
+pub mod state;
+pub mod stored;
 #[cfg(test)]
 mod tests;
 

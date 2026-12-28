@@ -1,0 +1,16 @@
+[Unit]
+Description=Root commands that the paired iPhone approves
+
+[Socket]
+ListenStream=/run/pteron-root.sock
+# One process for each connection. It serves one request and ends.
+Accept=yes
+# ACCOUNT stands for the paired account. The program checks it again.
+SocketUser=ACCOUNT
+SocketMode=0600
+MaxConnections=4
+# This limit would leave the socket dead until somebody restarts it.
+TriggerLimitBurst=0
+
+[Install]
+WantedBy=sockets.target

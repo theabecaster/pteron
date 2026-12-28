@@ -1,4 +1,5 @@
-//! Whether a program's file is one that only root can have put there or can change.
+//! Whether a file is one that only root can have put there or can change: a program's, and the
+//! settings file that commands are started with.
 
 use crate::list::Tool;
 use std::io;
@@ -28,17 +29,59 @@ const MAX_LINKS: usize = 8;
 /// The file of a tool that this computer has and only root can change. A `dnf` that isn't
 /// version 5 has no row in the list.
 pub fn file(tool: Tool, look: impl Fn(&Path) -> io::Result<Entry>) -> Result<String, String> {
-    let file = resolve(tool.path(), look)?;
+    let file = program(tool.path(), look)?;
     if tool == Tool::Dnf && !file.ends_with("/dnf5") {
         return Err("This computer's dnf is older than version 5.".into());
     }
     Ok(file)
 }
 
+/// The file of a program that only root can change.
+pub fn program(path: &str, look: impl Fn(&Path) -> io::Result<Entry>) -> Result<String, String> {
+    let (file, entry) = resolve(path, look)?;
+    if entry.mode & 0o111 == 0 {
+        return Err(format!("{file} is not a program."));
+    }
+    Ok(file)
+}
+
+/// Settings for APT that every command is started with (`APT_CONFIG`). Without them an install
+/// step gets a terminal, and one that reads from it would hang.
+pub const SETTINGS: &str = "/opt/pteron-root/apt.conf";
+pub const SETTINGS_TEXT: &str = "Dpkg::Use-Pty \"0\";\n";
+
+/// Whether the settings file is there, whole, and nobody but root can change it. `read` gives at
+/// most one byte more than the text has.
+pub fn settings(look: impl Fn(&Path) -> io::Result<Entry>, read: impl Fn(&Path) -> io::Result<Vec<u8>>) -> Result<(), String> {
+    plain(SETTINGS, look)?;
+    match read(Path::new(SETTINGS)) {
+        Ok(bytes) if bytes == SETTINGS_TEXT.as_bytes() => Ok(()),
+        Ok(_) => Err(format!("{SETTINGS} was changed.")),
+        Err(e) => Err(format!("Can't read {SETTINGS}: {e}.")),
+    }
+}
+
+/// Checks a file of our own: it must be a file itself, not a link to one, and nobody but root
+/// can have changed it. A folder above it may be a link, as `/opt` is on some systems.
+pub fn plain(path: &str, look: impl Fn(&Path) -> io::Result<Entry>) -> Result<(), String> {
+    if look(Path::new(path)).is_ok_and(|entry| entry.what != What::File) {
+        return Err(format!("{path} is not a file."));
+    }
+    resolve(path, look).map(|_| ())
+}
+
+/// The start of a file, up to `most` bytes.
+pub fn read(path: &Path, most: usize) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?.take(most as u64).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 /// The file that `path` leads to, with every link resolved. `look` tells what stands at a path;
 /// `on_disk` is the real one. Every folder and link on the way must belong to root, and nobody
 /// else may write to any of them or to the file. Then nobody else can change the answer either.
-fn resolve(path: &str, look: impl Fn(&Path) -> io::Result<Entry>) -> Result<String, String> {
+fn resolve(path: &str, look: impl Fn(&Path) -> io::Result<Entry>) -> Result<(String, Entry), String> {
     let mut links = 0;
     let mut at = PathBuf::from("/");
     let mut rest: Vec<PathBuf> = steps(Path::new(path));
@@ -68,10 +111,11 @@ fn resolve(path: &str, look: impl Fn(&Path) -> io::Result<Entry>) -> Result<Stri
             at = next;
         }
     }
-    if entry.what != What::File || entry.mode & 0o111 == 0 {
-        return Err(format!("{} is not a program.", at.display()));
+    if entry.what != What::File {
+        return Err(format!("{} is not a file.", at.display()));
     }
-    at.into_os_string().into_string().map_err(|_| format!("{path} leads to a name that can't be shown."))
+    let file = at.into_os_string().into_string().map_err(|_| format!("{path} leads to a name that can't be shown."))?;
+    Ok((file, entry))
 }
 
 /// The parts of a path, the last one first.

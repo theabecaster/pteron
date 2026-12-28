@@ -111,6 +111,11 @@ stays fixed: App Store Connect and the APNs topic depend on it.
 - `Pteron/DesignSystem`: terminal themes, chrome colors derived from them, fonts, glass, the
   window controls' room (`WindowControls`).
 - `PteronTests`: app tests, run in the simulator. Beacon tests live in `Relay/src`.
+- `Root/`: the program that runs one command as root on a Linux computer after the paired phone
+  signed it, not released. `main.rs` is both sides: `serve.rs` (root, one process for each
+  request, started by systemd) and `caller.rs` (`pteron-sudo`, the account's side). The library
+  holds everything that needs no rights; all `unsafe` code is in `system.rs`. `examples/stand_in`
+  plays Beacon and the phone, and `machine/` prepares disposable machines for it.
 - `Gateway/`: the push gateway. It holds the APNs key and the phones' APNs tokens; a Beacon holds
   only a per-phone secret (`Gateway/README.md`). `Relay/release.sh` publishes Beacon releases and
   `Relay/setup.sh` is the Mac and Linux installer: the app runs it in a tab on the computer to
@@ -176,7 +181,7 @@ cargo test --manifest-path Relay/Cargo.toml       # helper: push policy, payload
   Every push to `dev` that passes CI goes to TestFlight and its testers by itself, so push only
   what is ready for them and update `docs/whats-new.txt` with it.
 - CI (`.github/workflows/ci.yml`) runs the app tests (job `build`), the RexKit and RexGlance tests
-  (`packages`) and the watch app's (`watch`) on GitHub's `xcode-27` runners, the brand check and `cargo test` on Linux (job `helper`), the tests of `Root/` there (`root`), and `cargo test` and
+  (`packages`) and the watch app's (`watch`) on GitHub's `xcode-27` runners, the brand check and `cargo test` on Linux (job `helper`), the tests of `Root/` there (`root`; as root on disposable machines in `root.yml`), and `cargo test` and
   install.ps1's test on Windows (job `helper-windows`), for pushes to main and dev and pull requests.
   Fork pull requests run only after the owner approves them. The owner and their agents may merge
   straight to dev (admin bypass) after building and testing locally; don't wait on CI.
@@ -210,6 +215,8 @@ shell.
 - Beacon runs on the developer's machines next to other agents' sessions. Test it with a
   foreground `--dry-run` after stopping the service (Relay/README.md, "Verify by hand"). Never
   restart Rex.
+- Never install `Root/`'s program or run `Root/machine/` or `stand_in` on a computer that somebody
+  uses: they need root and change system files. GitHub's machines run them (`root.yml`).
 - `.asc.env` and `~/.appstoreconnect/private_keys/` hold App Store Connect and APNs keys, and
   `~/.config/rexduo/helper-update.key` signs Beacon releases. Don't print, copy or commit them.
   This repository is public: no key, token or secret goes into a commit. The APNs key lives only

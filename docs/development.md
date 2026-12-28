@@ -123,6 +123,10 @@ used.
   (`Relay/tests-setup/install-ps1-test.ps1`, under Windows PowerShell 5.1) on GitHub's Windows
   runner.
 
+When `Root/` changes, `root.yml` runs its program as root under systemd on machines that are thrown
+away: Ubuntu 24.04 and 26.04, Debian and Arch in containers, and Fedora with SELinux in a virtual
+machine. A stand-in plays Beacon and the phone. TestFlight doesn't wait for it.
+
 Pull requests from forks run only after the owner approves them.
 
 ## Releases

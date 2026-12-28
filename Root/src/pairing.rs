@@ -22,7 +22,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 pub struct PublicKey(pub [u8; 65]);
 
 impl PublicKey {
-    fn read(r: &mut Reader) -> Result<PublicKey, Bad> {
+    pub(crate) fn read(r: &mut Reader) -> Result<PublicKey, Bad> {
         let key = PublicKey(r.array()?);
         if key.0[0] == 4 { Ok(key) } else { Err(Bad::Unknown) }
     }
