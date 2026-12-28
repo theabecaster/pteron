@@ -89,6 +89,7 @@ struct HideKeyboardItemTests {
 @MainActor
 final class HideKeyboardItemHostTests: XCTestCase {
     private var window: UIWindow!
+    private var trace: KeyboardTrace!
     private var hardware = true
     private var pool: TerminalHostPool!
     private let key = TerminalHostPool.Key(server: UUID(), session: "s", block: "b")
@@ -96,6 +97,7 @@ final class HideKeyboardItemHostTests: XCTestCase {
     private let column = CGRect(x: 382, y: 0, width: 84, height: 678)
 
     override func setUp() async throws {
+        trace = KeyboardTrace()
         pool = TerminalHostPool()
         window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
         if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first { window.windowScene = scene }
@@ -105,6 +107,7 @@ final class HideKeyboardItemHostTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        trace.stop()
         window.isHidden = true
         window = nil
         pool = nil
@@ -120,11 +123,13 @@ final class HideKeyboardItemHostTests: XCTestCase {
         host.setKeyBarSurroundings(barColumn: column, crease: nil)
         window.rootViewController?.view.addSubview(host)
         pool.add(host, for: key)
+        trace.follow(host)
         return host
     }
 
-    private func settle() async {
+    private func settle() async throws {
         await turns(4)
+        try await trace.giveBack()
     }
 
     /// The Hide Keyboard elements VoiceOver finds: the key bar's own while it shows, and the
@@ -141,7 +146,7 @@ final class HideKeyboardItemHostTests: XCTestCase {
     func testWithAHardwareKeyboardTheItemShowsWithTheBarAloneAndQuietsIt() async throws {
         let host = makeHost(column: column)
         host.isActive = true
-        await settle()
+        try await settle()
         try XCTSkipUnless(host.term.isFirstResponder, "the test host gave no first responder")
         XCTAssertTrue(host.barHidesKeyboard, "the key bar shows alone for the hardware keyboard")
         XCTAssertEqual(pool.hideKeyboard.pane, key)
@@ -152,13 +157,13 @@ final class HideKeyboardItemHostTests: XCTestCase {
         XCTAssertTrue(host.term.isFirstResponder, "a hardware keyboard still types into the pane")
         XCTAssertTrue(host.keyboardQuiet)
         XCTAssertFalse(host.barHidesKeyboard)
-        await settle()
+        try await settle()
         XCTAssertNil(pool.hideKeyboard.pane, "the item leaves with the bar")
         XCTAssertEqual(hideKeyboardElements(host), 0)
 
         // A tap brings the bar and the item back.
         host.focusKeyboard()
-        await settle()
+        try await settle()
         XCTAssertTrue(host.barHidesKeyboard)
         XCTAssertEqual(pool.hideKeyboard.pane, key)
     }
@@ -168,14 +173,14 @@ final class HideKeyboardItemHostTests: XCTestCase {
         let host = makeHost(column: column)
         host.isActive = true
         host.focusKeyboard()
-        await settle()
+        try await settle()
         try XCTSkipUnless(host.term.isFirstResponder, "the test host gave no first responder")
         XCTAssertEqual(pool.hideKeyboard.pane, key)
         XCTAssertEqual(hideKeyboardElements(host), 1)
         pool.host(for: key)?.hideKeyboard()
         XCTAssertFalse(host.term.isFirstResponder)
         XCTAssertTrue(host.userHidKeyboard)
-        await settle()
+        try await settle()
         XCTAssertNil(pool.hideKeyboard.pane)
         XCTAssertEqual(hideKeyboardElements(host), 0)
     }
@@ -183,7 +188,7 @@ final class HideKeyboardItemHostTests: XCTestCase {
     func testWithoutAVerticalBarTheKeyBarKeepsItsHideKeyAndNoItemShows() async throws {
         let host = makeHost(column: nil)
         host.isActive = true
-        await settle()
+        try await settle()
         try XCTSkipUnless(host.term.isFirstResponder, "the test host gave no first responder")
         XCTAssertFalse(host.barHidesKeyboard)
         XCTAssertNil(pool.hideKeyboard.pane)
@@ -193,17 +198,17 @@ final class HideKeyboardItemHostTests: XCTestCase {
     func testTheItemFollowsTheColumnThroughARotation() async throws {
         let host = makeHost(column: column)
         host.isActive = true
-        await settle()
+        try await settle()
         try XCTSkipUnless(host.term.isFirstResponder, "the test host gave no first responder")
         XCTAssertEqual(pool.hideKeyboard.pane, key)
         // To a posture with no vertical bar (unfolded portrait): the key bar's hide key is back.
         host.setKeyBarSurroundings(barColumn: nil, crease: nil)
-        await settle()
+        try await settle()
         XCTAssertNil(pool.hideKeyboard.pane)
         XCTAssertEqual(hideKeyboardElements(host), 1)
         // And back.
         host.setKeyBarSurroundings(barColumn: column, crease: nil)
-        await settle()
+        try await settle()
         XCTAssertEqual(pool.hideKeyboard.pane, key)
         XCTAssertEqual(hideKeyboardElements(host), 1)
     }
@@ -212,7 +217,7 @@ final class HideKeyboardItemHostTests: XCTestCase {
         // Find's bar in the accessory slot: Done is its control, not Hide Keyboard.
         let host = makeHost(column: column)
         host.isActive = true
-        await settle()
+        try await settle()
         try XCTSkipUnless(host.term.isFirstResponder, "the test host gave no first responder")
         let other = UIView()
         host.term.inputAccessoryView = other
@@ -224,11 +229,11 @@ final class HideKeyboardItemHostTests: XCTestCase {
     func testAStoppedPaneTakesTheItemWithIt() async throws {
         let host = makeHost(column: column)
         host.isActive = true
-        await settle()
+        try await settle()
         try XCTSkipUnless(host.term.isFirstResponder, "the test host gave no first responder")
         XCTAssertEqual(pool.hideKeyboard.pane, key)
         host.onStopped?()
-        await settle()
+        try await settle()
         XCTAssertNil(pool.hideKeyboard.pane)
     }
 }

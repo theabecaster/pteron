@@ -402,6 +402,12 @@ final class GhosttyInputViewTests: XCTestCase {
 
         XCTAssertTrue(down(view, "up"))
         try await Task.sleep(nanoseconds: 750_000_000)
+        // Nothing here gives the keyboard up, but the system can take it (`KeyboardTrace.giveBack`),
+        // and the repeat ends with it.
+        guard view.isFirstResponder else {
+            print("KEYBOARD SKIP: \(name)")
+            throw XCTSkip("the system took the keyboard while the key was held")
+        }
         up(view, "up")
         let held = spy.sent
         // Press, repeats after 0.4 s every 0.1 s, release.
