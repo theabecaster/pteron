@@ -36,7 +36,7 @@ final class KeyboardTrace {
         }
         for name in [UITextField.textDidEndEditingNotification, UITextView.textDidEndEditingNotification] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] note in
-                nonisolated(unsafe) let view = note.object as? UIView  // Posted and used on the main thread.
+                let view = note.object as? UIView  // Posted and used on the main thread.
                 MainActor.assumeIsolated { self?.lost(view, host: nil) }
             })
         }
