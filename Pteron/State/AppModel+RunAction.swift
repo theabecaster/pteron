@@ -122,7 +122,7 @@ extension AppModel {
     /// The app is active again. Under the lock's cover nothing was seen, so it waits for the unlock.
     func returnedToAction() {
         lock.whenOpen(.outcome) { [weak self] in
-            self?.front.runAction?.returned()
+            for w in self?.windows ?? [] { w.runAction?.returned() }
             self?.tellActionNews()
         }
     }

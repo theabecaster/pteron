@@ -11,6 +11,8 @@ enum RenderCount {
         case tabStrips, tabChips, emptyStates
         /// Layouts of the sidebar with an open drawer: a launch that starts it closed draws none.
         case openDrawers
+        /// The app-wide watchers: one window's, however many there are.
+        case appWatchers
     }
 
     private static var counts: [Counter: Int] = [:]

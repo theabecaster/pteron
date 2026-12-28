@@ -136,9 +136,11 @@ struct PaneHostView: UIViewRepresentable {
         if let model { host.messages = PaneMessages(model: model, server: server, sessionID: sessionID, blockID: blockID) }
         // A file viewer or a plugin's pane has no program to send a file to: no attach key, no drops.
         if block?.isShell != false { host.files = PaneFiles(server: server, sessionID: sessionID, blockID: blockID) }
+        // The window that shows the pane, which may be another than the one it was made in.
+        let place: @MainActor () -> WindowModel? = { [weak host, weak appWindow] in host?.windowPanes?.appWindow ?? appWindow }
         if block?.isShell == false {
-            host.blockActions = PaneBlockActions(server: server, sessionID: sessionID, blockID: blockID) { [weak appWindow, id = server.id, sessionID, blockID] a in
-                appWindow?.palette.runServer(id, name: a.name, args: nil, title: a.title,
+            host.blockActions = PaneBlockActions(server: server, sessionID: sessionID, blockID: blockID) { [id = server.id, sessionID, blockID] a in
+                place()?.palette.runServer(id, name: a.name, args: nil, title: a.title,
                                              target: GoToTarget(serverID: id, sessionID: sessionID, windowID: "", blockID: blockID))
             }
         }
@@ -161,17 +163,21 @@ struct PaneHostView: UIViewRepresentable {
             guard let model, let server else { return nil }
             return model.ports.markup(server, block: blockID)
         }
-        host.onUse = { [weak model] in model?.awake.acted() }
+        host.onUse = { [weak model] in
+            model?.awake.acted()
+            // The key bar and the software keyboard are no touch in the window.
+            place()?.used()
+        }
         host.onInView = { [weak model, id = server.id, blockID] on in
             model?.awake.pane(.init(server: id, block: blockID), inView: on)
         }
-        if let center = appWindow?.palette {
-            host.onServerRun = { [weak center, weak server, blockID] name, title in
-                guard let center, let server else { return nil }
+        if appWindow != nil {
+            host.onServerRun = { [weak server, blockID] name, title in
+                guard let center = place()?.palette, let server else { return nil }
                 return center.keyRun(server, block: blockID, action: name, title: title)
             }
-            host.beforeServerRun = { [weak center, weak server] in
-                if let center, let server { await center.clearTheWay(server) }
+            host.beforeServerRun = { [weak server] in
+                if let center = place()?.palette, let server { await center.clearTheWay(server) }
             }
         }
         apply(host)
@@ -444,7 +450,7 @@ final class TerminalHostPool {
         guard let host = hosts[key] else { return }
         // Its computer was removed or its session closed before it settled: there is nothing to come
         // back to. Which computer is selected doesn't count here: going back at once finds the pane.
-        if let known, ParkPolicy.isStale(server: key.server, session: key.session, selected: nil,
+        if let known, ParkPolicy.isStale(server: key.server, session: key.session, selected: [],
                                          servers: known.servers, sessions: known.sessions) { return host.evict() }
         guard warmLimit > 0 else { return host.park() }
         warm.removeAll { $0 == key }
@@ -466,9 +472,9 @@ final class TerminalHostPool {
         }
     }
 
-    /// What the app shows changed: parked panes of a server the user left, of a server that is
+    /// What the app shows changed: parked panes of a server the user left in every window, of a server that is
     /// gone, and of a session that closed are let go (`ParkPolicy.isStale`).
-    func keep(selected: UUID?, servers: Set<UUID>, sessions: [UUID: Set<String>]) {
+    func keep(selected: Set<UUID>, servers: Set<UUID>, sessions: [UUID: Set<String>]) {
         known = (servers, sessions)
         evictParked { key in
             ParkPolicy.isStale(server: key.server, session: key.session, selected: selected, servers: servers, sessions: sessions)
@@ -613,10 +619,10 @@ final class TerminalHostPool {
 /// server and the session lists, so nothing else re-renders for it.
 struct ParkWatcher: View {
     @Environment(AppModel.self) private var model
-    @Environment(WindowModel.self) private var appWindow
 
     private struct Facts: Equatable {
-        var selected: UUID?
+        /// The computers the app's windows have selected.
+        var selected: Set<UUID>
         var servers: Set<UUID>
         /// The sessions of each server that is online.
         var sessions: [UUID: Set<String>]
@@ -626,7 +632,7 @@ struct ParkWatcher: View {
     }
 
     var body: some View {
-        let facts = Facts(selected: appWindow.selection?.serverID, servers: Set(model.servers.map(\.id)),
+        let facts = Facts(selected: Set(model.windows.compactMap { $0.selection?.serverID }), servers: Set(model.servers.map(\.id)),
                           sessions: Dictionary(model.servers.filter { $0.phase == .online }.map { ($0.id, Set($0.sessions.map(\.id))) },
                                                uniquingKeysWith: { a, _ in a }),
                           synced: Set(model.servers.filter(\.synced).map(\.id)))

@@ -473,13 +473,13 @@ final class ServerConnection: Identifiable {
     /// Tabs that left every view lately, with the session they left, so a tab that shows up in
     /// another session a moment later is known to have moved there (`TabMoves`).
     @ObservationIgnored var departedTabs: [String: (session: String, at: Date)] = [:]
-    /// The tab on screen, kept in its session's view for a short wait after that view lost it,
-    /// for another client's move to show it elsewhere (`LeavingTab`).
-    @ObservationIgnored var leaving: LeavingTab?
+    /// The tabs on screen, kept in their session's view for a short wait after that view lost them,
+    /// for another client's move to show them elsewhere (`LeavingTab`). By tab.
+    @ObservationIgnored var leaving: [String: LeavingTab] = [:]
     /// Tabs a `window_created` says another client is moving, by tab (`TabArrival`).
     @ObservationIgnored var arrivals: [String: TabArrival] = [:]
-    /// The tab on screen, when it is on this computer. Set by `AppModel`.
-    @ObservationIgnored var shownTab: (@MainActor () -> (session: String, window: String)?)?
+    /// The tabs of this computer on screen, one for each of the app's windows at most. Set by `AppModel`.
+    @ObservationIgnored var shownTabs: (@MainActor () -> [(session: String, window: String)])?
     /// A tab moved to another session of this computer, by this iPhone or any other client. Told
     /// in the turn the views show it, before `viewsChanged`. Set by `AppModel`.
     @ObservationIgnored var tabMoved: (@MainActor (ServerConnection, TabMoves.Move) -> Void)?
@@ -1426,7 +1426,7 @@ final class ServerConnection: Identifiable {
         guard !hiddenSessions().contains(view.sessionID) else { return }
         let old = views[view.sessionID]
         if let old, old.revision > view.revision { return }
-        if transfers.isEmpty, leaving == nil, shownTab?()?.session != view.sessionID {
+        if transfers.isEmpty, leaving.isEmpty, shownTabs?().contains(where: { $0.session == view.sessionID }) != true {
             views[view.sessionID] = view
         } else {
             // A tab on its way to another session is in exactly one of them at every moment.

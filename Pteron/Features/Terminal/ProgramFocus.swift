@@ -22,9 +22,11 @@ struct PaneFront: Equatable {
     var underSheet = false
     /// The palette lies over the pane.
     var underPalette = false
+    /// Another window of the app is the one in use.
+    var otherWindowInUse = false
 
     var isFront: Bool {
-        active && onScreen && appActive && !underBoard && !underSheet && !underPalette
+        active && onScreen && appActive && !underBoard && !underSheet && !underPalette && !otherWindowInUse
     }
 }
 

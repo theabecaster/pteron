@@ -27,13 +27,13 @@ enum ParkPolicy {
         return out
     }
 
-    /// Whether a parked pane has nowhere to come back to: its server is not the one on screen
-    /// (the user left it) or is gone, or its session closed. `sessions` holds the session ids of
+    /// Whether a parked pane has nowhere to come back to: its server is on screen in none of
+    /// the app's windows (`selected`; the user left it) or is gone, or its session closed. `sessions` holds the session ids of
     /// each server that is online; a server that is not online says nothing about its sessions.
-    static func isStale(server: UUID, session: String, selected: UUID?, servers: Set<UUID>,
+    static func isStale(server: UUID, session: String, selected: Set<UUID>, servers: Set<UUID>,
                         sessions: [UUID: Set<String>]) -> Bool {
         if !servers.contains(server) { return true }
-        if let selected, selected != server { return true }
+        if !selected.isEmpty, !selected.contains(server) { return true }
         if let open = sessions[server], !open.contains(session) { return true }
         return false
     }

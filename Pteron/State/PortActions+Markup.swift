@@ -94,7 +94,7 @@ extension PortActions {
         guard isThere(agent, on: server) else { return false }
         let block = agent.key.blockID
         guard let model, let session = server.session(holding: block),
-              model.front.openPane(server, session: session, window: nil, block: block) else {
+              model.window(holding: block, tab: nil, on: server).openPane(server, session: session, window: nil, block: block) else {
             Notice.shared.show(Messages.agentPaneClosed, style: .neutral)
             return false
         }

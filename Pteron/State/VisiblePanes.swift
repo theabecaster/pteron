@@ -25,6 +25,11 @@ enum VisiblePanes {
         return out
     }
 
+    /// The same over all the app's windows on screen.
+    static func onScreen(in app: AppModel) -> Set<String> {
+        app.windows.reduce(into: []) { if $1.onScreen { $0.formUnion(onScreen(in: $1.uiWindow)) } }
+    }
+
     /// The panes a tab without a float on screen shows: only the active one when it shows one
     /// pane at a time (`single`), else every tiled pane of its splits. A minimized float's pane
     /// is never one.

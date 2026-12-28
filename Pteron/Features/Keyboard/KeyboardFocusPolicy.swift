@@ -50,6 +50,8 @@ enum KeyboardFocusPolicy {
         var paneActive = true
         var inWindow = true
         var appActive = true
+        /// Another window of the app is the one in use, and keeps its keyboard.
+        var otherWindowInUse = false
         /// This pane's terminal already is first responder.
         var holdsKeyboard = false
         var hardwareKeyboard = false
@@ -63,7 +65,7 @@ enum KeyboardFocusPolicy {
     }
 
     static func takesKeyboard(_ s: Situation) -> Bool {
-        guard s.paneActive, s.inWindow, s.appActive, !s.holdsKeyboard, !s.sheetUp else { return false }
+        guard s.paneActive, s.inWindow, s.appActive, !s.otherWindowInUse, !s.holdsKeyboard, !s.sheetUp else { return false }
         switch s.holder {
         case .textInput: return false
         case .appField(let kind): switch kind { case .palette: return false }

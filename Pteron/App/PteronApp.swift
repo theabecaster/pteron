@@ -111,11 +111,70 @@ struct AppWindow: View {
             // Show nothing, so no real pane is ever opened.
             Color.clear
         } else {
-            RootView(launchHold: model.front.launchHold)
-                .launchTransition()
+            WindowRoot(appDelegate: appDelegate, model: model, prefs: prefs)
+        }
+    }
+}
+
+/// One window of the app: the `WindowModel` it takes from the app's (`AppWindows`), and its root.
+private struct WindowRoot: View {
+    let appDelegate: AppDelegate
+    let model: AppModel
+    let prefs: Prefs
+    @State private var place = Place()
+
+    /// The window this root shows, taken with its first body and free again when the root is gone.
+    @MainActor
+    @Observable
+    final class Place {
+        private(set) var window: WindowModel?
+        @ObservationIgnored private var first: WindowModel?
+
+        func window(of model: AppModel) -> WindowModel {
+            if let window { return window }
+            if first == nil { first = model.windowList.take() }
+            return first!
+        }
+
+        /// The root's scene is known. A scene the system built a new root for keeps its window.
+        func found(_ screen: UIWindow, in model: AppModel) {
+            let mine = window(of: model)
+            guard !mine.joined, let old = model.windowList.window(scene: screen.windowScene?.session.persistentIdentifier) else {
+                return model.windowList.found(screen, for: mine)
+            }
+            old.rooted = true
+            first = old
+            window = old
+        }
+
+        isolated deinit { first?.rooted = false }
+    }
+
+    var body: some View {
+        let window = place.window(of: model)
+        if window.joined {
+            content(window)
+                .id(ObjectIdentifier(window))
+        } else {
+            // A later window, for the moment until its scene is known.
+            prefs.theme(for: .dark).bg.ignoresSafeArea()
+                .background(WindowReader { place.found($0, in: model) })
+        }
+    }
+
+    @ViewBuilder private func root(_ window: WindowModel) -> some View {
+        if window.later {
+            RootView()
+        } else {
+            RootView(launchHold: window.launchHold).launchTransition()
+        }
+    }
+
+    private func content(_ window: WindowModel) -> some View {
+            root(window)
                 .agentToasts()
                 .environment(model)
-                .environment(model.front)
+                .environment(window)
                 .environment(prefs)
                 // A view that appears is a scene on screen: the servers start here too, in
                 // case no change of phase ever arrives (`sceneVisible` acts once). Not in a
@@ -128,7 +187,6 @@ struct AppWindow: View {
                 }
                 // Links from the controls (`rexduo:`, navigation only). The test host and
                 // the offline screens take none.
-                .onOpenURL { model.openLink($0) }
-        }
+                .onOpenURL { model.openLink($0, in: window) }
     }
 }

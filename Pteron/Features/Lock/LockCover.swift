@@ -16,6 +16,8 @@ final class LockCover {
     private var quieted: [UIWindow] = []
     private var holding = false
     private var holdsPad = false
+    /// The window in use as it locked, which has the keyboard.
+    private weak var held: WindowModel?
     /// The app's own text field that had the keyboard, to give it back.
     private weak var field: UIResponder?
     private var keyObserver: NSObjectProtocol?
@@ -59,22 +61,24 @@ final class LockCover {
     private func hold() {
         guard !holding else { return }
         holding = true
-        let app = model.front.uiWindow
-        if UIResponder.rexCurrentFirstResponder() != nil, model.front.goTo == nil {
+        let front = model.front
+        held = front
+        let app = front.uiWindow
+        if UIResponder.rexCurrentFirstResponder() != nil, front.goTo == nil {
             holdsPad = true
             FitHoldDeferral.set(true, in: app)
-            model.front.palette.padHold.begin()
+            front.palette.padHold.begin()
         }
         model.pool.setLocked(true)
         if let r = UIResponder.rexCurrentFirstResponder(), !(r is GhosttyTerminalView || r is TerminalHost) {
             field = r
             _ = r.resignFirstResponder()
         }
-        windows.first?.makeKey()
+        keyCover?.makeKey()
         // SwiftUI makes its own window the key one at a launch, after the cover is up.
         keyObserver = NotificationCenter.default.addObserver(forName: UIWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.holding, let cover = self.windows.first, !cover.isKeyWindow else { return }
+                guard let self, self.holding, let cover = self.keyCover, !cover.isKeyWindow else { return }
                 cover.makeKey()
             }
         }
@@ -86,9 +90,16 @@ final class LockCover {
         }
     }
 
+    /// The cover that takes the keys: the one over the window that had them.
+    private var keyCover: LockWindow? {
+        windows.first { $0.windowScene === held?.uiWindow?.windowScene } ?? windows.first
+    }
+
     private func lift() {
         guard !windows.isEmpty else { return }
-        let app = model.front.uiWindow
+        let front = held ?? model.front
+        held = nil
+        let app = front.uiWindow
         if let keyObserver { NotificationCenter.default.removeObserver(keyObserver) }
         keyObserver = nil
         if let showObserver { NotificationCenter.default.removeObserver(showObserver) }
@@ -114,7 +125,7 @@ final class LockCover {
                 // Once the pane has the keyboard back, which it takes a turn later.
                 DispatchQueue.main.async { FitHoldDeferral.set(false, in: app) }
                 // A palette opened meanwhile holds the room until it closes.
-                if model.front.goTo == nil { model.front.palette.padHold.release() }
+                if front.goTo == nil { front.palette.padHold.release() }
             }
         }
         UIAccessibility.post(notification: .screenChanged, argument: nil)

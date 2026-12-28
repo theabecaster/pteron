@@ -36,10 +36,11 @@ private struct AgentToasts: ViewModifier {
                 .animation(.snappy(duration: 0.25), value: state.toast?.id)
             }
             .onChange(of: model.notifier.latest?.id) { _, _ in
-                if let a = model.notifier.latest { consider(a) }
+                if inUse, let a = model.notifier.latest { consider(a) }
             }
             .onChange(of: model.notifier.noticeSerial) { _, _ in
                 // Every notice of the turn, in order.
+                guard inUse else { return }
                 for n in model.notifier.takeNotices() { considerNotice(n) }
             }
             // The board takes the screen: a waiting toast already up goes, a notice toast waits
@@ -55,12 +56,15 @@ private struct AgentToasts: ViewModifier {
             .task(id: state.noticesWaiting) { await releaseNotices() }
     }
 
+    /// Toasts come up in the window in use and in no other.
+    private var inUse: Bool { model.front === appWindow }
+
     /// A sheet or the lock's cover is over the app's screen.
     private var covered: Bool { model.lock.hides || ScreenInspector.modalPresented(over: appWindow.uiWindow) }
 
     private var context: ToastPolicy.Context {
         ToastPolicy.Context(appActive: phase == .active,
-                            visibleBlocks: VisiblePanes.onScreen(in: appWindow.uiWindow),
+                            visibleBlocks: VisiblePanes.onScreen(in: model),
                             modalPresented: covered,
                             boardShowing: appWindow.boardShown)
     }

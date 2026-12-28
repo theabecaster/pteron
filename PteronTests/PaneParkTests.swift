@@ -66,7 +66,7 @@ final class PaneParkTests: XCTestCase {
     func testAPaneIsStaleWhenItsServerWasLeftOrItsSessionClosed() {
         let a = UUID(), b = UUID()
         func stale(_ server: UUID, _ session: String, selected: UUID?, servers: Set<UUID>, sessions: [UUID: Set<String>]) -> Bool {
-            ParkPolicy.isStale(server: server, session: session, selected: selected, servers: servers, sessions: sessions)
+            ParkPolicy.isStale(server: server, session: session, selected: Set([selected].compactMap { $0 }), servers: servers, sessions: sessions)
         }
         XCTAssertFalse(stale(a, "s1", selected: a, servers: [a, b], sessions: [a: ["s1", "s2"]]))
         XCTAssertTrue(stale(a, "s1", selected: b, servers: [a, b], sessions: [a: ["s1"]]), "the user left its server")
@@ -267,7 +267,7 @@ final class PaneParkTests: XCTestCase {
         showAndLeave(pooledHost(pool, key(1, server: here, session: "open")))
         showAndLeave(pooledHost(pool, key(2, server: here, session: "closed")))
         showAndLeave(pooledHost(pool, key(3, server: there, session: "open")))
-        pool.keep(selected: here, servers: [here, there], sessions: [here: ["open"], there: ["open"]])
+        pool.keep(selected: [here], servers: [here, there], sessions: [here: ["open"], there: ["open"]])
         XCTAssertEqual(pool.parked, [key(1, server: here, session: "open")])
     }
 
@@ -280,12 +280,12 @@ final class PaneParkTests: XCTestCase {
         host.frame = window.bounds
         window.addSubview(host)
         host.layoutIfNeeded()
-        pool.keep(selected: nil, servers: [], sessions: [:])
+        pool.keep(selected: [], servers: [], sessions: [:])
         XCTAssertNotNil(pool.host(for: key(1, server: gone)), "on screen it stays")
         host.removeFromSuperview()
         XCTAssertTrue(eventually { pool.host(for: key(1, server: gone)) == nil })
         XCTAssertEqual(pool.warm, [])
-        pool.keep(selected: nil, servers: [gone], sessions: [:])
+        pool.keep(selected: [], servers: [gone], sessions: [:])
         showAndLeaveWarm(pooledHost(pool, key(1, server: gone)))
         XCTAssertEqual(pool.warm, [key(1, server: gone)])
     }

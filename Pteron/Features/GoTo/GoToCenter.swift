@@ -824,6 +824,14 @@ final class GoToCenter {
         leaving = nil
     }
 
+    func belongs(to w: WindowModel) -> Bool { appWindow === w }
+
+    /// Its window is gone.
+    func windowClosed() {
+        letGo()
+        padHold.endNow()
+    }
+
     private func letGo() {
         declineAll()
         if appWindow.goTo?.prompt != nil { close() }

@@ -73,6 +73,7 @@ struct RootView: View {
         rootContent(theme)
             .ignoresSafeArea(.keyboard)
             .background(KeyboardInsetReader(padHold: appWindow.palette.padHold,
+                                            ignoresScreen: { [weak appWindow] in appWindow?.ignoresKeyboard(on: $0) == true },
                                             onBottom: { b in if windowBottom != b { windowBottom = b } },
                                             onCard: { setComposeRoom($0) }) {
                 setKeyboardPad($0)
@@ -82,16 +83,12 @@ struct RootView: View {
             .environment(\.handleStrips, handleStrips)
             .overlay(alignment: .top) { NoticeBanner(theme: theme) }
             .background(CommandListener { handle($0) })
-            .background(WaitingWatcher())
-            .background(GlanceWatcher())
-            .background(AwakeWatcher(drawer: drawerShown))
-            .background(ResultLooker(drawer: drawerShown))
+            .background(AppWatchers())
             .background(VerticalBarObserver { e, column in
                 if barEdge != e { barEdge = e }
                 if barColumn != column { barColumn = column }
             })
-            .background(ParkWatcher())
-            .background(WindowReader { appWindow.uiWindow = $0 })
+            .background(WindowReader { model.windowList.found($0, for: appWindow) })
             .modifier(SidebarDialogs(actions: stripDialogs, shows: [.rename]))
             .background { Color.clear.modifier(SidebarDialogs(actions: commandDialogs, shows: [.closeSession, .closeOthers])) }
             .accessibilityAction(.magicTap) { appWindow.perform(.jumpToWaiting) }
@@ -147,6 +144,7 @@ struct RootView: View {
             .onChange(of: sidebar.mode) { _, m in if prefs.sidebarMode != m { prefs.sidebarMode = m } }
             // `open`, not what shows: book mode concerns only the inline sidebar, which shows `open`.
             .onChange(of: sidebar.open) { _, open in bookSidebar.sidebarChanged(open: open) }
+            .onChange(of: drawerShown, initial: true) { _, shown in if appWindow.drawerUp != shown { appWindow.drawerUp = shown } }
             // The keyboard makes room for the drawer, and is back when it goes, whichever way it
             // does, unless another tab was picked.
             .onChange(of: drawerShown) { _, shown in
@@ -174,6 +172,8 @@ struct RootView: View {
                 if model.servers.isEmpty { sidebar.open = false }
                 sidebar.mode = prefs.sidebarMode
                 #if DEBUG
+                // What a launch argument opens, the first window shows.
+                guard !appWindow.later else { return }
                 // `-simulateScan <payload>` (testing): open the scanner at launch.
                 if UserDefaults.standard.string(forKey: "simulateScan") != nil, SettingsPage.debugLaunch == nil {
                     appWindow.showPairing = true

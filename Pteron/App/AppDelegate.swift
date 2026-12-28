@@ -31,7 +31,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
     private weak var model: AppModel?
     private var notifications: NotificationDelegate?
-    private var pendingRoute: PushRoute?
+    private var pendingRoute: (route: PushRoute, scene: String?)?
     private let actions = NotificationActions()
 
     /// The model `PteronApp.init` made, handed over through this one slot. It exists because
@@ -76,8 +76,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
-        let n = NotificationDelegate(onOpen: { [weak self] route in
-            Task { @MainActor in self?.open(route) }
+        let n = NotificationDelegate(onOpen: { [weak self] route, scene in
+            Task { @MainActor in self?.open(route, scene: scene?.session.persistentIdentifier) }
         }, onAction: { [weak self] response, done in
             Task { @MainActor in
                 guard let self else { return done() }
@@ -126,14 +126,15 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         #endif
         if let r = pendingRoute {
             pendingRoute = nil
-            open(r)
+            open(r.route, scene: r.scene)
         }
         model.releaseLinks()
     }
 
-    private func open(_ route: PushRoute) {
-        guard let model else { pendingRoute = route; return }
-        Task { await model.open(route) }
+    /// `scene`: the one the system brought to the front for the tap.
+    private func open(_ route: PushRoute, scene: String?) {
+        guard let model else { pendingRoute = (route, scene); return }
+        Task { await model.open(route, scene: scene) }
     }
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
@@ -177,10 +178,10 @@ struct ResponseHandled: @unchecked Sendable {
 /// is called once the action has ended. It holds only Sendable closures, so iOS may call it on
 /// any queue.
 final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate, Sendable {
-    private let onOpen: @Sendable (PushRoute) -> Void
+    private let onOpen: @Sendable (PushRoute, UIScene?) -> Void
     private let onAction: @Sendable (PushActionResponse, ResponseHandled) -> Void
 
-    init(onOpen: @escaping @Sendable (PushRoute) -> Void,
+    init(onOpen: @escaping @Sendable (PushRoute, UIScene?) -> Void,
          onAction: @escaping @Sendable (PushActionResponse, ResponseHandled) -> Void) {
         self.onOpen = onOpen
         self.onAction = onAction
@@ -203,7 +204,7 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate, Se
         if response.actionIdentifier == UNNotificationDefaultActionIdentifier,
            var route = PushRoute(userInfo: response.notification.request.content.userInfo) {
             route.compose = response.notification.request.content.categoryIdentifier == PushAction.replyKept
-            onOpen(route)
+            onOpen(route, response.targetScene)
         }
         completionHandler()
     }

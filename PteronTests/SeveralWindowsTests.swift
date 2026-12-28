@@ -1,0 +1,469 @@
+import RexKit
+import SwiftUI
+import XCTest
+@testable import Pteron
+
+/// Two windows of the app over one set of computers and one pool of terminals. The windows are
+/// joined by hand: the test host's device may show one only.
+@MainActor
+final class SeveralWindowsTests: XCTestCase {
+    private var screens: [UIWindow] = []
+    private var panesBefore = 0
+
+    override func setUp() async throws {
+        panesBefore = GhosttyRenderThread.shared.paneCount
+        UserDefaults.standard.set("none", forKey: "focus")
+    }
+
+    override func tearDown() async throws {
+        UserDefaults.standard.removeObject(forKey: "focus")
+        for w in screens { remove(w) }
+        screens = []
+        Notice.shared.place = nil
+        Notice.shared.dismiss()
+        await wait { GhosttyRenderThread.shared.paneCount <= self.panesBefore }
+        XCTAssertLessThanOrEqual(GhosttyRenderThread.shared.paneCount, panesBefore, "panes left behind")
+    }
+
+    @discardableResult
+    private func wait(_ done: () -> Bool) async -> Bool {
+        let giveUp = ContinuousClock.now + .seconds(10)
+        while !done(), ContinuousClock.now < giveUp { try? await Task.sleep(for: .milliseconds(10)) }
+        return done()
+    }
+
+    // MARK: Set-up
+
+    /// A computer with one session of four tabs of one pane each, w1 on screen.
+    private func app() throws -> (AppModel, ServerConnection) {
+        let prefs = Prefs(defaults: try XCTUnwrap(UserDefaults(suiteName: "SeveralWindowsTests-\(UUID().uuidString)")))
+        let app = AppModel(prefs: prefs, connect: false)
+        let s = ServerConnection(config: ServerConfig(name: "desk", url: "https://desk-rex.tail1234.ts.net"),
+                                 prefs: prefs, notifier: app.notifier, deviceID: "a1b2c3d4")
+        app.servers.append(s)
+        s.sessions = [SessionEntry(id: "work", label: "work")]
+        s.views["work"] = tabs(["w1", "w2", "w3", "w4"])
+        s.phase = .online
+        s.synced = true
+        s.agentsWereRead()
+        app.front.select(s, session: "work", window: "w1")
+        return (app, s)
+    }
+
+    private func tabs(_ ids: [String], revision: Int = 1) -> SessionView {
+        CloseNextTests.view("work", ids, revision: revision)
+    }
+
+    private func second(_ app: AppModel, _ id: String = "scene-2") -> WindowModel {
+        let w = WindowModel(app: app, later: true)
+        w.rooted = true
+        w.sceneID = id
+        app.windowList.join(w)
+        return w
+    }
+
+    @discardableResult
+    private func show(_ app: AppModel, _ w: WindowModel) -> UIWindow {
+        let screen = Hosted.window(RootView().agentToasts().environment(app).environment(w).environment(app.prefs)
+            .environment(\.scenePhase, .active))
+        screens.append(screen)
+        return screen
+    }
+
+    private func remove(_ w: UIWindow) {
+        w.isHidden = true
+        w.rootViewController = nil
+        w.windowScene = nil
+    }
+
+    private func host(_ app: AppModel, _ s: ServerConnection, _ tab: String) -> TerminalHost? {
+        app.pool.host(for: .init(server: s.id, session: "work", block: "b" + tab))
+    }
+
+    private func finish(_ app: AppModel) async {
+        for w in screens { remove(w) }
+        screens = []
+        await wait { app.windows.allSatisfy { $0.panes == nil } }
+        for s in app.servers { for t in ["w1", "w2", "w3", "w4"] { host(app, s, t)?.evict() } }
+    }
+
+    // MARK: One window
+
+    /// Nothing of the rules between windows runs, whatever happens to the one there is.
+    func testOneWindowIsAsBefore() throws {
+        let (app, s) = try app()
+        let one = app.front, list = app.windowList
+        XCTAssertTrue(app.windows.count == 1 && !list.several && !one.later && one.joined)
+        list.set(one, onScreen: false)
+        XCTAssertTrue(one.onScreen, "the app's own background is not this")
+        list.appearance(false, of: one)
+        list.used(one)
+        XCTAssertEqual(one.lastUse, 0)
+        XCTAssertEqual(one.took, 0)
+        XCTAssertTrue(app.front === one && list.watcher === one && one.holdsTab)
+        XCTAssertTrue(list.elsewhere(from: one).isEmpty)
+        XCTAssertTrue(list.window(for: TabKey(server: s.id, window: "w9")) === one)
+        Notice.shared.show("Tab closed.")
+        XCTAssertNil(Notice.shared.window)
+        list.sceneGone(one)
+        XCTAssertTrue(app.front === one, "the last window stays, for the next root")
+        XCTAssertTrue(list.take() === one)
+        XCTAssertTrue(app.prefs.windowTabs.isEmpty)
+    }
+
+    /// Where the device shows one window, every root shows that one.
+    func testADeviceOfOneWindowNeverMakesAnother() throws {
+        let (app, _) = try app()
+        app.windowList.allowed = { false }
+        let one = app.windowList.take()
+        XCTAssertTrue(app.windowList.take() === one && app.windows.count == 1)
+        app.windowList.allowed = { true }
+        XCTAssertFalse(app.windowList.take() === one)
+    }
+
+    // MARK: The window in use
+
+    func testCommandsGoToTheWindowInUse() throws {
+        let (app, s) = try app()
+        let one = app.front, two = second(app)
+        XCTAssertTrue(app.front === two, "a window that comes is the one in use")
+        AppShortcutCommands.run(.newTab, app)
+        XCTAssertTrue(two.lastCommand?.command == .newTab && one.lastCommand == nil)
+        one.used()
+        XCTAssertTrue(app.front === one)
+        AppShortcutCommands.run(.closeTab, app)
+        XCTAssertTrue(one.lastCommand?.command == .closeTab && two.lastCommand?.command == .newTab)
+        two.select(s, session: "work", window: "w2")
+        XCTAssertTrue(app.front === two, "a tab picked there")
+        XCTAssertEqual(app.prefs.lastSelection?.windowID, "w2")
+        one.used()
+        XCTAssertEqual(app.prefs.lastSelection?.windowID, "w1", "a launch opens the tab of the window used last")
+    }
+
+    /// Only the window in use has a front pane, and only that one takes the keyboard by itself.
+    func testOnlyTheWindowInUseHasAFrontPane() async throws {
+        let (app, s) = try app()
+        let one = app.front, two = second(app)
+        two.select(s, session: "work", window: "w2")
+        let a = show(app, one), b = show(app, two)
+        await wait { self.host(app, s, "w1")?.window === a && self.host(app, s, "w2")?.window === b }
+        let first = try XCTUnwrap(host(app, s, "w1")), other = try XCTUnwrap(host(app, s, "w2"))
+        for h in [first, other] { h.appActiveChanged(true) }
+        await wait { other.isFrontPane }
+        XCTAssertTrue(other.isFrontPane && !first.isFrontPane)
+        XCTAssertTrue(first.inView, "beside it, still seen")
+        XCTAssertTrue(first.otherWindowInUse && !other.otherWindowInUse)
+        // A key typed there, on the software keyboard, which is no touch in the window.
+        first.used()
+        XCTAssertTrue(app.front === one)
+        XCTAssertTrue(first.isFrontPane && !other.isFrontPane)
+        // What a pane runs, its own window runs.
+        other.onCommand?(.splitRight)
+        XCTAssertTrue(two.lastCommand?.command == .splitRight && one.lastCommand == nil)
+        await finish(app)
+    }
+
+    func testAPaneTakesNoKeyboardFromTheWindowInUse() {
+        for holder in [KeyboardFocusPolicy.Holder.nobody, .terminal, .composeField, .findField] {
+            var s = KeyboardFocusPolicy.Situation(hardwareKeyboard: true, hadKeyboard: true, holder: holder)
+            XCTAssertTrue(KeyboardFocusPolicy.takesKeyboard(s))
+            s.otherWindowInUse = true
+            XCTAssertFalse(KeyboardFocusPolicy.takesKeyboard(s))
+        }
+    }
+
+    /// The pane of the window that comes into use takes the keyboard from the other's.
+    func testTheKeyboardFollowsTheWindowInUse() async throws {
+        UserDefaults.standard.removeObject(forKey: "focus")
+        try XCTSkipUnless(UIApplication.shared.applicationState == .active, "the test host is not in the foreground")
+        panesBefore += 1  // UIKit may keep the last view that had the keyboard.
+        let (app, s) = try app()
+        let one = app.front, two = second(app)
+        two.select(s, session: "work", window: "w2")
+        let a = show(app, one), b = show(app, two)
+        await wait { self.host(app, s, "w1")?.window === a && self.host(app, s, "w2")?.window === b }
+        let first = try XCTUnwrap(host(app, s, "w1")), other = try XCTUnwrap(host(app, s, "w2"))
+        for h in [first, other] { h.hardwareKeyboard = { true } }
+        one.used()
+        await wait { first.term.isFirstResponder }
+        try XCTSkipUnless(first.term.isFirstResponder, "the test host gave no first responder")
+        // A pane that appears in the other window leaves it there.
+        two.select(s, session: "work", window: "w3", byUser: false)
+        await wait { self.host(app, s, "w3")?.window === b }
+        host(app, s, "w3")?.hardwareKeyboard = { true }
+        NotificationCenter.default.post(name: UITextField.textDidEndEditingNotification, object: nil)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(first.term.isFirstResponder)
+        XCTAssertNotEqual(host(app, s, "w3")?.term.isFirstResponder, true)
+        two.used()
+        await wait { self.host(app, s, "w3")?.term.isFirstResponder == true }
+        XCTAssertEqual(host(app, s, "w3")?.term.isFirstResponder, true)
+        await finish(app)
+    }
+
+    /// A key held down in one window stops repeating when the other comes into use.
+    func testAHeldKeyStopsWhenTheOtherWindowComesIntoUse() async throws {
+        let (app, s) = try app()
+        let one = app.front, two = second(app)
+        two.select(s, session: "work", window: "w2")
+        let a = show(app, one)
+        await wait { self.host(app, s, "w1")?.window === a }
+        let pane = try XCTUnwrap(host(app, s, "w1"))
+        one.used()
+        pane.keyRepeat.start(usage: 4, timing: .command, while: { true }) {}
+        XCTAssertTrue(pane.keyRepeat.isRepeating)
+        two.used()
+        XCTAssertFalse(pane.keyRepeat.isRepeating)
+        await finish(app)
+    }
+
+    // MARK: One tab, one window
+
+    /// The pane has one host, one stream and one size, whichever windows have its tab selected.
+    func testATabShowsInOneWindow() async throws {
+        let (app, s) = try app()
+        let one = app.front, two = second(app)
+        let a = show(app, one)
+        await wait { self.host(app, s, "w1")?.window === a }
+        let pane = try XCTUnwrap(host(app, s, "w1"))
+        let b = show(app, two)
+        two.select(s, session: "work", window: "w1")
+        XCTAssertTrue(two.holdsTab && !one.holdsTab)
+        XCTAssertTrue(one.current == nil && one.selected != nil)
+        await wait { pane.window === b }
+        XCTAssertTrue(pane.window === b && host(app, s, "w1") === pane, "the same terminal")
+        XCTAssertTrue(pane.windowPanes === two.panes)
+
+        // The other goes on to another tab: the first has it again.
+        two.select(s, session: "work", window: "w2")
+        XCTAssertTrue(one.holdsTab && one.current != nil)
+        await wait { pane.window === a }
+        XCTAssertTrue(pane.window === a && host(app, s, "w1") === pane)
+        await finish(app)
+    }
+
+    func testAReturningWindowTakesNoTabBack() throws {
+        let (app, s) = try app()
+        let one = app.front, two = second(app), list = app.windowList
+        two.select(s, session: "work", window: "w1")
+        one.select(s, session: "work", window: "w1")
+        XCTAssertTrue(one.holdsTab && !two.holdsTab)
+        list.set(one, onScreen: false)
+        XCTAssertTrue(two.holdsTab && !one.holdsTab)
+        list.set(one, onScreen: true)
+        XCTAssertTrue(two.holdsTab && !one.holdsTab, "it is being read there")
+        list.sceneGone(two)
+        XCTAssertTrue(one.holdsTab && app.windows.count == 1)
+    }
+
+    /// A tab that closes sends each window to a tab of its own.
+    func testAClosedTabLeavesEachWindowATabOfItsOwn() throws {
+        let (app, s) = try app()
+        let one = app.front, two = second(app)
+        one.select(s, session: "work", window: "w2")
+        one.select(s, session: "work", window: "w1")
+        two.select(s, session: "work", window: "w1")
+        s.views["work"] = tabs(["w2", "w3", "w4"], revision: 2)
+        let shown = [one, two].compactMap { $0.selection?.windowID }
+        XCTAssertEqual(Set(shown).count, 2, "\(shown)")
+        XCTAssertTrue(one.holdsTab && two.holdsTab)
+
+        // The tab of one of them: the other keeps its own, and is not where the first goes.
+        let kept = two.selection, gone = one.selection?.windowID
+        let left: [String] = ["w2", "w3", "w4"].filter { $0 != gone }
+        s.views["work"] = tabs(left, revision: 3)
+        XCTAssertEqual(two.selection, kept)
+        XCTAssertTrue(one.selection?.windowID != kept?.windowID && one.selection != nil)
+        // And with nothing else left, none.
+        s.views["work"] = tabs([kept!.windowID], revision: 4)
+        XCTAssertNil(one.current)
+        XCTAssertEqual(two.selection, kept)
+    }
+
+    // MARK: Off the screen
+
+    /// For its panes a window that leaves the screen is the app leaving it; the other's go on.
+    func testAWindowOffTheScreenDrawsAndClaimsNothing() async throws {
+        let (app, s) = try app()
+        let one = app.front, two = second(app), list = app.windowList
+        two.select(s, session: "work", window: "w2")
+        let a = show(app, one), b = show(app, two)
+        await wait { self.host(app, s, "w1")?.window === a && self.host(app, s, "w2")?.window === b }
+        let first = try XCTUnwrap(host(app, s, "w1")), other = try XCTUnwrap(host(app, s, "w2"))
+        for h in [first, other] { h.appActiveChanged(true) }
+        one.used()
+        XCTAssertTrue(first.term.isDrawing && other.term.isDrawing)
+        list.set(one, onScreen: false)
+        XCTAssertTrue(app.front === two, "keys go to the one that is left")
+        XCTAssertTrue(first.windowAway && !first.term.isDrawing && !first.isFrontPane && !first.inView)
+        XCTAssertTrue(first.isAway, "no layout claims a size")
+        XCTAssertTrue(!other.windowAway && other.term.isDrawing && !other.isAway)
+        // The app leaves and comes back with the other window only.
+        for name in [UIApplication.didEnterBackgroundNotification, UIApplication.willEnterForegroundNotification,
+                     UIApplication.didBecomeActiveNotification] {
+            NotificationCenter.default.post(name: name, object: UIApplication.shared)
+        }
+        XCTAssertTrue(!first.term.isDrawing && first.isAway && !first.isFrontPane)
+        XCTAssertTrue(other.term.isDrawing && !other.isAway)
+        // Its tab asked for by the app itself wakes nothing and changes no order.
+        app.reconnect.select(nil)
+        one.select(s, session: "work", window: "w3", byUser: false)
+        XCTAssertTrue(app.front === two)
+        XCTAssertTrue(VisiblePanes.onScreen(in: app) == ["bw2"])
+        list.set(one, onScreen: true)
+        await wait { self.host(app, s, "w3")?.term.isDrawing == true }
+        XCTAssertEqual(host(app, s, "w3")?.term.isDrawing, true)
+        XCTAssertEqual(host(app, s, "w3")?.isAway, false)
+        await finish(app)
+    }
+
+    // MARK: App-wide
+
+    func testTheWatchersRunInOneWindow() async throws {
+        let (app, s) = try app()
+        let one = app.front, two = second(app), list = app.windowList
+        two.select(s, session: "work", window: "w2")
+        let before = RenderCount.value(.appWatchers)
+        let a = show(app, one)
+        await wait { self.host(app, s, "w1")?.window === a }
+        let with = RenderCount.value(.appWatchers)
+        XCTAssertGreaterThan(with, before)
+        let b = show(app, two)
+        await wait { self.host(app, s, "w2")?.window === b }
+        XCTAssertEqual(RenderCount.value(.appWatchers), with, "not in the second")
+        list.set(one, onScreen: false)
+        XCTAssertTrue(list.watcher === two)
+        await wait { RenderCount.value(.appWatchers) > with }
+        XCTAssertGreaterThan(RenderCount.value(.appWatchers), with, "in the one that is left")
+        await finish(app)
+    }
+
+    /// A computer is left only when no window has it: its kept panes stay until then.
+    func testAPaneIsKeptWhileAnyWindowHasItsComputer() {
+        let a = UUID(), b = UUID()
+        XCTAssertFalse(ParkPolicy.isStale(server: a, session: "s", selected: [a, b], servers: [a, b], sessions: [:]))
+        XCTAssertTrue(ParkPolicy.isStale(server: a, session: "s", selected: [b], servers: [a, b], sessions: [:]))
+    }
+
+    func testANoticeShowsInTheWindowInUseAndNoOther() throws {
+        let (app, _) = try app()
+        let one = app.front, n = Notice.shared
+        n.show("Copied")
+        let two = second(app)
+        XCTAssertTrue(n.draws(in: nil, of: two) && !n.draws(in: nil, of: one), "one that was up goes on in one of them")
+        n.show("Tab closed.")
+        one.used()
+        XCTAssertTrue(n.draws(in: nil, of: two) && !n.draws(in: nil, of: one), "it stays where it came up")
+        n.show("Tab closed.")
+        XCTAssertTrue(n.draws(in: nil, of: one) && !n.draws(in: nil, of: two))
+        app.windowList.set(one, onScreen: false)
+        XCTAssertTrue(n.draws(in: nil, of: two), "its window left the screen")
+        n.show("Deploy asks: Branch", in: two)
+        app.windowList.sceneGone(two)
+        XCTAssertTrue(n.window == nil && n.draws(in: nil, of: one))
+    }
+
+    /// Only the window in use takes what programs said, and shows it.
+    func testAToastComesUpInTheWindowInUse() async throws {
+        let (app, s) = try app()
+        let one = app.front, two = second(app)
+        two.select(s, session: "work", window: "w2")
+        let a = show(app, one), b = show(app, two)
+        await wait { one.panes != nil && two.panes != nil }
+        XCTAssertTrue(Hosted.setAccessibility(on: true))
+        defer { _ = Hosted.setAccessibility(on: false) }
+        one.used()
+        app.notifier.post(AgentAlert(serverID: s.id, sessionID: "work", windowID: "w4", blockID: "bw4", title: "Claude has a question",
+                                      body: "", date: Date()))
+        func says(_ w: UIWindow) -> Bool {
+            Hosted.accessibilityElements(in: w).contains { $0.accessibilityLabel?.contains("Claude has a question") == true }
+        }
+        await wait { says(a) }
+        XCTAssertTrue(says(a) && !says(b))
+        await finish(app)
+    }
+
+    // MARK: From outside
+
+    func testATabAskedForOpensWhereItIsElseWhereTheSystemSaysElseInTheOneInUse() throws {
+        let (app, s) = try app()
+        let one = app.front, two = second(app), list = app.windowList
+        two.select(s, session: "work", window: "w2")
+        let w1 = TabKey(server: s.id, window: "w1"), w3 = TabKey(server: s.id, window: "w3")
+        XCTAssertTrue(list.window(for: w1) === one, "it shows there")
+        XCTAssertTrue(list.window(for: w3) === two, "in use")
+        XCTAssertTrue(list.window(for: w3, asked: one) === one, "the system's choice")
+        XCTAssertTrue(list.window(for: w1, asked: two) === one)
+        list.set(one, onScreen: false)
+        XCTAssertTrue(list.window(for: w1) === two, "no window is brought to the front")
+        XCTAssertTrue(list.window(for: w1, asked: one) === one, "the system brings that one")
+        XCTAssertEqual(app.windows.count, 2)
+    }
+
+    func testANotificationOpensInExactlyOneWindow() async throws {
+        let (app, s) = try app()
+        let one = app.front, two = second(app)
+        two.select(s, session: "work", window: "w2")
+        XCTAssertTrue(app.window(holding: "bw1", tab: nil, on: s) === one)
+        XCTAssertTrue(app.window(holding: "bw3", tab: nil, on: s, asked: app.windowList.window(scene: "scene-2")) === two)
+        let link = URL(string: "rexduo://agents")!
+        app.openLink(link, in: one)
+        XCTAssertFalse(one.agentsShown && two.agentsShown)
+        XCTAssertEqual(app.windows.count, 2)
+    }
+
+    // MARK: Coming back
+
+    func testALaterWindowShowsItsOwnTabElseOneNobodyShows() throws {
+        let (app, s) = try app()
+        for t in ["w4", "w2", "w1"] { app.front.select(s, session: "work", window: t) }
+        func sel(_ t: String) -> Selection { Selection(serverID: s.id, sessionID: "work", windowID: t) }
+        func pick(_ last: Selection?) -> LaunchTab.Pick {
+            let w = WindowModel(app: app, later: true)
+            w.ownTab = last
+            return app.launchTab(for: w).leftover(recent: app.recentTabs)
+        }
+        XCTAssertEqual(pick(sel("w3")), .show(sel("w3")))
+        XCTAssertEqual(pick(sel("w1")), .show(sel("w2")), "the first window shows its own")
+        XCTAssertEqual(pick(nil), .show(sel("w2")))
+        s.views["work"] = tabs(["w1"], revision: 2)
+        XCTAssertEqual(pick(sel("w3")), .none, "nothing is left: it stays empty")
+    }
+
+    func testAWindowsTabIsKeptByItsScene() throws {
+        let (app, s) = try app()
+        let two = second(app)
+        two.select(s, session: "work", window: "w3")
+        XCTAssertEqual(app.prefs.windowTabs["scene-2"]?.windowID, "w3")
+        XCTAssertNil(app.prefs.windowTabs["scene-1"])
+    }
+
+    /// Twenty in a row leave what one does.
+    func testWindowsThatCloseLeaveNothing() async throws {
+        let (app, s) = try app()
+        let one = app.front, a = show(app, one)
+        await wait { self.host(app, s, "w1")?.window === a }
+        struct Weak { weak var window: WindowModel?; weak var panes: WindowPanes? }
+        var made: [Weak] = []
+        var streams = Set<ObjectIdentifier>()
+        for i in 0..<20 {
+            let two = second(app, "scene-\(i + 2)")
+            two.select(s, session: "work", window: "w2")
+            let b = show(app, two)
+            await wait { self.host(app, s, "w2")?.window === b }
+            if let h = host(app, s, "w2") { streams.insert(ObjectIdentifier(h.stream)) }
+            made.append(Weak(window: two, panes: two.panes))
+            screens.removeAll { $0 === b }
+            remove(b)
+            app.windowList.sceneGone(two)
+            XCTAssertTrue(app.front === one && app.windows.count == 1)
+        }
+        await wait { made.count { $0.window != nil || $0.panes != nil } <= 1 }
+        XCTAssertLessThanOrEqual(made.count { $0.window != nil || $0.panes != nil }, 1)
+        XCTAssertEqual(streams.count, 1, "one terminal, handed on")
+        await wait { GhosttyRenderThread.shared.paneCount <= self.panesBefore + 2 }
+        XCTAssertLessThanOrEqual(GhosttyRenderThread.shared.paneCount, panesBefore + 2)
+        XCTAssertEqual(one.selection?.windowID, "w1")
+        await finish(app)
+    }
+}

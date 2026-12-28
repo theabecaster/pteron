@@ -592,7 +592,7 @@ final class PortActions {
     /// Puts the row's pane on screen: its tab, with the pane shown when only one fits.
     @discardableResult
     func showPane(_ server: ServerConnection, _ row: PortRow) -> Bool {
-        guard let model, model.front.openPane(server, session: row.sessionID, window: nil, block: row.blockID) else {
+        guard let model, model.window(holding: row.blockID, tab: nil, on: server).openPane(server, session: row.sessionID, window: nil, block: row.blockID) else {
             parts.notify(Messages.paneClosed, nil)
             return false
         }

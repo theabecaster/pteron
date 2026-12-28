@@ -23,6 +23,8 @@ final class WindowPanes {
         host.windowPanes?.drop(host, key: key)
         host.windowPanes = self
         hosts.add(host)
+        host.setWindowAway(away)
+        host.setOtherWindowInUse(otherInUse)
         host.setCovered(covered)
         host.setUnderDrawer(false, restore: false)
         if host.barHidesKeyboard { hideKeyboard.set(key, shown: true) }
@@ -33,6 +35,25 @@ final class WindowPanes {
         hosts.remove(host)
         host.windowPanes = nil
         hideKeyboard.set(key, shown: false)
+    }
+
+    /// The window whose panes these are.
+    @ObservationIgnored weak var appWindow: WindowModel?
+    /// The window left the screen while another of the app's stayed: its panes draw and claim nothing.
+    @ObservationIgnored private(set) var away = false
+    /// Another of the app's windows is the one in use (`AppWindows.front`).
+    @ObservationIgnored private(set) var otherInUse = false
+
+    func setAway(_ on: Bool) {
+        guard on != away else { return }
+        away = on
+        for host in hosts.allObjects { host.setWindowAway(on) }
+    }
+
+    func setOtherInUse(_ on: Bool) {
+        guard on != otherInUse else { return }
+        otherInUse = on
+        for host in hosts.allObjects { host.setOtherWindowInUse(on) }
     }
 
     /// The agent board covers every pane (`TerminalHost.setCovered`), the ones made later too.

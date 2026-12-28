@@ -62,6 +62,11 @@ final class Questions {
         for c in centers { await c.letHeldGo(s) }
     }
 
+    /// A window closed: what it was asked goes unanswered, as when its palette is closed.
+    func windowClosed(_ w: WindowModel) {
+        for c in centers where c.belongs(to: w) { c.windowClosed() }
+    }
+
     func enteredBackground() {
         for c in centers { c.enteredBackground() }
     }

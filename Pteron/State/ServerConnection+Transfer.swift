@@ -134,18 +134,19 @@ extension ServerConnection {
     /// server's own.
     func held(_ next: [String: SessionView], server: Set<String>) -> [String: SessionView] {
         var out = transfers.isEmpty ? next : TabTransfer.reconcile(next, Array(transfers.values))
-        if leaving == nil { beginLeaving(old: views, new: out) }
-        guard let h = leaving else { return out }
-        switch h.apply(&out, server: server) {
-        case .held:
-            break
-        case .moved:
-            // Followed from this change of views (`noteTabMoves`): the panes open through the
-            // new session there.
-            leaving = nil
-        case .over:
-            leaving = nil
-            if arrivals[h.window.id] == nil { tabMoving?(self, .failed(blocks: h.window.allBlocks.map(\.id))) }
+        beginLeaving(old: views, new: out)
+        for (wid, h) in leaving {
+            switch h.apply(&out, server: server) {
+            case .held:
+                break
+            case .moved:
+                // Followed from this change of views (`noteTabMoves`): the panes open through the
+                // new session there.
+                leaving[wid] = nil
+            case .over:
+                leaving[wid] = nil
+                if arrivals[wid] == nil { tabMoving?(self, .failed(blocks: h.window.allBlocks.map(\.id))) }
+            }
         }
         return out
     }
@@ -153,31 +154,33 @@ extension ServerConnection {
     /// Holds the tab on screen when this change takes it out of every view, where the server
     /// moves tabs. Its panes wait for the move as this iPhone's own move's do.
     private func beginLeaving(old: [String: SessionView], new: [String: SessionView]) {
-        guard capabilities.paneSupport.has(.transferTab), let shown = shownTab?(), transfers[shown.window] == nil,
-              var h = LeavingTab.begins(shown: shown, old: old, new: new) else { return }
-        nextOrderToken += 1
-        h.token = nextOrderToken
-        leaving = h
-        tabMoving?(self, .began(blocks: h.window.allBlocks.map(\.id)))
-        waitForLeaving(h.token, LeavingTab.wait)
+        guard capabilities.paneSupport.has(.transferTab) else { return }
+        for shown in shownTabs?() ?? [] where leaving[shown.window] == nil && transfers[shown.window] == nil {
+            guard var h = LeavingTab.begins(shown: shown, old: old, new: new) else { continue }
+            nextOrderToken += 1
+            h.token = nextOrderToken
+            leaving[shown.window] = h
+            tabMoving?(self, .began(blocks: h.window.allBlocks.map(\.id)))
+            waitForLeaving(shown.window, h.token, LeavingTab.wait)
+        }
     }
 
-    private func waitForLeaving(_ token: Int, _ seconds: TimeInterval) {
+    private func waitForLeaving(_ wid: String, _ token: Int, _ seconds: TimeInterval) {
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(max(seconds, 0.01) * 1_000_000_000))
-            self?.leavingWaitOver(token)
+            self?.leavingWaitOver(wid, token)
         }
     }
 
     /// The wait is over and no view showed the tab elsewhere: unless a `window_created` named it
     /// in another session and its view may still come, it closes, and the app moves off it as
     /// for any closed tab (`CloseNext`) in this same turn.
-    private func leavingWaitOver(_ token: Int) {
-        guard let h = leaving, h.token == token else { return }
-        if let a = arrivals[h.window.id], a.until > Date() {
-            return waitForLeaving(token, a.until.timeIntervalSinceNow)
+    private func leavingWaitOver(_ wid: String, _ token: Int) {
+        guard let h = leaving[wid], h.token == token else { return }
+        if let a = arrivals[wid], a.until > Date() {
+            return waitForLeaving(wid, token, a.until.timeIntervalSinceNow)
         }
-        leaving = nil
+        leaving[wid] = nil
         arrivals[h.window.id] = nil
         var next = views
         h.release(&next)
@@ -202,17 +205,15 @@ extension ServerConnection {
             guard let self, self.arrivals[wid]?.token == token else { return }
             self.arrivals[wid] = nil
             // The tab on screen ends with its own hold, which waits for this one.
-            if self.leaving?.window.id != wid { self.tabMoving?(self, .failed(blocks: blocks)) }
+            if self.leaving[wid] == nil { self.tabMoving?(self, .failed(blocks: blocks)) }
         }
     }
 
     /// A new connection: its views say where each tab is, and a move they show reaches the
     /// panes from there (`noteTabMoves`). The kept tab stays in the views until they come.
     func dropArrivals() {
-        if let h = leaving {
-            leaving = nil
-            tabMoving?(self, .failed(blocks: h.window.allBlocks.map(\.id)))
-        }
+        for h in leaving.values { tabMoving?(self, .failed(blocks: h.window.allBlocks.map(\.id))) }
+        leaving = [:]
         for a in arrivals.values { tabMoving?(self, .failed(blocks: a.blocks)) }
         arrivals = [:]
     }
