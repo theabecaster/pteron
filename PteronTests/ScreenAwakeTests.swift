@@ -114,7 +114,7 @@ struct ScreenAwakeTests {
 
         /// Until the `n`-th sleep has begun.
         func began(_ n: Int) async {
-            for _ in 0..<1000 where asked.count < n { await Task.yield() }
+            await eventually { asked.count >= n }
         }
 
         /// Ends every sleep and lets what waited for them run.
@@ -230,7 +230,7 @@ struct ScreenAwakeTests {
     @Test func aPaneWhoseProgramExitedDoesNotCount() async throws {
         let (m, s) = try await fixture()
         s.handleBlockEvent(sessionID: "s1", ["block_id": "b2", "name": "child_exited", "payload": ["exit_code": 0] as JSONObject])
-        for _ in 0..<100 where AwakeWatcher.working(m.front) { try await Task.sleep(for: .milliseconds(20)) }
+        await eventually { !AwakeWatcher.working(m.front) }
         #expect(s.agentKeys.first { $0.blockID == "b2" }?.state == "working", "its record still says so")
         #expect(!AwakeWatcher.working(m.front))
     }

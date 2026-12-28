@@ -180,6 +180,8 @@ cargo test --manifest-path Relay/Cargo.toml       # helper: push policy, payload
   window is laid out as the Duo's open screen when wide and as its folded screen when narrow;
   check a small window too (window controls, docs/duo-layout.md, iPad).
 - Run app tests serially, never with parallel-testing flags: parallel workers give false failures.
+- A test waits for something that must happen with `eventually` (`PteronTests/Eventually.swift`), never
+  with a loop or a limit of its own.
 - After a change to the feed path, the renderer or the host's main-thread work, run
   `scripts/bench/run.sh <sim-id>` (about 5 minutes, no server). It fails when a number passes its
   budget (docs/ghostty-engine.md, Measurements).
@@ -191,9 +193,12 @@ cargo test --manifest-path Relay/Cargo.toml       # helper: push policy, payload
 - Releases (device installs, TestFlight, Beacon's packaging): [docs/release.md](docs/release.md).
   Every push to `dev` that passes CI goes to TestFlight and its testers by itself, so push only
   what is ready for them and update `docs/whats-new.txt` with it.
-- CI (`.github/workflows/ci.yml`) runs the app tests (job `build`), the package tests
-  (`packages`) and the watch app's (`watch`) on GitHub's `xcode-27` runners, the brand check and `cargo test` on Linux (job `helper`), and `cargo test` and
-  install.ps1's test on Windows (job `helper-windows`), for pushes to main and dev and pull requests.
+- CI (`.github/workflows/ci.yml`) runs the app tests in three parts side by side (`app-tests`; `build`
+  passes when all of them did), the package tests (`packages`) and the watch app's
+  (`watch`) on GitHub's `xcode-27` runners, the brand check and `cargo test` on Linux (job `helper`),
+  and `cargo test` and install.ps1's test on Windows (job `helper-windows`), for pushes to main and
+  dev and pull requests. `scripts/test-parts.mjs` splits the app tests from xcodebuild's own list, so
+  a new test class needs nothing there.
   Fork pull requests run only after the owner approves them. The owner and their agents may merge
   straight to dev (admin bypass) after building and testing locally; don't wait on CI.
 - Branches: work starts from `dev` and merges into it (docs/release.md, Branches). `main` holds

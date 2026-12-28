@@ -230,9 +230,7 @@ struct DraftStoreTests {
         #expect(said == [Messages.draftsNotSaved])
         // By itself, with no other change and no flush.
         try FileManager.default.removeItem(at: folder)
-        for _ in 0..<200 where !FileManager.default.fileExists(atPath: folder.appendingPathComponent("drafts.json").path) {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await eventually { FileManager.default.fileExists(atPath: folder.appendingPathComponent("drafts.json").path) }
         #expect(try onDisk().contains("kept"))
         #expect(said.count == 1)
     }
@@ -248,9 +246,7 @@ struct DraftStoreTests {
         await app.flush()
         try FileManager.default.removeItem(at: folder)
         app.load()
-        for _ in 0..<200 where !FileManager.default.fileExists(atPath: folder.appendingPathComponent("drafts.json").path) {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await eventually { FileManager.default.fileExists(atPath: folder.appendingPathComponent("drafts.json").path) }
         #expect(try onDisk().contains("kept"))
     }
 

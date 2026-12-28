@@ -25,17 +25,6 @@ final class PaneFilesTests: XCTestCase {
         return .result(["creators": [creator]])
     }
 
-    /// Waits until `condition` holds, checking it every 10 ms up to `seconds` worth of checks. The
-    /// limit counts checks, not the clock: a run the system stalls for a while waits longer
-    /// instead of giving up before the work it waits for had a chance to run.
-    private func eventually(seconds: Double = 3, _ condition: () -> Bool) async -> Bool {
-        for _ in 0..<Int(seconds * 100) {
-            if condition() { return true }
-            try? await Task.sleep(nanoseconds: 10_000_000)
-        }
-        return condition()
-    }
-
     /// A connected rig with session 1 in view, and the files of its first pane. It waits for the
     /// first sync and the creator list itself (`Rig.settle` goes on after five seconds on the
     /// clock, finished or not), so a test starts from a pane whose server is known.
@@ -46,7 +35,7 @@ final class PaneFilesTests: XCTestCase {
         await rig.connect()
         await rig.server.attach("session:1")
         let server = rig.server
-        let ready = await eventually(seconds: 10) {
+        let ready = await eventually {
             server.phase == .online && server.synced && server.creatorsTask == nil && server.capabilities.creators != .unknown
                 && server.blockInfo(session: "session:1", block: "block:1a") != nil
         }
@@ -420,7 +409,7 @@ final class PaneFilesTests: XCTestCase {
         rig.fake.reply("block_creator.list", Self.creators(["write", "upload_begin", "download_begin"]))
         rig.setInstance("instance-2")
         rig.fake.dropAll()
-        let gone = await eventually(seconds: 8) { files.support.listDir == false }
+        let gone = await eventually { files.support.listDir == false }
         XCTAssertTrue(gone)
         XCTAssertEqual(files.support.upload, true, "uploads keep their answer")
         XCTAssertGreaterThan(told, 0)
@@ -429,7 +418,7 @@ final class PaneFilesTests: XCTestCase {
         rig.fake.reply("block_creator.list", Self.creators(["write", "upload_begin", "download_begin", "list_dir"]))
         rig.setInstance("instance-3")
         rig.fake.dropAll()
-        let back = await eventually(seconds: 8) { files.support.listDir == true }
+        let back = await eventually { files.support.listDir == true }
         XCTAssertTrue(back)
     }
 
@@ -686,20 +675,8 @@ final class BrowserKeyboardTests: XCTestCase {
         // And their engines, which a sheet that just went can hold a moment longer: a test that
         // counts live terminals must not see one of these go.
         let before = terminalsBefore
-        let freed = try await eventually(30) { GhosttyCore.liveTerminals.load(ordering: .relaxed) <= before }
+        let freed = try await eventually(after: trace.giveBack) { GhosttyCore.liveTerminals.load(ordering: .relaxed) <= before }
         XCTAssertTrue(freed, "LEAKCHECK \(name): \(GhosttyCore.liveTerminals.load(ordering: .relaxed) - before) terminals left")
-    }
-
-    /// Waits until `condition` holds. The 10 s only guard a hang: the keyboard and a sheet take
-    /// seconds to come and go on a busy machine.
-    private func eventually(_ seconds: Double = 10, _ condition: () -> Bool) async throws -> Bool {
-        let end = Date().addingTimeInterval(seconds)
-        while Date() < end {
-            try await trace.giveBack()
-            if condition() { return true }
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
-        return condition()
     }
 
     private func makeHost() -> (TerminalHost, PaneFiles) {
@@ -731,16 +708,15 @@ final class BrowserKeyboardTests: XCTestCase {
     /// Opens the browser, lets the sheet settle, closes it as Done does, and waits until it is gone.
     private func openAndClose(_ files: PaneFiles, _ mode: BrowserModel.Mode = .browse, insert: String? = nil) async throws {
         XCTAssertTrue(files.browse(mode))
-        // Up once its presentation has finished, which a busy machine takes seconds over. The
-        // waits only guard a hang.
-        let up = try await eventually(15) {
+        // Up once its presentation has finished.
+        let up = try await eventually(after: trace.giveBack) {
             guard let sheet = self.window.rootViewController?.presentedViewController, files.browserModel != nil else { return false }
             return !sheet.isBeingPresented && sheet.transitionCoordinator == nil
         }
         XCTAssertTrue(up)
         try? await Task.sleep(nanoseconds: 300_000_000)
         if let insert { files.browserModel?.onInsert(insert) } else { files.browserModel?.onClose() }
-        let gone = try await eventually(20) { files.browser == nil && self.window.rootViewController?.presentedViewController == nil }
+        let gone = try await eventually(after: trace.giveBack) { files.browser == nil && self.window.rootViewController?.presentedViewController == nil }
         XCTAssertTrue(gone, "the sheet went")
         try? await Task.sleep(nanoseconds: 300_000_000)
     }
@@ -752,7 +728,7 @@ final class BrowserKeyboardTests: XCTestCase {
         try XCTSkipUnless(host.term.isFirstResponder, "the test host gave no first responder")
         XCTAssertEqual(KeyboardRecord.capture(host), .shown)
         try await openAndClose(files)
-        let back = try await eventually { KeyboardRecord.capture(host) == .shown }
+        let back = try await eventually(after: trace.giveBack) { KeyboardRecord.capture(host) == .shown }
         XCTAssertTrue(back, "\(KeyboardRecord.capture(host))")
     }
 
@@ -764,7 +740,7 @@ final class BrowserKeyboardTests: XCTestCase {
         host.setKeyboardQuiet(true)
         XCTAssertEqual(KeyboardRecord.capture(host), .quiet)
         try await openAndClose(files)
-        let back = try await eventually { KeyboardRecord.capture(host) == .quiet }
+        let back = try await eventually(after: trace.giveBack) { KeyboardRecord.capture(host) == .quiet }
         XCTAssertTrue(back, "\(KeyboardRecord.capture(host))")
     }
 
@@ -783,12 +759,12 @@ final class BrowserKeyboardTests: XCTestCase {
         host.focusKeyboard()
         try XCTSkipUnless(host.term.isFirstResponder, "the test host gave no first responder")
         host.openFind(text: "", focus: true)
-        let held = try await eventually { host.findFieldHoldingKeyboard != nil }
+        let held = try await eventually(after: trace.giveBack) { host.findFieldHoldingKeyboard != nil }
         try XCTSkipUnless(held, "the find field took no keyboard here")
         let before = KeyboardRecord.capture(host)
         guard case .ownFindField = before else { return XCTFail("\(before)") }
         try await openAndClose(files)
-        let back = try await eventually { KeyboardRecord.capture(host) == before }
+        let back = try await eventually(after: trace.giveBack) { KeyboardRecord.capture(host) == before }
         XCTAssertTrue(back, "\(KeyboardRecord.capture(host)) for \(before)")
         XCTAssertTrue(host.findOpen)
         host.closeFind()
@@ -809,7 +785,7 @@ final class BrowserKeyboardTests: XCTestCase {
         let record = KeyboardRecord.capture(host)
         host.coverChanged(covered: true)
         host.coverChanged(covered: false)
-        let back = try await eventually { host.term.isFirstResponder }
+        let back = try await eventually(after: trace.giveBack) { host.term.isFirstResponder }
         XCTAssertTrue(back)
         // What the system takes and the wait gives back comes after.
         XCTAssertEqual(moves.prefix(2), [false, true], "given up once, taken back once")
@@ -852,7 +828,7 @@ final class BrowserKeyboardTests: XCTestCase {
         files.insertText = { written.append($0) }
         host.focusKeyboard()
         try await openAndClose(files, .insert, insert: "/srv/data/my file.txt")
-        let done = try await eventually { !written.isEmpty }
+        let done = try await eventually(after: trace.giveBack) { !written.isEmpty }
         XCTAssertTrue(done)
         XCTAssertEqual(written, ["/srv/data/my\\ file.txt "])
     }

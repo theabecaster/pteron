@@ -30,7 +30,7 @@ final class FloatsServerTests: XCTestCase {
 
         let done = Task { await rig.server.minimizeFloats("session:1", ["layer:a", "layer:b", "layer:c"]) }
         // All three are out before the first answer comes back.
-        let together = await eventually(seconds: 0.3) { rig.fake.count(Self.method) == 3 }
+        let together = await within(0.3) { rig.fake.count(Self.method) == 3 }
         XCTAssertTrue(together)
         await done.value
         let calls = rig.fake.calls(Self.method)
@@ -96,14 +96,4 @@ final class FloatsServerTests: XCTestCase {
         XCTAssertFalse(s.has(.raise) || s.has(.minimize) || s.has(.restore))
         XCTAssertNil(AppAction.resolve("pane.minimize_all_floating", nil, panes: s))
     }
-}
-
-@MainActor
-private func eventually(seconds: Double = 5, _ condition: () -> Bool) async -> Bool {
-    let end = Date().addingTimeInterval(seconds)
-    while Date() < end {
-        if condition() { return true }
-        try? await Task.sleep(for: .milliseconds(10))
-    }
-    return condition()
 }

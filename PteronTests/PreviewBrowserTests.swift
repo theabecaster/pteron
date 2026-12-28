@@ -301,34 +301,6 @@ final class PreviewBrowserTests: XCTestCase {
         window = nil
     }
 
-    @MainActor
-    private final class Wait {
-        var over = false
-    }
-
-    /// Waits for `check` to hold, asked again each time the browser says something changed
-    /// (`onChange`): no clock decides. `limit` is only the net under a browser that never says.
-    private func until(_ b: PreviewBrowser, limit: Double = 120, _ check: @escaping @MainActor () -> Bool) async -> Bool {
-        if check() { return true }
-        let wait = Wait()
-        return await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
-            let net = Task { @MainActor [weak b] in
-                try? await Task.sleep(for: .seconds(limit))
-                guard !wait.over else { return }
-                wait.over = true
-                b?.onChange = nil
-                done.resume(returning: check())
-            }
-            b.onChange = { [weak b] in
-                guard !wait.over, check() else { return }
-                wait.over = true
-                net.cancel()
-                b?.onChange = nil
-                done.resume(returning: true)
-            }
-        }
-    }
-
     /// One turn of the main queue.
     private func turn() async {
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in DispatchQueue.main.async { done.resume() } }
@@ -345,7 +317,7 @@ final class PreviewBrowserTests: XCTestCase {
 
     func testThePageShowsItsTitleOverTheComputersAddress() async throws {
         let b = try await open()
-        let titled = await until(b) { b.shownTitle == "Fixture page" }
+        let titled = await eventually { b.shownTitle == "Fixture page" }
         XCTAssertTrue(titled)
         XCTAssertEqual(b.shownHost, "localhost:3000", "never the phone's own port \(port)")
         XCTAssertNil(b.shownError)
@@ -359,7 +331,7 @@ final class PreviewBrowserTests: XCTestCase {
     /// A page that asks for the camera or the microphone is refused, with no question to the person.
     func testAPageGetsNoCameraOrMicrophone() async throws {
         let b = try await open()
-        _ = await until(b) { b.shownTitle == "Fixture page" }
+        await wait("the page") { b.shownTitle == "Fixture page" }
         let web = try XCTUnwrap(b.webView)
         for ask in ["{video: true}", "{audio: true}"] {
             let answer = try await web.callAsyncJavaScript("""
@@ -379,7 +351,7 @@ final class PreviewBrowserTests: XCTestCase {
         let released = expectation(description: "the browser is released")
         do {
             let b = try await open()
-            _ = await until(b) { b.shownTitle == "Fixture page" }
+            await wait("the page") { b.shownTitle == "Fixture page" }
             browser = b
             web = b.webView
             XCTAssertNotNil(web, "one web view while the page is up")
@@ -417,7 +389,7 @@ final class PreviewBrowserTests: XCTestCase {
         let released = expectation(description: "the browser is released")
         do {
             let b = try await open(markup: .init(offered: { true }, send: { _, _, _ in }))
-            _ = await until(b) { b.shownTitle == "Fixture page" && b.barButtons.count == 3 }
+            await wait("the page") { b.shownTitle == "Fixture page" && b.barButtons.count == 3 }
             browser = b
             // A picture of the page is up when the browser closes: it goes too.
             b.markUp()
@@ -452,10 +424,7 @@ final class PreviewBrowserTests: XCTestCase {
             web != nil || content != nil || configuration != nil || shown != nil || done != nil || more != nil || menu != nil
                 || title != nil || screen != nil || !buttons.allObjects.isEmpty
         }
-        let giveUp = ContinuousClock.now + .seconds(20)
-        for _ in 0..<200 where left() && ContinuousClock.now < giveUp {
-            try? await Task.sleep(for: .milliseconds(50))
-        }
+        await eventually { !left() }
         XCTAssertNil(browser, "the browser")
         XCTAssertNil(shown, "the controller that was presented")
         XCTAssertNil(web, "the web view")
@@ -473,12 +442,8 @@ final class PreviewBrowserTests: XCTestCase {
     /// What VoiceOver and the large content viewer get from the three buttons under the page.
     /// The drawing screen over the browser, once it is up.
     private func drawing(on b: PreviewBrowser) async -> PageMarkup? {
-        let giveUp = ContinuousClock.now + .seconds(30)
-        while ContinuousClock.now < giveUp {
-            if let screen = b.presentedViewController as? PageMarkup, !screen.isBeingPresented { return screen }
-            try? await Task.sleep(for: .milliseconds(50))
-        }
-        return nil
+        await eventually { b.presentedViewController is PageMarkup && b.presentedViewController?.isBeingPresented == false }
+        return b.presentedViewController as? PageMarkup
     }
 
     func testMarkUpPageHandsOverThePictureWithTheComputersAddress() async throws {
@@ -488,7 +453,7 @@ final class PreviewBrowserTests: XCTestCase {
         }
         let seen = Seen()
         let b = try await open("/", markup: .init(offered: { seen.agents }, send: { page, _, _ in seen.sent.append(page) }))
-        _ = await until(b) { b.shownTitle == "Fixture page" && b.topButtons.last?.menu != nil }
+        await wait("the page") { b.shownTitle == "Fixture page" && b.topButtons.last?.menu != nil }
         XCTAssertFalse(b.offersMarkup, "no agent runs there")
         b.markUp()
         XCTAssertNil(b.presentedViewController)
@@ -499,7 +464,7 @@ final class PreviewBrowserTests: XCTestCase {
         let screen = try XCTUnwrap(up)
         XCTAssertEqual(screen.canvas.bounds.size, try XCTUnwrap(b.webView?.bounds.size), "what is on screen, no more")
         screen.makePicture()
-        for _ in 0..<200 where seen.sent.isEmpty { try? await Task.sleep(for: .milliseconds(50)) }
+        await eventually { !seen.sent.isEmpty }
         XCTAssertEqual(seen.sent.map(\.address), ["http://localhost:3000/"])
         XCTAssertNotNil(seen.sent.first.flatMap { UIImage(data: $0.png) })
         b.close()
@@ -510,12 +475,20 @@ final class PreviewBrowserTests: XCTestCase {
         @MainActor final class Seen { var sent: [MarkedPage] = [] }
         let seen = Seen()
         let b = try await open("/marks", markup: .init(offered: { true }, send: { page, _, _ in seen.sent.append(page) }))
-        let titled = await until(b) { b.shownTitle == "Marks" }
+        let titled = await eventually { b.shownTitle == "Marks" }
         XCTAssertTrue(titled)
         let web = try XCTUnwrap(b.webView), scroll = web.scrollView
-        try await Task.sleep(for: .seconds(1))
-        scroll.setZoomScale(2, animated: false)
-        scroll.setContentOffset(CGPoint(x: 40, y: 400), animated: false)
+        // Set up once the page itself knows its zoom: an update WebKit had on its way from before
+        // puts the view back to 1.
+        var known = 0.0
+        let zoomed = try await eventually(after: {
+            if abs(scroll.zoomScale - 2) > 0.01 || abs(scroll.contentOffset.y - 400) > 1 {
+                scroll.setZoomScale(2, animated: false)
+                scroll.setContentOffset(CGPoint(x: 40, y: 400), animated: false)
+            }
+            known = try await web.evaluateJavaScript("visualViewport.scale") as? Double ?? 0
+        }) { abs(known - 2) < 0.01 && abs(scroll.zoomScale - 2) < 0.01 && abs(scroll.contentOffset.y - 400) < 1 }
+        XCTAssertTrue(zoomed, "the page knows \(known)")
         try await Task.sleep(for: .seconds(2))
         let zoom = scroll.zoomScale, at = scroll.contentOffset, size = web.bounds.size
         XCTAssertEqual(zoom, 2, accuracy: 0.01)
@@ -529,7 +502,7 @@ final class PreviewBrowserTests: XCTestCase {
         XCTAssertTrue(rows.allSatisfy { $0.y > 0 && $0.y < size.height } && edge > 60 && edge < size.width - 10)
         screen.canvas.drawing = PKDrawing(strokes: [PageMarkupTests.line(CGPoint(x: 20, y: rows[2].y), CGPoint(x: edge - 40, y: rows[2].y))])
         screen.makePicture()
-        for _ in 0..<200 where seen.sent.isEmpty { try? await Task.sleep(for: .milliseconds(50)) }
+        await eventually { !seen.sent.isEmpty }
         let sent = try XCTUnwrap(seen.sent.first)
         let scale = CGFloat(try XCTUnwrap(UIImage(data: sent.png)?.cgImage?.width)) / size.width
         func colour(_ x: CGFloat, _ y: CGFloat) throws -> [Int] {
@@ -551,17 +524,13 @@ final class PreviewBrowserTests: XCTestCase {
     func testAPictureTakenAcrossAChangeOfPageIsNotUsed() async throws {
         let b = try await open("/", markup: .init(offered: { true }, send: { _, _, _ in }))
         XCTAssertFalse(b.offersMarkup, "no page yet")
-        _ = await until(b) { b.shownTitle == "Fixture page" }
+        await wait("the page") { b.shownTitle == "Fixture page" }
         let web = try XCTUnwrap(b.webView)
         var hand: (@MainActor (UIImage?) -> Void)?
         b.takePicture = { _, _, done in hand = done }
         let picture = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 40)).image { _ in }
         func settled(from change: Int) async -> Bool {
-            for _ in 0..<400 {
-                if b.pageChanges > change, b.offersMarkup, !web.isLoading { return true }
-                try? await Task.sleep(for: .milliseconds(50))
-            }
-            return false
+            await eventually { b.pageChanges > change && b.offersMarkup && !web.isLoading }
         }
         let changes: [(String, () -> Void)] = [
             ("reload", { web.reload() }),
@@ -604,7 +573,7 @@ final class PreviewBrowserTests: XCTestCase {
         let dead = try await other.start()
         try await other.stop()
         let b = try await open(port: dead, markup: .init(offered: { true }, send: { _, _, _ in }))
-        let failed = await until(b) { b.shownError != nil }
+        let failed = await eventually { b.shownError != nil }
         XCTAssertTrue(failed)
         XCTAssertFalse(b.offersMarkup)
         b.close()
@@ -612,7 +581,7 @@ final class PreviewBrowserTests: XCTestCase {
 
     func testTheButtonsUnderThePageSayWhatTheyAre() async throws {
         let b = try await open()
-        let up = await until(b) { b.shownTitle == "Fixture page" && b.barButtons.count == 3 }
+        let up = await eventually { b.shownTitle == "Fixture page" && b.barButtons.count == 3 }
         XCTAssertTrue(up)
         let buttons = b.barButtons
         XCTAssertEqual(buttons.map(\.accessibilityLabel), ["Back", "Forward", "Reload"])
@@ -638,7 +607,7 @@ final class PreviewBrowserTests: XCTestCase {
     /// which order, and the menu's actions.
     func testTheBarOverThePageSaysWhatItIs() async throws {
         let b = try await open()
-        let up = await until(b) { b.shownTitle == "Fixture page" && b.topButtons.count == 2 }
+        let up = await eventually { b.shownTitle == "Fixture page" && b.topButtons.count == 2 }
         XCTAssertTrue(up)
         let done = try XCTUnwrap(b.topButtons.first), more = try XCTUnwrap(b.topButtons.last)
         XCTAssertEqual(b.topButtons.map(\.accessibilityLabel), ["Done", "More"])
@@ -666,7 +635,7 @@ final class PreviewBrowserTests: XCTestCase {
         let dead = try await other.start()
         try await other.stop()
         let b = try await open(port: dead)
-        let failed = await until(b) { b.shownError != nil }
+        let failed = await eventually { b.shownError != nil }
         XCTAssertTrue(failed)
         XCTAssertEqual(b.shownError, "Couldn't load localhost:3000")
         XCTAssertEqual(b.shownHost, "localhost:3000")
@@ -680,12 +649,12 @@ final class PreviewBrowserTests: XCTestCase {
 
     func testAFailedNavigationIsTitledByTheAddressNotByThePageBefore() async throws {
         let b = try await open()
-        let titled = await until(b) { b.shownTitle == "Fixture page" }
+        let titled = await eventually { b.shownTitle == "Fixture page" }
         XCTAssertTrue(titled)
         // The server goes, and the page is loaded again.
         try await server.stop()
         b.webView?.reload()
-        let failed = await until(b) { b.shownError != nil }
+        let failed = await eventually { b.shownError != nil }
         XCTAssertTrue(failed)
         XCTAssertEqual(b.shownTitle, "localhost:3000", "the address, never the title of the page that was there")
         XCTAssertEqual(b.shownError, "Couldn't load localhost:3000")
@@ -694,9 +663,9 @@ final class PreviewBrowserTests: XCTestCase {
 
     func testALinkForANewWindowOpensInTheSameView() async throws {
         let b = try await open()
-        _ = await until(b) { b.shownTitle == "Fixture page" }
+        await wait("the page") { b.shownTitle == "Fixture page" }
         _ = try? await b.webView?.evaluateJavaScript("document.getElementById('n').click()")
-        let moved = await until(b) { b.shownTitle == "Second" }
+        let moved = await eventually { b.shownTitle == "Second" }
         XCTAssertTrue(moved)
         XCTAssertEqual(b.webView?.url?.path, "/second")
         XCTAssertEqual(b.shownHost, "localhost:3000")
@@ -706,7 +675,7 @@ final class PreviewBrowserTests: XCTestCase {
 
     func testAServerThatAsksForAPasswordGetsAFormNamedByTheComputersAddress() async throws {
         let b = try await open("/secret")
-        let asked = await until(b) { b.presentedViewController is UIAlertController }
+        let asked = await eventually { b.presentedViewController is UIAlertController }
         XCTAssertTrue(asked)
         let alert = try XCTUnwrap(b.presentedViewController as? UIAlertController)
         XCTAssertEqual(alert.title, "Sign in to localhost:3000")
@@ -719,7 +688,7 @@ final class PreviewBrowserTests: XCTestCase {
 
     func testAnAttachmentGoesToTheShareSheet() async throws {
         let b = try await open("/file")
-        let ended = await until(b) { b.presentedViewController is UIActivityViewController || b.shownError != nil }
+        let ended = await eventually { b.presentedViewController is UIActivityViewController || b.shownError != nil }
         XCTAssertTrue(ended)
         XCTAssertNil(b.shownError, "a download is not a failed load: \(b.shownReason ?? "")")
         XCTAssertTrue(b.presentedViewController is UIActivityViewController)

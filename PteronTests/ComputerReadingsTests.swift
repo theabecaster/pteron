@@ -53,7 +53,7 @@ struct ComputerReadingsTests {
         let push = PushRegistrar(prefs: w.prefs, deviceID: "abcd1234", environment: "sandbox", defaults: w.defaults,
                                  parts: w.parts, system: NotificationChoiceTests.Phone().system)
         await push.refresh()
-        await w.eventually { push.readings.keepAwake(self.studio) != nil }
+        await eventually { push.readings.keepAwake(self.studio) != nil }
         return push
     }
 
@@ -125,7 +125,7 @@ struct ComputerReadingsTests {
         let g = await rig()
         g.world.intents[studio] = .paused
         g.reconciler.pause(studio)
-        await g.world.eventually { g.world.helpers[self.studio].paused }
+        await eventually { g.world.helpers[self.studio].paused }
         // The app connects again: nothing signs up, so nothing has proved the key there.
         g.world.helpers[studio].serial = 2
         await g.reconciler.run(studio)
@@ -171,9 +171,9 @@ struct ComputerReadingsTests {
         let statuses = g.world.helpers[studio].count("helper_status")
         #expect(await g.readings.setKeepAwake(studio, on: true) == .done)
         #expect(g.readings.keepAwake(studio) == KeepAwake(can: true, on: true), "on, and nothing claimed yet")
-        await g.world.eventually { g.world.clock.sleeps.last == ComputerReadings.settleAfter }
+        await eventually { g.world.clock.sleeps.last == ComputerReadings.settleAfter }
         g.world.clock.advance(by: ComputerReadings.settleAfter)
-        await g.world.eventually { g.readings.keepAwake(self.studio)?.holding == true }
+        await eventually { g.readings.keepAwake(self.studio)?.holding == true }
         #expect(g.readings.keepAwake(studio)?.line == "Kept awake: an agent is working")
         await g.world.quiet()
         #expect(g.world.helpers[studio].count("helper_status") == statuses + 1, "one look, no polling")
@@ -339,7 +339,7 @@ struct ComputerReadingsTests {
         async let page = g.readings.read(studio)
         async let version = g.readings.read(studio)
         async let chooser: Void = g.readings.refreshLoads([studio, laptop])
-        await g.world.eventually { !gate.held.isEmpty }
+        await eventually { !gate.held.isEmpty }
         await g.world.quiet()
         #expect(c.count("helper_status") == 1)
         gate.open()
@@ -359,14 +359,14 @@ struct ComputerReadingsTests {
         let c = g.world.helpers[studio], gate = Gate()
         c.beforeStatus = { await gate.pass() }
         async let before = g.readings.read(studio)
-        await g.world.eventually { !gate.held.isEmpty }
+        await eventually { !gate.held.isEmpty }
         // The change is done and its answer lost, so the status is asked: not the one on its way.
         c.keepAwake = { [unowned c] on in
             c.statusSays = Self.awake(on: on)
             return .failure(HelperFailure(code: "timeout", message: "timeout"))
         }
         async let change = g.readings.setKeepAwake(studio, on: true)
-        await g.world.eventually { c.count("set_keep_awake true") == 1 }
+        await eventually { c.count("set_keep_awake true") == 1 }
         await g.world.quiet()
         #expect(c.count("helper_status") == 1, "one at a time")
         gate.open()
@@ -381,7 +381,7 @@ struct ComputerReadingsTests {
         let c = g.world.helpers[studio]
         g.world.clock.passes = false
         #expect(await g.readings.setKeepAwake(studio, on: true) == .done)
-        await g.world.eventually { g.world.clock.sleeps.last == ComputerReadings.settleAfter }
+        await eventually { g.world.clock.sleeps.last == ComputerReadings.settleAfter }
         let statuses = c.count("helper_status")
         let app = NotificationChoiceTests.Phone()
         app.front = false
@@ -474,10 +474,10 @@ struct ComputerReadingsTests {
         #expect(c.count("helper_status") == 1)
         // Off is a pause: the switch goes on working.
         push.setMaster(on: false)
-        await w.eventually { c.paused }
+        await eventually { c.paused }
         w.clock.advance(by: 60)
         push.readComputers([studio])
-        await w.eventually { c.count("helper_status") == 2 }
+        await eventually { c.count("helper_status") == 2 }
         #expect(push.readings.keepAwake(studio)?.on == true)
         push.serverRemoved(studio)
         #expect(push.readings.keepAwake(studio) == nil && !push.readings.busy(studio))
@@ -496,7 +496,7 @@ struct ComputerReadingsTests {
             if pageFirst { push.readComputers([studio]) }
             push.becameActive()
             if !pageFirst { push.readComputers([studio]) }
-            await w.eventually { c.count("helper_status") > statuses }
+            await eventually { c.count("helper_status") > statuses }
             await w.quiet()
             #expect(c.count("helper_status") == statuses + 1, "page first: \(pageFirst)")
         }
@@ -518,7 +518,7 @@ struct ComputerReadingsTests {
         push.serverReady(server)
         #expect(push.readings.looks[studio] == looks + 1)
         push.readComputers([studio])
-        await w.eventually { push.reconciler.isSettled(self.studio) && push.readings.keepAwake(self.studio) != nil }
+        await eventually { push.reconciler.isSettled(self.studio) && push.readings.keepAwake(self.studio) != nil }
         await w.quiet()
         #expect((1...2).contains(c.count("helper_status") - statuses))
         #expect(push.readings.keepAwake(studio)?.on == true)
@@ -531,7 +531,7 @@ struct ComputerReadingsTests {
         c.statusSays = Self.awake(on: false)
         let push = await registrar(w)
         push.setMaster(on: false)
-        await w.eventually { c.paused }
+        await eventually { c.paused }
         c.serial = 2
         await push.readings.read(studio)
         #expect(push.reconciler.relay(studio) == nil && push.readings.keepAwake(studio)?.on == false)
@@ -544,7 +544,7 @@ struct ComputerReadingsTests {
         #expect(push.readings.keepAwake(studio)?.on != false, "what the one that left said is gone")
         #expect(push.readings.looks[studio] == looks + 1, "an open page asks again")
         push.readComputers([studio])
-        await w.eventually { push.readings.keepAwake(self.studio)?.on == true }
+        await eventually { push.readings.keepAwake(self.studio)?.on == true }
         #expect(push.readings.keepAwake(studio)?.on == true && c.count("helper_identity") == proofs + 1, "it proved its key first")
         #expect(c.paused && push.reconciler.relay(studio) == nil)
         // Another came in its place: known only from the client list, as it can't prove the key.

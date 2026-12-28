@@ -447,10 +447,8 @@ final class GhosttyCoreTests: XCTestCase {
             XCTAssertEqual(core.terminalCount.live.load(ordering: .relaxed), 1, "the restored terminal replaced the first")
         }
         let own = try XCTUnwrap(count)
-        // The feed queue may still hold the last block for a moment, longer on a busy machine:
-        // 10 s only guards a hang.
-        let deadline = Date().addingTimeInterval(10)
-        while (weakCore != nil || own.live.load(ordering: .relaxed) != 0) && Date() < deadline { usleep(10_000) }
+        // The feed queue may still hold the last block for a moment, longer on a busy machine.
+        eventuallyBlocking { weakCore == nil && own.live.load(ordering: .relaxed) == 0 }
         XCTAssertNil(weakCore)
         XCTAssertEqual(own.live.load(ordering: .relaxed), 0)
     }

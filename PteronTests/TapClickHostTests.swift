@@ -66,22 +66,7 @@ final class TapClickHostTests: XCTestCase {
         window.isHidden = true
         window = nil
         // The next test class starts with none of this one's panes left.
-        var turns = 0
-        let giveUp = ContinuousClock.now + .seconds(10)
-        while GhosttyRenderThread.shared.paneCount > panesBefore, turns < 1500, ContinuousClock.now < giveUp {
-            turns += 1
-            try? await Task.sleep(for: .milliseconds(2))
-        }
-    }
-
-    private func wait(_ what: String, _ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
-        let giveUp = ContinuousClock.now + .seconds(10)
-        for _ in 0..<2500 where ContinuousClock.now < giveUp {
-            try await trace.giveBack()
-            if condition() { return }
-            try await Task.sleep(for: .milliseconds(2))
-        }
-        XCTFail("timed out waiting for \(what)", file: file, line: line)
+        await eventually { GhosttyRenderThread.shared.paneCount <= panesBefore }
     }
 
     private func pause(_ seconds: Double) async {
@@ -101,7 +86,7 @@ final class TapClickHostTests: XCTestCase {
         // The keyboard that waits for a click comes only if the answer took at most 2 s, and a
         // busy machine can take longer: here it waits as long as the test does. The limit has
         // its own test, with a limit of its own.
-        host.clickKeyboardLimit = 60
+        host.clickKeyboardLimit = 600
         host.frame = CGRect(x: 0, y: 0, width: 10, height: 10)
         window.rootViewController?.view.addSubview(host)
         trace.follow(host)
@@ -110,13 +95,13 @@ final class TapClickHostTests: XCTestCase {
         let p = Pane(host: host, stream: stream, link: link, answers: answers)
         panes.append(p)
         stream.start()
-        try await wait("the stream to be live with its fence down") { link.isOpen && !stream.isFenced }
+        try await wait("the stream to be live with its fence down", after: trace.giveBack) { link.isOpen && !stream.isFenced }
         host.term.setGrid(cols: 40, rows: 10, force: true)
         let cell = host.term.cellSize
         host.term.frame = CGRect(x: 0, y: 0, width: cell.width * 40, height: cell.height * 10)
         host.term.layoutIfNeeded()
         link.deliver(Array(setup.utf8))
-        try await wait("the program's modes") { host.term.core.sync(); return host.term.sendsTapsToProgram }
+        try await wait("the program's modes", after: trace.giveBack) { host.term.core.sync(); return host.term.sendsTapsToProgram }
         frame(host)
         return p
     }
@@ -150,14 +135,14 @@ final class TapClickHostTests: XCTestCase {
         p.answers.held = true
         XCTAssertEqual(p.host.tap(at: CGPoint(x: 20, y: 20), shift: false, keyboardUp: false, hadSelection: false),
                        .programClickThenKeyboard)
-        try await wait("the click's write to be out") { p.written.count == 1 && p.answers.count == 1 }
+        try await wait("the click's write to be out", after: trace.giveBack) { p.written.count == 1 && p.answers.count == 1 }
         XCTAssertTrue(isClick(p.written[0]), "press and release, as one write")
         XCTAssertTrue(p.written[0].contains("M\u{1b}[<0;"))
         // Out and not answered: the keyboard stays down, however long that takes.
         await pause(0.3)
         XCTAssertFalse(p.host.term.isFirstResponder)
         p.answers.pass()
-        try await wait("the keyboard") { p.host.term.isFirstResponder }
+        try await wait("the keyboard", after: trace.giveBack) { p.host.term.isFirstResponder }
         XCTAssertFalse(p.host.keyboardQuiet)
         XCTAssertEqual(p.written.count, 1, "the click went once")
     }
@@ -173,7 +158,7 @@ final class TapClickHostTests: XCTestCase {
                        .programClickThenKeyboard)
         XCTAssertTrue(p.host.term.isFirstResponder, "at once")
         XCTAssertFalse(p.stream.hasPendingInput, "not sent and not held")
-        try await wait("the stream to be current again") { !p.stream.isFenced }
+        try await wait("the stream to be current again", after: trace.giveBack) { !p.stream.isFenced }
         await pause(0.2)
         XCTAssertEqual(clicks(p), 0, "and never sent later")
     }
@@ -185,10 +170,10 @@ final class TapClickHostTests: XCTestCase {
         try XCTSkipUnless(keyboardWorks(p), "the test host gave no first responder")
         p.answers.held = true
         _ = p.host.tap(at: CGPoint(x: 20, y: 20), shift: false, keyboardUp: false, hadSelection: false)
-        try await wait("the click's write to be out") { p.answers.count == 1 }
+        try await wait("the click's write to be out", after: trace.giveBack) { p.answers.count == 1 }
         p.host.isActive = false
         p.answers.pass()
-        try await wait("the write's answer") { !p.stream.hasPendingInput }
+        try await wait("the write's answer", after: trace.giveBack) { !p.stream.hasPendingInput }
         await pause(0.1)
         XCTAssertFalse(p.host.term.isFirstResponder)
     }
@@ -205,7 +190,7 @@ final class TapClickHostTests: XCTestCase {
         XCTAssertEqual(p.host.tap(at: CGPoint(x: 20, y: 20), shift: false, keyboardUp: false, hadSelection: false),
                        .programClickThenKeyboard)
         XCTAssertTrue(p.host.keyboardQuiet, "not before the click is with the program")
-        try await wait("the click and then the key bar") { self.clicks(p) == 1 && !p.host.keyboardQuiet }
+        try await wait("the click and then the key bar", after: trace.giveBack) { self.clicks(p) == 1 && !p.host.keyboardQuiet }
         XCTAssertTrue(p.host.term.isFirstResponder)
         XCTAssertFalse(p.host.userHidKeyboard)
     }
@@ -218,7 +203,7 @@ final class TapClickHostTests: XCTestCase {
             try XCTSkipUnless(keyboardWorks(p), "the test host gave no first responder")
             p.answers.held = true
             _ = p.host.tap(at: CGPoint(x: 20, y: 20), shift: false, keyboardUp: false, hadSelection: false)
-            try await wait("the click's write to be out") { p.answers.count == 1 }
+            try await wait("the click's write to be out", after: trace.giveBack) { p.answers.count == 1 }
             if cover == "palette" {
                 p.host.underPalette = true
                 p.host.refreshProgramFocus()
@@ -226,7 +211,7 @@ final class TapClickHostTests: XCTestCase {
                 p.host.coverChanged(covered: true)
             }
             p.answers.pass()
-            try await wait("the write's answer") { !p.stream.hasPendingInput }
+            try await wait("the write's answer", after: trace.giveBack) { !p.stream.hasPendingInput }
             await pause(0.1)
             XCTAssertFalse(p.host.term.isFirstResponder, cover)
         }
@@ -239,10 +224,10 @@ final class TapClickHostTests: XCTestCase {
         try XCTSkipUnless(keyboardWorks(p), "the test host gave no first responder")
         p.answers.held = true
         _ = p.host.tap(at: CGPoint(x: 20, y: 20), shift: false, keyboardUp: false, hadSelection: false)
-        try await wait("the click's write to be out") { p.answers.count == 1 }
+        try await wait("the click's write to be out", after: trace.giveBack) { p.answers.count == 1 }
         p.host.hideKeyboard()
         p.answers.pass()
-        try await wait("the write's answer") { !p.stream.hasPendingInput }
+        try await wait("the write's answer", after: trace.giveBack) { !p.stream.hasPendingInput }
         await pause(0.1)
         XCTAssertFalse(p.host.term.isFirstResponder)
     }
@@ -255,10 +240,10 @@ final class TapClickHostTests: XCTestCase {
         p.host.clickKeyboardLimit = 0.2
         p.answers.held = true
         _ = p.host.tap(at: CGPoint(x: 20, y: 20), shift: false, keyboardUp: false, hadSelection: false)
-        try await wait("the click's write to be out") { p.answers.count == 1 }
+        try await wait("the click's write to be out", after: trace.giveBack) { p.answers.count == 1 }
         await pause(0.4)
         p.answers.pass()
-        try await wait("the write's answer") { !p.stream.hasPendingInput }
+        try await wait("the write's answer", after: trace.giveBack) { !p.stream.hasPendingInput }
         await pause(0.1)
         XCTAssertFalse(p.host.term.isFirstResponder)
         XCTAssertEqual(clicks(p), 1, "the click itself went")
@@ -270,14 +255,14 @@ final class TapClickHostTests: XCTestCase {
     /// it waits go out behind it, never ahead.
     func testKeysTypedWhileAClickWaitsStayBehindIt() async throws {
         let p = try await pane(Self.mouse + Self.asks)
-        try await wait("the report that the pane is in front") { p.written.last == Self.gained }
+        try await wait("the report that the pane is in front", after: trace.giveBack) { p.written.last == Self.gained }
         let before = p.written.count
         XCTAssertEqual(p.host.tap(at: CGPoint(x: 20, y: 20), shift: false, keyboardUp: true, hadSelection: false), .programClick)
         p.host.term.insertText("x")
         p.host.term.insertText("y")
         await pause(0.2)
         XCTAssertEqual(p.written.count, before, "nothing overtakes the click that waits")
-        try await wait("the click and then the keys") { p.written.joined().hasSuffix("xy") }
+        try await wait("the click and then the keys", after: trace.giveBack) { p.written.joined().hasSuffix("xy") }
         let after = Array(p.written[before...])
         XCTAssertEqual(after.count, 2, "the click, then the keys in one write")
         XCTAssertTrue(isClick(after[0]))
@@ -289,12 +274,12 @@ final class TapClickHostTests: XCTestCase {
     /// click is never in the report's write.
     func testOnASlowLinkTheClickWaitsFromTheMomentTheReportLeft() async throws {
         let p = try await pane(Self.mouse + Self.asks)
-        try await wait("the report that the pane is in front") { p.written.last == Self.gained }
+        try await wait("the report that the pane is in front", after: trace.giveBack) { p.written.last == Self.gained }
         await pause(ProgramFocus.activationWindow + 0.1)
         // A key's write is out, and its answer is slow.
         p.answers.held = true
         p.host.term.insertText("a")
-        try await wait("the key's write to be out") { p.written.last == "a" && p.answers.count == 1 }
+        try await wait("the key's write to be out", after: trace.giveBack) { p.written.last == "a" && p.answers.count == 1 }
         // The stream catches up: the report is queued behind the key. Then a tap, at once.
         p.host.streamFence(false, screen: true)
         XCTAssertEqual(p.host.tap(at: CGPoint(x: 20, y: 20), shift: false, keyboardUp: true, hadSelection: false), .programClick)
@@ -302,11 +287,11 @@ final class TapClickHostTests: XCTestCase {
         await pause(ProgramFocus.activationWindow + 0.2)
         XCTAssertEqual(p.written.last, "a", "the report has not left yet")
         p.answers.pass()
-        try await wait("the report to leave") { p.written.last == Self.gained }
+        try await wait("the report to leave", after: trace.giveBack) { p.written.last == Self.gained }
         let left = CACurrentMediaTime()
         await pause(0.2)
         XCTAssertEqual(p.written.last, Self.gained, "the click waits out the window from here")
-        try await wait("the click") { self.isClick(p.written.last ?? "") }
+        try await wait("the click", after: trace.giveBack) { self.isClick(p.written.last ?? "") }
         XCTAssertGreaterThanOrEqual(CACurrentMediaTime() - left, 0.4)
         XCTAssertEqual(Array(p.written.suffix(3)).map { self.isClick($0) ? "click" : $0 }, ["a", Self.gained, "click"],
                        "each a write of its own")
@@ -316,10 +301,10 @@ final class TapClickHostTests: XCTestCase {
     /// click's bytes are not typed into whatever reads the terminal now.
     func testAClickThatWaitedIsDroppedWhenTheProgramNoLongerTracksTheMouse() async throws {
         let p = try await pane(Self.mouse + Self.asks)
-        try await wait("the report that the pane is in front") { p.written.last == Self.gained }
+        try await wait("the report that the pane is in front", after: trace.giveBack) { p.written.last == Self.gained }
         XCTAssertEqual(p.host.tap(at: CGPoint(x: 20, y: 20), shift: false, keyboardUp: true, hadSelection: false), .programClick)
         p.link.deliver(Array("\u{1b}[?1000l\u{1b}[?1006l$ ".utf8))
-        try await wait("the program to be gone") { p.host.term.core.sync(); return !p.host.term.sendsTapsToProgram }
+        try await wait("the program to be gone", after: trace.giveBack) { p.host.term.core.sync(); return !p.host.term.sendsTapsToProgram }
         await pause(ProgramFocus.activationWindow + 0.3)
         XCTAssertEqual(clicks(p), 0)
         XCTAssertEqual(p.written.last, Self.gained)
@@ -328,10 +313,10 @@ final class TapClickHostTests: XCTestCase {
     /// The pane left the front while a click waited: the click is dropped.
     func testAClickThatWaitedIsDroppedWhenThePaneLeftTheFront() async throws {
         let p = try await pane(Self.mouse + Self.asks)
-        try await wait("the report that the pane is in front") { p.written.last == Self.gained }
+        try await wait("the report that the pane is in front", after: trace.giveBack) { p.written.last == Self.gained }
         XCTAssertEqual(p.host.tap(at: CGPoint(x: 20, y: 20), shift: false, keyboardUp: true, hadSelection: false), .programClick)
         p.host.isActive = false
-        try await wait("the report that the pane left the front") { p.written.last == "\u{1b}[O" }
+        try await wait("the report that the pane left the front", after: trace.giveBack) { p.written.last == "\u{1b}[O" }
         await pause(0.2)
         XCTAssertEqual(clicks(p), 0)
     }
@@ -341,25 +326,25 @@ final class TapClickHostTests: XCTestCase {
     /// the pane is; a tap right after that still clicks, once, when that time has passed.
     func testATapRightAfterTheStreamIsCurrentAgainClicksOnceTheWindowHasPassed() async throws {
         let p = try await pane(Self.mouse + Self.asks)
-        try await wait("the report that the pane is in front") { p.written.last == Self.gained }
+        try await wait("the report that the pane is in front", after: trace.giveBack) { p.written.last == Self.gained }
         // Past the first report's window.
         await pause(ProgramFocus.activationWindow + 0.1)
         // The stream caught up again (a reconnect): the pane says again that it is in front.
         let before = p.written.count
         p.host.streamFence(false, screen: true)
-        try await wait("the report, again") { p.written.count == before + 1 && p.written.last == Self.gained }
+        try await wait("the report, again", after: trace.giveBack) { p.written.count == before + 1 && p.written.last == Self.gained }
         let told = p.host.term.programFocus.gainedAt ?? 0
         XCTAssertEqual(p.host.tap(at: CGPoint(x: 20, y: 20), shift: false, keyboardUp: true, hadSelection: false), .programClick)
         await pause(0.2)
         XCTAssertEqual(clicks(p), 0, "not while the program may take it for the click that brought the focus")
-        try await wait("the click") { self.clicks(p) == 1 }
+        try await wait("the click", after: trace.giveBack) { self.clicks(p) == 1 }
         XCTAssertGreaterThanOrEqual(CACurrentMediaTime() - told, 0.4)
         XCTAssertTrue(isClick(p.written.last ?? ""), "the click is the last thing sent, behind the report")
         await pause(0.3)
         XCTAssertEqual(clicks(p), 1, "once")
         // Later taps go at once.
         XCTAssertEqual(p.host.tap(at: CGPoint(x: 200, y: 100), shift: false, keyboardUp: true, hadSelection: false), .programClick)
-        try await wait("the second click, with no wait") { self.clicks(p) == 2 }
+        try await wait("the second click, with no wait", after: trace.giveBack) { self.clicks(p) == 2 }
     }
 
     /// The same for the tap that also raises the keyboard: the click waits, and the keyboard
@@ -367,27 +352,27 @@ final class TapClickHostTests: XCTestCase {
     func testTheKeyboardDownTapWaitsOutTheWindowTooAndThenRaisesTheKeyboard() async throws {
         let p = try await pane(Self.mouse + Self.asks)
         try XCTSkipUnless(keyboardWorks(p), "the test host gave no first responder")
-        try await wait("the report that the pane is in front") { p.written.last == Self.gained }
+        try await wait("the report that the pane is in front", after: trace.giveBack) { p.written.last == Self.gained }
         await pause(ProgramFocus.activationWindow + 0.1)
         p.host.streamFence(false, screen: true)
-        try await wait("the report, again") { p.written.filter { $0 == Self.gained }.count == 2 }
+        try await wait("the report, again", after: trace.giveBack) { p.written.filter { $0 == Self.gained }.count == 2 }
         XCTAssertEqual(p.host.tap(at: CGPoint(x: 20, y: 20), shift: false, keyboardUp: false, hadSelection: false),
                        .programClickThenKeyboard)
         await pause(0.2)
         XCTAssertEqual(clicks(p), 0)
         XCTAssertFalse(p.host.term.isFirstResponder)
-        try await wait("the click and then the keyboard") { self.clicks(p) == 1 && p.host.term.isFirstResponder }
+        try await wait("the click and then the keyboard", after: trace.giveBack) { self.clicks(p) == 1 && p.host.term.isFirstResponder }
     }
 
     /// The stream caught up once more while a click waited: the screen it was made on may be
     /// gone, and it would follow a new report. It is dropped.
     func testAClickThatWaitedIsDroppedWhenTheStreamCaughtUpAgainMeanwhile() async throws {
         let p = try await pane(Self.mouse + Self.asks)
-        try await wait("the report that the pane is in front") { p.written.last == Self.gained }
+        try await wait("the report that the pane is in front", after: trace.giveBack) { p.written.last == Self.gained }
         XCTAssertEqual(p.host.tap(at: CGPoint(x: 20, y: 20), shift: false, keyboardUp: true, hadSelection: false), .programClick)
         await pause(0.1)
         p.host.streamFence(false, screen: true)
-        try await wait("the report, again") { p.written.filter { $0 == Self.gained }.count == 2 }
+        try await wait("the report, again", after: trace.giveBack) { p.written.filter { $0 == Self.gained }.count == 2 }
         await pause(ProgramFocus.activationWindow + 0.3)
         XCTAssertEqual(clicks(p), 0)
         XCTAssertEqual(p.written.last, Self.gained)
@@ -399,7 +384,7 @@ final class TapClickHostTests: XCTestCase {
         p.host.streamFence(false, screen: true)
         XCTAssertNil(p.host.term.programFocus.gainedAt)
         XCTAssertEqual(p.host.tap(at: CGPoint(x: 20, y: 20), shift: false, keyboardUp: true, hadSelection: false), .programClick)
-        try await wait("the click") { self.clicks(p) == 1 }
+        try await wait("the click", after: trace.giveBack) { self.clicks(p) == 1 }
         XCTAssertEqual(p.written.count, 1)
     }
 }

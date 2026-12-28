@@ -275,7 +275,7 @@ import UserNotifications
         for (rig, words) in [(rig, Self.maybeClearedWords), (seen, Self.clearedWords)] {
             await rig.handle(Self.reply())
             #expect(rig.seen.posted.map(\.body) == [words])
-            for _ in 0..<100 where draft(rig).isEmpty { await Task.yield() }
+            await eventually { !draft(rig).isEmpty }
             #expect(rig.channel?.written == [Self.clear] && draft(rig) == Self.words)
         }
     }
@@ -400,7 +400,7 @@ import UserNotifications
         await rig.handle(Self.reply())
         #expect(rig.channel?.written.isEmpty == true && rig.seen.handled == 1 && rig.seen.replaced.isEmpty)
         #expect(rig.seen.posted.map(\.category) == ["AGENT_REPLY_KEPT"])
-        for _ in 0..<100 where draft(rig).isEmpty { await Task.yield() }
+        await eventually { !draft(rig).isEmpty }
         #expect(draft(rig) == "now fix the docs")
     }
 
@@ -410,7 +410,7 @@ import UserNotifications
         await rig.handle(Self.reply())
         #expect(rig.channel?.written == [Self.typed])
         #expect(rig.seen.posted.map(\.body) == [NotificationCopy.replyUnknown(Self.words)])
-        for _ in 0..<100 where draft(rig).isEmpty { await Task.yield() }
+        await eventually { !draft(rig).isEmpty }
         #expect(draft(rig) == Self.words)
     }
 
@@ -420,7 +420,7 @@ import UserNotifications
         rig.channel?.afterWrite = { if rig.channel?.written.count == 2 { rig.seen.expire?() } }
         await rig.handle(Self.reply())
         #expect(rig.seen.posted.map(\.body) == [NotificationCopy.replyUnknown(Self.words)] && rig.seen.removed.isEmpty)
-        for _ in 0..<100 where draft(rig).isEmpty { await Task.yield() }
+        await eventually { !draft(rig).isEmpty }
         #expect(draft(rig) == Self.words)
     }
 
@@ -430,7 +430,7 @@ import UserNotifications
         let held = NotificationActionsTests.HeldLimits()
         let rig = Rig(channel: Self.channel(), attached: false, held: held)
         let run = Task { await rig.handle(Self.reply()) }
-        for _ in 0..<100 where rig.seen.scheduled.isEmpty { await Task.yield() }
+        await eventually { !rig.seen.scheduled.isEmpty }
         // A launch that ends here still tells the person, with their words.
         #expect(rig.seen.log == ["begin", "schedule 60"])
         #expect(rig.seen.scheduled.first?.body.contains(Self.words) == true && rig.seen.scheduled.first?.category == "NOTICE")

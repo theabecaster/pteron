@@ -286,7 +286,7 @@ import UIKit
         rig.server.prompts.onPerform = { $0.blockID == "block:1" ? .done : .refused("no") }
         send("2", OpenLink.action)
         send(nil, OpenLink.action)
-        #expect(await Hosted.settle { rig.fake.count("client.reply") == 2 })
+        #expect(await eventually { rig.fake.count("client.reply") == 2 })
         let replies = rig.fake.calls("client.reply")
         #expect(replies.map { $0.str("call_id") } == ["1", "2"])
         #expect(replies[0].obj("error")?.str("code") == "not_supported")
@@ -356,7 +356,7 @@ import UIKit
 
         /// Ends the wait of that many seconds.
         func wake(_ seconds: TimeInterval) async {
-            _ = await Hosted.settle { self.sleeps.contains { $0.seconds == seconds } }
+            _ = await eventually { self.sleeps.contains { $0.seconds == seconds } }
             guard let i = sleeps.firstIndex(where: { $0.seconds == seconds }) else { return }
             sleeps.remove(at: i).go.resume()
         }
@@ -376,12 +376,12 @@ import UIKit
         #expect(rig.server.calls.isEmpty, "nothing on the computer before the page comes back")
         let browser = StubLocal("GET /cb?code=1 HTTP/1.1\r\n\r\n")
         rig.listener.accept?(browser)
-        #expect(await Hosted.settle { rig.signIn.served })
+        #expect(await eventually { rig.signIn.served })
         #expect(browser.writes.map { String(decoding: $0, as: UTF8.self) } == ["HTTP/1.1 200 OK\r\n\r\nSigned in"])
         #expect(rig.server.sockets.first?.sent.first == Data("GET /cb?code=1 HTTP/1.1\r\n\r\n".utf8))
         #expect(rig.forward.forward != nil, "the page may still ask for more")
         await rig.wake(LinkSignIn.quiet)
-        #expect(await Hosted.settle { rig.forward.forward == nil && rig.listener.stops > 0 })
+        #expect(await eventually { rig.forward.forward == nil && rig.listener.stops > 0 })
         rig.close?()
         #expect(rig.notices.isEmpty)
     }
@@ -394,7 +394,7 @@ import UIKit
         await rig.start()
         let browser = StubLocal()
         rig.listener.accept?(browser)
-        #expect(await Hosted.settle { browser.resets > 0 })
+        #expect(await eventually { browser.resets > 0 })
         #expect(!rig.signIn.served && rig.forward.forward != nil)
     }
 
@@ -411,7 +411,7 @@ import UIKit
         defer { rig.finish() }
         await rig.start()
         await rig.wake(LinkSignIn.limit)
-        #expect(await Hosted.settle { rig.forward.forward == nil })
+        #expect(await eventually { rig.forward.forward == nil })
         #expect(rig.notices.isEmpty, "the page is still up")
         rig.close?()
         #expect(rig.notices.count == 1)
@@ -443,10 +443,10 @@ import UIKit
         rig.forward.notify = { said.append($0) }
         await rig.start()
         rig.forward.enteredBackground()
-        #expect(await Hosted.settle { rig.listener.stops > 0 })
+        #expect(await eventually { rig.listener.stops > 0 })
         rig.listener.taken = [8085]
         rig.forward.becameActive()
-        #expect(await Hosted.settle { !said.isEmpty })
+        #expect(await eventually { !said.isEmpty })
         #expect(said.count == 1 && said[0].contains("8085"))
         #expect(rig.forward.forward?.listening == false)
     }
@@ -457,10 +457,10 @@ import UIKit
         defer { rig.finish() }
         await rig.start()
         rig.forward.enteredBackground()
-        #expect(await Hosted.settle { rig.listener.stops > 0 })
+        #expect(await eventually { rig.listener.stops > 0 })
         rig.forward.becameActive()
-        #expect(await Hosted.settle { rig.listener.starts == [8085, 8085] })
+        #expect(await eventually { rig.listener.starts == [8085, 8085] })
         rig.listener.accept?(StubLocal())
-        #expect(await Hosted.settle { rig.signIn.served })
+        #expect(await eventually { rig.signIn.served })
     }
 }

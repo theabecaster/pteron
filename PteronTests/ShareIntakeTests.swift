@@ -258,7 +258,7 @@ import Testing
                 await done(intake)
                 #expect(compose.slots.slot(for: key).draft.isEmpty && compose.received.isEmpty)
                 if deleted {
-                    for _ in 0..<100 where !box.items().isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+                    await eventually { box.items().isEmpty }
                     #expect(box.items().isEmpty)
                 } else {
                     #expect(box.items() == [item])
@@ -583,7 +583,7 @@ import Testing
             return .here(key)
         }
         intake.look()
-        for _ in 0..<500 where held.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        await eventually { !held.isEmpty }
         intake.check()
         let slot = compose.slots.slot(for: key)
         #expect(held.count == 1 && slot.text.isEmpty && said.isEmpty && box.items() == [item])
@@ -591,7 +591,7 @@ import Testing
         slot.shown = { covered = true }
         covered = false
         held.first?()
-        for _ in 0..<500 where held.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        await eventually { held.count >= 2 }
         #expect(held.count == 2 && slot.text == "see this" && said.isEmpty)
         slot.shown = nil
         covered = false

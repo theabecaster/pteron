@@ -30,21 +30,7 @@ final class PaneFrontWiringTests: XCTestCase {
         window.rootViewController = nil
         window = nil
         prefs = nil
-        var turns = 0
-        let giveUp = ContinuousClock.now + .seconds(10)
-        while GhosttyRenderThread.shared.paneCount > panesBefore, turns < 1500, ContinuousClock.now < giveUp {
-            turns += 1
-            try? await Task.sleep(for: .milliseconds(2))
-        }
-    }
-
-    private func wait(_ what: String, _ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
-        let giveUp = ContinuousClock.now + .seconds(10)
-        for _ in 0..<1500 where ContinuousClock.now < giveUp {
-            if condition() { return }
-            try? await Task.sleep(for: .milliseconds(2))
-        }
-        XCTFail("timed out waiting for \(what)", file: file, line: line)
+        await eventually { GhosttyRenderThread.shared.paneCount <= panesBefore }
     }
 
     /// A block another creator made gets no host, so no stream and no claim. A terminal, and a

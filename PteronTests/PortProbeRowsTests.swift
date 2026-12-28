@@ -183,12 +183,6 @@ final class PortProbeRowsTests: XCTestCase {
     }
 
     private func quiet(_ ms: Int = 300) async { try? await Task.sleep(for: .milliseconds(ms)) }
-
-    private func eventually(seconds: Double = 5, _ condition: @MainActor () -> Bool) async -> Bool {
-        let end = Date().addingTimeInterval(seconds)
-        while !condition(), Date() < end { try? await Task.sleep(for: .milliseconds(10)) }
-        return condition()
-    }
 }
 
 /// The probe's own tunnel: a block of its own, one request, then the block closes.
@@ -251,10 +245,7 @@ final class PortForwardProbeTests: XCTestCase {
             // A sync comes while the probe waits for its reply: the sweep runs, then the reply.
             f.serverSynced(server)
             Task { @MainActor in
-                let end = Date().addingTimeInterval(5)
-                while !server.calls.contains("session.list_blocks session:1"), Date() < end {
-                    try? await Task.sleep(for: .milliseconds(10))
-                }
+                await eventually { server.calls.contains("session.list_blocks session:1") }
                 try? await Task.sleep(for: .milliseconds(50))
                 socket.push(Data("HTTP/1.1 200 OK\r\n\r\n".utf8))
             }

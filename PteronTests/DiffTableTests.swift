@@ -19,7 +19,7 @@ struct DiffTableTests {
         table.frame = CGRect(origin: .zero, size: size)
         controller.view.addSubview(table)
         table.show(diff)
-        #expect(await Hosted.settle { table.layout != nil })
+        #expect(await eventually { table.layout != nil })
         table.layoutIfNeeded()
         return (table, window)
     }
@@ -63,7 +63,7 @@ struct DiffTableTests {
         let before = try #require(table.layout)
         table.table.contentOffset.y = before.tops[200] - table.table.adjustedContentInset.top
         table.frame.size.width = 700
-        #expect(await Hosted.settle { table.layout?.width == 700 })
+        #expect(await eventually { table.layout?.width == 700 })
         let after = try #require(table.layout)
         #expect(after.line(at: table.table.contentOffset.y + table.table.adjustedContentInset.top + 1) == 200)
         #expect(abs(table.table.contentSize.height - after.height) < 1, "the table has the heights that were computed")
@@ -215,7 +215,7 @@ struct DiffTableTests {
         table.table.contentOffset.y = try #require(table.layout).tops[200]
         let place = try #require(table.place)
         table.show(try DiffLayoutTests.added(["new", "new too"] + old), at: place)
-        #expect(await Hosted.settle { table.layout != nil })
+        #expect(await eventually { table.layout != nil })
         #expect(abs(table.table.contentOffset.y - (try #require(table.layout)).tops[202]) < 1)
     }
 

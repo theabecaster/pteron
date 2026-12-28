@@ -36,7 +36,7 @@ import Testing
 
     /// Lets the wait's timer reach its sleep.
     private func started(_ gate: Gate) async throws {
-        for _ in 0..<100 where gate.asked.isEmpty { await Task.yield() }
+        await eventually { !gate.asked.isEmpty }
         try #require(gate.asked.count == 1, "the timer sleeps once")
     }
 
@@ -146,7 +146,7 @@ import Testing
         #expect(ran.log == ["first", "second"])
 
         wait.hold { ran.log.append("third") }
-        for _ in 0..<100 where gate.asked.count < 2 { await Task.yield() }
+        await eventually { gate.asked.count >= 2 }
         #expect(gate.asked.count == 2)
         wait.dismissed()
         #expect(ran.log == ["first", "second", "third"])
@@ -168,7 +168,7 @@ import Testing
         wait.dismissed()
         #expect(ran.log == ["outer", "inner"])
         // The inner row's timer may not have reached its sleep yet: let it, then end it.
-        for _ in 0..<100 where gate.asked.count < 2 { await Task.yield() }
+        await eventually { gate.asked.count >= 2 }
         gate.open()
     }
 }

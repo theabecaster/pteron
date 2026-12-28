@@ -116,14 +116,18 @@ covers the layers, the data flow and where new code goes. The other documents:
 
 ## CI
 
-`.github/workflows/ci.yml` runs five jobs side by side, all on GitHub's own machines. The owner's Macs are not
+`.github/workflows/ci.yml` runs these jobs side by side, all on GitHub's own machines. The owner's Macs are not
 used.
 
-- `build`: the engine build and the app tests, on GitHub's `xcode-27`
-  macOS runner (Xcode 27.2), for every push to main or dev, pull request and manual run. The built engine
-  is cached, keyed on its pins and patches, so it builds again only when they change.
-  A test that hangs fails after 10 minutes (XCTest) or ends the step after 50; `Last tests started`
-  then prints the tests that never ended.
+- `app-tests`: the engine build and the app tests, on GitHub's `xcode-27` macOS runners (Xcode 27.2),
+  for every push to main or dev, pull request and manual run. The tests run in three parts, each a
+  job that builds the app and has a simulator of its own. `scripts/test-parts.mjs` makes the parts
+  from xcodebuild's list of the built tests, and afterwards fails a part whose tests did not each run
+  once. It keeps the times of the longest classes, only to balance the parts. The built engine is
+  cached, keyed on its pins and patches, so it builds again only when they change. A test that hangs
+  fails after 10 minutes (XCTest) or ends the step after 50; `Last tests started` then prints the
+  tests that never ended.
+- `build`: passes when every part of `app-tests` did. It is the check main and dev require.
 - `packages`: the tests of RexKit, RexGlance, NIOSSH and RexSSH, `scripts/check-nio-ssh.sh` and
   `scripts/ssh-check.sh`, on the same kind of runner.
 - `watch`: the watch app's tests, on a watchOS simulator there.

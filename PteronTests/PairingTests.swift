@@ -516,7 +516,7 @@ struct PairingTests {
         let rig = Rig(servers: [])
         rig.hold = true
         rig.model.scanned("https://devbox-rex.tail1234.ts.net")
-        for _ in 0..<50 where rig.gate == nil { await Task.yield() }
+        await eventually { rig.gate != nil }
         rig.model.rescan()
         #expect(rig.model.step == .scanning)
         rig.gate?.resume()
@@ -530,9 +530,9 @@ struct PairingTests {
             let rig = Rig(servers: [])
             rig.sleeps = true
             rig.model.scanned("https://devbox-rex.tail1234.ts.net")
-            for _ in 0..<50 where rig.probed.isEmpty { await Task.yield() }
+            await eventually { !rig.probed.isEmpty }
             leave(rig.model)
-            for _ in 0..<200 where !rig.sawCancel { await Task.yield() }
+            await eventually { rig.sawCancel }
             #expect(rig.sawCancel)
         }
     }
@@ -902,8 +902,7 @@ struct PairingTests {
         server.sessions = [SessionEntry(id: "s1", label: "api")]
         server.views = ["s1": view("s1", active: "w1")]
         server.phase = .online
-        let giveUp = ContinuousClock.now + .seconds(10)
-        for _ in 0..<100 where model.front.openRequest == nil && ContinuousClock.now < giveUp { try await Task.sleep(nanoseconds: 20_000_000) }
+        await eventually { model.front.openRequest != nil }
         #expect(model.front.openRequest?.selection.serverID == config.id)
     }
 

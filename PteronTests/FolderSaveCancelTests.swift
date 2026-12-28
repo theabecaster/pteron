@@ -50,15 +50,6 @@ struct FolderSaveCancelTests {
         return o
     }
 
-    private func eventually(seconds: Double = 5, _ condition: () -> Bool) async -> Bool {
-        let start = ContinuousClock.now
-        while ContinuousClock.now - start < .seconds(seconds) {
-            if condition() { return true }
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-        return condition()
-    }
-
     @Test func cancelFreesTheBrowserForTheNextSaveAtOnce() async {
         let notice = Notice(), blocks = Blocks()
         let o = opener(notice, blocks)

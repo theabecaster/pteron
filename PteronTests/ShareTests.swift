@@ -182,7 +182,7 @@ final class ShareTests: XCTestCase {
         let loaded = Loaded()
         web.navigationDelegate = loaded
         web.loadHTMLString(doc, baseURL: nil)
-        _ = await eventually(5) { loaded.done }
+        _ = await eventually { loaded.done }
         try XCTSkipUnless(loaded.done, "WebKit didn't load in this host")
         let palette = try await web.evaluateJavaScript("getComputedStyle(document.documentElement).getPropertyValue('--vt-palette-1').trim()") as? String
         XCTAssertEqual(palette, "#123456")
@@ -799,12 +799,6 @@ final class ShareTests: XCTestCase {
     private func settle(_ turns: Int = 8) async {
         for _ in 0..<turns { await Task.yield() }
         try? await Task.sleep(for: .milliseconds(20))
-    }
-
-    private func eventually(_ seconds: Double = 3, _ condition: () -> Bool) async -> Bool {
-        let end = Date().addingTimeInterval(seconds)
-        while !condition(), Date() < end { try? await Task.sleep(for: .milliseconds(5)) }
-        return condition()
     }
 }
 

@@ -89,14 +89,14 @@ import UIKit
 
         let sidebar = Hosted.window(SidebarView(mode: .constant(.agents), onSelect: { _ in })
             .environment(m).environment(m.front).environment(m.prefs))
-        _ = await Hosted.settle { rows(in: sidebar).count == 3 }
+        _ = await eventually { rows(in: sidebar).count == 3 }
         let sidebarRows = rows(in: sidebar)
         sidebar.isHidden = true
 
         m.front.showAgents()
         let sheet = Hosted.window(AgentsSheet().environment(m).environment(m.front).environment(m.prefs))
         defer { sheet.isHidden = true }
-        _ = await Hosted.settle { rows(in: sheet).count == 3 }
+        _ = await eventually { rows(in: sheet).count == 3 }
         let sheetRows = rows(in: sheet)
         #expect(sidebarRows.count == 3)
         #expect(sheetRows == sidebarRows)
@@ -108,7 +108,7 @@ import UIKit
             $0.accessibilityLabel?.contains("task b2") == true && $0.accessibilityTraits.contains(.button)
         })
         #expect(working.accessibilityActivate())
-        _ = await Hosted.settle { !m.front.agentsShown }
+        _ = await eventually { !m.front.agentsShown }
         #expect(m.front.selection == Selection(serverID: s.id, sessionID: "s1", windowID: "w1"))
         #expect(m.focusedPane["w1"] == "b2")
         #expect(!m.front.agentsShown, "the sheet closed")
@@ -129,11 +129,11 @@ import UIKit
         let sidebar = Hosted.window(SidebarView(mode: .constant(.agents), onSelect: { _ in })
             .environment(m).environment(m.front).environment(m.prefs))
         defer { sidebar.isHidden = true }
-        #expect(await Hosted.settle { rows(in: sidebar).last?.contains("Done, New") == true })
+        #expect(await eventually { rows(in: sidebar).last?.contains("Done, New") == true })
         let order = rows(in: sidebar).map { $0.contains("task b2") }
         // The pane came into view.
         m.results.look([.init(server: s.id, block: "b2")], due: [])
-        #expect(await Hosted.settle { rows(in: sidebar).last?.contains("New") == false })
+        #expect(await eventually { rows(in: sidebar).last?.contains("New") == false })
         #expect(rows(in: sidebar).map { $0.contains("task b2") } == order)
     }
 
@@ -143,11 +143,11 @@ import UIKit
         let m = try model()
         let sheet = Hosted.window(AgentsSheet().environment(m).environment(m.front).environment(m.prefs))
         defer { sheet.isHidden = true }
-        let empty = await Hosted.settle {
+        let empty = await eventually {
             Hosted.accessibilityElements(in: sheet).contains { $0.accessibilityLabel?.hasPrefix("No agents are running.") == true }
         }
         #expect(empty)
-        let title = await Hosted.settle {
+        let title = await eventually {
             Hosted.navigationController(in: sheet.rootViewController)?.topViewController?.navigationItem.title == "Agents"
         }
         #expect(title)

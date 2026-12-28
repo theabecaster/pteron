@@ -40,16 +40,6 @@ final class StandInFolders: DirSource {
     }
 }
 
-@MainActor
-private func settled(_ condition: @MainActor () -> Bool) async -> Bool {
-    let giveUp = ContinuousClock.now + .seconds(10)
-    for _ in 0..<400 where ContinuousClock.now < giveUp {
-        if condition() { return true }
-        try? await Task.sleep(for: .milliseconds(10))
-    }
-    return condition()
-}
-
 struct DirListingTests {
     private func listing(_ names: [(String, Bool)], home: String = "/home/dev") -> DirListing {
         DirListing(DirPage(path: "/home/dev/project", home: home, entries: names.map { DirEntry(name: $0.0, isFile: $0.1) }))
@@ -158,16 +148,16 @@ struct FolderModelTests {
         let f = FolderModel(asked: "", source: s)
         #expect(f.phase == .loading)
         await f.load()
-        #expect(await settled { f.rows.count == 5 })
+        #expect(await eventually { f.rows.count == 5 })
         #expect(f.phase == .listed)
         #expect(f.path == "/home/dev/project")
         #expect(f.home == "/home/dev")
         #expect(f.rows.map(\.name) == ["latest", "src", "-x", "my file.txt", "README.md"])
         #expect(s.asked.count == 1 && s.asked[0].path == "" && s.asked[0].prefix == "" && s.asked[0].limit == 2000)
         f.showHidden = true
-        #expect(await settled { f.rows.first?.name == ".git" })
+        #expect(await eventually { f.rows.first?.name == ".git" })
         f.query = "read"
-        #expect(await settled { f.rows.map(\.name) == ["README.md"] })
+        #expect(await eventually { f.rows.map(\.name) == ["README.md"] })
         #expect(s.asked.count == 1, "a whole listing is filtered here, not on the server")
     }
 
@@ -195,7 +185,7 @@ struct FolderModelTests {
         let s = source()
         let f = FolderModel(asked: "/home/dev/project", source: s)
         await f.load()
-        #expect(await settled { f.rows.count == 5 })
+        #expect(await eventually { f.rows.count == 5 })
         s.failure = .unsupported
         await f.load()
         #expect(f.phase == .failed(.unsupported))
@@ -213,21 +203,21 @@ struct FolderModelTests {
         s.pages["/big"] = DirPage(path: "/big", entries: StandInFolders.many(2500))
         let f = FolderModel(asked: "/big", source: s)
         await f.load()
-        #expect(await settled { f.rows.count == 2000 })
+        #expect(await eventually { f.rows.count == 2000 })
         #expect(f.truncated && f.received == 2000)
         #expect(BrowserCopy.truncated(f.received) == "Showing the first 2,000. Search to find others.")
         // Typed fast: one call, for the last text only.
         f.query = "f"
         f.query = "fi"
         f.query = "file-24"
-        #expect(await settled { s.asked.count == 2 })
+        #expect(await eventually { s.asked.count == 2 })
         #expect(s.asked[1].path == "/big" && s.asked[1].prefix == "file-24")
         // 2401…2499 are past the cut and came from the server; file-24, 241…249 were here already.
-        #expect(await settled { f.rows.count == 100 })
+        #expect(await eventually { f.rows.count == 100 })
         #expect(f.rows.contains { $0.name == "file-2499.txt" } && f.rows.contains { $0.name == "file-24.txt" })
         #expect(Set(f.rows.map(\.name)).count == f.rows.count)
         f.query = ""
-        #expect(await settled { f.rows.count == 2000 })
+        #expect(await eventually { f.rows.count == 2000 })
         try? await Task.sleep(for: .milliseconds(400))
         #expect(s.asked.count == 2)
     }
@@ -262,9 +252,9 @@ struct FolderModelTests {
             return .nanoseconds(Int64(worst))
         }
         await f.load()
-        #expect(await settled { f.rows.count == 10_000 })
+        #expect(await eventually { f.rows.count == 10_000 })
         for q in ["f", "fi", "fil", "file", "file-", "file-9"] { f.query = q }
-        #expect(await settled { f.rows.count == 1000 && f.rows.allSatisfy { $0.name.hasPrefix("file-9") } })
+        #expect(await eventually { f.rows.count == 1000 && f.rows.allSatisfy { $0.name.hasPrefix("file-9") } })
         beat.cancel()
         return await beat.value
     }
@@ -274,21 +264,21 @@ struct FolderModelTests {
         let f = FolderModel(asked: "/home/dev/project", source: s)
         s.hold = true
         let first = Task { await f.load() }
-        #expect(await settled { s.asked.count == 1 })
+        #expect(await eventually { s.asked.count == 1 })
         s.pages["/home/dev/project"] = DirPage(path: "/home/dev/project", entries: [DirEntry(name: "newer")])
         let second = Task { await f.load() }
-        #expect(await settled { s.asked.count == 2 })
+        #expect(await eventually { s.asked.count == 2 })
         s.hold = false
         s.release()
         await first.value
         await second.value
-        #expect(await settled { f.rows.map(\.name) == ["newer"] })
+        #expect(await eventually { f.rows.map(\.name) == ["newer"] })
     }
 
     @Test func arrowKeysWalkTheRows() async {
         let f = FolderModel(asked: "/home/dev/project", source: source())
         await f.load()
-        #expect(await settled { f.rows.count == 5 })
+        #expect(await eventually { f.rows.count == 5 })
         #expect(f.selected == nil)
         f.move(1)
         #expect(f.selected?.name == "latest")
@@ -299,7 +289,7 @@ struct FolderModelTests {
         f.move(-10)
         #expect(f.selection == 0)
         f.query = "read"
-        #expect(await settled { f.rows.count == 1 })
+        #expect(await eventually { f.rows.count == 1 })
         #expect(f.selection == 0)
         #expect(BrowserKey.action(.upArrow, command: false) == .move(-1))
         #expect(BrowserKey.action(.downArrow, command: false) == .move(1))
