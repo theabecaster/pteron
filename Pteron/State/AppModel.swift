@@ -487,6 +487,8 @@ final class AppModel {
     @ObservationIgnored let actions = GlanceActions()
     /// Gives the person's answers to the agents that asked, from the sheet and a notification's buttons.
     @ObservationIgnored let choiceAnswers = ChoiceAnswers()
+    /// The computers this phone approves root commands for.
+    @ObservationIgnored let root: RootCenter
     /// Sends a reply from a finished agent's notification.
     @ObservationIgnored private(set) lazy var replies = ReplySender(compose: compose, actions: actions, holding: { [weak self] server, block in
         self?.server(server)?.session(holding: block)
@@ -557,6 +559,8 @@ final class AppModel {
         push = PushRegistrar(prefs: prefs, deviceID: PushIdentity.deviceID(vendorID: UIDevice.current.identifierForVendor),
                              release: ReleaseCheck(fetcher: fetcher))
         helperSetup = HelperSetupCenter(push: push, prefs: prefs, fetcher: fetcher)
+        root = RootCenter(pairings: RootPairings(file: kept ? files.root : nil), keys: .device) { [push] in await push.rootMessage($0, $1, mayLeave: $2) }
+        push.isRootPaired = { [root] in root.pairings[$0] != nil }
         network = connect ? NetworkWatch(log: log) : nil
         // The sample computer has no Beacon and never registers for push.
         push.servers = { [weak self] in self?.servers.filter { !$0.isSample } ?? [] }
@@ -669,6 +673,7 @@ final class AppModel {
             }
             // A server that is gone from the list: its helper's secret must stop working.
             push.serverRemoved(id)
+            root.serverRemoved(id)
             // Its panes off screen go now; one on screen goes as it leaves it (`TerminalHostPool.keep`).
             front.palette.pool?.evictParked { $0.server == id }
             stop(s, after: [forward.serverRemoved(s), treeBlocks.serverRemoved(s)].compactMap { $0 })

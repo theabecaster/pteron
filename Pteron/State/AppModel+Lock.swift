@@ -11,6 +11,7 @@ extension AppModel {
             if self.lock.state == .locked {
                 self.front.answers.locked()
                 self.front.choices.locked()
+                self.front.root.locked()
             }
         }
         glance.redacts = { [prefs] in prefs.requireFaceID }

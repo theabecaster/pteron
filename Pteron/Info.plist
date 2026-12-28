@@ -40,7 +40,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>$(APP_DISPLAY_NAME) uses the camera to scan the pairing code your computer shows, to take a photo you send to a pane, and to take a photo or video you add to a web page from your computer. Nothing else is recorded.</string>
 	<key>NSFaceIDUsageDescription</key>
-	<string>$(APP_DISPLAY_NAME) uses Face ID to check that it is you before it opens, when you turn on Require Face ID in Settings.</string>
+	<string>$(APP_DISPLAY_NAME) uses Face ID to check that it is you before it opens, when you turn on Require Face ID in Settings, and each time you approve a root command for a computer.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>$(APP_DISPLAY_NAME) uses the microphone only for the sound of a video you record to add to a web page from your computer.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>

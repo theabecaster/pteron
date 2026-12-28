@@ -204,7 +204,7 @@ import UserNotifications
     @Test func onlyAQuestionThatNamesItsWaitHasTheTwoActions() throws {
         let categories = AppDelegate.notificationCategories
         #expect(Set(categories.map(\.identifier)) == ["AGENT_BLOCKED", "AGENT_BLOCKED_ACT", "AGENT_DONE", "AGENT_DONE_ACT",
-                                                                 "NOTICE", "AGENT_REPLY_KEPT", "AGENT_CHOICE", "AGENT_PICK", "QUESTION"])
+                                                                 "NOTICE", "AGENT_REPLY_KEPT", "AGENT_CHOICE", "AGENT_PICK", "QUESTION", "ROOT_REQUEST"])
         // A push from an earlier Beacon is AGENT_BLOCKED or AGENT_DONE: no button that could only fail.
         for plain in categories where !["AGENT_BLOCKED_ACT", "AGENT_DONE_ACT", "AGENT_CHOICE"].contains(plain.identifier) {
             #expect(plain.actions.isEmpty, "\(plain.identifier)")
@@ -362,7 +362,7 @@ import UserNotifications
         #expect(PushAction.target(PushAction.fields(new), servers: Self.servers)?.record == "claude")
         // The earlier app's categories, which are this app's without the new one.
         #expect(!AppDelegate.categories.contains("AGENT_BLOCKED_ACT"))
-        #expect(Set(AppDelegate.categories) == ["AGENT_BLOCKED", "AGENT_DONE", "NOTICE", "AGENT_REPLY_KEPT", "AGENT_PICK", "QUESTION"])
+        #expect(Set(AppDelegate.categories) == ["AGENT_BLOCKED", "AGENT_DONE", "NOTICE", "AGENT_REPLY_KEPT", "AGENT_PICK", "QUESTION", "ROOT_REQUEST"])
     }
 
     // MARK: Typed: the notification goes

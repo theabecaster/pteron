@@ -10,7 +10,8 @@ import UserNotifications
 final class AppDelegate: UIResponder, UIApplicationDelegate {
     /// The helper's push categories without actions (docs/notifications.md): a tap opens the
     /// pane. A question from a Beacon that names no wait is one of them.
-    static let categories = [PushAction.plain, PushAction.finishedPlain, PushAction.notice, PushAction.replyKept, PushAction.pick, PushAction.question]
+    static let categories = [PushAction.plain, PushAction.finishedPlain, PushAction.notice, PushAction.replyKept, PushAction.pick, PushAction.question,
+                             RootRoute.category]
 
     /// Every category the app registers: the ones above, a finish that names its report, with Reply,
     /// a question that names its wait, with Enter and Interrupt in the watch's words, and a request that
@@ -39,6 +40,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     private weak var model: AppModel?
     private var notifications: NotificationDelegate?
     private var pendingRoute: PushRoute?
+    private var pendingRoot: RootRoute?
     private let actions = NotificationActions()
 
     /// The model `PteronApp.init` made, handed over through this one slot. It exists because
@@ -88,6 +90,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         let n = NotificationDelegate(onOpen: { [weak self] route in
+            Task { @MainActor in self?.open(route) }
+        }, onRoot: { [weak self] route in
             Task { @MainActor in self?.open(route) }
         }, onAction: { [weak self] response, done in
             Task { @MainActor in
@@ -139,7 +143,16 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             pendingRoute = nil
             open(r)
         }
+        if let r = pendingRoot {
+            pendingRoot = nil
+            open(r)
+        }
         model.releaseLinks()
+    }
+
+    private func open(_ route: RootRoute) {
+        guard let model else { return pendingRoot = route }
+        Task { await model.open(route) }
     }
 
     private func open(_ route: PushRoute) {
@@ -189,11 +202,14 @@ struct ResponseHandled: @unchecked Sendable {
 /// any queue.
 final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate, Sendable {
     private let onOpen: @Sendable (PushRoute) -> Void
+    private let onRoot: @Sendable (RootRoute) -> Void
     private let onAction: @Sendable (PushActionResponse, ResponseHandled) -> Void
 
     init(onOpen: @escaping @Sendable (PushRoute) -> Void,
+         onRoot: @escaping @Sendable (RootRoute) -> Void,
          onAction: @escaping @Sendable (PushActionResponse, ResponseHandled) -> Void) {
         self.onOpen = onOpen
+        self.onRoot = onRoot
         self.onAction = onAction
     }
 
@@ -201,6 +217,7 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate, Se
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         let test = PushTest.isTest(threadID: notification.request.content.threadIdentifier)
         let local = !(notification.request.trigger is UNPushNotificationTrigger)
+        if let route = RootRoute(notification.request.content, isTapped: false) { onRoot(route) }
         completionHandler(PushPresentation.options(test: test, local: local))
     }
 
@@ -213,6 +230,9 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate, Se
             return
         }
         if response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+           let route = RootRoute(response.notification.request.content, isTapped: true) {
+            onRoot(route)
+        } else if response.actionIdentifier == UNNotificationDefaultActionIdentifier,
            var route = PushRoute(userInfo: response.notification.request.content.userInfo) {
             route.compose = response.notification.request.content.categoryIdentifier == PushAction.replyKept
             onOpen(route)

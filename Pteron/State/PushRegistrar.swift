@@ -318,7 +318,8 @@ final class PushRegistrar {
                              full: reconciler.full.contains(id),
                              removal: removals[id], test: tests[id], version: shownVersion(id),
                              updating: updating.contains(id) || versions[id]?.updating == true,
-                             hasAccess: agentAccess(id)?.allowed.isEmpty == false)
+                             hasAccess: agentAccess(id)?.allowed.isEmpty == false,
+                             hasRoot: isRootPaired(id) || rootArch(id).map { RootProgram.hashes[$0] != nil } == true)
             // The app's word on the version, the same release for every computer.
             .judged(against: release?.latest)
     }
@@ -576,6 +577,7 @@ final class PushRegistrar {
         var connection: Int
         var beacon: String
         var access: AgentAccess?
+        var root: RootArch?
     }
 
     /// What the computer's Beacon says of its agents for this phone, also while
@@ -660,6 +662,27 @@ final class PushRegistrar {
             accessLost(id, relay, f)
         }
         return reply
+    }
+
+    // MARK: Root commands
+
+    /// This phone approves root commands for the computer. AppModel sets it.
+    @ObservationIgnored var isRootPaired: (UUID) -> Bool = { _ in false }
+
+    /// The kind of computer its Beacon says it can carry root commands for. It doesn't say that the root
+    /// program is there.
+    func rootArch(_ id: UUID) -> RootArch? {
+        guard let said = accessSaid[id], said.connection == channel.connection(id), said.beacon == reconciler.knownRelay(id) else { return nil }
+        return said.root
+    }
+
+    /// Hands one message to the computer's Beacon, once. Nil when nothing left: no Beacon there is known to be
+    /// this phone's, or `mayLeave`, asked as the last thing, said no.
+    func rootMessage(_ id: UUID, _ message: RootMessage, mayLeave: @MainActor () -> Bool) async -> RootReply {
+        guard !simulated, let relay = await reconciler.provenRelay(id), mayLeave() else { return .unsent }
+        let reply = await channel.perform(id, relay: relay, action: message.action, args: ["message": RootMessage.written(message.bytes)], timeout: 10_000)
+        if case .failure(let f) = reply { accessLost(id, relay, f) }
+        return RootReply(reply)
     }
 
     /// Lets this phone do what `offer` names there, with a code that computer's Beacon was given. Done only
@@ -1091,7 +1114,8 @@ final class PushRegistrar {
     /// while the computer is on, is put right by the reconciler.
     private func statusRead(_ id: UUID, _ beacon: ComputerReadings.Beacon, _ status: JSONObject) {
         if let connection = channel.connection(id), reconciler.knownRelay(id) == beacon.client {
-            let said = AccessSaid(connection: connection, beacon: beacon.client, access: AgentAccess(status))
+            let said = AccessSaid(connection: connection, beacon: beacon.client, access: AgentAccess(status),
+                                  root: status.str("root").flatMap(RootArch.init))
             if accessSaid[id] != said { accessSaid[id] = said }
         }
         guard beacon.registered, reconciler.relay(id) == beacon.client, let v = HelperVersion(status) else { return }

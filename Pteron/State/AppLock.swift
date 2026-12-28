@@ -155,7 +155,7 @@ final class AppLock {
 
     /// What waits for the cover to go, one of each kind: a newer one takes its place.
     enum Waiting: Int, CaseIterable {
-        case tab, pane, request, link, share, reply, list, outcome, spoken
+        case tab, pane, request, root, link, share, reply, list, outcome, spoken
     }
 
     private(set) var state: LockRules.State
