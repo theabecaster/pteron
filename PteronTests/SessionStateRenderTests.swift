@@ -65,7 +65,7 @@ import Testing
             .background(theme.chrome.sidebar)
             .environment(\.colorScheme, scheme)
             .environment(\.dynamicTypeSize, size)
-            .environment(model)
+            .environment(model).environment(model.front)
     }
 
     private func image(_ view: some View) throws -> CGImage {

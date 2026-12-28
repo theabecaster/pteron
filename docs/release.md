@@ -1,7 +1,8 @@
 # Release
 
-Device builds and TestFlight uploads run on a build Mac over ssh, because signing needs its unlocked
-GUI keychain. Run these only when asked: they install on a real phone or upload to App Store Connect.
+TestFlight uploads run on GitHub's machines (TestFlight, below). Device builds, and an upload by hand,
+run on a build Mac over ssh, because signing needs its unlocked GUI keychain. Run these only when
+asked: they install on a real phone or upload to App Store Connect.
 
 The scripts default to the maintainer's setup. Point them at yours with `PTERON_BUILD_HOST` (the
 build Mac's ssh host), `PTERON_DEVICE` (the phone's UDID), and `ASC_KEY_ID` and `ASC_KEY` (the App
@@ -11,8 +12,8 @@ Store Connect key). The scripts' file names still say `macdesk`; any build Mac w
   it), team `R2PVQ496X7`, automatic signing. Display name "Pteron" (`CFBundleDisplayName`, from
   `APP_DISPLAY_NAME` in project.yml), product `Pteron.app`.
 - The build number is passed as `CURRENT_PROJECT_VERSION`; it must be higher than the last upload.
-- The project is generated and the build Mac needs no XcodeGen, so every flow generates it
-  locally and copies the result.
+- The project is generated and the build Mac needs no XcodeGen, so every flow through it generates
+  the project locally and copies the result. GitHub's machine generates its own.
 
 ## Copying the tree to the build Mac
 
@@ -72,34 +73,94 @@ and exits 1.
 
 ## TestFlight
 
-**Pushing to `dev` ships it.** When CI's three test jobs pass, `ci.yml` runs
+**Pushing to `dev` ships it.** When all of CI's test jobs pass, `ci.yml` runs
 `.github/workflows/testflight.yml`: it archives and uploads `dev`, sets the notes, submits the
-build to Beta App Review and adds it to the testers' group when Apple approves it. The latest
-build is always the latest commit of `dev` that passed.
+build to Beta App Review and adds it to the testers' group. No job waits for the review: the build
+notifies testers automatically, so TestFlight should hand it out when Apple approves it.
+The latest build is always the latest commit of `dev` that passed.
+
+**Uploads wait in one line**, together with the runs that only submit: one at a time, from the
+upload to the testers, in the order they came. A newer push stops the tests of the older one, which
+then uploads nothing. Once the older one's tests have passed it is in the line, and no push stops it.
 
 - Update `docs/whats-new.txt` in the same push: it is the "What to Test" text, everything new in
   this version, at most 4000 characters. Say only what changed.
-- Batch pushes. A newer push cancels the older run, and Apple limits how many builds a day it
-  reviews. A push that changes only docs makes a build too.
+- **Apple reviews one build of a version at a time**, sometimes for most of a day. A build that
+  comes meanwhile is uploaded but can't be submitted. Its run ends green with the notice "Not with
+  the testers yet", and the next push submits its own, newer build. **Nothing does that for the last
+  push.** If no push follows, or the next one fails its tests, submit the newest build by hand once
+  the earlier review is over: `gh workflow run testflight.yml --ref dev -f submit=true`. It can be
+  run at any time: too early it shows the same notice, and for a build that is already submitted it
+  only checks the group. It keeps the notes the build has: `docs/whats-new.txt` may be newer than
+  the build, so it is used only when the build has none. During an upload it waits in the line, then
+  submits the newest.
+- Running an old run again uploads nothing once `dev` has newer commits: it stops with an error,
+  because older code would get the newest build number.
+- A rejection comes after the run ended, so no run fails for it. App Store Connect shows it, and the
+  command above fails on it while the rejected build is the newest.
+- Batch pushes. Apple takes at most six builds in 24 hours for review; a run after that fails at the
+  submission. A push that changes only docs makes a build too.
 - `MARKETING_VERSION` must be higher than the version on the App Store: Apple refuses new builds
   of a version that is out.
 - The build number is the date and time in New York. By hand:
   `gh workflow run testflight.yml --ref dev`.
-- It signs with the App Store Connect API key, held in the secrets of the repository's
+- It talks to App Store Connect with an API key, held in the secrets of the repository's
   `testflight` environment. GitHub gives them to runs on dev only, so pull requests, forks and
   other branches never reach the key. Nothing prints it, and the runner deletes it.
-- Archiving makes a development certificate on each fresh machine. The run revokes its own at the
-  end (`scripts/drop-ci-certificate.sh`), because Apple stops the archives once too many exist.
+- It archives with one lasting certificate (below) instead of making one for every upload.
+
+### The signing certificate
+
+`xcodebuild` signs the archive with an Apple Development certificate, and the export signs it again
+for the App Store through Apple's cloud signing. On a machine without a valid development certificate
+`-allowProvisioningUpdates` makes a new one, so the workflow brings the same one to every run.
+
+- **Where it is:** the certificate with its private key (`SIGNING_CERT_P12`, a .p12 in base64) and
+  its password (`SIGNING_CERT_PASSWORD`) are secrets of the `testflight` environment, for dev only,
+  and nowhere else.
+- **Which one it is:** serial number ending in `4C500D`, valid until **27 December 2027**. The
+  developer portal calls it "Created via API", like any certificate made with an API key. Don't
+  revoke it while tidying up there.
+- **In a run:** `scripts/ci-certificate.sh` imports it into a keychain made for the job, which only
+  codesign may use, and removes that keychain at the end, also after a failure. The secrets
+  reach only the import step.
+- **What stops a run before the archive:** the certificate is missing, expired, or Apple no longer
+  lists it. From 30 days before the end each run warns.
+- **What stops it before the upload:** the archive is signed with another certificate, or xcodebuild
+  made one of its own (`== CERTIFICATE_FAILED`). This is noticed, not prevented: automatic signing
+  may make one when it doesn't accept ours, and that one is then revoked by hand. The log also has the account's number of
+  certificates before and after, as a number.
+
+**Renew it** (once a year, when the warning comes). Work in a new folder under `umask 077`:
+
+1. Make a key and a request: `openssl req -new -newkey rsa:2048 -nodes -keyout key.pem -out req.csr
+   -subj "/CN=Pteron CI"`.
+2. Create the certificate: `POST /v1/certificates` with `certificateType` `DEVELOPMENT` and the
+   request as `csrContent` (`scripts/asc.mjs`), or in the developer portal under Certificates → "+" →
+   Apple Development. The portal's download, and `certificateContent` once decoded from base64, are
+   DER: `openssl x509 -inform DER -in cert.cer -out cert.pem`.
+3. Pack both, with Apple's intermediate certificate that issued it (apple.com/certificateauthority),
+   under a long random password (`openssl rand -hex 32 > password`): `/usr/bin/openssl pkcs12 -export -inkey key.pem -in cert.pem
+   -certfile intermediate.pem -passout file:password -out cert.p12`.
+4. Replace both secrets from standard input: `base64 < cert.p12 | gh secret set SIGNING_CERT_P12
+   --env testflight` and `tr -d '\n' < password | gh secret set SIGNING_CERT_PASSWORD --env testflight`.
+5. Delete the folder, and write the new serial's end and date above. The old certificate runs out
+   by itself.
+
+**If it leaks:** revoke it in the developer portal (Certificates), then renew it as above. Uploads stop
+until the new one is in place. Builds on TestFlight and the App Store are not signed with it and
+keep working. Replace the App Store Connect key too if the whole environment may have leaked.
 
 To ship through a build Mac instead:
 
 ```sh
 scripts/testflight.sh notes.txt               # ship this checkout as build `date +%y%m%d%H%M`
 scripts/testflight.sh notes.txt --build 42    # a chosen build number
+scripts/testflight.sh notes.txt --newest      # upload nothing, submit the newest uploaded build
 scripts/testflight.sh notes.txt --dry-run     # print the steps; changes nothing
 ```
 
-`scripts/testflight.sh <notes-file> [--build N] [--skip-upload] [--dry-run]` makes the whole
+`scripts/testflight.sh <notes-file> [--build N] [--skip-upload | --newest] [--dry-run]` makes the whole
 release, from the checkout it is in (normally dev, committed):
 
 1. It loads `.asc.env` from the main checkout (`ASC_ENV` overrides; a worktree finds it through the
@@ -109,21 +170,26 @@ release, from the checkout it is in (normally dev, committed):
 3. It polls App Store Connect every 30 s until the build is `VALID` (up to 45 minutes), and stops
    on `INVALID` or `FAILED`.
 4. It sets the build's "What to Test" text (`whatsNew`, at most 4000 characters) from the notes file.
-5. It submits the build to Beta App Review, unless it is already submitted, and polls every 60 s
-   until `APPROVED` (up to 2 hours), stopping on `REJECTED`.
-6. It adds the build to the testers' group, with up to 5 tries 30 s apart: the group can refuse a
-   build for a short time after approval.
+   With `--newest` it keeps the notes the build has and writes only missing ones.
+5. It turns on the testers' automatic notification if it is off, and submits the build to Beta App
+   Review, unless it is already submitted. If Apple still reviews an earlier build of the version it
+   says so and exits 0. Any other refusal, also beside that one, or a rejected build, exits 1.
+6. It adds the build to the testers' group, with up to 5 tries 30 s apart. A submitted build can
+   join before its approval. The script doesn't wait for that.
 
 - The app and the group are `APP_ID` and `GROUP_ID` at the top of the script;
   `TESTFLIGHT_APP_ID` and `TESTFLIGHT_GROUP_ID` override them.
 - `--skip-upload --build N` starts at step 3 with a build already uploaded, for a run that
-  stopped after the upload (a review that took over 2 hours, a failed group add).
+  stopped after the upload (a failed group add).
+- `--newest` does the same with the newest uploaded build of `MARKETING_VERSION`.
+- A build is looked up once, by `MARKETING_VERSION` and number (two versions can have the same
+  number), and used by its App Store Connect id from then on. So the checkout must have the build's version.
+- `scripts/testflight-test.sh` tests all of this against a stand-in for App Store Connect.
 - `--dry-run` uploads, submits and changes nothing. It checks the notes, the key, the app, the group
   and the build number with read-only App Store Connect calls, and prints the steps.
 - The notes come from a file, read once at the start; never edit the script for a release. zsh
   reads a script while it runs it, so the script copies itself to a temporary file and runs that
-  copy: an edit, pull or branch switch during the 1–3 hours of a run does not change it.
-- `asc.mjs` cuts a response at 4000 characters, so each call asks only for the fields it reads.
+  copy: an edit, pull or branch switch during a run does not change it.
 
 By hand, the upload alone is:
 
@@ -138,13 +204,17 @@ logs to `~/rexduo-build/build/ship.log` on the build Mac. Builds appear in TestF
 
 The build number is required; without one the script prints its usage and exits 2. It exits 0
 only when the export or upload succeeded, and the log then ends with `== done … rc=0`. A failed
-step exits 1 and ends the log with `== ARCHIVE_FAILED`, `== SYMBOLS_FAILED` or `== EXPORT_FAILED`
-and xcodebuild's status.
+step exits 1 and ends the log with `== ARCHIVE_FAILED`, `== SYMBOLS_FAILED`,
+`== ENTITLEMENTS_FAILED`, `== CERTIFICATE_FAILED` (GitHub only) or `== EXPORT_FAILED`.
 
 It runs `scripts/check-symbols.sh` twice: on the framework before archiving (a failure prints to
 the caller) and on the archived app before export (`== SYMBOLS_FAILED` in the log, with the
 symbols above it). Nothing is exported or uploaded when the app imports a private system symbol,
 which App Store review rejects as ITMS-90338.
+
+Before the export `scripts/check-entitlements.sh` compares the archived app, its extensions and the
+watch app with their `.entitlements` files. The export takes the entitlements from the archive, so
+a missing one would ship an app without its App Group or push, with no error.
 
 What the archive holds:
 

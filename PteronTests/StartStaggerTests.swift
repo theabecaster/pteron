@@ -157,7 +157,7 @@ import Testing
         let (m, waits, started) = try model()
         m.sceneVisible()
         let mini = try #require(m.servers.last)
-        m.select(mini, session: "s", window: "w")
+        m.front.select(mini, session: "s", window: "w")
         #expect(started() == ["laptop", "mini"])
         // The second ends: the others' turns come, and the one that started is not started again.
         await until { waits.asked.count == 1 }
@@ -267,7 +267,7 @@ import Testing
 
     @Test func openingAPaneOfAComputerStartsItInTheSameTurn() throws {
         let (m, mini, started) = try waiting()
-        _ = m.openPane(mini, session: "s", window: nil, block: nil)
+        _ = m.front.openPane(mini, session: "s", window: nil, block: nil)
         #expect(started() == ["laptop", "mini"], "a toast, the board, the palette's pick, a port's pane")
     }
 

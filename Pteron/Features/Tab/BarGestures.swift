@@ -149,6 +149,7 @@ struct TabTitleBar: View {
 /// The title menu: the session's tabs, then All Tabs, Go to Anything, New Tab, New Task and Rename.
 struct TabMenu: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
     let server: ServerConnection
     let sessionID: String
     let currentWindowID: String
@@ -208,7 +209,7 @@ struct TabMenu: View {
                     row(a.title, a.symbol, key: KeyLabel.for(action: "pane.go_to", in: server.keymap)) { later(onGoTo) }
                 case .newTab: row(a.title, a.symbol) { close(); onNewTab() }
                 case .newTask:
-                    if model.startsTasks { row(a.title, a.symbol) { later { model.perform(.newTask) } } }
+                    if model.startsTasks { row(a.title, a.symbol) { later { appWindow.perform(.newTask) } } }
                 case .rename: row(a.title, a.symbol) { later(onRename) }
                 default: EmptyView()
                 }

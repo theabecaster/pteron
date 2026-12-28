@@ -171,7 +171,7 @@ final class NavigationSwitchTests: XCTestCase {
         let (model, s) = model()
         let pool = TerminalHostPool()
         let screen = WindowScreen(server: s, sessionID: "work", windowID: "w0", mode: .narrow, sidebarVisible: .constant(false))
-        show(screen.environment(model).environment(prefs).environment(pool), width: 402)
+        show(screen.environment(model).environment(model.front).environment(prefs).environment(pool), width: 402)
         await settle()
         let key = TerminalHostPool.Key(server: s.id, session: "work", block: "b0")
         let host = try XCTUnwrap(terminal(in: window.rootViewController?.view))
@@ -212,7 +212,7 @@ final class NavigationSwitchTests: XCTestCase {
 
     /// The root as the app draws it, wide enough for the sidebar to sit beside the tab.
     private func showRoot(_ model: AppModel, width: CGFloat = 800) {
-        show(RootView().environment(model).environment(prefs), width: width)
+        show(RootView().environment(model).environment(model.front).environment(prefs), width: width)
     }
 
     /// Where the pane's terminal starts in the window: past the sidebar when it sits beside the tab.
@@ -225,15 +225,15 @@ final class NavigationSwitchTests: XCTestCase {
     /// update of its view; written to observed state right there, that update never ended.
     func testThePaletteOpensOverAPaneOnScreen() async throws {
         let (model, s) = model()
-        model.selection = Selection(serverID: s.id, sessionID: "work", windowID: "w0")
+        model.front.selection = Selection(serverID: s.id, sessionID: "work", windowID: "w0")
         showRoot(model)
         await settle(12)
         XCTAssertFalse(model.awake.inView.isEmpty, "the pane is in view")
-        model.palette.open(.anything, target: model.palette.currentTarget())
+        model.front.palette.open(.anything, target: model.front.palette.currentTarget())
         await settle(12)
-        XCTAssertNotNil(model.goTo)
+        XCTAssertNotNil(model.front.goTo)
         XCTAssertTrue(model.awake.inView.isEmpty, "under the palette")
-        model.palette.close()
+        model.front.palette.close()
         await settle(12)
         XCTAssertFalse(model.awake.inView.isEmpty, "back in view")
     }
@@ -243,7 +243,7 @@ final class NavigationSwitchTests: XCTestCase {
     /// cmd+. opens the Agents sheet instead.
     func testTabModeLeavesTheSidebarAsItWas() async throws {
         let (model, s) = model()
-        model.selection = Selection(serverID: s.id, sessionID: "work", windowID: "w0")
+        model.front.selection = Selection(serverID: s.id, sessionID: "work", windowID: "w0")
         showRoot(model)
         await settle(12)
         let beside = try paneMinX()
@@ -253,15 +253,15 @@ final class NavigationSwitchTests: XCTestCase {
         prefs.navigation = .tabs
         await settle(12)
         XCTAssertLessThan(try paneMinX(), 40, "the tab has the window")
-        model.perform(.toggleSidebar)
+        model.front.perform(.toggleSidebar)
         await settle()
-        model.perform(.toggleAgents)
+        model.front.perform(.toggleAgents)
         await settle()
-        XCTAssertTrue(model.agentsShown, "cmd+. shows the agents in their sheet")
-        model.agentsShown = false
-        model.openRequest = OpenRequest(selection: Selection(serverID: s.id, sessionID: "work", windowID: "w2"))
+        XCTAssertTrue(model.front.agentsShown, "cmd+. shows the agents in their sheet")
+        model.front.agentsShown = false
+        model.front.openRequest = OpenRequest(selection: Selection(serverID: s.id, sessionID: "work", windowID: "w2"))
         await settle(12)
-        XCTAssertEqual(model.selection?.windowID, "w2")
+        XCTAssertEqual(model.front.selection?.windowID, "w2")
 
         prefs.navigation = .sidebar
         await settle(12)
@@ -272,7 +272,7 @@ final class NavigationSwitchTests: XCTestCase {
     /// A sidebar that was hidden stays hidden through tab mode.
     func testAHiddenSidebarComesBackHidden() async throws {
         let (model, s) = model()
-        model.selection = Selection(serverID: s.id, sessionID: "work", windowID: "w0")
+        model.front.selection = Selection(serverID: s.id, sessionID: "work", windowID: "w0")
         UserDefaults.standard.set("closed", forKey: "sidebar")
         defer { UserDefaults.standard.removeObject(forKey: "sidebar") }
         showRoot(model)
@@ -282,7 +282,7 @@ final class NavigationSwitchTests: XCTestCase {
 
         prefs.navigation = .tabs
         await settle(12)
-        model.perform(.toggleSidebar)
+        model.front.perform(.toggleSidebar)
         await settle()
         prefs.navigation = .sidebar
         await settle(12)
@@ -292,13 +292,13 @@ final class NavigationSwitchTests: XCTestCase {
     /// In sidebar mode cmd+. is the sidebar's Agents mode, as it was: no sheet.
     func testSidebarModeKeepsItsAgentsMode() async throws {
         let (model, s) = model()
-        model.selection = Selection(serverID: s.id, sessionID: "work", windowID: "w0")
+        model.front.selection = Selection(serverID: s.id, sessionID: "work", windowID: "w0")
         showRoot(model)
         await settle(12)
-        model.perform(.toggleAgents)
+        model.front.perform(.toggleAgents)
         await settle()
         XCTAssertEqual(prefs.sidebarMode, .agents)
-        XCTAssertFalse(model.agentsShown)
+        XCTAssertFalse(model.front.agentsShown)
     }
 
     /// With no tab on screen tab mode still draws the strip, for its session chip; sidebar mode
@@ -321,7 +321,7 @@ final class NavigationSwitchTests: XCTestCase {
         prefs.navigation = .tabs
         let screen = WindowScreen(server: s, sessionID: "work", windowID: "w0", mode: .narrow, sidebarVisible: .constant(false))
             .environment(\.verticalSizeClass, .compact)
-        show(screen.environment(model).environment(prefs).environment(TerminalHostPool()), width: 600)
+        show(screen.environment(model).environment(model.front).environment(prefs).environment(TerminalHostPool()), width: 600)
         await settle(12)
         func paneMinY() throws -> CGFloat {
             let host = try XCTUnwrap(terminal(in: window.rootViewController?.view))
@@ -363,7 +363,7 @@ final class NavigationSwitchTests: XCTestCase {
                 prefs.navigation = navigation
                 let screen = WindowScreen(server: s, sessionID: "work", windowID: "w0", mode: .wide(), sidebarVisible: .constant(false))
                     .environment(\.keyboardRoom, 300)
-                    .environment(model).environment(prefs).environment(TerminalHostPool())
+                    .environment(model).environment(model.front).environment(prefs).environment(TerminalHostPool())
                 let host = UIHostingController(rootView: screen)
                 host.safeAreaRegions = []
                 window.frame = CGRect(x: 0, y: 0, width: 900, height: 420)
@@ -386,7 +386,7 @@ final class NavigationSwitchTests: XCTestCase {
         let (model, s) = model()
         prefs.navigation = .tabs
         let screen = WindowScreen(server: s, sessionID: "work", windowID: "w0", mode: .narrow, sidebarVisible: .constant(false))
-        show(screen.environment(model).environment(prefs).environment(TerminalHostPool()), width: 402)
+        show(screen.environment(model).environment(model.front).environment(prefs).environment(TerminalHostPool()), width: 402)
         await settle()
         let strips = RenderCount.value(.tabStrips), chips = RenderCount.value(.tabChips), screens = RenderCount.value(.windowScreens)
         XCTAssertGreaterThan(strips, 0)

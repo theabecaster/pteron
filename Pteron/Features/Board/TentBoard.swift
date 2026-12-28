@@ -37,6 +37,7 @@ struct TentBoard: ViewModifier {
     let theme: TermTheme
 
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
     @State private var tent = TentModel()
 
     /// A docked keyboard taller than this is the software keyboard, not the key bar alone.
@@ -78,7 +79,7 @@ struct TentBoard: ViewModifier {
             .background {
                 if #available(iOS 27.1, *), !simulated, !demo {
                     HingeObserver(ref: tent.probe, watching: tent.presence.inTent && !tent.presence.shown,
-                                  onHinge: { tent.hingeReported($0) },
+                                  onHinge: { tent.hingeReported($0, in: appWindow.uiWindow) },
                                   onTouch: { tent.presence.activity(now: Date()) })
                         .frame(width: 0, height: 0)
                         .accessibilityHidden(true)
@@ -110,7 +111,7 @@ struct TentBoard: ViewModifier {
             Haptic.tap()
             if model.prefs.navigation == .tabs {
                 // No sidebar to list them in: the Agents sheet.
-                model.showAgents()
+                appWindow.showAgents()
             } else {
                 sidebar.mode = .agents
                 sidebar.open = true
@@ -122,7 +123,7 @@ struct TentBoard: ViewModifier {
     /// A tile: its agent's tab with its pane in view, as a tap on it in the Agents mode gives.
     private func open(_ agent: BoardAgent) {
         guard let s = model.server(agent.server),
-              model.openPane(s, session: agent.sessionID, window: agent.windowID, block: agent.blockID) else {
+              appWindow.openPane(s, session: agent.sessionID, window: agent.windowID, block: agent.blockID) else {
             Haptic.bump()
             return
         }
@@ -167,11 +168,11 @@ final class TentModel {
     @ObservationIgnored var simIndex = 0
     #endif
 
-    func hingeReported(_ reading: HingeReading) {
+    func hingeReported(_ reading: HingeReading, in window: UIWindow?) {
         hinge = reading
         if reading.degrees != nil, !hasHinge { hasHinge = true }
         // Before the first hinge nothing listens, and there is nothing to decide.
-        if hasHinge { return evaluate() }
+        if hasHinge { return evaluate(in: window) }
         #if DEBUG
         HingeLog.note(reading, division: nil, fills: probe.fillsScreen, tent: false)
         #endif
@@ -186,7 +187,7 @@ final class TentModel {
     }
 
     /// Asks the detector again, with the hinge and the layout as they are now.
-    func evaluate() {
+    func evaluate(in window: UIWindow?) {
         #if DEBUG
         // `-simulateTent` on a real window: no hinge observer, so nothing fills in the probe.
         let full = input.fills ?? (TentSimulation.sequence != nil || probe.fillsScreen)
@@ -198,7 +199,7 @@ final class TentModel {
         if until != holdUntil { holdUntil = until }
         if detector.inTent != inTent {
             inTent = detector.inTent
-            presence.tent(inTent, modal: ScreenInspector.modalPresented(), now: now)
+            presence.tent(inTent, modal: ScreenInspector.modalPresented(over: window), now: now)
         }
         #if DEBUG
         var h = hinge
@@ -209,8 +210,8 @@ final class TentModel {
     }
 
     /// The return timer fired: the keyboard and a sheet are asked now.
-    func tick() {
-        presence.tick(now: Date(), busy: input.keyboardHeight > 0, modal: ScreenInspector.modalPresented())
+    func tick(in window: UIWindow?) {
+        presence.tick(now: Date(), busy: input.keyboardHeight > 0, modal: ScreenInspector.modalPresented(over: window))
     }
 
     func dismiss() {
@@ -228,6 +229,7 @@ private struct TentDriver: View {
     let pool: TerminalHostPool
 
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
     @Environment(\.scenePhase) private var phase
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
 
@@ -240,27 +242,27 @@ private struct TentDriver: View {
                 tent.input = new
                 // The keyboard came up: somebody is using the app.
                 if new.keyboardHeight > 0, old.keyboardHeight == 0 { tent.presence.activity(now: Date()) }
-                tent.evaluate()
+                tent.evaluate(in: appWindow.uiWindow)
             }
             .task(id: tent.holdUntil) {
                 guard let until = tent.holdUntil else { return }
                 await Self.sleep(until: until)
-                if !Task.isCancelled { tent.evaluate() }
+                if !Task.isCancelled { tent.evaluate(in: appWindow.uiWindow) }
             }
             .task(id: tent.presence.deadline) {
                 guard let until = tent.presence.deadline else { return }
                 await Self.sleep(until: until)
-                if !Task.isCancelled { tent.tick() }
+                if !Task.isCancelled { tent.tick(in: appWindow.uiWindow) }
             }
             .onChange(of: tent.presence.shown) { _, on in apply(on) }
             // Anything that puts the app itself on screen puts the board away.
-            .onChange(of: model.openRequest) { _, _ in tent.dismiss() }
-            .onChange(of: model.lastCommand) { _, _ in tent.dismiss() }
+            .onChange(of: appWindow.openRequest) { _, _ in tent.dismiss() }
+            .onChange(of: appWindow.lastCommand) { _, _ in tent.dismiss() }
             .onChange(of: sidebar.open) { _, open in if open { tent.dismiss() } }
-            .onChange(of: model.showSettings) { _, on in if on { tent.dismiss() } }
-            .onChange(of: model.agentsShown) { _, on in if on { tent.dismiss() } }
-            .onChange(of: model.showPairing) { _, on in if on { tent.dismiss() } }
-            .onChange(of: model.runAction != nil) { _, on in if on { tent.dismiss() } }
+            .onChange(of: appWindow.showSettings) { _, on in if on { tent.dismiss() } }
+            .onChange(of: appWindow.agentsShown) { _, on in if on { tent.dismiss() } }
+            .onChange(of: appWindow.showPairing) { _, on in if on { tent.dismiss() } }
+            .onChange(of: appWindow.runAction != nil) { _, on in if on { tent.dismiss() } }
             .onChange(of: phase) { _, _ in updateAwake() }
             .onChange(of: model.lock.hides) { _, _ in updateAwake() }
             .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
@@ -285,7 +287,7 @@ private struct TentDriver: View {
                     try? await Task.sleep(nanoseconds: UInt64(TentSimulation.interval * 1_000_000_000))
                     if Task.isCancelled { break }
                     tent.simIndex += 1
-                    tent.evaluate()
+                    tent.evaluate(in: appWindow.uiWindow)
                 }
             }
             #endif
@@ -310,10 +312,10 @@ private struct TentDriver: View {
                 _ = holder.resignFirstResponder()
             }
             if !tent.input.inline, sidebar.open { sidebar.open = false }
-            model.boardShown = true
+            appWindow.boardShown = true
             AccessibilityNotification.ScreenChanged().post()
         } else {
-            model.boardShown = false
+            appWindow.boardShown = false
             pool.setCovered(false)
             AccessibilityNotification.ScreenChanged().post()
         }

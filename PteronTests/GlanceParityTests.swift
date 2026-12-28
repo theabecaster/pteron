@@ -89,7 +89,7 @@ import Testing
     }
 
     @Test func everyAgentKindHasTheSidebarsTintInEveryTheme() throws {
-        let kinds: [AgentKind?] = [.claude, .codex, .gemini, .opencode, .amp, .aider, .cursor, nil]
+        let kinds: [AgentKind?] = AgentKind.allCases + [nil]
         let p = try prefs()
         let own = try ThemeImportTests.fixtures()
         for theme in own { try p.addTheme(theme) }

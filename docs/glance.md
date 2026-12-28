@@ -370,17 +370,23 @@ an agent's row in the app, which also check what the row showed and can interrup
 **What Interrupt sends** is one key, picked in one place (RexKit's `AgentInterrupt`) for the watch,
 a notification and the sidebar:
 
-- Esc (`0x1b`) for Claude Code, Codex, Gemini CLI, OpenCode, Amp and Cursor. It turns the question
+- Esc (`0x1b`) for Claude Code, Codex, Gemini CLI, OpenCode, Amp, Cursor, Pi and Qwen Code. It turns the question
   down or stops the turn. Ctrl-C is also the quit key in most of them, so one that lands late could
-  close the agent.
+  close the agent. Pi doesn't stop on Ctrl-C at all.
 - Ctrl-C (`0x03`) for aider and for any program the app doesn't know: an installer that waits at a
   password would take Esc for a typed character.
 - Never two keys. OpenCode and Amp want Esc twice while they work, and the second could land on
   whatever came next, so Interrupt isn't offered for them then ([sidebar.md](sidebar.md), Agents
   mode).
+- Nothing for Qwen Code while it works, since no key always stops it and never quits it (read in
+  the source of 0.32.0). Its Esc leaves the turn running while text stands in its field. Its Ctrl-C
+  stops it then too, but with a dialog open (`/settings` and `/help` open during a turn) or a `/btw`
+  question under way it ends only that. A second Ctrl-C within a second of any other quits it, and
+  the other may come from the computer's own keyboard, which the app can't see.
 
 The phone picks the key from the app the status record names as it reads it, else from the agent it
-knows in the pane. The watch's message says only `interrupt`, so an older watch app sends the right
+knows in the pane (`BlockMeta.provenKind`). For Pi and Qwen Code a title is not enough there: a shell
+in a folder `pi` has that title too, and an installer in it gets Ctrl-C. The watch's message says only `interrupt`, so an older watch app sends the right
 key too. Typing on the phone stays 50 ms behind an Esc, or a fast letter would read as Alt and
 that letter.
 
@@ -722,7 +728,7 @@ The app registers the `rexduo` scheme (`CFBundleURLTypes`) and takes links in `o
 | `rexduo://open` | The app comes forward. Nothing else changes: the tab, an open sheet and the agent board stay. |
 | `rexduo://waiting` | `AppModel.openWaiting()`: opens the agent that has waited longest. |
 | `rexduo://pane?server=<id>&session=…&window=…&block=…` | `AppModel.openPane(link:)`: opens that pane, as a tapped push for it would (`PaneLink`). A widget's row. |
-| `rexduo://action?server=<id>&name=…&title=…` | `AppModel.openAction(_:)`: shows the card that asks whether to run that action (`ActionLink`). Runs nothing. Without `title` for an action that is not listed. |
+| `rexduo://action?server=<id>&name=…&title=…` | `WindowModel.openAction(_:)`: shows the card that asks whether to run that action (`ActionLink`). Runs nothing. Without `title` for an action that is not listed. |
 | `rexduo://pair` | Opens "Pair via QR Code", but only onto the bare app: with Settings, the scanner or a Beacon install up, it does nothing. The widget when the app has no servers. |
 | `rexduo://sample` | The sample computer's pairing code, as iOS's Camera opens it. Shows the card that scanning it in the app shows, the first-run guide stepping aside, onto the bare app as `pair` does; adding it is a tap. With the sample already added, it opens the sample's tab (`AppModel.exploreSample`). |
 | any other `rexduo:` URL | As `open`. |
@@ -749,7 +755,7 @@ step, and `AppModel.openWaiting` feeds it every 0.1 s:
 - **Once one server knows of a waiting agent**, the others get 2 s more, then the jump goes
   without them.
 - **It gives up only on the person's own move**: the tab on screen is neither the one that was
-  there when the link arrived nor one `autoSelect()` put there since (`AppModel.autoSelected`).
+  there when the link arrived nor one `autoSelect()` put there since (`WindowModel.autoSelected`).
   The launch landing on the last tab by itself doesn't cancel the jump; a tapped tab or a
   tapped push does.
 - **Which agent.** The one waiting longest, by the time the phone first saw it waiting; ties go
@@ -788,7 +794,7 @@ of a tapped push for that agent, and no others:
   on a widget's row moves the focus on the computer to that pane, the same as tapping a push
   for it does.
 - When the pane shows, fit mode claims and resizes it, as for any tab the person opens.
-- It sets `AppModel.openRequest`, so Settings, the pairing sheet, a Beacon install's cover and
+- It sets `WindowModel.openRequest`, so Settings, the pairing sheet, a Beacon install's cover and
   the agent board are put away, as a push tap puts them away. An install keeps running;
   Settings → Notifications shows its row again.
 

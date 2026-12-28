@@ -229,20 +229,20 @@ struct HelperSetupSheet: View {
 
 extension View {
     /// Presents the install sheet for the run `AppModel.helperSetup` has on screen.
-    func helperSetupCover(model: AppModel) -> some View {
-        modifier(HelperSetupCover(model: model))
+    func helperSetupCover(appWindow: WindowModel) -> some View {
+        modifier(HelperSetupCover(appWindow: appWindow))
     }
 }
 
 private struct HelperSetupCover: ViewModifier {
-    let model: AppModel
+    let appWindow: WindowModel
     @Environment(Prefs.self) private var prefs
 
     func body(content: Content) -> some View {
-        let center = model.helperSetup
+        let center = appWindow.app.helperSetup
         content
             .fullScreenCover(item: Binding(get: { center.active }, set: { if $0 == nil { center.active = nil } })) { run in
-                HelperSetupSheet(run: run).environment(model).environment(prefs)
+                HelperSetupSheet(run: run).environment(appWindow.app).environment(appWindow).environment(prefs)
             }
             #if DEBUG
             .fullScreenCover(isPresented: Binding(get: { center.simulatedOffer != nil }, set: { if !$0 { center.simulatedOffer = nil } })) {

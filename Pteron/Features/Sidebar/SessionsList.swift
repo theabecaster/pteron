@@ -9,6 +9,7 @@ import RexKit
 /// selection re-renders only the rows whose inputs changed.
 struct SessionsList: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
     @Environment(Prefs.self) private var prefs
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let theme: TermTheme
@@ -39,7 +40,7 @@ struct SessionsList: View {
         #endif
         // The root's callback changes with the posture (a drawer closes on select, inline stays).
         actions.onSelect = onSelect
-        actions.model = model
+        actions.appWindow = appWindow
         let servers = Dictionary(model.servers.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let collapsed = prefs.sidebarCollapsed
         // A drag's held order is applied here, at the outline's source (`PendingOrder`).
@@ -55,7 +56,7 @@ struct SessionsList: View {
         drag.scrollTo = { scroll.wrappedValue.scrollTo(y: $0) }
         drag.onLift = { [swipe] in if swipe.open != nil { swipe.open = nil } }
         let rows = reveal.rows(target, collapsed: collapsed)
-        let selection = model.selection
+        let selection = appWindow.selection
         return ScrollView {
             LazyVStack(spacing: 0) {
                 if model.servers.isEmpty {
@@ -147,7 +148,7 @@ struct SessionsList: View {
                     .modifier(SidebarStackRow(theme: theme))
                     .modifier(SidebarSwipe(id: row.id, leading: [
                         SwipeAction(title: "New Tab", symbol: "plus.square", tint: theme.accent) {
-                            model.addTab(server, session: sid)
+                            appWindow.addTab(server, session: sid)
                         },
                     ], trailing: [
                         SwipeAction(title: "Close", symbol: "xmark", tint: theme.chrome.error) { actions.closing = target },
@@ -371,7 +372,7 @@ final class SidebarActions {
 
     @ObservationIgnored var onSelect: (Selection) -> Void = { _ in }
     /// Where New Session puts the new session's tab.
-    @ObservationIgnored weak var model: AppModel?
+    @ObservationIgnored weak var appWindow: WindowModel?
     /// The list's one drag: rows lift into it, the list's drop target follows it.
     @ObservationIgnored let drag = SidebarDrag()
     var renaming: Target?
@@ -413,7 +414,7 @@ final class SidebarActions {
     func newSession(_ server: ServerConnection) {
         Task {
             guard let sel = NewSession.opened(server, id: await server.createSession(label: nil)) else { return }
-            model?.select(server, session: sel.sessionID, window: sel.windowID)
+            appWindow?.select(server, session: sel.sessionID, window: sel.windowID)
             onSelect(sel)
         }
     }
@@ -510,6 +511,7 @@ struct MachineRow: View, Equatable {
     let actions: SidebarActions
     @Environment(Prefs.self) private var prefs
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.server === b.server && a.sessionCount == b.sessionCount && a.collapsed == b.collapsed
@@ -531,7 +533,7 @@ struct MachineRow: View, Equatable {
             // asks nothing: Explore a Sample Computer brings it back.
             if server.isSample {
                 Divider()
-                Button { model.openGuide() } label: { Label("Set Up Your Computer", systemImage: "desktopcomputer") }
+                Button { appWindow.openGuide() } label: { Label("Set Up Your Computer", systemImage: "desktopcomputer") }
                 Button(role: .destructive) { model.removeSample() } label: { Label("Remove", systemImage: "trash") }
             }
         }
@@ -551,7 +553,7 @@ struct SessionRow: View, Equatable {
     let theme: TermTheme
     let actions: SidebarActions
     @Environment(Prefs.self) private var prefs
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.server === b.server && a.session == b.session && a.collapsed == b.collapsed && a.topGap == b.topGap
@@ -562,7 +564,7 @@ struct SessionRow: View, Equatable {
     var body: some View {
         let server = server, s = session, actions = actions
         let target = SidebarActions.Target(server: server, sessionID: s.id, label: s.label)
-        let newTab = { model.addTab(server, session: s.id) }
+        let newTab = { appWindow.addTab(server, session: s.id) }
         SessionHeader(server: server, session: s, windows: windows, collapsed: collapsed, theme: theme,
                       toggle: { toggleFold(SidebarCollapse.session(server.id, s.id), prefs) },
                       newTab: newTab)
@@ -590,6 +592,7 @@ struct TabRow: View, Equatable {
     let theme: TermTheme
     let actions: SidebarActions
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
 
     /// What the row shows of its tab; the status comes from the block boxes the label observes.
     nonisolated static func == (a: Self, b: Self) -> Bool {
@@ -608,7 +611,7 @@ struct TabRow: View, Equatable {
         let close = { actions.closeTab(target, hasAgent: server.windowHasAgent(w), panes: w.allBlocks.count) }
         let rename = { actions.rename(target, current: w.label) }
         let open = {
-            model.select(server, session: sid, window: w.id)
+            appWindow.select(server, session: sid, window: w.id)
             actions.onSelect(Selection(serverID: server.id, sessionID: sid, windowID: w.id))
         }
         Button(action: open) {
@@ -629,7 +632,7 @@ struct TabRow: View, Equatable {
         .contextMenu {
             Button(action: rename) { Label("Rename Tab…", systemImage: "pencil") }
             Button {
-                model.addTab(server, session: sid, from: ActivePane.of(w, phone: model.focusedPane[w.id]))
+                appWindow.addTab(server, session: sid, from: ActivePane.of(w, phone: model.focusedPane[w.id]))
             } label: { Label("New Tab", systemImage: "plus.square") }
             TabRowMoveMenu(server: server, sessionID: sid, windowID: w.id)
             Button(role: .destructive, action: close) { Label("Close Tab", systemImage: "xmark") }
@@ -690,7 +693,7 @@ struct NoSessionsRow: View {
 /// No servers yet: how to add one, in the sidebar too.
 struct NoServersRow: View {
     let theme: TermTheme
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
 
     static let text = "No computers yet. " + PairingCopy.showCode + " Then scan the code."
 
@@ -701,7 +704,7 @@ struct NoServersRow: View {
                 .font(.footnote)
                 .foregroundStyle(theme.chrome.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Button { model.showPairing = true } label: {
+            Button { appWindow.showPairing = true } label: {
                 Label("Pair via QR Code", systemImage: "qrcode.viewfinder")
                     .font(.subheadline.weight(.semibold))
                     .frame(minHeight: 44)

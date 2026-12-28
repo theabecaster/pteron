@@ -11,14 +11,14 @@ struct SessionPopover: Equatable {
         /// New Session on that machine.
         case newSession(UUID)
         case reconnect(UUID)
-        /// The machine's ports, in a sheet (`AppModel.showPorts(_:)`).
+        /// The machine's ports, in a sheet (`WindowModel.showPorts(_:)`).
         case ports(UUID)
         /// Add a computer a server lists (`NotAddedSection.add`).
         case add(KnownHost)
         /// Rename Session… and Close Session…, with the session's name as it shows.
         case renameSession(UUID, session: String, name: String)
         case closeSession(UUID, session: String, name: String)
-        /// Go to Anything, the Agents sheet (`AppModel.showAgents()`) and Settings.
+        /// Go to Anything, the Agents sheet (`WindowModel.showAgents()`) and Settings.
         case goTo, agents, settings
 
         /// The action puts up a sheet, an alert or the palette. Those wait until the popover
@@ -225,7 +225,8 @@ extension SessionPopover {
     /// The popover for the servers as they are now. A down machine keeps its last known
     /// sessions, as the sidebar does.
     @MainActor
-    init(_ model: AppModel) {
+    init(_ appWindow: WindowModel) {
+        let model = appWindow.app
         let machines = model.servers.map { s in
             // One pass over the machine's agents; nothing while their states may be stale.
             let states = SessionState.shown(s) ?? [:]
@@ -239,7 +240,7 @@ extension SessionPopover {
                           ports: s.hasPortRows ? s.portRowIDs.count : 0)
         }
         self.init(machines: machines, hosts: KnownHost.unsaved(model.servers.map { ($0.config, $0.hosts) }),
-                  current: model.selection, waiting: model.waitingAgentIDs.count)
+                  current: appWindow.selection, waiting: model.waitingAgentIDs.count)
     }
 
     @MainActor

@@ -6,15 +6,10 @@ import RexKit
 /// callers follow without edits.
 @MainActor
 enum VisiblePanes {
-    /// Blocks whose terminal is on screen now, read from UIKit: at least half of it inside the key
-    /// window, not hidden. The tab and sidebar views don't have to report it.
-    static func onScreen() -> Set<String> {
-        guard let window = ScreenInspector.keyWindow else { return [] }
-        return onScreen(in: window)
-    }
-
-    /// The same, under one window.
-    static func onScreen(in window: UIWindow) -> Set<String> {
+    /// Blocks whose terminal is on screen now, read from UIKit: at least half of it inside
+    /// `window`, not hidden. The tab and sidebar views don't have to report it.
+    static func onScreen(in window: UIWindow?) -> Set<String> {
+        guard let window else { return [] }
         var out = Set<String>()
         func walk(_ v: UIView) {
             guard !v.isHidden, v.alpha > 0.01 else { return }

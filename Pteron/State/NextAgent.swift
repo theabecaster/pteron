@@ -32,13 +32,13 @@ enum NextAgent {
 
     /// Every stop there is, the next one first. It reads what the Agents list reads and the tabs'
     /// layout, so a view that calls it draws again only when one of them changes or a result is seen.
-    static func stops(_ model: AppModel, waitingOnScreen: Bool = false) -> [Waiting.Item] {
-        let since = model.firstSeenWaiting()
+    static func stops(_ appWindow: WindowModel, waitingOnScreen: Bool = false) -> [Waiting.Item] {
+        let model = appWindow.app, since = model.firstSeenWaiting()
         var found: [(item: Waiting.Item, stop: Stop)] = []
         for s in model.servers where s.agentStatesKnown {
             for k in s.agentKeys where !k.exited && !s.unreadStates.contains(k.blockID) && AppModel.mayJump(to: k, on: s) {
                 guard canShow(k, on: s) else { continue }
-                let here = isHere(k, on: s, model)
+                let here = isHere(k, on: s, appWindow)
                 let stop: Stop
                 if k.state == "blocked" {
                     if here, !waitingOnScreen { continue }
@@ -64,18 +64,18 @@ enum NextAgent {
 
     /// On screen, or the pane the person is in already, though a floating window lies over it:
     /// going there would change nothing.
-    private static func isHere(_ k: AgentKey, on s: ServerConnection, _ model: AppModel) -> Bool {
-        guard let shown = model.awake.panes, shown.tab == model.selection, shown.tab.serverID == s.id,
+    private static func isHere(_ k: AgentKey, on s: ServerConnection, _ appWindow: WindowModel) -> Bool {
+        guard let shown = appWindow.shownPanes, shown.tab == appWindow.selection, shown.tab.serverID == s.id,
               shown.blocks.contains(k.blockID) else { return false }
         guard shown.covered.contains(k.blockID) else { return true }
         return s.views[k.sessionID]?.window(k.windowID)
-            .flatMap { ActivePane.of($0, phone: model.focusedPane[$0.id]) } == k.blockID
+            .flatMap { ActivePane.of($0, phone: appWindow.app.focusedPane[$0.id]) } == k.blockID
     }
 
     /// Where a tap goes now: the first stop whose pane is known to be there still and, as last
     /// heard, still says what the stop stands for. The list may be a moment behind.
-    static func pick(_ model: AppModel, waitingOnScreen: Bool = false) -> Waiting.Item? {
-        stops(model, waitingOnScreen: waitingOnScreen).first { item in
+    static func pick(_ appWindow: WindowModel, waitingOnScreen: Bool = false) -> Waiting.Item? {
+        stops(appWindow, waitingOnScreen: waitingOnScreen).first { item in
             let k = item.key
             guard item.server.layoutKnown(k.sessionID), !item.server.transferring.contains(k.blockID),
                   let meta = item.server.currentMeta(k.blockID), !meta.exited else { return false }
@@ -87,11 +87,11 @@ enum NextAgent {
 /// Next Agent in the pane menu, only while there is one. A view of its own, so the title bar
 /// doesn't draw again when an agent changes state.
 struct NextAgentMenuItem: View {
-    @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
 
     var body: some View {
-        if !NextAgent.stops(model).isEmpty {
-            Button { model.perform(.nextAgent) } label: { Label("Next Agent", systemImage: "arrow.forward.circle") }
+        if !NextAgent.stops(appWindow).isEmpty {
+            Button { appWindow.perform(.nextAgent) } label: { Label("Next Agent", systemImage: "arrow.forward.circle") }
         }
     }
 }

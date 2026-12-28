@@ -38,7 +38,7 @@ Sessions are what people look for, so their names are full contrast and semibold
   `pc` for Windows, `desktopcomputer` otherwise.
 - **Agent tile.** A circle in the agent's tint for an agent, a rounded square for a shell, with
   the agent's glyph in the background color: its maker's mark (Claude, Codex, Gemini, opencode,
-  Aider, Cursor), else an SF Symbol (`cpu` for Amp, which publishes only a wordmark; `terminal`
+  Aider, Cursor), else an SF Symbol (`cpu` for Amp, which publishes only a wordmark, Pi and Qwen Code; `terminal`
   for a shell). One table for the whole app, `AgentGlyph` (GlanceUI); the marks and their sources
   are in `Brand/agents/README.md`. The tab strip's chips, Go to Anything and the pane menus draw
   the same glyphs. A mark is never recolored: in a tile it is knocked out in the background
@@ -98,10 +98,11 @@ The user decides: nothing is sorted, colored or chosen for them.
   a waiting count in the blocked color when any agent waits. The mode is saved
   (`Prefs.sidebarMode`), as the Mac's sidebar keeps its mode.
 - A pane runs an agent when it has an OSC 7501 record, or `BlockMeta.agentKind` names one: by
-  the record's app ("claude-code", "codex"), then by the foreground program's whole name
-  (`claude`, `codex`, `opencode`, `cursor-agent`, `aider`, `amp`, `gemini`; a generic entry script
+  the record's app ("claude-code", "codex", "pi", "qwen-code"), then by the foreground program's whole name
+  (`claude`, `codex`, `opencode`, `cursor-agent`, `aider`, `amp`, `gemini`, `pi`, `qwen`; a generic entry script
   such as `index.js` or Python's `__main__.py` takes its package's name,
-  `ProcessNames.label`), then by the title: an agent's own format ("Claude Code…",
+  `ProcessNames.label`, but never the name of a folder `pi` or `qwen`: `/home/pi` is a Raspberry
+  Pi's home), then by the title: an agent's own format ("Claude Code…",
   "✳ …", a braille spinner before "Claude Code", "OpenCode", "Gemini - …"), or a command line
   whose first word is the agent's program, as a shell titles the pane (`claude --resume`, `aider
   --model x`), which over ssh is all there is. A path, a `user@host:path` title or a command that
@@ -153,14 +154,14 @@ The user decides: nothing is sorted, colored or chosen for them.
     pane is by then.
 - **Interrupt** stops what the agent does and keeps it open: Esc, or Ctrl-C for aider and
   programs the app doesn't know (glance.md has why). OpenCode and Amp want Esc twice while they
-  work, so their row offers only Show then. So does an agent whose
+  work, and Qwen Code has no key that always stops it, so their row offers only Show then. So does an agent whose
   record has no id, while it works. While it waits it offers both keys, if the server says when
   the report came (`updated_at`): only that names its question.
 - `cmd+.` (`client.sidebar.activity.toggle`) toggles the mode, as on the Mac: it shows the sidebar in Agents mode, or returns to Sessions when Agents is already
   showing. Jump to Waiting has its own action, `client.agents.jump_to_waiting` (`alt+cmd+.` by
   default), besides the waiting pill and the VoiceOver magic tap.
 - Where there is no sidebar, the same list shows in a sheet (`AgentsSheet`, opened with
-  `AppModel.showAgents()`): the same rows, order, swipe actions and empty state, a title and
+  `WindowModel.showAgents()`): the same rows, order, swipe actions and empty state, a title and
   Done. Tapping an agent opens its pane and closes the sheet. Sidebar mode never opens it.
 
 - The empty list has New Task… under its text, and a long press on the bottom `+` lists it with New
@@ -206,7 +207,7 @@ to the list.
   as the Mac and VS Code do. The same ports stay in the pane menu (the pane's own), in Go to
   Anything ("Open localhost:3000 · Next.js") and in tapped `localhost` links.
 - Tab mode has no sidebar: the session popover's machine heading has the same button, and it
-  opens the machine's ports in a sheet (`PortsSheet`, `AppModel.showPorts(_:)`) once the popover
+  opens the machine's ports in a sheet (`PortsSheet`, `WindowModel.showPorts(_:)`) once the popover
   has closed.
 - Cost: the button reads `ServerConnection.hasPortRows` while the machine has no port, which
   changes with the first and the last, and `portRowIDs`, set only when a row comes or goes,
@@ -221,7 +222,7 @@ to the list.
 
 Machines in a server's `hosts.list` that aren't saved (`KnownHost.unsaved`) show under a quiet
 **Not Added** header: glyph, name and an **Add** button. Add opens the pairing identity card for
-that host's address (`AppModel.startPairing(prefilled:name:guessed:)`), named after its label.
+that host's address (`WindowModel.startPairing(prefilled:name:guessed:)`), named after its label.
 `hosts.list` mostly gives `ssh://` endpoints, so the address is often worked out from the listing
 server's (`guessed: true`); a failed check then says to pair with a code. Without any address,
 Add opens the scanner.

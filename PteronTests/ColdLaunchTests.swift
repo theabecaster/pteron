@@ -203,24 +203,24 @@ final class ColdLaunchHostTests: XCTestCase {
 
     private func launch(_ model: AppModel, width: CGFloat) async {
         window.frame = CGRect(x: 0, y: 0, width: width, height: 600)
-        window.rootViewController = UIHostingController(rootView: RootView(launchHold: model.launchHold).environment(model).environment(prefs))
+        window.rootViewController = UIHostingController(rootView: RootView(launchHold: model.front.launchHold).environment(model).environment(model.front).environment(prefs))
         window.makeKeyAndVisible()
         await settle()
     }
 
     func testANarrowColdLaunchShowsTheTabWithTheDrawerClosedFromTheFirstLayout() async {
         let (model, s) = model(last: "w2")
-        model.launchHold = AppModel.launchHasTab(last: prefs.lastSelection, servers: model.servers.map(\.id), autoOpen: false)
-        XCTAssertTrue(model.launchHold)
+        model.front.launchHold = AppModel.launchHasTab(last: prefs.lastSelection, servers: model.servers.map(\.id), autoOpen: false)
+        XCTAssertTrue(model.front.launchHold)
         let drawers = RenderCount.value(.openDrawers)
         let widths = prefs.sidebarWidths, mode = prefs.sidebarMode, collapsed = prefs.sidebarCollapsed
         await launch(model, width: 402)
-        XCTAssertNil(model.selection)
+        XCTAssertNil(model.front.selection)
         await sync(s)
-        XCTAssertEqual(model.selection, Selection(serverID: s.id, sessionID: "work", windowID: "w2"))
+        XCTAssertEqual(model.front.selection, Selection(serverID: s.id, sessionID: "work", windowID: "w2"))
         XCTAssertEqual(RenderCount.value(.openDrawers), drawers, "the drawer never drew open")
         // Taken: a window made later starts as before.
-        XCTAssertFalse(model.launchHold)
+        XCTAssertFalse(model.front.launchHold)
         // Off screen and back, as through the background: the root keeps the state the user left.
         window.isHidden = true
         await settle()
@@ -245,6 +245,6 @@ final class ColdLaunchHostTests: XCTestCase {
         let (model, s) = model(last: "gone")
         await launch(model, width: 402)
         await sync(s)
-        XCTAssertEqual(model.selection, Selection(serverID: s.id, sessionID: "work", windowID: "w1"))
+        XCTAssertEqual(model.front.selection, Selection(serverID: s.id, sessionID: "work", windowID: "w1"))
     }
 }

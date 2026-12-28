@@ -322,11 +322,11 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// The palette lies over the pane. `PaneHostView` sets it together with `isActive` and
     /// then calls `refreshProgramFocus`, so the two changing at once are one change.
     var underPalette = false
-    /// A cover SwiftUI presents full screen lies over the pane (`AppModel.coverShown`,
+    /// A cover SwiftUI presents full screen lies over the pane (`WindowModel.coverShown`,
     /// `tabCovered`): nothing under it is dimmed or leaves its window, so UIKit says nothing.
     /// `PaneHostView` sets it as it does `underPalette`.
     var underCover = false
-    /// The setup guide lies over the app (`AppModel.guide`), as `PaneHostView` last said.
+    /// The setup guide lies over the app (`WindowModel.guide`), as `PaneHostView` last said.
     private(set) var underGuide = false
     /// The drawer is over the pane and put its keyboard away (`setUnderDrawer`).
     private(set) var drawerTookKeyboard = false

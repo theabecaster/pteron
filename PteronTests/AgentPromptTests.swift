@@ -155,7 +155,7 @@ struct AgentPromptTests {
         for screen in claude { #expect(!takesReply(screen, .claude), "\(screen)") }
         // Each only as the agent it is, and no other agent's at all.
         #expect(prompt(Self.claude("❯\u{A0}▮"), .codex) == nil && prompt(Self.codex("› ▯Ask Codex"), .claude) == nil)
-        for agent in [AgentKind.gemini, .opencode, .amp, .aider, .cursor] {
+        for agent in [AgentKind.gemini, .opencode, .amp, .aider, .cursor, .pi, .qwen] {
             #expect(prompt(Self.claude("❯\u{A0}▮"), agent) == nil && prompt(Self.codex("› ▯Ask Codex"), agent) == nil)
         }
     }
@@ -243,7 +243,7 @@ struct AgentPromptTests {
             Self.codexDraft("› ▯Ask Codex to do anything"), Self.codexDraft("› ▮"),
         ] + Self.codexDialogs + Self.codexDialogs.map { $0 + "\n" }
         for screen in codex { #expect(keys(screen, .codex) == nil, "\(screen)") }
-        for agent in [AgentKind.gemini, .opencode, .amp, .aider, .cursor] {
+        for agent in [AgentKind.gemini, .opencode, .amp, .aider, .cursor, .pi, .qwen] {
             #expect(keys(Self.claude("❯\u{A0}draft▮"), agent) == nil && keys(Self.codexDraft(), agent) == nil)
         }
         #expect(keys(Self.claude("❯\u{A0}draft▮"), .codex) == nil && keys(Self.codexDraft(), .claude) == nil)

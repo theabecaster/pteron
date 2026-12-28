@@ -197,8 +197,8 @@ struct LastAnswerTests {
         let status = try #require(beacon.obj("status"))
         func access(_ name: String) throws -> AgentAccess? { AgentAccess(try #require(status.obj(name))) }
         #expect(try access("a phone it doesn't know") == nil)
-        #expect(try access("not allowed") == AgentAccess(readable: ["claude", "codex", "pi"], allowed: false))
-        for name in ["allowed", "allowed, notifications off"] { #expect(try access(name) == AgentAccess(readable: ["claude", "codex", "pi"], allowed: true)) }
+        #expect(try access("not allowed") == AgentAccess(readable: ["claude-code", "claude", "codex", "pi"], allowed: false))
+        for name in ["allowed", "allowed, notifications off"] { #expect(try access(name) == AgentAccess(readable: ["claude-code", "claude", "codex", "pi"], allowed: true)) }
         let allowed = try #require(beacon.obj("allowed")), revoked = try #require(beacon.obj("revoked"))
         #expect(AgentAccess.isAllowed(allowed) && !AgentAccess.isAllowed(revoked))
 

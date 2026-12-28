@@ -392,21 +392,21 @@ import Testing
         m.results.read(s)
         let tab = Selection(serverID: s.id, sessionID: "s1", windowID: "w1")
         let b1 = ScreenAwake.Pane(server: s.id, block: "b1"), b2 = ScreenAwake.Pane(server: s.id, block: "b2")
-        m.selection = tab
+        m.front.selection = tab
         for p in [b1, b2] { m.awake.pane(p, inView: true) }
         await mainTurn()
-        m.awake.panes = .init(tab: tab, blocks: ["b1", "b2"])
-        #expect(ResultLooker.panes(m) == [b1, b2])
-        m.awake.panes = .init(tab: tab, blocks: ["b1", "b2"], covered: ["b1"])
-        #expect(ResultLooker.panes(m) == [b2])
+        m.front.shownPanes = .init(tab: tab, blocks: ["b1", "b2"])
+        #expect(ResultLooker.panes(m.front) == [b1, b2])
+        m.front.shownPanes = .init(tab: tab, blocks: ["b1", "b2"], covered: ["b1"])
+        #expect(ResultLooker.panes(m.front) == [b2])
 
         rig.set("b1", "done", "1")
         rig.set("b3", "done", "2")
         for _ in 0..<5 { await Task.yield() }
         m.focusedPane["w1"] = "b2"
-        #expect(NextAgent.pick(m)?.id == "b1")
+        #expect(NextAgent.pick(m.front)?.id == "b1")
         m.focusedPane["w1"] = "b1"
-        #expect(NextAgent.pick(m)?.id == "b3", "it has the keyboard already: going there again changes nothing")
+        #expect(NextAgent.pick(m.front)?.id == "b3", "it has the keyboard already: going there again changes nothing")
     }
 
     @Test func aResultReplacedDuringTheSecondIsNotSeen() async throws {
@@ -429,14 +429,14 @@ import Testing
         m.firstSeenWaiting = { ["b2": Date(timeIntervalSince1970: 20), "b3": Date(timeIntervalSince1970: 10)] }
         func next() async -> String? {
             for _ in 0..<5 { await Task.yield() }
-            return NextAgent.pick(m)?.id
+            return NextAgent.pick(m.front)?.id
         }
         #expect(await next() == nil)
         rig.set("b1", "done", "2026-12-27T10:00:00Z")
         rig.set("b2", "done", "2026-12-27T09:00:00.25Z")
         rig.set("b3", "error", "2026-12-27T11:00:00Z")
         for _ in 0..<5 { await Task.yield() }
-        #expect(NextAgent.stops(m).map(\.id) == ["b3", "b2", "b1"])
+        #expect(NextAgent.stops(m.front).map(\.id) == ["b3", "b2", "b1"])
         rig.set("b2", "blocked", "1")
         #expect(await next() == "b2")
         rig.set("b3", "blocked", "1")
@@ -444,8 +444,8 @@ import Testing
 
         // Not to a pane on screen, nor one whose state isn't known, nor one that has exited.
         let tab = Selection(serverID: s.id, sessionID: "s1", windowID: "w2")
-        m.selection = tab
-        m.awake.panes = .init(tab: tab, blocks: ["b3"])
+        m.front.selection = tab
+        m.front.shownPanes = .init(tab: tab, blocks: ["b3"])
         #expect(await next() == "b2")
         var gone = try #require(s.meta["b2"])
         gone.exited = true
@@ -456,7 +456,7 @@ import Testing
         s.handleBlockEvent(sessionID: "s1", [
             "block_id": "b1", "name": "program_status_changed",
             "payload": ["id": "", "record": ["state": "working", "app": "claude"] as JSONObject] as JSONObject])
-        #expect(NextAgent.stops(m).map(\.id) == ["b1"])
+        #expect(NextAgent.stops(m.front).map(\.id) == ["b1"])
         #expect(await next() == nil)
         s.applyPendingMeta()
         rig.set("b1", "done", "2026-12-27T12:00:00Z")
@@ -482,11 +482,11 @@ import Testing
         rig.set("b1", "error", "1")
         rig.set("b9", "done", "1")
         for _ in 0..<5 { await Task.yield() }
-        #expect(NextAgent.pick(m)?.id == "b1")
+        #expect(NextAgent.pick(m.front)?.id == "b1")
         s.handle(event: ["type": "session_event", "payload": [
             "session_id": "s1", "event": ["type": "block_closed", "payload": ["block_id": "b1"]] as JSONObject] as JSONObject])
         #expect(s.views["s1"]?.window("w1")?.block("b1") != nil, "the old layout stands until the read")
-        #expect(NextAgent.pick(m)?.id == "b9")
+        #expect(NextAgent.pick(m.front)?.id == "b9")
     }
 
     /// Jump to Waiting asks what Next Agent asks, but for a waiting agent on screen.
@@ -497,14 +497,14 @@ import Testing
         m.firstSeenWaiting = { ["b1": Date(timeIntervalSince1970: 10), "b3": Date(timeIntervalSince1970: 20)] }
         m.results.read(s)
         for _ in 0..<5 { await Task.yield() }
-        func jump() -> String? { NextAgent.pick(m, waitingOnScreen: true)?.id }
+        func jump() -> String? { NextAgent.pick(m.front, waitingOnScreen: true)?.id }
         #expect(jump() == "b1")
         let tab = Selection(serverID: s.id, sessionID: "s1", windowID: "w1")
-        m.selection = tab
-        m.awake.panes = .init(tab: tab, blocks: ["b1", "b2"])
+        m.front.selection = tab
+        m.front.shownPanes = .init(tab: tab, blocks: ["b1", "b2"])
         #expect(jump() == "b1", "also on screen")
-        #expect(NextAgent.pick(m)?.id == "b3")
-        m.awake.panes = nil
+        #expect(NextAgent.pick(m.front)?.id == "b3")
+        m.front.shownPanes = nil
 
         // Connected again without b1's records, and b2 finished: b1's old question holds nobody up.
         rig.reconnect(unread: ["b1", "b3"])
@@ -530,10 +530,10 @@ import Testing
         rig.set("b2", "error", "1")
         for _ in 0..<5 { await Task.yield() }
         #expect(!s.capabilities.paneSupport.has(.restore))
-        #expect(NextAgent.pick(m)?.id == "b1")
+        #expect(NextAgent.pick(m.front)?.id == "b1")
         s.capabilities.connected(serial: 1, revision: 40, serverRevision: 40, features: [])
         #expect(s.capabilities.paneSupport.has(.restore))
-        #expect(NextAgent.pick(m)?.id == "b2")
+        #expect(NextAgent.pick(m.front)?.id == "b2")
     }
 
     @Test func aResultThatWasSeenIsNoStop() async throws {
@@ -545,7 +545,7 @@ import Testing
                                  holds: { s.currentMeta($0.pane.block)?.result == $0.result })
         func stops() async -> [String] {
             for _ in 0..<5 { await Task.yield() }
-            return NextAgent.stops(m).map(\.id)
+            return NextAgent.stops(m.front).map(\.id)
         }
         rig.set("b1", "done", "1")
         #expect(await stops() == ["b1"])
