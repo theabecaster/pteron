@@ -628,9 +628,12 @@ struct LuaAction: Equatable, Sendable {
         response.arr("actions").compactMap { a in
             guard a.str("kind") == "lua", let name = a.str("name"), !name.isEmpty, !name.contains(".") else { return nil }
             let required = (a.obj("args")?["required"] as? [Any])?.isEmpty == false
-            return LuaAction(name: name, title: a.str("title").flatMap { $0.isEmpty ? nil : $0 } ?? Self.title(name),
-                             description: a.str("description").flatMap { $0.isEmpty ? nil : $0 },
-                             category: a.str("category").flatMap { $0.isEmpty ? nil : $0 } ?? "Actions",
+            func shown(_ key: String, _ limit: Int) -> String? {
+                let s = LabelText.clean(a.str(key) ?? "", limit: limit)
+                return s.isEmpty ? nil : s
+            }
+            return LuaAction(name: name, title: shown("title", 200) ?? LabelText.clean(Self.title(name), limit: 200),
+                             description: shown("description", 500), category: shown("category", 40) ?? "Actions",
                              keywords: a.str("keywords"), needsArguments: required)
         }
     }

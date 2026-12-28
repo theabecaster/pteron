@@ -64,6 +64,8 @@ final class Notice {
         case progress(String, Double, Action)
     }
     @ObservationIgnored private var slot = Slot.empty
+    /// The window of the last plain notice.
+    @ObservationIgnored private var plainWindow: ObjectIdentifier?
     /// One plain notice, whatever it says: another may say the same.
     struct PlainID: Equatable {
         fileprivate let raw: Int
@@ -91,7 +93,11 @@ final class Notice {
     /// shows on the sheet, not under it.
     struct Host: Hashable {
         fileprivate let raw: Int
+        /// The window its sheet is in, when it said so.
+        fileprivate var window: ObjectIdentifier?
     }
+    /// The one window that shows the notice; nil for any. A question's is only where it is answered.
+    private(set) var window: ObjectIdentifier?
     /// The sheets that host the notice, oldest first. Only the newest draws it; with none, the
     /// app's screen does.
     private(set) var hosts: [Host] = []
@@ -99,8 +105,9 @@ final class Notice {
     /// Jobs waiting for the lane, oldest first.
     @ObservationIgnored private var laneWaiters: [(id: Int, resume: CheckedContinuation<Bool, Never>)] = []
 
-    func show(_ text: String, style: Style = .error, action: Action? = nil) {
+    func show(_ text: String, style: Style = .error, action: Action? = nil, in place: WindowModel? = nil) {
         slot = .plain(text, style, action)
+        plainWindow = place.map { ObjectIdentifier($0) }
         lastPlain = PlainID(raw: lastPlain.raw + 1)
         shownAt = Date()
         heldProgress = nil
@@ -189,9 +196,9 @@ final class Notice {
     // MARK: Hosts
 
     /// A sheet that hosts the notice came: it draws the notice from now on.
-    func claimHost() -> Host {
+    func claimHost(in window: WindowModel? = nil) -> Host {
         nextHost += 1
-        let h = Host(raw: nextHost)
+        let h = Host(raw: nextHost, window: window.map { ObjectIdentifier($0) })
         hosts.append(h)
         return h
     }
@@ -201,8 +208,13 @@ final class Notice {
         hosts.removeAll { $0 == h }
     }
 
-    /// Whether the banner of `host` draws the notice; nil is the app's screen. Exactly one does.
-    func draws(in host: Host?) -> Bool { host == hosts.last }
+    /// Whether the banner of `host` draws the notice; nil is the app's screen. Exactly one does in
+    /// each window that shows it: a notice of one window looks past the sheets of the others.
+    func draws(in host: Host?, of place: WindowModel? = nil) -> Bool {
+        guard let window else { return host == hosts.last }
+        guard let place, ObjectIdentifier(place) == window else { return false }
+        return host == hosts.last { $0.window == nil || $0.window == window }
+    }
 
     // MARK: Job lane
 
@@ -285,6 +297,8 @@ final class Notice {
         case .empty:
             if let j = job, j.shown { next = (j.text, .neutral, j.fraction, j.cancel) }
         }
+        let place: ObjectIdentifier? = if case .plain = slot { plainWindow } else { nil }
+        if window != place { window = place }
         guard let next else {
             if message != nil { message = nil }
             if progress != nil { progress = nil }
@@ -374,6 +388,8 @@ final class AppModel {
     /// The window in use: its tab, its palette and its sheets. Made here, before any scene, because
     /// a launch in the background needs it too; the root takes it.
     @ObservationIgnored private(set) lazy var front = WindowModel(app: self)
+    /// Hands each question a server asks to one window.
+    @ObservationIgnored private(set) lazy var questions = Questions(app: self)
 
     var servers: [ServerConnection] = [] {
         didSet {
@@ -766,7 +782,7 @@ final class AppModel {
             return sel.sessionID
         }
         s.keymap.actionsRead = { [weak self] in self?.actionList.changed() }
-        front.palette.attach(s)
+        questions.attach(s)
         s.prompts.onPerform = { [weak self, weak s] request in
             guard let self, let s else { return .unknownAction }
             return self.links.receive(request, place: request.blockID.flatMap { LinkCenter.place($0, on: s) })
@@ -1191,7 +1207,7 @@ final class AppModel {
         let fromBackground = inBackground
         let suspended = suspension.ended()
         inBackground = false
-        front.palette.becameActive()
+        questions.becameActive()
         // The selected server is first in every order the governor keeps.
         reconnect.select(front.selection.flatMap { sel in servers.first { $0.id == sel.serverID && !$0.isSample } }?.control)
         // Back from the background: whoever still waited a turn starts now. At a launch they
@@ -1328,7 +1344,7 @@ final class AppModel {
     func enteredBackground() {
         // First: its background task must begin before anything else is queued.
         forward.enteredBackground()
-        front.palette.enteredBackground()
+        questions.enteredBackground()
         inBackground = true
         suspension.began()
         // Before the connections hear of it: from then on nothing is known of their agents.

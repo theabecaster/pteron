@@ -28,6 +28,7 @@ Code: `Pteron/Features/GoTo/`.
 - `GoToSource`, `GoToCommands`: the copy of what it lists, made on the main actor.
 - `GoToSearcher` (actor), `FuzzyMatch`, `GoToRanker`, `GoToRecents`: matching and ranking, off
   the main actor and pure.
+- `Questions`: hands a computer's questions to the windows (Questions, below). Owned by `AppModel`.
 - `GoToPanel`, `PaletteField`: the overlay and its field. `PalettePrompt`: questions. `OutsideQuestion`: the one
   that waits behind a notice, and which of other people's are taken.
 
@@ -299,13 +300,23 @@ Mac Actions page; the user's init.lua wins). With no tab on screen they work too
 ## Questions (rex.ui, revision 17)
 
 A question of this phone's own run opens in the palette by itself: of a Lua or block action it ran (a key or the
-palette), on the same server and connection, while that run's `client.action` still waits, and
-within 10 s of the start (or of an answer from here), or 30 s for a run from the card of an action
+palette), on the same server, connection and, where the server names the pane that asks (revision
+74), pane, once that run's `client.action` has left and while it still waits, and
+within 10 s of leaving (or of an answer from here), or 30 s for a run from the card of an action
 chosen for a control ([glance.md](glance.md), Run Rex Action), which makes room for it. Input: a field with the action's
 placeholder and value. Pick: the items as rows, filtered by the field; several with checks and
 a confirm button; "Use “…”" for typed text where allowed. Cancel, Esc or a tap outside sends
 `{"cancelled": true}`. It closes when another app answers, its timeout passes, or the connection
 is new.
+
+An open question keeps the rows it came with: no change on a computer and no search still running
+replaces them. It belongs to one connection (its serial is part of `PalettePrompt.id`), and an
+answer or a decline goes out only on that one: on the next, its `call_id` is another question's.
+
+**One window.** A server has one hook for its questions, and `Questions` gives each one to exactly
+one window: the one whose run asked it (the run that left last, if two did), else the one used last
+(`AppModel.front`). Its notice shows in that window only. How a question ended, a dropped connection
+and the app going away reach every window.
 
 **It never takes keys meant for something else.** With the palette, a sheet, the guide or a field
 of the app up, or something typed or run in any pane since the run left, the question waits behind
@@ -328,12 +339,14 @@ answered: it is declined at once, and then the pane asks in itself.
   questions stay away for 10 minutes. **Cancel for Everyone** ends it on every device.
 - When it ends elsewhere or its time runs out, the panel closes and a short notice says so.
 
-Answer, the panel's buttons, its rows and Return do nothing for 0.7 s after they appear. Titles and
-names from the computer are cleaned and cut (`LabelText`).
+Answer, the panel's buttons, its rows and Return do nothing for 0.7 s after they appear. Every text
+from the computer that is only shown (titles, items, the placeholder) is cleaned and cut
+(`LabelText`); ids and a value to edit stay as they came.
 
 **The phone's own run goes first.** Rex asks an app that holds a question no other one, so a
-held question is declined before an action leaves, and the action waits for that answer, 1.2 s at
-most (`clearTheWay`). In the background the phone takes none, and declines what is open after 15 s,
+held question, in whichever window, is declined before an action leaves, and the action waits for that answer, 1.2 s at
+most (`clearTheWay`). After the wait it looks again: an action whose pane was left, whose connection
+changed or whose screen fell behind is dropped, never sent later. In the background the phone takes none, and declines what is open after 15 s,
 so a short trip to copy a value keeps it.
 
 ## The pane never resizes

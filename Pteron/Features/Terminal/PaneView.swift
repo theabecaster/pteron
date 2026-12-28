@@ -166,9 +166,9 @@ struct PaneHostView: UIViewRepresentable {
             model?.awake.pane(.init(server: id, block: blockID), inView: on)
         }
         if let center = appWindow?.palette {
-            host.onServerRun = { [weak center, weak server] name, title in
+            host.onServerRun = { [weak center, weak server, blockID] name, title in
                 guard let center, let server else { return nil }
-                return center.keyRun(server, action: name, title: title)
+                return center.keyRun(server, block: blockID, action: name, title: title)
             }
             host.beforeServerRun = { [weak center, weak server] in
                 if let center, let server { await center.clearTheWay(server) }

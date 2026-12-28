@@ -352,7 +352,7 @@ struct ScreenAwakeTests {
         host.onUse = { awake.acted() }
         host.onCommand = { m.front.perform($0) }
         rig.now = 100
-        host.runFromPalette("dev-layout", args: nil, title: "Dev Layout", ended: { _ in }, skipped: { _ in })
+        host.runFromPalette("dev-layout", args: nil, title: "Dev Layout", run: ServerRun(left: {}, ended: { _ in }), skipped: { _ in })
 
         rig.now = 700
         #expect(host.performQueued([["action": "pane.send_key", "args": ["key": "ctrl+c"] as JSONObject],

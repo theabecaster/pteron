@@ -571,11 +571,12 @@ waiting.
 returns true to take it, after which it owes the reply. A prompt whose `kind` isn't `input` or
 `pick` is declined without asking the hook. `prompts.onPromptEnded` passes on
 `client_prompt_ended`. A `call_id` belongs to its connection: after a reconnect the holder drops
-the prompt without replying (`prompts.onConnected`).
+the prompt without replying (`prompts.onConnected`). `Questions` holds the hook and gives each
+prompt to one window's palette.
 
 The palette (`GoToCenter`) takes a prompt as its own only on a connection at revision 17 or later, when its
 `action` names a Lua or block action this phone ran (from a key or the palette) on the same
-server and connection, whose `client.action` hasn't answered yet, started within 10 s (or
+server and connection, and on the pane of its `block_id` where it has one, whose `client.action` has left and hasn't answered yet, sent within 10 s (or
 answered from here since), of kind `input` or `pick`, and the tent board isn't up. It replies
 with `client.reply` straight on `RexControl`, never through the pane's input queue, where the
 waiting `client.action` holds the one slot: `{"text": …}`, `{"ids": […]}` or

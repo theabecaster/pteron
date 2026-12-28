@@ -16,7 +16,7 @@ final class ServerEventsTests: XCTestCase {
     final class Rig {
         let fake: FakeRexServer
         let server: ServerConnection
-        private let model: AppModel
+        let model: AppModel
         /// What `session.list` and the bootstrap name; the fake reads it on its own queue.
         private let listed = Listed()
 

@@ -1,4 +1,5 @@
 import RexKit
+import SwiftUI
 import UIKit
 import XCTest
 @testable import Pteron
@@ -57,16 +58,13 @@ final class PaneBlockActionsTests: XCTestCase {
         down.stop()
     }
 
-    func testTheMenuIsByCategoryAndRunsWhatWasPicked() async throws {
+    func testTheMenuIsByCategory() async throws {
         let rig = try await makeRig()
-        var ran: [String] = []
-        let a = PaneBlockActions(server: rig.server, sessionID: "session:1", blockID: "block:f") { ran.append($0.name) }
+        let a = PaneBlockActions(server: rig.server, sessionID: "session:1", blockID: "block:f") { _ in }
         let sections = a.menu().children.compactMap { $0 as? UIMenu }
         XCTAssertEqual(sections.map(\.title), ["Browse", "File"])
         XCTAssertEqual(sections.last?.children.map(\.title), ["Copy Path"])
         XCTAssertEqual((sections.last?.children.first as? UIAction)?.subtitle, "About Copy Path.")
-        a.run(try XCTUnwrap(a.actions.last))
-        XCTAssertEqual(ran, ["\(Self.browser).copy_path"])
         rig.stop()
     }
 
@@ -78,18 +76,86 @@ final class PaneBlockActionsTests: XCTestCase {
         XCTAssertEqual(s.first?.actions.count, PaneBlockActions.most)
     }
 
-    /// The pane's id goes with the run and no `args`: nothing acts on the Mac's selection.
-    func testARunNamesItsPane() async throws {
-        let rig = try await makeRig()
-        let stream = TerminalStream(control: rig.server.control, sessionID: "session:1", blockID: "block:f")
-        stream.perform(action: "\(Self.browser).copy_path", args: nil, origin: .palette, title: "Copy Path") { _ in }
-        let ran = await eventually { rig.fake.count("client.action") == 1 }
-        XCTAssertTrue(ran)
-        let call = rig.fake.calls("client.action").first
-        XCTAssertEqual(call?.str("block_id"), "block:f")
-        XCTAssertNil(call?["args"])
-        stream.stop()
-        rig.stop()
+    // MARK: Real panes
+
+    /// Two file browsers side by side as the app builds them, the first one active. Too small to
+    /// lay out, so no stream starts and nothing holds input back.
+    @MainActor
+    private final class Panes {
+        let rig: ServerEventsTests.Rig
+        let pool = TerminalHostPool()
+        let window: UIWindow
+        var copied: [String] = []
+
+        init(_ rig: ServerEventsTests.Rig) async {
+            self.rig = rig
+            UserDefaults.standard.set("none", forKey: "focus")
+            let model = rig.model
+            model.servers = [rig.server]
+            model.front.palette.pool = pool
+            let panes = HStack {
+                ForEach(["block:f", "block:g"], id: \.self) {
+                    PaneView(server: rig.server, sessionID: "session:1", blockID: $0, active: $0 == "block:f", onFocus: {})
+                        .frame(width: 10, height: 10)
+                }
+            }
+            window = Hosted.window(panes.environment(model).environment(model.front).environment(model.prefs).environment(pool))
+            _ = await Hosted.settle { self.pool.host(for: self.key("block:f"))?.isActive == true && self.pool.host(for: self.key("block:g"))?.window != nil }
+            for b in ["block:f", "block:g"] {
+                host(b).appActiveChanged(true)
+                host(b).term.core.clipboard.setSink { [weak self] in self?.copied.append("\(b) \($0)") }
+            }
+        }
+
+        func key(_ block: String) -> TerminalHostPool.Key { .init(server: rig.server.id, session: "session:1", block: block) }
+        func host(_ block: String) -> TerminalHost { pool.host(for: key(block))! }
+
+        /// Taps a row of the key bar's Actions menu: the handler UIKit would call.
+        func pick(_ title: String, in block: String) throws {
+            let menu = try XCTUnwrap(host(block).keyBar.actionsMenu?())
+            let rows = menu.children.compactMap { $0 as? UIMenu }.flatMap(\.children).compactMap { $0 as? UIAction }
+            UIControl().sendAction(try XCTUnwrap(rows.first { $0.title == title }))
+        }
+
+        func stop() {
+            UserDefaults.standard.removeObject(forKey: "focus")
+            for b in ["block:f", "block:g"] { pool.host(for: key(b))?.evict() }
+            window.isHidden = true
+            window.rootViewController = nil
+            rig.stop()
+        }
+    }
+
+    private func makePanes() async throws -> Panes {
+        let rig = try await ServerEventsTests.Rig(revision: 69, serverRevision: 69, creators: .result(Self.creators()))
+        for b in ["block:f", "block:g"] {
+            rig.setOther(["block_id": b, "creator_name": Self.browser, "flavor": "\(Self.browser).browser",
+                          "host_id": "host-a", "label": "files", "ui": ["terminal"]])
+        }
+        await rig.connect()
+        let panes = await Panes(rig)
+        rig.fake.forget()
+        return panes
+    }
+
+    /// From a tap in one of two panes to the call: that pane's id, once, and no `args`, so nothing
+    /// acts on the Mac's selection.
+    func testAPickInTheMenuRunsOnItsOwnPane() async throws {
+        let panes = try await makePanes()
+        for (n, (block, title, method)) in [("block:g", "Copy Path", "copy_path"), ("block:f", "Open Parent", "parent")].enumerated() {
+            try panes.pick(title, in: block)
+            let ran = await eventually { panes.rig.fake.count("client.action") == n + 1 }
+            XCTAssertTrue(ran, title)
+            let call = panes.rig.fake.calls("client.action").last
+            XCTAssertEqual(call?.str("action"), "\(Self.browser).\(method)")
+            XCTAssertEqual(call?.str("block_id"), block)
+            XCTAssertEqual(call?.str("session_id"), "session:1")
+            XCTAssertEqual(call?.str("origin"), "palette")
+            XCTAssertNil(call?["args"])
+        }
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(panes.rig.fake.count("client.action"), 2)
+        panes.stop()
     }
 
     // MARK: Copy Path
@@ -120,23 +186,79 @@ final class PaneBlockActionsTests: XCTestCase {
         rig.stop()
     }
 
-    /// The rule for a shell's copy: only the pane the person works in may write.
-    func testACopyMeetsTheClipboardsGate() async throws {
-        let rig = try await makeRig()
-        let stream = TerminalStream(control: rig.server.control, sessionID: "session:1", blockID: "block:f")
-        let host = TerminalHost(stream: stream, sizing: .mirror, fontSize: 12, theme: ThemeStore.fallback)
-        host.blockActions = PaneBlockActions(server: rig.server, sessionID: "session:1", blockID: "block:f") { _ in }
-        XCTAssertTrue(host.keyBar.actionsAvailable)
-        var texts: [String] = []
-        host.term.core.clipboard.setSink { texts.append($0) }
-        stream.onCopied?("behind")
-        let refused = await eventually { host.term.core.clipboard.dropped == 1 }
-        XCTAssertTrue(refused, "a host that isn't on screen")
-        host.term.core.clipboard.setGate { true }
-        stream.onCopied?("/tmp/a")
-        let wrote = await eventually { texts == ["/tmp/a"] }
-        XCTAssertTrue(wrote)
-        rig.stop()
+    /// Copy Path from the menu and from the palette reaches the clipboard, also while either still
+    /// closes over the pane; a copy nobody here asked for doesn't.
+    func testOnlyTheCopyOfTheActionJustRunHereIsTaken() async throws {
+        let panes = try await makePanes()
+        let host = panes.host("block:f"), front = panes.rig.model.front
+        host.stream.onCopied?("typed")
+        XCTAssertEqual(panes.copied, [], "nobody ran anything")
+
+        try panes.pick("Copy Path", in: "block:f")
+        let ran = await eventually { panes.rig.fake.count("client.action") == 1 }
+        XCTAssertTrue(ran)
+        host.coverChanged(covered: true)
+        panes.host("block:g").stream.onCopied?("other pane")
+        host.stream.onCopied?("/tmp/menu")
+        host.stream.onCopied?("again")
+        host.coverChanged(covered: false)
+        XCTAssertEqual(panes.copied, ["block:f /tmp/menu"])
+
+        front.palette.open(.commands, target: GoToTarget(serverID: panes.rig.server.id, sessionID: "session:1", windowID: "window:1", blockID: "block:f"))
+        let under = await eventually { host.underPalette }
+        XCTAssertTrue(under)
+        let goTo = try XCTUnwrap(front.goTo)
+        goTo.run(try XCTUnwrap(goTo.rows.first { $0.title == "Copy Path" }).id)
+        let again = await eventually { panes.rig.fake.count("client.action") == 2 }
+        XCTAssertTrue(again)
+        host.stream.onCopied?("/tmp/palette")
+        XCTAssertEqual(panes.copied, ["block:f /tmp/menu", "block:f /tmp/palette"])
+        panes.stop()
+    }
+
+    /// Away for a moment, or something over the pane as it comes: dropped, and not kept.
+    func testACopyThatFindsThePersonGoneIsDropped() async throws {
+        let panes = try await makePanes()
+        let host = panes.host("block:f"), front = panes.rig.model.front
+        let cases: [(String, @MainActor () async -> Void, @MainActor () async -> Void)] = [
+            ("the app left and is back", { host.appActiveChanged(false); host.appActiveChanged(true) }, {}),
+            ("another pane was active", { host.isActive = false; host.isActive = true }, {}),
+            ("locked", { host.setLocked(true) }, { host.setLocked(false) }),
+            ("the palette is up", {
+                front.palette.open(.anything, target: nil)
+                _ = await self.eventually { host.underPalette }
+            }, { front.palette.close(); _ = await self.eventually { !host.underPalette } }),
+        ]
+        for (n, (name, away, back)) in cases.enumerated() {
+            try panes.pick("Copy Path", in: "block:f")
+            let ran = await eventually { panes.rig.fake.count("client.action") == n + 1 }
+            XCTAssertTrue(ran, name)
+            await away()
+            host.stream.onCopied?("/tmp/\(n)")
+            await back()
+            host.stream.onCopied?("/tmp/\(n) later")
+            try? await Task.sleep(for: .milliseconds(300))
+            XCTAssertEqual(panes.copied, [], name)
+        }
+        panes.stop()
+    }
+
+    func testARunHasOneCopyFromItsLeavingToShortlyAfterItsAnswer() {
+        let t0 = Date()
+        func takes(_ at: TimeInterval, _ change: (inout RunCopy) -> Void) -> Bool {
+            var c = RunCopy()
+            change(&c)
+            return c.take(at: t0.addingTimeInterval(at))
+        }
+        XCTAssertFalse(takes(0) { _ in })
+        XCTAssertTrue(takes(9) { $0.left(at: t0) })
+        XCTAssertFalse(takes(11) { $0.left(at: t0) })
+        XCTAssertTrue(takes(12.5) { $0.left(at: t0); $0.ended(ran: true, at: t0.addingTimeInterval(12)) }, "a slow link")
+        XCTAssertFalse(takes(3) { $0.left(at: t0); $0.ended(ran: true, at: t0.addingTimeInterval(1)) })
+        XCTAssertFalse(takes(1) { $0.left(at: t0); $0.ended(ran: false, at: t0) })
+        XCTAssertFalse(takes(1) { $0.ended(ran: true, at: t0) }, "it never left")
+        XCTAssertFalse(takes(1) { $0.left(at: t0); $0.drop(); $0.ended(ran: true, at: t0) })
+        XCTAssertFalse(takes(1) { $0.left(at: t0); _ = $0.take(at: t0) }, "one copy for a run")
     }
 
     func testTheKeyTakesTheAttachKeysPlaceAndTypesNothing() {

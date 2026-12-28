@@ -109,7 +109,8 @@ final class GoToCenter {
     private var running: (job: Notice.JobID?, run: Int, title: String, since: Date)?
     private var runningTask: Task<Void, Never>?
     private var promptTimer: Task<Void, Never>?
-    private var replying = false
+    /// The question whose answer is on its way (`PalettePrompt.id`).
+    private var replying: String?
     /// The question that waits behind its notice and the palette's row.
     private(set) var outside = OutsideQuestion()
     private var noticeTask: Task<Void, Never>?
@@ -135,24 +136,9 @@ final class GoToCenter {
     static let runningDelay: Duration = .milliseconds(1500)
     static let runningCap: TimeInterval = 6
 
-    init(appWindow: WindowModel) { self.appWindow = appWindow }
-
-    // MARK: Servers
-
-    func attach(_ s: ServerConnection) {
-        s.prompts.onPrompt = { [weak self, weak s] r in
-            guard let self, let s else { return false }
-            return self.take(r, from: s)
-        }
-        s.prompts.onPromptEnded = { [weak self, server = s.id] id, reason in
-            self?.promptGone(PalettePrompt.id(id, server: server), reason: reason)
-        }
-        s.prompts.onConnected = { [weak self, weak s] _ in
-            if let self, let s { self.connectionLost(s) }
-        }
-        s.prompts.onDropped = { [weak self, weak s] in
-            if let self, let s { self.connectionLost(s) }
-        }
+    init(appWindow: WindowModel) {
+        self.appWindow = appWindow
+        appWindow.app.questions.join(self)
     }
 
     // MARK: Opening and closing
@@ -375,9 +361,9 @@ final class GoToCenter {
                 Notice.shared.show(Messages.paneClosed)
                 return
             }
-            let id = origins.started(server: serverID, serial: server.connectionSerial, action: name, title: title, at: Date())
+            let id = origins.started(server: serverID, block: b, action: name, title: title)
             showRunning(id, title: title)
-            host.runFromPalette(name, args: args, title: title, ended: { [weak self] _ in self?.runEnded(id) },
+            host.runFromPalette(name, args: args, title: title, run: run(id, on: server),
                                 skipped: { n in if n > 0 { Notice.shared.show("Ran \(title). Some steps run only in the Rex app.", style: .neutral) } })
             origins.noteTyped(id, typedCount)
             return
@@ -409,14 +395,16 @@ final class GoToCenter {
     /// palette. `showing`: with the running notice; without, a card of its own shows the run.
     func runAlone(_ name: String, args: JSONObject? = nil, title: String, on server: ServerConnection, showing: Bool) async -> RunEnd {
         guard server.control.state == .connected else { return .notSent }
+        let serial = server.connectionSerial
         await clearTheWay(server)
-        let id = origins.started(server: server.id, serial: server.connectionSerial, action: name, title: title, at: Date(),
+        let id = origins.started(server: server.id, block: nil, action: name, title: title,
                                  window: showing ? PaletteOrigins.window : PaletteOrigins.cardWindow)
         if showing { showRunning(id, title: title) }
         origins.noteTyped(id, typedCount)
+        origins.left(id, serial: serial, at: Date())
         defer { runEnded(id) }
         do {
-            return .ran(try await server.runAction(name: name, args: args))
+            return .ran(try await server.runAction(name: name, args: args, on: serial))
         } catch let e as RexError where e.neverSent {
             return .notSent
         } catch let e as RexError where e.code != "client" {
@@ -442,14 +430,21 @@ final class GoToCenter {
     }
 
     /// A key ran a Lua or block action: kept, so a question it asks shows in the palette.
-    func keyRun(_ server: ServerConnection, action: String, title: String) -> @MainActor (Bool) -> Void {
-        let id = origins.started(server: server.id, serial: server.connectionSerial, action: action, title: title, at: Date())
+    func keyRun(_ server: ServerConnection, block: String, action: String, title: String) -> ServerRun {
+        let id = origins.started(server: server.id, block: block, action: action, title: title)
         // Once the key's own turn is over: the action itself counts as something run.
         Task { [weak self] in
             guard let self else { return }
             self.origins.noteTyped(id, self.typedCount)
         }
-        return { [weak self] _ in self?.origins.ended(id) }
+        return run(id, on: server)
+    }
+
+    /// What the pane tells of run `id` as it goes.
+    private func run(_ id: Int, on server: ServerConnection) -> ServerRun {
+        ServerRun(left: { [weak self, weak server] in
+            if let server { self?.origins.left(id, serial: server.connectionSerial, at: Date()) }
+        }, ended: { [weak self] _ in self?.runEnded(id) })
     }
 
     private func runEnded(_ id: Int) {
@@ -502,13 +497,13 @@ final class GoToCenter {
 
     // MARK: Questions (`rex.ui`, revision 17)
 
-    /// A question of this phone's own run that is still waiting (`PaletteOrigins.owner`) opens,
-    /// unless the person is busy with something else by now: then it waits behind a notice, as one
-    /// from elsewhere does (`OutsideQuestion`). False declines it.
-    private func take(_ r: PromptRequest, from s: ServerConnection) -> Bool {
-        guard !away, s.capabilities.supports(RexAPI.prompts) else { return false }
-        if let run = origins.owner(of: r, server: s.id, now: Date(), boardShown: appWindow.boardShown),
-           let p = PalettePrompt(r, serverID: s.id, source: .ownRun(run.id), actionTitle: run.title) {
+    /// A question of a run of this window (`Questions`, which picks the window) opens, unless the
+    /// person is busy with something else by now: then it waits behind a notice, as one from
+    /// elsewhere does (`OutsideQuestion`). `run` is nil for a question no run of this phone asked.
+    /// False declines it.
+    func take(_ r: PromptRequest, of run: PaletteOrigins.Run?, from s: ServerConnection) -> Bool {
+        guard !away, !appWindow.boardShown else { return false }
+        if let run, let p = PalettePrompt(r, serverID: s.id, source: .ownRun(run.id), actionTitle: run.title) {
             let waits = queue.shown != nil || busy(since: run)
             // A pane does nothing else while it waits, and declined it asks in the pane itself,
             // where the person is.
@@ -523,7 +518,7 @@ final class GoToCenter {
             armPromptTimer()
             return true
         }
-        let now = OutsideQuestion.Situation(isSample: s.isSample, inFront: model.appActive() && !appWindow.boardShown && !model.lock.hides,
+        let now = OutsideQuestion.Situation(isSample: s.isSample, inFront: model.appActive() && !model.lock.hides,
                                             asking: queue.shown != nil)
         guard outside.offer(r, server: s.id, title: s.keymap.title(forAction: r.action ?? ""), Date(), in: now) else { return false }
         offerHeld()
@@ -579,7 +574,7 @@ final class GoToCenter {
                     let text = OutsideQuestion.notice(p, computer: computer)
                     Notice.shared.show(text, style: .neutral, action: Notice.Action(title: "Answer", settles: self.settles) { [weak self] in
                         self?.openHeld(p.id)
-                    })
+                    }, in: self.appWindow)
                     self.heldNotice = Notice.shared.lastPlain
                     if UIAccessibility.isVoiceOverRunning { UIAccessibility.post(notification: .announcement, argument: text) }
                     return
@@ -624,13 +619,18 @@ final class GoToCenter {
     }
 
     private func decline(_ p: PalettePrompt) {
-        model.server(p.serverID)?.control.post("client.reply", PromptRequest.decline(callID: p.callID))
+        guard let s = model.server(p.serverID), s.connectionSerial == p.serial else { return }
+        s.control.post("client.reply", PromptRequest.decline(callID: p.callID))
     }
 
     /// Before this phone runs an action on `s`: Rex asks an app that holds a question no other
-    /// one, so the action's own would fail. The held one is left to the other apps, and the action
-    /// waits for the server's word: sent in the same moment it still finds this app busy.
-    func clearTheWay(_ s: ServerConnection) async {
+    /// one, so the action's own would fail. The held one is left to the other apps, whichever
+    /// window holds it, and the action waits for the server's word: sent in the same moment it
+    /// still finds this app busy.
+    func clearTheWay(_ s: ServerConnection) async { await model.questions.clearTheWay(s) }
+
+    /// This window's part of it.
+    func letHeldGo(_ s: ServerConnection) async {
         guard let p = outside.held, p.serverID == s.id, queue.shown?.id != p.id else { return }
         dropHeld()
         armPromptTimer()
@@ -664,13 +664,13 @@ final class GoToCenter {
 
     /// A question ended on the server or ran out of time. Shown, the next one waiting shows, else
     /// the palette closes and the run's notice may come back.
-    private func promptGone(_ id: String, reason: String? = nil) {
+    func promptGone(_ id: String, reason: String? = nil) {
         let shown = queue.shown.flatMap { $0.id == id ? $0 : nil }
         if outside.held?.id == id { dropHeld() }
         leave(id, answered: reason == nil)
         // One of the phone's own was answered on another device: the run goes on, nothing failed.
         if let shown, shown.isElsewhere, let reason {
-            Notice.shared.show(OutsideQuestion.ended(shown, reason: reason), style: .neutral)
+            Notice.shared.show(OutsideQuestion.ended(shown, reason: reason), style: .neutral, in: appWindow)
         }
     }
 
@@ -726,7 +726,7 @@ final class GoToCenter {
     }
 
     /// The connection dropped: its prompts are over, and Rex doesn't ask this app again.
-    private func connectionLost(_ s: ServerConnection) {
+    func connectionLost(_ s: ServerConnection) {
         if outside.held?.serverID == s.id { dropHeld() }
         let gone = queue.dropAll(server: s.id)
         guard !gone.isEmpty else { return }
@@ -734,7 +734,7 @@ final class GoToCenter {
             close()
             holdNext()
             // An answer on its way says itself how it went.
-            if !replying { Notice.shared.show(OutsideQuestion.connectionDropped, style: .neutral) }
+            if replying != shown.id { Notice.shared.show(OutsideQuestion.connectionDropped, style: .neutral, in: appWindow) }
         } else if queue.shown == nil {
             returnCard()
         }
@@ -745,13 +745,17 @@ final class GoToCenter {
     /// `client.action` holds that queue's one slot, and a reply never waits behind it. Rex
     /// refusing the answer (`bad_request`) leaves the question open; any other failure closes it.
     func answer(_ payload: JSONObject) {
-        guard !replying, let p = appWindow.goTo?.prompt, let server = model.server(p.serverID) else { return }
-        replying = true
+        guard replying == nil, let p = appWindow.goTo?.prompt, let server = model.server(p.serverID) else { return }
+        replying = p.id
         let cancels = payload.obj("result")?.bool("cancelled") == true
         Task { [weak self] in
             var keep = false
             var failure: String?
             do {
+                // On a later connection its `call_id` is another question's, or nobody's.
+                guard server.control.state == .connected, server.connectionSerial == p.serial else {
+                    throw RexError.unsent("the question's connection is gone")
+                }
                 _ = try await server.control.call("client.reply", payload)
                 if case .ownRun(let run) = p.source { self?.origins.answered(run) }
             } catch let e as RexError where e.code == "bad_request" {
@@ -765,9 +769,11 @@ final class GoToCenter {
                 failure = "Your answer may not have arrived."
             }
             guard let self else { return }
-            self.replying = false
+            self.replying = nil
+            // It ended while the answer was on its way: there is nothing to answer again.
+            if keep, self.appWindow.goTo?.prompt?.id != p.id { return }
             if !keep { self.promptGone(p.id) }
-            if let failure, keep || !cancels { Notice.shared.show(failure) }
+            if let failure, keep || !cancels { Notice.shared.show(failure, in: self.appWindow) }
         }
     }
 
@@ -780,7 +786,7 @@ final class GoToCenter {
     /// Not Now: the question from elsewhere leaves the screen and stays open, there and in the
     /// palette's first row. Nothing is sent.
     func setAside(_ draft: OutsideQuestion.Draft) {
-        guard let p = appWindow.goTo?.prompt, p.isElsewhere, !replying else { return }
+        guard let p = appWindow.goTo?.prompt, p.isElsewhere, replying == nil else { return }
         outside.notNow(draft, now: Date())
         leave(p.id)
     }

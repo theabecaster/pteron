@@ -102,7 +102,8 @@ final class GoToModel {
     func finish() { closed = true }
 
     private func rebuild(first: Bool = false) {
-        guard !closed, let appWindow else { return }
+        // A question keeps the rows it came with, and the palette closes after it.
+        guard !closed, prompt == nil, let appWindow else { return }
         let model = appWindow.app
         if !first { rebuilds += 1 }
         var copy = GoToSource.Copy()
@@ -425,6 +426,8 @@ final class GoToModel {
 
     func showPrompt(_ p: PalettePrompt, draft: OutsideQuestion.Draft? = nil) {
         prompt = p
+        // A search still running belongs to the list the question took the place of.
+        generation += 1
         askedAt = Date()
         byChevron = false
         checked = []

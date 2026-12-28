@@ -827,9 +827,12 @@ Around that:
   The key shows only while there are any. Close isn't listed: Close Pane does it. A pick runs on
   this pane by its id, through its input queue, behind the keys typed before it. It never goes as a
   typed key, which would act on whatever has the selection on the Mac by then.
-  What such a pane copies (Copy Path) reaches the phone's clipboard under the rule for a program's
-  copy (OSC 52): only from the pane the person works in with the app in front. Picked from the
-  menu or the palette, it may answer while that still closes over the pane, so it waits up to a second.
+  What such a pane copies (Copy Path) reaches the phone's clipboard only as the result of the action
+  the person just ran in it from the menu, the palette or a bound key (`RunCopy`): one copy, from
+  the moment the request leaves (10 s at most without an answer) to 1 s after the answer. The pane
+  must be the front one with nothing over it; the menu or palette the action was picked in may still
+  be closing. Any other copy is dropped and none is kept for later, so one made by a key typed into
+  the pane's own program stays on the computer.
 - **Key bar setup** (`KeyBarSetup`, Settings → Keyboard): the middle capsule in three sections, in
   an order the user drags: **Primary** (esc, ctrl, option, shift, tab, then Shift-Tab and Command,
   hidden at first), **Shortcut Groups** and **Editing** (Backspace and Paste, then Delete, Home,

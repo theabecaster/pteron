@@ -1896,10 +1896,11 @@ final class ServerConnection: Identifiable {
     }
 
     /// Runs a configuration-file action with no pane (`client.action` without `session_id`),
-    /// picked from the palette with no tab on screen. Without a connection it fails at once and
-    /// is never sent later. Returns the client actions the server asks this client to perform.
-    func runAction(name: String, args: JSONObject?) async throws -> [JSONObject] {
-        guard control.state == .connected else { throw RexError.unsent("not connected") }
+    /// picked from the palette with no tab on screen. Without a connection, or on a later one than
+    /// `serial`, which it was asked for on, it fails at once and is never sent later. Returns the
+    /// client actions the server asks this client to perform.
+    func runAction(name: String, args: JSONObject?, on serial: Int) async throws -> [JSONObject] {
+        guard control.state == .connected, connectionSerial == serial else { throw RexError.unsent("not connected") }
         var p: JSONObject = ["action": name, "origin": TerminalStream.ActionOrigin.palette.rawValue]
         if let args, !args.isEmpty { p["args"] = args }
         return try await control.call("client.action", p).arr("client_actions")

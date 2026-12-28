@@ -93,6 +93,8 @@ What a window shows is `WindowModel`'s; what the app knows is `AppModel`'s.
   the window holds the window `unowned` or weakly, so neither keeps the other. A closure the root
   gives the window's palette captures the one binding it writes, never the root. Work that waits runs on
   `AppModel` and keeps the window that was in front when it began.
+- What a server has one hook for goes through the app: `Questions` gives each question of an action to
+  one window ([goto.md](goto.md), Questions). `Notice.show(in:)` keeps a notice to one window.
 - Code that needs the `UIWindow` (what covers it, what to present over, which panes are in view)
   asks `WindowModel.uiWindow`, which the root sets (`WindowReader`), not for the key window.
 

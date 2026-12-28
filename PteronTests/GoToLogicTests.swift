@@ -260,36 +260,93 @@ struct PalettePromptTests {
         return PromptRequest(p, receivedAt: date, connectionSerial: serial)!
     }
 
+    /// A run on pane `block` whose request left at `date`.
+    private func sent(_ o: inout PaletteOrigins, block: String? = "block:1", at date: Date,
+                      window: TimeInterval = PaletteOrigins.window) -> Int {
+        let id = o.started(server: server, block: block, action: "dev_layout", title: "Dev Layout", window: window)
+        o.left(id, serial: 2, at: date)
+        return id
+    }
+
     @Test func aPromptBelongsToARunOnlyWhileItsCallWaitsAndWithinTenSeconds() {
         var o = PaletteOrigins()
         let t0 = Date()
-        let id = o.started(server: server, serial: 2, action: "dev_layout", title: "Dev Layout", at: t0)
-        #expect(o.owner(of: request(), server: server, now: t0.addingTimeInterval(9), boardShown: false)?.id == id)
-        #expect(o.owner(of: request(), server: server, now: t0.addingTimeInterval(11), boardShown: false) == nil, "out of the window")
-        #expect(o.owner(of: request(serial: 3), server: server, now: t0, boardShown: false) == nil, "another connection")
-        #expect(o.owner(of: request(), server: UUID(), now: t0, boardShown: false) == nil, "another server")
-        #expect(o.owner(of: request(action: "other"), server: server, now: t0, boardShown: false) == nil, "another action")
-        #expect(o.owner(of: request(action: nil), server: server, now: t0, boardShown: false) == nil, "no action")
-        #expect(o.owner(of: request(kind: "color_wheel"), server: server, now: t0, boardShown: false) == nil, "a kind from the future")
-        #expect(o.owner(of: request(), server: server, now: t0, boardShown: true) == nil, "under the tent board")
+        let id = sent(&o, at: t0)
+        #expect(o.owner(of: request(), server: server, now: t0.addingTimeInterval(9))?.id == id)
+        #expect(o.owner(of: request(), server: server, now: t0.addingTimeInterval(11)) == nil, "out of the window")
+        #expect(o.owner(of: request(serial: 3), server: server, now: t0) == nil, "another connection")
+        #expect(o.owner(of: request(), server: UUID(), now: t0) == nil, "another server")
+        #expect(o.owner(of: request(action: "other"), server: server, now: t0) == nil, "another action")
+        #expect(o.owner(of: request(action: nil), server: server, now: t0) == nil, "no action")
+        #expect(o.owner(of: request(kind: "color_wheel"), server: server, now: t0) == nil, "a kind from the future")
         o.ended(id)
-        #expect(o.owner(of: request(), server: server, now: t0, boardShown: false) == nil, "its call answered")
+        #expect(o.owner(of: request(), server: server, now: t0) == nil, "its call answered")
+    }
+
+    @Test func aRunThatStillWaitsToLeaveAskedNothing() {
+        var o = PaletteOrigins()
+        let t0 = Date()
+        let id = o.started(server: server, block: "block:1", action: "dev_layout", title: "Dev Layout")
+        #expect(o.owner(of: request(), server: server, now: t0) == nil)
+        o.left(id, serial: 2, at: t0.addingTimeInterval(5))
+        #expect(o.owner(of: request(), server: server, now: t0.addingTimeInterval(14))?.id == id, "its time counts from there")
+    }
+
+    @Test func aPromptThatNamesItsPaneBelongsToARunOnThatPane() {
+        var o = PaletteOrigins()
+        let t0 = Date()
+        func asks(_ block: String?) -> PromptRequest {
+            var r = request()
+            r.blockID = block
+            return r
+        }
+        let alone = sent(&o, block: nil, at: t0)
+        #expect(o.owner(of: asks("block:1"), server: server, now: t0) == nil, "a run with no pane")
+        let one = sent(&o, block: "block:1", at: t0.addingTimeInterval(2)), two = sent(&o, block: "block:2", at: t0.addingTimeInterval(1))
+        #expect(o.owner(of: asks("block:1"), server: server, now: t0)?.id == one)
+        #expect(o.owner(of: asks("block:2"), server: server, now: t0)?.id == two)
+        #expect(o.owner(of: asks("block:3"), server: server, now: t0) == nil)
+        #expect(o.owner(of: asks(nil), server: server, now: t0)?.id == one, "no pane named: the one that left last")
+        o.ended(one)
+        o.ended(two)
+        #expect(o.owner(of: asks(nil), server: server, now: t0)?.id == alone)
     }
 
     @Test func aRunWithACardHasThirtySeconds() {
         var o = PaletteOrigins()
         let t0 = Date()
-        let id = o.started(server: server, serial: 2, action: "dev_layout", title: "Dev Layout", at: t0, window: PaletteOrigins.cardWindow)
-        #expect(o.owner(of: request(), server: server, now: t0.addingTimeInterval(29), boardShown: false)?.id == id)
-        #expect(o.owner(of: request(), server: server, now: t0.addingTimeInterval(31), boardShown: false) == nil)
+        let id = sent(&o, block: nil, at: t0, window: PaletteOrigins.cardWindow)
+        #expect(o.owner(of: request(), server: server, now: t0.addingTimeInterval(29))?.id == id)
+        #expect(o.owner(of: request(), server: server, now: t0.addingTimeInterval(31)) == nil)
     }
 
     @Test func anAnswerRenewsTheWindow() {
         var o = PaletteOrigins()
         let t0 = Date()
-        let id = o.started(server: server, serial: 2, action: "dev_layout", title: "Dev Layout", at: t0)
+        let id = sent(&o, at: t0)
         o.answered(id)
-        #expect(o.owner(of: request(), server: server, now: t0.addingTimeInterval(60), boardShown: false)?.id == id)
+        #expect(o.owner(of: request(), server: server, now: t0.addingTimeInterval(60))?.id == id)
+    }
+
+    /// The names a plugin gives are cleaned and cut; what goes back to it is not.
+    @Test func whatAPluginOnlyShowsIsCleanAndCut() throws {
+        let odd = "a\n\u{202E}b" + String(repeating: "!", count: 2000)
+        let r = request(kind: "pick", extra: ["title": odd, "items": [
+            ["id": odd, "title": odd, "subtitle": odd, "detail": odd], ["id": "x\ty"], ["id": "z", "title": "\u{202E}", "subtitle": " "]] as [Any]])
+        let p = try #require(PalettePrompt(r, serverID: server, source: .ownRun(1), actionTitle: odd))
+        guard case .pick(let items, _, _, _) = p.kind else { Issue.record("pick"); return }
+        #expect(items.map(\.id) == [odd, "x\ty", "z"])
+        #expect(items.map(\.title.count) == [200, 3, 1] && items[1].title == "x y" && items[2].title == "z")
+        #expect(items[0].subtitle?.count == 200 && items[0].detail?.count == 80 && items[2].subtitle == nil)
+        for text in [p.title, p.actionTitle, items[0].title, items[0].subtitle ?? "", items[0].detail ?? ""] {
+            #expect(text.hasPrefix("a b!") && text.hasSuffix("…"))
+        }
+        let field = try #require(PalettePrompt(request(extra: ["placeholder": odd, "value": odd]), serverID: server, source: .ownRun(1), actionTitle: "x"))
+        guard case .input(let placeholder, let value) = field.kind else { Issue.record("input"); return }
+        #expect(placeholder?.count == 200 && placeholder?.hasPrefix("a b!") == true && value == odd)
+        let action = try #require(LuaAction.list(in: ["actions": [["name": "dev", "kind": "lua", "title": odd, "description": odd, "category": odd] as JSONObject]]).first)
+        #expect(action.name == "dev" && action.title.hasPrefix("a b!") && action.title.count == 200)
+        #expect(action.description?.count == 500 && action.category.count == 40)
     }
 
     @Test func repliesHaveTheirShapes() {
@@ -335,7 +392,7 @@ struct PalettePromptTests {
         var q = PromptQueue()
         let first = q.add(p("1", life: 60)), second = q.add(p("2", life: 1)), third = q.add(p("3", life: 60))
         #expect(first && !second && !third)
-        let next = q.remove(PalettePrompt.id("1", server: server), now: now.addingTimeInterval(5))
+        let next = q.remove(PalettePrompt.id("1", server: server, serial: 2), now: now.addingTimeInterval(5))
         #expect(next?.callID == "3", "the one whose time ran out is skipped")
         let dropped = q.dropAll(server: server)
         #expect(dropped.map(\.callID) == ["3"])

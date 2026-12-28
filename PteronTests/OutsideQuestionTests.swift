@@ -117,4 +117,16 @@ struct OutsideQuestionTests {
         #expect(next == nil)
         #expect(q.shown?.serverID == desk && q.waiting.isEmpty)
     }
+
+    /// The same computer counts from one again on its next connection.
+    @Test func anotherConnectionsCallIsAnotherQuestion() throws {
+        var again = ask("1")
+        again.connectionSerial = 2
+        let old = try #require(PalettePrompt(ask("1"), serverID: desk, source: .ownRun(1), actionTitle: "x"))
+        let new = try #require(PalettePrompt(again, serverID: desk, source: .ownRun(1), actionTitle: "x"))
+        var q = PromptQueue()
+        _ = q.add(new)
+        _ = q.remove(old.id, now: t0)
+        #expect(q.shown?.id == new.id)
+    }
 }
