@@ -2,7 +2,7 @@
 //! root command, and which commands can be asked for: the bytes of each message (`format`,
 //! `phone`), how they are sealed for the phone (`seal`), the phone's signature (`approve`),
 //! the pairing (`pairing`, `attempt`, `stored`), the list (`list`) and the check of the files that count
-//! (`program`). Also what the root program needs around one request: how it talks to its caller
+//! (`program`, `sources`). Also what the root program needs around one request: how it talks to its caller
 //! (`frame`), when nothing can be asked (`counts`) and what it keeps (`state`).
 //!
 //! Nothing here runs a command, opens a socket or needs any privilege. The program itself is
@@ -23,6 +23,7 @@ pub mod pairing;
 pub mod phone;
 pub mod program;
 pub mod seal;
+pub mod sources;
 pub mod state;
 pub mod stored;
 #[cfg(test)]

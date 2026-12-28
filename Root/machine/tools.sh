@@ -98,6 +98,9 @@ case $ID in debian|ubuntu)
   list="/tmp/zz-list"; $W/apt-cache dumpavail > $list; at=$(grep -bm1 '^Package: tree$' $list | cut -d: -f1)
   stands_in() { printf '#!/bin/sh\n%s\n' "$1" > /usr/bin/apt-cache; chmod 755 /usr/bin/apt-cache; }
   stands_in "cat $list"; check "with its whole output the phone is asked" approve apt-get install -y tree
+  stands_in "sleep 10; cat $list"; check "a list that takes 10 seconds doesn't hold up the word after the approval" approve apt-get install -y tree
+  check "a list that changed while the phone was asked ends the request" timeout 60 "$box" changed /etc/apt/sources.list.d/zz-test.list apt-get remove -y tree
+  check "and nothing was run" has tree
   stands_in "head -c $((at + 60)) $list"; check "an output that is cut inside a record" unread
   stands_in "cat $list; exit 1"; check "a bad end" unread
   stands_in "cat $list; kill -9 \$\$"; check "an end by a signal" unread

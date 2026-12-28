@@ -24,6 +24,9 @@ type Aead = hpke::aead::AesGcm256;
 pub const PAIRING: &str = "/var/lib/pteron-root/pairing";
 pub const SUDO: &str = "/usr/local/bin/pteron-sudo";
 
+/// How long Beacon waits for an answer (`ANSWER` in Relay/src/relay/root.rs).
+const BEACON: Duration = Duration::from_secs(8);
+
 pub struct Phone {
     approve: EcdsaKeyPair,
     read: <Kem as hpke::Kem>::PrivateKey,
@@ -363,7 +366,9 @@ impl Call<'_> {
 
     /// The word the phone gets for its approval. Nothing for an empty answer.
     pub fn word(&mut self, request: &Request) -> Option<Word> {
+        let start = Instant::now();
         let sealed = self.answer().filter(|sealed| !sealed.is_empty())?;
+        assert!(start.elapsed() < BEACON, "Beacon had given up by then: {:?}", start.elapsed());
         Some(Word::decode(&self.phone.open(2, &request.identity().unwrap().0, &sealed).expect("can't be opened")).unwrap())
     }
 

@@ -11,6 +11,7 @@ use pteron_root::pairing::random;
 use pteron_root::phone::FromPhone;
 use pteron_root::program::{self, on_disk};
 use pteron_root::seal;
+use pteron_root::sources::Sources;
 use pteron_root::state::{Kept, Lock, Record, State};
 use pteron_root::stored::Pairing;
 use std::fs::File;
@@ -153,6 +154,7 @@ fn ask(caller: &mut Caller, state: &State, words: &[String], pairing: &Pairing, 
         file: command::file(&listed).map_err(|why| say(format!("{why} {NOTHING}")))?,
         arguments: listed.arguments().to_vec(),
     };
+    let packages = command::packages(&listed).map_err(|why| say(format!("{why} {NOTHING}")))?;
     let identity = request.identity().map_err(|_| say(format!("That command is too long to show. {NOTHING}")))?;
     // The 90 seconds begin here.
     let asked = now();
@@ -174,7 +176,7 @@ fn ask(caller: &mut Caller, state: &State, words: &[String], pairing: &Pairing, 
     // can go wrong between the start and saying so.
     let word = |word| seal::word(&pairing.key, &pairing.read_key, approved.request(), word).unwrap_or_default();
     let (started, not) = (word(Word::Started), word(Word::NotRun));
-    if let Err(why) = still_right(caller, &listed, &approved, pairing, bytes, until) {
+    if let Err(why) = still_right(caller, &listed, &packages, &approved, pairing, bytes, until) {
         caller.say(&FromRoot::ToPhone(not));
         return Err(not_run(number, record, say(format!("{why} Nothing was run."))));
     }
@@ -220,8 +222,9 @@ fn busy(state: &State) -> String {
 }
 
 /// Everything that was true when the phone was asked must still be true. The clock and the
-/// caller come last, since the others take a moment.
-fn still_right(caller: &mut Caller, listed: &Listed, approved: &Approved, pairing: &Pairing, bytes: &[u8], until: Duration) -> Result<(), String> {
+/// caller come last, since the others take a moment. Nothing here may take long: Beacon gives the
+/// phone's approval 8 seconds, and after that the person hears of no start.
+fn still_right(caller: &mut Caller, listed: &Listed, packages: &Option<Sources>, approved: &Approved, pairing: &Pairing, bytes: &[u8], until: Duration) -> Result<(), String> {
     if pairing_file().as_deref() != Some(bytes) {
         return Err("The pairing with the iPhone changed meanwhile.".into());
     }
@@ -232,6 +235,7 @@ fn still_right(caller: &mut Caller, listed: &Listed, approved: &Approved, pairin
     if command::file(listed)? != request.file || listed.arguments() != request.arguments {
         return Err("The program changed meanwhile.".into());
     }
+    command::same_packages(packages)?;
     if now() >= until {
         return Err(late());
     }

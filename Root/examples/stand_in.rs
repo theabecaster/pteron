@@ -7,6 +7,7 @@
 //!   stand_in test                    every hazard that doesn't need a real package tool
 //!   stand_in sleep                   a request waits while the machine is put to sleep
 //!   stand_in approve <words>         runs `pteron-sudo <words>` and approves it
+//!   stand_in changed <file> <words>  the same, and <file> is written anew before the approval
 //!   stand_in quiet <words>           the same, and fails if the phone is asked
 //!
 //! Under the name of a package tool that the machine doesn't have it is the command that runs,
@@ -51,6 +52,18 @@ fn main() {
             println!("{}{}== exit {}", end.out, end.err, end.code);
             std::process::exit(end.code);
         }
+        ["changed", file, ref line @ ..] => {
+            let phone = phone::Phone::pair("asker");
+            let mut call = phone.call(line);
+            assert!(call.rings(), "the phone wasn't asked");
+            let request = call.read();
+            std::fs::write(file, std::fs::read(file).unwrap()).unwrap();
+            call.send(&phone.approval(&request));
+            assert_eq!(call.word(&request), Some(pteron_root::format::Word::NotRun));
+            let end = call.end();
+            println!("{}== exit {}", end.err, end.code);
+            assert!(end.code == 125 && end.err.contains("The list of packages changed meanwhile. Nothing was run."));
+        }
         ["quiet", ref line @ ..] => {
             let phone = phone::Phone::pair("asker");
             let mut call = phone.call(line);
@@ -59,7 +72,7 @@ fn main() {
             println!("{}== exit {}", end.err, end.code);
             assert!(end.code == 125 && end.err.contains("Nothing was asked or run."));
         }
-        _ => panic!("stand_in install | setup | test | approve <words> | quiet <words>"),
+        _ => panic!("stand_in install | setup | test | approve <words> | changed <file> <words> | quiet <words>"),
     }
 }
 

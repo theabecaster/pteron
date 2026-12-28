@@ -1,11 +1,12 @@
-//! What the root program looks at before it asks for a command and again before it starts it,
-//! and the command itself while it runs.
+//! What the root program looks at before it asks for a command and before it starts it, and the
+//! command itself while it runs.
 
 use crate::serve::{log, Caller};
 use crate::system::{self, now, Wait};
 use pteron_root::frame::{Ending, FromRoot, Tail};
 use pteron_root::list::{Listed, Search};
 use pteron_root::program::{self, on_disk};
+use pteron_root::sources::{Sources, SOURCES};
 use pteron_root::state::Record;
 use std::fs::File;
 use std::io::{ErrorKind, Read};
@@ -13,20 +14,41 @@ use std::os::unix::process::ExitStatusExt;
 use std::process::Child;
 use std::time::Duration;
 
-/// The program file of a listed command, if everything it depends on is as it should be: only
-/// root can have changed the program and the settings file, and APT knows every package that is
-/// named. Any doubt is an error.
+/// The program file of a listed command, if only root can have changed it and the settings file.
+/// Any doubt is an error.
 pub fn file(listed: &Listed) -> Result<String, String> {
     program::settings(on_disk, |path| program::read(path, program::SETTINGS_TEXT.len() + 1))?;
-    let file = program::file(listed.tool(), on_disk)?;
+    program::file(listed.tool(), on_disk)
+}
+
+/// Whether APT knows every package that is named. Any doubt is an error. This can take 20 seconds,
+/// so it is only for the time before the phone is asked. It gives what `same_packages` needs.
+pub fn packages(listed: &Listed) -> Result<Option<Sources>, String> {
     let names = listed.packages();
-    if !names.is_empty() {
-        let missing = look(Search::new(names)).ok_or("Can't read the list of packages.")?;
-        if let Some(name) = missing {
-            return Err(format!("APT's sources have no package named {name}."));
-        }
+    if names.is_empty() {
+        return Ok(None);
     }
-    Ok(file)
+    // First, so that a change while the list is read counts too.
+    let sources = sources()?;
+    match look(Search::new(names)).ok_or(UNREAD)? {
+        Some(name) => Err(format!("APT's sources have no package named {name}.")),
+        None => Ok(Some(sources)),
+    }
+}
+
+/// Whether the list that `packages` read is still the one APT has. This is quick: after an
+/// approval the phone waits for a word, and Beacon gives up after 8 seconds.
+pub fn same_packages(before: &Option<Sources>) -> Result<(), String> {
+    match before {
+        Some(before) if sources()? != *before => Err("The list of packages changed meanwhile.".into()),
+        _ => Ok(()),
+    }
+}
+
+const UNREAD: &str = "Can't read the list of packages.";
+
+fn sources() -> Result<Sources, String> {
+    Sources::look(&SOURCES).map_err(|_| UNREAD.into())
 }
 
 /// The first package that APT doesn't know, if any. Nothing at all if there is any doubt: no

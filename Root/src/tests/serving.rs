@@ -5,6 +5,7 @@ use crate::counts::Counts;
 use crate::frame::{Ending, Frames, FromRoot, Outbox, Tail, MAX_FRAME};
 use crate::program::{settings, Entry, What, SETTINGS, SETTINGS_TEXT};
 use crate::seal::ComputerKey;
+use crate::sources::Sources;
 use crate::state::{Kept, State};
 use crate::stored::Pairing;
 use std::io;
@@ -316,4 +317,45 @@ fn the_socket_unit_names_the_account_once() {
 fn the_app_takes_requests_of_this_version() {
     let version: Vec<u16> = env!("CARGO_PKG_VERSION").split('.').map(|part| part.parse().unwrap()).collect();
     assert!(version[..] >= app::OLDEST[..], "{version:?}");
+}
+
+#[test]
+fn a_change_of_a_file_that_the_package_list_is_made_from_is_seen() {
+    let folder = Folder::new("sources");
+    let at = |name: &str| folder.0.join(name);
+    std::fs::create_dir_all(at("lists/partial")).unwrap();
+    std::fs::create_dir(at("elsewhere")).unwrap();
+    for name in ["lists/a", "lists/b", "elsewhere/c", "aside"] {
+        std::fs::write(at(name), "Package: g++\n").unwrap();
+    }
+    std::os::unix::fs::symlink(at("elsewhere"), at("lists/link")).unwrap();
+    let (lists, arch) = (at("lists"), at("arch"));
+    let look = || Sources::look(&[lists.to_str().unwrap(), arch.to_str().unwrap()]).unwrap();
+    // The clock of the file system moves in steps of some milliseconds.
+    let step = || std::thread::sleep(std::time::Duration::from_millis(30));
+    let same_size_and_date = |name: &str| {
+        let date = std::fs::metadata(at(name)).unwrap().modified().unwrap();
+        std::fs::write(at(name), "Package: awk\n").unwrap();
+        std::fs::File::options().write(true).open(at(name)).unwrap().set_modified(date).unwrap();
+    };
+    let changes: [(&str, &dyn Fn()); 7] = [
+        ("one more file", &|| std::fs::write(at("lists/partial/d"), "").unwrap()),
+        ("one file less", &|| std::fs::remove_file(at("lists/partial/d")).unwrap()),
+        ("other text of the same size and date", &|| same_size_and_date("lists/a")),
+        ("the same behind a link", &|| same_size_and_date("elsewhere/c")),
+        ("another file under the name", &|| std::fs::rename(at("aside"), at("lists/b")).unwrap()),
+        ("a file that wasn't there", &|| std::fs::write(&arch, "").unwrap()),
+        ("the folder is gone", &|| std::fs::remove_dir_all(&lists).unwrap()),
+    ];
+    for (name, change) in changes {
+        step();
+        let before = look();
+        assert!(before == look(), "{name}: nothing changed yet");
+        change();
+        assert!(before != look(), "{name}");
+    }
+    // A link to the folder that it is in never ends, and is no list.
+    std::fs::create_dir(&lists).unwrap();
+    std::os::unix::fs::symlink(&lists, at("lists/round")).unwrap();
+    assert!(Sources::look(&[lists.to_str().unwrap()]).is_err());
 }
