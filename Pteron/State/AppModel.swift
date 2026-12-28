@@ -474,6 +474,7 @@ final class AppModel {
     @ObservationIgnored let treeBlocks = TreeBlocks()
     /// The panes' drafts, and the one way for anything but typing to add to them.
     @ObservationIgnored let compose: ComposeIntake
+    @ObservationIgnored let fonts: TerminalFonts
     /// The messages sent to agents, to use again.
     @ObservationIgnored let messages: RecentMessages
     /// What other apps share to an agent, on its way to the agent's draft.
@@ -492,10 +493,11 @@ final class AppModel {
     /// servers are built here and none is started: `sceneVisible()` starts them. `glance`: the
     /// snapshot's writer; without one, a writer that is on only in the app's own launches.
     /// `log`: the connection log (`ConnectionDiagnostics`); nil records nothing. `files`: what a
-    /// launch of the person's own keeps on disk. `lock`: a test's own.
+    /// launch of the person's own keeps on disk. `lock`, `fonts`: a test's own.
     init(prefs: Prefs, connect: Bool = true, glance: GlanceWriter? = nil, log: ConnectionLog? = nil, files: LaunchFiles = LaunchFiles(),
-         lock: AppLock? = nil) {
+         lock: AppLock? = nil, fonts: TerminalFonts? = nil) {
         self.prefs = prefs
+        self.fonts = fonts ?? TerminalFonts(prefs: prefs)
         // First of all that shows something: a launch with the setting on starts locked.
         #if DEBUG
         self.lock = lock ?? AppLock(on: connect && prefs.requireFaceID, parts: AppLock.simulated)
@@ -864,6 +866,7 @@ final class AppModel {
         NSLog("SCENE_VISIBLE servers=%d", servers.count)
         #endif
         startInTurns()
+        fonts.appInFront()
         compose.load()
         messages.load()
         results.load()

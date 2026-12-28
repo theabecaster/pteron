@@ -418,7 +418,7 @@ import Testing
         server.droppedBlocks["near"] = "s1"
         #expect(model.sharePlace(row) == .unknown && model.sharePlace(row, picked: true) == .unknown)
         server.droppedBlocks = [:]
-        server.metaReads[1] = ["near": []]
+        server.metaReads[1] = ["near": MetaHeard()]
         #expect(model.sharePlace(row, picked: true) == .unknown)
         server.metaReads = [:]
         server.knownMeta["near"] = [.foreground, .statuses]

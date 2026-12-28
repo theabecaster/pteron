@@ -157,8 +157,10 @@ struct ServersPage: View {
     }
 }
 
-/// Settings → Appearance: the two themes, the text size with its preview, and the navigation.
+/// Settings → Appearance: the two themes, the text size and the font with their preview, and the
+/// navigation.
 struct AppearancePage: View {
+    @Environment(AppModel.self) private var model
     @Environment(Prefs.self) private var prefs
     let theme: TermTheme
 
@@ -176,8 +178,9 @@ struct AppearancePage: View {
                     LabeledContent("Text Size", value: "\(p.fontSize.formatted()) pt")
                 }
                 .accessibilityValue("\(p.fontSize.formatted()) points")
+                FontRows(theme: theme)
                 Text("~/agents $ git log --oneline")
-                    .font(Font(RexFont.ui(p.fontSize)))
+                    .font(Font(model.fonts.face?.font(size: p.fontSize) ?? RexFont.ui(p.fontSize) as CTFont))
                     .foregroundStyle(Color(hex: theme.foreground))
                     .lineLimit(1)
                     .padding(.horizontal, 10)
@@ -201,6 +204,7 @@ struct AppearancePage: View {
         .navigationTitle("Appearance")
         .navigationBarTitleDisplayMode(.inline)
         .settingsBar(theme)
+        .noticeHost(theme: theme)
     }
 
     /// The Navigation row's title, which VoiceOver reads with the chosen style.

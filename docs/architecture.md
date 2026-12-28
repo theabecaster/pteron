@@ -43,7 +43,10 @@ and `PteronShare/Views` to draw them), and
    loads block metadata (program status, title, process), hosts and the keymap. The first sync
    with a server process also reads the creator list.
 4. Server events update `ServerConnection` (`ServerConnection+Events.swift`). For an event the
-   server had to drop, only what it would have changed is read again. Block events are coalesced
+   server had to drop, only what it would have changed is read again. An event that comes while its
+   pane is read is newer than the answer: the title, the program or the status records it names stay
+   as it said, and the answer gives the rest, so nothing is read twice for it. An answer to an older
+   read than one already taken, or from an earlier connection, is refused whole. Block events are coalesced
    (about 150 ms) and a status stays on screen at least a second, except a new "blocked", which
    shows at once. Each block's metadata sits in its own observable box, so one pane's change
    re-renders only its readers.
@@ -946,6 +949,31 @@ command runs on the computer.
   (its own URLSession per open page, with a background delegate queue), 64 KiB at a time, each
   read waiting for the send before it. Only the slot count and the block's state are on the main
   actor.
+
+## The panes' font
+
+`Prefs.terminalFont` is the family the person picked in Settings → Appearance (`FontRows`, the
+system's font picker), nil for Pteron's own. `TerminalFonts`, owned by `AppModel`, finds it and
+says what the panes draw with (`face`).
+
+- iOS is asked off the main thread, and the faces are loaded there too. `TerminalFace.find` decides
+  by the widths of five letters whether a font is fixed-width, not by the font's own flag.
+- A launch asks iOS for a font that another app installed when it isn't there by itself
+  (`TerminalFonts.request`), as Apple's documentation says every app must. It asks once the app is
+  on its way to the screen (`AppModel.sceneVisible()`): a launch in the background, for a
+  notification's action, keeps the request for then.
+- What fonts come or go, or are picked, while iOS is asked counts: after its answer the font chosen
+  by then is looked for again.
+- **A font that is gone** is replaced by Meslo, and Settings says Not Installed. The choice stays, so
+  the font is back in use when iOS has it again (`kCTFontManagerRegisteredFontsChangedNotification`)
+  or when it is picked again. The first launch without the font asks iOS for it, which shows iOS's
+  own dialog; `Prefs.terminalFontGone` keeps later launches from asking again. It is saved before
+  iOS is asked and cleared when the font is found, so a launch that ends in between has asked too.
+- **At launch** a pane that opens before the font is found starts its stream but claims no size
+  (`TerminalHost.waitsForFont`), so the program is resized once. The wait ends after 0.5 s at most
+  and the pane then claims, whatever was found. With Meslo nothing waits.
+- Font and size reach a pane in one change (`TerminalHost.setFont`): one atlas, one resize.
+- Pteron's own labels, the key bar and the diffs stay in Meslo.
 
 ## Where new code goes
 

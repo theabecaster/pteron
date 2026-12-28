@@ -26,7 +26,7 @@ browser does.
 - What the list leaves out is said under it: files over the first 1,000, new files when the ignore
   rules can't be read, changes inside submodules. Then an empty list doesn't say "No uncommitted
   changes" but "No changes in what could be read."
-- A file shows its diff in the terminal's font and size (`DiffTable`), or a sentence where it has no
+- A file shows its diff in Pteron's font at the terminal's size (`DiffTable`), or a sentence where it has no
   lines: a changed mode, a rename, a file that is empty, binary, large or stored with Git LFS.
 - Names and lines go through `VisibleText.clean`: what could hide text or turn it around shows as a
   mark.

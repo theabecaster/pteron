@@ -62,6 +62,17 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     var sizing: SizingMode
     var fontSize: CGFloat
+    /// The font; nil for Meslo.
+    private(set) var face: TerminalFace?
+    /// The app still looks for the chosen font at launch (`TerminalFonts.waiting`). The pane opens
+    /// but asks for no size: the font decides it. It asks once this ends, whatever font there is.
+    var waitsForFont: Bool {
+        didSet {
+            guard oldValue, !waitsForFont else { return }
+            lastBounds = .zero
+            setNeedsLayout()
+        }
+    }
     var theme: TermTheme
     /// The tab's active pane. Only the active pane holds the keyboard: a pane that becomes
     /// active takes it (`reclaimKeyboard`), and one that stops being active gives it up and
@@ -74,6 +85,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             if isActive {
                 reclaimKeyboard()
             } else {
+                keyboardWaitsForApp = false
                 stopKeyRepeats()
                 // After the new active pane had its turn to take the keyboard (its own hop to
                 // the main queue, which may have been queued after this one): taking it from
@@ -174,6 +186,14 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// It takes the keyboard back only if it lands again within a second.
     private var movedWithKeyboardAt: CFTimeInterval = -10
     private var hadKeyboard: Bool { CACurrentMediaTime() - movedWithKeyboardAt < 1 }
+    /// Whether the app is in front, so a pane may take the keyboard. A test can say.
+    var appInFront: () -> Bool = { UIApplication.shared.applicationState == .active }
+    /// A cover went and gave the pane its keyboard back while the app was not in front (a sheet on
+    /// its way out as the person leaves the app): the pane takes it when the app is in front again,
+    /// however long that is. The one second of `hadKeyboard` would be over. Decided once, the first
+    /// time the pane asks with the app in front and itself on screen (`reclaimKeyboard`): a fold
+    /// on the way only delays that, and a pane that left the screen for good forgets it.
+    private var keyboardWaitsForApp = false
     /// When the engine view last stopped being first responder. UIKit resigns a view before it
     /// tells it that it leaves the window, so `isFirstResponder` is already false by then.
     private var lostKeyboardAt: CFTimeInterval = -1
@@ -472,13 +492,16 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private static let forcedStatus = UserDefaults.standard.string(forKey: "forceStatus").flatMap { $0.isEmpty ? nil : $0 }
     #endif
 
-    init(stream: TerminalStream, sizing: SizingMode, fontSize: CGFloat, theme: TermTheme, claim: FitClaim? = nil) {
+    init(stream: TerminalStream, sizing: SizingMode, face: TerminalFace? = nil, waitsForFont: Bool = false, fontSize: CGFloat,
+         theme: TermTheme, claim: FitClaim? = nil) {
         PerfProbe.active?.paneOpening()  // PERF: pane open, before the engine view is made
         self.stream = stream
         self.sizing = sizing
+        self.face = face
+        self.waitsForFont = waitsForFont
         self.fontSize = fontSize
         self.theme = theme
-        term = GhosttyTerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 240), fontSize: fontSize)
+        term = GhosttyTerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 240), face: face, fontSize: fontSize)
         keyBar = KeyBar()
         self.claim = claim ?? FitClaim(transport: AttachGatedFitTransport(stream: stream))
         super.init(frame: .zero)
@@ -1277,7 +1300,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private var keyboardSituation: KeyboardFocusPolicy.Situation {
         KeyboardFocusPolicy.Situation(
             paneActive: isActive, inWindow: window != nil,
-            appActive: UIApplication.shared.applicationState == .active,
+            appActive: appInFront(),
             holdsKeyboard: term.isFirstResponder || findFieldHoldingKeyboard != nil || composeHoldsKeyboard,
             hardwareKeyboard: hardwareKeyboard(),
             hadKeyboard: hadKeyboard, userHidKeyboard: userHidKeyboard,
@@ -1333,6 +1356,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func leftForAnother() {
         guard window == nil, !leftScreen else { return }
         leftScreen = true
+        keyboardWaitsForApp = false
         refreshProgramFocus()
     }
 
@@ -1358,6 +1382,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // `-focus none` (testing): the simulator reports a hardware keyboard; leave the keyboard down.
         if UserDefaults.standard.string(forKey: "focus") == "none" { return }
         #endif
+        // The person is typing in the pane's own field: nothing waits any more.
+        if findFieldHoldingKeyboard != nil || composeHoldsKeyboard { keyboardWaitsForApp = false }
         // Cheap checks first: this runs for every pane on every notification. The pane's own find
         // field holding the keyboard counts as holding it.
         guard isActive, window != nil, !term.isFirstResponder, findFieldHoldingKeyboard == nil, !composeHoldsKeyboard else { return }
@@ -1379,7 +1405,21 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             var situation = self.keyboardSituation
             // Unless this pane has held the keyboard since: that sets the time anew.
             if let hadSince, hadSince == self.movedWithKeyboardAt { situation.hadKeyboard = true }
-            guard KeyboardFocusPolicy.takesKeyboard(situation) else { return }
+            if self.keyboardWaitsForApp { situation.hadKeyboard = true }
+            guard KeyboardFocusPolicy.takesKeyboard(situation) else {
+                if !situation.appActive {
+                    // Only the app not being in front stands in the way: later, then.
+                    situation.appActive = true
+                    if situation.hadKeyboard, KeyboardFocusPolicy.takesKeyboard(situation) { self.keyboardWaitsForApp = true }
+                } else if self.keyboardWaitsForApp, situation.inWindow {
+                    // The app is back and something else has the keyboard (a text field): it is
+                    // that one's now, and doesn't come here when it is done.
+                    self.keyboardWaitsForApp = false
+                    self.movedWithKeyboardAt = -10
+                }
+                return
+            }
+            self.keyboardWaitsForApp = false
             if afterMove, !self.moveRetakes.allows(at: CACurrentMediaTime()) {
                 // The layout keeps moving this pane as it takes the keyboard: leave the keyboard down.
                 self.movedWithKeyboardAt = -10
@@ -1407,6 +1447,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         if focused {
             movedWithKeyboardAt = -10
             resignedUnderCover = false
+            keyboardWaitsForApp = false
             // Compose is open: its field takes the keyboard, once the bar is shown.
             if !composeYielding { refocusComposeSoon() }
         } else {
@@ -1526,6 +1567,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             drawerTookKeyboard = false
             if !restore {
                 resignedUnderCover = false
+                keyboardWaitsForApp = false
                 finder?.fieldHadKeyboard = nil
             }
             coverMoved(covered: dimmed || locked || underGuide)
@@ -1543,6 +1585,11 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     private func coverMoved(covered: Bool) {
         if covered {
             stopKeyRepeats()
+            // A keyboard that waits for the app waits for this cover too.
+            if keyboardWaitsForApp {
+                keyboardWaitsForApp = false
+                resignedUnderCover = true
+            }
             // Compose's keyboard is the terminal's: it gives it up, and the field gets it back.
             yieldComposeToTerminal()
             // The find field's keyboard is treated like the terminal's.
@@ -1580,6 +1627,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         uncoverRelayout = nil
         if c {
             stopKeyRepeats()
+            keyboardWaitsForApp = false
             coverTookKeyBar = false
             yieldComposeToTerminal()
             // The find field's keyboard counts as the terminal's: the key bar of a hardware
@@ -1652,6 +1700,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func hideKeyboard() {
         userActs += 1
         userHidKeyboard = true
+        keyboardWaitsForApp = false
         // Compose's field gives the keyboard to the terminal first, which then puts it away.
         yieldComposeToTerminal()
         if hardwareKeyboard() {
@@ -1812,14 +1861,18 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         refreshBarHidesKeyboard()
     }
 
-    func setFontSize(_ s: CGFloat) {
-        guard abs(s - fontSize) > 0.01 else { return }
+    func setFontSize(_ s: CGFloat) { setFont(face: face, size: s) }
+
+    /// Font and size together: one new cell size, and at most one resize.
+    func setFont(face f: TerminalFace?, size s: CGFloat) {
+        guard f != face || abs(s - fontSize) > 0.01 else { return }
+        face = f
         fontSize = s
         // A new font ends find's hold: the grid that fits changes anyway.
         releaseFitHold(deferrable: false)
         // The server's grid at the new cell size. The terminal keeps its modes and its content;
         // fit mode then claims the grid that fits now and the program redraws itself.
-        term.setFont(size: s)
+        term.setFont(face: f, size: s)
         applyLocalGrid(serverSize.0, serverSize.1, force: true)
         positionTerm()
         lastBounds = .zero
@@ -1944,6 +1997,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // Gone for good, not moved by a fold: the program loses the focus, said while the
         // stream can still carry it.
         leftScreen = true
+        keyboardWaitsForApp = false
         refreshProgramFocus()
         if canPark, started {
             if let onLeft { onLeft() } else { park() }
@@ -2207,6 +2261,11 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             // this client. The fence holds input until both are done, and the screen holds
             // still until the resize has landed (`streamFence`, `streamResized`).
             if !started { startStream() }
+            guard !waitsForFont else {
+                // As for a claim on its way: the fence and the held screen stay until it is known.
+                stream.setClaimPending(true)
+                return
+            }
             let want = fitGrid()
             // A new size needs no redraw from the server: the terminal reflows as the server's
             // does (both are Ghostty), and the stream carries the resize.

@@ -186,4 +186,23 @@ import UIKit
         }
         #expect(sidebar, "it follows the setting")
     }
+
+    /// One row for the font, and a second only while another font than Pteron's is chosen.
+    @Test func theFontRowSaysTheFontAndTheWayBackShowsOnlyThen() async throws {
+        try #require(Hosted.setAccessibility(on: true), "the simulator's accessibility runtime")
+        defer { _ = Hosted.setAccessibility(on: false) }
+        let m = try model()
+        let window = Hosted.window(NavigationStack { AppearancePage(theme: m.prefs.theme) }.environment(m).environment(m.front).environment(m.prefs))
+        defer { window.isHidden = true }
+        func labels() -> [String] { Hosted.accessibilityElements(in: window).compactMap(\.accessibilityLabel) }
+        // Counted in the list: it keeps the cell of a row that went, hidden, to use again.
+        func rows() -> Int { Hosted.views(UICollectionView.self, in: window).first?.numberOfItems(inSection: 0) ?? 0 }
+        #expect(await Hosted.settle { labels().contains("Font, Meslo") })
+        let own = rows()
+        #expect(!labels().contains(FontRows.useOwn))
+        _ = await m.fonts.choose(FontChoice(family: "Menlo", regular: "Menlo-Regular"))
+        #expect(await Hosted.settle { labels().contains("Font, Menlo") && labels().contains(FontRows.useOwn) && rows() == own + 1 })
+        m.fonts.useOwn()
+        #expect(await Hosted.settle { labels().contains("Font, Meslo") && rows() == own })
+    }
 }

@@ -37,11 +37,15 @@ struct ReplayConfig {
     var rate: ReplayRate
     var delay: Double
     var fontSize: Double
+    /// The font the panes would have, found before the pane is made: nothing of it is measured.
+    var face: TerminalFace?
+    /// The font the run was to use and can't: nothing is replayed, or Meslo would be measured for it.
+    var missingFont: String?
 
     /// The run's replay, or nil without `-replay <file>`.
-    @MainActor static let current = ReplayConfig(defaults: .standard, fontSize: Prefs.shared.fontSize)
+    @MainActor static let current = ReplayConfig(defaults: .standard, fontSize: Prefs.shared.fontSize, font: Prefs.shared.terminalFont)
 
-    init?(defaults d: UserDefaults, fontSize defaultSize: Double) {
+    init?(defaults d: UserDefaults, fontSize defaultSize: Double, font: FontChoice? = nil) {
         guard let p = d.string(forKey: Self.argument), !p.isEmpty else { return nil }
         path = p.hasPrefix("/") ? p
             : FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent(p).path
@@ -51,6 +55,9 @@ struct ReplayConfig {
         rate = ReplayRate(argument: d.string(forKey: "replayRate")) ?? .recorded
         delay = d.object(forKey: "replayDelay") != nil ? max(0, d.double(forKey: "replayDelay")) : 1
         fontSize = d.double(forKey: "replayFontSize") > 0 ? d.double(forKey: "replayFontSize") : defaultSize
+        if let font {
+            if case .ready(let found) = TerminalFace.find(font) { face = found } else { missingFont = font.regular }
+        }
     }
 }
 
@@ -91,6 +98,10 @@ final class ReplayView: UIView {
     }
 
     private func open(in area: CGRect) {
+        if let font = config.missingFont {
+            fail("replay: no fixed-width font named \(font) here")
+            return
+        }
         guard let file = FileManager.default.contents(atPath: config.path) else {
             fail("replay: can't read \(config.path)")
             return
@@ -120,7 +131,7 @@ final class ReplayView: UIView {
         let control = RexControl(address: "", client: ClientInfo(name: "replay", version: "0", label: "replay"))
         let stream = TerminalStream(control: control, sessionID: "replay", blockID: "replay")
         // Mirror: the host shows the grid the "server" has and never claims or resizes.
-        let host = TerminalHost(stream: stream, sizing: .mirror, fontSize: config.fontSize, theme: theme)
+        let host = TerminalHost(stream: stream, sizing: .mirror, face: config.face, fontSize: config.fontSize, theme: theme)
         stream.sink = nil
         host.frame = area
         addSubview(host)
@@ -168,7 +179,7 @@ final class ReplayView: UIView {
         PerfProbe.active?.replayStarted(PerfReplayInfo(
             file: (config.path as NSString).lastPathComponent, format: capture.format.rawValue, bytes: capture.data.count,
             chunks: capture.chunks.count, rate: config.rate.description, cols: shown.cols, rows: shown.rows,
-            zoom: Double(zoom), fontSize: config.fontSize, delay: config.delay))
+            zoom: Double(zoom), fontSize: config.fontSize, font: config.face?.choice.regular ?? "MesloLGS-NF-Regular", delay: config.delay))
         // After this layout pass, as a stream's start is.
         Task { @MainActor in source.start() }
     }
@@ -182,7 +193,7 @@ final class ReplayView: UIView {
         // `-predict never`: no gate at all, which is the pane without predicted echo, to compare.
         let gate = UserDefaults.standard.string(forKey: "predict") == "never" ? nil : EchoGate()
         let stream = link.stream(control: control, sessionID: "replay", blockID: "replay", echoGate: gate)
-        let host = TerminalHost(stream: stream, sizing: .mirror, fontSize: config.fontSize, theme: theme)
+        let host = TerminalHost(stream: stream, sizing: .mirror, face: config.face, fontSize: config.fontSize, theme: theme)
         let player = EchoScriptPlayer(script: script, link: link, host: host)
         host.echoContext = { [weak player] in (agent: false, foreground: player?.foreground) }
         host.frame = area
@@ -196,7 +207,7 @@ final class ReplayView: UIView {
         PerfProbe.active?.replayStarted(PerfReplayInfo(
             file: (config.path as NSString).lastPathComponent, format: capture.format.rawValue, bytes: capture.data.count,
             chunks: script.steps.count, rate: "script", cols: shown.cols, rows: shown.rows,
-            zoom: Double(zoom), fontSize: config.fontSize, delay: 0))
+            zoom: Double(zoom), fontSize: config.fontSize, font: config.face?.choice.regular ?? "MesloLGS-NF-Regular", delay: 0))
         // After this layout pass, as a stream's start is.
         Task { @MainActor in
             stream.start()

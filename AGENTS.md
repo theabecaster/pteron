@@ -69,7 +69,8 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   on a watchOS simulator with the scheme `PteronWatch`.
 - `Pteron/State`: `AppModel` (what the app knows), `WindowModel` (what one window shows;
   docs/architecture.md, Windows), one `ServerConnection` per server, `Prefs`, `AgentNotifier`,
-  `PushRegistrar`, `ComputerReadings` (Keep Awake and whether a computer is busy, as its Beacon says;
+  `TerminalFonts` (the panes' font; docs/architecture.md), `PushRegistrar`,
+  `ComputerReadings` (Keep Awake and whether a computer is busy, as its Beacon says;
   docs/notifications.md, The computer itself), `Posture.swift` (arrangement, sidebar state), `ConnectionProblem`, `NetworkWatch`,
   `WindowsSetup` (installing Beacon on Windows: which installer a computer takes, the bootstrap's
   command, when the setup code may be typed there), `ConnectionDiagnostics` (the connection log's file and the file Send Diagnostics shares;

@@ -7,6 +7,7 @@ import XCTest
 @MainActor
 final class KeyboardHandoverHostTests: XCTestCase {
     private var window: UIWindow!
+    private var trace: KeyboardTrace!
     private var hardware = false
     private var pool: TerminalHostPool!
     private var hosts: [TerminalHost] = []
@@ -16,6 +17,7 @@ final class KeyboardHandoverHostTests: XCTestCase {
     private var changes: [String] = []
 
     override func setUp() async throws {
+        trace = KeyboardTrace()
         panes = PaneBaseline()
         hardware = false
         changes = []
@@ -28,6 +30,7 @@ final class KeyboardHandoverHostTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        trace.stop()
         UIResponder.rexCurrentFirstResponder()?.resignFirstResponder()
         // UIKit keeps the last responder whose input views it showed until another takes the
         // keyboard: hand it to a throwaway field and let go, so the hosts can go.
@@ -71,16 +74,18 @@ final class KeyboardHandoverHostTests: XCTestCase {
             before?(focused)
         }
         pool.add(host, for: key(block))
+        trace.follow(host)
         host.isActive = true
         hosts.append(host)
         return host
     }
 
     /// Lets the hosts' hops to the main queue run.
-    private func settle(_ turns: Int = 6) async {
+    private func settle(_ turns: Int = 6) async throws {
         for _ in 0..<turns {
             await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
         }
+        try await trace.giveBack()
     }
 
     /// The blocks of the panes whose terminal is first responder.
@@ -93,7 +98,7 @@ final class KeyboardHandoverHostTests: XCTestCase {
         let a = makeHost("a"), b = makeHost("b")
         root.addSubview(a)
         a.focusKeyboard()
-        await settle()
+        try await settle()
         try XCTSkipUnless(a.term.isFirstResponder, "the test host gave no first responder")
         changes = []
         return (a, b)
@@ -108,7 +113,7 @@ final class KeyboardHandoverHostTests: XCTestCase {
         XCTAssertEqual(holders, ["a"], "nothing is taken as the pane arrives")
         a.removeFromSuperview()
         XCTAssertEqual(holders, [])
-        await settle()
+        try await settle()
         XCTAssertEqual(holders, [], "a switch never raises the software keyboard")
         XCTAssertEqual(changes, ["a lost"])
         XCTAssertFalse(b.keyboardUp)
@@ -120,7 +125,7 @@ final class KeyboardHandoverHostTests: XCTestCase {
         a.removeFromSuperview()
         root.addSubview(b)
         XCTAssertEqual(holders, [])
-        await settle()
+        try await settle()
         XCTAssertEqual(holders, [])
         XCTAssertEqual(changes, ["a lost"])
         XCTAssertFalse(b.keyboardUp)
@@ -132,8 +137,64 @@ final class KeyboardHandoverHostTests: XCTestCase {
         let (_, _) = try await twoTabs()
         root.addSubview(hosts[1])
         XCTAssertEqual(holders, ["a"], "nothing is taken as the pane arrives")
-        await settle()
+        try await settle()
         XCTAssertEqual(holders, ["b"])
-        XCTAssertEqual(changes, ["a lost", "b gained"])
+        // What the system takes and the wait gives back comes after.
+        XCTAssertEqual(changes.prefix(2), ["a lost", "b gained"])
     }
+
+    // MARK: A cover that went while the app was not in front
+
+    /// Pane a waits for the app with a keyboard a sheet had taken.
+    private func waitingTab() async throws -> (a: TerminalHost, b: TerminalHost, comeBack: () -> Void) {
+        let (a, b) = try await twoTabs()
+        var inFront = true
+        for host in [a, b] { host.appInFront = { inFront } }
+        a.coverChanged(covered: true)
+        inFront = false
+        for host in [a, b] { host.appActiveChanged(false) }
+        a.coverChanged(covered: false)
+        try await settle()
+        // Longer than a pane may claim a keyboard it had.
+        Thread.sleepForTest(1.1)
+        XCTAssertEqual(holders, [])
+        return (a, b, {
+            inFront = true
+            NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        })
+    }
+
+    /// Another tab shows when the app is back (a notification was tapped): the tab that was left
+    /// doesn't raise a keyboard when the person goes back to it.
+    func testATabLeftWhileTheAppWasAwayRaisesNoKeyboardLater() async throws {
+        let (a, b, comeBack) = try await waitingTab()
+        a.removeFromSuperview()
+        root.addSubview(b)
+        comeBack()
+        try await settle()
+        XCTAssertEqual(holders, [])
+        b.removeFromSuperview()
+        root.addSubview(a)
+        try await settle()
+        XCTAssertEqual(holders, [], "nobody asked for this keyboard")
+    }
+
+    /// The phone was folded meanwhile, so the pane is between two places as the app is back: it
+    /// takes its keyboard where it lands.
+    func testAFoldAsTheAppComesBackDoesNotCostThePaneItsKeyboard() async throws {
+        let (a, _, comeBack) = try await waitingTab()
+        a.leaveTiming.settle = 60
+        a.removeFromSuperview()
+        comeBack()
+        try await settle()
+        XCTAssertEqual(holders, [])
+        root.addSubview(a)
+        try await settle()
+        XCTAssertEqual(holders, ["a"])
+    }
+}
+
+private extension Thread {
+    /// Holds the main thread, from an async test too.
+    static func sleepForTest(_ seconds: TimeInterval) { sleep(forTimeInterval: seconds) }
 }

@@ -25,6 +25,29 @@ struct GhosttyCellMetrics: Equatable {
     }
 }
 
+extension GhosttyCellMetrics {
+    /// Cell metrics the way Ghostty's `font/Metrics.zig` derives them: round the advance and the
+    /// line height to whole pixels, then centre the face in the rounded cell.
+    init(_ font: FaceNumbers, scale: CGFloat) {
+        let ascent = font.ascent, descent = font.descent, leading = font.leading
+        let faceHeight = ascent + descent + leading
+        let cellWidth = max(1, Int(font.advance.rounded()))
+        let cellHeight = max(1, Int(faceHeight.rounded()))
+        // Baseline from the bottom: half the line gap plus the descent, shifted to keep the face centred.
+        let fromBottom = (leading / 2 + descent + (CGFloat(cellHeight) - faceHeight) / 2).rounded()
+        let baseline = cellHeight - Int(fromBottom)
+        let thickness = max(1, Int(font.underlineThickness.rounded(.up)))
+        // CoreText's underline position is the line's centre, negative below the baseline.
+        let underlineTop = min(cellHeight - thickness,
+                               Int((CGFloat(baseline) - font.underlinePosition - CGFloat(thickness) / 2).rounded()))
+        let strikeTop = Int((CGFloat(baseline) - font.xHeight / 2 - CGFloat(thickness) / 2).rounded())
+        self.init(cellWidth: cellWidth, cellHeight: cellHeight, baseline: baseline,
+                  underlineTop: max(0, underlineTop), underlineThickness: thickness,
+                  strikeTop: max(0, strikeTop), strikeThickness: thickness,
+                  boxThickness: thickness, scale: scale)
+    }
+}
+
 /// Where a rasterized glyph sits in an atlas and how to place it in its cell.
 struct GhosttyGlyph {
     static let empty: UInt8 = 0
@@ -165,7 +188,10 @@ final class GhosttyGlyphRasterizer {
         var bytesPerRow = 0
     }
 
+    /// `FaceSet.fonts`. A face is an index in it: the four styles, then Meslo's four behind
+    /// another font. With Meslo chosen there are only the four.
     let fonts: [CTFont]
+    private let strokes: [CGFloat]
     let metrics: GhosttyCellMetrics
     // Scratch bitmaps, reused for every glyph.
     private var maskScratch: Scratch?
@@ -214,43 +240,102 @@ final class GhosttyGlyphRasterizer {
         func clear() { data.update(repeating: 0, count: bytesPerRow * height) }
     }
 
-    init(fonts: [CTFont], metrics: GhosttyCellMetrics) {
-        self.fonts = fonts
-        self.metrics = metrics
+    init(_ faces: FaceSet) {
+        fonts = faces.fonts
+        strokes = faces.strokes
+        metrics = faces.metrics
         lineAttributes = fonts.map { font in
             [NSAttributedString.Key(kCTFontAttributeName as String): font,
              NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true]
         }
     }
 
-    /// The glyph for `cp` in one of our own faces, or nil if the face doesn't have it. Cheap:
-    /// a table lookup.
-    func ownGlyph(_ cp: UInt32, style: Int) -> CGGlyph? {
+    /// The glyph for `cp` in one of our own faces, the chosen font's or else Meslo's behind it.
+    /// Nil if neither has it. Cheap: a table lookup.
+    func ownGlyph(_ cp: UInt32, style: Int) -> (glyph: CGGlyph, face: Int)? {
         guard let scalar = Unicode.Scalar(cp) else { return nil }
         var chars = Array(String(scalar).utf16)
         var out = [CGGlyph](repeating: 0, count: chars.count)
-        return CTFontGetGlyphsForCharacters(fonts[style], &chars, &out, chars.count) && out[0] != 0 ? out[0] : nil
+        for face in stride(from: style, to: fonts.count, by: 4)
+        where CTFontGetGlyphsForCharacters(fonts[face], &chars, &out, chars.count) && out[0] != 0 {
+            return (out[0], face)
+        }
+        return nil
     }
 
+    /// The face that text goes to CoreText in when the chosen font lacks it: Meslo's.
+    func fallbackFace(_ style: Int) -> Int { fonts.count - 4 + style }
+
     /// A glyph of one of our own faces, drawn at its natural position on the baseline. With
-    /// `fit` (icons), a glyph wider than its cells is scaled down to fit them.
-    func draw(_ glyph: CGGlyph, style: Int, cells: Int, fit: Bool) -> Bitmap {
-        let font = fonts[style]
+    /// `fit` (icons), a glyph wider than its cells is scaled down to fit them. Meslo's glyphs
+    /// behind another font always stay inside their cells.
+    func draw(_ glyph: CGGlyph, face: Int, cells: Int, fit: Bool) -> Bitmap {
+        let font = fonts[face]
         var g = glyph
         var rect = CGRect.zero
         CTFontGetBoundingRectsForGlyphs(font, .horizontal, &g, &rect, 1)
         guard rect.width > 0, rect.height > 0 else { return Bitmap() }
+        if face >= 4 { return drawInside(rect, cells: cells, glyph: g, font: font) }
         var scale: CGFloat = 1
         let limit = CGFloat(cells * metrics.cellWidth)
         if fit, rect.maxX > limit + 0.5 {
             scale = min(1, limit / max(rect.maxX, rect.width))
         }
-        let bounds = rect.applying(CGAffineTransform(scaleX: scale, y: scale))
+        if fonts.count > 4 { scale = min(scale, bounding(rect, cells: cells)) }
+        guard scale > 0 else { return Bitmap() }
+        var bounds = rect.applying(CGAffineTransform(scaleX: scale, y: scale))
+        // An icon is a picture: it has no bold.
+        let stroke = fit ? 0 : strokes[face]
+        if stroke > 0 { bounds = bounds.insetBy(dx: -stroke / 2, dy: -stroke / 2) }
         return draw(bounds: bounds, color: false) { ctx in
+            if stroke > 0 { Self.embolden(ctx, by: stroke) }
             ctx.scaleBy(x: scale, y: scale)
             var position = CGPoint.zero
             CTFontDrawGlyphs(font, &g, &position, 1, ctx)
         }
+    }
+
+    /// How far down a chosen font's ink is scaled to reach at most half a cell out of its cells on
+    /// each side. A sound font's stays as it is; without a bound, letters many cells large fill
+    /// the pages before one screen is built, over and over. 0 for ink that is no size at all.
+    private func bounding(_ ink: CGRect, cells: Int) -> CGFloat {
+        guard ink.minX.isFinite, ink.minY.isFinite, ink.maxX.isFinite, ink.maxY.isFinite else { return 0 }
+        let w = CGFloat(metrics.cellWidth), h = CGFloat(metrics.cellHeight), up = CGFloat(metrics.baseline)
+        let reach = [(-ink.minX, w / 2), (ink.maxX, (CGFloat(cells) + 0.5) * w), (ink.maxY, up + h / 2), (-ink.minY, h - up + h / 2)]
+        return reach.reduce(1) { $1.0 > $1.1 ? min($0, $1.1 / $1.0) : $0 }
+    }
+
+    /// Meslo's glyph on another font's baseline: scaled down where it is larger than its cells,
+    /// and moved where it would stick out of them.
+    private func drawInside(_ rect: CGRect, cells: Int, glyph: CGGlyph, font: CTFont) -> Bitmap {
+        let width = CGFloat(cells * metrics.cellWidth), height = CGFloat(metrics.cellHeight)
+        let top = CGFloat(metrics.baseline), bottom = top - height
+        let scale = min(1, width / rect.width, height / rect.height)
+        let ink = rect.applying(CGAffineTransform(scaleX: scale, y: scale))
+        let dx = ink.minX < 0 ? -ink.minX : min(0, width - ink.maxX)
+        let dy = ink.minY < bottom ? bottom - ink.minY : min(0, top - ink.maxY)
+        return draw(bounds: ink.offsetBy(dx: dx, dy: dy), color: false) { ctx in
+            ctx.translateBy(x: dx, y: dy)
+            ctx.scaleBy(x: scale, y: scale)
+            var g = glyph
+            var position = CGPoint.zero
+            CTFontDrawGlyphs(font, &g, &position, 1, ctx)
+        }
+    }
+
+    /// Letters are drawn with an outline of their own colour from here on. Part of the graphics
+    /// state, which `draw(bounds:)` restores.
+    private static func embolden(_ ctx: CGContext, by width: CGFloat) {
+        ctx.setTextDrawingMode(.fillStroke)
+        ctx.setStrokeColor(gray: 1, alpha: 1)
+        ctx.setLineWidth(width)
+        ctx.setLineJoin(.round)
+    }
+
+    /// A grapheme cluster, in the face that has its base character.
+    func draw(cluster: [UInt32], style: Int, cells: Int) -> Bitmap {
+        let face = fonts.count == 4 ? style : cluster.first.flatMap { ownGlyph($0, style: style)?.face } ?? fallbackFace(style)
+        return draw(text: GhosttyGlyphAtlas.text(cluster), face: face, cells: cells)
     }
 
     /// Text CoreText lays out for us, with font fallback (CJK, symbols, emoji, clusters). Scaled
@@ -258,8 +343,8 @@ final class GhosttyGlyphRasterizer {
     ///
     /// This is the slow path: CoreText looks for a font that has the text, and the first use of
     /// a fallback font in the process loads it (hundreds of milliseconds were measured).
-    func draw(text: String, style: Int, cells: Int) -> Bitmap {
-        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: lineAttributes[style]))
+    func draw(text: String, face: Int, cells: Int) -> Bitmap {
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: lineAttributes[face]))
         var isColor = false
         for run in (CTLineGetGlyphRuns(line) as? [CTRun]) ?? [] {
             let attrs = CTRunGetAttributes(run) as NSDictionary
@@ -268,6 +353,9 @@ final class GhosttyGlyphRasterizer {
                 if CTFontGetSymbolicTraits(f as! CTFont).contains(.traitColorGlyphs) { isColor = true }
             }
         }
+        let isChosen = face < fonts.count - 4
+        // An emoji made from a letter (a keycap) looks as it does in Meslo: never slanted.
+        if isChosen, isColor { return draw(text: text, face: fallbackFace(face), cells: cells) }
         guard let scratch = scratch(color: isColor, width: 16, height: 16) else { return Bitmap() }
         scratch.context.textMatrix = .identity
         scratch.context.textPosition = .zero
@@ -279,6 +367,7 @@ final class GhosttyGlyphRasterizer {
         let widest = max(advance, image.maxX)
         if widest > limitW + 0.5 { scale = min(scale, limitW / widest) }
         if image.height > limitH { scale = min(scale, limitH / image.height) }
+        if isChosen { scale = min(scale, bounding(image, cells: cells)) }
         var dx: CGFloat = 0, dy: CGFloat = 0
         if isColor {
             // Centre the picture in its cells. `dy` is relative to the baseline, y up.
@@ -288,8 +377,14 @@ final class GhosttyGlyphRasterizer {
         } else if advance * scale < limitW - 0.5 {
             dx = ((limitW - advance * scale) / 2).rounded()
         }
-        let bounds = image.applying(CGAffineTransform(scaleX: scale, y: scale)).offsetBy(dx: dx, dy: dy)
+        var bounds = image.applying(CGAffineTransform(scaleX: scale, y: scale)).offsetBy(dx: dx, dy: dy)
+        // Also where the chosen font lacks a mark and CoreText took another for the whole cluster: it
+        // follows the face, which has no bold of its own when there is an outline, and leans with it.
+        // Not Meslo instead: its marks take room of their own, so the letter would be drawn small.
+        let stroke = strokes[face]
+        if stroke > 0 { bounds = bounds.insetBy(dx: -stroke / 2, dy: -stroke / 2) }
         return draw(bounds: bounds, color: isColor) { ctx in
+            if stroke > 0 { Self.embolden(ctx, by: stroke) }
             ctx.translateBy(x: dx, y: dy)
             ctx.scaleBy(x: scale, y: scale)
             ctx.textPosition = .zero
@@ -431,7 +526,7 @@ private final class GhosttyGlyphWorker: @unchecked Sendable {
 /// Fonts, cell metrics and the glyph cache for one font size at one scale.
 ///
 /// Threads:
-/// - `metrics`, `fonts` and `pointSize` are fixed at init and safe to read anywhere.
+/// - `metrics` and `pointSize` are fixed at init and safe to read anywhere.
 /// - Everything else (the lookups, the pages, `generation`, `arrivals`, `rendererResources`) is
 ///   guarded by the atlas lock. The render thread takes it once per frame for the row build
 ///   (`GhosttyFrameBuilder.update`) and once for the texture upload, not per glyph. Lookups
@@ -449,8 +544,6 @@ final class GhosttyGlyphAtlas: @unchecked Sendable {
 
     let pointSize: CGFloat
     let metrics: GhosttyCellMetrics
-    /// Regular, bold, italic, bold italic at pixel size.
-    let fonts: [CTFont]
 
     let maskPage = GhosttyAtlasPage(width: 2048, height: 512, maxHeight: 4096, bytesPerPixel: 1)
     let colorPage = GhosttyAtlasPage(width: 1024, height: 256, maxHeight: 2048, bytesPerPixel: 4)
@@ -471,7 +564,8 @@ final class GhosttyGlyphAtlas: @unchecked Sendable {
     var rendererResources: AnyObject?
 
     private let guardLock = GhosttyLock()
-    /// What each face has a glyph for. Made on first use (a fraction of a millisecond per face).
+    /// What each face has a glyph for. Meslo's are made on first use (a fraction of a millisecond per
+    /// face); a chosen font, which can be far larger, brings its own.
     private var coverage: [CFCharacterSet]?
     private let ascii: UnsafeMutablePointer<GhosttyGlyph>
     private var glyphs: [UInt64: GhosttyGlyph] = [:]
@@ -527,13 +621,14 @@ final class GhosttyGlyphAtlas: @unchecked Sendable {
         weak var atlas: GhosttyGlyphAtlas?
     }
 
-    /// One atlas per font size and scale, shared by every pane that uses them. A new one is
-    /// warmed in the background (`warm`).
-    static func shared(pointSize: CGFloat, scale: CGFloat) -> GhosttyGlyphAtlas {
-        let key = "\(Int((pointSize * 100).rounded()))@\(Int((scale * 100).rounded()))"
+    /// One atlas per font, font size and scale, shared by every pane that uses them. A new one is
+    /// warmed in the background (`warm`). Any thread.
+    static func shared(face: TerminalFace?, pointSize: CGFloat, scale: CGFloat) -> GhosttyGlyphAtlas {
+        var key = "\(Int((pointSize * 100).rounded()))@\(Int((scale * 100).rounded()))"
+        if let face { key += "/\(face.choice.regular)/\(face.source)" }
         return shared.withLock { shared in
             if let a = shared[key]?.atlas { return a }
-            let a = GhosttyGlyphAtlas(pointSize: pointSize, scale: scale)
+            let a = GhosttyGlyphAtlas(face: face, pointSize: pointSize, scale: scale)
             a.warm()
             shared = shared.filter { $0.value.atlas != nil }
             shared[key] = Weak(atlas: a)
@@ -541,56 +636,20 @@ final class GhosttyGlyphAtlas: @unchecked Sendable {
         }
     }
 
-    init(pointSize: CGFloat, scale: CGFloat) {
+    /// `face`: nil for Meslo.
+    init(face: TerminalFace? = nil, pointSize: CGFloat, scale: CGFloat) {
         self.pointSize = pointSize
         let px = max(1, pointSize * scale)
-        func font(_ name: String, _ fallbackTraits: CTFontSymbolicTraits) -> CTFont {
-            if UIFont(name: name, size: 12) != nil { return CTFontCreateWithName(name as CFString, px, nil) }
-            let base = CTFontCreateUIFontForLanguage(.userFixedPitch, px, nil) ?? CTFontCreateWithName("Menlo" as CFString, px, nil)
-            if fallbackTraits.isEmpty { return base }
-            return CTFontCreateCopyWithSymbolicTraits(base, px, nil, fallbackTraits, fallbackTraits) ?? base
-        }
-        // The bundled MesloLGS NF faces.
-        fonts = [
-            font("MesloLGS-NF-Regular", []),
-            font("MesloLGS-NF-Bold", .traitBold),
-            font("MesloLGS-NF-Italic", .traitItalic),
-            font("MesloLGS-NF-Bold-Italic", [.traitBold, .traitItalic]),
-        ]
-        metrics = Self.measure(fonts[0], scale: scale)
-        rasterizer = GhosttyGlyphRasterizer(fonts: fonts, metrics: metrics)
-        helperRasterizer = GhosttyGlyphRasterizer(fonts: fonts, metrics: metrics)
+        let faces = face.map { FaceSet($0, px: px, scale: scale) } ?? FaceSet(px: px, scale: scale)
+        coverage = faces.coverage
+        metrics = faces.metrics
+        rasterizer = GhosttyGlyphRasterizer(faces)
+        helperRasterizer = GhosttyGlyphRasterizer(faces)
         ascii = .allocate(capacity: 4 * 128)
         ascii.initialize(repeating: GhosttyGlyph(kind: GhosttyGlyph.unknown), count: 4 * 128)
     }
 
     deinit { ascii.deallocate() }
-
-    /// Cell metrics the way Ghostty's `font/Metrics.zig` derives them: round the advance and the
-    /// line height to whole pixels, then centre the face in the rounded cell.
-    private static func measure(_ font: CTFont, scale: CGFloat) -> GhosttyCellMetrics {
-        var chars: [UniChar] = Array("M".utf16)
-        var glyph: [CGGlyph] = [0]
-        CTFontGetGlyphsForCharacters(font, &chars, &glyph, 1)
-        var advance = CGSize.zero
-        CTFontGetAdvancesForGlyphs(font, .horizontal, &glyph, &advance, 1)
-        let ascent = CTFontGetAscent(font), descent = CTFontGetDescent(font), leading = CTFontGetLeading(font)
-        let faceHeight = ascent + descent + leading
-        let cellWidth = max(1, Int(advance.width.rounded()))
-        let cellHeight = max(1, Int(faceHeight.rounded()))
-        // Baseline from the bottom: half the line gap plus the descent, shifted to keep the face centred.
-        let fromBottom = (leading / 2 + descent + (CGFloat(cellHeight) - faceHeight) / 2).rounded()
-        let baseline = cellHeight - Int(fromBottom)
-        let thickness = max(1, Int(CTFontGetUnderlineThickness(font).rounded(.up)))
-        // CoreText's underline position is the line's centre, negative below the baseline.
-        let underlineTop = min(cellHeight - thickness,
-                               Int((CGFloat(baseline) - CTFontGetUnderlinePosition(font) - CGFloat(thickness) / 2).rounded()))
-        let strikeTop = Int((CGFloat(baseline) - CTFontGetXHeight(font) / 2 - CGFloat(thickness) / 2).rounded())
-        return GhosttyCellMetrics(cellWidth: cellWidth, cellHeight: cellHeight, baseline: baseline,
-                                  underlineTop: max(0, underlineTop), underlineThickness: thickness,
-                                  strikeTop: max(0, strikeTop), strikeThickness: thickness,
-                                  boxThickness: thickness, scale: scale)
-    }
 
     // MARK: Lock
 
@@ -681,11 +740,11 @@ final class GhosttyGlyphAtlas: @unchecked Sendable {
         if sprite {
             g = rasterizeSprite(cp, cells: cells)
         } else if defersSlowGlyphs, Unicode.Scalar(cp) != nil, !covers(cp, style: style) {
-            // Not in MesloLGS NF: CoreText has to find a fallback font. Not inside a frame.
+            // Not in our own faces: CoreText has to find a fallback font. Not inside a frame.
             g = Self.pendingGlyph(frameStamp)
             request(.codepoint(key: key, cp: cp, style: style, cells: cells))
         } else if let own = rasterizer.ownGlyph(cp, style: style) {
-            g = store(rasterizer.draw(own, style: style, cells: cells, fit: Self.isPrivateUse(cp)))
+            g = store(rasterizer.draw(own.glyph, face: own.face, cells: cells, fit: Self.isPrivateUse(cp)))
         } else if defersSlowGlyphs, Unicode.Scalar(cp) != nil {
             g = Self.pendingGlyph(frameStamp)
             request(.codepoint(key: key, cp: cp, style: style, cells: cells))
@@ -713,7 +772,7 @@ final class GhosttyGlyphAtlas: @unchecked Sendable {
             g = Self.pendingGlyph(frameStamp)
             request(.cluster(key))
         } else {
-            g = store(rasterizer.draw(text: Self.text(key.codepoints), style: style, cells: cells))
+            g = store(rasterizer.draw(cluster: key.codepoints, style: style, cells: cells))
         }
         clusters[key] = g
         return g
@@ -725,15 +784,17 @@ final class GhosttyGlyphAtlas: @unchecked Sendable {
         redrawOnUnlock = true
     }
 
-    /// False if the face surely has no glyph for `cp`. A set lookup: asking CoreText for the
+    /// False if our own faces surely have no glyph for `cp`. A set lookup: asking CoreText for the
     /// glyph of every character a face lacks took milliseconds on a screen of CJK text.
     private func covers(_ cp: UInt32, style: Int) -> Bool {
-        if coverage == nil { coverage = fonts.map { CTFontCopyCharacterSet($0) } }
-        guard let set = coverage?[style] else { return true }
-        return CFCharacterSetIsLongCharacterMember(set, cp)
+        if coverage == nil { coverage = rasterizer.fonts.map { CTFontCopyCharacterSet($0) } }
+        guard let coverage else { return true }
+        if CFCharacterSetIsLongCharacterMember(coverage[style], cp) { return true }
+        // Meslo's, behind another font.
+        return coverage.count > 4 && CFCharacterSetIsLongCharacterMember(coverage[4 + style], cp)
     }
 
-    private static func text(_ codepoints: [UInt32]) -> String {
+    static func text(_ codepoints: [UInt32]) -> String {
         var scalars = String.UnicodeScalarView()
         for cp in codepoints { if let s = Unicode.Scalar(cp) { scalars.append(s) } }
         return String(scalars)
@@ -754,10 +815,10 @@ final class GhosttyGlyphAtlas: @unchecked Sendable {
     private static func draw(_ cp: UInt32, style: Int, cells: Int, with r: GhosttyGlyphRasterizer) -> GhosttyGlyphRasterizer.Bitmap {
         guard let scalar = Unicode.Scalar(cp) else { return GhosttyGlyphRasterizer.Bitmap() }
         if let own = r.ownGlyph(cp, style: style) {
-            return r.draw(own, style: style, cells: cells, fit: isPrivateUse(cp))
+            return r.draw(own.glyph, face: own.face, cells: cells, fit: isPrivateUse(cp))
         }
-        // Not in MesloLGS NF: let CoreText pick a fallback font (CJK, symbols, emoji).
-        return r.draw(text: String(scalar), style: style, cells: cells)
+        // Not in our own faces: let CoreText pick a fallback font (CJK, symbols, emoji).
+        return r.draw(text: String(scalar), face: r.fallbackFace(style), cells: cells)
     }
 
     private func rasterizeSprite(_ cp: UInt32, cells: Int) -> GhosttyGlyph {
@@ -932,8 +993,8 @@ final class GhosttyGlyphAtlas: @unchecked Sendable {
             case .ascii(let cp, let style): bitmap = Self.draw(cp, style: style, cells: 1, with: helperRasterizer)
             case .codepoint(_, let cp, let style, let cells): bitmap = Self.draw(cp, style: style, cells: cells, with: helperRasterizer)
             case .cluster(let key):
-                bitmap = helperRasterizer.draw(text: Self.text(key.codepoints), style: Int(key.style), cells: Int(key.cells))
-            case .prime(let text): bitmap = helperRasterizer.draw(text: text, style: 0, cells: 2)
+                bitmap = helperRasterizer.draw(cluster: key.codepoints, style: Int(key.style), cells: Int(key.cells))
+            case .prime(let text): bitmap = helperRasterizer.draw(text: text, face: helperRasterizer.fallbackFace(0), cells: 2)
             }
 
             lock()
