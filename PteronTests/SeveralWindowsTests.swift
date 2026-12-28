@@ -213,12 +213,93 @@ final class SeveralWindowsTests: XCTestCase {
         two.used()
         await eventually { self.host(app, s, "w3")?.term.isFirstResponder == true }
         XCTAssertEqual(host(app, s, "w3")?.term.isFirstResponder, true)
-        // Each window has a first responder of its own: the other lets go, or its key bar stays up.
-        await wait("the first window to let go") { !first.term.isFirstResponder }
-        one.used()
-        await wait("the keyboard to come back") { first.term.isFirstResponder && self.host(app, s, "w3")?.term.isFirstResponder == false }
+        XCTAssertTrue(first.term.isFirstResponder, "each window has a first responder of its own")
         await finish(app)
     }
+
+    private final class Claims: FitClaimTransport {
+        var resizes: [(cols: Int, rows: Int)] = []
+        func own() async -> FitClaimAnswer { .done }
+        func resize(cols: Int, rows: Int) async -> FitClaimAnswer {
+            resizes.append((cols, rows))
+            return .done
+        }
+        func disown() async {}
+        func whenConnected(_ body: @escaping @MainActor () -> Void) {}
+    }
+
+    /// Notes what a pane's terminal types, and hands it on to the pane.
+    private final class Typed: TerminalEngineDelegate {
+        weak var host: TerminalHost?
+        var bytes: [UInt8] = []
+        init(_ host: TerminalHost) { self.host = host }
+        func engineGridChanged(cols: Int, rows: Int) { host?.engineGridChanged(cols: cols, rows: rows) }
+        func engineSend(_ sent: [UInt8]) {
+            bytes += sent
+            host?.engineSend(sent)
+        }
+    }
+
+    /// Switching windows resizes nothing and takes no keyboard away, and a key on the bar of the window
+    /// that isn't in use goes to that window's pane.
+    private func switchWindows(hardware: Bool) async throws {
+        UserDefaults.standard.removeObject(forKey: "focus")
+        try XCTSkipUnless(UIApplication.shared.applicationState == .active, "the test host is not in the foreground")
+        panesBefore += 2  // UIKit may keep the last view that had the keyboard, of each window.
+        let (app, s) = try app()
+        let one = app.front, two = second(app)
+        two.select(s, session: "work", window: "w2")
+        var panes: [(host: TerminalHost, claims: Claims)] = []
+        for tab in ["w1", "w2"] {
+            let claims = Claims()
+            let host = TerminalHost(stream: TerminalStream(control: s.control, sessionID: "work", blockID: "b" + tab), sizing: .fit,
+                                    fontSize: CGFloat(app.prefs.fontSize), theme: ThemeStore.fallback, claim: FitClaim(transport: claims))
+            host.hardwareKeyboard = { hardware }
+            app.pool.add(host, for: .init(server: s.id, session: "work", block: "b" + tab))
+            panes.append((host, claims))
+        }
+        let a = show(app, one), b = show(app, two)
+        let first = panes[0].host, other = panes[1].host
+        await wait("the panes") { first.window === a && other.window === b }
+        for (w, host) in [(one, first), (two, other)] {
+            w.used()
+            host.retakeKeyboard(.shown)
+            await eventually { host.term.isFirstResponder }
+        }
+        try XCTSkipUnless(first.term.isFirstResponder && other.term.isFirstResponder, "the test host gave no first responder")
+        // The bars and the keyboard have taken their room, and the computer has answered.
+        var before = -1
+        while before != panes.reduce(0, { $0 + $1.claims.resizes.count }) {
+            before = panes.reduce(0) { $0 + $1.claims.resizes.count }
+            for p in panes { if let r = p.claims.resizes.last { p.host.streamResized(cols: r.cols, rows: r.rows, owner: nil) } }
+            try await Task.sleep(for: .milliseconds(800))
+        }
+        XCTAssertTrue(panes.allSatisfy { !$0.claims.resizes.isEmpty })
+        let counts = panes.map(\.claims.resizes.count), grids = panes.map { [$0.host.term.cols, $0.host.term.rows] }
+        for w in [one, two, one, two] {
+            w.used()
+            try await Task.sleep(for: .milliseconds(500))
+            XCTAssertTrue(app.front === w)
+            XCTAssertTrue(first.term.isFirstResponder && other.term.isFirstResponder, "no keyboard goes")
+            XCTAssertEqual(panes.map(\.claims.resizes.count), counts, "nothing is resized on the computer")
+            XCTAssertEqual(panes.map { [$0.host.term.cols, $0.host.term.rows] }, grids)
+        }
+        let typed = panes.map { Typed($0.host) }
+        for (p, t) in zip(panes, typed) { p.host.term.engineDelegate = t }
+        first.keyBar.fire("esc")
+        XCTAssertTrue(typed[0].bytes == [0x1b] && typed[1].bytes.isEmpty)
+        XCTAssertTrue(app.front === one, "the key brings its window into use")
+        // A modifier sends nothing, and counts all the same.
+        other.keyBar.fire("ctrl")
+        XCTAssertTrue(app.front === two)
+        XCTAssertTrue(typed[0].bytes == [0x1b] && typed[1].bytes.isEmpty)
+        for p in panes { p.host.term.engineDelegate = p.host }
+        await finish(app)
+    }
+
+    func testSwitchingWindowsResizesNothingWithAHardwareKeyboard() async throws { try await switchWindows(hardware: true) }
+
+    func testSwitchingWindowsResizesNothingWithTheOnScreenKeyboard() async throws { try await switchWindows(hardware: false) }
 
     /// A key held down in one window stops repeating when the other comes into use.
     func testAHeldKeyStopsWhenTheOtherWindowComesIntoUse() async throws {

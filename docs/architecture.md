@@ -135,9 +135,13 @@ window of ours", so with one window none of them applies.
   keyboard back: each asks at the moment it acts whether its window still has the pane's tab. If not,
   nothing happens, and a notice says where the tab is when the person asked for it. What was sent to
   a pane itself (a message, files) goes to that pane, wherever it shows.
-- **One keyboard.** iOS keeps a first responder for each window, each with its key bar. So a pane
-  gives the keyboard up while another window is in use and takes it back with its own
-  (`TerminalHost.setOtherWindowInUse`).
+- **One keyboard.** iOS keeps a first responder for each window, each with its key bar. Switching
+  windows resizes nothing, moves nothing and doesn't make the keyboard blink: a pane that has the
+  keyboard keeps it and its bar while another window is in use, as on the Mac, because the bar takes
+  rows and letting go would resize the pane on the computer. A key on the bar goes to the bar's own
+  pane and brings its window into use (`KeyBar.onKey`). No pane *takes* the keyboard while another
+  window is in use: what a sheet, find or the guide hands back is noted, and taken once the pane's
+  window is in use again (`TerminalHost.setOtherWindowInUse`, `waitsForWindow`).
 - **A window off the screen** draws nothing, claims nothing and wakes no computer: its panes get
   what they get when the app goes to the background (`TerminalHost.setWindowAway`). The app's scene
   phase changes only when the last window goes or the first one comes.

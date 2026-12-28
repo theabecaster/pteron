@@ -123,7 +123,10 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             files?.lendKeyboard = { [weak self] in self?.lendKeyboard() ?? {} }
             files?.drafts.slot = { [weak self] in self?.composeSlot }
             files?.drafts.onChange = { [weak self] in self?.showDraft() }
-            keyBar.attachMenu = { [weak self] in self?.files?.menu() ?? UIMenu() }
+            keyBar.attachMenu = { [weak self] in
+                self?.used()
+                return self?.files?.menu() ?? UIMenu()
+            }
             refreshFiles()
         }
     }
@@ -393,8 +396,6 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// Another window of the app is the one in use: this pane is not the front one, and takes no
     /// keyboard by itself.
     private(set) var otherWindowInUse = false
-    /// It gave the keyboard up for that window.
-    private var yieldedToWindow = false
     /// Called for every hardware key press that reaches the pane. Read from the window: a view of it
     /// owns this one, and a pane kept off screen must not keep it.
     var onKeyPress: (() -> Void)? { windowPanes?.onKeyPress }
@@ -567,6 +568,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         keyBar.terminal = term
         keyBar.onPaste = { [weak self] in self?.pasteFromClipboard() }
         term.pasteHook = { [weak self] in self?.pasteFromClipboard() }
+        keyBar.onKey = { [weak self] in self?.used() }
         keyBar.onHideKeyboard = { [weak self] in self?.hideKeyboard() }
         keyBar.onShortcut = { [weak self] press, isRepeat in self?.keyBarShortcut(press, isRepeat: isRepeat) ?? false }
         term.inputAccessoryView = keyBar
@@ -1437,32 +1439,19 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     @objc private func appBecameActive() { if !windowAway { appActiveChanged(true) } }
     @objc private func appLeftFront() { appActiveChanged(false) }
 
-    /// Another window of the app became the one in use, or this pane's own did, which takes the
-    /// keyboard as when the app comes to the front.
+    /// Another window of the app became the one in use, or this pane's own did.
     ///
-    /// Each window has a first responder of its own, and iOS shows the key bar of each: a pane that
-    /// kept it would keep its bar, and rows less, under a window nobody types in. So for the keyboard
-    /// the other window is a cover, and comes back with this one.
+    /// Each window has a first responder of its own, and iOS shows the key bar of each. A pane that has
+    /// the keyboard keeps it, and its bar, as on the Mac: the bar takes rows, so letting go would resize
+    /// the pane on the computer at every switch. What was to come back meanwhile comes now.
     func setOtherWindowInUse(_ on: Bool) {
         guard on != otherWindowInUse else { return }
         otherWindowInUse = on
         refreshProgramFocus()
         if on {
             stopKeyRepeats()
-            // After the other window's pane had its turn to take the keyboard, as in `isActive`: the
-            // keyboard stays up.
-            DispatchQueue.main.async { [weak self] in
-                DispatchQueue.main.async {
-                    guard let self, self.otherWindowInUse else { return }
-                    self.yieldedToWindow = true
-                    self.coverMoved(covered: true)
-                }
-            }
         } else {
-            if yieldedToWindow {
-                yieldedToWindow = false
-                coverMoved(covered: coveredForKeyboard)
-            }
+            coverMoved(covered: coveredForKeyboard)
             reclaimKeyboard()
         }
     }
@@ -1473,7 +1462,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         guard otherWindowInUse else { return false }
         switch record {
         case .none: return false
-        case .shown, .quiet: resignedUnderCover = true
+        case .shown, .quiet: if !term.isFirstResponder { resignedUnderCover = true }
         case .ownFindField(let accessory): finder?.fieldHadKeyboard = accessory ? .accessory : .overlay
         }
         return true
@@ -1698,10 +1687,11 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             || holder?.textInputMode?.primaryLanguage == "dictation"
     }
 
-    /// Something lies over the pane that the keyboard goes away for, or another window is in use.
-    private var coveredForKeyboard: Bool { dimmed || locked || underGuide || drawerTookKeyboard || yieldedToWindow }
+    /// Something lies over the pane that the keyboard goes away for.
+    private var coveredForKeyboard: Bool { dimmed || locked || underGuide || drawerTookKeyboard }
 
-    /// Gives the keyboard up under a cover, and takes it back when the last one is gone.
+    /// Gives the keyboard up under a cover, and takes it back when the last one is gone: once its window
+    /// is the one in use (`setOtherWindowInUse`).
     private func coverMoved(covered: Bool) {
         if covered {
             stopKeyRepeats()
@@ -1720,6 +1710,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             guard term.isFirstResponder else { return }
             resignedUnderCover = true
             _ = term.resignFirstResponder()
+        } else if otherWindowInUse {
+            return
         } else if findRetakesAfterCover() {
             resignedUnderCover = false
         } else if resignedUnderCover {

@@ -193,6 +193,15 @@ final class WindowOriginTests: XCTestCase {
         XCTAssertFalse(host.term.isFirstResponder)
         one.used()
         await wait("the keyboard") { host.term.isFirstResponder }
+        // The same for what lies over the pane without a sheet, as the guide does.
+        host.setUnderGuide(true)
+        XCTAssertFalse(host.term.isFirstResponder)
+        two.used()
+        host.setUnderGuide(false)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertFalse(host.term.isFirstResponder)
+        one.used()
+        await wait("the keyboard after the guide") { host.term.isFirstResponder }
     }
 
     // MARK: A split that comes back late
