@@ -273,91 +273,84 @@ final class WindowPanesTests: XCTestCase {
         paneHadKeyboard = true
     }
 
-    private func pane(_ block: String, in app: AppModel, _ s: ServerConnection) -> (TerminalHostPool.Key, TerminalHost) {
-        let key = TerminalHostPool.Key(server: s.id, session: "work", block: block), host = makeHost()
-        // Without one, a pane takes the keyboard only if it had it or is owed it.
-        host.hardwareKeyboard = { false }
-        // Its delayed give-back holds the pane that long after it left the screen.
-        host.leaveTiming.claimGrace = 1
-        app.pool.add(host, for: key)
-        return (key, host)
-    }
-
     private final class Old {
         weak var panes: WindowPanes?
         init(_ p: WindowPanes?) { panes = p }
     }
 
-    /// A root that shows the pane with the keyboard, the palette opened and closed on it, and gone
-    /// again. What is left of it shows in its panes' object, which the root owns.
-    private func rootThatShowsThePalette(_ app: AppModel, _ s: ServerConnection, _ host: TerminalHost) async throws -> Old {
+    // MARK: The palette's hand-over when the root goes
+
+    private typealias Tab = (window: String, key: TerminalHostPool.Key)
+
+    private func tabs(_ s: ServerConnection) -> [Tab] {
+        [("w1", "b0"), ("w2", "b1")].map { ($0, TerminalHostPool.Key(server: s.id, session: "work", block: $1)) }
+    }
+
+    /// The tab's pane once `screen` shows it. The pool is asked each time: a pane that never came
+    /// on screen may be made anew.
+    private func shown(_ t: Tab, in screen: UIWindow, _ app: AppModel) async throws -> TerminalHost {
+        await wait { app.pool.host(for: t.key)?.window === screen && app.pool.host(for: t.key)?.isActive == true }
+        let host = try XCTUnwrap(app.pool.host(for: t.key))
+        XCTAssertTrue(host.window === screen && host.isActive)
+        // Without one, a pane takes the keyboard only if it had it or is owed it.
+        host.hardwareKeyboard = { false }
+        // Its delayed give-back holds the pane that long after it left the screen.
+        host.leaveTiming.claimGrace = 1
+        return host
+    }
+
+    /// A root with the keyboard in the first tab's pane, the palette opened on it, the other tab's
+    /// pane picked, and the root gone before that pane showed. What is left of the root shows in its
+    /// panes' object, which it owns.
+    private func pickAndLoseTheRoot(_ app: AppModel, _ s: ServerConnection, from: Tab, to: Tab) async throws -> Old {
         let last = Old(app.front.panes), screen = showRoot(app)
-        await wait { host.window === screen && host.isActive && app.front.panes != nil && app.front.panes !== last.panes }
+        await wait { app.front.panes != nil && app.front.panes !== last.panes }
+        let host = try await shown(from, in: screen, app)
         host.retakeKeyboard(.shown)
         await wait { host.keyboardUp }
         try XCTSkipUnless(host.keyboardUp, "the test host gave no first responder")
-        app.front.palette.open(.anything, target: GoToTarget(serverID: s.id, sessionID: "work", windowID: "w1", blockID: "b0"))
+        app.front.palette.open(.anything, target: GoToTarget(serverID: s.id, sessionID: "work", windowID: from.window, blockID: from.key.block))
         await wait { app.front.goTo?.field?.isFirstResponder == true }
         XCTAssertEqual(app.front.goTo?.field?.isFirstResponder, true)
-        app.front.palette.close()
-        await wait { host.keyboardUp }
+        app.front.palette.close(.other(to.key))
+        app.front.openPane(s, session: "work", window: to.window, block: to.key.block)
         let old = Old(app.front.panes)
         remove(screen)
-        await wait { host.isWarm || host.isParked }
+        XCTAssertTrue(app.front.palette.padHold.active, "the hand-over is under way")
+        XCTAssertNotEqual(app.pool.host(for: to.key)?.term.isFirstResponder, true)
         return old
     }
 
     /// The last root can stay a while after its window went. The ones before it don't, so what is
     /// left never adds up.
-    func testOfThreeRootsThatShowedThePaletteOneIsLeftAtMost() async throws {
+    func testOfFiveRootsThatWentAsThePaletteClosedOneIsLeftAtMost() async throws {
         try letPanesHaveTheKeyboard()
-        let (app, s) = try app()
-        let (_, host) = pane("b0", in: app, s)
-        var old: [Old] = []
-        for _ in 0..<3 { old.append(try await rootThatShowsThePalette(app, s, host)) }
-        await wait { old.count { $0.panes != nil } <= 1 }
-        XCTAssertLessThanOrEqual(old.count { $0.panes != nil }, 1)
-        host.evict()
-    }
-
-    // MARK: The palette's hand-over when the root goes
-
-    /// A root with the keyboard in its pane, the palette opened on it, the other tab's pane picked,
-    /// and the root gone before that pane showed. Returns the picked pane.
-    private func pickAndLoseTheRoot(_ app: AppModel, _ s: ServerConnection) async throws -> (from: TerminalHost, picked: TerminalHost) {
-        try letPanesHaveTheKeyboard()
-        let (_, from) = pane("b0", in: app, s), (key, picked) = pane("b1", in: app, s)
-        let screen = showRoot(app)
-        await wait { from.window === screen && from.isActive && app.front.panes != nil }
-        from.retakeKeyboard(.shown)
-        await wait { from.keyboardUp }
-        try XCTSkipUnless(from.keyboardUp, "the test host gave no first responder")
-        app.front.palette.open(.anything, target: GoToTarget(serverID: s.id, sessionID: "work", windowID: "w1", blockID: "b0"))
-        await wait { app.front.goTo?.field?.isFirstResponder == true }
-        XCTAssertEqual(app.front.goTo?.field?.isFirstResponder, true)
-        app.front.palette.close(.other(key))
-        app.front.openPane(s, session: "work", window: "w2", block: "b1")
-        remove(screen)
-        XCTAssertTrue(app.front.palette.padHold.active, "the hand-over is under way")
-        XCTAssertFalse(picked.term.isFirstResponder)
-        return (from, picked)
-    }
-
-    func testAPickedPaneGetsItsKeyboardInTheNextRoot() async throws {
         let (app, s) = try app()
         // A slow machine may take longer to show the next root.
         app.front.owedKeyboard.lifetime = 30
-        let (from, picked) = try await pickAndLoseTheRoot(app, s)
-        let second = showRoot(app)
-        await wait { picked.window === second && picked.term.isFirstResponder }
-        XCTAssertTrue(picked.window === second)
+        let tabs = tabs(s)
+        var old: [Old] = []
+        for n in 0..<5 { old.append(try await pickAndLoseTheRoot(app, s, from: tabs[n % 2], to: tabs[(n + 1) % 2])) }
+        await wait { old.count { $0.panes != nil } <= 1 }
+        XCTAssertLessThanOrEqual(old.count { $0.panes != nil }, 1)
+        for t in tabs { app.pool.host(for: t.key)?.evict() }
+    }
+
+    func testAPickedPaneGetsItsKeyboardInTheNextRoot() async throws {
+        try letPanesHaveTheKeyboard()
+        let (app, s) = try app()
+        // A slow machine may take longer to show the next root.
+        app.front.owedKeyboard.lifetime = 30
+        let tabs = tabs(s)
+        _ = try await pickAndLoseTheRoot(app, s, from: tabs[0], to: tabs[1])
+        let picked = try await shown(tabs[1], in: showRoot(app), app)
+        await wait { picked.term.isFirstResponder }
         XCTAssertTrue(picked.keyboardUp, "the keyboard, shown as it was")
-        XCTAssertFalse(from.term.isFirstResponder)
+        XCTAssertNotEqual(app.pool.host(for: tabs[0].key)?.term.isFirstResponder, true)
         await wait { !app.front.palette.padHold.active }
         XCTAssertFalse(app.front.palette.padHold.active, "the pane that took it ended the hold")
-        remove(second)
+        for w in screens { remove(w) }
         await wait { picked.isWarm || picked.isParked }
-        from.evict()
-        picked.evict()
+        for t in tabs { app.pool.host(for: t.key)?.evict() }
     }
 }
