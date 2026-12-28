@@ -352,6 +352,76 @@ final class KeyboardFocusHostTests: XCTestCase {
         XCTAssertEqual(holders([a, b]), [])
     }
 
+    /// The person leaves the app as a sheet goes: the pane has its keyboard again when they are
+    /// back, however long they were away. Only the pane that had it, and only if nobody put it
+    /// away or took another pane or field meanwhile.
+    func testACoverThatGoesWhileTheAppIsNotInFrontGivesTheKeyboardBackOnTheReturn() async throws {
+        hardware = false
+        var inFront = true
+        let a = makeHost(), b = makeHost()
+        a.appInFront = { inFront }
+        b.appInFront = { inFront }
+        func leaveAsTheCoverGoes() async {
+            a.focusKeyboard()
+            XCTAssertTrue(a.term.isFirstResponder, trace.report(a))
+            a.coverChanged(covered: true)
+            inFront = false
+            a.coverChanged(covered: false)
+            await settle()
+            // Longer than a pane may claim a keyboard it had.
+            stall()
+            XCTAssertFalse(a.term.isFirstResponder, "nothing takes the keyboard while the app isn't in front")
+        }
+        func comeBack() {
+            inFront = true
+            NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        }
+        a.isActive = true
+        a.focusKeyboard()
+        try XCTSkipUnless(a.term.isFirstResponder, "the test host gave no first responder")
+
+        await leaveAsTheCoverGoes()
+        comeBack()
+        await settle(until: a.term.isFirstResponder)
+        XCTAssertTrue(a.term.isFirstResponder, trace.report(a))
+        XCTAssertFalse(b.term.isFirstResponder)
+
+        // The lock came meanwhile: the pane gets it when that goes, not before.
+        await leaveAsTheCoverGoes()
+        a.setLocked(true)
+        comeBack()
+        await settle()
+        XCTAssertFalse(a.term.isFirstResponder)
+        a.setLocked(false)
+        await settle(until: a.term.isFirstResponder)
+        XCTAssertTrue(a.term.isFirstResponder, trace.report(a))
+
+        // The person put the keyboard away.
+        await leaveAsTheCoverGoes()
+        a.hideKeyboard()
+        comeBack()
+        await settle()
+        XCTAssertFalse(a.term.isFirstResponder)
+
+        // A field took it.
+        await leaveAsTheCoverGoes()
+        let field = UITextField(frame: CGRect(x: 0, y: 100, width: 100, height: 30))
+        window.rootViewController?.view.addSubview(field)
+        XCTAssertTrue(field.becomeFirstResponder())
+        comeBack()
+        await settle()
+        XCTAssertTrue(field.isFirstResponder)
+        field.removeFromSuperview()
+
+        // Another pane is the active one.
+        await leaveAsTheCoverGoes()
+        a.isActive = false
+        b.isActive = true
+        comeBack()
+        await settle()
+        XCTAssertEqual(holders([a, b]), [])
+    }
+
     func testTheTintDimmingOfASheetIsWhatCoversAPane() async throws {
         let a = makeHost()
         a.isActive = true
