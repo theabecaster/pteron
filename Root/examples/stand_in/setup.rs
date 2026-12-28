@@ -606,7 +606,10 @@ fn update() {
     let number = call.number;
     // No terminal: the pairing stays, so nothing is typed.
     let end = root_command(program(), "install", uid()).stdin(Stdio::null()).output().unwrap();
-    assert!(end.status.success() && String::from_utf8_lossy(&end.stdout).contains("is installed. asker stays paired with the iPhone."), "{end:?}");
+    let said = "is installed. No other iPhone was paired.\n\
+        The iPhone that was paired before stays the one that approves, for asker.\n\
+        To pair another iPhone or account, run this: sudo /opt/pteron-root/bin/pteron-root pair\n";
+    assert!(end.status.success() && String::from_utf8_lossy(&end.stdout).ends_with(said), "{end:?}");
     let end = call.end();
     assert!(end.code == 0 && end.out == "begins\nends\n", "{end:?}");
     assert_eq!(result(&phone, number).code, 0);
@@ -618,7 +621,7 @@ fn update() {
     let groups = make_administrator("other");
     let end = root_command(program(), "install", ids("other").0).stdin(Stdio::null()).output().unwrap();
     std::fs::write("/etc/group", groups).unwrap();
-    assert!(end.status.success() && String::from_utf8_lossy(&end.stdout).contains("asker stays paired"), "{end:?}");
+    assert!(end.status.success() && String::from_utf8_lossy(&end.stdout).contains("stays the one that approves, for asker."), "{end:?}");
     still_works(&phone);
     assert!(phone.is_alone());
 }

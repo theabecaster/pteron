@@ -96,7 +96,11 @@ fn install() -> Result<(), String> {
 
     let (Some(mut terminal), None) = (terminal, &paired) else {
         let name = paired.map_or_else(String::new, |pairing| pairing.account.name);
-        tell(&format!("Version {version} is installed. {name} stays paired with the iPhone.\nTo pair another iPhone or account: {AGAIN}"));
+        tell(&format!(
+            "Version {version} is installed. No other iPhone was paired.\n\
+             The iPhone that was paired before stays the one that approves, for {name}.\n\
+             To pair another iPhone or account, run this: {AGAIN}"
+        ));
         return Ok(());
     };
     pair_now(&account, &mut terminal)
