@@ -47,15 +47,18 @@ enum RootSetupCopy {
     static let tooMany = "Too many tries. Wait 10 minutes, then try again."
     /// The program there may not reach this computer's Beacon. Only its terminal knows why.
     static func silent(_ computer: String) -> String {
-        "\(computer) didn't answer within 5 minutes. Nothing was paired. Its terminal may say why."
+        "\(computer) didn't answer within 5 minutes. Nothing was paired here. Its terminal may say why."
     }
     static func lost(_ computer: String) -> String { "The last answer from \(computer) got lost. Pair it again." }
-    static let late = "It took longer than 5 minutes. Nothing was paired."
+    static let late = "It took longer than 5 minutes. Nothing was paired here."
     /// The digits were on screen, so the computer may have taken them: its word can get lost, and it says it
     /// only once.
     static func unheard(_ computer: String) -> String { "\(computer) didn't confirm in time. If it says that it is paired, pair it again." }
-    static let broke = "The connection broke. Nothing was paired."
-    static let other = "Something else answered in the computer's place. Nothing was paired."
+    static let broke = "The connection broke. Nothing was paired here."
+    static let other = "Something else answered in the computer's place. Nothing was paired here."
+    /// Whoever carries the messages can pair a phone of its own meanwhile, if the person types its digits.
+    static func another(_ computer: String) -> String { "If \(computer) says “Paired with your iPhone”, run `remove` there:" }
+    static let digits = "This screen will show eight digits. Type only those, never digits from a notification or another program."
     static let otherPhone = "Another phone is being paired with it now, or this one isn't signed up there."
     static let notSaved = "The pairing couldn't be saved. Try again."
     static let remove = "To remove the program from the computer, run this there:"
@@ -91,7 +94,8 @@ enum RootSetupCopy {
 @Observable
 final class RootSetup {
     enum Phase: Equatable {
-        case about(problem: String?)
+        /// `another`: the computer may have been paired with somebody else's phone meanwhile.
+        case about(problem: String?, another: Bool = false)
         /// The lines are on screen, and the computer is asked every two seconds.
         case waiting
         /// It answered. `isAsking`: Face ID is up.
@@ -126,6 +130,7 @@ final class RootSetup {
     @ObservationIgnored private var proof: (any RootProof)?
     @ObservationIgnored private(set) var work: Task<Void, Never>?
     @ObservationIgnored private var still: ContinuousClock.Instant?
+    @ObservationIgnored private var isOpen = false
 
     /// Without an end for this long, an attempt is over. Counted anew once the computer has answered.
     static let limit = Duration.seconds(300)
@@ -153,6 +158,13 @@ final class RootSetup {
     func moved() { still = center.now() }
     var takesTouches: Bool { still.map { center.now() - $0 >= ChoiceLook.stillness } ?? false }
 
+    /// The sheet is on screen, until `close`.
+    func opened() {
+        guard !isOpen else { return }
+        isOpen = true
+        center.setupOpened()
+    }
+
     // MARK: The attempt
 
     /// Continue, and Pair Again: one tap, one attempt.
@@ -172,10 +184,10 @@ final class RootSetup {
 
     private func isCurrent(_ mine: Int) -> Bool { attempt?.number == mine }
 
-    private func fail(_ why: String) {
+    private func fail(_ why: String, another: Bool = false) {
         dropProof()
         attempt = nil
-        phase = .about(problem: why)
+        phase = .about(problem: why, another: another)
     }
 
     /// One message, sent again only while Beacon says that it passed nothing on. Nil once the attempt is over.
@@ -202,8 +214,8 @@ final class RootSetup {
         guard isCurrent(mine) else { return }
         let answer = RootMessage.reply(approve: keys.approvePublic, read: keys.readPublic, random: RootCenter.random(32))
         guard let reply = await send(.reply(answer), mine) else { return }
-        guard case .message(let bytes) = reply, !bytes.isEmpty else { return fail(Self.why(reply)) }
-        guard let offer = try? RootOffer(bytes), offer.commitment == commitment else { return fail(RootSetupCopy.other) }
+        guard case .message(let bytes) = reply, !bytes.isEmpty else { return fail(Self.why(reply), another: true) }
+        guard let offer = try? RootOffer(bytes), offer.commitment == commitment else { return fail(RootSetupCopy.other, another: true) }
         attempt?.offer = offer
         attempt?.exchange = offer.exchange(answer)
         attempt?.keys = keys
@@ -217,16 +229,16 @@ final class RootSetup {
             switch reply {
             case .message(let hash) where hash.count == 32: return hash
             case .message(let other) where !other.isEmpty:
-                fail(RootSetupCopy.other)
+                fail(RootSetupCopy.other, another: true)
                 return nil
             case .failed("not_allowed"):
-                fail(RootSetupCopy.otherPhone)
+                fail(RootSetupCopy.otherPhone, another: true)
                 return nil
             // Nobody has started it there yet, or the computer can't be reached for a moment.
             default: break
             }
             guard !isLate else {
-                fail(RootSetupCopy.silent(computer))
+                fail(RootSetupCopy.silent(computer), another: true)
                 return nil
             }
             await center.pause(Self.again)
@@ -247,7 +259,7 @@ final class RootSetup {
 
     private func ask() {
         guard case .confirming(false, _) = phase, let attempt, let keys = attempt.keys else { return }
-        guard !isLate else { return fail(RootSetupCopy.late) }
+        guard !isLate else { return fail(RootSetupCopy.late, another: true) }
         let mine = attempt.number, proof = center.keys.proof(RootSetupCopy.reason(computer))
         self.proof = proof
         phase = .confirming(isAsking: true, problem: nil)
@@ -262,7 +274,7 @@ final class RootSetup {
             let inFront = await isInFront()
             guard isCurrent(mine), self.proof === proof else { return }
             dropProof()
-            guard !isLate else { return fail(RootSetupCopy.late) }
+            guard !isLate else { return fail(RootSetupCopy.late, another: true) }
             switch signed {
             case .success(let signature) where inFront: await finish(signature, mine)
             case .success, .failure(.cancelled): askAgain(nil)
@@ -279,7 +291,7 @@ final class RootSetup {
     private func finish(_ signature: Data, _ mine: Int) async {
         guard let reply = await send(.confirm(signature: signature), mine) else { return }
         guard case .message(let answer) = reply, answer.isEmpty, let attempt, let offer = attempt.offer, let keys = attempt.keys else {
-            return fail(Self.why(reply))
+            return fail(Self.why(reply), another: true)
         }
         let code = RootWire.code(attempt.exchange)
         let made = RootPairing(owner: offer.owner, name: offer.name, computerKey: offer.key, keys: keys)
@@ -344,6 +356,8 @@ final class RootSetup {
 
     /// The screen is gone, and the attempt with it.
     func close() {
+        if isOpen { center.setupClosed() }
+        isOpen = false
         dropProof()
         attempt = nil
         work?.cancel()

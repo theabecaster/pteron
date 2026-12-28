@@ -106,6 +106,11 @@ A break while the messages of steps 2 and 3 are exchanged, or five minutes witho
 Another needs a tap, at most five in ten minutes, and makes new keys. Beacon's status says `root` also where the program
 can't reach it, so an attempt that nobody answers ends too, and the app points to the computer's terminal.
 
+**Digits of somebody else.** Beacon may put any text into a notification, and may pair a phone of its own with the computer if the
+person types that one's digits. So no push shows over the setup, test or not (`PushPresentation`), and the page with the lines says
+where the digits come. iOS shows what arrives while the app is not in front, so there only those words help. After an attempt that
+failed while the computer could have been paired so, the page says to run `remove` there if it says "Paired with your iPhone".
+
 A computer whose notifications are off on this phone is not set up: it would never be asked. The first page says so in the place
 of Continue.
 

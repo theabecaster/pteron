@@ -54,7 +54,7 @@ import Testing
                      RootCopy.unreached("studio"), RootCopy.unavailable("Face ID"), RootCopy.asks("studio"), RootCopy.reason("studio")] + ends.map { $0.text("studio") }
         let setup = RootSetupCopy.about("studio", "Face ID") + [
             RootSetupCopy.title, RootSetupCopy.runTitle("studio"), RootSetupCopy.check, RootSetupCopy.thenPair, RootSetupCopy.tellAgents, RootSetupCopy.instructions, RootSetupCopy.tooMany,
-            RootSetupCopy.late, RootSetupCopy.broke, RootSetupCopy.unheard("studio"), RootSetupCopy.lost("studio"), RootSetupCopy.silent("studio"), RootSetupCopy.other, RootSetupCopy.otherPhone, RootSetupCopy.notSaved,
+            RootSetupCopy.late, RootSetupCopy.another("studio"), RootSetupCopy.digits, RootSetupCopy.broke, RootSetupCopy.unheard("studio"), RootSetupCopy.lost("studio"), RootSetupCopy.silent("studio"), RootSetupCopy.other, RootSetupCopy.otherPhone, RootSetupCopy.notSaved,
             RootSetupCopy.remove, RootSetupCopy.waiting("studio"), RootSetupCopy.answered("studio"), RootSetupCopy.question("studio"), RootSetupCopy.refused("studio"),
             RootSetupCopy.forgetMessage("studio"), RootSetupCopy.off("studio"),
         ]

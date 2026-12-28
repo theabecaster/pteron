@@ -66,7 +66,7 @@ struct RootSetupTests {
         w.computer.codes = ["", "timed_out"]
         setup.start()
         await reach(setup, w, isAbout)
-        #expect(setup.phase == .about(problem: RootSetupCopy.broke))
+        #expect(setup.phase == .about(problem: RootSetupCopy.broke, another: true))
         let heard = w.computer.heard.count
         w.computer.startPairing()
         await w.settle()
@@ -85,7 +85,23 @@ struct RootSetupTests {
         w.computer.forges = { message, answer in if case .reply = message { other.offer ?? Data() } else { answer } }
         setup.start()
         await reach(setup, w, isAbout)
-        #expect(setup.phase == .about(problem: RootSetupCopy.other) && w.keys.proofs.isEmpty)
+        #expect(setup.phase == .about(problem: RootSetupCopy.other, another: true) && w.keys.proofs.isEmpty)
+    }
+
+    /// While any setup is on screen no push shows, whoever sent it and whatever it calls itself.
+    @Test func noNotificationComesOverTheSetup() {
+        let w = RootWorld(), setup = w.setup(), other = w.setup()
+        #expect(!w.center.isSettingUp)
+        setup.opened()
+        setup.opened()
+        other.opened()
+        setup.close()
+        setup.close()
+        #expect(w.center.isSettingUp)
+        for test in [true, false] { #expect(PushPresentation.options(test: test, local: false, settingUp: w.center.isSettingUp) == []) }
+        #expect(PushPresentation.options(test: false, local: true, settingUp: true) == [.list])
+        other.close()
+        #expect(!w.center.isSettingUp && PushPresentation.options(test: true, local: false, settingUp: false).contains(.banner))
     }
 
     @Test func fiveTriesInTenMinutes() async throws {
@@ -94,7 +110,7 @@ struct RootSetupTests {
             w.computer.codes = ["not_allowed"]
             setup.start()
             await reach(setup, w, isAbout)
-            #expect(setup.phase == .about(problem: RootSetupCopy.otherPhone))
+            #expect(setup.phase == .about(problem: RootSetupCopy.otherPhone, another: true))
         }
         // Another screen doesn't start the count again.
         let again = w.setup(), heard = w.computer.heard.count
@@ -110,7 +126,7 @@ struct RootSetupTests {
         let w = RootWorld(), setup = w.setup(), start = w.now
         setup.start()
         await reach(setup, w, isAbout)
-        #expect(setup.phase == .about(problem: RootSetupCopy.silent("Studio")) && w.now - start < .seconds(310) && w.now - start >= .seconds(300))
+        #expect(setup.phase == .about(problem: RootSetupCopy.silent("Studio"), another: true) && w.now - start < .seconds(310) && w.now - start >= .seconds(300))
         // And again once it answered, with nobody typing.
         _ = try await digits(w, setup)
         await reach(setup, w, isAbout)
@@ -162,7 +178,7 @@ struct RootSetupTests {
         w.keys.answers = [.success(())]
         setup.start()
         await reach(setup, w, isAbout)
-        #expect(setup.phase == .about(problem: RootSetupCopy.broke) && w.center.pairings[w.id] == old)
+        #expect(setup.phase == .about(problem: RootSetupCopy.broke, another: true) && w.center.pairings[w.id] == old)
         #expect(w.computer.heard.filter { if case .confirm = $0 { true } else { false } }.count == 1)
         let made = w.keys.made
         w.computer.onMessage = nil

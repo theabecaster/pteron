@@ -312,6 +312,33 @@ import UIKit
         let page = try await labels("setup-lines")
         #expect(page.codes == [RootProgram.download(.x86), RootProgram.install(.x86, hash: RootDemo.hash), RootProgram.pair])
         #expect(page.labels.contains(RootSetupCopy.thenPair))
+        #expect(page.labels.contains(RootSetupCopy.digits))
+    }
+
+    /// Nothing was paired here, and perhaps somebody else's phone was: the way out stands beside it.
+    @Test func aFailureSaysHowToEndAStrangersPairing() async throws {
+        try #require(Hosted.setAccessibility(on: true))
+        defer { _ = Hosted.setAccessibility(on: false) }
+        let page = try await labels("setup-problem")
+        #expect(page.codes == [RootProgram.remove] && page.labels.contains(RootSetupCopy.broke))
+        #expect(page.labels.contains(RootSetupCopy.another("Studio").replacingOccurrences(of: "`", with: "")))
+    }
+
+    /// While the sheet is on screen the app shows no push, through the way that iOS asks.
+    @Test func theSetupSheetHoldsNotificationsBack() async throws {
+        let desk = try await Desk(), app = AppDelegate()
+        defer { desk.window.isHidden = true }
+        app.attach(desk.model)
+        #expect(app.shows(test: true, local: false).contains(.banner))
+        let setup = RootSetup(id: desk.server.id, computer: "Desk", arch: .x86, center: desk.model.root, isInFront: { true })
+        let window = Hosted.window(RootSetupSheet(setup: setup, theme: desk.model.prefs.theme))
+        #expect(await Hosted.settle { desk.model.root.isSettingUp })
+        // Not even one that says it is the test.
+        #expect(app.shows(test: true, local: false) == [] && app.shows(test: false, local: false) == [])
+        window.rootViewController = UIViewController()
+        #expect(await Hosted.settle { !desk.model.root.isSettingUp })
+        #expect(app.shows(test: true, local: false).contains(.banner))
+        window.isHidden = true
     }
 
     /// Removing the computer from the app takes its pairing and both keys along, and no other's.

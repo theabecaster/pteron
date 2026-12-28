@@ -99,6 +99,11 @@ final class RootCenter {
     /// When a pairing with each computer was started.
     @ObservationIgnored private var starts: [UUID: [ContinuousClock.Instant]] = [:]
 
+    /// The setup sheets on screen, in all windows.
+    @ObservationIgnored private var setups = 0
+    /// A computer is being paired: no notification may come over the screen with the digits.
+    var isSettingUp: Bool { setups > 0 }
+
     /// Beacon is still busy with another message for this long at most.
     static let busyTries = 10
     /// A computer that is only just connecting.
@@ -214,6 +219,9 @@ final class RootCenter {
     }
 
     // MARK: Pairing
+
+    func setupOpened() { setups += 1 }
+    func setupClosed() { setups -= 1 }
 
     /// Several tries in a row would let a carrier try as often: five in ten minutes, whatever screen they
     /// come from.

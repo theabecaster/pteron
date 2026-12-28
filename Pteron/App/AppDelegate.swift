@@ -98,13 +98,18 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
                 guard let self else { return done() }
                 await self.actions.handle(response) { done() }
             }
-        })
+        }, shows: { [weak self] test, local in self?.shows(test: test, local: local) ?? [] })
         notifications = n
         let center = UNUserNotificationCenter.current()
         center.delegate = n
         center.setNotificationCategories(Self.notificationCategories)
         takeLaunchModel()
         return true
+    }
+
+    /// What the app shows of a notification that arrives while it is in front.
+    func shows(test: Bool, local: Bool) -> UNNotificationPresentationOptions {
+        PushPresentation.options(test: test, local: local, settingUp: model?.root.isSettingUp == true)
     }
 
     /// Puts ⌘, in the place of the system's Settings item (`AppShortcuts.settingsItem`). The rest of
@@ -176,8 +181,11 @@ enum PushPresentation {
     /// itself, which is only ever the one that takes the place of a question whose action
     /// typed nothing, or tells of a reply that wasn't sent (`NotificationActions`), goes into the
     /// list without a banner or a sound, or it would be lost.
-    static func options(test: Bool, local: Bool) -> UNNotificationPresentationOptions {
-        if test { return [.banner, .list, .sound] }
+    ///
+    /// While a computer is being paired for root commands no push shows, not even the test: a Beacon can put
+    /// digits of its own into one, and the person is about to type digits.
+    static func options(test: Bool, local: Bool, settingUp: Bool = false) -> UNNotificationPresentationOptions {
+        if test, !settingUp { return [.banner, .list, .sound] }
         return local ? [.list] : []
     }
 }
@@ -204,13 +212,16 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate, Se
     private let onOpen: @Sendable (PushRoute) -> Void
     private let onRoot: @Sendable (RootRoute) -> Void
     private let onAction: @Sendable (PushActionResponse, ResponseHandled) -> Void
+    private let shows: @MainActor @Sendable (_ test: Bool, _ local: Bool) -> UNNotificationPresentationOptions
 
     init(onOpen: @escaping @Sendable (PushRoute) -> Void,
          onRoot: @escaping @Sendable (RootRoute) -> Void,
-         onAction: @escaping @Sendable (PushActionResponse, ResponseHandled) -> Void) {
+         onAction: @escaping @Sendable (PushActionResponse, ResponseHandled) -> Void,
+         shows: @escaping @MainActor @Sendable (_ test: Bool, _ local: Bool) -> UNNotificationPresentationOptions) {
         self.onOpen = onOpen
         self.onRoot = onRoot
         self.onAction = onAction
+        self.shows = shows
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
@@ -218,7 +229,9 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate, Se
         let test = PushTest.isTest(threadID: notification.request.content.threadIdentifier)
         let local = !(notification.request.trigger is UNPushNotificationTrigger)
         if let route = RootRoute(notification.request.content, isTapped: false) { onRoot(route) }
-        completionHandler(PushPresentation.options(test: test, local: local))
+        // iOS lets it be called later and from any thread, and it is called once.
+        nonisolated(unsafe) let show = completionHandler
+        Task { @MainActor [shows] in show(shows(test, local)) }
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,

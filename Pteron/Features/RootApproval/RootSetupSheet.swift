@@ -32,6 +32,7 @@ struct RootSetupSheet: View {
         // The computer may be paired by then: only a tap leaves these steps.
         .interactiveDismissDisabled(isDeciding)
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in setup.left() }
+        .onAppear { setup.opened() }
         .onDisappear { setup.close() }
         .onChange(of: setup.phase) { UIAccessibility.post(notification: .screenChanged, argument: nil) }
         .alert(RootSetupCopy.forgetTitle(setup.computer), isPresented: $forgets) {
@@ -67,13 +68,17 @@ struct RootSetupSheet: View {
     private var page: some View {
         let computer = setup.computer
         switch setup.phase {
-        case .about(let problem):
+        case .about(let problem, let another):
             title(RootSetupCopy.title)
             ForEach(RootSetupCopy.about(computer, setup.methodName), id: \.self) { text($0) }
             if setup.notificationsAreOff {
                 warning(RootSetupCopy.off(computer))
             } else {
                 if let problem { warning(problem) }
+                if another {
+                    text(RootSetupCopy.another(computer))
+                    line(nil, RootProgram.remove)
+                }
                 strong("Continue", setup.start)
             }
         case .waiting:
@@ -86,6 +91,7 @@ struct RootSetupSheet: View {
                 text(RootSetupCopy.thenPair)
                 line("3", RootProgram.pair)
             }
+            text(RootSetupCopy.digits)
             HStack(spacing: 10) {
                 ProgressView().controlSize(.small)
                 text(RootSetupCopy.waiting(computer))

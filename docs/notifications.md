@@ -57,7 +57,8 @@ newest and nothing queues behind them (`WaitingSequenceTests`). Notices have the
 - The toast: a bell in the secondary color, the same size, place, motion, swipe and tap.
 
 `NotificationDelegate` (in `App/AppDelegate.swift`) shows no banners while the app is in front,
-except the one "Send Test Notification" asks for (thread id `rexduo-test`, `PushTest`).
+except the one "Send Test Notification" asks for (thread id `rexduo-test`, `PushTest`). Not even that one while a computer is
+being paired for root commands ([root-commands.md](root-commands.md), Setup).
 
 ## Notices
 
