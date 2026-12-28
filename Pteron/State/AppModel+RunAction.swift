@@ -46,7 +46,9 @@ extension WindowModel {
         // Its run goes on: that card, not one that would run it a second time.
         app.actionCards.removeAll { !$0.sent }
         if let card = app.actionCards.first(where: { $0.link.id == link.id }) {
-            card.reopened()
+            // It shows in one window.
+            for w in app.windows where w !== self && w.runAction === card { w.runAction = nil }
+            card.reopened(actionParts(link))
             runAction = card
             return
         }

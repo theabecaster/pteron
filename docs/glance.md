@@ -671,8 +671,8 @@ way to turn it off. Run works only
 - while the app is active. Locking the phone or opening Control Center before the call has left
   cancels it, and the card asks again;
 - 0.6 s after the card or its action came up, so a tap meant for something else doesn't count;
-- once. While it runs the control shows that run's card again, also after a card for another action
-  (`AppModel.actionCards`). Try Again shows only where nothing was sent.
+- once. While it runs the control shows that run's card again, in the window the link came to, also
+  after a card for another action (`AppModel.actionCards`). Try Again shows only where nothing was sent.
   After a lost connection the card says that the action may have run, and offers nothing.
 
 With Require Face ID on ([architecture.md](architecture.md), Require Face ID) the link waits for the

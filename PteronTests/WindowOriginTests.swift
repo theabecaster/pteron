@@ -213,4 +213,33 @@ final class WindowOriginTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(1500))
         XCTAssertEqual(rig.model.focusedPane["window:1"], focused)
     }
+
+    // MARK: An action's card
+
+    /// The card of a run that goes on, opened again in another window, is that window's.
+    func testACardOpenedAgainInAnotherWindowClosesThere() async throws {
+        let rig = try await rig(), one = rig.model.front, two = second(rig.model)
+        defer { rig.stop() }
+        for w in [one, two] { w.actionCovered = { false } }
+        rig.fake.reply("client.action", .none)
+        let link = ActionLink(server: rig.server.id.uuidString, name: "dev_layout", title: "Dev Layout")
+        one.openAction(link)
+        let card = try XCTUnwrap(one.runAction)
+        card.appeared()
+        await wait("Run") { card.canRun }
+        card.run()
+        await wait("the action") { rig.fake.count("client.action") == 1 }
+        // Up in both: it goes from the first.
+        two.openAction(link)
+        XCTAssertTrue(two.runAction === card && one.runAction == nil)
+        card.close()
+        XCTAssertNil(two.runAction)
+        // And from a window that is gone, back to the one there is.
+        two.openAction(link)
+        rig.model.windowList.sceneGone(two)
+        one.openAction(link)
+        XCTAssertTrue(one.runAction === card)
+        card.close()
+        XCTAssertNil(one.runAction)
+    }
 }

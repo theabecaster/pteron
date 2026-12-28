@@ -89,7 +89,8 @@ final class RunActionModel: Identifiable {
     @ObservationIgnored private(set) var isClosed = false
     /// The run ended while the app was not in front.
     @ObservationIgnored private var unseen = false
-    @ObservationIgnored private let parts: Parts
+    /// The window's that shows the card (`reopened`).
+    @ObservationIgnored private var parts: Parts
     @ObservationIgnored private var arming: Task<Void, Never>?
     @ObservationIgnored private(set) var work: Task<Void, Never>?
     @ObservationIgnored private let wait = DismissalWait()
@@ -264,8 +265,10 @@ final class RunActionModel: Identifiable {
         parts.closed()
     }
 
-    /// Opened again while its run goes on.
-    func reopened() {
+    /// Opened again while its run goes on, by the window whose `parts` these are: it closes there from
+    /// now on, and Try Again runs from there.
+    func reopened(_ parts: Parts) {
+        self.parts = parts
         isClosed = false
         aside = false
     }
