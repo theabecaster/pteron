@@ -15,8 +15,9 @@ there. The sheet says so each time, and never that a command is safe.
 
 The computer and the phone hold each other's keys from the pairing. Everything the computer says about a command is
 sealed to this phone, for this account, and for the one question it answers (`RootWire.info`). Beacon and the push
-service carry it and can't read it. So Beacon is believed in one thing: that nothing waits. The worst it can do is
-to be silent.
+service carry it and can't read it. So Beacon is believed in three things: that nothing waits, that this phone isn't
+the paired one, and that a denial arrived. None of them can start anything. What it says after an approval has left the phone is
+never taken for "nothing ran".
 
 The notification names the computer and nothing else. It opens the app, which then asks what waits. That may be a
 newer request than the one it came for.
@@ -61,7 +62,7 @@ that still comes is dropped. After it, the app must be in front again before any
 | a denial that arrived | Denied. studio can't ask again for 10 minutes. |
 
 After an approval has left there is no second one for that request, and no Try Again. Only `busy`, with which Beacon says
-that it passed nothing on, sends the same bytes again.
+that it passed nothing on, sends the same bytes again; when the time ends meanwhile, the sheet says "Couldn't confirm."
 
 ## Keys
 

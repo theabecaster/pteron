@@ -222,7 +222,8 @@ struct RootLookTests {
         #expect(look.phase == .ended(.late) && RootEnd.late.text("studio") == "Not run: the time was over." && RootEnd.notRun.text("studio") == "Not run.")
     }
 
-    /// Beacon says that it passed nothing on: the same bytes go again, until the time is over.
+    /// Beacon says that it passed nothing on: the same bytes go again, until the time is over. Then nobody knows:
+    /// a false Beacon passes the approval on and says the same.
     @Test func whatBeaconHeldBackGoesAgainAsItIs() async throws {
         let w = try await world(), look = await w.look()
         w.computer.codes = ["busy", "busy"]
@@ -237,7 +238,7 @@ struct RootLookTests {
         w.keys.answers = [.success(())]
         other.approve()
         await other.work?.value
-        #expect(other.phase == .ended(.nothing) && w.computer.approvals.count == 1)
+        #expect(other.phase == .ended(.unsure) && w.computer.approvals.count == 1)
     }
 
     @Test func aDenialIsToldAsItWas() async throws {
@@ -252,7 +253,8 @@ struct RootLookTests {
         #expect(RootEnd.denied.text("Studio") == "Denied. Studio can't ask again for 10 minutes.")
     }
 
-    /// The sheet was closed right after the approval: how it ended is still told. A lock stops what hasn't left.
+    /// The sheet was closed right after the approval: how it ended is still told. A lock lets nothing
+    /// more leave.
     @Test func whatFollowsOnceTheSheetIsGone() async throws {
         let w = try await world(), look = await w.look()
         w.computer.onMessage = { if case .approve = $0 { look.close() } }
@@ -267,7 +269,7 @@ struct RootLookTests {
         w.keys.answers = [.success(())]
         locked.approve()
         await locked.work?.value
-        #expect(w.computer.approvals.count == 1 && w.late == [.running])
+        #expect(w.computer.approvals.count == 1 && w.late == [.running, .unsure])
     }
 
     // MARK: What can't be said in a sentence

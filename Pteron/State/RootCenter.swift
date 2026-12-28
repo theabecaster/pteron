@@ -162,6 +162,8 @@ final class RootCenter {
     /// Sends one approval, once. Only when Beacon says that it passed nothing on do the same bytes go again.
     func approve(_ id: UUID, _ request: RootRequest, _ signature: Data, mayLeave: @MainActor () -> Bool) async -> RootApproval {
         let identity = request.identity
+        // Beacon only says that it passed nothing on. Once it had the approval, the command may have run.
+        var hasLeft = false
         while true {
             var isHeld = false
             let reply = await carry(id, .approve(identity: identity, signature: signature)) {
@@ -177,9 +179,10 @@ final class RootCenter {
                 case .paired, nil: .unsure
                 }
             case .failed("busy"):
-                guard mayLeave() else { return .expired }
+                hasLeft = true
+                guard mayLeave() else { return .unsure }
                 await pause(.seconds(1))
-            case .unsent where isHeld: return .expired
+            case .unsent where isHeld: return hasLeft ? .unsure : .expired
             case .failed, .unsent: return .unsure
             }
         }

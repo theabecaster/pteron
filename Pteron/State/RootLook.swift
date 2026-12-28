@@ -69,7 +69,7 @@ enum RootApproval: Equatable, Sendable {
     case started
     case notRun
     case unsure
-    /// It never left this phone, or its Beacon never passed it on: the time ran out or the app locked first.
+    /// It never left this phone: the time ran out or the app locked first.
     case expired
 }
 
