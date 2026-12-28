@@ -373,8 +373,8 @@ try {
     [System.IO.File]::WriteAllText((Join-Path $places.State 'devices.json'), '[]')
     $run.Mode = 'remove'
     $lock = Enter-BeaconUpdateLock $places
-    $failed = try { Remove-BeaconFiles $places $lock; $null } catch { $_.Exception } finally { Exit-BeaconUpdateLock $lock }
-    Check 'a removal that leaves a hook fails and names its file' ($null -ne $failed -and $failed.Data['BeaconCode'] -eq 'WRITE' -and $failed.Message.Contains("the agent-event hook in $settings"))
+    $refused = try { Remove-BeaconFiles $places $lock; $null } catch { $_.Exception } finally { Exit-BeaconUpdateLock $lock }
+    Check 'a removal that leaves a hook fails and names its file' ($null -ne $refused -and $refused.Data['BeaconCode'] -eq 'WRITE' -and $refused.Message.Contains("the agent-event hook in $settings"))
     Check 'and keeps the note of it alone' ((@(Get-ChildItem -LiteralPath $places.State -Force | ForEach-Object { $_.Name }) -join '|') -ceq 'hooks.json')
     [System.IO.File]::WriteAllText($settings, '{}')
     $lock = Enter-BeaconUpdateLock $places
