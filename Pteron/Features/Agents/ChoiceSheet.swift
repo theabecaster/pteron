@@ -22,7 +22,7 @@ struct ChoiceSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Close", action: onClose) }
-                    ToolbarItem(placement: .principal) { SheetTitle(title: agent, detail: look.detail, theme: theme) }
+                    ToolbarItem(placement: .principal) { SheetTitle(title: agent, detail: look.tab, computer: look.computer, theme: theme) }
                     ToolbarItem(placement: .primaryAction) { Button("Show Pane", action: onPane) }
                 }
         }
@@ -127,8 +127,9 @@ struct ChoiceSheet: View {
                         .disabled(answer == nil)
                 }
             } else {
-                ForEach(Self.order(choice.decisions), id: \.id) { d in
-                    if d.role == .allow {
+                ForEach(Self.order(choice), id: \.id) { d in
+                    // Beside a warning no button is put forward.
+                    if d.role == .allow, choice.findings.isEmpty {
                         Button { look.answer(.decision(d.id)) } label: { wide(d.label, strong: true).onAccent(theme) }.buttonStyle(.borderedProminent)
                     } else {
                         Button { look.answer(.decision(d.id)) } label: { wide(d.label) }.buttonStyle(.bordered)
@@ -138,9 +139,10 @@ struct ChoiceSheet: View {
         }
     }
 
-    /// Allow Once, then what the agent would allow for longer, then its no.
-    static func order(_ decisions: [AgentChoice.Decision]) -> [AgentChoice.Decision] {
-        [.allow, .allowAlways, .deny].flatMap { role in decisions.filter { $0.role == role } }
+    /// Allow Once, then what the agent would allow for longer, then its no. With a warning the no is first.
+    static func order(_ choice: AgentChoice) -> [AgentChoice.Decision] {
+        let roles: [AgentChoice.Decision.Role] = choice.findings.isEmpty ? [.allow, .allowAlways, .deny] : [.deny, .allow, .allowAlways]
+        return roles.flatMap { role in choice.decisions.filter { $0.role == role } }
     }
 
     private func wide(_ title: String, strong: Bool = false) -> some View {
@@ -152,12 +154,15 @@ struct ChoiceSheet: View {
 }
 
 /// What a permission is about, in the order it is read: what would run or change, where, what else there is,
-/// and last the agent's own words. Every detail of the request is in exactly one part.
+/// and last the agent's own words. Every detail of the request is in exactly one part, but for the one that says
+/// a change is made in one place only, as any change is.
 enum ChoicePart: Equatable {
     /// A command, a file or a host.
     case code(label: String, String)
     /// The lines that go and come.
     case change(String)
+    /// The change is made wherever its lines are found.
+    case everywhere
     case folder(String)
     case input(String)
     case reason(String)
@@ -171,9 +176,19 @@ enum ChoicePart: Equatable {
             guard detail.name == .change else { continue }
             if case .change(let before) = files.last { files[files.count - 1] = .change(before + "\n" + detail.text) } else { files.append(.change(detail.text)) }
         }
+        // Only beside a change are these two known to mean this.
+        let input: [ChoicePart] = texts(.input).compactMap { text in
+            switch text {
+            case "replace_all: false" where files.contains(where: \.isChange): nil
+            case "replace_all: true" where files.contains(where: \.isChange): .everywhere
+            default: .input(text)
+            }
+        }
         return texts(.command).map { .code(label: "Command", $0) } + files + texts(.host).map { .code(label: "Host", $0) }
-            + texts(.folder).map(ChoicePart.folder) + texts(.input).map(ChoicePart.input) + texts(.reason).map(ChoicePart.reason)
+            + texts(.folder).map(ChoicePart.folder) + input + texts(.reason).map(ChoicePart.reason)
     }
+
+    private var isChange: Bool { if case .change = self { true } else { false } }
 
     /// A change for VoiceOver, which would read the marks as "hyphen" and "plus", or not at all.
     static func spoken(change: String) -> String {
@@ -194,6 +209,8 @@ private struct ChoicePartView: View {
             CodeText(text: text, label: label, spoken: text, theme: theme).modifier(Box(theme: theme))
         case .change(let text):
             CodeText(text: text, label: "Change", spoken: ChoicePart.spoken(change: text), isChange: true, theme: theme).modifier(Box(theme: theme))
+        case .everywhere:
+            Text(verbatim: ChoiceCopy.everywhere).font(.callout).foregroundStyle(theme.fg).fixedSize(horizontal: false, vertical: true)
         case .folder(let folder):
             VStack(alignment: .leading, spacing: 2) {
                 Text("In").font(.footnote).foregroundStyle(theme.chrome.secondary).accessibilityHidden(true)

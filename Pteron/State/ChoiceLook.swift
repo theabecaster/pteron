@@ -11,6 +11,7 @@ enum ChoiceCopy {
     static let unsure = "It may have been answered. Look in the pane."
     static let onlyInPane = "Answer this one in the pane."
     static let partly = "Part of this can't be shown here. Answer it in the pane."
+    static let everywhere = "Every place in the file"
     static let next = "Allowed. The next request can be answered here. This one is in its pane."
     /// The app locked before it left.
     static let notSent = "Your answer wasn't sent."
@@ -115,7 +116,8 @@ final class ChoiceLook {
     let query: ChoiceQuery
     /// The agent, and where it runs.
     let agent: String
-    let detail: String
+    /// The tab it is in. Empty when it isn't known.
+    let tab: String
     let computer: String
     private(set) var phase: Phase
     /// What the question on the sheet names, and so what Allow asks for.
@@ -133,10 +135,10 @@ final class ChoiceLook {
     /// The app locked or the computer went: nothing leaves any more.
     @ObservationIgnored private var isStopped = false
 
-    init(query: ChoiceQuery, agent: String, detail: String, computer: String, parts: Parts) {
+    init(query: ChoiceQuery, agent: String, tab: String, computer: String, parts: Parts) {
         self.query = query
         self.agent = agent
-        self.detail = detail
+        self.tab = tab
         self.computer = computer
         self.parts = parts
         phase = .reading

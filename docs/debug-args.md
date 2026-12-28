@@ -314,7 +314,7 @@ Most of these type into, resize or act on the pane on screen: run those only wit
   stands in for the one it runs in), `failed` or `moved`. For example
   `-sample web-app/filters -answerDemo text`.
 - `-choiceDemo <state>`: opens the sheet that answers an agent over the tab on screen with a made-up request,
-  with nothing asked of any computer: `short`, `danger`, `edit`, `always`, `long`, `question`, `partly`, `ask`
+  with nothing asked of any computer: `short`, `danger`, `edit`, `everywhere`, `always`, `long`, `question`, `partly`, `ask`
   (the permission; Allow works), `note` (Allow is followed by what couldn't be changed), `unread`, `pane`, and
   `unsent`, `ended` and `unsure`, which come after a button. For example `-sample web-app/filters -choiceDemo danger`.
 - `-changesDemo '<step>;<step>…'`: every terminal pane has Changes, with made-up replies in the

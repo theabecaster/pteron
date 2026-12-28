@@ -68,7 +68,7 @@ final class AgentChoices {
         let tab = view?.windowContaining(block: block).map { WindowTitle.of($0, server: server) }
         let app = server.meta[block]?.topRecord?.status.app
         let look = ChoiceLook(query: query, agent: known ?? app.map(AgentAccess.name) ?? "Agent",
-                              detail: tab.map { "\($0) on \(server.config.name)" } ?? server.config.name, computer: server.config.name, parts: parts)
+                              tab: tab ?? "", computer: server.config.name, parts: parts)
         let keyboard = host.map(KeyboardRecord.capture)
         /// What follows once the sheet is gone.
         var then: () -> Void = {}

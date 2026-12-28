@@ -46,7 +46,9 @@ Several requests in one pane come oldest first, and only the oldest is shown: it
 
 `ChoiceSheet` is one scroll view: the line, the warnings, the command or the file and its change, the folder, what
 else there is, and last what the agent says about it, marked as the agent's words. The buttons come after all of
-it and are not pinned, so a long command has to be scrolled past. A command breaks at any character and is never
+it and are not pinned, so a long command has to be scrolled past. Allow Once is the highlighted one, but not beside
+a warning: there the no comes first and all look the same. Of the fields the app has no name for, an edit's
+`replace_all` is said in words when it is true and left out when it is false; the others are shown as they are. A command breaks at any character and is never
 cut (`CodeText`). VoiceOver reads it with its punctuation, and a change's lines as "Removed" and "Added".
 
 `ChoiceLook` (`State/ChoiceLook.swift`) is one look at one request. What the sheet shows is never replaced by another

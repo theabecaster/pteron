@@ -267,12 +267,20 @@ private struct DiffView: UIViewRepresentable {
 struct SheetTitle: View {
     let title: String
     let detail: String
+    /// The computer it is on, said after the detail. It keeps its room, and the detail gives way.
+    var computer: String?
     let theme: TermTheme
 
     var body: some View {
         VStack(spacing: 0) {
             Text(title).font(.headline).foregroundStyle(theme.fg).lineLimit(1).truncationMode(.middle)
-            if !detail.isEmpty {
+            if let computer {
+                HStack(spacing: 0) {
+                    if !detail.isEmpty { Text(verbatim: detail) }
+                    Text(verbatim: detail.isEmpty ? computer : "\u{a0}on \(computer)").layoutPriority(1)
+                }
+                .font(.caption).foregroundStyle(theme.chrome.secondary).lineLimit(1).truncationMode(.tail)
+            } else if !detail.isEmpty {
                 Text(detail).font(.caption).foregroundStyle(theme.chrome.secondary).lineLimit(1).truncationMode(.middle)
             }
         }

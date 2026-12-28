@@ -256,8 +256,31 @@ struct AgentChoiceTests {
         let patch = try #require(AgentChoice(Self.permission([("file", "a"), ("change", "- 1"), ("change", "+ 2"), ("file", "b"), ("change", "+ 3")])))
         #expect(ChoicePart.parts(of: patch) == [.code(label: "File", "a"), .change("- 1\n+ 2"), .code(label: "File", "b"), .change("+ 3")])
         #expect(ChoicePart.spoken(change: "- a\n+ b\n c") == "Removed:  a\nAdded:  b\n c")
-        #expect(ChoiceSheet.order([.init(id: "0", label: "", role: .deny), .init(id: "1", label: "", role: .allowAlways), .init(id: "2", label: "", role: .allow)])
-            .map(\.id) == ["2", "1", "0"])
+    }
+
+    /// "One place only" is left out, and only beside a change, where it is known to say that. Everything else stays.
+    @Test func whereAChangeIsMadeIsSaidInWords() throws {
+        func parts(_ input: String, _ name: String = "change") throws -> ChoicePart? {
+            let all = ChoicePart.parts(of: try #require(AgentChoice(Self.permission([("file", "a"), (name, "+ 1"), ("input", input)]))))
+            return all.count == 2 ? nil : all.last
+        }
+        #expect(try parts("replace_all: false") == nil && parts("replace_all: true") == .everywhere)
+        for other in ["replace_all: \"false\"", "replace_all: false ", "replace_all: 0", "dry_run: false"] { #expect(try parts(other) == .input(other)) }
+        for all in ["replace_all: false", "replace_all: true"] { #expect(try parts(all, "command") == .input(all)) }
+    }
+
+    /// Beside a warning nothing is put forward: the no comes first.
+    @Test func aWarningPutsTheNoFirst() throws {
+        func order(_ findings: [JSONObject]) throws -> [AgentChoice.Decision.Role] {
+            var o = Self.permission([("command", "x")])
+            o["decisions"] = [["id": "d0", "label": "No", "role": "deny"], ["id": "d1", "label": "Always", "role": "allow_always"],
+                              ["id": "d2", "label": "Once", "role": "allow"]] as [JSONObject]
+            o["summary"] = ["text": "Run it", "findings": findings] as JSONObject
+            return ChoiceSheet.order(try #require(AgentChoice(o))).map(\.role)
+        }
+        #expect(try order([]) == [.allow, .allowAlways, .deny])
+        #expect(try order([["name": "deletes_outside", "text": "Deletes outside pteron"]]) == [.deny, .allow, .allowAlways])
+        #expect(try order([["name": "new", "text": "Something new"]]) == [.deny, .allow, .allowAlways])
     }
 }
 
@@ -358,7 +381,7 @@ struct ChoiceAnswersTests {
         defer { try? FileManager.default.removeItem(at: file) }
         line.holds = true
         let first = Task { await ChoiceAnswers(file: file).answer(.decision("d0"), to: choice, on: studio, send: line.send) }
-        try #require(await Hosted.settle { line.held != nil })
+        try #require(await eventually { line.held != nil })
         #expect(await ChoiceAnswers(file: file).answer(.decision("d0"), to: choice, on: studio, send: line.send) == .unsure)
         #expect(line.sent.count == 1)
         line.held?.resume(returning: .init(value: .success(["result": "sent"])))
@@ -371,7 +394,7 @@ struct ChoiceAnswersTests {
         defer { try? FileManager.default.removeItem(at: file) }
         line.holds = true
         let first = Task { await answers.answer(.decision("d1"), to: choice, on: studio, send: line.send) }
-        try #require(await Hosted.settle { line.held != nil })
+        try #require(await eventually { line.held != nil })
         #expect(await answers.answer(.decision("d0"), to: choice, on: studio, send: line.send) == .unsure)
         line.held?.resume(returning: .init(value: .success(["result": "sent"])))
         #expect(await first.value == .sent && line.sent.count == 1)

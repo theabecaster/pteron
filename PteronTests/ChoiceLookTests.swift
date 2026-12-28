@@ -29,7 +29,7 @@ struct ChoiceLookTests {
         var late: [ChoiceEnd] = []
 
         func look(_ query: ChoiceQuery = .pane(session: "s1", block: "b1")) -> ChoiceLook {
-            let look = ChoiceLook(query: query, agent: "Codex", detail: "api on desk", computer: "desk", parts: .init(
+            let look = ChoiceLook(query: query, agent: "Codex", tab: "api", computer: "desk", parts: .init(
                 isAllowed: { self.allowed }, offer: { self.offer },
                 allow: { offer, _ in
                     self.asked.append(offer)
@@ -172,7 +172,7 @@ struct ChoiceLookTests {
         let w = World(), look = try await w.asking()
         w.holds = true
         look.answer(Self.allow)
-        try #require(await Hosted.settle { w.held != nil })
+        try #require(await eventually { w.held != nil })
         look.close()
         w.held?.resume()
         await look.work?.value
@@ -184,7 +184,7 @@ struct ChoiceLookTests {
         let w = World(), look = try await w.asking()
         w.holds = true
         look.answer(Self.allow)
-        try #require(await Hosted.settle { w.held != nil })
+        try #require(await eventually { w.held != nil })
         look.stop()
         w.held?.resume()
         await look.work?.value
@@ -276,7 +276,7 @@ struct ChoiceLookTests {
     /// All the way against a Beacon that checks the proofs itself.
     @Test func theBeaconThatWasGivenTheCodeTakesThisPhonesAnswers() async throws {
         let studio = UUID(), w = world(studio), beacon = w.helpers[studio], push = await signedUp(w), code = SetupCode.make()
-        await w.eventually { push.agentAccess(studio) != nil }
+        await eventually { push.agentAccess(studio) != nil }
         #expect(push.agentAccess(studio) == AgentAccess(readable: ["codex"], choosable: ["codex"], hooks: ["claude-code": false]))
         beacon.requests = [AgentChoiceTests.permission()]
         let pane = ChoiceQuery.pane(session: "s1", block: "b1")
@@ -371,7 +371,7 @@ struct ChoiceLookTests {
         let wanted = ["Delete ~/Documents/old and everything in it", "Warning: Deletes outside pteron", "Command", "In", "Claude says, Remove old files",
                       "Allow Once", "Deny"]
         var labels: [String] = []
-        _ = await Hosted.settle {
+        _ = await eventually {
             labels = Hosted.accessibilityElements(in: window).compactMap(\.accessibilityLabel).filter(wanted.contains)
             return Set(labels) == Set(wanted)
         }
@@ -437,14 +437,14 @@ struct ChoiceLookTests {
         route.ask = "ffffffffffffffff"
         #expect(await model.open(route, timeout: 1))
         #expect(first.query == .ask(AgentChoiceTests.id))
-        #expect(await Hosted.settle { model.front.choices.shown?.query == .ask("ffffffffffffffff") })
+        #expect(await eventually { model.front.choices.shown?.query == .ask("ffffffffffffffff") })
         #expect(first.phase == .closed)
         let second = try #require(model.front.choices.shown)
         try? await Task.sleep(for: .milliseconds(800))
 
         model.front.choices.locked()
         #expect(second.phase == .closed)
-        #expect(await Hosted.settle { window.rootViewController?.presentedViewController == nil })
+        #expect(await eventually { window.rootViewController?.presentedViewController == nil })
     }
 
     @MainActor @Observable final class There { var yes = true }
@@ -452,7 +452,7 @@ struct ChoiceLookTests {
     @Test func theSheetGoesWithItsComputer() async throws {
         let w = World(), look = try await w.asking()
         let there = There()
-        let parts = ChoiceLook(query: look.query, agent: "", detail: "", computer: "", parts: .init(
+        let parts = ChoiceLook(query: look.query, agent: "", tab: "", computer: "", parts: .init(
             isAllowed: { true }, offer: { .all }, allow: { _, _ in .failed }, read: { _ in .choice(look.choice!) }, answer: { _, _, _ in .sent },
             isThere: { there.yes }))
         parts.start()
@@ -463,7 +463,7 @@ struct ChoiceLookTests {
         defer { window.isHidden = true }
         #expect(closed == 0)
         there.yes = false
-        #expect(await Hosted.settle { closed == 1 } && parts.phase == .closed)
+        #expect(await eventually { closed == 1 } && parts.phase == .closed)
     }
 
     // MARK: Pictures
@@ -482,7 +482,7 @@ struct ChoiceLookTests {
         ]
         for (name, size, category, dark) in shapes {
             server.prefs.systemScheme = dark ? .dark : .light
-            let look = ChoiceLook(query: .pane(session: "s", block: "b"), agent: "Claude", detail: "api on studio", computer: "studio",
+            let look = ChoiceLook(query: .pane(session: "s", block: "b"), agent: "Claude", tab: "api", computer: "studio",
                                   parts: ChoiceDemo.parts(state))
             look.cameUp()
             look.start()

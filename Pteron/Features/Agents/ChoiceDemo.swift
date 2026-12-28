@@ -24,7 +24,7 @@ struct ChoiceAtLaunch: ViewModifier {
 
 enum ChoiceDemo {
     /// Every state there is a picture of.
-    static let states = ["short", "danger", "edit", "always", "long", "question", "partly", "ask", "allowed", "note", "unread", "unsent",
+    static let states = ["short", "danger", "edit", "everywhere", "always", "long", "question", "partly", "ask", "allowed", "note", "unread", "unsent",
                          "ended", "unsure", "pane"]
 
     @MainActor
@@ -80,7 +80,10 @@ enum ChoiceDemo {
                              findings: [("deletes_outside", "Deletes outside pteron")]),
         "edit": permission("Change src/login.ts: 1 line out, 2 lines in",
                            [("file", "/Users/me/pteron/src/login.ts"), ("change", "- const user = await find(name)"),
-                            ("change", "+ const user = await find(name.trim())\n+ if (!user) return unknown(name)"), ("input", "replace_all: false")]),
+                            ("change", "+ const user = await find(name.trim())\n+ if (!user) return unknown(name)")]),
+        "everywhere": permission("Change src/login.ts: 1 line out, 1 line in, everywhere they are",
+                                 [("file", "/Users/me/pteron/src/login.ts"), ("change", "- find(name)"), ("change", "+ find(name.trim())"),
+                                  ("input", "replace_all: true")]),
         "always": permission("Run a command",
                              [("command", "terraform plan -out tf.plan"), ("folder", "/Users/me/pteron"), ("reason", "Preview the infrastructure changes")],
                              always: "Always Allow Commands That Start with `terraform plan`"),
