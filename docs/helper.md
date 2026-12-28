@@ -391,8 +391,10 @@ can be named for a word in it, such as `sudo`.
 - Claude Code, and Qwen Code on Linux, need an entry in their settings, which Beacon adds only when that is
   allowed too: a `PermissionRequest` hook that runs `rex-duo-helper agent-event`, in
   `~/.claude/settings.json` or `~/.qwen/settings.json`. Nothing else in the file is changed, and it is as it was once
-  no phone is allowed any more or Beacon is removed. While nobody can be looking at the pane, Qwen Code shows its
-  question up to 50 seconds later than without it. Its own questions are answered in the pane only.
+  no phone is allowed any more or Beacon is removed.
+- Qwen Code can be answered only from a notification that shows the whole request, with Deny and Allow Once. While
+  nobody can be looking at the pane, it then shows its question up to 50 seconds later than without the entry. Longer
+  or risky commands, changes of files and its own questions are answered in the pane, where they show at once.
 
 Beacon keeps the texts in memory while the request is open, and logs none of them. How it works:
 `Relay/README.md`, step 13.

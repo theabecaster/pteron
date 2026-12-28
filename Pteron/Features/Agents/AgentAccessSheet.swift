@@ -23,7 +23,7 @@ enum AccessCopy {
                 AttributedString("\(Brand.appName) can show the permissions and questions your agents wait with on ") + name
                     + AttributedString(", and give them your answer. It can also show an agent's last answer as text. \(Brand.beaconName) on that computer sends them to this \(DeviceWord.current) and keeps none of them."),
                 AttributedString("A short request is shown whole in its notification, with the command and a line that says what it does. It then passes through \(Brand.appName)'s notification service and Apple, as every notification does. With Require Face ID on, notifications leave it out."),
-                AttributedString("For Claude Code and Qwen Code, Beacon adds one entry to their settings on \(computer), and takes it out when you stop allowing this or remove Beacon."),
+                AttributedString("For Claude Code and Qwen Code, Beacon adds one entry to their settings on \(computer), and takes it out when you stop allowing this or remove Beacon. Qwen Code's requests can be answered only from their notifications, and only when those show them whole."),
             ]
         }
     }

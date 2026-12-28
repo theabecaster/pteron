@@ -2070,11 +2070,12 @@ What a phone may do is read again when it answers, and right before each request
 |---|---|---|---|
 | Codex | `codex` | from Codex's own background service (`agents/codex.rs`), with `choices` alone | macOS, Linux |
 | Claude Code | `claude-code`, `claude` | a hook, with `hooks` | all |
-| Qwen Code | `qwen-code` | a hook, with `hooks`; permissions only | Linux |
+| Qwen Code | `qwen-code` | a hook, with `hooks`; only from a notification that shows the permission whole, and no changes of files | Linux |
 
 `helper_status` carries `agents` for the caller's phone: `allowed` (the names it was allowed),
-`answers` (step 12), `choices` (the `app` names whose requests this phone can answer now) and `hooks`, an
-object with the agents here that need a hook (`claude-code`, `qwen-code`) and whether it is there.
+`answers` (step 12), `choices` (the `app` names whose requests the app on this phone can answer now) and `hooks`,
+an object with the agents here that need a hook for that (`claude-code`) and whether it is there. Qwen Code is in
+neither, since the app can't answer it, only a notification can.
 `allow_agents`, `revoke_agents` and `unregister_push` may answer with `hooks_left`, an object with a
 sentence for each agent whose settings could not be changed; everything else was done.
 
@@ -2160,6 +2161,10 @@ gets `AGENT_PICK` with the usual neutral ones. Before the app answers from a not
 request by its id and compares `notice` with the text it shows. Neither carries `record`, `fp` or `at`. A gateway that doesn't
 know them answers 400, and the push goes once more as today's.
 
+`opens` is `pane` in the push of a request that only the notification's buttons can answer (Qwen Code, below): a
+tap opens its pane, where the dialog is by then. Such a push goes out as `AGENT_CHOICE` or not at all, also when a
+phone wants no names and words or the gateway doesn't know it.
+
 **Codex.** Codex keeps its threads in one service of the user's
 (`~/.codex/app-server-control/app-server-control.sock`). When the pane's status says `blocked`, Beacon
 joins the thread that Rex's resume record names for the pane's process, if it is loaded, and is sent what
@@ -2207,10 +2212,12 @@ Qwen Code shows nothing until its hook ended. So Beacon holds it only when nobod
 phone was told: no Rex app is connected but a phone's that isn't in front or, on this computer, one at a
 desk that is known to be empty, no other client is attached to the session, and nobody at another desk
 holds the push. It looks again every 2 seconds, and lets go after 50 at most; then the dialog comes, and with it
-the usual push in the place of the first. In its `auto` mode, where a hook's yes doesn't count, and
+the usual push in the place of the first. The app in front lets go of it too, so the app can never answer, only
+Deny and Allow Once on the notification can. What has no `notice` (a risky or long command) and every change of a
+file is therefore not held at all: the dialog comes at once, with the usual push. In its `auto` mode, where a hook's yes doesn't count, and
 for its questions, it is never held.
 
-Tried with Codex 0.180.0, Claude Code 2.1.358 and Qwen Code 0.32.0 on Linux with Rex 1.0.1. In those
+Tried with Codex 0.180.0, Claude Code 2.1.358 and Qwen Code 0.33.1 on Linux with Rex 1.0.1. In those
 Claude Code's note named the hook's session in a new session, after `/clear` and after `--resume`. Not tried with real
 agents on macOS and Windows.
 

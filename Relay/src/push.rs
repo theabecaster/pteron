@@ -55,7 +55,8 @@ pub struct Ask {
     pub whole: Option<String>,
     /// What a `PICK` says of a permission: its kind, and nothing of the request itself.
     pub kind: Option<&'static str>,
-    /// The push is no use without it: a gateway that doesn't know it gets no plainer one.
+    /// Only this push's own buttons can answer it, since the pane shows nothing meanwhile and gets its
+    /// dialog once the app is in front: a tap opens the pane, and without the buttons nothing is sent.
     pub needed: bool,
 }
 
@@ -234,6 +235,9 @@ impl PushMessage {
         }
         if let Some(ask) = &self.ask {
             p["ask"] = json!(ask.id);
+            if ask.needed {
+                p["opens"] = json!("pane");
+            }
         } else if let Some(w) = &self.wait {
             // Left out for a record without a name: a gateway takes no empty one.
             if !w.record.is_empty() {

@@ -583,15 +583,17 @@ async fn a_push_loses_its_buttons_when_its_request_is_not_alone_any_more() {
     let went = async || {
         let from = sent(&seen);
         assert!(matches!(d.r.hand_over(&m, &device).await, SendResult::Sent(_)));
-        assert!(d.r.tell_of(s, &place("block:1"), &id, "qwen-code").await);
-        let all: Vec<String> = bodies(&seen)[from..].iter().map(|b| b["payload"]["aps"]["category"].as_str().unwrap().to_string()).collect();
-        all
+        let told = d.r.tell_of(s, &place("block:1"), &id, "qwen-code").await;
+        let all: Vec<(String, bool)> = bodies(&seen)[from..].iter().map(|b| (b["payload"]["aps"]["category"].as_str().unwrap().to_string(), b["payload"]["opens"] == "pane")).collect();
+        (told, all)
     };
-    assert_eq!(went().await, ["AGENT_CHOICE", "AGENT_CHOICE"]);
+    // The second is one that only its buttons can answer: it goes with them or not at all.
+    let both = || (true, vec![("AGENT_CHOICE".to_string(), false), ("AGENT_CHOICE".to_string(), true)]);
+    assert_eq!(went().await, both());
     let other = add("block:1");
-    assert_eq!(went().await, ["AGENT_PICK", "AGENT_PICK"]);
+    assert_eq!(went().await, (false, vec![("AGENT_PICK".to_string(), false)]));
     choices.ended(&other);
-    assert_eq!(went().await, ["AGENT_CHOICE", "AGENT_CHOICE"]);
+    assert_eq!(went().await, both());
     d.end().await;
 }
 
@@ -1022,9 +1024,21 @@ async fn qwen_codes_hook_waits_only_while_nobody_can_look() {
     unknown["tool_input"] = json!({"command": ["ls"]});
     let mut io = d.hook("qwen-code", &unknown).await;
     assert_eq!((said(&mut io).await, sent(&seen)), (None, 0), "a phone could only deny what isn't whole");
+    // What a notification can't answer is let go at once, and noted nowhere.
+    let edit = json!({"file_path": "/app/a", "old_string": "a", "new_string": "b"});
+    for (tool, asks) in [("run_shell_command", json!({"command": "rm -rf ../x"})), ("run_shell_command", json!({"command": format!("echo {}", "a".repeat(300))})), ("edit", edit)] {
+        let mut other = input.clone();
+        (other["tool_name"], other["tool_input"]) = (json!(tool), asks);
+        let mut io = d.hook("qwen-code", &other).await;
+        assert_eq!((said(&mut io).await, sent(&seen), d.open()), (None, 0, 0), "{other}");
+    }
+    let device = d.r.store().get("a1b2c3d4").unwrap().clone();
+    let status = d.r.agents_status(&d.r.servers[0], &device).await;
+    assert!(status["answers"].as_array().unwrap().contains(&json!("qwen-code")));
+    assert!(!status["choices"].as_array().unwrap().contains(&json!("qwen-code")) && status["hooks"].get("qwen-code").is_none(), "{status}");
     let mut io = d.hook("qwen-code", &input).await;
     assert!(until(|| sent(&seen) == 1).await);
-    assert_eq!(bodies(&seen)[0]["payload"]["aps"]["category"], "AGENT_CHOICE");
+    assert_eq!((&bodies(&seen)[0]["payload"]["aps"]["category"], &bodies(&seen)[0]["payload"]["opens"]), (&json!("AGENT_CHOICE"), &json!("pane")));
     let found = d.choices().await;
     let (result, output) = tokio::join!(d.chooses(found[0]["id"].as_str().unwrap(), 'a', r#"{"decision":"d1"}"#), async {
         let answer = said(&mut io).await.unwrap();

@@ -160,8 +160,8 @@ pub struct Gets {
 pub type AtLast<'a> = &'a (dyn Fn() -> Option<Gets> + Sync);
 
 impl Gets {
-    /// The push as the phone is to get it. None: it is about a request that the phone may no longer
-    /// answer, and no use without it.
+    /// The push as the phone is to get it. None: it is no use without its buttons (`Ask::needed`), and
+    /// this phone can't have them.
     fn of(self, m: &PushMessage) -> Option<PushMessage> {
         let mut m = if self.private { m.private() } else { m.clone() };
         if !self.answers && m.ask.take().is_some_and(|ask| ask.needed) {
@@ -170,12 +170,13 @@ impl Gets {
         if let Some(ask) = m.ask.as_mut().filter(|_| !self.alone) {
             ask.whole = None;
         }
-        Some(m)
+        let is_bare = m.ask.as_ref().is_some_and(|ask| ask.needed) && m.payload()["aps"]["category"] != crate::push::CHOICE;
+        (!is_bare).then_some(m)
     }
 }
 
 /// Why a push about a request was not sent.
-const NOT_ASKED: &str = "the request is over, or it may not answer any more";
+const NOT_ASKED: &str = "the request is over, or it can't be answered from there";
 
 pub enum Sender {
     Gateway,
@@ -738,6 +739,13 @@ mod tests {
             assert!(bodies.len() == 1 && !bodies[0].contains("secret-command") && !bodies[0].contains("\"ask\"") && bodies[0].contains("AGENT_BLOCKED"), "{bodies:?}");
             assert_eq!(sent(true, &gets(private, false)).await, (SendResult::Failed(NOT_ASKED.into()), vec![]));
         }
+        // One that only its buttons can answer goes with them or not at all, and says that a tap opens the pane.
+        assert!(bodies[0].contains("\"opens\":\"pane\""));
+        for gets in [Gets { private: true, answers: true, alone: true }, Gets { private: false, answers: true, alone: false }] {
+            assert_eq!(sent(true, &|| Some(gets)).await, (SendResult::Failed(NOT_ASKED.into()), vec![]));
+            let (_, bodies) = sent(false, &|| Some(gets)).await;
+            assert!(bodies.len() == 1 && bodies[0].contains("AGENT_PICK") && !bodies[0].contains("\"opens\""), "{bodies:?}");
+        }
     }
 
     /// Whatever a request or its agent says stays out of a private notification, wherever it stands.
@@ -751,7 +759,7 @@ mod tests {
                 subtitle: Some("Secret04".into()),
                 body: "Secret05".into(),
                 wait: Some(Wait { record: "Secret06".into(), fp: "Secret07".into(), at: Some("Secret08".into()) }),
-                ask: Some(Ask { id: "00112233445566ff".into(), whole, kind: Some("Secret09"), needed: true }),
+                ask: Some(Ask { id: "00112233445566ff".into(), whole, kind: Some("Secret09"), needed: false }),
                 ..question()
             };
             assert_eq!(Sender::Gateway.send(&m, &Device { push_version: 4, ..phone(&base) }, &|| Some(Gets { private: true, answers: true, alone: true })).await, SendResult::Sent(None));

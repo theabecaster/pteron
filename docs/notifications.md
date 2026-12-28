@@ -708,7 +708,8 @@ Rex wrote it), so an action can answer it and no other. From Beacon 0.11.0 a fin
 with the category `AGENT_DONE_ACT`, but only for an app that registers with `push_version` 3. A question
 whose request can be answered carries `ask`, the request's id, in their place, with the category
 `AGENT_CHOICE` (the whole permission, which can be allowed there) or `AGENT_PICK` (fixed words or the
-question), for an app with `push_version` 4 (Relay/README.md, step 13). The gateway sets the APNs topic, the
+question), for an app with `push_version` 4 (Relay/README.md, step 13). With `opens` = `pane` beside it only the
+notification's buttons can answer, and a tap opens the pane. The gateway sets the APNs topic, the
 bundle id `dev.abrahamgonzalez.rexduo`. The full payload is in Relay/README.md, step 7.
 
 ## The app's side
@@ -883,7 +884,7 @@ cold-launched the app; the route waits there until the app attaches its model.
 `PushRoute(userInfo:)` reads `server`, `session_id`, `window_id`, `block_id`. `AppModel.open(_:)`
 finds the server by host (as entered, or the Tailscale name it reports), waits up to 30 s for the
 session to load, focuses the pane and sets `openRequest`; `RootView` closes any sheet and shows that
-tab. With `ask` in the payload, the sheet for that request opens over the pane, after the lock
+tab. With `ask` and no `opens` in the payload, the sheet for that request opens over the pane, after the lock
 ([agent-choices.md](agent-choices.md)). `AGENT_BLOCKED`, `AGENT_DONE`, `NOTICE`, `AGENT_REPLY_KEPT`, `AGENT_PICK` and
 `QUESTION` are registered without actions; iOS groups by the payload's `thread-id`.
 

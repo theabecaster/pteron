@@ -438,7 +438,7 @@ final class NotificationActions {
         guard !hidesText() else {
             return Replacement(identifier: identifier, title: Brand.appName, subtitle: "", body: NotificationCopy.actionLocked,
                                thread: response.thread,
-                               info: response.info.filter { ["server", "session_id", "window_id", "block_id", "ask"].contains($0.key) }, category: category)
+                               info: response.info.filter { ["server", "session_id", "window_id", "block_id", "ask", "opens"].contains($0.key) }, category: category)
         }
         return Replacement(identifier: identifier, title: response.title, subtitle: response.subtitle,
                            body: words, thread: response.thread, info: response.info, category: category)

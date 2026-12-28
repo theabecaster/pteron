@@ -176,6 +176,19 @@ struct ChoiceNotificationTests {
         #expect(Set(back.map { Array($0.info.keys) } ?? []).isSubset(of: ["server", "session_id", "window_id", "block_id", "ask"]))
     }
 
+    /// What comes back of one that only its buttons can answer still opens the pane, also with the words left out.
+    @Test func aRequestOfTheNotificationAloneNeverOpensTheSheet() async throws {
+        for locked in [false, true] {
+            let w = World(locked: locked)
+            w.end = .unreached
+            await w.rig.handle(Self.response(info: Self.info.merging(["opens": "pane"]) { $1 }))
+            #expect(w.left == (locked ? 0 : 1))
+            let back = try #require(w.rig.seen.replaced.first)
+            let route = try #require(PushRoute(userInfo: back.info))
+            #expect(route.ask == nil && route.blockID == "block:1a", "\(locked)")
+        }
+    }
+
     // MARK: The words that were shown
 
     /// The gateway carries the words, and the signature doesn't cover them. Only Beacon's own text, whole and

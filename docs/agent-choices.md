@@ -28,6 +28,19 @@ the older request. What Beacon couldn't change in an agent's settings is said on
 
 Settings → Notifications → the computer's menu → **Agent Access…** takes all of it back.
 
+## What can be answered where
+
+| Agent | In the sheet | From a notification |
+|---|---|---|
+| Codex, Claude Code | permissions and questions | a permission that the notification shows whole |
+| Qwen Code | nothing | a command that the notification shows whole; no change of a file |
+| Pi | nothing: it asks for no permission | nothing |
+
+Qwen Code shows nothing in its pane while Beacon holds its request, so Beacon lets go once the app is in front. A sheet
+could then only fail. So Beacon holds only what its notification can answer, and says with `opens` = `pane` in the push that
+Show and a tap open the pane, where Qwen Code's own dialog comes up. `helper_status` doesn't name Qwen Code among
+the agents the app can answer, so no menu has **Answer** for it. The app has no rule of its own for its name.
+
 ## Reading a request
 
 `AgentChoice` (`State/AgentChoice.swift`) takes what Beacon sends strictly.
@@ -99,6 +112,7 @@ An app that registers with `push_version` 4 gets three more categories.
 - `AGENT_CHOICE`: the notification shows the request whole. It has **Show**, **Deny** and **Allow Once**, the last two
   only on the unlocked phone. Show is first and does what a tap does ([notifications.md](notifications.md),
   Answering from a notification).
+  With `opens` in the payload they open the pane and not the sheet.
 - `AGENT_PICK`: any other open request. No buttons; a tap opens the sheet.
 - `QUESTION`: the question of one of Rex's own actions. No buttons; a tap opens the pane.
 

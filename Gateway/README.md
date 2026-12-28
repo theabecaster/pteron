@@ -139,6 +139,7 @@ field is a string, and a field that is not in this table is refused with `400`:
 | `fp` | optional: the fingerprint of that report | exactly 16 lowercase hex characters |
 | `at` | optional: the time of that report (`updated_at`), as Rex wrote it | an RFC 3339 time with `T`, up to 9 fraction digits, and `Z` or an offset, so at most 35 characters |
 | `ask` | with `AGENT_CHOICE`, `AGENT_PICK` and `QUESTION` only, which need it: the helper's id of the open request | exactly 16 lowercase hex characters |
+| `opens` | optional, with `AGENT_CHOICE` only: a tap opens the pane, since only the notification's buttons can answer this request | `pane` |
 
 `record` and `fp` come with the category `AGENT_BLOCKED_ACT`, on which the app offers Enter and
 Interrupt (docs/notifications.md, Answering from a notification). The gateway only checks

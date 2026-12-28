@@ -152,6 +152,7 @@ type Rule = number | readonly string[] | RegExp;
  * text and reads no time from it, so only its form is checked here. A helper may leave it out.
  * `ask` is the id a helper made up for one open request, and says nothing about it: the app asks
  * that helper for the request by it. A push of a category in `ASKING` has it, and no other has.
+ * `opens` says that a tap opens the pane and not the request: only the buttons can answer it.
  */
 const PAYLOAD_FIELDS: Record<string, Rule> = {
   server: 512,
@@ -164,6 +165,7 @@ const PAYLOAD_FIELDS: Record<string, Rule> = {
   // At most 35 characters: nanoseconds and an offset (Rex on Windows writes an offset, not `Z`).
   at: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/,
   ask: /^[0-9a-f]{16}$/,
+  opens: ["pane"],
 };
 /**
  * The categories of an open request: an agent's that the notification shows whole, so it can be
@@ -209,6 +211,7 @@ function fieldsProblem(object: Record<string, unknown>, rules: Record<string, Ru
 
 /** Checks that a push names its open request when its category is about one, and only then. */
 function askProblem(payload: Record<string, unknown>, aps: Record<string, unknown>): string | null {
+  if (payload.opens !== undefined && aps.category !== "AGENT_CHOICE") return "payload.opens does not go with this payload.aps.category.";
   const asking = typeof aps.category === "string" && ASKING.includes(aps.category);
   if (asking === (payload.ask !== undefined)) return null;
   return asking ? "payload.ask is needed for this payload.aps.category." : "payload.ask does not go with this payload.aps.category.";

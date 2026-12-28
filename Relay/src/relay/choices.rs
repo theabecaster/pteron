@@ -5,7 +5,9 @@
 //! Claude Code shows its own dialog while the hook waits, so the hook changes nothing at the
 //! computer, and waits for as long as the request is open. Qwen Code shows nothing until its hook
 //! ends. There it waits for a short time only, and only when nobody can be looking at the pane and
-//! a phone was told; whatever isn't known counts as somebody looking.
+//! a phone was told; whatever isn't known counts as somebody looking. The app in front counts too, so
+//! only the buttons of a notification that shows the request whole can answer it. Every other request
+//! of it, and every change of a file, is let go at once.
 
 use super::*;
 use crate::agents::asks::{asked, Asked};
@@ -204,10 +206,12 @@ impl Relay {
 
     // MARK: The hooks
 
-    /// `helper_status.agents` for the caller's phone.
+    /// `helper_status.agents` for the caller's phone. `choices` and `hooks` name the agents that the app
+    /// itself can answer, which Qwen Code isn't: only a notification can.
     pub(super) async fn agents_status(&self, s: &Server, d: &Device) -> Value {
         let allowed = d.grant.as_ref().map_or(&[][..], |g| &g.allows);
-        let found = self.with_hooks(|h, _| h.found()).await.unwrap_or_default();
+        let mut found = self.with_hooks(|h, _| h.found()).await.unwrap_or_default();
+        found.retain(|(a, _)| *a != Agent::Qwen);
         let there: Vec<Agent> = found.iter().filter(|(_, there)| *there && d.allows(grants::HOOKS)).map(|(a, _)| *a).collect();
         let hooks: serde_json::Map<String, Value> = found.iter().map(|(a, there)| (hooks::name(*a).to_string(), json!(there))).collect();
         let revision = s.conn.revision();
@@ -346,6 +350,11 @@ impl Relay {
         let (Request { agent, block, input }, visit) = Visit::hear(io).await?;
         let agent = hooks::named(&agent)?;
         let mut asked = asked(agent, hooks::name(agent), &input, &self.home())?;
+        let is_change = || asked.choice.details.iter().any(|(name, _)| *name == "change");
+        if agent == Agent::Qwen && (is_change() || asked.choice.notice(&self.home()).is_none()) {
+            debug!("an agent's hook ends: no notification can answer it");
+            return None;
+        }
         let until = began + hooks::patience(agent);
         let (s, place, record) = tokio::time::timeout_at(until.min(Instant::now() + LOOK), self.whose_hook(agent, &block, pid, &asked.session)).await.ok()??;
         asked.choice.agent = record.name.clone();
@@ -473,17 +482,17 @@ impl Relay {
     }
 
     /// Tells the phones that may answer of a request that the pane doesn't show. True: one was
-    /// told. A gateway that knows no such push, or a person at a desk elsewhere, means that none was.
+    /// told. A gateway that knows no such push, a person at a desk elsewhere, or a phone that wants no
+    /// words in its notifications means that none was.
     pub(super) async fn tell_of(self: &Arc<Self>, s: &Server, place: &Place, id: &str, name: &str) -> bool {
-        let Some(choice) = self.agents.choices.choice(id).filter(|c| c.whole) else { return false };
+        let Some(whole) = self.agents.choices.choice(id).and_then(|c| c.notice(&self.home())) else { return false };
         let block = BlockRef { server: s.st.lock().unwrap().name.clone(), session_id: place.session.clone(), block_id: place.block.clone() };
         let mut intent = PushIntent::new(PushCategory::Blocked, block);
         (intent.state, intent.record_id, intent.agent) = (Some("blocked".into()), Some(place.record.clone()), Some(name.into()));
-        intent.blocked_kind = Some(if choice.questions.is_empty() { "permission" } else { "question" }.into());
-        intent.text = choice.questions.first().map(|q| q.text.clone());
+        intent.blocked_kind = Some("permission".into());
         let mut m = PushMessage::compose(&intent, &context(s, &intent.block).await).stacked();
         m.wait = None;
-        m.ask = Some(Ask { id: id.into(), whole: choice.notice(&self.home()), kind: choice.kind(), needed: true });
+        m.ask = Some(Ask { id: id.into(), whole: Some(whole), kind: None, needed: true });
         let on_server = app_clients(s).await.unwrap_or_default();
         let devices: Vec<Device> = self.store().devices.iter().filter(|d| self.may_be_asked(d, true)).cloned().collect();
         let mut told = false;

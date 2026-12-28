@@ -151,6 +151,7 @@ describe("the payload the helper sends", () => {
     ["a finished agent with the report it is about", DONE_ACT],
     ["a finished agent whose record has no id", { ...DONE_ACT, payload: { ...DONE_ACT.payload, record: undefined } }],
     ["a request that can be allowed in the notification", asking("AGENT_CHOICE")],
+    ["a request that only the notification can answer", { ...asking("AGENT_CHOICE"), payload: { ...asking("AGENT_CHOICE").payload, opens: "pane" } }],
     ["a request that is answered in the app", asking("AGENT_PICK")],
     ["the question of an action in Rex", asking("QUESTION")],
     ["a notice", NOTICE],
@@ -337,6 +338,9 @@ describe("anything else in a payload", () => {
     ["a request's id in capitals", { ...asking("AGENT_CHOICE").payload, ask: "0F1E2D3C4B5A6978" }],
     ["a request's id that is a number", { ...asking("AGENT_CHOICE").payload, ask: 1234567890123456 }],
     ["a request's id with a line break after it", { ...asking("AGENT_CHOICE").payload, ask: "0f1e2d3c4b5a6978\n" }],
+    ["a request that opens something else", { ...asking("AGENT_CHOICE").payload, opens: "sheet" }],
+    ["a request without buttons that opens the pane", { ...asking("AGENT_PICK").payload, opens: "pane" }],
+    ["a blocked agent that opens the pane", { ...payload, opens: "pane" }],
     ["a request's choices", { ...asking("AGENT_CHOICE").payload, options: "allow,deny" }],
     ["a key beside the record and the fingerprint", { ...payload, record: "claude", fp: "c3a1f0e29b7d4658", action: "enter" }],
 

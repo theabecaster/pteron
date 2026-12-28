@@ -278,7 +278,7 @@ struct ChoiceLookTests {
         #expect(all == [
             "\(Brand.appName) can show the permissions and questions your agents wait with on studio, and give them your answer. It can also show an agent's last answer as text. \(Brand.beaconName) on that computer sends them to this \(device) and keeps none of them.",
             "A short request is shown whole in its notification, with the command and a line that says what it does. It then passes through \(Brand.appName)'s notification service and Apple, as every notification does. With Require Face ID on, notifications leave it out.",
-            "For Claude Code and Qwen Code, Beacon adds one entry to their settings on studio, and takes it out when you stop allowing this or remove Beacon.",
+            "For Claude Code and Qwen Code, Beacon adds one entry to their settings on studio, and takes it out when you stop allowing this or remove Beacon. Qwen Code's requests can be answered only from their notifications, and only when those show them whole.",
         ])
         #expect(AgentAccess.Offer.all.names == ["answers", "choices", "hooks"])
         // A Beacon that knows last answers only is asked for those, in the words there were.
@@ -291,6 +291,8 @@ struct ChoiceLookTests {
     @Test func answerIsOfferedWhereItCanWork() throws {
         let access = AgentAccess(readable: [], choosable: ["codex"], hooks: ["claude-code": false])
         #expect(access.offers("codex") && access.offers("claude-code") && access.offers("claude") && !access.offers("aider"))
+        // Beacon names no agent here that only a notification can answer.
+        #expect(!access.offers("qwen-code"))
         var allowed = access
         allowed.allowed = ["answers", "choices", "hooks"]
         // Its entry isn't there, and another Allow wouldn't bring it.
@@ -469,6 +471,13 @@ struct ChoiceLookTests {
         let info: [String: String] = ["server": server.config.url, "session_id": "s1", "window_id": "w1", "block_id": "b1"]
         var route = try #require(PushRoute(userInfo: info.merging(["ask": AgentChoiceTests.id]) { $1 }))
         #expect(route.ask == AgentChoiceTests.id && PushRoute(userInfo: info.merging(["ask": "../x"]) { $1 })?.ask == nil)
+        // One that only its notification's buttons can answer: Show and a tap open the pane alone.
+        let pane = try #require(PushRoute(userInfo: info.merging(["ask": AgentChoiceTests.id, "opens": "pane"]) { $1 }))
+        #expect(pane.ask == nil)
+        #expect(await model.open(pane, timeout: 1))
+        #expect(model.front.takeOpenRequest() != nil)
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(model.front.choices.shown == nil)
         #expect(await model.open(route, timeout: 1))
         // As a root does.
         #expect(model.front.takeOpenRequest() != nil)

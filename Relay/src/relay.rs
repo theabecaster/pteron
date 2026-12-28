@@ -4511,7 +4511,7 @@ mod tests {
         text.len() == 16 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     }
 
-    const PAYLOAD_FIELDS: [(&str, Rule); 8] = [
+    const PAYLOAD_FIELDS: [(&str, Rule); 9] = [
         ("server", Rule::Max(512)),
         ("session_id", Rule::Max(256)),
         ("window_id", Rule::Max(256)),
@@ -4520,6 +4520,7 @@ mod tests {
         ("fp", Rule::Form(fp_form)),
         ("at", Rule::Form(crate::policy::is_report_time)),
         ("ask", Rule::Form(fp_form)),
+        ("opens", Rule::OneOf(&["pane"])),
     ];
     const APS_FIELDS: [(&str, Rule); 4] = [
         ("sound", Rule::OneOf(&["default"])),
@@ -4569,6 +4570,9 @@ mod tests {
         if asks != payload.get("ask").is_some() {
             return Some("ask and its categories go together".into());
         }
+        if payload.get("opens").is_some() && aps.str("category") != Some(crate::push::CHOICE) {
+            return Some("opens goes with a request that has buttons".into());
+        }
         if body.get("push_type").is_some_and(|t| t != "alert") {
             return Some("push_type must be alert".into());
         }
@@ -4617,6 +4621,7 @@ mod tests {
         assert_eq!(with(&["at"], json!("2026-12-26T10:00:00Z")), None);
         assert!(with(&["at"], json!("now")).is_some());
         assert!(with(&["ask"], json!("d110a7daf17e741b")).is_some() && with(&["aps", "category"], json!("AGENT_CHOICE")).is_some());
+        assert!(with(&["opens"], json!("pane")).is_some());
         for record in [json!(""), json!("r".repeat(129)), json!("cla\nude"), json!(7)] {
             assert!(with(&["record"], record.clone()).is_some(), "{record}");
         }
