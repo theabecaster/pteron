@@ -1,0 +1,238 @@
+import Foundation
+import NIOCore
+import NIOSSH
+import NIOTransportServices
+
+/// One TCP and SSH connection to a computer. Every socket to that computer is a channel of it, and
+/// ends with it. It connects once: another attempt is another link.
+///
+/// First the computer shows its host key. Only when that is the trusted one is anything sent that
+/// is worth something, and then the one credential, once.
+final class SSHLink: @unchecked Sendable {
+    // `@unchecked`: the `var`s below are read and written on `loop` only.
+
+    /// 32 KiB is the smallest packet SSH allows and the size OpenSSH sends. Eight of them, 256 KiB,
+    /// is what a computer may send on a channel before this side has read it: enough for full
+    /// speed on an ordinary connection, and little enough that a pane's flood holds up a key's
+    /// answer only for as long as that takes to arrive.
+    private static let packet = 32_768
+    private static let windowPackets = 8
+
+    let loop: any EventLoop
+    private let place: SSHPlace
+    private let credential: SSHCredential?
+    private let pins: any HostPins
+
+    private enum Phase {
+        case idle, opening, open(any Channel), ended(any Error)
+    }
+
+    private var phase = Phase.idle
+    private var parent: (any Channel)?
+    private var waiting: [@Sendable (Result<any Channel, any Error>) -> Void] = []
+    fileprivate var offered = false
+
+    /// `credential` nil: a link that only reads the host key, and has nothing it could send.
+    init(place: SSHPlace, credential: SSHCredential?, pins: any HostPins) {
+        self.place = place
+        self.credential = credential
+        self.pins = pins
+        // Process-wide loops that are never shut down: a link then has nothing to free. A link
+        // and its channels stay on one of them.
+        loop = NIOTSEventLoopGroup.singleton.next()
+    }
+
+    /// Starts connecting, the first time it is called.
+    func open() {
+        loop.execute { self.connect() }
+    }
+
+    /// Ends the link and every channel of it, now.
+    func close() {
+        loop.execute { self.end(URLError(.cancelled)) }
+    }
+
+    /// Opens a channel to Rex's socket, once the sign-in is done, and sets it up with `setUp`
+    /// before anything arrives on it. `failed` is called when that doesn't come about.
+    /// Called on `loop`.
+    func channel(setUp: @escaping @Sendable (any Channel) throws -> Void,
+                 failed: @escaping @Sendable (any Error) -> Void) {
+        whenOpen { [place] result in
+            let parent: any Channel
+            switch result {
+            case .success(let c): parent = c
+            case .failure(let e): return failed(e)
+            }
+            let made = parent.eventLoop.makePromise(of: (any Channel).self)
+            made.futureResult.whenFailure { failed(SSHFailure.from($0)) }
+            do {
+                try parent.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
+                    .createChannel(made, channelType: .directStreamLocal(socketPath: place.socketPath)) { child, _ in
+                        child.eventLoop.makeCompletedFuture { try setUp(child) }
+                    }
+            } catch {
+                made.fail(error)
+            }
+        }
+    }
+
+    /// Calls `body` on `loop` when the sign-in is done or the link ended.
+    private func whenOpen(_ body: @escaping @Sendable (Result<any Channel, any Error>) -> Void) {
+        loop.assertInEventLoop()
+        switch phase {
+        case .idle, .opening: waiting.append(body)
+        case .open(let c): body(.success(c))
+        case .ended(let e): body(.failure(e))
+        }
+    }
+
+    private func connect() {
+        guard case .idle = phase else { return }
+        phase = .opening
+        // Not even dialled: every sign-in at this host waits for the person.
+        if case .changed(let key) = pins.pin(host: place.host, port: place.port) {
+            return end(SSHFailure.hostKeyChanged(key))
+        }
+        NIOTSConnectionBootstrap(group: loop)
+            // Longer than any deadline above it: `RexControl`'s says when an attempt is over.
+            .connectTimeout(.seconds(60))
+            // A refused port or no route is an answer now and not a reason to wait for a better one.
+            .channelOption(NIOTSChannelOptions.waitForActivity, value: false)
+            .channelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    if case .ended(let e) = self.phase { throw e }
+                    self.parent = channel
+                    // Not from the pipeline: the library's handler keeps `channelInactive` to itself.
+                    channel.closeFuture.whenComplete { _ in self.closed() }
+                    var config = SSHClientConfiguration(userAuthDelegate: SSHSignIn(user: self.place.user, credential: self.credential, link: self),
+                                                        serverAuthDelegate: TrustedKeyOnly(place: self.place, pins: self.pins, link: self))
+                    config.maximumPacketSize = Self.packet
+                    config.windowPacketMultiple = Self.windowPackets
+                    try channel.pipeline.syncOperations.addHandlers([
+                        NIOSSHHandler(role: .client(config), allocator: channel.allocator, inboundChildChannelInitializer: nil),
+                        SSHLinkEvents(link: self),
+                    ])
+                }
+            }
+            .connect(host: place.host, port: place.port)
+            .whenFailure { self.end($0) }
+    }
+
+    fileprivate func signedIn() {
+        guard case .opening = phase, let parent else { return }
+        phase = .open(parent)
+        let ready = waiting
+        waiting = []
+        for w in ready { w(.success(parent)) }
+    }
+
+    /// The first reason counts: what follows it is only the connection going down.
+    fileprivate func end(_ error: any Error) {
+        loop.assertInEventLoop()
+        if case .ended = phase { return }
+        let why = SSHFailure.from(error)
+        phase = .ended(why)
+        parent?.close(promise: nil)
+        parent = nil
+        let left = waiting
+        waiting = []
+        for w in left { w(.failure(why)) }
+    }
+
+    /// The connection is down, and nothing said why.
+    private func closed() {
+        if case .opening = phase, offered { end(SSHFailure.signInCut) } else { end(SSHFailure.lost) }
+    }
+}
+
+extension SSHLink {
+    /// The host key a computer shows, for the person to look at before they trust it. The link
+    /// has no credential, and ends as soon as it has seen the key.
+    static func hostKey(host: String, port: Int, within seconds: Double) async throws -> HostKey {
+        let link = SSHLink(place: SSHPlace(host: host, port: port, user: "", socketPath: ""), credential: nil, pins: NoPins())
+        let limit = link.loop.scheduleTask(in: .milliseconds(Int64(seconds * 1000))) { link.end(URLError(.timedOut)) }
+        defer { limit.cancel() }
+        do {
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in
+                    link.loop.execute {
+                        link.whenOpen { c.resume(with: $0.map { _ in }) }
+                        link.connect()
+                    }
+                }
+            } onCancel: {
+                link.close()
+            }
+        } catch SSHFailure.hostKeyUnknown(let key) {
+            return key
+        }
+        // Not reached: with no pin, no key is ever accepted.
+        link.close()
+        throw SSHFailure.protocolBroken("no host key")
+    }
+
+    private final class NoPins: HostPins {
+        func pin(host: String, port: Int) -> HostPin { .none }
+        func keyChanged(host: String, port: Int, to key: HostKey) {}
+    }
+}
+
+/// Offers the credential once. The library asks again when the computer refused it, or wants more
+/// than that: either way the sign-in is over. Another try could lock the person out.
+private struct SSHSignIn: NIOSSHClientUserAuthenticationDelegate {
+    let user: String
+    let credential: SSHCredential?
+    let link: SSHLink
+
+    func nextAuthenticationType(availableMethods: NIOSSHAvailableUserAuthenticationMethods,
+                                nextChallengePromise next: EventLoopPromise<NIOSSHUserAuthenticationOffer?>) {
+        guard let credential, !link.offered else {
+            link.end(SSHFailure.signInRefused)
+            return next.fail(SSHFailure.signInRefused)
+        }
+        link.offered = true
+        switch credential {
+        case .key(let k): next.succeed(.init(username: user, serviceName: "", offer: .privateKey(.init(privateKey: k.key))))
+        case .password(let p): next.succeed(.init(username: user, serviceName: "", offer: .password(.init(password: p))))
+        }
+    }
+}
+
+/// Lets the connection go on only with the trusted key. The library asks at the first key exchange
+/// and at every later one, so the answer comes at once and never waits for a person.
+private struct TrustedKeyOnly: NIOSSHClientServerAuthenticationDelegate {
+    let place: SSHPlace
+    let pins: any HostPins
+    let link: SSHLink
+
+    func validateHostKey(hostKey: NIOSSHPublicKey, validationCompletePromise done: EventLoopPromise<Void>) {
+        let shown = HostKey(hostKey)
+        let failure: SSHFailure
+        switch HostKeyCheck(shown: shown, pin: pins.pin(host: place.host, port: place.port)) {
+        case .trusted:
+            return done.succeed(())
+        case .firstUse:
+            failure = .hostKeyUnknown(shown)
+        case .changed:
+            pins.keyChanged(host: place.host, port: place.port, to: shown)
+            failure = .hostKeyChanged(shown)
+        }
+        link.end(failure)
+        done.fail(failure)
+    }
+}
+
+/// Last in the connection's pipeline: tells the link what became of it.
+private final class SSHLinkEvents: ChannelInboundHandler {
+    typealias InboundIn = Any
+
+    private let link: SSHLink
+    init(link: SSHLink) { self.link = link }
+
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        if event is UserAuthSuccessEvent { link.signedIn() }
+        context.fireUserInboundEventTriggered(event)
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: any Error) { link.end(error) }
+}

@@ -1,0 +1,115 @@
+import Foundation
+import NIOCore
+import NIOHTTP1
+import NIOSSH
+import NIOWebSocket
+import Network
+
+/// Why SSH, and not the network, ended a connection. The network's failures are the `URLError`s
+/// URLSession reports for the same thing, with the POSIX code beneath, so the reconnect rules, the
+/// connection log and the problem texts sort them as they always did (`ConnectionFailure`).
+public enum SSHFailure: Error, Equatable, Sendable {
+    /// Nobody trusted this computer's key yet. Nothing was sent to it.
+    case hostKeyUnknown(HostKey)
+    /// The computer showed another key than the trusted one. Nothing was sent to it.
+    case hostKeyChanged(HostKey)
+    /// The computer said no to the one credential it was offered.
+    case signInRefused
+    /// The computer ended the connection after it was offered the credential, with no answer. An
+    /// `sshd` that allows a single try says no this way, and so does one that is stopped.
+    case signInCut
+    /// The two sides share no key exchange, cipher or host key type.
+    case noCommonAlgorithm
+    /// The computer opened no channel to Rex's socket. SSH says the same whether the socket is not
+    /// there or `sshd` doesn't allow forwarding to it.
+    case socketRefused
+    /// The other side broke SSH's or WebSocket's rules, or is no SSH server.
+    case protocolBroken(String)
+}
+
+extension SSHFailure: CustomNSError, LocalizedError {
+    public static let errorDomain = "RexSSH"
+
+    /// Fixed numbers: the connection log keeps them.
+    public var errorCode: Int {
+        switch self {
+        case .hostKeyUnknown: 1
+        case .hostKeyChanged: 2
+        case .signInRefused: 3
+        case .signInCut: 4
+        case .noCommonAlgorithm: 5
+        case .socketRefused: 6
+        case .protocolBroken: 7
+        }
+    }
+
+    /// A technical line, as `ConnectionFailure.message`. It names no computer, user or key.
+    public var errorDescription: String? {
+        switch self {
+        case .hostKeyUnknown: "The host key isn't trusted yet."
+        case .hostKeyChanged: "The host key isn't the trusted one."
+        case .signInRefused: "The sign-in was refused."
+        case .signInCut: "The connection ended during the sign-in."
+        case .noCommonAlgorithm: "No common algorithm."
+        case .socketRefused: "No channel to the socket."
+        case .protocolBroken(let what): "Protocol error: \(what)"
+        }
+    }
+}
+
+extension SSHFailure {
+    /// What the connection's owner is told for an error of the libraries underneath.
+    static func from(_ error: any Error) -> any Error {
+        switch error {
+        case is SSHFailure, is URLError:
+            return error
+        case let e as NWError:
+            return network(e)
+        case let e as NIOSSHError:
+            switch e.type {
+            case .keyExchangeNegotiationFailure, .invalidHostKeyForKeyExchange: return noCommonAlgorithm
+            case .channelSetupRejected: return socketRefused
+            case .tcpShutdown, .creatingChannelAfterClosure: return lost
+            default: return protocolBroken("\(e.type)")
+            }
+        case NIOWebSocketError.invalidFrameLength, NIOWebSocketFrameAggregator.Error.accumulatedFrameSizeIsTooLarge:
+            return messageTooLong
+        case is NIOWebSocketError, is NIOWebSocketFrameAggregator.Error:
+            return protocolBroken("\(error)")
+        case is NIOHTTPClientUpgradeError, is HTTPParserError:
+            // No WebSocket, or no HTTP, behind the socket: as URLSession says it.
+            return url(.badServerResponse)
+        case ChannelError.connectTimeout:
+            return url(.timedOut)
+        case is ChannelError:
+            return lost
+        default:
+            return protocolBroken("\(type(of: error))")
+        }
+    }
+
+    static var lost: any Error { url(.networkConnectionLost) }
+    /// The socket is closed: what a read of a closed `URLSessionWebSocketTask` ends with.
+    static var closed: any Error { NSError(domain: NSPOSIXErrorDomain, code: Int(ENOTCONN)) }
+    /// A message over the socket's limit, as URLSession reports one.
+    static var messageTooLong: any Error { NSError(domain: NSPOSIXErrorDomain, code: Int(EMSGSIZE)) }
+
+    private static func network(_ e: NWError) -> any Error {
+        guard case .posix(let code) = e else {
+            if case .dns = e { return url(.cannotFindHost) }
+            return url(.cannotConnectToHost)
+        }
+        switch code {
+        case .ETIMEDOUT: return url(.timedOut, code)
+        case .ENETDOWN: return url(.notConnectedToInternet, code)
+        case .ECONNREFUSED, .EHOSTUNREACH, .ENETUNREACH, .EHOSTDOWN: return url(.cannotConnectToHost, code)
+        default: return url(.networkConnectionLost, code)
+        }
+    }
+
+    private static func url(_ code: URLError.Code, _ posix: POSIXErrorCode? = nil) -> any Error {
+        URLError(code, userInfo: posix.map {
+            [NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int($0.rawValue))]
+        } ?? [:])
+    }
+}

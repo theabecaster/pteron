@@ -1,0 +1,89 @@
+import CryptoKit
+import Foundation
+@testable import RexKit
+@testable import RexSSH
+import XCTest
+
+/// Trusted host keys in memory.
+final class MemoryPins: HostPins, @unchecked Sendable {
+    // `@unchecked`: `pins` is read and written under `lock`.
+    private let lock = NSLock()
+    private var pins: [String: HostPin] = [:]
+
+    func trust(_ key: HostKey, port: Int) { lock.withLock { pins["127.0.0.1:\(port)"] = .trusted(key) } }
+    func pin(host: String, port: Int) -> HostPin { lock.withLock { pins["\(host):\(port)"] ?? .none } }
+    func keyChanged(host: String, port: Int, to key: HostKey) { lock.withLock { pins["\(host):\(port)"] = .changed(key) } }
+}
+
+/// An SSH server, a phone's key it takes, and the trust in its host key.
+struct Rig {
+    let key = P256.Signing.PrivateKey()
+    let pins = MemoryPins()
+    let server: TestSSHServer
+    let port: Int
+
+    init(rekeyEvery: Int = 0, cutsAtRefusal: Bool = false) async throws {
+        server = TestSSHServer(secret: SSHKey(key).publicLine, rekeyEvery: rekeyEvery, cutsAtRefusal: cutsAtRefusal)
+        port = try await server.start()
+        pins.trust(server.shownKey, port: port)
+    }
+
+    func place(port: Int? = nil) -> SSHPlace {
+        SSHPlace(host: "127.0.0.1", port: port ?? self.port, user: TestSSHServer.user, socketPath: TestSSHServer.path)
+    }
+
+    @MainActor func transport(_ credential: SSHCredential? = nil, port: Int? = nil) -> SSHTransport {
+        SSHTransport(place: place(port: port), credential: credential ?? .key(SSHKey(key)), pins: pins)
+    }
+
+    func link(_ credential: SSHCredential? = nil, port: Int? = nil) -> SSHLink {
+        SSHLink(place: place(port: port), credential: credential ?? .key(SSHKey(key)), pins: pins)
+    }
+
+    /// A data socket on a link of its own, opening.
+    func socket(on link: SSHLink? = nil, limit: Int = 1 << 20) -> SSHDataSocket {
+        let s = SSHWebSocket(link: link ?? self.link(), path: "api/data", subprotocol: "rex.data.terminal.v1", ownsLink: link == nil)
+        s.maximumMessageSize = limit
+        s.resume()
+        return SSHDataSocket(s)
+    }
+}
+
+struct TookTooLong: Error {}
+
+/// `body`'s result, or `TookTooLong`. For a wait that a fault would make endless.
+func within<T: Sendable>(_ seconds: Double, _ body: @escaping @Sendable () async throws -> T) async throws -> T {
+    let box = ResultBox<T>()
+    let work = Task { box.put(await Task { try await body() }.result) }
+    defer { work.cancel() }
+    let end = ContinuousClock.now + .seconds(seconds)
+    while ContinuousClock.now < end {
+        if let r = box.take() { return try r.get() }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    throw TookTooLong()
+}
+
+private final class ResultBox<T: Sendable>: @unchecked Sendable {
+    // `@unchecked`: `value` is read and written under `lock`.
+    private let lock = NSLock()
+    private var value: Result<T, any Error>?
+    func put(_ v: Result<T, any Error>) { lock.withLock { value = v } }
+    func take() -> Result<T, any Error>? { lock.withLock { value } }
+}
+
+/// Waits until `body` is true.
+func until(_ seconds: Double = 10, isolation: isolated (any Actor)? = #isolation, file: StaticString = #filePath,
+           line: UInt = #line, _ body: () async -> Bool) async {
+    let end = ContinuousClock.now + .seconds(seconds)
+    while ContinuousClock.now < end {
+        if await body() { return }
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+    XCTFail("not within \(seconds) s", file: file, line: line)
+}
+
+/// The error `body` ends with, or nil.
+func failure(within seconds: Double = 10, _ body: @escaping @Sendable () async throws -> Void) async -> (any Error)? {
+    do { try await within(seconds, body); return nil } catch { return error }
+}
