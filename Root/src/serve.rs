@@ -19,8 +19,8 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
 
-const PAIRING: &str = "/var/lib/pteron-root/pairing";
-const STATE: &str = "/run/pteron-root";
+pub const PAIRING: &str = "/var/lib/pteron-root/pairing";
+pub const STATE: &str = "/run/pteron-root";
 /// How often the phone gets the request.
 const ANSWERS: usize = 8;
 /// What a caller may send for one request. More is no phone and no Beacon.
@@ -103,7 +103,7 @@ fn no_room(e: &std::io::Error) -> String {
 }
 
 /// The pairing, if only root can have written it and only root can read it.
-fn pairing_file() -> Option<Vec<u8>> {
+pub fn pairing_file() -> Option<Vec<u8>> {
     let path = Path::new(PAIRING);
     let private = |path: &Path| on_disk(path).is_ok_and(|entry| entry.mode & 0o077 == 0);
     program::plain(PAIRING, on_disk).ok()?;

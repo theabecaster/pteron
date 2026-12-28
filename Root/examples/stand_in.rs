@@ -2,6 +2,8 @@
 //! disposable machine. Never run it on a computer that somebody uses: it needs root, writes a
 //! pairing of its own and changes files of the system.
 //!
+//!   stand_in install <pteron-root>   installs that program and pairs a phone, at a terminal
+//!   stand_in setup <pteron-root>     every hazard of install, pair and remove
 //!   stand_in test                    every hazard that doesn't need a real package tool
 //!   stand_in sleep                   a request waits while the machine is put to sleep
 //!   stand_in approve <words>         runs `pteron-sudo <words>` and approves it
@@ -21,16 +23,22 @@ mod probe;
 mod hazards;
 
 #[cfg(target_os = "linux")]
+#[path = "stand_in/setup.rs"]
+mod setup;
+
+#[cfg(target_os = "linux")]
 fn main() {
     let words: Vec<String> = std::env::args().collect();
     let name = words[0].rsplit('/').next().unwrap();
     if ["pacman", "dnf", "dnf5"].contains(&name) {
         return probe::main(&words);
     }
-    let disposable = std::path::Path::new("/opt/pteron-root/disposable").exists();
+    let disposable = std::path::Path::new("/etc/pteron-disposable").exists();
     assert!(disposable, "only for a machine that is thrown away afterwards, prepared by machine/prepare.sh");
     let rest: Vec<&str> = words[1..].iter().map(String::as_str).collect();
     match rest[..] {
+        ["install", program] => setup::install_and_pair(program),
+        ["setup", program] => setup::main(program),
         ["test"] => hazards::main(),
         ["sleep"] => hazards::sleep(),
         ["approve", ref line @ ..] => {
@@ -48,7 +56,7 @@ fn main() {
             println!("{}== exit {}", end.err, end.code);
             assert!(end.code == 125 && end.err.contains("Nothing was asked or run."));
         }
-        _ => panic!("stand_in test | approve <words> | quiet <words>"),
+        _ => panic!("stand_in install | setup | test | approve <words> | quiet <words>"),
     }
 }
 

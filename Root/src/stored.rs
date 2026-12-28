@@ -18,6 +18,53 @@ pub struct Pairing {
     pub read_key: PublicKey,
 }
 
+/// An account that is an administrator of this computer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Administrator {
+    pub uid: u32,
+    /// Its first group.
+    pub gid: u32,
+    pub name: String,
+    pub home: String,
+    /// What makes it an administrator: `sudo` or `wheel`.
+    pub group: &'static str,
+}
+
+impl Administrator {
+    /// The account with this uid, by what `/etc/passwd` and `/etc/group` say, or why it can't be
+    /// paired.
+    pub fn find(uid: u32, passwd: &str, group: &str) -> Result<Administrator, String> {
+        if uid == 0 {
+            return Err("This is for the account whose programs will ask, and that can't be root.".into());
+        }
+        let account = passwd.lines().find_map(|line| match line.split(':').collect::<Vec<_>>()[..] {
+            [name, _, number, gid, _, home, ..] if number.parse() == Ok(uid) => Some((name, gid.parse().ok()?, home)),
+            _ => None,
+        });
+        let Some((name, gid, home)) = account else {
+            return Err(format!("There is no account with the number {uid} in /etc/passwd."));
+        };
+        if !is_visible(name, MAX_NAME) {
+            return Err("The iPhone can't show the name of this account.".into());
+        }
+        let Some(group) = ["sudo", "wheel"].into_iter().find(|name_of| is_in(name, uid, name_of, passwd, group)) else {
+            return Err(format!("{name} isn't an administrator of this computer."));
+        };
+        Ok(Administrator { uid, gid, name: name.into(), home: home.into(), group })
+    }
+}
+
+/// Whether the account has this name and uid and is in the group, as its first one or as a member.
+fn is_in(name: &str, uid: u32, group_name: &str, passwd: &str, group: &str) -> bool {
+    let entry = |text: &str, name: &str| -> Option<Vec<String>> {
+        let fields = |line: &str| line.split(':').map(String::from).collect::<Vec<_>>();
+        text.lines().map(fields).find(|f| f[0] == name)
+    };
+    let (Some(account), Some(group)) = (entry(passwd, name), entry(group, group_name)) else { return false };
+    let ([_, _, number, first, ..], [_, _, gid, members]) = (&account[..], &group[..]) else { return false };
+    number.parse() == Ok(uid) && (first == gid || members.split(',').any(|m| m == name))
+}
+
 impl Pairing {
     pub fn encode(&self) -> Vec<u8> {
         let mut w = vec![PROTOCOL];
@@ -56,12 +103,6 @@ impl Pairing {
     /// Whether the account still is who it was when it was paired and still an administrator,
     /// by what `/etc/passwd` and `/etc/group` say.
     pub fn stands(&self, passwd: &str, group: &str) -> bool {
-        let entry = |text: &str, name: &str| -> Option<Vec<String>> {
-            let fields = |line: &str| line.split(':').map(String::from).collect::<Vec<_>>();
-            text.lines().map(fields).find(|f| f[0] == name)
-        };
-        let (Some(account), Some(group)) = (entry(passwd, &self.account.name), entry(group, &self.group)) else { return false };
-        let ([_, _, uid, first, ..], [_, _, gid, members]) = (&account[..], &group[..]) else { return false };
-        uid.parse() == Ok(self.account.uid) && (first == gid || members.split(',').any(|m| m == self.account.name))
+        is_in(&self.account.name, self.account.uid, &self.group, passwd, group)
     }
 }

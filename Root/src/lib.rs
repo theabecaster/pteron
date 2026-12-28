@@ -1,7 +1,7 @@
 //! What a computer and its paired phone say to each other so that a person can approve one
 //! root command, and which commands can be asked for: the bytes of each message (`format`,
 //! `phone`), how they are sealed for the phone (`seal`), the phone's signature (`approve`),
-//! the pairing (`pairing`, `stored`), the list (`list`) and the check of the files that count
+//! the pairing (`pairing`, `attempt`, `stored`), the list (`list`) and the check of the files that count
 //! (`program`). Also what the root program needs around one request: how it talks to its caller
 //! (`frame`), when nothing can be asked (`counts`) and what it keeps (`state`).
 //!
@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 pub mod approve;
+pub mod attempt;
 pub mod counts;
 pub mod format;
 pub mod frame;

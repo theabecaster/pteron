@@ -38,7 +38,7 @@ pub fn file(tool: Tool, look: impl Fn(&Path) -> io::Result<Entry>) -> Result<Str
 
 /// The file of a program that only root can change.
 pub fn program(path: &str, look: impl Fn(&Path) -> io::Result<Entry>) -> Result<String, String> {
-    let (file, entry) = resolve(path, look)?;
+    let (file, entry) = file_at(path, look)?;
     if entry.mode & 0o111 == 0 {
         return Err(format!("{file} is not a program."));
     }
@@ -69,7 +69,22 @@ pub fn plain(path: &str, look: impl Fn(&Path) -> io::Result<Entry>) -> Result<()
     if look(Path::new(path)).is_ok_and(|entry| entry.what != What::File) {
         return Err(format!("{path} is not a file."));
     }
-    resolve(path, look).map(|_| ())
+    file_at(path, look).map(|_| ())
+}
+
+/// Checks a folder: only root can put something into it, or put another folder in its place.
+pub fn folder(path: &str, look: impl Fn(&Path) -> io::Result<Entry>) -> Result<(), String> {
+    match resolve(path, look)? {
+        (_, Entry { what: What::Folder, .. }) => Ok(()),
+        (at, _) => Err(format!("{at} is not a folder.")),
+    }
+}
+
+fn file_at(path: &str, look: impl Fn(&Path) -> io::Result<Entry>) -> Result<(String, Entry), String> {
+    match resolve(path, look)? {
+        (file, entry) if entry.what == What::File => Ok((file, entry)),
+        (at, _) => Err(format!("{at} is not a file.")),
+    }
 }
 
 /// The start of a file, up to `most` bytes.
@@ -80,9 +95,9 @@ pub fn read(path: &Path, most: usize) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// The file that `path` leads to, with every link resolved. `look` tells what stands at a path;
+/// What `path` leads to, with every link resolved. `look` tells what stands at a path;
 /// `on_disk` is the real one. Every folder and link on the way must belong to root, and nobody
-/// else may write to any of them or to the file. Then nobody else can change the answer either.
+/// else may write to any of them or to what is there. Then nobody else can change the answer either.
 fn resolve(path: &str, look: impl Fn(&Path) -> io::Result<Entry>) -> Result<(String, Entry), String> {
     let mut links = 0;
     let mut at = PathBuf::from("/");
@@ -113,9 +128,6 @@ fn resolve(path: &str, look: impl Fn(&Path) -> io::Result<Entry>) -> Result<(Str
             at = next;
         }
     }
-    if entry.what != What::File {
-        return Err(format!("{} is not a file.", at.display()));
-    }
     let file = at.into_os_string().into_string().map_err(|_| format!("{path} leads to a name that can't be shown."))?;
     Ok((file, entry))
 }
@@ -134,6 +146,14 @@ fn own(path: &Path, look: &impl Fn(&Path) -> io::Result<Entry>) -> Result<Entry,
         return Err(format!("{} can be changed by others than root.", path.display()));
     }
     Ok(entry)
+}
+
+/// Whether a program with this name and environment is one that lets other programs type into its
+/// terminals, or runs in one of those.
+pub fn types_for_others(name: &str, environment: &[u8]) -> bool {
+    let marks = ["TMUX=", "STY=", "ZELLIJ=", "REX_SERVER="];
+    matches!(name, "tmux: server" | "tmux: client" | "screen" | "zellij" | "rex")
+        || environment.split(|b| *b == 0).any(|word| marks.iter().any(|mark| word.starts_with(mark.as_bytes())))
 }
 
 /// What the file system has at a path.

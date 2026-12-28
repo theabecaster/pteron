@@ -1,6 +1,7 @@
 //! One program with two names. As `pteron-root serve`, started by systemd for each connection,
 //! it is the only part that has root's rights: it lets the paired phone read one command and
-//! runs it once the phone has signed it. As `pteron-sudo` it is the caller's side: it runs as
+//! runs it once the phone has signed it. `install`, `pair` and `remove` are for an administrator
+//! at a terminal. As `pteron-sudo` it is the caller's side: it runs as
 //! the account, has no rights and only carries messages.
 #![deny(unsafe_code)]
 
@@ -9,7 +10,11 @@ mod caller;
 #[cfg(target_os = "linux")]
 mod command;
 #[cfg(target_os = "linux")]
+mod pair;
+#[cfg(target_os = "linux")]
 mod serve;
+#[cfg(target_os = "linux")]
+mod setup;
 #[cfg(target_os = "linux")]
 mod system;
 
@@ -20,12 +25,14 @@ fn main() {
     let code = match (name, words.get(1).map(String::as_str)) {
         (Some("pteron-sudo"), _) => caller::main(&words[1..]),
         (_, Some("serve")) if words.len() == 2 => serve::main(),
+        (_, Some(what @ ("install" | "pair" | "remove"))) if words.len() == 2 => setup::main(what),
+        (_, Some("carry")) if words.len() == 2 => pair::carry(),
         (_, Some("--version")) => {
             println!("pteron-root {}", env!("CARGO_PKG_VERSION"));
             0
         }
         _ => {
-            eprintln!("systemd starts this program. To ask for a command: pteron-sudo <command>");
+            eprintln!("To ask for a command: pteron-sudo <command>\nFor an administrator: pteron-root install | pair | remove");
             2
         }
     };

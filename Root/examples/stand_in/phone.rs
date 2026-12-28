@@ -4,7 +4,7 @@
 use hpke::{Deserializable, Kem as _, OpModeR, Serializable};
 use pteron_root::format::{Account, Asked, Request, Word};
 use pteron_root::frame::{frame, Frames};
-use pteron_root::pairing::{random, PublicKey};
+use pteron_root::pairing::{random, Offer, PublicKey};
 use pteron_root::phone::FromPhone;
 use pteron_root::seal::ComputerKey;
 use pteron_root::stored::Pairing;
@@ -62,23 +62,20 @@ pub fn group() -> &'static str {
 }
 
 impl Phone {
-    /// A new phone, paired with this computer for `account`, as `pteron-root pair` will do it.
+    /// A new phone that is paired already: its pairing is written straight into the file.
     pub fn pair(account: &str) -> Phone {
-        let system = ring::rand::SystemRandom::new();
-        let made = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &system).unwrap();
-        let approve = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, made.as_ref(), &system).unwrap();
-        let (read, read_public) = Kem::gen_keypair();
+        let mut phone = Phone::new(account);
         let key = ComputerKey::generate();
-        let (computer, (uid, gid)) = (key.public(), ids(account));
         let pairing = Pairing {
             random: random().unwrap(),
             computer: random().unwrap(),
             key,
-            account: Account { uid, name: account.into() },
+            account: phone.account.clone(),
             group: group().into(),
-            approve_key: PublicKey(approve.public_key().as_ref().try_into().unwrap()),
-            read_key: PublicKey(read_public.to_bytes().into()),
+            approve_key: phone.approve_key(),
+            read_key: phone.read_key(),
         };
+        (phone.computer, phone.id) = (pairing.key.public(), pairing.computer);
         let folder = std::path::Path::new(PAIRING).parent().unwrap();
         let _ = std::fs::DirBuilder::new().mode(0o700).create(folder);
         let new = folder.join("new");
@@ -86,17 +83,93 @@ impl Phone {
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new).unwrap();
         file.write_all(&pairing.encode()).unwrap();
         std::fs::rename(&new, PAIRING).unwrap();
+        phone
+    }
 
-        let state = format!("/home/{account}/.local/state/rex-duo-helper");
-        std::fs::create_dir_all(&state).unwrap();
-        let path = format!("{state}/root.sock");
-        let _ = std::fs::remove_file(&path);
-        let beacon = UnixListener::bind(&path).unwrap();
-        beacon.set_nonblocking(true).unwrap();
-        for own in [&path, &state, &format!("/home/{account}/.local/state"), &format!("/home/{account}/.local")] {
-            chown(own, Some(uid), Some(gid)).unwrap();
+    /// A phone with new keys that knows no computer, and Beacon of this account.
+    pub fn new(account: &str) -> Phone {
+        let system = ring::rand::SystemRandom::new();
+        let made = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &system).unwrap();
+        let approve = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, made.as_ref(), &system).unwrap();
+        let (read, _) = Kem::gen_keypair();
+        Phone {
+            approve,
+            read,
+            computer: PublicKey([0; 65]),
+            id: [0; 16],
+            account: Account { uid: ids(account).0, name: account.into() },
+            beacon: listen(account),
         }
-        Phone { approve, read, computer, id: pairing.computer, account: pairing.account, beacon }
+    }
+
+    /// Beacon is this phone's again, after another one had it.
+    pub fn back(self) -> Phone {
+        let beacon = listen(&self.account.name);
+        Phone { beacon, ..self }
+    }
+
+    /// Whether this phone can read the request that waits.
+    pub fn opens(&self, call: &mut Call) -> bool {
+        let sealed = call.say(&FromPhone::Ask([3; 16]).encode()).expect("no answer");
+        self.open(1, &[3; 16], &sealed).is_some()
+    }
+
+    fn approve_key(&self) -> PublicKey {
+        PublicKey(self.approve.public_key().as_ref().try_into().unwrap())
+    }
+
+    fn read_key(&self) -> PublicKey {
+        PublicKey(Kem::sk_to_pk(&self.read).to_bytes().into())
+    }
+
+    /// The connection of a pairing that waits.
+    pub fn meets(&self) -> Meeting {
+        let end = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Ok((stream, _)) = self.beacon.accept() {
+                stream.set_nonblocking(false).unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+                let mut meeting = Meeting { stream, frames: Frames::default() };
+                assert_eq!(hear(&mut meeting.stream, &mut meeting.frames), Some((2, vec![])));
+                return meeting;
+            }
+            assert!(Instant::now() < end, "no pairing came for a minute");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Nobody has connected.
+    pub fn is_alone(&self) -> bool {
+        self.beacon.accept().is_err()
+    }
+
+    pub fn reply(&self) -> Vec<u8> {
+        [&[1, 5, 1], self.approve_key().0.as_slice(), &self.read_key().0, &random::<32>().unwrap()].concat()
+    }
+
+    /// The phone's side of a pairing, up to the digits that it shows.
+    pub fn shows(&mut self, meeting: &mut Meeting) -> Shown {
+        let commitment = meeting.say(&[1, 4]);
+        let reply = self.reply();
+        let offer = meeting.say(&reply);
+        assert_eq!(sha(&[b"pteron-root-commit-v1\n", &offer]), commitment.as_slice());
+        let known = Offer::decode(&offer).unwrap();
+        assert_eq!(known.account, self.account);
+        assert_eq!(known.computer_name, std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap().trim());
+        (self.computer, self.id) = (known.key, known.computer);
+        let (offer_size, reply_size) = ((offer.len() as u32).to_be_bytes(), (reply.len() as u32 - 2).to_be_bytes());
+        let exchange = sha(&[b"pteron-root-pair-v1\n", &offer_size, &offer, &reply_size, &reply[2..]]);
+        let digits = u64::from_be_bytes(exchange[..8].try_into().unwrap()) % 100_000_000;
+        let digits = format!("{:04} {:04}", digits / 10_000, digits % 10_000);
+        let signed = [b"pteron-root-paired-v1\n".as_slice(), &exchange].concat();
+        let signature = self.approve.sign(&ring::rand::SystemRandom::new(), &signed).unwrap();
+        Shown { exchange, digits, confirm: [&[1, 6], signature.as_ref()].concat() }
+    }
+
+    /// Whether the computer says that this pairing is stored.
+    pub fn is_paired(&self, meeting: &mut Meeting, shown: &Shown) -> bool {
+        let sealed = meeting.say(&[1, 7]);
+        !sealed.is_empty() && self.open(3, &shown.exchange, &sealed).expect("can't be opened") == [1, 3]
     }
 
     /// Runs `pteron-sudo` as the account, from a place and with surroundings that must not matter.
@@ -151,6 +224,66 @@ impl Phone {
     }
 }
 
+/// Beacon's socket of this account.
+fn listen(account: &str) -> UnixListener {
+    let (uid, gid) = ids(account);
+    let state = format!("/home/{account}/.local/state/rex-duo-helper");
+    std::fs::create_dir_all(&state).unwrap();
+    let path = format!("{state}/root.sock");
+    let _ = std::fs::remove_file(&path);
+    let beacon = UnixListener::bind(&path).unwrap();
+    beacon.set_nonblocking(true).unwrap();
+    for own in [&path, &state, &format!("/home/{account}/.local/state"), &format!("/home/{account}/.local")] {
+        chown(own, Some(uid), Some(gid)).unwrap();
+    }
+    beacon
+}
+
+/// Beacon's end of a pairing.
+pub struct Meeting {
+    stream: UnixStream,
+    frames: Frames,
+}
+
+/// What the phone has after Face ID.
+pub struct Shown {
+    exchange: [u8; 32],
+    pub digits: String,
+    pub confirm: Vec<u8>,
+}
+
+impl Meeting {
+    pub fn say(&mut self, message: &[u8]) -> Vec<u8> {
+        self.stream.write_all(&frame(3, message)).unwrap();
+        let (kind, body) = hear(&mut self.stream, &mut self.frames).expect("no answer");
+        assert_eq!(kind, 3);
+        body
+    }
+
+    /// Beacon says that it can reach no phone.
+    pub fn no_phone(mut self) {
+        self.stream.write_all(&frame(2, &[])).unwrap();
+    }
+}
+
+fn sha(parts: &[&[u8]]) -> [u8; 32] {
+    ring::digest::digest(&ring::digest::SHA256, &parts.concat()).as_ref().try_into().unwrap()
+}
+
+/// The next frame. Nothing if the other end is gone.
+fn hear(stream: &mut UnixStream, frames: &mut Frames) -> Option<(u8, Vec<u8>)> {
+    let mut part = [0; 4096];
+    loop {
+        if let Some(found) = frames.take().unwrap() {
+            return Some(found);
+        }
+        match stream.read(&mut part) {
+            Ok(0) | Err(_) => return None,
+            Ok(count) => frames.add(&part[..count]),
+        }
+    }
+}
+
 impl Call<'_> {
     /// Whether a request reaches Beacon. If so, Beacon says that the push is on its way.
     pub fn rings(&mut self) -> bool {
@@ -193,17 +326,7 @@ impl Call<'_> {
     }
 
     fn hear(&mut self) -> Option<(u8, Vec<u8>)> {
-        let stream = self.beacon.as_mut()?;
-        let mut part = [0; 4096];
-        loop {
-            if let Some(found) = self.frames.take().unwrap() {
-                return Some(found);
-            }
-            match stream.read(&mut part) {
-                Ok(0) | Err(_) => return None,
-                Ok(count) => self.frames.add(&part[..count]),
-            }
-        }
+        hear(self.beacon.as_mut()?, &mut self.frames)
     }
 
     pub fn send(&mut self, message: &[u8]) {

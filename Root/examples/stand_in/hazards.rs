@@ -56,6 +56,11 @@ pub fn main() {
         ("no answer in time", no_answer),
         ("an approval that comes after the time, as after sleep", late),
     ];
+    run(&all);
+}
+
+/// Runs the tests whose names contain `ONLY`, or all, and ends the program.
+pub fn run(all: &[(&str, fn())]) {
     let only = std::env::var("ONLY").unwrap_or_default();
     let mut failed = 0;
     for (name, test) in all.iter().filter(|(name, _)| name.contains(&only)) {
@@ -94,7 +99,7 @@ fn forget() {
     }
 }
 
-fn wait_for(what: &str, is: impl Fn() -> bool) {
+pub fn wait_for(what: &str, is: impl Fn() -> bool) {
     let end = Instant::now() + Duration::from_secs(40);
     while !is() {
         assert!(Instant::now() < end, "waited too long for {what}");
@@ -102,13 +107,13 @@ fn wait_for(what: &str, is: impl Fn() -> bool) {
     }
 }
 
-fn signal(pid: i32, signal: i32) {
+pub fn signal(pid: i32, signal: i32) {
     // SAFETY: a signal to a process of this test.
     unsafe { libc::kill(pid, signal) };
 }
 
 /// The root programs that serve a connection now.
-fn servers() -> Vec<i32> {
+pub fn servers() -> Vec<i32> {
     let all = std::fs::read_dir("/proc").unwrap().flatten().filter_map(|p| p.file_name().to_str()?.parse().ok());
     all.filter(|pid| std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|line| line == b"/opt/pteron-root/bin/pteron-root\0serve\0")).collect()
 }
@@ -129,34 +134,34 @@ fn is_probe(path: &str) -> bool {
     std::fs::read(path).ok() == std::fs::read("/proc/self/exe").ok()
 }
 
-fn call<'a>(phone: &'a Phone, what: &str) -> Call<'a> {
+pub fn call<'a>(phone: &'a Phone, what: &str) -> Call<'a> {
     let line = line(what);
     phone.call(&line.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
 /// A request that waits, and has reached the phone.
-fn waiting<'a>(phone: &'a Phone, what: &str) -> Call<'a> {
+pub fn waiting<'a>(phone: &'a Phone, what: &str) -> Call<'a> {
     let mut call = call(phone, what);
     assert!(call.rings(), "it never waited: {:?}", call.end());
     call
 }
 
-fn starts() -> usize {
+pub fn starts() -> usize {
     std::fs::read_to_string(COUNT).unwrap_or_default().lines().count()
 }
 
 /// It ended, nothing ran, and the caller read this.
-fn not_run(end: &End, why: &str) {
+pub fn not_run(end: &End, why: &str) {
     assert!(end.code == 125 && end.err.contains(why) && end.out.is_empty(), "{end:?} instead of {why:?}");
     assert_eq!(starts(), 0, "something ran");
 }
 
-fn result(phone: &Phone, number: u32) -> End {
+pub fn result(phone: &Phone, number: u32) -> End {
     phone.call(&["--result", &number.to_string()]).end()
 }
 
 /// After whatever a test did, a request works as usual.
-fn still_works(phone: &Phone) {
+pub fn still_works(phone: &Phone) {
     forget();
     let end = waiting(phone, "works").approve();
     assert!(end.code == 0 && end.out == "ran\n", "{end:?}");
@@ -467,6 +472,14 @@ fn settings_before() {
         assert!(!call.rings(), "asked although the file is {name}");
         not_run(&call.end(), SETTINGS);
     });
+    // As long as others can change a folder above ours, nothing is asked either.
+    let mode = |mode| std::fs::set_permissions("/opt", std::fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o777);
+    let mut call = call(&phone, "x");
+    let rings = call.rings();
+    mode(0o755);
+    assert!(!rings);
+    not_run(&call.end(), "/opt can be changed by others than root. Nothing was asked or run.");
     still_works(&phone);
 }
 
@@ -704,11 +717,11 @@ fn two_wait() {
 }
 
 /// It ended, and the caller read that nobody can say whether anything ran.
-fn not_known(end: &End, why: &str) {
+pub fn not_known(end: &End, why: &str) {
     assert!(end.code == 124 && end.err.contains(why) && !end.err.contains("Nothing was"), "{end:?} instead of {why:?}");
 }
 
-fn systemctl(words: &[&str]) {
+pub fn systemctl(words: &[&str]) {
     assert!(Command::new("systemctl").args(words).status().unwrap().success(), "{words:?}");
 }
 

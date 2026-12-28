@@ -236,7 +236,7 @@ fn fill(stream: &mut UnixStream, frames: &mut Frames) -> bool {
 }
 
 /// Beacon's socket for this. Beacon keeps its state under its first name.
-fn beacon() -> Option<UnixStream> {
+pub fn beacon() -> Option<UnixStream> {
     let folder = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).filter(|folder| folder.is_absolute());
     let folder = folder.or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/state")))?;
     let path = folder.join("rex-duo-helper/root.sock");

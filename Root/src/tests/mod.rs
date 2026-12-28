@@ -1,6 +1,7 @@
 mod commands;
 mod fuzz;
 mod messages;
+mod pairs;
 mod sealing;
 mod serving;
 

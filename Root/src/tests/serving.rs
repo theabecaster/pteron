@@ -272,3 +272,43 @@ fn only_our_own_settings_file_is_taken() {
         assert!(check(file, above, text).is_err(), "case {i}");
     }
 }
+
+#[test]
+fn a_folder_counts_only_if_nobody_else_can_change_what_is_in_it() {
+    let look = |path: &Path| -> io::Result<Entry> {
+        let folder = |uid, mode| Ok(Entry { uid, mode, what: What::Folder });
+        match path.to_str().unwrap() {
+            "/" | "/opt" | "/var" | "/var/opt" => folder(0, 0o040755),
+            "/linked" => Ok(Entry { uid: 0, mode: 0o120777, what: What::Link("var/opt".into()) }),
+            "/open" => folder(0, 0o040777),
+            "/group" => folder(0, 0o042775),
+            "/sams" | "/open/x" => folder(1000, 0o040755),
+            "/file" => Ok(Entry { uid: 0, mode: 0o100644, what: What::File }),
+            _ => Err(io::ErrorKind::NotFound.into()),
+        }
+    };
+    for good in ["/opt", "/linked", "/"] {
+        assert_eq!(crate::program::folder(good, look), Ok(()), "{good}");
+    }
+    for bad in ["/open", "/open/x", "/group", "/sams", "/file", "/file/x", "/none"] {
+        assert!(crate::program::folder(bad, look).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn terminals_that_programs_type_into_are_known() {
+    let types = crate::program::types_for_others;
+    for (name, around) in [("tmux: server", ""), ("screen", ""), ("zellij", ""), ("rex", ""), ("bash", "A=1\0TMUX=/tmp/x,1,0\0"), ("bash", "STY=1.x"), ("zsh", "ZELLIJ=0\0"), ("sh", "REX_SERVER=/x\0B=2\0")] {
+        assert!(types(name, around.as_bytes()), "{name} {around}");
+    }
+    for (name, around) in [("bash", ""), ("sshd", "HOME=/\0"), ("sudo", "XTMUX=1\0A=TMUX=1\0"), ("gnome-terminal-", "TERM=xterm\0")] {
+        assert!(!types(name, around.as_bytes()), "{name} {around}");
+    }
+}
+
+/// `install` puts the account's number there. Anything else in the units stays as it is.
+#[test]
+fn the_socket_unit_names_the_account_once() {
+    let unit = include_str!("../../units/pteron-root.socket");
+    assert_eq!((unit.matches("=ACCOUNT\n").count(), unit.contains("\nSocketMode=0600\n")), (1, true));
+}

@@ -23,6 +23,49 @@ pub fn is_root() -> bool {
     unsafe { libc::geteuid() == 0 }
 }
 
+/// New files and folders are as open as their mode says, whatever the caller's umask is.
+pub fn plain_umask() {
+    // SAFETY: takes a number and can't fail.
+    unsafe { libc::umask(0o022) };
+}
+
+/// Throws away what was typed at a terminal and not read yet.
+pub fn forget_typed(terminal: &File) {
+    // SAFETY: works on a number, and an invalid one is an error.
+    unsafe { libc::tcflush(terminal.as_raw_fd(), libc::TCIFLUSH) };
+}
+
+/// Lets a program start as this account, with no other group and in a session of its own, so
+/// without the terminal.
+pub fn become_account(command: &mut Command, uid: u32, gid: u32) {
+    // The standard library also gives up all other groups when root starts a program as somebody.
+    command.uid(uid).gid(gid);
+    // SAFETY: `setsid` is a system call, which is what is allowed between fork and exec.
+    unsafe {
+        command.pre_exec(|| if libc::setsid() < 0 { Err(io::Error::last_os_error()) } else { Ok(()) });
+    }
+}
+
+/// Whether one of the programs that this one was started from lets others type into its
+/// terminals: Rex, tmux, screen or zellij. sudo gives this program a clean environment, so the
+/// ones above it are looked at. It helps against a mistake, not against somebody who hides it.
+pub fn typed_into() -> bool {
+    let mut pid = std::process::id();
+    for _ in 0..64 {
+        let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) else { return false };
+        let name = status.lines().find_map(|line| line.strip_prefix("Name:")).unwrap_or("").trim();
+        let around = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+        if pteron_root::program::types_for_others(name, &around) {
+            return true;
+        }
+        pid = match status.lines().find_map(|line| line.strip_prefix("PPid:")).and_then(|pid| pid.trim().parse().ok()) {
+            Some(above) if above > 0 => above,
+            _ => return false,
+        };
+    }
+    false
+}
+
 /// The one connection that systemd passed on as file 3, and the uid of the program at its other
 /// end when it connected. Nothing, if anything about it is not as it should be.
 pub fn passed_connection() -> Option<(UnixStream, u32)> {
