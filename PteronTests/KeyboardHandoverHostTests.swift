@@ -136,4 +136,59 @@ final class KeyboardHandoverHostTests: XCTestCase {
         XCTAssertEqual(holders, ["b"])
         XCTAssertEqual(changes, ["a lost", "b gained"])
     }
+
+    // MARK: A cover that went while the app was not in front
+
+    /// Pane a waits for the app with a keyboard a sheet had taken.
+    private func waitingTab() async throws -> (a: TerminalHost, b: TerminalHost, comeBack: () -> Void) {
+        let (a, b) = try await twoTabs()
+        var inFront = true
+        for host in [a, b] { host.appInFront = { inFront } }
+        a.coverChanged(covered: true)
+        inFront = false
+        for host in [a, b] { host.appActiveChanged(false) }
+        a.coverChanged(covered: false)
+        await settle()
+        // Longer than a pane may claim a keyboard it had.
+        Thread.sleepForTest(1.1)
+        XCTAssertEqual(holders, [])
+        return (a, b, {
+            inFront = true
+            NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        })
+    }
+
+    /// Another tab shows when the app is back (a notification was tapped): the tab that was left
+    /// doesn't raise a keyboard when the person goes back to it.
+    func testATabLeftWhileTheAppWasAwayRaisesNoKeyboardLater() async throws {
+        let (a, b, comeBack) = try await waitingTab()
+        a.removeFromSuperview()
+        root.addSubview(b)
+        comeBack()
+        await settle()
+        XCTAssertEqual(holders, [])
+        b.removeFromSuperview()
+        root.addSubview(a)
+        await settle()
+        XCTAssertEqual(holders, [], "nobody asked for this keyboard")
+    }
+
+    /// The phone was folded meanwhile, so the pane is between two places as the app is back: it
+    /// takes its keyboard where it lands.
+    func testAFoldAsTheAppComesBackDoesNotCostThePaneItsKeyboard() async throws {
+        let (a, _, comeBack) = try await waitingTab()
+        a.leaveTiming.settle = 60
+        a.removeFromSuperview()
+        comeBack()
+        await settle()
+        XCTAssertEqual(holders, [])
+        root.addSubview(a)
+        await settle()
+        XCTAssertEqual(holders, ["a"])
+    }
+}
+
+private extension Thread {
+    /// Holds the main thread, from an async test too.
+    static func sleepForTest(_ seconds: TimeInterval) { sleep(forTimeInterval: seconds) }
 }

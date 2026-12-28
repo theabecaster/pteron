@@ -179,7 +179,9 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     var appInFront: () -> Bool = { UIApplication.shared.applicationState == .active }
     /// A cover went and gave the pane its keyboard back while the app was not in front (a sheet on
     /// its way out as the person leaves the app): the pane takes it when the app is in front again,
-    /// however long that is. The one second of `hadKeyboard` would be over.
+    /// however long that is. The one second of `hadKeyboard` would be over. Decided once, the first
+    /// time the pane asks with the app in front and itself on screen (`reclaimKeyboard`): a fold
+    /// on the way only delays that, and a pane that left the screen for good forgets it.
     private var keyboardWaitsForApp = false
     /// When the engine view last stopped being first responder. UIKit resigns a view before it
     /// tells it that it leaves the window, so `isFirstResponder` is already false by then.
@@ -1340,18 +1342,11 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func leftForAnother() {
         guard window == nil, !leftScreen else { return }
         leftScreen = true
+        keyboardWaitsForApp = false
         refreshProgramFocus()
     }
 
-    /// The keyboard itself is asked for by the same notification (`keyboardMayBeFree`).
-    @objc private func appBecameActive() {
-        if keyboardWaitsForApp {
-            keyboardWaitsForApp = false
-            movedWithKeyboardAt = CACurrentMediaTime()
-        }
-        appActiveChanged(true)
-    }
-
+    @objc private func appBecameActive() { appActiveChanged(true) }
     @objc private func appLeftFront() { appActiveChanged(false) }
 
     /// The app came to the front, or is leaving it.
@@ -1373,6 +1368,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // `-focus none` (testing): the simulator reports a hardware keyboard; leave the keyboard down.
         if UserDefaults.standard.string(forKey: "focus") == "none" { return }
         #endif
+        // The person is typing in the pane's own field: nothing waits any more.
+        if findFieldHoldingKeyboard != nil || composeHoldsKeyboard { keyboardWaitsForApp = false }
         // Cheap checks first: this runs for every pane on every notification. The pane's own find
         // field holding the keyboard counts as holding it.
         guard isActive, window != nil, !term.isFirstResponder, findFieldHoldingKeyboard == nil, !composeHoldsKeyboard else { return }
@@ -1394,12 +1391,21 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             var situation = self.keyboardSituation
             // Unless this pane has held the keyboard since: that sets the time anew.
             if let hadSince, hadSince == self.movedWithKeyboardAt { situation.hadKeyboard = true }
+            if self.keyboardWaitsForApp { situation.hadKeyboard = true }
             guard KeyboardFocusPolicy.takesKeyboard(situation) else {
-                // Only the app not being in front stands in the way: later, then.
-                situation.appActive = true
-                if !self.appInFront(), situation.hadKeyboard, KeyboardFocusPolicy.takesKeyboard(situation) { self.keyboardWaitsForApp = true }
+                if !situation.appActive {
+                    // Only the app not being in front stands in the way: later, then.
+                    situation.appActive = true
+                    if situation.hadKeyboard, KeyboardFocusPolicy.takesKeyboard(situation) { self.keyboardWaitsForApp = true }
+                } else if self.keyboardWaitsForApp, situation.inWindow {
+                    // The app is back and something else has the keyboard (a text field): it is
+                    // that one's now, and doesn't come here when it is done.
+                    self.keyboardWaitsForApp = false
+                    self.movedWithKeyboardAt = -10
+                }
                 return
             }
+            self.keyboardWaitsForApp = false
             if afterMove, !self.moveRetakes.allows(at: CACurrentMediaTime()) {
                 // The layout keeps moving this pane as it takes the keyboard: leave the keyboard down.
                 self.movedWithKeyboardAt = -10
@@ -1973,6 +1979,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         // Gone for good, not moved by a fold: the program loses the focus, said while the
         // stream can still carry it.
         leftScreen = true
+        keyboardWaitsForApp = false
         refreshProgramFocus()
         if canPark, started {
             if let onLeft { onLeft() } else { park() }

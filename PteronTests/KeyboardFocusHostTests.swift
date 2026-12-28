@@ -393,6 +393,8 @@ final class KeyboardFocusHostTests: XCTestCase {
         comeBack()
         await settle()
         XCTAssertFalse(a.term.isFirstResponder)
+        // Locked for longer than a pane may claim a keyboard it had.
+        stall()
         a.setLocked(false)
         await settle(until: trace.tookKeyboard(a))
         XCTAssertTrue(trace.tookKeyboard(a), trace.report(a))
@@ -411,7 +413,11 @@ final class KeyboardFocusHostTests: XCTestCase {
         XCTAssertTrue(field.becomeFirstResponder())
         comeBack()
         await settle()
-        XCTAssertTrue(field.isFirstResponder)
+        XCTAssertFalse(a.term.isFirstResponder)
+        // The person is done with it right away: the keyboard goes and doesn't come up here.
+        field.resignFirstResponder()
+        await settle()
+        XCTAssertFalse(a.term.isFirstResponder, "nobody asked for this keyboard")
         field.removeFromSuperview()
 
         // Another pane is the active one.
