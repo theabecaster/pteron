@@ -90,7 +90,8 @@ What a window shows is `WindowModel`'s; what the app knows is `AppModel`'s.
   `UIWindow` its root is in. Views take it as `@Environment(WindowModel.self) private var appWindow`:
   Rex's word for a tab is window, and `window` is one there. A sheet that is given `AppModel` is
   given it too.
-- `AppModel`: the computers and their connections, settings, the lock, notifications, shares,
+- `AppModel`: the computers and their connections, the panes' terminals (`TerminalHostPool`;
+  [terminal.md](terminal.md), Fit and mirror), settings, the lock, notifications, shares,
   drafts, replies, tasks, results, ports and link notices, and the runs of actions that go on
   behind their card.
 - `AppModel` makes the one window (`front`) and owns it, before any scene exists: a link, a tapped
@@ -102,6 +103,19 @@ What a window shows is `WindowModel`'s; what the app knows is `AppModel`'s.
   one window ([goto.md](goto.md), Questions). `Notice.show(in:)` keeps a notice to one window.
 - Code that needs the `UIWindow` (what covers it, what to present over, which panes are in view)
   asks `WindowModel.uiWindow`, which the root sets (`WindowReader`), not for the key window.
+- What lies over the window's panes is `WindowPanes`, the root's own: `WindowModel.panes` is nil
+  while there is no root. The keyboard the palette owes one is the window's (`OwedKeyboard`): a new
+  root's pane takes it in time, else it runs out and the palette's hold ends.
+- The pool outlives every root, so a terminal kept off screen holds no view: it gives up the view's
+  callbacks when it has settled, and the container that shows it next gives its own
+  (`PaneHostView.Container.giveCallbacks`). It gives up its views' traits too: they carry SwiftUI's
+  environment, and with it the app (`TerminalHost.forgetTraits`).
+- A root goes with its window, and at most one old root is alive (`WindowPanesTests`). One that goes
+  in the moment the palette closes onto another pane stays until the next root has gone the same way:
+  of five in a row only the newest was left, also 12 s later. Of five that showed a pane with its key
+  bar, or whose palette had closed before, none was left after 2 s. So nothing may count on an old
+  root being gone: the palette's field drops its closures as it closes (`PaletteField.letGo`), and
+  work that must end belongs to the window or the app.
 
 ## Which tab a launch opens
 

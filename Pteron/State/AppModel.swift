@@ -499,6 +499,8 @@ final class AppModel {
     @ObservationIgnored let treeBlocks = TreeBlocks()
     /// The panes' drafts, and the one way for anything but typing to add to them.
     @ObservationIgnored let compose: ComposeIntake
+    /// The panes' terminals, one host for each pane, whatever root shows it.
+    @ObservationIgnored let pool: TerminalHostPool
     @ObservationIgnored let fonts: TerminalFonts
     /// The messages sent to agents, to use again.
     @ObservationIgnored let messages: RecentMessages
@@ -548,6 +550,7 @@ final class AppModel {
         // The app's own launches only: a test launch must not touch what waits to be sent.
         let kept = connect && files.areKept
         compose = ComposeIntake(store: kept ? DraftStore(folder: files.drafts) : nil)
+        pool = TerminalHostPool(composeSlots: compose.slots)
         messages = RecentMessages(store: kept ? MessageStore(folder: files.drafts) : nil)
         share = ShareIntake(files: kept ? ShareFiles { ShareBox.shared() } : nil, compose: compose)
         results = SeenResults(store: kept ? SeenResultsStore(file: files.results) : nil)
@@ -603,6 +606,8 @@ final class AppModel {
             guard let self else { return nil }
             return (Set(self.servers.map(\.id)), { id in self.server(id).flatMap(Self.draftPlace) })
         }
+        compose.pool = pool
+        compose.owe = { [weak self] in self?.front.panes?.owe($0, quiet: false) }
         compose.inFront = { UIApplication.shared.applicationState == .active }
         compose.whenOpen = { [lock = self.lock] in lock.whenOpen(.reply, $0) }
         messages.servers = { [weak self] in self.map { Set($0.servers.map(\.id)) } }
@@ -671,7 +676,7 @@ final class AppModel {
             // A server that is gone from the list: its helper's secret must stop working.
             push.serverRemoved(id)
             // Its panes off screen go now; one on screen goes as it leaves it (`TerminalHostPool.keep`).
-            front.palette.pool?.evictParked { $0.server == id }
+            pool.evictParked { $0.server == id }
             stop(s, after: [forward.serverRemoved(s), treeBlocks.serverRemoved(s)].compactMap { $0 })
             if s.config.ssh != nil { forgetUnsavedSSH() }
         }
@@ -1135,7 +1140,7 @@ final class AppModel {
     private func undoClose(on s: ServerConnection) async {
         let window = front
         guard let place = await s.undoClose() else { return }
-        window.palette.pool?.dropClosedPanes(server: s.id)
+        pool.dropClosedPanes(server: s.id)
         let end = Date().addingTimeInterval(5)
         while !window.openPane(s, session: place.session, window: place.window, block: place.block), Date() < end {
             try? await Task.sleep(for: .milliseconds(100))
@@ -1172,7 +1177,7 @@ final class AppModel {
     /// streams through it, the tab on screen stays on screen, and the places that name it (recent
     /// tabs, Navigate Back) name the new session.
     private func tabMoved(on server: ServerConnection, _ m: TabMoves.Move) {
-        front.palette.pool?.moved(server: server.id, blocks: m.blocks, from: m.from, to: m.to)
+        pool.moved(server: server.id, blocks: m.blocks, from: m.from, to: m.to)
         let old = Selection(serverID: server.id, sessionID: m.from, windowID: m.window)
         let new = Selection(serverID: server.id, sessionID: m.to, windowID: m.window)
         front.placesMoved(m, on: server)
@@ -1189,8 +1194,8 @@ final class AppModel {
 
     private func tabMoving(on server: ServerConnection, _ moving: TabMoves.Moving) {
         switch moving {
-        case .began(let blocks): front.palette.pool?.moving(server: server.id, blocks: blocks)
-        case .failed(let blocks): front.palette.pool?.moveFailed(server: server.id, blocks: blocks)
+        case .began(let blocks): pool.moving(server: server.id, blocks: blocks)
+        case .failed(let blocks): pool.moveFailed(server: server.id, blocks: blocks)
         }
     }
 
@@ -1303,7 +1308,7 @@ final class AppModel {
     /// A pane on screen shows the block: the tab's active one, or any other its layout draws (a
     /// split, a floating window). A pane that zoom or paging hides is not on screen.
     func isOnScreen(_ block: String, _ server: ServerConnection) -> Bool {
-        if front.palette.pool?.isShown(server: server.id, block: block) == true { return true }
+        if pool.isShown(server: server.id, block: block) { return true }
         guard let c = front.current, c.server === server else { return false }
         return ActivePane.of(c.window, phone: focusedPane[c.window.id]) == block
     }

@@ -722,10 +722,12 @@ struct ComposeTests {
     @Test func anItemForAPaneNotOnScreenOpensComposeWhenItIs() {
         let intake = ComposeIntake(), pool = TerminalHostPool(composeSlots: intake.slots)
         intake.pool = pool
+        let panes = WindowPanes()
+        intake.owe = { panes.owe($0, quiet: false) }
         let key = TerminalHostPool.Key(server: UUID(), session: "s", block: "b")
         intake.add(DraftItem(pieces: [.text("look")]), to: key, show: .open)
         #expect(intake.slots.slot(for: key).open)
-        #expect(pool.takeOwed(key) == false, "the keyboard, shown")
+        #expect(panes.takeOwed(key) == false, "the keyboard, shown")
         let (host, _, _) = makeHost()
         host.composeSlot = intake.slots.slot(for: key)
         #expect(host.keyBar.composeOpen && host.keyBar.compose.field.text == "look")

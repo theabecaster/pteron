@@ -13,7 +13,7 @@ import UIKit
 /// (`TerminalHost.barHidesKeyboard`); this keeps the one pane that has it. The change shows one
 /// turn of the main queue later, with the animation of the keyboard notification that came with
 /// it, so the item comes and goes with the keyboard. The notifications only time it: they never
-/// show or hide it. Owned by `TerminalHostPool`.
+/// show or hide it. Owned by `WindowPanes`.
 @MainActor
 @Observable
 final class HideKeyboardItem: NSObject {

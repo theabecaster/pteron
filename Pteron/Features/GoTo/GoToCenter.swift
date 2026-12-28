@@ -88,15 +88,8 @@ final class PadHold {
 final class GoToCenter {
     unowned let appWindow: WindowModel
     var model: AppModel { appWindow.app }
-    /// The panes' hosts, for the keyboard and for actions on the target pane. Set by `RootView`.
-    weak var pool: TerminalHostPool? {
-        didSet {
-            pool?.onOwedSettled = { [weak self] in self?.padHold.release() }
-            // A launch that starts locked made the cover before the pool.
-            pool?.setLocked(model.lock.state == .locked)
-            pool?.setKeyBarsHidden(model.lock.hides)
-        }
-    }
+    /// The panes' hosts, for the keyboard and for actions on the target pane.
+    var pool: TerminalHostPool { model.pool }
     let padHold = PadHold()
     /// Where the tab's title bar ends on screen (global), while it shows: the panel opens 8 pt
     /// below it. Written by the title bar's layout, read only at open.
@@ -160,7 +153,7 @@ final class GoToCenter {
         record = nil
         if let t = target, let b = t.blockID {
             let key = TerminalHostPool.Key(server: t.serverID, session: t.sessionID, block: b)
-            if let host = pool?.host(for: key) { record = (KeyboardRecord.capture(host), key) }
+            if let host = pool.host(for: key) { record = (KeyboardRecord.capture(host), key) }
         }
         let s = GoToModel(scope: scope, target: target, center: self, anchor: target == nil ? nil : titleBarBottom)
         appWindow.goTo = s
@@ -193,18 +186,19 @@ final class GoToCenter {
         switch hand {
         case .stay:
             // The terminal takes the keyboard from the field directly: no second frame change.
-            if let r = record, let host = pool?.host(for: r.key) { host.retakeKeyboard(r.record) }
+            if let r = record, let host = pool.host(for: r.key) { host.retakeKeyboard(r.record) }
         case .other(let key):
             if let r = record, r.key != key, let quiet = Self.owedQuiet(r.record) {
                 owed = (key, quiet)
-            } else if let r = record, let host = pool?.host(for: r.key) {
+            } else if let r = record, let host = pool.host(for: r.key) {
                 host.retakeKeyboard(r.record)
             }
         }
         let window = s.field?.window ?? appWindow.uiWindow
         if let f = s.field, f.isFirstResponder { _ = f.resignFirstResponder() }
+        s.field?.letGo()
         // Its time runs from here: letting the keyboard go can take long on a slow phone.
-        if let owed { pool?.owe(owed.key, quiet: owed.quiet) }
+        if let owed { appWindow.owedKeyboard.owe(owed.key, quiet: owed.quiet) }
         record = nil
         appWindow.goTo = nil
         returnCard()
@@ -295,7 +289,7 @@ final class GoToCenter {
             // then records who holds it, as it does from the attach menu.
             DispatchQueue.main.async { [weak self] in
                 guard let t = target, let b = t.blockID,
-                      let host = self?.pool?.host(for: TerminalHostPool.Key(server: t.serverID, session: t.sessionID, block: b))
+                      let host = self?.pool.host(for: TerminalHostPool.Key(server: t.serverID, session: t.sessionID, block: b))
                 else { return }
                 if case .files(let c) = run { host.files?.run(c) } else { host.changes?.open() }
             }
@@ -306,7 +300,7 @@ final class GoToCenter {
             // Once the pane has the keyboard back, as a key in it would run.
             DispatchQueue.main.async { [weak self] in
                 guard let t = target, let b = t.blockID,
-                      let host = self?.pool?.host(for: TerminalHostPool.Key(server: t.serverID, session: t.sessionID, block: b))
+                      let host = self?.pool.host(for: TerminalHostPool.Key(server: t.serverID, session: t.sessionID, block: b))
                 else { return }
                 host.performFromPalette(action.action)
             }
@@ -357,7 +351,7 @@ final class GoToCenter {
     func runServer(_ serverID: UUID, name: String, args: JSONObject?, title: String, target: GoToTarget?) {
         guard let server = model.server(serverID) else { return }
         if let t = target, let b = t.blockID {
-            guard let host = pool?.host(for: TerminalHostPool.Key(server: serverID, session: t.sessionID, block: b)) else {
+            guard let host = pool.host(for: TerminalHostPool.Key(server: serverID, session: t.sessionID, block: b)) else {
                 Notice.shared.show(Messages.paneClosed)
                 return
             }

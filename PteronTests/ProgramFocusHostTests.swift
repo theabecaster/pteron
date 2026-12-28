@@ -344,6 +344,25 @@ final class ProgramFocusHostTests: XCTestCase {
         XCTAssertEqual(bSpy.sent, [Self.gained, Self.lost], "another pane is in front already")
     }
 
+    /// The same with the two in different windows: the other window's pane says nothing about this
+    /// one, which may be moved by a fold.
+    func testAPaneThatComesToTheFrontInAnotherWindowTakesNoFocus() async {
+        let pool = TerminalHostPool(), one = WindowPanes(), two = WindowPanes()
+        let (a, _, aSpy) = await makeHost()
+        let (b, _, bSpy) = await makeHost(shown: false)
+        let keys = ["a", "b"].map { TerminalHostPool.Key(server: UUID(), session: "s", block: $0) }
+        pool.add(a, for: keys[0])
+        pool.add(b, for: keys[1])
+        one.take(a, key: keys[0])
+        two.take(b, key: keys[1])
+        a.isActive = true
+        b.isActive = true
+        a.removeFromSuperview()
+        window.rootViewController?.view.addSubview(b)
+        XCTAssertEqual(bSpy.sent, [Self.gained])
+        XCTAssertEqual(aSpy.sent, [Self.gained])
+    }
+
     /// A fold moves both panes of a split through no window. The one that is back first is
     /// not the front pane, so the active one keeps the focus.
     func testAFoldOfASplitSaysNothing() async {

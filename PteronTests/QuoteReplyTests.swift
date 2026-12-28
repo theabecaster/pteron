@@ -40,6 +40,8 @@ struct QuoteReplyTests {
         let host = makeHost("⏺ Drop the column?\r\n  It is old.")
         let intake = ComposeIntake(), pool = TerminalHostPool(composeSlots: intake.slots)
         intake.pool = pool
+        let panes = WindowPanes()
+        intake.owe = { panes.owe($0, quiet: false) }
         let key = TerminalHostPool.Key(server: UUID(), session: "s", block: "b")
         host.composeSlot = intake.slots.slot(for: key)
         pool.add(host, for: key)
@@ -56,7 +58,7 @@ struct QuoteReplyTests {
         #expect(host.composeSlot.open && host.keyBar.composeOpen)
         #expect(focused == 1)
         #expect(!host.term.hasActiveSelection)
-        #expect(pool.takeOwed(key) == false, "not on screen here: the keyboard comes with the pane")
+        #expect(panes.takeOwed(key) == false, "not on screen here: the keyboard comes with the pane")
     }
 
     @Test func nothingToQuoteKeepsTheSelection() async {
