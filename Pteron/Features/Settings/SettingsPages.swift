@@ -6,7 +6,8 @@ import SwiftUI
 // section header that would only repeat it is left out; Notifications keeps its own, as its
 // screen was (docs/notifications.md).
 
-/// Settings → Computers: the list, with swipe and long-press actions, and Add Computer.
+/// Settings → Computers: the list, which drags into order, with swipe and long-press actions, and
+/// Add Computer.
 struct ServersPage: View {
     @Environment(AppModel.self) private var model
     @Environment(WindowModel.self) private var appWindow
@@ -21,10 +22,26 @@ struct ServersPage: View {
 
     static let footer = "Each computer runs Rex. " + PairingCopy.showCode + " Then scan the code."
 
+    static func footer(computers: Int) -> String { computers > 1 ? footer + " Drag to reorder." : footer }
+
     var body: some View {
         SettingsList(theme: theme) {
             Section {
-                ForEach(model.servers) { s in serverRow(s) }
+                let computers = model.movableComputers
+                ForEach(computers) { s in
+                    serverRow(s)
+                        .modifier(SidebarStepActions(enabled: computers.count > 1) { d in
+                            withAnimation { model.orderComputers(ComputerOrder.stepped(model.movableComputers.map(\.id), s.id, by: d)) }
+                        })
+                        .moveDisabled(computers.count < 2)
+                }
+                .onMove { from, to in
+                    var ids = computers.map(\.id)
+                    ids.move(fromOffsets: from, toOffset: to)
+                    model.orderComputers(ids)
+                }
+                // The sample stays last.
+                ForEach(model.servers.filter(\.isSample)) { s in serverRow(s) }
                 NavigationLink(value: SettingsPage.addServer) {
                     Label("Add Computer", systemImage: "plus")
                 }
@@ -39,8 +56,9 @@ struct ServersPage: View {
                     .accessibilityHint(ExploreSampleLink.hint)
                 }
             } footer: {
-                SettingsFooter(Self.footer, theme)
-                    .accessibilityLabel(PairingCopy.spoken(Self.footer))
+                let footer = Self.footer(computers: model.movableComputers.count)
+                SettingsFooter(footer, theme)
+                    .accessibilityLabel(PairingCopy.spoken(footer))
             }
             .settingsRows(theme)
         }
