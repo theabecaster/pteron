@@ -21,15 +21,8 @@ final class SeveralWindowsTests: XCTestCase {
         screens = []
         Notice.shared.place = nil
         Notice.shared.dismiss()
-        await wait { GhosttyRenderThread.shared.paneCount <= self.panesBefore }
+        await eventually { GhosttyRenderThread.shared.paneCount <= self.panesBefore }
         XCTAssertLessThanOrEqual(GhosttyRenderThread.shared.paneCount, panesBefore, "panes left behind")
-    }
-
-    @discardableResult
-    private func wait(_ done: () -> Bool) async -> Bool {
-        let giveUp = ContinuousClock.now + .seconds(10)
-        while !done(), ContinuousClock.now < giveUp { try? await Task.sleep(for: .milliseconds(10)) }
-        return done()
     }
 
     // MARK: Set-up
@@ -83,7 +76,7 @@ final class SeveralWindowsTests: XCTestCase {
     private func finish(_ app: AppModel) async {
         for w in screens { remove(w) }
         screens = []
-        await wait { app.windows.allSatisfy { $0.panes == nil } }
+        await eventually { app.windows.allSatisfy { $0.panes == nil } }
         for s in app.servers { for t in ["w1", "w2", "w3", "w4"] { host(app, s, t)?.evict() } }
     }
 
@@ -146,10 +139,10 @@ final class SeveralWindowsTests: XCTestCase {
         let one = app.front, two = second(app)
         two.select(s, session: "work", window: "w2")
         let a = show(app, one), b = show(app, two)
-        await wait { self.host(app, s, "w1")?.window === a && self.host(app, s, "w2")?.window === b }
+        await eventually { self.host(app, s, "w1")?.window === a && self.host(app, s, "w2")?.window === b }
         let first = try XCTUnwrap(host(app, s, "w1")), other = try XCTUnwrap(host(app, s, "w2"))
         for h in [first, other] { h.appActiveChanged(true) }
-        await wait { other.isFrontPane }
+        await eventually { other.isFrontPane }
         XCTAssertTrue(other.isFrontPane && !first.isFrontPane)
         XCTAssertTrue(first.inView, "beside it, still seen")
         XCTAssertTrue(first.otherWindowInUse && !other.otherWindowInUse)
@@ -181,22 +174,22 @@ final class SeveralWindowsTests: XCTestCase {
         let one = app.front, two = second(app)
         two.select(s, session: "work", window: "w2")
         let a = show(app, one), b = show(app, two)
-        await wait { self.host(app, s, "w1")?.window === a && self.host(app, s, "w2")?.window === b }
+        await eventually { self.host(app, s, "w1")?.window === a && self.host(app, s, "w2")?.window === b }
         let first = try XCTUnwrap(host(app, s, "w1")), other = try XCTUnwrap(host(app, s, "w2"))
         for h in [first, other] { h.hardwareKeyboard = { true } }
         one.used()
-        await wait { first.term.isFirstResponder }
+        await eventually { first.term.isFirstResponder }
         try XCTSkipUnless(first.term.isFirstResponder, "the test host gave no first responder")
         // A pane that appears in the other window leaves it there.
         two.select(s, session: "work", window: "w3", byUser: false)
-        await wait { self.host(app, s, "w3")?.window === b }
+        await eventually { self.host(app, s, "w3")?.window === b }
         host(app, s, "w3")?.hardwareKeyboard = { true }
         NotificationCenter.default.post(name: UITextField.textDidEndEditingNotification, object: nil)
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertTrue(first.term.isFirstResponder)
         XCTAssertNotEqual(host(app, s, "w3")?.term.isFirstResponder, true)
         two.used()
-        await wait { self.host(app, s, "w3")?.term.isFirstResponder == true }
+        await eventually { self.host(app, s, "w3")?.term.isFirstResponder == true }
         XCTAssertEqual(host(app, s, "w3")?.term.isFirstResponder, true)
         await finish(app)
     }
@@ -207,7 +200,7 @@ final class SeveralWindowsTests: XCTestCase {
         let one = app.front, two = second(app)
         two.select(s, session: "work", window: "w2")
         let a = show(app, one)
-        await wait { self.host(app, s, "w1")?.window === a }
+        await eventually { self.host(app, s, "w1")?.window === a }
         let pane = try XCTUnwrap(host(app, s, "w1"))
         one.used()
         pane.keyRepeat.start(usage: 4, timing: .command, while: { true }) {}
@@ -224,20 +217,20 @@ final class SeveralWindowsTests: XCTestCase {
         let (app, s) = try app()
         let one = app.front, two = second(app)
         let a = show(app, one)
-        await wait { self.host(app, s, "w1")?.window === a }
+        await eventually { self.host(app, s, "w1")?.window === a }
         let pane = try XCTUnwrap(host(app, s, "w1"))
         let b = show(app, two)
         two.select(s, session: "work", window: "w1")
         XCTAssertTrue(two.holdsTab && !one.holdsTab)
         XCTAssertTrue(one.current == nil && one.selected != nil)
-        await wait { pane.window === b }
+        await eventually { pane.window === b }
         XCTAssertTrue(pane.window === b && host(app, s, "w1") === pane, "the same terminal")
         XCTAssertTrue(pane.windowPanes === two.panes)
 
         // The other goes on to another tab: the first has it again.
         two.select(s, session: "work", window: "w2")
         XCTAssertTrue(one.holdsTab && one.current != nil)
-        await wait { pane.window === a }
+        await eventually { pane.window === a }
         XCTAssertTrue(pane.window === a && host(app, s, "w1") === pane)
         await finish(app)
     }
@@ -288,7 +281,7 @@ final class SeveralWindowsTests: XCTestCase {
         let one = app.front, two = second(app), list = app.windowList
         two.select(s, session: "work", window: "w2")
         let a = show(app, one), b = show(app, two)
-        await wait { self.host(app, s, "w1")?.window === a && self.host(app, s, "w2")?.window === b }
+        await eventually { self.host(app, s, "w1")?.window === a && self.host(app, s, "w2")?.window === b }
         let first = try XCTUnwrap(host(app, s, "w1")), other = try XCTUnwrap(host(app, s, "w2"))
         for h in [first, other] { h.appActiveChanged(true) }
         one.used()
@@ -311,7 +304,7 @@ final class SeveralWindowsTests: XCTestCase {
         XCTAssertTrue(app.front === two)
         XCTAssertTrue(VisiblePanes.onScreen(in: app) == ["bw2"])
         list.set(one, onScreen: true)
-        await wait { self.host(app, s, "w3")?.term.isDrawing == true }
+        await eventually { self.host(app, s, "w3")?.term.isDrawing == true }
         XCTAssertEqual(host(app, s, "w3")?.term.isDrawing, true)
         XCTAssertEqual(host(app, s, "w3")?.isAway, false)
         await finish(app)
@@ -325,15 +318,15 @@ final class SeveralWindowsTests: XCTestCase {
         two.select(s, session: "work", window: "w2")
         let before = RenderCount.value(.appWatchers)
         let a = show(app, one)
-        await wait { self.host(app, s, "w1")?.window === a }
+        await eventually { self.host(app, s, "w1")?.window === a }
         let with = RenderCount.value(.appWatchers)
         XCTAssertGreaterThan(with, before)
         let b = show(app, two)
-        await wait { self.host(app, s, "w2")?.window === b }
+        await eventually { self.host(app, s, "w2")?.window === b }
         XCTAssertEqual(RenderCount.value(.appWatchers), with, "not in the second")
         list.set(one, onScreen: false)
         XCTAssertTrue(list.watcher === two)
-        await wait { RenderCount.value(.appWatchers) > with }
+        await eventually { RenderCount.value(.appWatchers) > with }
         XCTAssertGreaterThan(RenderCount.value(.appWatchers), with, "in the one that is left")
         await finish(app)
     }
@@ -369,7 +362,7 @@ final class SeveralWindowsTests: XCTestCase {
         let one = app.front, two = second(app)
         two.select(s, session: "work", window: "w2")
         let a = show(app, one), b = show(app, two)
-        await wait { one.panes != nil && two.panes != nil }
+        await eventually { one.panes != nil && two.panes != nil }
         XCTAssertTrue(Hosted.setAccessibility(on: true))
         defer { _ = Hosted.setAccessibility(on: false) }
         one.used()
@@ -378,7 +371,7 @@ final class SeveralWindowsTests: XCTestCase {
         func says(_ w: UIWindow) -> Bool {
             Hosted.accessibilityElements(in: w).contains { $0.accessibilityLabel?.contains("Claude has a question") == true }
         }
-        await wait { says(a) }
+        await eventually { says(a) }
         XCTAssertTrue(says(a) && !says(b))
         await finish(app)
     }
@@ -417,16 +410,16 @@ final class SeveralWindowsTests: XCTestCase {
     func testARootThatHasGoneTakesNoPane() async throws {
         let (app, s) = try app()
         let one = app.front, a = show(app, one)
-        await wait { self.host(app, s, "w1")?.window === a }
+        await eventually { self.host(app, s, "w1")?.window === a }
         let old = try XCTUnwrap(one.panes), key = TerminalHostPool.Key(server: s.id, session: "work", block: "bw1")
         let pane = try XCTUnwrap(host(app, s, "w1"))
         remove(a)
-        await wait { old.outOfWindow }
+        await eventually { old.outOfWindow }
         XCTAssertTrue(old.outOfWindow && !old.mayTake(inWindow: false))
 
         // The next root has the pane; the old one asks for it.
         let b = show(app, one)
-        await wait { pane.window === b }
+        await eventually { pane.window === b }
         XCTAssertTrue(pane.window === b && old.retired)
         let late = PaneHostView.Container(pane, key: key, pool: app.pool, windowPanes: old)
         app.pool.attach(late)
@@ -438,7 +431,7 @@ final class SeveralWindowsTests: XCTestCase {
         // it goes with it.
         let last = try XCTUnwrap(one.panes)
         remove(b)
-        await wait { app.pool.warm.contains(key) || app.pool.parked.contains(key) }
+        await eventually { app.pool.warm.contains(key) || app.pool.parked.contains(key) }
         let ask = PaneHostView.Container(pane, key: key, pool: app.pool, windowPanes: last)
         app.pool.attach(ask)
         XCTAssertFalse(ask.owns)
@@ -465,7 +458,7 @@ final class SeveralWindowsTests: XCTestCase {
         one.select(s, session: "work", window: "w1")
         two.select(s, session: "work", window: "w2")
         let a = show(app, one), b = show(app, two)
-        await wait { self.host(app, s, "w1")?.window === a && self.host(app, s, "w2")?.window === b }
+        await eventually { self.host(app, s, "w1")?.window === a && self.host(app, s, "w2")?.window === b }
         let pane = try XCTUnwrap(host(app, s, "w1")), key = TerminalHostPool.Key(server: s.id, session: "work", block: "bw1")
         app.windowList.set(two, onScreen: false)
         let c = PaneHostView.Container(pane, key: key, pool: app.pool, windowPanes: two.panes)
@@ -572,7 +565,7 @@ final class SeveralWindowsTests: XCTestCase {
         let one = app.front
         _ = ask(app)
         let a = show(app, one)
-        await wait { self.host(app, s, "w1")?.window === a }
+        await eventually { self.host(app, s, "w1")?.window === a }
         // The root says no: this simulator shows one window.
         one.offersNewWindow = true
         // The system still draws the old one as active when the new one comes.
@@ -580,10 +573,10 @@ final class SeveralWindowsTests: XCTestCase {
         one.openNewWindow(moving: one.selection)
         XCTAssertNotNil(app.windowList.ticket)
         let two = second(app), b = show(app, two)
-        await wait { self.host(app, s, "w1")?.window === b && one.current != nil }
+        await eventually { self.host(app, s, "w1")?.window === b && one.current != nil }
         XCTAssertTrue(host(app, s, "w1")?.window === b)
         let next = try XCTUnwrap(one.selection?.windowID)
-        await wait { self.host(app, s, next)?.window === a }
+        await eventually { self.host(app, s, next)?.window === a }
         XCTAssertEqual(host(app, s, next)?.otherWindowInUse, true, "takes no keyboard")
         XCTAssertEqual(host(app, s, "w1")?.otherWindowInUse, false)
         await finish(app)
@@ -612,7 +605,7 @@ final class SeveralWindowsTests: XCTestCase {
         app.windowList.ticketLife = .milliseconds(20)
         one.openNewWindow(moving: tab)
         XCTAssertNotNil(app.windowList.ticket)
-        await wait { app.windowList.ticket == nil }
+        await eventually { app.windowList.ticket == nil }
         XCTAssertNil(app.windowList.ticket)
         XCTAssertEqual(one.selection, tab)
     }
@@ -625,11 +618,11 @@ final class SeveralWindowsTests: XCTestCase {
         XCTAssertTrue(Hosted.setAccessibility(on: true))
         defer { _ = Hosted.setAccessibility(on: false) }
         func element(_ label: String) -> NSObject? { Hosted.accessibilityElements(in: a).first { $0.accessibilityLabel == label } }
-        await wait { element("Show Here") != nil }
+        await eventually { element("Show Here") != nil }
         XCTAssertNotNil(element("This tab is open in another window."))
         XCTAssertNil(host(app, s, "w1"), "no terminal is made for it")
         XCTAssertEqual(element("Show Here")?.accessibilityActivate(), true)
-        await wait { one.holdsTab && self.host(app, s, "w1")?.window === a }
+        await eventually { one.holdsTab && self.host(app, s, "w1")?.window === a }
         XCTAssertTrue(one.holdsTab && !two.holdsTab)
         XCTAssertTrue(host(app, s, "w1")?.window === a)
         await finish(app)
@@ -671,7 +664,7 @@ final class SeveralWindowsTests: XCTestCase {
     func testWindowsThatCloseLeaveNothing() async throws {
         let (app, s) = try app()
         let one = app.front, a = show(app, one)
-        await wait { self.host(app, s, "w1")?.window === a }
+        await eventually { self.host(app, s, "w1")?.window === a }
         struct Weak { weak var window: WindowModel?; weak var panes: WindowPanes? }
         var made: [Weak] = []
         var streams = Set<ObjectIdentifier>()
@@ -679,7 +672,7 @@ final class SeveralWindowsTests: XCTestCase {
             let two = second(app, "scene-\(i + 2)")
             two.select(s, session: "work", window: "w2")
             let b = show(app, two)
-            await wait { self.host(app, s, "w2")?.window === b }
+            await eventually { self.host(app, s, "w2")?.window === b }
             if let h = host(app, s, "w2") { streams.insert(ObjectIdentifier(h.stream)) }
             made.append(Weak(window: two, panes: two.panes))
             screens.removeAll { $0 === b }
@@ -687,10 +680,10 @@ final class SeveralWindowsTests: XCTestCase {
             app.windowList.sceneGone(two)
             XCTAssertTrue(app.front === one && app.windows.count == 1)
         }
-        await wait { made.count { $0.window != nil || $0.panes != nil } <= 1 }
+        await eventually { made.count { $0.window != nil || $0.panes != nil } <= 1 }
         XCTAssertLessThanOrEqual(made.count { $0.window != nil || $0.panes != nil }, 1)
         XCTAssertEqual(streams.count, 1, "one terminal, handed on")
-        await wait { GhosttyRenderThread.shared.paneCount <= self.panesBefore + 2 }
+        await eventually { GhosttyRenderThread.shared.paneCount <= self.panesBefore + 2 }
         XCTAssertLessThanOrEqual(GhosttyRenderThread.shared.paneCount, panesBefore + 2)
         XCTAssertEqual(one.selection?.windowID, "w1")
         await finish(app)
