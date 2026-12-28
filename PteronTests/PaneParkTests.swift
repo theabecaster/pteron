@@ -1113,7 +1113,8 @@ final class PaneParkTests: XCTestCase {
         current(host)
         host.streamResized(cols: 211, rows: 57, owner: "client:mac")
         XCTAssertEqual(host.statusChipText, Self.lostText)
-        XCTAssertTrue(eventually { transport.calls.last == "disown" })
+        // Its end, not its start: a pane that comes back while it is on its way is taken again.
+        XCTAssertTrue(eventually { transport.log.last == "disown done" })
         let calls = transport.calls
         host.streamResized(cols: mine.cols, rows: mine.rows, owner: "client:phone")
         XCTAssertNil(host.statusChipText)
