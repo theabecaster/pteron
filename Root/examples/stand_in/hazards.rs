@@ -19,7 +19,7 @@ const COUNTS: &str = "/run/pteron-root/counts";
 const ENDED: &str = "/run/probe-ended";
 
 pub fn main() {
-    let all: [(&str, fn()); 31] = [
+    let all: [(&str, fn()); 33] = [
         ("shown is what runs", shown_is_what_runs),
         ("a command's end is told as it was", ends),
         ("what the list refuses never reaches the phone", refused_by_the_list),
@@ -40,6 +40,8 @@ pub fn main() {
         ("a caller that goes away after the approval changes nothing", gone_after),
         ("results are fetched in any order, by their account only", results),
         ("only two wait for a result", two_wait),
+        ("asked for a result, it never says that nothing was run", result_not_known),
+        ("no phone, said after an approval, doesn't end the call", no_phone_after_an_approval),
         ("the root program is killed before the approval", killed_before),
         ("the root program is killed while the command runs", killed_after),
         ("SIGTERM before the start ends the request", term_before),
@@ -623,8 +625,8 @@ fn results() {
     }
     let unknown = result(&phone, numbers[2] + 1);
     assert!(unknown.code == 124 && unknown.err.contains("There is no request"), "{unknown:?}");
-    for bad in ["", "x", "-1", "+5", "4294967296", "1 "] {
-        assert_eq!(phone.call(&["--result", bad]).end().code, 125, "{bad:?}");
+    for bad in [&[""][..], &["x"], &["-1"], &["+5"], &["4294967296"], &["1 "], &[], &["1", "2"]] {
+        not_known(&phone.call(&[&["--result"], bad].concat()).end(), "Use: pteron-sudo --result <number>");
     }
     // Paired for another account, it doesn't get them.
     drop(phone);
@@ -653,6 +655,106 @@ fn two_wait() {
         assert!(end.code == 0 && end.out == "begins\nends\n", "{end:?}");
     }
     assert_eq!(call.end().code, 0);
+}
+
+/// It ended, and the caller read that nobody can say whether anything ran.
+fn not_known(end: &End, why: &str) {
+    assert!(end.code == 124 && end.err.contains(why) && !end.err.contains("Nothing was"), "{end:?} instead of {why:?}");
+}
+
+fn systemctl(words: &[&str]) {
+    assert!(Command::new("systemctl").args(words).status().unwrap().success(), "{words:?}");
+}
+
+/// The command ran. Whatever is wrong when its result is asked for, the answer isn't "nothing".
+fn result_not_known() {
+    let phone = Phone::pair("asker");
+    let mut call = waiting(&phone, "slow-4");
+    call.start();
+    let number = call.number;
+    let unread = format!("The result of request {number} can't be read now. It may have run. Don't run it again.");
+
+    // The root program is killed while the call waits for the result.
+    let first = servers();
+    let asks = phone.call(&["--result", &number.to_string()]);
+    wait_for("the second server", || servers().len() == 2);
+    std::thread::sleep(Duration::from_millis(300));
+    signal(*servers().iter().find(|pid| !first.contains(pid)).unwrap(), libc::SIGKILL);
+    not_known(&asks.end(), &unread);
+
+    // More connections than systemd takes.
+    let silent: Vec<UnixStream> = (0..3).map(|_| connect("asker")).collect();
+    not_known(&result(&phone, number), &unread);
+    drop(silent);
+    assert_eq!(call.end().code, 0);
+    wait_for("the end", || servers().is_empty());
+
+    systemctl(&["stop", "pteron-root.socket"]);
+    let stopped = result(&phone, number);
+    let _ = std::fs::remove_file(SOCKET);
+    let gone = result(&phone, number);
+    systemctl(&["start", "pteron-root.socket"]);
+    not_known(&stopped, &unread);
+    not_known(&gone, &unread);
+    not_known(&phone.call_as("other", &["--result", &number.to_string()]).end(), &unread);
+
+    let away = format!("{PAIRING}.away");
+    std::fs::rename(PAIRING, &away).unwrap();
+    let end = result(&phone, number);
+    std::fs::rename(&away, PAIRING).unwrap();
+    not_known(&end, "This computer isn't paired with an iPhone.");
+    not_known(&end, &unread);
+
+    let groups = std::fs::read_to_string("/etc/group").unwrap();
+    std::fs::write("/etc/group", groups.replace("asker", "nobody-else")).unwrap();
+    let end = result(&phone, number);
+    std::fs::write("/etc/group", groups).unwrap();
+    not_known(&end, "isn't an administrator of this computer any more.");
+    not_known(&end, &unread);
+
+    let mode = |mode| std::fs::set_permissions("/run/pteron-root", std::fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o755);
+    let end = result(&phone, number);
+    mode(0o700);
+    not_known(&end, &unread);
+
+    // All is well again, and so is the result.
+    let end = result(&phone, number);
+    assert!(end.code == 0 && end.out == "begins\nends\n", "{end:?}");
+}
+
+/// Beacon passes the approval on and then says that no phone can be asked. The root program is
+/// held up, so that this is the first thing the caller hears.
+fn no_phone_after_an_approval() {
+    let phone = Phone::pair("asker");
+    for together in [true, false] {
+        let mut call = waiting(&phone, "exit-7");
+        let request = call.read();
+        let server = server();
+        signal(server, libc::SIGSTOP);
+        let (approval, none) = (frame(3, &phone.approval(&request)), frame(2, &[]));
+        if together {
+            call.beacon().write_all(&[approval, none].concat()).unwrap();
+        } else {
+            call.beacon().write_all(&approval).unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+            call.beacon().write_all(&none).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        signal(server, libc::SIGCONT);
+        let end = call.end();
+        assert!(end.code == 7 && !end.err.contains("Nothing was"), "together {together}: {end:?}");
+    }
+    assert_eq!(starts(), 2);
+    // Killed at that point, nobody knows.
+    let mut call = waiting(&phone, "x");
+    let request = call.read();
+    let server = server();
+    signal(server, libc::SIGSTOP);
+    call.beacon().write_all(&[frame(3, &phone.approval(&request)), frame(2, &[])].concat()).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    signal(server, libc::SIGKILL);
+    not_known(&call.end(), "It may have run.");
 }
 
 fn killed_before() {

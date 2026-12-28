@@ -21,7 +21,7 @@ const NOT_RUN: i32 = 125;
 const HELP: &str = "\
 pteron-sudo <command>          asks the person on their iPhone to approve one command as root
 pteron-sudo --result <number>  waits for an earlier request and prints the end of its output
-It works for apt-get, dnf, pacman and systemctl. It ends with the command's own exit code, with
+It works for apt-get, dnf, pacman and systemctl. Both end with the command's own exit code, with
 125 if nothing was run and with 124 if that isn't known.";
 
 pub fn main(words: &[String]) -> i32 {
@@ -32,24 +32,31 @@ pub fn main(words: &[String]) -> i32 {
             print(b"\n");
             return 0;
         }
-        [one, number] if one == "--result" => match number.parse() {
-            Ok(number) if words[1].bytes().all(|b| b.is_ascii_digit()) => ToRoot::Result(number),
-            _ => return not_run("Use: pteron-sudo --result <number>"),
+        // Whoever types this wrongly asks about a command that may have run.
+        [one, rest @ ..] if one == "--result" => match rest.first().map(|number| number.parse()) {
+            Some(Ok(number)) if rest.len() == 1 && rest[0].bytes().all(|b| b.is_ascii_digit()) => ToRoot::Result(number),
+            _ => return not_known("Use: pteron-sudo --result <number>"),
         },
         words => ToRoot::Ask(words.to_vec()),
     };
+    let earlier = if let ToRoot::Result(number) = first { Some(number) } else { None };
     let first = first.encode();
     if first.len() > 4 + MAX_FRAME {
         return not_run(&format!("That command is too long to show. {NOTHING}"));
     }
     let root = match UnixStream::connect(ROOT) {
         Ok(root) => root,
-        Err(e) if e.kind() == ErrorKind::PermissionDenied => {
-            return not_run(&format!("Another account of this computer is paired with the iPhone. {NOTHING}"));
+        Err(e) => {
+            if let Some(number) = earlier {
+                return unread(number);
+            }
+            if e.kind() == ErrorKind::PermissionDenied {
+                return not_run(&format!("Another account of this computer is paired with the iPhone. {NOTHING}"));
+            }
+            return not_run(&format!("Root commands aren't set up on this computer. {NOTHING}"));
         }
-        Err(_) => return not_run(&format!("Root commands aren't set up on this computer. {NOTHING}")),
     };
-    let mut call = Call { root, beacon: None, number: None, approval: false, started: false, waits: false };
+    let mut call = Call { root, beacon: None, earlier, number: None, approval: false, started: false, waits: false };
     // If it can't be sent, what the root program said last is still there to be read.
     let _ = send(&mut call.root, &first);
     call.carry()
@@ -58,6 +65,16 @@ pub fn main(words: &[String]) -> i32 {
 fn not_run(why: &str) -> i32 {
     eprintln!("{why}");
     NOT_RUN
+}
+
+fn not_known(why: &str) -> i32 {
+    eprintln!("{why}");
+    NOT_KNOWN
+}
+
+/// The answer to `--result` when the root program gives none. It never says that nothing ran.
+fn unread(number: u32) -> i32 {
+    not_known(&format!("The result of request {number} can't be read now. It may have run. Don't run it again."))
 }
 
 /// To the output. If nobody reads it any more, the command and its end still count.
@@ -74,6 +91,8 @@ fn send(stream: &mut UnixStream, bytes: &[u8]) -> std::io::Result<()> {
 struct Call {
     root: UnixStream,
     beacon: Option<UnixStream>,
+    /// The earlier request that this call is about, for `--result`.
+    earlier: Option<u32>,
     number: Option<u32>,
     /// A message that could be an approval went to the root program, so the command may run.
     approval: bool,
@@ -124,7 +143,8 @@ impl Call {
                             self.waits = true;
                             eprintln!("Waiting for approval on the iPhone, 90 seconds at most.");
                         }
-                        2 => return self.no_phone(),
+                        // After an approval only the root program knows whether the command runs.
+                        2 if !self.approval => return self.no_phone(),
                         3 if body.len() <= MAX_FROM_PHONE => {
                             self.approval |= !matches!(FromPhone::decode(&body), Ok(FromPhone::Ask(_) | FromPhone::Deny(_)));
                             let _ = send(&mut self.root, &ToRoot::FromPhone(body).encode());
@@ -147,10 +167,7 @@ impl Call {
     fn hear(&mut self, message: FromRoot) -> Option<i32> {
         match message {
             FromRoot::NotRun(why) => return Some(not_run(&why)),
-            FromRoot::NotKnown(why) => {
-                eprintln!("{why}");
-                return Some(NOT_KNOWN);
-            }
+            FromRoot::NotKnown(why) => return Some(not_known(&why)),
             FromRoot::Waiting(number) => {
                 self.number = Some(number);
                 eprintln!("Request {number}");
@@ -190,15 +207,16 @@ impl Call {
 
     /// The root program is gone without a last word.
     fn broken(&self) -> i32 {
+        if let Some(number) = self.earlier {
+            return unread(number);
+        }
         match self.number {
             Some(number) if self.started => {
-                eprintln!("The connection broke while the command ran. Don't run it again: pteron-sudo --result {number}");
-                NOT_KNOWN
+                not_known(&format!("The connection broke while the command ran. Don't run it again: pteron-sudo --result {number}"))
             }
-            Some(number) if self.approval => {
-                eprintln!("The connection broke after the request was sent. It may have run. Don't run it again: pteron-sudo --result {number}");
-                NOT_KNOWN
-            }
+            Some(number) if self.approval => not_known(&format!(
+                "The connection broke after the request was sent. It may have run. Don't run it again: pteron-sudo --result {number}"
+            )),
             _ => not_run("The connection broke. Nothing was run."),
         }
     }

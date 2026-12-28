@@ -62,27 +62,44 @@ fn say(text: impl Into<String>) -> Stop {
 }
 
 fn serve(caller: &mut Caller, uid: u32) -> Result<FromRoot, Stop> {
-    let first = pairing_file().and_then(|bytes| Pairing::decode(&bytes).ok().map(|pairing| (bytes, pairing)));
-    let Some((bytes, pairing)) = first else {
-        return Err(say(format!("This computer isn't paired with an iPhone. {NOTHING}")));
-    };
-    if uid != pairing.account.uid {
-        return Err(say(format!("Another account of this computer is paired with the iPhone. {NOTHING}")));
-    }
-    if !stands(&pairing) {
-        return Err(say(format!("{} isn't an administrator of this computer any more. {NOTHING}", pairing.account.name)));
-    }
-    let state = State::open(Path::new(STATE), 0).map_err(|e| cant_keep(&e))?;
+    // Read before anything is checked: whoever asks for the result of an earlier request must
+    // never hear that nothing ran only because something is wrong now.
     match caller.receive(now() + Duration::from_secs(5)) {
-        Got::Message(ToRoot::Ask(words)) => ask(caller, &state, &words, &pairing, &bytes),
-        Got::Message(ToRoot::Result(number)) => result(caller, &state, number, uid),
+        Got::Message(ToRoot::Ask(words)) => {
+            let (state, pairing, bytes) = allowed(uid).map_err(|why| say(format!("{why} {NOTHING}")))?;
+            ask(caller, &state, &words, &pairing, &bytes)
+        }
+        Got::Message(ToRoot::Result(number)) => match allowed(uid) {
+            Ok((state, ..)) => result(caller, &state, number, uid),
+            Err(why) => Ok(FromRoot::NotKnown(format!("{why} The result of request {number} can't be read now. It may have run. Don't run it again."))),
+        },
         _ => Err(Stop::Gone),
     }
 }
 
+/// What a request needs, if this account may ask now. Else why not.
+fn allowed(uid: u32) -> Result<(State, Pairing, Vec<u8>), String> {
+    let first = pairing_file().and_then(|bytes| Pairing::decode(&bytes).ok().map(|pairing| (bytes, pairing)));
+    let Some((bytes, pairing)) = first else {
+        return Err("This computer isn't paired with an iPhone.".into());
+    };
+    if uid != pairing.account.uid {
+        return Err("Another account of this computer is paired with the iPhone.".into());
+    }
+    if !stands(&pairing) {
+        return Err(format!("{} isn't an administrator of this computer any more.", pairing.account.name));
+    }
+    let state = State::open(Path::new(STATE), 0).map_err(|e| no_room(&e))?;
+    Ok((state, pairing, bytes))
+}
+
 fn cant_keep(e: &std::io::Error) -> Stop {
+    say(format!("{} {NOTHING}", no_room(e)))
+}
+
+fn no_room(e: &std::io::Error) -> String {
     log(&format!("can't write to {STATE}: {e}"));
-    say(format!("This computer can't keep the result: {e}. {NOTHING}"))
+    format!("This computer can't keep the result: {e}.")
 }
 
 /// The pairing, if only root can have written it and only root can read it.
