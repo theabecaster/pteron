@@ -1,6 +1,7 @@
 import Foundation
 import NIOCore
 import NIOSSH
+import Network
 import NIOTransportServices
 import RexKit
 
@@ -44,6 +45,10 @@ final class SSHLink: @unchecked Sendable {
     private var waiting: [@Sendable (Result<any Channel, any Error>) -> Void] = []
     /// The library's question for a credential, while another link has the account's turn.
     private var asked: EventLoopPromise<NIOSSHUserAuthenticationOffer.Offer>?
+    /// The computer's end of the connection was reached. Nothing can have been sent before that.
+    private(set) var isConnected = false
+    /// The phone doesn't let the app onto the local network: said once `permissionTime` has passed.
+    private var isHeld = false
     /// When the credential went out.
     private var offered: NIODeadline?
 
@@ -68,6 +73,12 @@ final class SSHLink: @unchecked Sendable {
     /// Ends the link and every channel of it, now.
     func close() {
         loop.execute { self.end(URLError(.cancelled)) }
+    }
+
+    /// Gives up an attempt that hasn't reached the computer, so that another can take its place. One
+    /// that has goes on.
+    func startOver() {
+        loop.execute { if !self.isConnected { self.end(URLError(.cancelled)) } }
     }
 
     /// Opens a channel to Rex's socket, once the sign-in is done, and sets it up with `setUp`
@@ -202,8 +213,9 @@ final class SSHLink: @unchecked Sendable {
         NIOTSConnectionBootstrap(group: loop)
             // Longer than any deadline above it: `RexControl`'s says when an attempt is over.
             .connectTimeout(.seconds(60))
-            // A refused port or no route is an answer now and not a reason to wait for a better one.
-            .channelOption(NIOTSChannelOptions.waitForActivity, value: false)
+            // A refused port or no route is an answer now and not a reason to wait for a better one
+            // (`waits`). Only a missing permission is waited for.
+            .channelOption(NIOTSChannelOptions.waitForActivity, value: true)
             .channelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
                     if case .ended(let e) = self.phase { throw e }
@@ -228,6 +240,21 @@ final class SSHLink: @unchecked Sendable {
                 case .failure(let e): self.end(e)
                 }
             }
+    }
+
+    /// How long an attempt waits for the permission: iOS may refuse the connection before the person
+    /// has answered its question, and goes on with it by itself once they allow it (TN3179).
+    private static let permissionTime = TimeAmount.seconds(2)
+
+    /// The connection can't be made for now, says the system.
+    fileprivate func waits(_ error: NWError) {
+        guard case .opening = phase, !isConnected, let parent else { return }
+        parent.getOption(NIOTSChannelOptions.currentPath).map(\.unsatisfiedReason).whenComplete { [self] reason in
+            guard SSHFailure.isLocalNetworkOff(error, path: try? reason.get()) else { return end(error) }
+            guard !isHeld else { return }
+            isHeld = true
+            loop.scheduleTask(in: Self.permissionTime) { if !self.isConnected { self.end(SSHFailure.localNetworkOff) } }
+        }
     }
 
     /// A channel the computer opens to this side: nobody here asks for one. With no initializer
@@ -329,6 +356,7 @@ final class SSHLink: @unchecked Sendable {
 
     /// Connected, to this address.
     private func reached(_ address: SocketAddress?) {
+        isConnected = true
         guard let ip = address?.ipAddress, TailnetRange.isReached(at: ip) else { return }
         lock.withLock { onTailnet = true }
     }
@@ -428,6 +456,7 @@ private final class SSHLinkEvents: ChannelInboundHandler {
 
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
         if event is UserAuthSuccessEvent { link.signedIn() }
+        if let e = event as? NIOTSNetworkEvents.WaitingForConnectivity { link.waits(e.transientError) }
         context.fireUserInboundEventTriggered(event)
     }
 

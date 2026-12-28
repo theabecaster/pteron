@@ -940,6 +940,14 @@ computer is `AppModel.sshSteps`, and tests give their own. What runs underneath 
 
 - **Again.** Sign In Again…, Review… and Start Rex on the offline screen (`OfflineAction`) open the
   same pages for a saved computer, without the form, and end with a reconnect.
+- **iOS's question about the local network** comes with the first attempt, which may find nobody while it
+  is open. The app is inactive then (`PauseWatch`): system alerts do that, though Apple doesn't promise it
+  for this one. When the app is active again `SSHSession.open` makes the attempt once more by itself
+  (`AppPause`), only if the first never reached the computer: nothing was sent, so the key or the password
+  still goes out once. When the system says that the permission is missing (`SSHFailure.isLocalNetworkOff`,
+  after 2 s in which iOS may still go on with the connection), the page says where to turn it on. For a
+  `.local` name iOS may say nothing, so the page for a name nobody answers to mentions the permission as
+  well, and suggests the IP address (`SSHModel.typedName`).
 - **One offer per tap.** Try Again after a password starts with the key and asks for the password anew.
 - **`ServerConfig`** keeps `ssh://user@host[:port]` as its address and nothing else. An app version that
   knows no SSH shows such a computer as an address that won't work and keeps it. A new phone gets

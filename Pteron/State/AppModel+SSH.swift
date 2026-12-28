@@ -3,6 +3,7 @@ import Foundation
 import GlanceModel
 import RexKit
 import RexSSH
+import UIKit
 
 /// Computers reached over SSH (docs/architecture.md, SSH).
 extension AppModel {
@@ -39,8 +40,10 @@ extension AppModel {
         if let simulated = SSHModel.Steps.simulated { return simulated }
         #endif
         let key = ssh.key, memory = ssh.memory
-        @Sendable func session(_ place: SSHPlace, _ credential: SSHCredential) async throws -> SSHSession {
-            try await SSHSession.open(place, credential, memory: memory, within: Self.signInLimit)
+        @MainActor func session(_ place: SSHPlace, _ credential: SSHCredential) async throws -> SSHSession {
+            let watch = PauseWatch()
+            defer { watch.stop() }
+            return try await SSHSession.open(place, credential, memory: memory, within: Self.signInLimit, pause: watch.pause)
         }
         return SSHModel.Steps(
             signIn: { place in
@@ -70,6 +73,26 @@ extension AppModel {
             trusted: { memory.trustedKey(host: $0.host, port: $0.port) },
             command: { try key.readOrMake().command(for: Brand.appName) })
     }
+}
+
+/// Tells an attempt when the app is held up: a system alert, as iOS's question about the local
+/// network, leaves the app inactive until it is answered. Apple doesn't promise that for this one.
+/// Without it nothing is tried again, and the page with Try Again shows.
+@MainActor
+private final class PauseWatch {
+    let pause = AppPause()
+    private var observers: [any NSObjectProtocol] = []
+
+    init() {
+        if UIApplication.shared.applicationState != .active { pause.begin() }
+        let center = NotificationCenter.default
+        observers = [
+            center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: nil) { [pause] _ in pause.begin() },
+            center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil) { [pause] _ in pause.end() },
+        ]
+    }
+
+    func stop() { for o in observers { NotificationCenter.default.removeObserver(o) } }
 }
 
 #if DEBUG

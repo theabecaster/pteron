@@ -24,11 +24,28 @@ public final class SSHSession: Sendable {
     /// Connects and signs in. A computer whose host key isn't the trusted one gets nothing, not
     /// the user's name either, and ends this with `SSHFailure.hostKeyUnknown` or `.hostKeyChanged`,
     /// which carry the key it showed. A password is spent afterwards, whatever became of it.
-    public static func open(_ place: SSHPlace, _ credential: SSHCredential, memory: SSHMemory, within seconds: Double) async throws -> SSHSession {
+    ///
+    /// `pause`: when the app is held up meanwhile, by the system's question about the local network
+    /// for example, and the computer wasn't reached, the attempt is made once more after that. Nothing
+    /// was sent before the computer is reached, so the credential still goes out once at most.
+    public static func open(_ place: SSHPlace, _ credential: SSHCredential, memory: SSHMemory, within seconds: Double,
+                            pause: AppPause? = nil) async throws -> SSHSession {
         defer { if case .password(let p) = credential { _ = p.take() } }
         let permit = Permit()
         permit.give()
-        let link = SSHLink(place: place, credential: credential, memory: memory, permit: permit)
+        let first = SSHLink(place: place, credential: credential, memory: memory, permit: permit)
+        pause?.whenOver { first.startOver() }
+        do {
+            return try await signIn(first, place, within: seconds)
+        } catch {
+            guard let pause, pause.happened, try await !first.loop.submit({ first.isConnected }).get() else { throw error }
+            await pause.over()
+            try Task.checkCancellation()
+        }
+        return try await signIn(SSHLink(place: place, credential: credential, memory: memory, permit: permit), place, within: seconds)
+    }
+
+    private static func signIn(_ link: SSHLink, _ place: SSHPlace, within seconds: Double) async throws -> SSHSession {
         do {
             try await withTaskCancellationHandler {
                 try await link.signIn(within: .milliseconds(Int64(seconds * 1000))).get()
@@ -66,6 +83,50 @@ public final class SSHSession: Sendable {
     }
 
     public func close() { link.close() }
+}
+
+/// Whether the app was held up, as it is while the system asks the person something. The app says so,
+/// from any thread. Good for one `SSHSession.open`.
+public final class AppPause: @unchecked Sendable {
+    // `@unchecked`: the `var`s are read and written under `lock`.
+    private let lock = NSLock()
+    private var now: (stream: AsyncStream<Void>, continuation: AsyncStream<Void>.Continuation)?
+    private var before = false
+    private var awaited = false
+    private var then: (@Sendable () -> Void)?
+
+    public init() {}
+
+    public func begin() {
+        lock.withLock {
+            before = true
+            if now == nil { now = AsyncStream<Void>.makeStream() }
+        }
+    }
+
+    public func end() {
+        let (pause, then) = lock.withLock {
+            defer { now = nil }
+            return (now, self.then)
+        }
+        guard let pause else { return }
+        pause.continuation.finish()
+        then?()
+    }
+
+    /// There was one, or there is one now.
+    var happened: Bool { lock.withLock { before } }
+    func whenOver(_ body: @escaping @Sendable () -> Void) { lock.withLock { then = body } }
+
+    /// An attempt runs that will hear of the end, or one waits for it. For tests.
+    var isWatched: Bool { lock.withLock { then != nil } }
+    var isAwaited: Bool { lock.withLock { awaited } }
+
+    /// Returns when the app isn't held up, or the task is cancelled.
+    func over() async {
+        guard let stream = lock.withLock({ awaited = true; return now?.stream }) else { return }
+        for await _ in stream {}
+    }
 }
 
 extension SSHKey {
