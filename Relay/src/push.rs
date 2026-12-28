@@ -47,6 +47,13 @@ pub const PICK: &str = "AGENT_PICK";
 /// The `push_version` from which an app takes `CHOICE` and `PICK`.
 pub const CHOOSES: u64 = 4;
 
+/// The category of a push that says that a computer asks to run a command as root. The gateway
+/// writes its words, so none can come from here.
+pub const ROOT_REQUEST: &str = "ROOT_REQUEST";
+
+/// The `push_version` from which an app takes `ROOT_REQUEST`.
+pub const ROOTS: u64 = 5;
+
 /// The open request a push is about, which the app asks Beacon for by its id (agents/choice.rs).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ask {
@@ -120,6 +127,9 @@ pub struct PushMessage {
     /// The desks whose presence may hold this push at the gateway (`hold_if_desk`), set per
     /// phone and only on a send that may be held (`hold::SendKind::may_hold`).
     pub hold_if_desk: Option<Vec<String>>,
+    /// A computer asks to run a command as root (`ROOT_REQUEST`): of all the fields above only
+    /// `server` goes out. True: the gateway is to leave the computer's name out of its words.
+    pub root: Option<bool>,
 }
 
 impl PushMessage {
@@ -161,7 +171,7 @@ impl PushMessage {
             PushCategory::Notice => "A program sent a notification.",
         };
         let ask = self.ask.clone().map(|a| Ask { whole: None, kind: None, ..a });
-        PushMessage { title: crate::app_name!().into(), subtitle: None, body: body.into(), ask, ..self.without_wait() }
+        PushMessage { title: crate::app_name!().into(), subtitle: None, body: body.into(), ask, root: self.root.map(|_| true), ..self.without_wait() }
     }
 
     /// The same push without the wait: the category without actions and no `record`, `fp` or
@@ -173,6 +183,9 @@ impl PushMessage {
     /// The category as the phone gets it: a question or a finish that names its report has the
     /// actions.
     pub fn category_name(&self) -> &'static str {
+        if self.root.is_some() {
+            return ROOT_REQUEST;
+        }
         if let Some(ask) = &self.ask {
             return if ask.whole.is_some() { CHOICE } else { PICK };
         }
@@ -188,6 +201,9 @@ impl PushMessage {
     /// would take it over is cut shorter, since every other field is needed to show the push,
     /// open its pane or answer it. A request is whole or not there at all.
     pub fn payload(&self) -> Value {
+        if self.root.is_some() {
+            return json!({"aps": {"category": self.category_name()}, "server": self.server});
+        }
         let body = match &self.ask {
             Some(Ask { whole: Some(whole), .. }) => {
                 let made = self.payload_with(whole);
@@ -266,7 +282,13 @@ impl PushMessage {
             wait: None,
             ask: None,
             hold_if_desk: None,
+            root: None,
         }
+    }
+
+    /// A command waits for approval on the computer of `server` (relay/root.rs).
+    pub fn root(server: &str) -> PushMessage {
+        PushMessage { interruption_level: "time-sensitive", root: Some(false), ..PushMessage::test(server) }
     }
 
     pub fn compose(i: &PushIntent, c: &BlockContext) -> PushMessage {
@@ -290,6 +312,7 @@ impl PushMessage {
             wait: Wait::of(i),
             ask: None,
             hold_if_desk: None,
+            root: None,
         };
         match i.category {
             PushCategory::Blocked => {

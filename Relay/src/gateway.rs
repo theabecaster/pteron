@@ -18,6 +18,8 @@ pub const USER_AGENT: &str = concat!("rex-duo-helper/", env!("CARGO_PKG_VERSION"
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 /// How long APNs keeps a push for a phone that is off.
 const KEEP_SECONDS: i64 = 3600;
+/// How long it keeps one about a root command, which waits no longer than this.
+const ROOT_KEEP_SECONDS: i64 = 90;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SendResult {
@@ -70,8 +72,11 @@ pub fn push_body(m: &PushMessage, now: f64) -> Value {
         "payload": m.payload(),
         "push_type": "alert",
         "priority": m.priority(),
-        "expiration": now as i64 + KEEP_SECONDS,
+        "expiration": now as i64 + if m.root.is_some() { ROOT_KEEP_SECONDS } else { KEEP_SECONDS },
     });
+    if m.root == Some(true) {
+        body["private"] = json!(true);
+    }
     if let Some(c) = &m.collapse_id {
         body["collapse_id"] = json!(c);
     }

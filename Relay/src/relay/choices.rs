@@ -489,19 +489,11 @@ impl Relay {
         let mut told = false;
         for d in devices {
             let t = now();
-            if !self.limiter.lock().unwrap().allow(&d.device_id, t) {
-                continue;
-            }
             m.hold_if_desk = Self::hold_for(&d, SendKind::Fresh, &on_server);
-            let result = self.hand_over(&m, &d).await;
-            self.settle(&d, &result, t);
-            let sent = matches!(result, SendResult::Sent(_));
-            match result {
-                SendResult::Sent(_) => {
-                    told = true;
-                    self.holds.lock().unwrap().sent(&d.device_id, &intent, m.collapse_id.as_deref(), t);
-                }
-                _ => self.limiter.lock().unwrap().refund(&d.device_id),
+            let sent = self.send_now(&d, &m).await;
+            if sent {
+                told = true;
+                self.holds.lock().unwrap().sent(&d.device_id, &intent, m.collapse_id.as_deref(), t);
             }
             info!("push of an agent's request to {}: {}", d.who(), if sent { "sent" } else { "not sent" });
         }

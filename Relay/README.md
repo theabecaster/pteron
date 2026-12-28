@@ -29,6 +29,9 @@ the reply and nowhere else.
 For a phone that was allowed that too, it passes on what an agent asks and the answer the phone gives
 (`choices`, `choice_answer`, step 13).
 
+On Linux it carries what the root program (`Root/`) and the phone paired with it say to each other when a
+command waits for approval to run as root (step 14). It can't read, change or approve any of it.
+
 Beacon holds no Apple key and never sees a phone's APNs token. Each phone registers with
 the push gateway (`Gateway/`), mints one secret per Beacon there, and hands that secret to the
 helper. For every event Beacon sends one `POST <gateway>/v1/push` with that phone's secret;
@@ -1090,7 +1093,8 @@ secret for this Beacon (`POST /v1/devices/{id}/secrets`). Then it gives that sec
   each registration sets it anew, so leaving it out takes it away.
 - `push_version`: optional, a number (from 0.11.0). What the phone's app can take in a push. 2: a
   question whose record has no id (step 7). 3: also a finish that names its report, category
-  `AGENT_DONE_ACT` (step 7). Left out, or not a number, it is 0. Each registration
+  `AGENT_DONE_ACT` (step 7). 4: also requests that can be answered (step 13). 5: also
+  `ROOT_REQUEST` (step 14). Left out, or not a number, it is 0. Each registration
   sets it anew.
 - `device_id`: the id from step 1, 8 lowercase hex digits. The caller's label must end with
   ` #<device_id>`. Registrations are kept by it: a new secret for the same id replaces the old
@@ -1250,6 +1254,10 @@ session an agent has open, so only an agent that names it itself (Qwen Code, on 
 none. After Rex is updated the next status has the others. The field is there only for a registered
 phone, through a Rex server of this computer.
 
+`root` is there on a computer that can have the root program (step 14): the processor it has to be built
+for, `x86_64` or `aarch64`. It says nothing of whether the program is installed. Only a phone registered
+here sees it, and only through a Rex server of this computer.
+
 `private` (from 0.12.0) is whether the caller's phone gets notifications without names and words
 (step 5); false when it has no registration. A Beacon that does not send the field can't leave
 them out.
@@ -1391,7 +1399,8 @@ every push. It has no `session_id`, `window_id` or `block_id`, and no collapse i
   characters, or ones JSON escapes) is cut further, and no other field is.
 - The app registers the categories `AGENT_BLOCKED`, `AGENT_BLOCKED_ACT`, `AGENT_DONE` and
   `NOTICE`; only `AGENT_BLOCKED_ACT` has actions. One that sends `push_version` 3 registers
-  `AGENT_DONE_ACT` too, and one that sends 4 `AGENT_CHOICE` and `AGENT_PICK` (step 13).
+  `AGENT_DONE_ACT` too, one that sends 4 `AGENT_CHOICE` and `AGENT_PICK` (step 13), and one that
+  sends 5 `ROOT_REQUEST` (step 14).
 
 ### 8. Open a port in the phone's browsers (`port_share`, from 0.7.0)
 
@@ -2213,6 +2222,61 @@ for its questions, it is never held.
 Tried with Codex 0.180.0, Claude Code 2.1.358 and Qwen Code 0.32.0 on Linux with Rex 1.0.1. In those
 Claude Code's note named the hook's session in a new session, after `/clear` and after `--resume`. Not tried with real
 agents on macOS and Windows.
+
+### 14. Root commands (`root_ask`, `root_answer`, `root_pair`)
+
+A program of the user's asks for a command to run as root with `pteron-sudo`, and the phone that the
+computer's root program is paired with approves it (`Root/`). Beacon carries their messages
+(`src/relay/root.rs`). What the computer says is sealed for the phone, and what the phone approves is signed;
+the root program checks all of it itself. So Beacon only looks after who comes, how much and how often.
+
+**Where.** On Linux with systemd, on x86_64 and aarch64. Elsewhere there is no socket, the actions are not
+offered and answer `not_supported`, and `helper_status` has no `root`. A dry run on the usual state folder
+has none of it either.
+
+**The socket** is `root.sock` in the state folder, for this user alone (mode 0600, and the caller's user is
+checked). A message is a length (`u32`, big end first, 1 to 8274, of what follows), a type (1 byte) and a
+body:
+
+| Type | From the program | From Beacon |
+|---|---|---|
+| 1 | a command waits; the body is the number `pteron-sudo` shows (4 bytes) | the phone was told |
+| 2 | a pairing begins; no body | no phone can be asked, or another program waits already |
+| 3 | the answer to the phone's message | a message of the phone, 2 to 200 bytes |
+
+One program waits at a time, a command for 2 minutes and a pairing for 17 at most; the root program has
+shorter limits of its own. It has 5 seconds to say what it wants. Four are heard at once. Anything else
+than the above ends its connection.
+
+**The actions** take `{"message"}` and answer `{"message"}`, both base64url without padding. The answer is
+at most 8273 bytes and may be empty. Beacon reads one byte of the phone's message, the second, which is its
+number, and refuses one that doesn't belong to the action:
+
+| Action | Numbers | Who may |
+|---|---|---|
+| `root_ask` | 1 | the paired phone |
+| `root_answer` | 2, 3 | the paired phone |
+| `root_pair` | 4 to 7 | any phone registered here, until one has sent 5; then that one alone |
+
+All of them need a registration of the caller's own, the account that made it, and a Rex server of this
+computer, as step 12 does. Errors: `not_registered`, `not_allowed` (another phone, or a tagged device),
+`not_available` (not a server of this computer), `bad_request`, `nothing_waits`, `busy` (one message is under
+way at a time), `timed_out` (no answer within 8 seconds) and `not_saved`. After `timed_out` Beacon still waits
+for that answer before it passes on another message, because answers have no number.
+
+**The paired phone.** When the root program first answers message 7 with something, the pairing is made, and
+Beacon notes the phone's id and account in `root_phone.json` in the state folder, in the place of an earlier
+one. It is there to tell the right phone. It gives no right to anything: that is the keys which the root program
+keeps. Without the file no phone is told until the next pairing.
+
+**The push** goes to that phone at once or not at all. It isn't held while someone is at a computer, kept for
+later, or sent again, and it needs `push_version` 5. It counts toward the phone's allowance (step 7). Its
+payload is `{"aps": {"category": "ROOT_REQUEST"}, "server"}`, and it ends after 90 seconds; the gateway writes the
+words, which say nothing of the command (Gateway/README.md). With `private` (step 5) they leave out the
+computer's name. If it can't be sent, paused phones and an older gateway included, `pteron-sudo` hears
+at once that no phone can be asked. A pairing sends none.
+
+The log has the action, the phone's name, the outcome and the size of the answer, nothing of what was said.
 
 ## Desk presence
 
