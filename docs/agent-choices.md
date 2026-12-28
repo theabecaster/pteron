@@ -63,6 +63,12 @@ the sheet has stood still for half a second, so a touch meant for what was there
 | nothing left, or Beacon was busy | "Couldn't reach studio.", Try Again |
 | anything else | "Answer this one in the pane.", Show Pane |
 
+Beacon says "ended" of every request it doesn't know, also of one it forgot when it restarted. So the phone reads the
+pane's status after that word (`ChoiceEnd.checked`), for the sheet and for a notification's buttons.
+
+A notification asks for its tab first, and showing a tab puts away every sheet. So the notification's sheet comes up once
+the tab shows and nothing is on its way off the screen (`AgentChoices.open(_:ask:…)`).
+
 Closing the sheet doesn't take back an answer that is on its way; a notice then says how it ended. When the app
 locks, or the computer is removed, the sheet goes and an answer that hasn't left stays here.
 

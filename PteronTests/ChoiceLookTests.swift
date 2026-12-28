@@ -422,6 +422,8 @@ struct ChoiceLookTests {
         var route = try #require(PushRoute(userInfo: info.merging(["ask": AgentChoiceTests.id]) { $1 }))
         #expect(route.ask == AgentChoiceTests.id && PushRoute(userInfo: info.merging(["ask": "../x"]) { $1 })?.ask == nil)
         #expect(await model.open(route, timeout: 1))
+        // As a root does.
+        #expect(model.front.takeOpenRequest() != nil)
         #expect(model.front.choices.shown == nil)
         model.lock.unlock()
         await lock.settle()
@@ -436,6 +438,7 @@ struct ChoiceLookTests {
         #expect(model.front.choices.shown === first)
         route.ask = "ffffffffffffffff"
         #expect(await model.open(route, timeout: 1))
+        #expect(model.front.takeOpenRequest() != nil)
         #expect(first.query == .ask(AgentChoiceTests.id))
         #expect(await eventually { model.front.choices.shown?.query == .ask("ffffffffffffffff") })
         #expect(first.phase == .closed)

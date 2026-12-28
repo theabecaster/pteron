@@ -139,6 +139,38 @@ import UIKit
         await showRoot(app) { #expect(app.front.selection?.windowID == "w2") }
     }
 
+    /// The root puts away every sheet when it shows the tab a notification asked for. The sheet of the
+    /// notification's own request comes after that, and stays.
+    @Test func aNotificationsRequestStaysOverItsTab() async throws {
+        let (app, s) = appWithTabs()
+        s.views["work"] = CloseNextTests.view("work", ["w1", "w2"], blocks: ["w1": [], "w2": ["b2"]])
+        let window = Hosted.window(root(app))
+        defer { remove(window) }
+        #expect(await eventually { app.front.uiWindow === window })
+        var route = try #require(PushRoute(userInfo: ["server": s.config.url, "session_id": "work", "window_id": "w2", "block_id": "b2",
+                                                      "ask": AgentChoiceTests.id]))
+        func sheet() -> UIViewController? { window.rootViewController?.presentedViewController }
+        for (over, ask) in [("nothing", AgentChoiceTests.id), ("the same request", AgentChoiceTests.id), ("another request", "ffffffffffffffff"), ("Settings", "eeeeeeeeeeeeeeee")] {
+            if over == "Settings" {
+                app.front.choices.locked()
+                #expect(await eventually { sheet() == nil })
+                app.front.showSettings = true
+                #expect(await eventually { sheet()?.viewIfLoaded?.window != nil })
+                try? await Task.sleep(for: .milliseconds(800))
+            }
+            app.front.select(s, session: "work", window: "w1", byUser: false)
+            route.ask = ask
+            #expect(await app.open(route, timeout: 1))
+            #expect(await eventually { app.front.choices.shown?.query == .ask(ask) && sheet() is ChoiceSheetController }, "over \(over)")
+            // Longer than any sheet takes to go.
+            try? await Task.sleep(for: .milliseconds(1200))
+            #expect(sheet() is ChoiceSheetController && sheet()?.isBeingDismissed == false, "over \(over)")
+            #expect(app.front.choices.shown?.query == .ask(ask) && app.front.selection?.windowID == "w2" && !app.front.showSettings, "over \(over)")
+        }
+        app.front.choices.locked()
+        #expect(await eventually { sheet() == nil })
+    }
+
     // MARK: Sign-in
 
     /// The scene is built anew while the phone's listener starts: the page comes up in the window

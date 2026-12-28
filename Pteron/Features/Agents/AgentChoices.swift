@@ -11,6 +11,10 @@ final class AgentChoices {
     private(set) weak var shown: ChoiceLook?
     /// What to show once the sheet that is up has gone.
     private var next: (() -> Void)?
+    /// A notification's request that waits for its tab to show.
+    private var coming: Task<Void, Never>?
+    /// The longest it waits. After that the person is elsewhere.
+    static let comes: TimeInterval = 10
 
     init(appWindow: WindowModel) { self.appWindow = appWindow }
 
@@ -20,10 +24,24 @@ final class AgentChoices {
         open(server, .pane(session: session, block: block), session: session, block: block, host: host)
     }
 
-    /// From a notification: that very request, whatever else its pane asks by now.
+    /// From a notification: that very request, whatever else its pane asks by now. Its tab was asked for just
+    /// before, and showing that puts away every sheet that is up. So the sheet comes once that is done.
     func open(_ server: ServerConnection, ask: String, session: String, block: String) {
-        open(server, .ask(ask), session: session, block: block)
+        coming?.cancel()
+        coming = Task { [weak self, weak server] in
+            let end = ContinuousClock.now + .seconds(Self.comes)
+            while let self, self.appWindow.requestWaits || self.isLeaving {
+                guard ContinuousClock.now < end else { return }
+                try? await Task.sleep(for: .milliseconds(30))
+                if Task.isCancelled { return }
+            }
+            guard let self, let server, !Task.isCancelled else { return }
+            self.open(server, .ask(ask), session: session, block: block)
+        }
     }
+
+    /// A sheet is on its way off the screen: nothing can be presented yet.
+    private var isLeaving: Bool { appWindow.uiWindow?.rootViewController?.presentedViewController?.isBeingDismissed == true }
 
     private func open(_ server: ServerConnection, _ query: ChoiceQuery, session: String, block: String, host: TerminalHost? = nil) {
         let id = server.id
@@ -118,6 +136,7 @@ final class AgentChoices {
 
     /// The app is locked: the request goes, and its sheet, before anyone looks again.
     func locked() {
+        coming?.cancel()
         next = nil
         shown?.stop()
         if let sheet { LastAnswers.dismiss(sheet, animated: false) }
