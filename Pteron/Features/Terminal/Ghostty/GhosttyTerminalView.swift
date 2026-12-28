@@ -234,7 +234,7 @@ final class GhosttyTerminalView: UIView {
         // The window moved to a display of another scale: the view stays in it, so
         // `didMoveToWindow` doesn't run.
         registerForTraitChanges([UITraitDisplayScale.self]) { (view: GhosttyTerminalView, _) in
-            if view.window != nil { view.follow(scale: view.traitCollection.displayScale) }
+            if view.window != nil, !view.changingTraits { view.follow(scale: view.traitCollection.displayScale) }
         }
     }
 
@@ -469,8 +469,13 @@ final class GhosttyTerminalView: UIView {
     }
     private var drawablesReleased = false
 
+    /// The host only gives its views new traits (`TerminalHost.forgetTraits`): the pane is not on a
+    /// screen, whatever window it is in.
+    var changingTraits = false
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        guard !changingTraits else { return }
         if let scale = window?.screen.scale { follow(scale: scale) }
         updateVisibility()
     }

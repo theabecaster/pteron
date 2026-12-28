@@ -192,6 +192,16 @@ final class WindowPanesTests: XCTestCase {
     /// The pane a root showed is kept when the root goes. It holds nothing of that root, and through
     /// it the app: once nobody else has the app, all of it goes, with no pane let go by hand.
     func testAKeptPaneKeepsNeitherItsRootNorTheApp() async throws {
+        try await aKeptPaneLetsTheAppGo(rootGoesFirst: true)
+    }
+
+    /// As above, but the root is still there while the pane settles, as under a full-screen cover:
+    /// the pane is in its view then, and only later without one.
+    func testAPaneKeptInItsViewLetsTheAppGoWithTheRoot() async throws {
+        try await aKeptPaneLetsTheAppGo(rootGoesFirst: false)
+    }
+
+    private func aKeptPaneLetsTheAppGo(rootGoesFirst: Bool) async throws {
         weak var app: AppModel?
         weak var pool: TerminalHostPool?
         weak var pane: TerminalHost?
@@ -204,9 +214,14 @@ final class WindowPanesTests: XCTestCase {
             XCTAssertTrue(host.window === screen && host.onSwipe != nil && host.onFocus != nil)
             // Its delayed give-back holds the pane that long, whatever became of the rest.
             host.leaveTiming.claimGrace = 1
-            remove(screen)
+            let root = rootGoesFirst ? nil : screen.rootViewController
+            if rootGoesFirst { remove(screen) } else { screen.rootViewController = nil }
             await wait { host.isWarm || host.isParked }
             XCTAssertTrue(host.isWarm || host.isParked, "the pool keeps it")
+            if let root {
+                XCTAssertTrue(host.superview != nil && host.isDescendant(of: root.view), "still in its place")
+                remove(screen)
+            }
             (app, pool, pane) = (made, made.pool, host)
         }
         await wait { app == nil && pool == nil && pane == nil }
@@ -257,6 +272,8 @@ final class WindowPanesTests: XCTestCase {
             let key = TerminalHostPool.Key(server: s.id, session: "work", block: block), host = makeHost()
             // Without one, a pane takes the keyboard only if it had it or is owed it.
             host.hardwareKeyboard = { false }
+            // Its delayed give-back holds the pane that long after it left the screen.
+            host.leaveTiming.claimGrace = 1
             app.pool.add(host, for: key)
             return (key, host)
         }
@@ -289,7 +306,10 @@ final class WindowPanesTests: XCTestCase {
         XCTAssertFalse(from.term.isFirstResponder)
         await wait { !app.front.palette.padHold.active }
         XCTAssertFalse(app.front.palette.padHold.active, "the pane that took it ended the hold")
+        // UIKit may keep a view that left with the keyboard for a while.
+        picked.hideKeyboard()
         remove(second)
+        await wait { picked.isWarm || picked.isParked }
         from.evict()
         picked.evict()
     }

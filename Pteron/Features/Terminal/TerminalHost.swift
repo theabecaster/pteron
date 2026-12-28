@@ -1934,11 +1934,12 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     override func willMove(toWindow newWindow: UIWindow?) {
         super.willMove(toWindow: newWindow)
-        if newWindow == nil { noteKeyboardBeforeMove() }
+        if newWindow == nil, !changingTraits { noteKeyboardBeforeMove() }
     }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        guard !changingTraits else { return }
         composeSlot.onScreen = isFrontPane
         if window == nil {
             stopKeyRepeats()
@@ -2006,12 +2007,32 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         onFocus = nil
         onSwipe = nil
         if canPark, started {
+            forgetTraits()
             if let onLeft { onLeft() } else { park() }
         } else {
             stop()
             onStopped?()
         }
     }
+
+    /// Every view keeps the traits it last had, and SwiftUI puts its environment in them: the views
+    /// of a pane the pool keeps would hold the app, which owns the pool, long after their root is
+    /// gone. UIKit gives a view new traits only in a window, so the pane goes through an empty one,
+    /// which is never shown, and back to its place. Nothing here takes that for a move.
+    private func forgetTraits() {
+        let place = superview
+        changingTraits = true
+        term.changingTraits = true
+        let empty = UIWindow(frame: bounds)
+        empty.addSubview(self)
+        empty.updateTraitsIfNeeded()
+        removeFromSuperview()
+        place?.addSubview(self)
+        term.changingTraits = false
+        changingTraits = false
+    }
+    /// In or out of `forgetTraits`'s window.
+    private var changingTraits = false
 
     /// Off screen for `leaveTiming.claimGrace` (`scheduleStop`).
     private func claimGraceEnded() {

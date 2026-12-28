@@ -104,7 +104,8 @@ What a window shows is `WindowModel`'s; what the app knows is `AppModel`'s.
   root's pane takes it in time, else it runs out and the palette's hold ends.
 - The pool outlives every root, so a terminal kept off screen holds no view: it gives up the view's
   callbacks when it has settled, and the container that shows it next gives its own
-  (`PaneHostView.Container.giveCallbacks`).
+  (`PaneHostView.Container.giveCallbacks`). It gives up its views' traits too: they carry SwiftUI's
+  environment, and with it the app (`TerminalHost.forgetTraits`).
 
 ## Which tab a launch opens
 
