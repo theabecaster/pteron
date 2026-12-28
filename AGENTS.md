@@ -179,9 +179,12 @@ cargo test --manifest-path Relay/Cargo.toml       # helper: push policy, payload
 - Releases (device installs, TestFlight, Beacon's packaging): [docs/release.md](docs/release.md).
   Every push to `dev` that passes CI goes to TestFlight and its testers by itself, so push only
   what is ready for them and update `docs/whats-new.txt` with it.
-- CI (`.github/workflows/ci.yml`) runs the app tests (job `build`), the RexKit and RexGlance tests
-  (`packages`) and the watch app's (`watch`) on GitHub's `xcode-27` runners, the brand check and `cargo test` on Linux (job `helper`), and `cargo test` and
-  install.ps1's test on Windows (job `helper-windows`), for pushes to main and dev and pull requests.
+- CI (`.github/workflows/ci.yml`) runs the app tests in three parts side by side (`app-tests`; `build`
+  passes when all of them did), the RexKit and RexGlance tests (`packages`) and the watch app's
+  (`watch`) on GitHub's `xcode-27` runners, the brand check and `cargo test` on Linux (job `helper`),
+  and `cargo test` and install.ps1's test on Windows (job `helper-windows`), for pushes to main and
+  dev and pull requests. `scripts/test-parts.mjs` splits the app tests from xcodebuild's own list, so
+  a new test class needs nothing there.
   Fork pull requests run only after the owner approves them. The owner and their agents may merge
   straight to dev (admin bypass) after building and testing locally; don't wait on CI.
 - Branches: work starts from `dev` and merges into it (docs/release.md, Branches). `main` holds
