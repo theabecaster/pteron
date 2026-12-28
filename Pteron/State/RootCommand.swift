@@ -57,10 +57,10 @@ struct RootCommand {
         }
     }
 
-    /// `name:arch=version`, as somebody would say it.
+    /// `name:arch=version`, as somebody would say it: one computer can have the same package for two architectures.
     private static func package(_ word: String) -> String {
         let parts = word.split(separator: "=", maxSplits: 1)
-        guard let name = parts.first?.split(separator: ":").first.map(String.init) else { return word }
+        guard let name = parts.first?.split(separator: ":", maxSplits: 1).joined(separator: " for ") else { return word }
         return parts.count == 2 ? "\(name) (version \(parts[1]))" : name
     }
 

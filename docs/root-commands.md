@@ -33,7 +33,8 @@ another phone, because Beacon asks both while a pairing is being changed: there 
 `State/RootCommand.swift` says in one plain sentence what the command does. It stands above the command and never
 replaces it. It exists only if every word of the command was understood, and without one there is no approval: a newer
 program's command is shown with "Pteron can't say what this command does. Update Pteron, or run it at the computer." and **Deny**
-alone, and `RootCenter.sign` refuses to sign it. So the two lists go together: whatever `Root/src/list.rs` takes needs a sentence here first. `dnf` and `pacman` may find another package under a name, so the sentence says "what dnf
+alone, and `RootCenter.sign` refuses to sign it. So the two lists go together: whatever `Root/src/list.rs` takes needs a sentence here first. A package's architecture
+is said too ("libc6 for i386"). `dnf` and `pacman` may find another package under a name, so the sentence says "what dnf
 finds under the name …".
 
 ## The sheet

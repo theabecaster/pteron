@@ -152,8 +152,9 @@ struct RootCommandTests {
     @Test(arguments: [
         ("apt-get update", "Gets the newest list of packages. Installs nothing."),
         ("apt-get install -y ripgrep", "Installs or updates ripgrep."),
-        ("apt-get -q install jq:arm64=1.7.1-3 fd-find -y", "Installs or updates jq (version 1.7.1-3) and fd-find."),
+        ("apt-get -q install jq:arm64=1.7.1-3 fd-find -y", "Installs or updates jq for arm64 (version 1.7.1-3) and fd-find."),
         ("apt-get install -y --no-install-recommends g++", "Installs or updates g++. Leaves out what they only recommend."),
+        ("apt-get remove -y libc6:i386", "Removes libc6 for i386, and what needs it."),
         ("apt-get install -y a1 b1 c1 d1 e1 f1", "Installs or updates 6 packages."),
         ("apt-get upgrade -y", "Updates the installed packages."),
         ("apt-get remove -y nginx", "Removes nginx, and what needs it."),
