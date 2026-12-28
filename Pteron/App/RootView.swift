@@ -96,7 +96,13 @@ struct RootView: View {
             .background { Color.clear.modifier(SidebarDialogs(actions: commandDialogs, shows: [.closeSession, .closeOthers])) }
             .accessibilityAction(.magicTap) { appWindow.perform(.jumpToWaiting) }
             .tint(theme.accent)
-            .preferredColorScheme(theme.isDark ? .dark : .light)
+            // In place of `preferredColorScheme`, which would hide the system's mode from the app.
+            .background(SystemSchemeReader(isDark: theme.isDark) {
+                guard prefs.systemScheme != $0 else { return }
+                prefs.systemScheme = $0
+                // The lock's cover has colors of its own to bring along.
+                model.lockCover.update()
+            })
             .sheet(isPresented: Binding(get: { appWindow.showSettings }, set: { appWindow.showSettings = $0 }),
                    onDismiss: { model.helperSetup.presentPending() }) {
                 SettingsView().environment(model).environment(appWindow)

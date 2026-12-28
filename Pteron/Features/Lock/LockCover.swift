@@ -38,6 +38,8 @@ final class LockCover {
         }
         model.pool.setKeyBarsHidden(true)
         for w in windows {
+            // The status bar over the cover takes its color from the window.
+            w.overrideUserInterfaceStyle = model.prefs.theme.isDark ? .dark : .light
             w.screenView.refresh(model.prefs.theme)
             w.isHidden = false
             w.layoutIfNeeded()
