@@ -110,8 +110,8 @@ final class PushRegistrar {
     private(set) var registeredVersions: [UUID: String] = [:]
     /// Servers whose helper is being removed, or whose removal did not finish.
     private(set) var removals: [UUID: ComputerFacts.Removal] = [:]
-    /// What a Beacon that couldn't be removed said it left in an agent's settings, until the screen has shown it.
-    var leftInSettings: String?
+    /// What each Beacon that couldn't be removed said it left in an agent's settings, until the screen has shown it.
+    private var leftInSettings: [UUID: String] = [:]
     /// The same by computer, for a removal that is tried again: Beacon says it only the first time.
     @ObservationIgnored private var hooksLeft: [UUID: String] = [:]
     /// The result of the last "Send Test Notification", for a few seconds.
@@ -793,8 +793,20 @@ final class PushRegistrar {
     /// The installer takes the hooks out as well, so what Beacon said of them counts only where that failed too.
     func removalEnded(_ id: UUID, removed: Bool) {
         removals[id] = removed ? nil : .failed
-        if removed { hooksLeft[id] = nil } else { leftInSettings = hooksLeft[id] }
+        if removed { hooksLeft[id] = nil }
+        leftInSettings[id] = hooksLeft[id]
     }
+
+    /// The next of what was left to say, by computer, one at a time.
+    var nextLeft: (computer: UUID, says: NotificationCopy.Confirm)? {
+        for s in servers() {
+            if let note = leftInSettings[s.id] { return (s.id, NotificationCopy.accessRemoved(name: s.config.name, note: note)) }
+        }
+        return nil
+    }
+
+    /// The screen shows it now.
+    func showedLeft(_ id: UUID) { leftInSettings[id] = nil }
 
     /// "Cancel" in a row's menu: stops the install that is under way on the computer.
     func cancel(for id: UUID) {
@@ -977,6 +989,8 @@ final class PushRegistrar {
         settingUp.remove(id)
         updating.remove(id)
         removals[id] = nil
+        hooksLeft[id] = nil
+        leftInSettings[id] = nil
         tests[id] = nil
         prefs.notificationsOff.remove(id)
         prefs.helperSeen.remove(id)

@@ -1669,27 +1669,47 @@ struct NotificationChoiceTests {
     }
 
     /// Removing Beacon says goodbye first, and Beacon answers what it couldn't take out of an agent's settings.
+    /// The screen says it with its computer's name, for each computer.
     @Test func whatARemovalLeavesInAnAgentsSettingsIsSaidWhenItFails() async {
-        let s = await signedUp([server])
-        s.helpers[server].hooksLeft = ["claude-code": "Its settings file couldn't be read, so nothing was changed."]
-        let note = "Claude: Its settings file couldn't be read, so nothing was changed."
+        let s = await signedUp([server, other])
+        for id in [server, other] { s.helpers[id].hooksLeft = ["claude-code": "Its settings file couldn't be read, so nothing was changed."] }
+        let computers = [(server, "Studio"), (other, "Loft")].map { id, name in
+            ServerConnection(config: ServerConfig(id: id, name: name, url: "http://127.0.0.1:1"), prefs: s.prefs, notifier: AgentNotifier(), deviceID: "a1b2c3d4")
+        }
+        s.push.servers = { computers }
+        func says(_ name: String) -> String { "On \(name):\nClaude: Its settings file couldn't be read, so nothing was changed." }
         await s.push.sayGoodbye(server)
-        #expect(s.push.leftInSettings == nil)
+        #expect(s.push.nextLeft == nil)
         s.push.removalEnded(server, removed: false)
-        #expect(s.push.leftInSettings == note && s.push.removals[server] == .failed)
+        #expect(s.push.nextLeft?.says.message == says("Studio") && s.push.removals[server] == .failed)
+
+        // Another computer's comes as well. Each is said once.
+        await s.push.sayGoodbye(other)
+        s.push.removalEnded(other, removed: false)
+        #expect(s.push.nextLeft?.computer == server && s.push.nextLeft?.says.message == says("Studio"))
+        s.push.showedLeft(server)
+        #expect(s.push.nextLeft?.computer == other && s.push.nextLeft?.says.message == says("Loft"))
+        s.push.showedLeft(other)
+        #expect(s.push.nextLeft == nil)
 
         // Tried again: this phone is gone there, so Beacon says nothing, and the entry is still in the file.
-        s.push.leftInSettings = nil
         await s.push.sayGoodbye(server)
         s.push.removalEnded(server, removed: false)
-        #expect(s.push.leftInSettings == note)
+        #expect(s.push.nextLeft?.says.message == says("Studio"))
 
-        // The installer took it out.
-        s.push.leftInSettings = nil
+        // The installer took it out before the screen said it.
         s.push.removalEnded(server, removed: true)
-        #expect(s.push.leftInSettings == nil && s.push.removals[server] == nil)
+        #expect(s.push.nextLeft == nil && s.push.removals[server] == nil)
         s.push.removalEnded(server, removed: false)
-        #expect(s.push.leftInSettings == nil)
+        #expect(s.push.nextLeft == nil)
+
+        // The computer is gone from the app.
+        s.push.removalEnded(other, removed: false)
+        #expect(s.push.nextLeft?.computer == other)
+        s.push.serverRemoved(other)
+        #expect(s.push.nextLeft == nil)
+        s.push.removalEnded(other, removed: false)
+        #expect(s.push.nextLeft == nil)
     }
 
     /// Reinstall, Repair and Remove type the installer into a tab on the computer, and Remove

@@ -798,9 +798,9 @@ enum NotificationCopy {
                 confirm: failed ? "Try Again" : "Remove Access")
     }
 
-    /// Access is gone, and something is left in an agent's settings: Beacon's own sentence.
-    static func accessRemoved(note: String) -> Confirm {
-        Confirm(title: "Access Removed", message: note, confirm: "OK")
+    /// Access is gone, and something is left in an agent's settings on that computer: Beacon's own sentence.
+    static func accessRemoved(name: String, note: String) -> Confirm {
+        Confirm(title: "Access Removed", message: "On \(name):\n\(note)", confirm: "OK")
     }
 
     /// The title over the steps of "How", the button beside "Install Beacon by hand".

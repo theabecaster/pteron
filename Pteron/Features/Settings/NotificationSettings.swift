@@ -125,11 +125,14 @@ struct NotificationSettingsSection: View {
         } message: { pending in
             Text(pending.copy.message)
         }
-        // The same words as after Remove Access.
-        .onChange(of: model.push.leftInSettings, initial: true) { _, note in
-            guard let note else { return }
-            confirm = Pending(copy: NotificationCopy.accessRemoved(note: note), destructive: false, saysOnly: true) {}
-            model.push.leftInSettings = nil
+        // The same words as after Remove Access, one computer after the other.
+        .task(id: confirm == nil ? push.nextLeft?.computer : nil) {
+            guard push.nextLeft != nil else { return }
+            // An alert that comes while another goes is dropped.
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled, confirm == nil, let left = push.nextLeft else { return }
+            confirm = Pending(copy: left.says, destructive: false, saysOnly: true) {}
+            push.showedLeft(left.computer)
         }
         .sheet(item: $sheet) { shown in
             switch shown {
@@ -182,7 +185,7 @@ struct NotificationSettingsSection: View {
             Task {
                 switch await model.push.revokeAgents(row.id) {
                 case .failed: confirmAccess(row, failed: true)
-                case .done(let note?): confirm = Pending(copy: NotificationCopy.accessRemoved(note: note), destructive: false, saysOnly: true) {}
+                case .done(let note?): confirm = Pending(copy: NotificationCopy.accessRemoved(name: row.name, note: note), destructive: false, saysOnly: true) {}
                 case .done(nil): break
                 }
             }
