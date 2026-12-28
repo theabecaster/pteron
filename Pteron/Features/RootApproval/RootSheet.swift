@@ -65,15 +65,17 @@ struct RootSheet: View {
         }
     }
 
+    /// Without a sentence there is no Approve, and nothing about what it would mean.
     private func command(_ request: RootRequest, problem: String?, _ theme: TermTheme) -> some View {
-        ScrollView {
+        let sentence = RootCommand.sentence(request)
+        return ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text(verbatim: RootCopy.title(look.computer))
                     .font(.title3.weight(.semibold)).foregroundStyle(theme.fg)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityFocused($onHeadline)
-                Text(verbatim: RootCommand.sentence(request) ?? RootCopy.unexplained)
+                Text(verbatim: sentence ?? RootCopy.unexplained)
                     .foregroundStyle(theme.fg)
                     .fixedSize(horizontal: false, vertical: true)
                 CodeText(text: request.line, label: "Command", spoken: request.line, theme: theme).modifier(RootBox(theme: theme))
@@ -84,14 +86,18 @@ struct RootSheet: View {
                     }
                 }
                 .font(.callout)
-                Text("\(Text(verbatim: RootCopy.warning(look.computer)).fontWeight(.semibold).foregroundStyle(theme.fg)) \(Text(RootCopy.rest))")
-                    .font(.callout).foregroundStyle(theme.chrome.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                if sentence != nil {
+                    Text("\(Text(verbatim: RootCopy.warning(look.computer)).fontWeight(.semibold).foregroundStyle(theme.fg)) \(Text(RootCopy.rest))")
+                        .font(.callout).foregroundStyle(theme.chrome.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if let problem {
                     Text(verbatim: problem).font(.callout).foregroundStyle(theme.chrome.blocked).fixedSize(horizontal: false, vertical: true)
                 }
                 VStack(spacing: 10) {
-                    Button(action: look.approve) { RootWide(title: RootCopy.approve, strong: true).onAccent(theme) }.buttonStyle(.borderedProminent)
+                    if sentence != nil {
+                        Button(action: look.approve) { RootWide(title: RootCopy.approve, strong: true).onAccent(theme) }.buttonStyle(.borderedProminent)
+                    }
                     Button(action: look.deny) { RootWide(title: RootCopy.deny) }.buttonStyle(.bordered)
                 }
                 .padding(.top, 8)

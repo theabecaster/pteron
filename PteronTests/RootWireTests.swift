@@ -172,6 +172,31 @@ struct RootCommandTests {
         #expect(RootCommand.sentence(try request(line)) == sentence)
     }
 
+    /// Without a sentence nothing can be approved, so each row of the root program's list has one
+    /// (Root/src/list.rs), with every option and form of a name that it takes.
+    @Test func whateverTheRootProgramTakesHasASentence() throws {
+        let versioned = ["ab", "g++", "libc6:amd64", "jq=1:1.7~rc1+b2", "jq:arm64=1.7-3", "a.b-c+"], plain = ["ab", "g++", "foo-1.2-3.fc45.x86_64", "a_b~1^2"]
+        let rows: [(String, [String], [String])] = [
+            ("apt-get update", ["-q", "-qq"], []), ("apt-get install", ["-y", "-q", "-qq", "--no-install-recommends"], versioned),
+            ("apt-get upgrade", ["-y", "-q", "-qq", "--no-install-recommends"], []), ("apt-get remove", ["-y", "-q", "-qq"], ["ab", "libc6:amd64", "a.b"]),
+            ("apt-get autoremove", ["-y", "-q", "-qq"], []),
+            ("dnf install", ["-y", "-q"], plain), ("dnf remove", ["-y", "-q"], plain), ("dnf upgrade", ["-y", "-q"], plain),
+            ("dnf upgrade", ["-y", "-q"], []), ("dnf autoremove", ["-y", "-q"], []),
+            ("pacman -S", ["--noconfirm", "--needed"], ["ab", "a_b.c+"]), ("pacman -Syu", ["--noconfirm", "--needed"], ["ab"]),
+            ("pacman -Syu", ["--noconfirm", "--needed"], []), ("pacman -R", ["--noconfirm"], ["ab"]), ("pacman -Rs", ["--noconfirm"], ["ab"]),
+        ] + ["start", "stop", "restart", "reload", "enable", "disable"].map {
+            ("systemctl \($0)", $0.hasSuffix("able") ? ["--now"] : [], ["a.service", "a:b-c_d.socket", "systemd-resolved.service", "x.y.timer"])
+        }
+        for (start, options, names) in rows {
+            for used in [[], options] + options.map({ [$0] }) {
+                for some in names.isEmpty ? [[]] : names.map({ [$0] }) + [names, Array(repeating: names[0], count: 9)] {
+                    let line = ([start] + used + some).joined(separator: " ")
+                    #expect(RootCommand.sentence(try request(line)) != nil, "\(line)")
+                }
+            }
+        }
+    }
+
     /// Whatever isn't understood to the last word gets no sentence: a wrong one is worse than none.
     @Test(arguments: [
         "apt-get install", "apt-get purge -y a1", "apt-get install -y -o=x a1", "apt-get install -y nginx-", "apt-get remove -y nginx+",

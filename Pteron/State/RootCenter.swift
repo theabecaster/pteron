@@ -148,6 +148,17 @@ final class RootCenter {
         }
     }
 
+    /// Signs the approval of exactly this request, after a Face ID of its own. What the app can't say in a
+    /// sentence is never signed, whoever asks: nobody should approve what they can't read.
+    func sign(_ request: RootRequest, _ proof: any RootProof, _ pairing: RootPairing) async -> Result<Data, RootSignFailure> {
+        guard RootCommand.sentence(request) != nil else { return .failure(.cancelled) }
+        do throws(RootSignFailure) {
+            return .success(try await keys.sign(RootWire.approval(request.identity), proof, pairing.keys))
+        } catch {
+            return .failure(error)
+        }
+    }
+
     /// Sends one approval, once. Only when Beacon says that it passed nothing on do the same bytes go again.
     func approve(_ id: UUID, _ request: RootRequest, _ signature: Data, mayLeave: @MainActor () -> Bool) async -> RootApproval {
         let identity = request.identity

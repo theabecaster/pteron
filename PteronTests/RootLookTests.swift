@@ -270,6 +270,24 @@ struct RootLookTests {
         #expect(w.computer.approvals.count == 1 && w.late == [.running])
     }
 
+    // MARK: What can't be said in a sentence
+
+    /// It is shown, and can only be denied: neither a tap nor anything else in the app gets it signed.
+    @Test func aCommandWithoutASentenceIsNeverSigned() async throws {
+        let w = try await world(), look = await w.look("apt-get purge -y nginx")
+        let request = try #require(look.request), pairing = try #require(w.center.pairings[w.id])
+        #expect(request.line == "apt-get purge -y nginx" && look.takesTouches)
+        w.keys.answers = [.success(()), .success(())]
+        look.approve()
+        await w.settle()
+        #expect(!look.isProving && look.request == request && w.keys.proofs.isEmpty)
+        #expect(await w.center.sign(request, w.keys.proof(""), pairing) == .failure(.cancelled) && w.keys.signed.isEmpty)
+        #expect(w.computer.approvals.isEmpty)
+        look.deny()
+        await look.work?.value
+        #expect(look.phase == .ended(.denied))
+    }
+
     // MARK: Whose request it is
 
     @Test func anAddressIsNoName() {

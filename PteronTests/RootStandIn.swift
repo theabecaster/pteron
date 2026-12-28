@@ -207,7 +207,8 @@ final class RootWorld {
     func settle() async { for _ in 0..<400 { await Task.yield() } }
 
     func look(_ command: String = "apt-get install -y ripgrep", id request: Data = Data(32..<64)) async -> RootLook {
-        computer.request = RootFixture.request(command.split(separator: " ").map(String.init), id: request)
+        let words = command.split(separator: " ").map(String.init)
+        computer.request = RootFixture.request(words, file: "/usr/bin/\(words[0])", id: request)
         let look = plainLook()
         look.cameUp()
         look.start()

@@ -16,7 +16,7 @@ enum RootCopy {
     /// The words of iOS's own panel.
     static func reason(_ computer: String) -> String { "Run this command as root on \(computer)" }
 
-    static let unexplained = "\(Brand.appName) can't say what this command does. Approve it only if you know."
+    static let unexplained = "\(Brand.appName) can't say what this command does. Update \(Brand.appName), or run it at the computer."
 
     /// Everything about the start that isn't in the command itself.
     static func facts(_ request: RootRequest) -> [(label: String, value: String)] {
@@ -99,8 +99,8 @@ final class RootLook {
     struct Parts {
         var read: @MainActor () async -> RootRead
         var proof: @MainActor (String) -> any RootProof
-        /// Asks for Face ID and signs these bytes.
-        var sign: @MainActor (Data, any RootProof) async -> Result<Data, RootSignFailure>
+        /// Asks for Face ID and signs the approval of this request.
+        var sign: @MainActor (RootRequest, any RootProof) async -> Result<Data, RootSignFailure>
         /// The app is in front, once iOS's own panel has gone.
         var isInFront: @MainActor () async -> Bool
         /// Sends it once. `mayLeave` is asked as the last thing before it leaves.
@@ -220,12 +220,12 @@ final class RootLook {
 
     /// Asks for Face ID, for this request alone, and sends the approval if everything is still as it was.
     func approve() {
-        guard case .asking(let request, _) = phase, takesTouches, !isOver else { return }
+        guard case .asking(let request, _) = phase, RootCommand.sentence(request) != nil, takesTouches, !isOver else { return }
         let proof = parts.proof(RootCopy.reason(computer))
         self.proof = proof
         phase = .proving(request)
         work = Task {
-            let signed = await parts.sign(RootWire.approval(request.identity), proof)
+            let signed = await parts.sign(request, proof)
             // The app left, locked, or the time ran out: that signature is of no use to anybody.
             guard self.proof === proof else { return }
             // iOS's panel is still on its way out. A call or the switcher is not.
@@ -326,13 +326,9 @@ extension RootLook.Parts {
                 return await center.read(id)
             },
             proof: { center.keys.proof($0) },
-            sign: { message, proof in
+            sign: { request, proof in
                 guard let pairing, pairing == center.pairings[id] else { return .failure(.unavailable) }
-                do throws(RootSignFailure) {
-                    return .success(try await center.keys.sign(message, proof, pairing.keys))
-                } catch {
-                    return .failure(error)
-                }
+                return await center.sign(request, proof, pairing)
             },
             isInFront: isInFront,
             approve: { await center.approve(id, $0, $1, mayLeave: $2) },

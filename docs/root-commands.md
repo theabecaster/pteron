@@ -30,8 +30,9 @@ isn't the pairing's is never shown. One that doesn't open may be meant for
 another phone, because Beacon asks both while a pairing is being changed: there is nothing to approve, and the pairing stays. A program older than `RootVersion.oldest` is told to be updated.
 
 `State/RootCommand.swift` says in one plain sentence what the command does. It stands above the command and never
-replaces it. It exists only if every word of the command was understood, so a newer program's command gets "Pteron can't say
-what this command does." `dnf` and `pacman` may find another package under a name, so the sentence says "what dnf
+replaces it. It exists only if every word of the command was understood, and without one there is no approval: a newer
+program's command is shown with "Pteron can't say what this command does. Update Pteron, or run it at the computer." and **Deny**
+alone, and `RootCenter.sign` refuses to sign it. So the two lists go together: whatever `Root/src/list.rs` takes needs a sentence here first. `dnf` and `pacman` may find another package under a name, so the sentence says "what dnf
 finds under the name …".
 
 ## The sheet
@@ -101,7 +102,10 @@ A break while the messages of steps 2 and 3 are exchanged, or five minutes witho
 Another needs a tap, at most five in ten minutes, and makes new keys. Beacon's status says `root` also where the program
 can't reach it, so an attempt that nobody answers ends too, and the app points to the computer's terminal.
 
-**Forget…** on the same screen deletes the phone's keys. The program stays on the computer until
+A computer whose notifications are off on this phone is not set up: it would never be asked. The first page says so in the place
+of Continue.
+
+**Forget…** on the same screen deletes the pairing with both keys, and so does removing the computer from the app. The program stays on the computer until
 `sudo /opt/pteron-root/bin/pteron-root remove`.
 
 One phone for each computer: pairing another takes the first one's place.
