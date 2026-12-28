@@ -31,6 +31,8 @@ struct ConnectionProblem: Equatable, Sendable {
         case noInternet
         /// The private address doesn't resolve or answer, and the phone isn't on a tailnet.
         case offPrivateNetwork
+        /// SSH: the person hasn't allowed the app to use the local network.
+        case localNetworkOff
         /// The phone is on a tailnet, but the server's name isn't on it.
         case hostNotFound
         /// The server's address answers with a refusal, a non-Rex reply, or not at all while the
@@ -76,7 +78,7 @@ struct ConnectionProblem: Equatable, Sendable {
         /// Shown at once, without waiting for a second failure of the same kind.
         var isDecisive: Bool {
             switch self {
-            case .noInternet, .notAllowed, .insecure, .badAddress, .updateServer, .updateApp,
+            case .noInternet, .notAllowed, .insecure, .badAddress, .updateServer, .updateApp, .localNetworkOff,
                  .signInRefused, .signInCut, .identityUnknown, .identityChanged, .sshTooOld: return true
             default: return false
             }
@@ -131,6 +133,7 @@ struct ConnectionProblem: Equatable, Sendable {
         case .socketRefused, .rexClosed, .rexStopped, .forwardingRefused, .protocolBroken, nil: break
         }
         if !network.reachable { return .noInternet }
+        if f.isLocalNetworkOff { return .localNetworkOff }
 
         switch f.sshReason {
         case .socketRefused: return .rexNotRunning

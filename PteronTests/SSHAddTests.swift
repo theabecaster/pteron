@@ -297,6 +297,70 @@ struct SSHAddTests {
         #expect(!ServersPage.keyStays(on: "studio", lineEnd: nil).contains("line"))
     }
 
+    /// The page with the command names the one computer it is for, and says that others are safe.
+    @Test func theKeysPageSaysOnWhichComputer() {
+        for reason in [SSHModel.KeyReason.asked, .noPasswords, .notWritten, .notAccepted] {
+            let note = SSHCards.keyNote(reason, name: "studio", user: "alex", address: "studio.local")
+            #expect(note.contains("Run this on the computer at studio.local, signed in there as alex."), "\(reason)")
+            #expect(note.contains("On any other computer it adds nothing."), "\(reason)")
+        }
+    }
+
+    // MARK: A name that nobody answers to
+
+    @Test func aNameNobodyAnswersToSaysSoAndOffersTheIPAddress() async throws {
+        for (net, code) in [(false, URLError.Code.timedOut), (true, .timedOut), (false, .cannotFindHost)] {
+            let desk = Desk()
+            desk.keyAnswers = [URLError(code)]
+            let model = desk.model(network: NetworkSnapshot(reachable: true, onPrivateNetwork: net))
+            model.proceed()
+            await model.task?.value
+            guard case .problem(let problem) = model.step else { Issue.record("\(model.step)"); return }
+            #expect(problem.kind == .hostNotFound)
+            let page = PairingProblem.ssh(problem, name: model.name, url: Self.place.url, typed: model.typedName)
+            #expect(page.title == "Can't find studio.local")
+            #expect(page.message.contains("IP address") && page.message.contains("Local Network"))
+            #expect(page.actions == [.tryAgain])
+        }
+        // No name on the local network, so nothing about its permission.
+        let far = PairingProblem.ssh(ConnectionProblem(kind: .hostNotFound, detail: ""), name: "x", url: "ssh://a@x.example", typed: "x.example")
+        #expect(!far.message.contains("Local Network"))
+    }
+
+    /// An IP address, a computer that answered, one that is saved and a phone with no network keep their words.
+    @Test func otherFailuresKeepTheirWords() async {
+        let off = NetworkSnapshot(reachable: true, onPrivateNetwork: false)
+        let refused = URLError(.cannotConnectToHost, userInfo: [NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(ECONNREFUSED))])
+        let saved = SSHModel.Start(again: ServerConfig(name: "Studio", url: Self.place.url))
+        let named = SSHModel.Start(address: "studio.local", user: "alex")
+        for (start, error, net, kind) in [
+            (.init(address: "10.0.0.139", user: "alex"), URLError(.timedOut), off, .offPrivateNetwork),
+            (.init(address: "fd00::7", user: "alex"), URLError(.timedOut), off, .offPrivateNetwork),
+            (.init(address: "studio.tail1234.ts.net", user: "alex"), URLError(.timedOut), off, .offPrivateNetwork),
+            (saved, URLError(.timedOut), off, .offPrivateNetwork), (named, refused, off, .notAnswering),
+            (named, URLError(.networkConnectionLost), off, .offPrivateNetwork),
+            (named, URLError(.timedOut), NetworkSnapshot(reachable: false, onPrivateNetwork: false), .noInternet),
+        ] as [(SSHModel.Start, URLError, NetworkSnapshot, ConnectionProblem.Kind)] {
+            let desk = Desk()
+            desk.keyAnswers = [error]
+            let model = desk.model(start, network: net)
+            model.proceed()
+            await model.task?.value
+            guard case .problem(let problem) = model.step else { Issue.record("\(model.step)"); continue }
+            #expect(problem.kind == kind, "\(start.address)")
+        }
+    }
+
+    @Test func aMissingPermissionSaysWhereToTurnItOn() {
+        let failure = ConnectionFailure(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet, message: "",
+                                        underlyingDomain: ConnectionFailure.localNetworkDomain, underlyingCode: 1)
+        let problem = ConnectionProblem.classify(failure, network: NetworkSnapshot(reachable: true, onPrivateNetwork: false))
+        #expect(problem.kind == .localNetworkOff && problem.kind.isDecisive)
+        let page = PairingProblem.ssh(problem, name: "studio", url: Self.place.url, typed: "studio.local")
+        #expect(page.message.contains("Settings → Privacy & Security → Local Network") && page.actions == [.tryAgain])
+        #expect(OfflineAction.secondary(for: .localNetworkOff) == .openSettings)
+    }
+
     /// VoiceOver says that the main button can't be used yet, here and on the Beacon's password card.
     @Test func anEmptyFieldDisablesTheMainButton() async throws {
         try #require(Hosted.setAccessibility(on: true), "the simulator's accessibility runtime")

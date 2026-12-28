@@ -25,7 +25,7 @@ struct SSHCards: View {
         case .identify(let key, let trusted): identify(key, trusted: trusted)
         case .password(let refused): passwordPage(refused: refused)
         case .key(let reason): keyPage(reason)
-        case .problem(let problem): problemPage(.ssh(problem, name: model.name, url: model.place?.url ?? ""))
+        case .problem(let problem): problemPage(.ssh(problem, name: model.name, url: model.place?.url ?? "", typed: model.typedName))
         case .done: EmptyView()
         }
     }
