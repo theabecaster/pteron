@@ -164,9 +164,14 @@ enum ChoicePart: Equatable {
 
     static func parts(of choice: AgentChoice) -> [ChoicePart] {
         func texts(_ name: AgentChoice.Detail.Name) -> [String] { choice.details.filter { $0.name == name }.map(\.text) }
-        let changes = texts(.change)
-        return texts(.command).map { .code(label: "Command", $0) } + texts(.file).map { .code(label: "File", $0) }
-            + texts(.host).map { .code(label: "Host", $0) } + (changes.isEmpty ? [] : [.change(changes.joined(separator: "\n"))])
+        // Each change stays under the file it is for: a patch names several.
+        var files: [ChoicePart] = []
+        for detail in choice.details {
+            if detail.name == .file { files.append(.code(label: "File", detail.text)) }
+            guard detail.name == .change else { continue }
+            if case .change(let before) = files.last { files[files.count - 1] = .change(before + "\n" + detail.text) } else { files.append(.change(detail.text)) }
+        }
+        return texts(.command).map { .code(label: "Command", $0) } + files + texts(.host).map { .code(label: "Host", $0) }
             + texts(.folder).map(ChoicePart.folder) + texts(.input).map(ChoicePart.input) + texts(.reason).map(ChoicePart.reason)
     }
 

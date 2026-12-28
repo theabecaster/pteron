@@ -236,8 +236,11 @@ struct AgentChoiceTests {
     @Test func everyDetailIsOnTheSheetOnce() throws {
         let names = ["reason", "input", "change", "folder", "host", "file", "command", "change"]
         let choice = try #require(AgentChoice(Self.permission(names.enumerated().map { ($0.element, "\($0.element)-\($0.offset)") })))
-        #expect(ChoicePart.parts(of: choice) == [.code(label: "Command", "command-6"), .code(label: "File", "file-5"), .code(label: "Host", "host-4"),
-                                                  .change("change-2\nchange-7"), .folder("folder-3"), .input("input-1"), .reason("reason-0")])
+        #expect(ChoicePart.parts(of: choice) == [.code(label: "Command", "command-6"), .change("change-2"), .code(label: "File", "file-5"), .change("change-7"),
+                                                  .code(label: "Host", "host-4"), .folder("folder-3"), .input("input-1"), .reason("reason-0")])
+        // Two files, and each with its own lines under it.
+        let patch = try #require(AgentChoice(Self.permission([("file", "a"), ("change", "- 1"), ("change", "+ 2"), ("file", "b"), ("change", "+ 3")])))
+        #expect(ChoicePart.parts(of: patch) == [.code(label: "File", "a"), .change("- 1\n+ 2"), .code(label: "File", "b"), .change("+ 3")])
         #expect(ChoicePart.spoken(change: "- a\n+ b\n c") == "Removed:  a\nAdded:  b\n c")
         #expect(ChoiceSheet.order([.init(id: "0", label: "", role: .deny), .init(id: "1", label: "", role: .allowAlways), .init(id: "2", label: "", role: .allow)])
             .map(\.id) == ["2", "1", "0"])
