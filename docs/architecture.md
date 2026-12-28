@@ -108,12 +108,12 @@ What a window shows is `WindowModel`'s; what the app knows is `AppModel`'s.
   callbacks when it has settled, and the container that shows it next gives its own
   (`PaneHostView.Container.giveCallbacks`). It gives up its views' traits too: they carry SwiftUI's
   environment, and with it the app (`TerminalHost.forgetTraits`).
-- A root goes with its window, and at most one old root may be alive (`WindowPanesTests`). Of five
-  roots in a row that showed a pane with its key bar, or the palette opened and closed, none was
-  left 2 s after its window went. One stayed over 12 s when it went in the moment the palette closed
-  onto another pane; what kept it isn't known, nor whether several of those add up. So nothing may
-  count on an old root being gone: the palette's field drops its closures as it closes
-  (`PaletteField.letGo`), and work that must end belongs to the window or the app.
+- A root goes with its window, and at most one old root is alive (`WindowPanesTests`). One that goes
+  in the moment the palette closes onto another pane stays until the next root has gone the same way:
+  of five in a row only the newest was left, also 12 s later. Of five that showed a pane with its key
+  bar, or whose palette had closed before, none was left after 2 s. So nothing may count on an old
+  root being gone: the palette's field drops its closures as it closes (`PaletteField.letGo`), and
+  work that must end belongs to the window or the app.
 
 ## Which tab a launch opens
 
