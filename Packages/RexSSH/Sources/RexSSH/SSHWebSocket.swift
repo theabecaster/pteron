@@ -59,6 +59,10 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
     /// How much more the answer to the upgrade may have, in bytes. Nil once it is there.
     private var answerLeft: Int? = 64 * 1024
     private var unsent: [(WebSocketOpcode, ByteBuffer, SendDone?)] = []
+    /// Messages the channel has. It may keep one for as long as the computer reads nothing, even
+    /// after a close, so the socket's end tells their senders and doesn't wait for the channel.
+    private var onTheirWay: [UInt64: SendDone] = [:]
+    private var lastSend: UInt64 = 0
     private var inbox = CircularBuffer<Message>()
     private var inboxBytes = 0
     private var receivers = CircularBuffer<@Sendable (Result<Message, any Error>) -> Void>()
@@ -257,8 +261,12 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
         var sent: EventLoopPromise<Void>?
         if let done {
             sent = loop.makePromise(of: Void.self)
-            // Once the channel has it, no error says how much of it the computer got.
+            lastSend += 1
+            let number = lastSend
+            onTheirWay[number] = done
             sent?.futureResult.whenComplete { result in
+                // Nothing here once the socket's end has told it.
+                guard let done = self.onTheirWay.removeValue(forKey: number) else { return }
                 if case .failure(let e) = result { done(SendFateUnknown(SSHFailure.from(e))) } else { done(nil) }
             }
         }
@@ -356,6 +364,10 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
         channel = nil
         if ownsLink { link.close() }
         failWaiting(why)
+        let sends = onTheirWay
+        onTheirWay = [:]
+        // How much of them the computer got, no error says.
+        for (_, done) in sends.sorted(by: { $0.key < $1.key }) { done(SendFateUnknown(why)) }
     }
 
     private func failWaiting(_ why: any Error) {

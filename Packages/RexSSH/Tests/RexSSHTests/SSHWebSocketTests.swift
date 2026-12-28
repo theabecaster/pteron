@@ -8,11 +8,13 @@ import XCTest
 final class SSHWebSocketTests: XCTestCase {
     private var rig: Rig!
     private var data: FakeDataServer!
+    private var dataSocket: TestSSHServer.Socket!
 
     override func setUp() async throws {
         rig = try await Rig()
         data = try FakeDataServer()
-        rig.server.answer(with: .port(await data.start()))
+        dataSocket = .port(await data.start())
+        rig.server.answer(with: dataSocket)
     }
 
     override func tearDown() async throws {
@@ -177,6 +179,26 @@ final class SSHWebSocketTests: XCTestCase {
         never.cancel()
         let before = await waiting
         XCTAssertEqual((before as? URLError)?.code, .cancelled)
+    }
+
+    /// The computer stopped reading in the middle of an upload that is then called off. The other
+    /// sockets keep the connection, so nothing but the socket itself can tell the sender.
+    func testCallingOffAStuckUploadEndsItsSend() async throws {
+        let link = rig.link()
+        for leave in [{ $0.cancel() }, { $0.cancel(with: .normalClosure, reason: nil) }] as [(SSHWebSocket) -> Void] {
+            let s = try await deafSocket(on: link)
+            let data = SSHDataSocket(s)
+            let upload = Task { try await data.send(Data(count: 32 << 20)) }
+            try await Task.sleep(for: .milliseconds(300))
+            leave(s)
+            let error = await failure(within: 5) { try await upload.value }
+            XCTAssertEqual((error as? URLError)?.code, .cancelled)
+        }
+        // The connection stands.
+        rig.server.answer(with: dataSocket)
+        let other = rig.socket(on: link)
+        try await within(5) { try await other.ping() }
+        link.close()
     }
 
     // MARK: Hostile bytes
