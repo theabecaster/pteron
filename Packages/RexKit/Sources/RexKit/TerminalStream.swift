@@ -2114,6 +2114,16 @@ public final class TerminalStream {
         let run: @MainActor () async throws -> Void
     }
     private enum Fate { case unsent, refused, unknown }
+    /// An action whose pane or connection changed while it waited to leave: dropped, whoever asked.
+    private struct Outdated: Error {}
+    /// What must not have changed between an action's turn and its request.
+    private struct Moment: Equatable {
+        var input: Int
+        var connection: Int
+        var fence: Int
+        var live: Bool
+    }
+    private var moment: Moment { Moment(input: inputEpoch, connection: connectEpoch, fence: fence.epoch, live: live) }
 
     /// What is still to send, oldest first. Text typed in a row is one item.
     private var inputQueue: [InputItem] = [] { didSet { inputChanged() } }
@@ -2436,7 +2446,7 @@ public final class TerminalStream {
             if current { pump() }
             return
         }
-        if case .work(let work, _) = item, epoch == inputEpoch { work.ended?(failure == nil) }
+        if case .work(let work, _) = item, epoch == inputEpoch || failure is Outdated { work.ended?(failure == nil) }
         // After `stop()` there is nothing to keep or to report; the queue is already empty.
         guard let failure, epoch == inputEpoch else {
             if current { pump() }
@@ -2447,7 +2457,7 @@ public final class TerminalStream {
             return
         }
         switch Self.fate(of: failure) {
-        case .unsent where current:
+        case .unsent where current && !(failure is Outdated):
             // It never left, so it goes first again, ahead of anything typed since. Its echo
             // arrives unpredicted: the merge moves the items' sequence ranges.
             echoCleared(.unsent)
@@ -2523,10 +2533,11 @@ public final class TerminalStream {
         if current { pump() }
     }
 
-    private nonisolated static func unsent(_ error: Error) -> Bool { (error as? RexError)?.neverSent == true }
+    private nonisolated static func unsent(_ error: Error) -> Bool { error is Outdated || (error as? RexError)?.neverSent == true }
     private nonisolated static func code(_ error: Error) -> String { (error as? RexError)?.code ?? "" }
 
     private nonisolated static func fate(of error: Error) -> Fate {
+        if error is Outdated { return .unsent }
         guard let e = error as? RexError else { return .unknown }
         if e.neverSent { return .unsent }
         return e.code == "client" ? .unknown : .refused
@@ -2661,9 +2672,11 @@ public final class TerminalStream {
     /// it goes now or not at all: without a connection it fails at once, and one that can't leave
     /// is dropped, never sent later; its failure notices name it by `title`. `ended` is told once
     /// how the call ended (not for work that `stop()` dropped). `first` runs when its turn comes,
-    /// and the call waits for it.
+    /// and the call waits for it: when the pane was left, the connection dropped or the fence went
+    /// up meanwhile, the action is dropped, from a key too. `left` is told as the request leaves.
     public func perform(action: String, args: JSONObject?, origin: ActionOrigin = .key, title: String? = nil,
                         first: (@MainActor () async -> Void)? = nil,
+                        left: (@MainActor () -> Void)? = nil,
                         ended: (@MainActor (Bool) -> Void)? = nil,
                         then: @escaping @MainActor ([JSONObject]) -> Void) {
         let palette = origin == .palette
@@ -2678,10 +2691,15 @@ public final class TerminalStream {
             ended?(false)
             return
         }
-        var work = Work(action: action, title: palette ? title : nil) { [sessionID, blockID, link] in
+        var work = Work(action: action, title: palette ? title : nil) { [weak self, sessionID, blockID, link] in
             var p: JSONObject = ["action": action, "origin": origin.rawValue, "session_id": sessionID, "block_id": blockID]
             if let args, !args.isEmpty { p["args"] = args }
-            await first?()
+            if let first {
+                let turn = self?.moment
+                await first()
+                guard let self, self.moment == turn, !self.stopped, link.isConnected, !self.fence.isUp else { throw Outdated() }
+            }
+            left?()
             let r = try await link.call("client.action", p)
             then(r.arr("client_actions"))
         }

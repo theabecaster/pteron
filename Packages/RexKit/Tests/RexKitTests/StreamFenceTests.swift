@@ -502,6 +502,56 @@ final class StreamFenceTests: XCTestCase {
         XCTAssertEqual(notices, [waiting], "nothing had come yet: the stream was on its way back")
     }
 
+    /// What changes while an action waits for its `first` drops it, from a key too: nothing sends
+    /// it later, also when everything is back as it was by the time the wait ends.
+    func testAnActionWhosePaneChangedWhileItWaitedNeverLeaves() async {
+        for origin in [TerminalStream.ActionOrigin.key, .palette] {
+            for change in ["nothing", "park", "park and back", "stop", "drop", "reconnect", "fence", "fence and down"] {
+                let link = FakeLink()
+                let (s, _, _) = await current(link)
+                notices = []
+                var waiting = true, begun = false, left = false
+                var ended: [Bool] = []
+                s.perform(action: "dev_layout", args: nil, origin: origin, title: "Dev Layout", first: {
+                    begun = true
+                    while waiting { try? await Task.sleep(for: .milliseconds(2)) }
+                }, left: { left = true }, ended: { ended.append($0) }) { _ in }
+                _ = await eventually { begun }
+                switch change {
+                case "park": s.park()
+                case "park and back":
+                    s.park()
+                    s.unpark()
+                case "stop": s.stop()
+                case "drop": link.disconnect()
+                case "reconnect":
+                    link.disconnect()
+                    link.connect()
+                case "fence": _ = await dropAndWaitForResume(link, s)
+                case "fence and down": await dropAndWaitForResume(link, s).push(FakeLink.welcome())
+                default: break
+                }
+                if change != "fence" {
+                    let down = await eventually { !s.isFenced }
+                    XCTAssertTrue(down, change)
+                }
+                waiting = false
+                _ = await eventually { !ended.isEmpty }
+                if change == "drop" { link.connect() }
+                await settle()
+                let ran = change == "nothing"
+                XCTAssertEqual(ended, [ran], "\(origin) \(change)")
+                XCTAssertEqual(link.count("client.action"), ran ? 1 : 0, "\(origin) \(change)")
+                XCTAssertEqual(left, ran, "\(origin) \(change)")
+                // Nobody is told of a pane they left.
+                let silent = ran || ["park", "park and back", "stop"].contains(change)
+                XCTAssertEqual(notices, silent ? [] : [.actionNotSent(action: "dev_layout", title: origin == .palette ? "Dev Layout" : nil)],
+                               "\(origin) \(change)")
+                s.stop()
+            }
+        }
+    }
+
     func testInputThatGoesOnceIsUnsentWhileFenced() async {
         let link = FakeLink()
         let (s, _, _) = await current(link)

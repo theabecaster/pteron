@@ -637,6 +637,22 @@ final class StreamInputTests: XCTestCase {
         XCTAssertEqual(link.inputTrace, ["client.action", "w:b"])
     }
 
+    /// `left` is told once the wait is over, before the server can have the call.
+    func testLeftIsToldAsTheRequestLeaves() async {
+        let link = FakeLink()
+        let (s, _) = stream(link)
+        let gate = Flag()
+        var sentBefore: [Int] = []
+        s.perform(action: "dev_layout", args: nil, first: {
+            while gate.on { try? await Task.sleep(for: .milliseconds(2)) }
+        }, left: { sentBefore.append(link.count("client.action")) }) { _ in }
+        await settle()
+        XCTAssertEqual(sentBefore, [])
+        gate.on = false
+        _ = await eventually { link.count("client.action") == 1 }
+        XCTAssertEqual(sentBefore, [0])
+    }
+
     func testAKeyStillSaysKey() async {
         let link = FakeLink()
         let (s, _) = stream(link)
