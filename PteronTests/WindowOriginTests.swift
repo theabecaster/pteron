@@ -198,7 +198,8 @@ final class WindowOriginTests: XCTestCase {
         XCTAssertFalse(host.term.isFirstResponder)
         two.used()
         host.setUnderGuide(false)
-        try await Task.sleep(for: .milliseconds(200))
+        // Longer than the second a pane has to take back a keyboard it lost: this one waits for its window.
+        try await Task.sleep(for: .milliseconds(1200))
         XCTAssertFalse(host.term.isFirstResponder)
         one.used()
         await wait("the keyboard after the guide") { host.term.isFirstResponder }
