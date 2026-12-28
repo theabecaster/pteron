@@ -780,6 +780,11 @@ mod tests {
         assert_eq!(all.len(), 1);
         hear("working", 3.0);
         assert_eq!(all.len(), 0);
+        add(Tie::Blocked);
+        all.closed("s", "other");
+        assert_eq!(all.len(), 1);
+        all.closed("s", "b");
+        assert_eq!(all.len(), 0, "its pane closed");
 
         // By one report, which may come late; an older one isn't it.
         let id = add(Tie::Report(None, 10.0));

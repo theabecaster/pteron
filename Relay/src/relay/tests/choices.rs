@@ -905,6 +905,10 @@ async fn qwen_codes_hook_waits_only_while_nobody_can_look() {
     let mut io = d.hook("qwen-code", &input).await;
     assert_eq!((said(&mut io).await, sent(&seen)), (None, 0), "a Mac shows the pane");
     *d.rex.clients.lock().unwrap() = vec![json!({"client_id": "client:job", "connection_state": "connected", "session_ids": ["session:2"], "info": {"kind": "other"}})];
+    let mut unknown = input.clone();
+    unknown["tool_input"] = json!({"command": ["ls"]});
+    let mut io = d.hook("qwen-code", &unknown).await;
+    assert_eq!((said(&mut io).await, sent(&seen)), (None, 0), "a phone could only deny what isn't whole");
     let mut io = d.hook("qwen-code", &input).await;
     assert!(until(|| sent(&seen) == 1).await);
     assert_eq!(bodies(&seen)[0]["payload"]["aps"]["category"], "AGENT_CHOICE");

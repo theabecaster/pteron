@@ -6,8 +6,8 @@
 //! is allowed or denied and nothing more: no rule, mode or changed input is ever sent back. The
 //! questions go back as they came, with the answers beside them.
 
-use super::explain::{count, explain, At, Change, Request, Summary};
 use super::choice::{differ, Choice, Given, Question, Role};
+use super::explain::{count, explain, At, Change, Request, Summary};
 use super::Agent;
 use crate::util::Json;
 use serde_json::{json, Map, Value};
