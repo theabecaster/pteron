@@ -20,7 +20,10 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     ///
     /// Show comes before them and opens the app, as a tap does: a Double Tap at the wrist runs the
     /// first action that isn't marked as destructive, and that must never send anything.
-    static var notificationCategories: Set<UNNotificationCategory> {
+    ///
+    /// `allows`: false leaves Allow Once out, where a request's notification may not be whole
+    /// (`NotificationRoom`). A tap on it is checked again.
+    static func notificationCategories(allows: Bool = true) -> Set<UNNotificationCategory> {
         let show = UNNotificationAction(identifier: PushAction.show, title: "Show", options: [.foreground])
         let actions = WatchAction.Kind.allCases.map { kind in
             UNNotificationAction(identifier: PushAction.identifier(kind), title: WatchText.title(kind),
@@ -31,7 +34,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         let reply = UNTextInputNotificationAction(identifier: PushAction.reply, title: "Reply", options: [.authenticationRequired],
                                                   textInputButtonTitle: "Send", textInputPlaceholder: "Message")
         all.insert(UNNotificationCategory(identifier: PushAction.finished, actions: [show, reply], intentIdentifiers: [], options: []))
-        let choices = [(PushAction.deny, "Deny"), (PushAction.allowOnce, "Allow Once")].map {
+        let choices = ([(PushAction.deny, "Deny")] + (allows ? [(PushAction.allowOnce, "Allow Once")] : [])).map {
             UNNotificationAction(identifier: $0.0, title: $0.1, options: [.authenticationRequired])
         }
         all.insert(UNNotificationCategory(identifier: PushAction.choice, actions: [show] + choices, intentIdentifiers: [], options: []))
@@ -42,6 +45,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     private var notifications: NotificationDelegate?
     private var pendingRoute: PushRoute?
     private let actions = NotificationActions()
+    /// Whether the registered category has Allow Once.
+    private var offersAllow = true
+    private var isRegistered = false
 
     /// The model `PteronApp.init` made, handed over through this one slot. It exists because
     /// SwiftUI builds the `App` value before this delegate exists, so `init` has no delegate
@@ -84,7 +90,20 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             choose: { [weak model] ask, role, shown, mayLeave in
                 guard let model else { return .unreached }
                 return await model.answerChoice(ask, role, shown: shown, mayLeave: mayLeave)
-            }))
+            },
+            showsWhole: { [weak model] in NotificationRoom.now(hasWatch: model?.bridge.isWatchPaired).showsWhole }))
+        model.bridge.watchChanged = { [weak self] in self?.registerCategories() }
+        registerCategories()
+    }
+
+    /// Again when the text size or the watch changes: what is registered then holds for the
+    /// notifications that are there too.
+    @objc private func registerCategories() {
+        let hasWatch = (model ?? Self.launchModel)?.bridge.isWatchPaired
+        let allows = NotificationRoom.now(hasWatch: hasWatch).showsWhole ?? offersAllow
+        guard allows != offersAllow || !isRegistered else { return }
+        (offersAllow, isRegistered) = (allows, true)
+        UNUserNotificationCenter.current().setNotificationCategories(Self.notificationCategories(allows: allows))
     }
 
     func application(_ application: UIApplication,
@@ -100,7 +119,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         notifications = n
         let center = UNUserNotificationCenter.current()
         center.delegate = n
-        center.setNotificationCategories(Self.notificationCategories)
+        registerCategories()
+        NotificationCenter.default.addObserver(self, selector: #selector(registerCategories), name: UIContentSizeCategory.didChangeNotification, object: nil)
         takeLaunchModel()
         return true
     }

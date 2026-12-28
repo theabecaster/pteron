@@ -2,6 +2,7 @@ import Foundation
 import GlanceModel
 @testable import RexKit
 import Testing
+import UIKit
 import UserNotifications
 @testable import Pteron
 
@@ -16,8 +17,8 @@ struct ChoiceNotificationTests {
                                          "block_id": "block:1a", "ask": AgentChoiceTests.id]
 
     static func response(_ action: String = PushAction.allowOnce, delivered: Date = Base.delivered, info: [String: String] = info,
-                         body: String = "Run a command?\nnpm test\n/app") -> PushActionResponse {
-        PushActionResponse(action: action, request: "note-1", delivered: delivered, title: "Claude · api", subtitle: "work", body: body, thread: Base.address, info: info)
+                         title: String = "Claude · api", subtitle: String = "work", body: String = "Run a command?\nnpm test\n/app") -> PushActionResponse {
+        PushActionResponse(action: action, request: "note-1", delivered: delivered, title: title, subtitle: subtitle, body: body, thread: Base.address, info: info)
     }
 
     @MainActor
@@ -32,6 +33,8 @@ struct ChoiceNotificationTests {
         var left = 0
         var held: CheckedContinuation<Void, Never>?
         var holds = false
+        /// Whether the iPhone shows the notification whole.
+        var room: Bool? = true
         let rig: Base.Rig
 
         init(servers: [PushAction.Server] = Base.servers, locked: Bool = false, held: Base.HeldLimits? = nil) {
@@ -48,20 +51,102 @@ struct ChoiceNotificationTests {
                 if self.holds { await withCheckedContinuation { self.held = $0 } }
                 return self.end
             }
+            model.showsWhole = { self.room }
             rig.actions.attach(model)
+        }
+    }
+
+    // MARK: Whether it was shown whole
+
+    static func room(_ text: UIContentSizeCategory = .large, _ width: CGFloat = 402, _ height: CGFloat = 874, watch: Bool? = false) -> NotificationRoom {
+        NotificationRoom(text: text, screen: CGSize(width: width, height: height), hasWatch: watch)
+    }
+
+    /// iOS cuts an opened notification without a word at the accessibility sizes, and on a screen smaller than
+    /// what was measured.
+    @Test func onlyWhatWasMeasuredCountsAsWhole() {
+        for text in [UIContentSizeCategory.extraSmall, .large, .extraExtraExtraLarge] {
+            #expect(Self.room(text).showsWhole == true && Self.room(text, 390, 844).showsWhole == true, "\(text.rawValue)")
+        }
+        #expect(Self.room(.large, 375, 667).showsWhole == true && Self.room(.extraLarge, 375, 667).showsWhole == false && Self.room(.extraLarge, 375, 812).showsWhole == false)
+        for text in [UIContentSizeCategory.accessibilityMedium, .accessibilityLarge, .accessibilityExtraLarge, .accessibilityExtraExtraLarge,
+                     .accessibilityExtraExtraExtraLarge, .unspecified] {
+            #expect(Self.room(text).showsWhole == false && Self.room(text, watch: nil).showsWhole == false, "\(text.rawValue)")
+        }
+        // Display Zoom on the smallest ones.
+        #expect(Self.room(.large, 320, 693).showsWhole == false && Self.room(.large, 320, 568).showsWhole == false && Self.room(.large, 402, 600).showsWhole == false)
+        // A watch shows it too, and until it is known that there is none it isn't certain.
+        #expect(Self.room(watch: true).showsWhole == false && Self.room(watch: nil).showsWhole == nil)
+    }
+
+    /// Nothing is even asked, and a tap opens the sheet. Deny allows nothing, so it goes through.
+    @Test func allowIsRefusedWhereTheTextMayBeCut() async {
+        let w = World()
+        w.room = false
+        await w.rig.handle(Self.response())
+        #expect(w.asked.isEmpty && w.left == 0 && w.rig.seen.removed.isEmpty)
+        #expect(w.rig.seen.replaced.map(\.body) == ["Not sent. Open \(Brand.appName) to see the request."])
+        #expect(w.rig.seen.replaced.first?.info["ask"] == AgentChoiceTests.id && w.rig.seen.replaced.first?.category == PushAction.plain)
+        let d = World()
+        d.room = false
+        await d.rig.handle(Self.response(PushAction.deny))
+        #expect(d.left == 1 && d.rig.seen.removed == [["note-1"]])
+    }
+
+    /// The size changes, or a watch becomes known, while Beacon is asked. What isn't known by then is refused.
+    @Test func theRoomIsLookedAtAgainBeforeTheAnswerLeaves() async throws {
+        for late in [false, nil] as [Bool?] {
+            let held = Base.HeldLimits(), w = World(held: held)
+            w.slow = true
+            w.room = late == nil ? nil : true
+            let tap = Task { await w.rig.handle(Self.response()) }
+            try #require(await eventually { w.held != nil })
+            w.room = late
+            w.held?.resume()
+            await tap.value
+            await held.release()
+            #expect(w.left == 0 && w.rig.seen.removed.isEmpty && w.rig.seen.replaced.map(\.body) == [NotificationCopy.choiceNotSent])
+        }
+    }
+
+    /// The title came through the gateway as it is, and a later Beacon may send more.
+    @Test func allowIsRefusedForTextsOverWhatWasMeasured() async {
+        func allows(title: String = "Claude · api", subtitle: String = "work", body: String = "ls") async -> Bool {
+            let w = World()
+            await w.rig.handle(Self.response(title: title, subtitle: subtitle, body: body))
+            #expect(w.asked.count == w.left && (w.left == 1) == w.rig.seen.replaced.isEmpty)
+            return w.left == 1
+        }
+        func n(_ count: Int) -> String { String(repeating: "n", count: count) }
+        #expect(await allows(title: n(28), subtitle: n(20), body: n(100)))
+        #expect(await allows(title: "Codex · " + n(17) + "…", subtitle: "漢字", body: "aé\nb\nc\nd\ne\nf"))
+        let over: [(String, String, String)] = [
+            (n(29), "", "ls"), (String(repeating: "W", count: 15), "", "ls"), ("a\nb", "", "ls"), ("a😀", "", "ls"), ("﷽", "", "ls"),
+            ("", n(21), "ls"), ("", "a\nb", "ls"), ("", "", n(101)), ("", "", n(92) + "\nn"), ("", "", String(repeating: "W", count: 51)), ("", "", "ls e\u{301}"),
+            ("", "", "a\nb\nc\nd\ne\nf\n"),
+        ]
+        for (title, subtitle, body) in over {
+            #expect(await !allows(title: title, subtitle: subtitle, body: body), "\(title) \(subtitle) \(body)")
         }
     }
 
     // MARK: The categories
 
+    /// Where Allow Once would be refused it isn't offered. Everything else stays.
+    @Test func allowOnceIsLeftOutWhereItWouldBeRefused() throws {
+        let some = AppDelegate.notificationCategories(allows: false), all = AppDelegate.notificationCategories(allows: true)
+        #expect(some.first { $0.identifier == "AGENT_CHOICE" }?.actions.map(\.identifier) == ["SHOW", "DENY"])
+        #expect(some.count == all.count && some.symmetricDifference(all).allSatisfy { $0.identifier == "AGENT_CHOICE" })
+    }
+
     /// Hazard 9. A Double Tap on the watch runs the first action that isn't destructive: that is Show.
     @Test func showIsFirstAndNothingLastingIsOffered() throws {
-        let category = try #require(AppDelegate.notificationCategories.first { $0.identifier == "AGENT_CHOICE" })
+        let category = try #require(AppDelegate.notificationCategories().first { $0.identifier == "AGENT_CHOICE" })
         #expect(category.actions.map(\.identifier) == ["SHOW", "DENY", "ALLOW_ONCE"] && category.actions.map(\.title) == ["Show", "Deny", "Allow Once"])
         #expect(category.actions.first { !$0.options.contains(.destructive) }?.identifier == "SHOW")
         #expect(category.actions.dropFirst().allSatisfy { $0.options == [.authenticationRequired] })
         for plain in ["AGENT_PICK", "QUESTION"] {
-            let found = AppDelegate.notificationCategories.first { $0.identifier == plain }
+            let found = AppDelegate.notificationCategories().first { $0.identifier == plain }
             #expect(found?.actions.isEmpty == true, "\(plain)")
         }
         #expect(PushAction.role("DENY") == .deny && PushAction.role("ALLOW_ONCE") == .allow)

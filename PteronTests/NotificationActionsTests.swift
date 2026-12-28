@@ -202,7 +202,7 @@ import UserNotifications
     // MARK: Which notifications have the actions
 
     @Test func onlyAQuestionThatNamesItsWaitHasTheTwoActions() throws {
-        let categories = AppDelegate.notificationCategories
+        let categories = AppDelegate.notificationCategories()
         #expect(Set(categories.map(\.identifier)) == ["AGENT_BLOCKED", "AGENT_BLOCKED_ACT", "AGENT_DONE", "AGENT_DONE_ACT",
                                                                  "NOTICE", "AGENT_REPLY_KEPT", "AGENT_CHOICE", "AGENT_PICK", "QUESTION"])
         // A push from an earlier Beacon is AGENT_BLOCKED or AGENT_DONE: no button that could only fail.
@@ -230,7 +230,7 @@ import UserNotifications
     /// A Double Tap on Apple Watch runs the first action that isn't destructive. In every category that
     /// is one which only opens the app, whatever is added later.
     @Test func aDoubleTapNeverSendsAnything() {
-        let withActions = AppDelegate.notificationCategories.filter { !$0.actions.isEmpty }
+        let withActions = AppDelegate.notificationCategories().filter { !$0.actions.isEmpty }
         #expect(withActions.count == 3)
         for category in withActions {
             let first = category.actions.first { !$0.options.contains(.destructive) }
@@ -371,7 +371,7 @@ import UserNotifications
         // the payload names no wait.
         #expect(PushRoute(userInfo: old) == route)
         #expect(PushAction.target(PushAction.fields(old), servers: Self.servers) == nil)
-        let plain = try #require(AppDelegate.notificationCategories.first { $0.identifier == "AGENT_BLOCKED" })
+        let plain = try #require(AppDelegate.notificationCategories().first { $0.identifier == "AGENT_BLOCKED" })
         #expect(plain.actions.isEmpty)
 
         // A new Beacon: the keys a tap reads are the same ones, so an earlier app opens the

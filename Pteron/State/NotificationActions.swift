@@ -305,6 +305,8 @@ final class NotificationActions {
         /// notification's own body.
         var choose: @MainActor (PushAction.Ask, AgentChoice.Decision.Role, _ shown: String,
                                 _ mayLeave: @escaping @MainActor () -> Bool) async -> ChoiceEnd = { _, _, _, _ in .unreached }
+        /// Whether this iPhone shows a request's notification whole now (`NotificationRoom.showsWhole`).
+        var showsWhole: @MainActor () -> Bool? = { nil }
     }
 
     /// One action's end: what became of the notification is decided once, and iOS is told once.
@@ -456,13 +458,15 @@ final class NotificationActions {
     }
 
     /// Deny or Allow Once, from the tap to what the notification becomes, with the limits of the other
-    /// actions. An answer that may have left is told as such, also when the time runs out.
+    /// actions. An answer that may have left is told as such, also when the time runs out. Allow Once is refused
+    /// when the notification may not have been whole, before anything is asked and again as the last thing
+    /// before the answer leaves: by then it has to be certain.
     private func choose(_ role: AgentChoice.Decision.Role, _ response: PushActionResponse, handled: @escaping @MainActor () -> Void) async {
         let job = Job(handled)
         let expiry = Expiry()
-        var left = false, over = false
+        var left = false, over = false, cut = false
         func told(_ end: ChoiceEnd?) -> Replacement? {
-            let (outcome, isOpen) = PushAction.outcome(end ?? (left ? .unsure : .unreached))
+            let (outcome, isOpen) = PushAction.outcome(cut ? .onlyInPane : end ?? (left ? .unsure : .unreached))
             guard case .replace(let words) = outcome else { return nil }
             var word = word(words, on: response, as: response.request)
             if !isOpen { word.info["ask"] = nil }
@@ -486,9 +490,20 @@ final class NotificationActions {
             guard let self else { return nil }
             return await self.within(self.parts.choiceLimit) {
                 guard let model = await self.attached(), let ask = PushAction.ask(response.info, servers: model.servers()) else { return nil }
+                if role != .deny {
+                    let fits = NotificationRoom.holds(title: response.title, subtitle: response.subtitle, body: response.body)
+                    guard fits, model.showsWhole() != false else {
+                        cut = true
+                        return nil
+                    }
+                }
                 return await model.choose(ask, role, response.body) { [hidesText = self.hidesText] in
                     // Turned on since the notification came, Require Face ID holds for it too.
                     guard !expiry.expired, !over, !hidesText() else { return false }
+                    guard role == .deny || model.showsWhole() == true else {
+                        cut = true
+                        return false
+                    }
                     left = true
                     return true
                 }
