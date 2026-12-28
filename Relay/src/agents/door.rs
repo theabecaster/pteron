@@ -44,7 +44,6 @@ async fn say(io: &mut (impl AsyncWrite + Unpin), message: Value) -> std::io::Res
 /// Runs the hook of `agent`. `state_dir`: that of the Beacon it asks.
 /// None: it printed nothing.
 pub async fn command(agent: &str, state_dir: &Path) -> Option<()> {
-    let life = super::hooks::life(super::hooks::named(agent)?);
     let input = || {
         let mut data = vec![];
         std::io::stdin().lock().take(MESSAGE).read_to_end(&mut data).ok()?;
@@ -55,7 +54,13 @@ pub async fn command(agent: &str, state_dir: &Path) -> Option<()> {
         out.write_all(output.as_bytes()).and_then(|()| out.flush()).is_ok()
     };
     let block = std::env::var("REX_BLOCK").ok()?;
-    tokio::time::timeout(life, pass_on(agent, &block, state_dir, input, print)).await.ok()?
+    run(agent, &block, state_dir, input, print).await
+}
+
+/// `pass_on`, for as long as a hook of that agent may run.
+async fn run(agent: &str, block: &str, state_dir: &Path, input: impl FnOnce() -> Option<Value> + Send + 'static, print: impl FnOnce(String) -> bool + Send + 'static) -> Option<()> {
+    let life = super::hooks::life(super::hooks::named(agent)?);
+    tokio::time::timeout(life, pass_on(agent, block, state_dir, input, print)).await.ok()?
 }
 
 /// Gives Beacon what `input` reads and `print` its answer, and tells it that this was done.
@@ -204,6 +209,38 @@ mod tests {
         let (command, _silent) = tokio::join!(run(Some(json!(1)), true), door.next());
         assert!(command == (None, None) && began.elapsed() < Duration::from_secs(5));
         assert_eq!(run(None, true).await, (None, None));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Beacon says that it is there, and then nothing any more.
+    #[tokio::test]
+    async fn the_command_ends_by_itself_before_its_agent_stops_it() {
+        use super::super::{hooks, Agent};
+        let dir = std::env::temp_dir().join(format!("door-life-{}-{}", std::process::id(), crate::util::now()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut door = Door::open(&dir).unwrap();
+        // Qwen Code has its hook on Linux only.
+        for agent in [Agent::Qwen, Agent::Claude].into_iter().filter(|a| hooks::named(hooks::name(*a)).is_some()) {
+            let life = hooks::life(agent);
+            let (to, printed) = std::sync::mpsc::channel();
+            let began = tokio::time::Instant::now();
+            let command = tokio::time::timeout(life * 2, run(hooks::name(agent), "block:1", &dir, || Some(json!(1)), move |o| to.send(o).is_ok()));
+            let ended = async {
+                let end = command.await;
+                (end, began.elapsed())
+            };
+            let silent = async {
+                let held = Visit::hear(door.next().await.unwrap().0).await.unwrap();
+                // Until the command has heard that.
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                tokio::time::pause();
+                held
+            };
+            let ((end, took), _held) = tokio::join!(ended, silent);
+            tokio::time::resume();
+            assert_eq!((end, printed.try_recv().ok()), (Ok(None), None));
+            assert!(took >= life && took < life + Duration::from_secs(2), "{took:?}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
