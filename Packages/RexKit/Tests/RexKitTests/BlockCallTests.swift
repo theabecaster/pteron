@@ -90,14 +90,19 @@ final class ViewerStreamTests: XCTestCase {
         link.replies["block.method"] = ["columns": 80, "rows": 24, "content": "hi"]
         s.snapshotRestoreFailed()
         s.start()
-        let live = await eventually { s.isLive }
-        XCTAssertTrue(live)
+        // Live is not enough: a key typed before the fence is down, at a pane that shows nothing
+        // yet, is dropped, and `send` still returns true.
+        let ready = await eventually { s.isLive && !s.isFenced }
+        XCTAssertTrue(ready)
         XCTAssertTrue(s.send(text: "j"))
-        _ = await eventually { link.methods.count == 4 }
+        let typed = await eventually { link.methods.count == 4 }
+        XCTAssertTrue(typed)
         XCTAssertTrue(s.send(report: Array("\u{1b}[<65;1;1M".utf8), left: {}))
-        _ = await eventually { link.methods.count == 5 }
+        let reported = await eventually { link.methods.count == 5 }
+        XCTAssertTrue(reported)
         XCTAssertTrue(s.sendOnce(text: "\r", ended: { _ in }))
-        _ = await eventually { link.methods.count == 6 }
+        let sentOnce = await eventually { link.methods.count == 6 }
+        XCTAssertTrue(sentOnce)
         XCTAssertEqual(link.methods, ["block.method", "block.method", "data.connect", "block.method", "block.method", "block.method"])
         XCTAssertEqual(link.calls.compactMap { $0.payload.str("method") }, ["size", "format", "write", "write", "write"])
         s.stop()
