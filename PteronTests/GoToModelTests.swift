@@ -1586,6 +1586,7 @@ final class GoToModelTests: XCTestCase {
     func testAnActionMeantForAnotherConnectionIsNotSent() async throws {
         let rig = try await Rig(revision: 31, keymap: .result(Self.configured))
         await rig.connect()
+        rig.fake.reply("client.action", [:])
         let serial = rig.server.connectionSerial
         do {
             _ = try await rig.server.runAction(name: "dev_layout", args: nil, on: serial - 1)

@@ -132,6 +132,8 @@ final class PaneBlockActionsTests: XCTestCase {
             rig.setOther(["block_id": b, "creator_name": Self.browser, "flavor": "\(Self.browser).browser",
                           "host_id": "host-a", "label": "files", "ui": ["terminal"]])
         }
+        // Without an answer it is an error, and an action that failed copies nothing.
+        rig.fake.reply("client.action", [:])
         await rig.connect()
         let panes = await Panes(rig)
         rig.fake.forget()
