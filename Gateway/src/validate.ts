@@ -13,7 +13,7 @@ export interface Registration {
 }
 
 export interface PushRequest {
-  /** The payload as it goes to Apple: `JSON.stringify` of what the caller sent. */
+  /** The payload as it goes to Apple: `JSON.stringify` of what the caller sent, or of what `parseRootRequest` wrote. */
   payload: string;
   pushType: PushType;
   priority: 5 | 10;
@@ -42,6 +42,11 @@ const MAX_COLLAPSE_ID_BYTES = 64;
  */
 export const MAX_KEEP_SECONDS = 3600;
 export const CLOCK_DIFFERENCE_SECONDS = 60;
+
+/** A computer's request to run a command as root (`parseRootRequest`). */
+const ROOT_REQUEST = "ROOT_REQUEST";
+/** How long that computer waits for the phone. Apple keeps the push no longer. */
+export const ROOT_KEEP_SECONDS = 90;
 
 function invalid(message: string): { ok: false; status: 400; message: string } {
   return { ok: false, status: 400, message };
@@ -232,6 +237,73 @@ function payloadProblem(payload: Record<string, unknown>): string | null {
 }
 
 /**
+ * The first part of the host in a Rex server's address, by which people know the computer:
+ * "https://studio.example.ts.net" reads "studio". Null for anything else. It goes into a title,
+ * so nothing but a host's own characters gets through.
+ */
+function computerName(server: string): string | null {
+  const name = /^https:\/\/([a-z0-9-]{1,63})(?:\.[a-z0-9-]{1,63})+(?::\d{1,5})?\/?$/i.exec(server)?.[1];
+  return name === undefined || /^\d+$/.test(name) ? null : name;
+}
+
+/**
+ * Checks a push that says that a computer asks to run a command as root, and writes the
+ * notification itself: the helper is not trusted with a word of it. It names the category, the
+ * server and when it ends, and, with `private`, that the computer's name stays out of the text.
+ * Every other field is refused, also one that other pushes may have beside their payload: this
+ * push is never held at a desk, never at the low priority and never kept for longer.
+ */
+function parseRootRequest(
+  body: Record<string, unknown>,
+  payload: Record<string, unknown>,
+  aps: Record<string, unknown>,
+  now: number,
+): Parsed<PushRequest> {
+  const known: [Record<string, unknown>, string[], string][] = [
+    [body, ["payload", "push_type", "priority", "expiration", "private"], "The body"],
+    [payload, ["aps", "server"], "payload"],
+    [aps, ["category"], "payload.aps"],
+  ];
+  for (const [object, fields, name] of known) {
+    if (!Object.keys(object).every((key) => fields.includes(key))) {
+      return invalid(`${name} holds a field that does not go with this payload.aps.category.`);
+    }
+  }
+  const { server } = payload;
+  if (typeof server !== "string" || !/^[^\p{Cc}]{1,512}$/u.test(server)) {
+    return invalid("payload.server must be 1 to 512 characters.");
+  }
+  if (body.push_type !== undefined && body.push_type !== "alert") return invalid('push_type must be "alert".');
+  if (body.priority !== undefined && body.priority !== 10) return invalid("priority must be 10 for this payload.aps.category.");
+  if (body.private !== undefined && typeof body.private !== "boolean") return invalid("private must be true or false.");
+  // Without one Apple would keep the push for days.
+  const at = body.expiration;
+  if (
+    typeof at !== "number" ||
+    !Number.isSafeInteger(at) ||
+    at < now - CLOCK_DIFFERENCE_SECONDS ||
+    at > now + ROOT_KEEP_SECONDS + CLOCK_DIFFERENCE_SECONDS
+  ) {
+    return invalid(`expiration must be a unix time in seconds, from now to ${ROOT_KEEP_SECONDS} seconds from now.`);
+  }
+  const name = body.private === true ? null : computerName(server);
+  const notification = {
+    aps: {
+      alert: { title: `${name ?? "A computer"} asks for root`, body: "Open Pteron to see the command." },
+      "interruption-level": "time-sensitive",
+      // One stack for each computer, as the helper has it for its other pushes.
+      "thread-id": Array.from(server).slice(0, 256).join(""),
+      category: ROOT_REQUEST,
+      sound: "default",
+    },
+    server,
+  };
+  // The helper's clock may be ahead by up to a minute, which must not lengthen this.
+  const expiration = Math.min(at, now + ROOT_KEEP_SECONDS);
+  return { ok: true, value: { payload: JSON.stringify(notification), pushType: "alert", priority: 10, expiration } };
+}
+
+/**
  * Checks a push. Only the fields named here are read: there is no way to name a token, a
  * topic or a host, so a caller can reach nothing but its own device through our app. The
  * payload is passed on only when it is the notification the helper sends. `now` is the
@@ -244,6 +316,9 @@ export function parsePush(body: unknown, now: number): Parsed<PushRequest> {
   const payload = JSON.stringify(body.payload);
   if (utf8(payload).byteLength > MAX_PAYLOAD_BYTES) {
     return { ok: false, status: 413, message: `payload is larger than ${MAX_PAYLOAD_BYTES} bytes.` };
+  }
+  if (isObject(body.payload.aps) && body.payload.aps.category === ROOT_REQUEST) {
+    return parseRootRequest(body, body.payload, body.payload.aps, now);
   }
   const problem = payloadProblem(body.payload);
   if (problem) return invalid(problem);

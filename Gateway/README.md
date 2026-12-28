@@ -122,8 +122,8 @@ The fields beside the payload:
 | `collapse_id` | optional, 1 to 64 visible ASCII characters. |
 | `expiration` | optional, a unix time in seconds from now to 3600 seconds from now, by the gateway's clock. The helper sends an hour from its own clock, so a minute either side is accepted: now − 60 to now + 3660. |
 
-The payload is the notification the helper builds (`Relay/src/push.rs`) and nothing else. Every
-field is a string, and a field that is not in this table is refused with `400`:
+But for a request for a root command (below), the payload is the notification the helper builds
+(`Relay/src/push.rs`) and nothing else. Every field is a string, and a field that is not in this table is refused with `400`:
 
 | Field | Holds | At most |
 |---|---|---|
@@ -159,6 +159,24 @@ passes through here.
 
 It reaches Apple as `JSON.stringify` of the parsed `payload`: same keys, order and values,
 compact, which is what the helper sends. The 4096-byte limit applies to that text.
+
+### A request for a root command
+
+`ROOT_REQUEST` says that a computer asks to run a command as root (Relay/README.md, step 14). It has
+rules of its own, and a field that isn't named here is refused with `400`, also one that other pushes
+may have (`collapse_id`, `hold_if_desk`, any text or level):
+
+| Field | Holds |
+|---|---|
+| `payload` | `{"aps": {"category": "ROOT_REQUEST"}, "server"}` and nothing else; `server` as above, without control characters |
+| `expiration` | required: at most 90 seconds from now, with the same minute either side for the helper's clock. Apple is never told more than 90 seconds from the gateway's own time. |
+| `private` | optional. `true` leaves the computer's name out of the words. |
+| `push_type`, `priority` | optional: `alert` and `10` |
+
+The gateway writes the notification, so a helper can put no word into it, a command least of all: the
+title `studio asks for root`, with the first part of the server's host name, or `A computer asks for
+root` when that is no such name or with `private`; the body `Open Pteron to see the command.`; the level
+`time-sensitive`, the sound, and the server as the thread. The app gets `server` beside it.
 
 ## Desk presence
 
