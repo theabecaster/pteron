@@ -241,6 +241,13 @@ struct SSHAddTests {
         model.back()
         await task?.value
         #expect(model.step == .form && desk.done.isEmpty)
+        // Cancel stops what runs in the tap itself.
+        model.proceed()
+        let last = model.task
+        model.cancel()
+        #expect(last?.isCancelled == true)
+        await last?.value
+        #expect(desk.done.isEmpty)
     }
 
     @Test func theFormTakesWhatCanBeUsedAndOpensASavedComputer() {

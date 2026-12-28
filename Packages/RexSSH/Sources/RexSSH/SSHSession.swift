@@ -44,13 +44,24 @@ public final class SSHSession: Sendable {
     /// Adds the phone's key to the account. False: it can't be written there. True says that the
     /// line is in the file, and only a sign-in with the key says that the computer goes by it.
     public func add(_ key: SSHKey) async throws -> Bool {
-        let said = try await link.run(KeyInstaller.add(key.publicLine)).get()
+        let said = try await run(KeyInstaller.add(key.publicLine))
         return said == [KeyInstaller.Outcome.added.rawValue] || said == [KeyInstaller.Outcome.present.rawValue]
     }
 
     /// Starts Rex's server on a computer with Linux. False: that did not work.
     public func startRex() async throws -> Bool {
-        try await link.run(RexFinder.start()).get() == ["started"]
+        try await run(RexFinder.start()) == ["started"]
+    }
+
+    /// Nothing is asked of the computer once the person has cancelled, and a cancel meanwhile ends
+    /// the connection at once.
+    private func run(_ command: SSHCommand) async throws -> [String] {
+        try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await link.run(command).get()
+        } onCancel: {
+            link.close()
+        }
     }
 
     public func close() { link.close() }

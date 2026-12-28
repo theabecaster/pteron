@@ -62,6 +62,9 @@ final class TestSSHServer: @unchecked Sendable {
     var home: URL? { get { lock.withLock { _home } } set { lock.withLock { _home = newValue } } }
     private var _commands = 0
     var commands: Int { lock.withLock { _commands } }
+    /// Commands are taken and never run.
+    private var _holdsCommands = false
+    var holdsCommands: Bool { get { lock.withLock { _holdsCommands } } set { lock.withLock { _holdsCommands = newValue } } }
     private var _takesPasswords = true
     var takesPasswords: Bool { get { lock.withLock { _takesPasswords } } set { lock.withLock { _takesPasswords = newValue } } }
 
@@ -156,7 +159,7 @@ final class TestSSHServer: @unchecked Sendable {
         if case .session = type, let home {
             lock.withLock { _commands += 1 }
             return child.setOption(.allowRemoteHalfClosure, value: true).flatMapThrowing {
-                try child.pipeline.syncOperations.addHandler(Shell(home: home))
+                if !self.holdsCommands { try child.pipeline.syncOperations.addHandler(Shell(home: home)) }
             }
         }
         guard case .directStreamLocal(let path) = type, let socket = lock.withLock({ _sockets[path] }) else {

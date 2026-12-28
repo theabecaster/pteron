@@ -173,6 +173,36 @@ final class SSHSessionTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: home.appending(path: ".ssh")), Data())
     }
 
+    /// Cancel after the sign-in and before the command: the computer is asked nothing. During the
+    /// command: the connection ends at once and not at the command's limit.
+    func testACancelIsHeardBeforeAndDuringACommand() async throws {
+        try trust()
+        let key = key, server = server!
+        for ask in [{ _ = try await $0.add(key) }, { _ = try await $0.startRex() }] as [@Sendable (SSHSession) async throws -> Void] {
+            let session = try await open(.password(password))
+            let commands = server.commands
+            let before = Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                try await ask(session)
+            }
+            do { try await before.value; XCTFail("went on") } catch {}
+            await until { server.open == 0 }
+            XCTAssertEqual(server.commands, commands)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: home.appending(path: ".ssh").path))
+
+            server.holdsCommands = true
+            let second = try await open(.password(password))
+            let during = Task { try await ask(second) }
+            await until { server.commands == commands + 1 }
+            let start = ContinuousClock.now
+            during.cancel()
+            do { try await during.value; XCTFail("went on") } catch {}
+            XCTAssertLessThan(ContinuousClock.now - start, .seconds(4), "well before the command's limit of 8 s")
+            await until { server.open == 0 }
+            server.holdsCommands = false
+        }
+    }
+
     func testOnlyTheComputersOfTheListAreKept() async throws {
         let other = SSHPlace(host: "Other", port: 22, user: "u")
         try trust()

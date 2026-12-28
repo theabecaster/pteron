@@ -94,7 +94,7 @@ struct PairingSheet: View {
                 if pairing?.isFinished != true {
                     // A symbol too, so the Duo's vertical bar takes it (`BarLabel`).
                     ToolbarItem(placement: .cancellationAction) {
-                        Button { dismiss() } label: { BarLabel(title: "Cancel", symbol: "xmark") }
+                        Button(action: cancel) { BarLabel(title: "Cancel", symbol: "xmark") }
                     }
                 }
                 if pairing?.step == .scanning, access == .granted, CameraAccess.hasTorch {
@@ -174,7 +174,7 @@ struct PairingSheet: View {
                     offerPage(offer, theme)
                         .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
                 } else if let ssh, ssh.step != .done {
-                    SSHCards(model: ssh, theme: theme) { dismiss() }
+                    SSHCards(model: ssh, theme: theme, close: cancel)
                         .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
                 } else {
                     card(pairing, theme)
@@ -403,6 +403,12 @@ struct PairingSheet: View {
     /// Not this computer: back to the camera, or out when there was none.
     private func back(_ pairing: PairingModel) {
         if picked { dismiss() } else { pairing.rescan() }
+    }
+
+    /// What runs on a computer stops with the tap, not once the sheet has gone down.
+    private func cancel() {
+        ssh?.cancel()
+        dismiss()
     }
 
     private func enterAddress() {
