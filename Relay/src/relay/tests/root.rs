@@ -5,6 +5,8 @@
 use super::*;
 use crate::platform::{Door, LocalStream};
 use crate::util::base64url;
+use std::pin::Pin;
+use std::task::{Context, Poll};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const SENT: &str = r#"{"apns_id":"x"}"#;
@@ -109,6 +111,57 @@ impl Room {
         tokio::join!(self.says(action, &message, who), computer).0
     }
 
+    /// What the first messages of a pairing bring, until the phone has the offer.
+    async fn offered(&self, who: &Requester) -> LocalStream {
+        let mut computer = self.pairing().await;
+        for (asks, says) in [("phone_pair", "commitment"), ("phone_reply", "offer")] {
+            assert_eq!(self.carried(&mut computer, "root_pair", asks, who, &made(says)).await, Ok(made(says)));
+        }
+        computer
+    }
+
+    /// The phones in the file.
+    fn kept(&self) -> Vec<String> {
+        let kept: Vec<Value> = serde_json::from_slice(&std::fs::read(self.file()).unwrap()).unwrap();
+        kept.iter().map(|p| p["device_id"].as_str().unwrap().to_string()).collect()
+    }
+
+    fn file(&self) -> PathBuf {
+        self.dir.join("root_phone.json")
+    }
+
+    /// Runs `during` while the file can't be written.
+    async fn unsaved<T>(&self, during: impl std::future::Future<Output = T>) -> T {
+        let (file, aside) = (self.file(), self.dir.join("aside"));
+        std::fs::rename(&file, &aside).unwrap();
+        std::fs::create_dir_all(file.join("in the way")).unwrap();
+        let came = during.await;
+        std::fs::remove_dir_all(&file).unwrap();
+        std::fs::rename(&aside, &file).unwrap();
+        came
+    }
+
+    /// The phones that a Beacon started now would have.
+    fn after_a_restart(&self) -> Vec<String> {
+        relay_with(&self.dir, false, Sender::Gateway, &[&devices(&self.r)[0].gateway]).root.phone_ids()
+    }
+
+    /// Whether this phone may ask for what waits, while nothing does.
+    async fn may_ask(&self, who: &Requester) -> bool {
+        match self.says("root_ask", &made("phone_ask"), who).await.unwrap_err().as_str() {
+            "nothing_waits" => true,
+            "not_allowed" => false,
+            other => panic!("{other}"),
+        }
+    }
+
+    /// The phones that were told, by their secrets.
+    fn told(&self) -> Vec<String> {
+        let mut told: Vec<String> = self.seen.lock().unwrap().iter().map(|s| s.header("authorization").unwrap().rsplit(SECRET).next().unwrap().to_string()).collect();
+        told.sort();
+        told
+    }
+
     /// Waits until nobody waits here.
     async fn is_free(&self) {
         assert!(until(|| !self.r.root.is_taken()).await);
@@ -122,6 +175,11 @@ impl Room {
 
 fn alex() -> Requester {
     app("a1b2c3d4", Some(ALEX))
+}
+
+/// Alex's other phone.
+fn other() -> Requester {
+    app("b1b2c3d4", Some(ALEX))
 }
 
 async fn tells(io: &mut LocalStream, kind: u8, body: &[u8]) {
@@ -262,45 +320,151 @@ async fn only_the_paired_phone_of_its_account_is_let_in() {
 #[tokio::test]
 async fn a_pairing_is_made_with_one_phone_which_takes_the_place_of_the_last() {
     let room = Room::paired("d", vec![canned(200, SENT)]).await;
-    let other = app("b1b2c3d4", Some(ALEX));
     let mut computer = room.pairing().await;
     assert!(is_quiet(&mut computer).await && room.seen.lock().unwrap().is_empty(), "no push for a pairing");
     // Nothing is stored before its keys: both may look.
-    for who in [&alex(), &other] {
+    for who in [&alex(), &other()] {
         assert_eq!(room.carried(&mut computer, "root_pair", "phone_pair", who, &made("commitment")).await, Ok(made("commitment")));
     }
-    assert_eq!(room.carried(&mut computer, "root_pair", "phone_reply", &other, &made("offer")).await, Ok(made("offer")));
+    assert_eq!(room.carried(&mut computer, "root_pair", "phone_reply", &other(), &made("offer")).await, Ok(made("offer")));
     for message in ["phone_pair", "phone_reply", "phone_confirm", "phone_is_paired"] {
         assert_eq!(room.says("root_pair", &made(message), &alex()).await, Err("not_allowed".into()), "{message}");
     }
-    // While the digits are not typed the answer is empty, and the earlier phone is the paired one.
-    assert_eq!(room.carried(&mut computer, "root_pair", "phone_is_paired", &other, NOTHING).await, Ok(vec![]));
-    assert_eq!(room.says("root_ask", &made("phone_ask"), &other).await, Err("not_allowed".into()));
-    assert_eq!(room.says("root_ask", &made("phone_ask"), &alex()).await, Err("nothing_waits".into()), "a pairing is no command");
-    // It can't be saved: the phone doesn't hear that it is paired, and asks again.
-    let (file, aside) = (room.dir.join("root_phone.json"), room.dir.join("aside"));
-    std::fs::rename(&file, &aside).unwrap();
-    std::fs::create_dir_all(file.join("in the way")).unwrap();
-    assert_eq!(room.carried(&mut computer, "root_pair", "phone_is_paired", &other, &made("sealed_paired")).await, Err("not_saved".into()));
-    std::fs::remove_dir_all(&file).unwrap();
-    std::fs::rename(&aside, &file).unwrap();
-    assert_eq!(room.says("root_ask", &made("phone_ask"), &other).await, Err("not_allowed".into()));
-    assert_eq!(room.carried(&mut computer, "root_pair", "phone_is_paired", &other, &made("sealed_paired")).await, Ok(made("sealed_paired")));
+    assert!(room.may_ask(&alex()).await && !room.may_ask(&other()).await, "a pairing is no command, and this one is not signed");
+    // Both are in the file before the computer has the confirmation.
+    let (confirm, who) = (made("phone_confirm"), other());
+    let (confirmed, ()) = tokio::join!(room.says("root_pair", &confirm, &who), async {
+        assert_eq!(hears(&mut computer).await, Some((3, confirm.clone())));
+        assert_eq!((room.kept(), room.after_a_restart()), (vec!["a1b2c3d4".into(), "b1b2c3d4".into()], room.r.root.phone_ids()));
+        tells(&mut computer, 3, NOTHING).await;
+    });
+    assert_eq!(confirmed, Ok(vec![]));
+    // While the digits are not typed the answer is empty, and either may be the paired one.
+    assert_eq!(room.carried(&mut computer, "root_pair", "phone_is_paired", &other(), NOTHING).await, Ok(vec![]));
+    assert!(room.may_ask(&alex()).await && room.may_ask(&other()).await);
+    // The root program is gone right after it has said that the pairing is made.
+    let is_paired = made("phone_is_paired");
+    let (paired, ()) = tokio::join!(room.says("root_pair", &is_paired, &who), async {
+        assert_eq!(hears(&mut computer).await, Some((3, is_paired.clone())));
+        tells(&mut computer, 3, &made("sealed_paired")).await;
+        drop(computer);
+    });
+    assert_eq!(paired, Ok(made("sealed_paired")));
+    room.is_free().await;
+    assert!(!room.may_ask(&alex()).await && room.may_ask(&other()).await);
+    drop(room.asks().await);
+    assert_eq!(room.told(), ["b1b2c3d4"]);
+    // It outlives this Beacon, holds no key, and is for this account only.
+    let mode = std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(room.file()).unwrap().permissions());
+    assert_eq!(mode & 0o777, 0o600);
+    let kept: Value = serde_json::from_slice(&std::fs::read(room.file()).unwrap()).unwrap();
+    assert_eq!(kept, json!([{"device_id": "b1b2c3d4", "owner": ALEX}]));
+    assert_eq!(room.after_a_restart(), ["b1b2c3d4"]);
+    room.end().await;
+}
+
+/// The root program may never get the confirmation then, so nothing has changed.
+#[tokio::test]
+async fn a_pairing_stops_when_the_new_phone_cannot_be_saved() {
+    let room = Room::paired("m", vec![canned(200, SENT)]).await;
+    let mut computer = room.offered(&other()).await;
+    room.unsaved(async {
+        assert_eq!(room.says("root_pair", &made("phone_confirm"), &other()).await, Err("not_saved".into()));
+        assert_eq!(hears(&mut computer).await, None, "the computer gets no confirmation, and the attempt is over");
+        room.is_free().await;
+    })
+    .await;
+    assert_eq!(room.says("root_pair", &made("phone_confirm"), &other()).await, Err("nothing_waits".into()));
+    assert!(room.may_ask(&alex()).await && !room.may_ask(&other()).await);
+    assert_eq!((room.kept(), room.after_a_restart()), (vec!["a1b2c3d4".into()], vec!["a1b2c3d4".into()]));
+    drop(room.asks().await);
+    room.is_free().await;
+    assert_eq!(room.told(), ["a1b2c3d4"]);
+    // And the next attempt goes through.
+    room.pairs(&other()).await;
+    assert_eq!(room.kept(), ["b1b2c3d4"]);
+    room.end().await;
+}
+
+/// The connection breaks after the confirmation, so nobody here knows which phone the root program
+/// has. The approval that it takes shows it.
+#[tokio::test]
+async fn both_phones_are_told_until_one_of_them_shows_that_it_is_the_paired_one() {
+    for (tag, paired, not) in [("n", alex(), other()), ("o", other(), alex())] {
+        let room = Room::paired(tag, vec![canned(200, SENT)]).await;
+        let mut computer = room.offered(&other()).await;
+        assert_eq!(room.carried(&mut computer, "root_pair", "phone_confirm", &other(), NOTHING).await, Ok(vec![]));
+        drop(computer);
+        room.is_free().await;
+        assert_eq!(room.after_a_restart(), ["a1b2c3d4", "b1b2c3d4"]);
+        let mut sudo = room.asks().await;
+        assert_eq!(room.told(), ["a1b2c3d4", "b1b2c3d4"]);
+        // Neither a request that is read nor an approval without effect says who is paired.
+        for who in [&paired, &not] {
+            assert_eq!(room.carried(&mut sudo, "root_ask", "phone_ask", who, &made("sealed_request")).await, Ok(made("sealed_request")));
+        }
+        assert_eq!(room.carried(&mut sudo, "root_answer", "phone_approve", &not, NOTHING).await, Ok(vec![]));
+        assert_eq!(room.kept().len(), 2);
+        assert_eq!(room.carried(&mut sudo, "root_answer", "phone_approve", &paired, &made("sealed_started")).await, Ok(made("sealed_started")));
+        let id = paired.device_id().unwrap();
+        assert_eq!((room.kept(), room.r.root.phone_ids()), (vec![id.to_string()], vec![id.to_string()]));
+        drop(sudo);
+        room.is_free().await;
+        assert!(room.may_ask(&paired).await && !room.may_ask(&not).await);
+        room.end().await;
+    }
+}
+
+#[tokio::test]
+async fn a_pairing_that_is_made_counts_though_its_end_cannot_be_saved() {
+    let room = Room::paired("p", vec![canned(200, SENT)]).await;
+    let mut computer = room.offered(&other()).await;
+    assert_eq!(room.carried(&mut computer, "root_pair", "phone_confirm", &other(), NOTHING).await, Ok(vec![]));
+    let paired = room.unsaved(room.carried(&mut computer, "root_pair", "phone_is_paired", &other(), &made("sealed_paired"))).await;
+    assert_eq!(paired, Ok(made("sealed_paired")), "the root program says it once only");
     drop(computer);
     room.is_free().await;
-    assert_eq!(room.says("root_ask", &made("phone_ask"), &alex()).await, Err("not_allowed".into()));
-    let sudo = room.asks().await;
-    assert_eq!(room.seen.lock().unwrap()[0].header("authorization"), Some(format!("Bearer {SECRET}b1b2c3d4").as_str()));
-    drop(sudo);
-    // It outlives this Beacon, holds no key, and is for this account only.
-    let mode = std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&file).unwrap().permissions());
-    assert_eq!(mode & 0o777, 0o600);
-    let kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    assert_eq!(kept, json!({"device_id": "b1b2c3d4", "owner": ALEX}));
-    let base = devices(&room.r)[0].gateway.clone();
-    let after = relay_with(&room.dir, false, Sender::Gateway, &[&base]);
-    after.servers.iter().for_each(|_| unreachable!());
-    assert_eq!(after.root.phone_id().as_deref(), Some("b1b2c3d4"));
+    assert!(!room.may_ask(&alex()).await && room.may_ask(&other()).await);
+    assert_eq!(room.after_a_restart(), ["a1b2c3d4", "b1b2c3d4"], "with the new phone among them");
+    // The next approval saves it.
+    let mut sudo = room.asks().await;
+    assert_eq!(room.carried(&mut sudo, "root_answer", "phone_approve", &other(), &made("sealed_started")).await, Ok(made("sealed_started")));
+    assert_eq!(room.kept(), ["b1b2c3d4"]);
+    room.end().await;
+}
+
+#[tokio::test]
+async fn there_are_never_more_than_two_phones_and_a_late_word_counts() {
+    let room = Room::paired("q", vec![canned(200, SENT)]).await;
+    let mut third = devices(&room.r)[0].clone();
+    (third.device_id, third.push_secret) = ("c1b2c3d4".into(), format!("{SECRET}c1b2c3d4"));
+    room.r.store.lock().unwrap().register(third).unwrap();
+    let third = app("c1b2c3d4", Some(ALEX));
+    // The second phone's attempt, whose end nobody heard, gives way to the third's. The one that
+    // was paired before them stays.
+    for (who, both) in [(&other(), ["a1b2c3d4", "b1b2c3d4"]), (&alex(), ["a1b2c3d4", "b1b2c3d4"]), (&third, ["a1b2c3d4", "c1b2c3d4"])] {
+        let mut computer = room.offered(who).await;
+        assert_eq!(room.carried(&mut computer, "root_pair", "phone_confirm", who, NOTHING).await, Ok(vec![]));
+        assert_eq!((room.kept(), room.r.root.phone_ids()), (both.map(String::from).to_vec(), both.map(String::from).to_vec()));
+        drop(computer);
+        room.is_free().await;
+    }
+    // The word that it is paired comes after the phone stopped waiting for it.
+    let mut computer = room.offered(&third).await;
+    let ask = made("phone_is_paired");
+    let (late, ()) = tokio::join!(room.says("root_pair", &ask, &third), async {
+        assert_eq!(hears(&mut computer).await, Some((3, ask.clone())));
+        tokio::time::pause();
+    });
+    tokio::time::resume();
+    assert_eq!(late, Err("timed_out".into()));
+    tells(&mut computer, 3, &made("sealed_paired")).await;
+    drop(computer);
+    room.is_free().await;
+    assert_eq!((room.kept(), room.r.root.phone_ids()), (vec!["c1b2c3d4".into()], vec!["c1b2c3d4".into()]));
+    // A file with more than two is none of Beacon's.
+    std::fs::write(room.file(), json!(["a", "b", "c"].map(|id| json!({"device_id": id, "owner": ALEX}))).to_string()).unwrap();
+    assert!(room.after_a_restart().is_empty());
     room.end().await;
 }
 
@@ -420,6 +584,114 @@ async fn a_phone_that_came_already_is_not_sent_away_by_a_late_fault() {
     after.notify_one();
     assert_eq!(hears(&mut sudo).await, Some((1, vec![])));
     assert_eq!(room.carried(&mut sudo, "root_answer", "phone_deny", &alex(), NOTHING).await, Ok(vec![]));
+    room.end().await;
+}
+
+/// Beacon's end of a connection that the program closes once `closed` is true: nothing can be
+/// written to it any more, and what the program said last is still in it.
+struct Closing {
+    io: LocalStream,
+    closed: Arc<AtomicBool>,
+}
+
+impl tokio::io::AsyncRead for Closing {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context, buf: &mut tokio::io::ReadBuf) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+
+impl tokio::io::AsyncWrite for Closing {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context, bytes: &[u8]) -> Poll<std::io::Result<usize>> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()));
+        }
+        Pin::new(&mut self.io).poll_write(cx, bytes)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}
+
+/// The command runs and `pteron-sudo` has closed the connection before the gateway answers, and
+/// Beacon hears of the gateway first.
+#[tokio::test]
+async fn a_late_gateway_does_not_cost_the_phone_the_last_answer() {
+    for (tag, status) in [("r", 200), ("s", 502)] {
+        let after = Arc::new(tokio::sync::Notify::new());
+        let late = crate::net::testing::Canned { after: Some(after.clone()), ..canned(status, SENT) };
+        let room = Room::paired(tag, vec![late]).await;
+        capture_log();
+        let ((mut sudo, io), closed) = (LocalStream::pair().unwrap(), Arc::new(AtomicBool::new(false)));
+        let (r, beacons) = (room.r.clone(), Closing { io, closed: closed.clone() });
+        tokio::spawn(async move { r.root_visit(beacons).await });
+        tells(&mut sudo, 1, &[0, 0, 0, 1]).await;
+        assert!(until(|| room.seen.lock().unwrap().len() == 1).await);
+        let (approval, who) = (made("phone_approve"), alex());
+        let (answer, ()) = tokio::join!(room.says("root_answer", &approval, &who), async {
+            assert_eq!(hears(&mut sudo).await, Some((3, approval.clone())));
+            closed.store(true, Ordering::SeqCst);
+            after.notify_one();
+            assert!(until(|| captured_log().contains("push of a root command to")).await);
+            tells(&mut sudo, 3, &made("sealed_started")).await;
+            drop(sudo);
+        });
+        assert_eq!(answer, Ok(made("sealed_started")), "{status}");
+        room.end().await;
+    }
+}
+
+/// The phone's wish of the moment counts, not that of when the push was begun.
+#[tokio::test]
+async fn a_push_is_not_sent_to_a_phone_that_may_not_get_it_any_more() {
+    let room = Room::paired("t", vec![canned(200, SENT)]).await;
+    let before = devices(&room.r)[0].clone();
+    let push = async || room.r.hand_over(&PushMessage::root(DESK_SERVER), &before).await;
+    let now = |change: &dyn Fn(&mut Device)| {
+        let mut d = before.clone();
+        change(&mut d);
+        room.r.store.lock().unwrap().register(d).unwrap();
+    };
+    room.r.store.lock().unwrap().set_paused("a1b2c3d4", true).unwrap();
+    assert!(matches!(push().await, SendResult::Failed(_)), "paused");
+    room.r.store.lock().unwrap().set_paused("a1b2c3d4", false).unwrap();
+    now(&|d| d.push_version = crate::push::CHOOSES);
+    assert!(matches!(push().await, SendResult::Failed(_)), "an older app");
+    now(&|d| d.owner = SAM.into());
+    assert!(matches!(push().await, SendResult::Failed(_)), "another account");
+    assert!(room.seen.lock().unwrap().is_empty());
+    now(&|_| ());
+    assert!(matches!(push().await, SendResult::Sent(_)));
+    room.end().await;
+}
+
+/// The phone finds the computer by the server's name, so one that has none yet is no use.
+#[tokio::test]
+async fn the_server_of_a_push_is_set_up_and_has_a_name() {
+    let room = Room::paired("u", vec![canned(200, SENT)]).await;
+    let (first, second) = (&room.r.servers[0], &room.r.servers[1]);
+    let refused = async |why: &str| {
+        let mut sudo = room.sudo(1, &[0, 0, 0, 1]).await;
+        assert_eq!((hears(&mut sudo).await, hears(&mut sudo).await), (Some((2, vec![])), None), "{why}");
+        room.is_free().await;
+    };
+    second.st.lock().unwrap().name = "https://second.example.ts.net".into();
+    first.st.lock().unwrap().ready = false;
+    refused("its set-up is not complete, and the second is on another computer").await;
+    second.st.lock().unwrap().endpoint = first.st.lock().unwrap().endpoint.clone();
+    drop(room.asks().await);
+    room.is_free().await;
+    first.st.lock().unwrap().ready = true;
+    first.st.lock().unwrap().name = String::new();
+    drop(room.asks().await);
+    room.is_free().await;
+    second.st.lock().unwrap().ready = false;
+    refused("the one that is set up has no name").await;
+    assert_eq!(bodies(&room.seen).iter().map(|b| b["payload"]["server"].clone()).collect::<Vec<_>>(), ["https://second.example.ts.net"; 2]);
     room.end().await;
 }
 

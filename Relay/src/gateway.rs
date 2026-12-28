@@ -154,7 +154,8 @@ pub fn outcome(status: u16, body: &[u8], retry_after: Option<&str>) -> SendResul
 pub struct Gets {
     /// Names and words are kept out of its notifications.
     pub private: bool,
-    /// It may still answer the request that the push names, and that is still open.
+    /// It may still answer the request that the push names, and that is still open. For a root command:
+    /// it may still be told of one (`Relay::takes_root`).
     pub answers: bool,
     /// No other request is open in the same pane. Which of several a button would answer can't be seen.
     pub alone: bool,
@@ -169,7 +170,7 @@ impl Gets {
     /// answer, and no use without it.
     fn of(self, m: &PushMessage) -> Option<PushMessage> {
         let mut m = if self.private { m.private() } else { m.clone() };
-        if !self.answers && m.ask.take().is_some_and(|ask| ask.needed) {
+        if !self.answers && (m.root.is_some() || m.ask.take().is_some_and(|ask| ask.needed)) {
             return None;
         }
         if let Some(ask) = m.ask.as_mut().filter(|_| !self.alone) {

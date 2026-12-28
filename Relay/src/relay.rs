@@ -2741,7 +2741,11 @@ impl Relay {
             let store = self.store();
             let now = store.get(&d.device_id).filter(|now| now.push_secret == d.push_secret)?;
             let choices = &self.agents.choices;
-            let answers = m.ask.as_ref().is_some_and(|ask| self.may_be_asked(now, choices.is_hooks(&ask.id)) && choices.choice(&ask.id).is_some());
+            let answers = if m.root.is_some() {
+                self.takes_root(now)
+            } else {
+                m.ask.as_ref().is_some_and(|ask| self.may_be_asked(now, choices.is_hooks(&ask.id)) && choices.choice(&ask.id).is_some())
+            };
             let alone = m.ask.as_ref().is_some_and(|ask| choices.is_alone(&ask.id));
             Some(Gets { private: store.is_private(&now.device_id, &now.owner), answers, alone })
         };
