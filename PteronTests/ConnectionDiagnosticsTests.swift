@@ -28,7 +28,7 @@ final class ConnectionDiagnosticsTests: XCTestCase {
 
     func testAServersConnectionIsLoggedWithoutItsNameOrAddress() async throws {
         let fake = try FakeRexServer()
-        let address = await fake.start()
+        let address = try await fake.start()
         defer { fake.stop() }
         let name = "ConnectionDiagnosticsTests-\(UUID().uuidString)"
         let d = UserDefaults(suiteName: name)!

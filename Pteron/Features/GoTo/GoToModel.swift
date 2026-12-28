@@ -102,7 +102,8 @@ final class GoToModel {
     func finish() { closed = true }
 
     private func rebuild(first: Bool = false) {
-        guard !closed, let appWindow else { return }
+        // A question keeps the rows it came with, and the palette closes after it.
+        guard !closed, prompt == nil, let appWindow else { return }
         let model = appWindow.app
         if !first { rebuilds += 1 }
         var copy = GoToSource.Copy()
@@ -118,6 +119,8 @@ final class GoToModel {
                          navigation: model.prefs.navigation, pane: pane,
                          history: NavAvailability(back: appWindow.canNavigate(back: true), forward: appWindow.canNavigate(back: false)),
                          into: &copy)
+        if first { held = center?.outside.held }
+        if let held { addHeld(held, several: model.servers.count > 1, to: &copy) }
         items = copy.items
         runs = copy.runs
         // A waiting agent's row: its pane's, where its tab lists panes, else its tab's.
@@ -303,7 +306,32 @@ final class GoToModel {
         return (rows, runs)
     }
 
+    /// The question that waited as the palette opened. One that comes or goes meanwhile changes
+    /// no row: the ones below would move under a finger.
+    @ObservationIgnored private var held: PalettePrompt?
+    static let heldID = GoToItemID.command("question")
+
+    /// The row that opens the question that waits.
+    private func addHeld(_ p: PalettePrompt, several: Bool, to copy: inout GoToSource.Copy) {
+        let action = LabelText.clean(p.actionTitle, limit: 80)
+        let computer = several ? model?.server(p.serverID)?.config.name : nil
+        copy.items.append(GoToItem(id: Self.heldID, kind: .command, title: OutsideQuestion.row(p),
+                                   subtitle: [action, computer].compactMap { $0 }.joined(separator: " · "),
+                                   fields: [.init(text: "question " + action, weight: 0.8)], order: 0, symbol: "questionmark.bubble"))
+        copy.runs[Self.heldID] = .heldQuestion(p.id)
+    }
+
+    /// The empty query's rows, with the waiting question above them all.
     private func emptyRows() -> [Row] {
+        let rows = listedRows()
+        guard scope == .anything || scope == .commands, let i = items.firstIndex(where: { $0.id == Self.heldID }),
+              let held = row(GoToHit(id: Self.heldID, index: i, ranges: [], shortID: nil)) else { return rows }
+        return [held] + rows
+    }
+
+    private func listedRows() -> [Row] {
+        // The question's item is the last one: the others keep their places.
+        let items = items.last?.id == Self.heldID ? Array(items.dropLast()) : items
         let sections = GoToRanker.empty(items, scope: scope, waiting: waiting, recents: model?.prefs.goToRecents ?? [])
         var out: [Row] = []
         for s in sections {
@@ -343,7 +371,9 @@ final class GoToModel {
     private func apply(_ new: [Row]) {
         if new != rows { rows = new }
         if let selected, new.contains(where: { $0.id == selected }) { return }
-        let picked = prompt == nil ? GoToRanker.selection(new, scope: scope) : new.first?.id
+        // Return goes on running what it ran before a question came to wait above it.
+        let first = new.first?.id == Self.heldID && new.count > 1 && query.isEmpty ? Array(new.dropFirst()) : new
+        let picked = prompt == nil ? GoToRanker.selection(first, scope: scope) : new.first?.id
         if selected != picked { selected = picked }
     }
 
@@ -372,15 +402,33 @@ final class GoToModel {
         center?.run(id)
     }
 
-    /// Esc, a tap outside, the Cancel button.
+    /// Esc or a tap outside. A question from elsewhere is only put aside.
     func dismiss() {
-        if prompt != nil { center?.cancelPrompt() } else { center?.close() }
+        guard let p = prompt else { center?.close(); return }
+        if p.isElsewhere {
+            center?.setAside(.init(text: query, checked: checked))
+        } else {
+            cancel()
+        }
+    }
+
+    /// The Cancel button.
+    func cancel() {
+        guard settled else { return }
+        center?.cancelPrompt()
     }
 
     // MARK: A question
 
-    func showPrompt(_ p: PalettePrompt) {
+    /// Whether the question has been there long enough for a tap or Return to be meant for it.
+    private var settled: Bool { Date().timeIntervalSince(askedAt) >= center?.settles ?? 0 }
+    @ObservationIgnored private var askedAt = Date.distantPast
+
+    func showPrompt(_ p: PalettePrompt, draft: OutsideQuestion.Draft? = nil) {
         prompt = p
+        // A search still running belongs to the list the question took the place of.
+        generation += 1
+        askedAt = Date()
         byChevron = false
         checked = []
         if case .pick(_, true, _, let selected) = p.kind { checked = selected }
@@ -390,6 +438,11 @@ final class GoToModel {
         } else {
             setField("")
             query = ""
+        }
+        if let draft {
+            setField(draft.text)
+            query = draft.text
+            checked = draft.checked
         }
         selected = nil
         promptRows()
@@ -438,7 +491,7 @@ final class GoToModel {
 
     /// A tap or Return on a question's row.
     private func pick(_ id: GoToItemID) {
-        guard let p = prompt, case .other(let raw) = id else { return }
+        guard settled, let p = prompt, case .other(let raw) = id else { return }
         if raw == "use-other" {
             center?.answer(PalettePrompt.text(p.callID, query))
             return
@@ -457,6 +510,7 @@ final class GoToModel {
     /// Return in the field.
     func submit() {
         guard let p = prompt else { runSelected(); return }
+        guard settled else { return }
         switch p.kind {
         case .input:
             center?.answer(PalettePrompt.text(p.callID, query))

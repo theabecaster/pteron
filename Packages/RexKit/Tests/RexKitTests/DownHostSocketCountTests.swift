@@ -368,7 +368,7 @@ final class DownHostSocketCountTests: XCTestCase {
     /// is dropped when the control socket dies.
     func testADeadControlSocketDropsTunnelConnectionsAndTheGateRefusesNewOnes() async throws {
         let server = try FakeRexServer()
-        let address = await server.start()
+        let address = try await server.start()
         let real = RexControl(address: address, client: ClientInfo(name: "test", version: "0", label: "test"))
         try await real.connect()
         let session = try XCTUnwrap(real.makeTunnelSession())

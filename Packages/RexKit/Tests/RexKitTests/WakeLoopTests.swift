@@ -69,7 +69,7 @@ final class WakeLoopTests: XCTestCase {
     /// socket through drops, wakes, pings and Try Again. Nothing may crash or hang.
     func testRealSocketsHoldThroughRepeatedDropsWakesAndTryAgain() async throws {
         let server = try ControlReconnectTests.Server()
-        let port = await server.start()
+        let port = try await server.start()
         defer { server.stop() }
         let control = RexControl(address: "http://127.0.0.1:\(port)",
                                  client: ClientInfo(name: "test", version: "0", label: "test"))

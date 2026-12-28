@@ -24,6 +24,8 @@ public final class InputActivity {
     /// in that pane on this phone between them. A focus report the terminal sends by itself is left out.
     private var typed: [String: Int] = [:]
     public func typed(in block: String) -> Int { typed[block] ?? 0 }
+    /// The same in all panes together.
+    public var typedCount: Int { typed.values.reduce(0, +) }
     func noteTyped(in block: String) { typed[block, default: 0] += 1 }
 
     public init() {}

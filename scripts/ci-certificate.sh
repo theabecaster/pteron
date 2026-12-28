@@ -51,7 +51,8 @@ import)
   security find-identity -v -p codesigning "$KEYCHAIN" | grep -qi "$(sha1 -in "$DIR/cert.pem")" || fail "macOS does not accept the signing certificate; $RENEW"
   echo "signing certificate ready, valid until $END" ;;
 apple)
-  SERIAL=$($OPENSSL x509 -in "$DIR/cert.pem" -noout -serial | cut -d= -f2)
+  # openssl writes whole bytes; Apple lists and finds the number without a zero in front.
+  SERIAL=$($OPENSSL x509 -in "$DIR/cert.pem" -noout -serial | cut -d= -f2 | sed 's/^0*//')
   [[ $SERIAL =~ '^[0-9A-F]+$' ]] || fail "There is no signing certificate to look up"
   FOUND=$(node scripts/asc.mjs GET "/v1/certificates?filter[serialNumber]=$SERIAL&fields[certificates]=serialNumber" | tail -n +2 \
     | jq -r --arg s "$SERIAL" 'if .data then [.data[] | select((.attributes.serialNumber | ascii_upcase | ltrimstr("0")) == ($s | ltrimstr("0")))] | length else empty end')

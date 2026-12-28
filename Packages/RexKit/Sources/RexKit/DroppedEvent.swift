@@ -59,7 +59,7 @@ public struct DroppedEvent: Equatable, Sendable {
         case "block_event":
             guard let blockID else { return sessionID.map(Recovery.sessionView) ?? .ignore }
             return .block(session: sessionID, block: blockID, name: blockEventName ?? "")
-        case "creator_changed":
+        case "creator_changed", "block_creators_changed":
             return .creators
         case "session_created", "session_destroyed", "session_moved":
             return .sessionList

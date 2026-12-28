@@ -277,7 +277,7 @@ final class TabTransferTests: XCTestCase {
 
         init(revision: Int = 24) async throws {
             fake = try FakeRexServer(revision: revision, serverRevision: revision)
-            let address = await fake.start()
+            let address = try await fake.start()
             let name = "TabTransferTests-\(UUID().uuidString)"
             let d = UserDefaults(suiteName: name)!
             d.removePersistentDomain(forName: name)

@@ -85,6 +85,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             if isActive {
                 reclaimKeyboard()
             } else {
+                runCopy.drop()
                 keyboardWaitsForApp = false
                 stopKeyRepeats()
                 // After the new active pane had its turn to take the keyboard (its own hop to
@@ -126,6 +127,40 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             keyBar.attachMenu = { [weak self] in self?.files?.menu() ?? UIMenu() }
             refreshFiles()
         }
+    }
+
+    /// What a pane that isn't a shell can do: the key bar's Actions key.
+    var blockActions: PaneBlockActions? {
+        didSet {
+            blockActions?.onChange = { [weak self] in self?.refreshBlockActions() }
+            keyBar.actionsMenu = { [weak self] in self?.blockActions?.menu() ?? UIMenu() }
+            stream.onCopied = { [weak self] in self?.paneCopied($0) }
+            refreshBlockActions()
+        }
+    }
+
+    /// Which of the pane's copies is wanted.
+    private var runCopy = RunCopy()
+    /// When an action was last picked for this pane, in the menu or the palette.
+    private var pickedAt = Date.distantPast
+    /// How long the menu it was picked in may still dim the pane.
+    static let menuCloses: TimeInterval = 1
+
+    private func refreshBlockActions() { keyBar.actionsAvailable = blockActions?.actions.isEmpty == false }
+
+    /// Such a pane copied text (Copy Path). It reaches the phone's clipboard only as the result of
+    /// the action the person just ran here, and only while they are still at the pane.
+    private func paneCopied(_ text: String) {
+        guard runCopy.take(at: Date()), atPane else { return }
+        term.core.clipboard.write(text)
+    }
+
+    /// The front pane with nothing over it. The menu an action was picked in dims the pane a moment
+    /// longer than it is there.
+    private var atPane: Bool {
+        let closing = Date().timeIntervalSince(pickedAt) < Self.menuCloses
+        return window != nil && isActive && appActive && !leftScreen && !isParked && !covered && !locked && !underGuide
+            && !underCover && !underPalette && (!dimmed || closing) && !KeyboardFocusPolicy.sheetUp(in: window)
     }
 
     /// Sharing this pane's output: Share… in the edit menu and Share ▸ in the pane menu. Nil
@@ -364,9 +399,11 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// The keyboard the palette owes this pane, taken once (`TerminalHostPool.owe`): whether
     /// quietly, or nil when none is owed here.
     var takeOwedKeyboard: ((_ asked: CFTimeInterval) -> Bool?)?
-    /// A key ran a Lua or block action here (name, title). Returns what to call when its
-    /// `client.action` answers. The palette keeps the run, so a question it asks shows here.
-    var onServerRun: ((String, String) -> (@MainActor (Bool) -> Void)?)?
+    /// A key ran a Lua or block action here (name, title). Returns what to tell of it. The palette
+    /// keeps the run, so a question it asks shows here.
+    var onServerRun: ((String, String) -> ServerRun?)?
+    /// Runs right before such an action leaves, which waits for it (`GoToCenter.clearTheWay`).
+    var beforeServerRun: (@MainActor () async -> Void)?
     /// The view let go of its stream for good (see `TerminalHostPool`).
     var onStopped: (() -> Void)?
 
@@ -1117,7 +1154,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             out.append(cmd)
         }
         var decided = Set<KeyChord>()
-        for b in keymap.bindings where b.chord.mods.contains(.cmd) && !decided.contains(b.chord) {
+        for b in keymap.bindings(in: stream.creator) where b.chord.mods.contains(.cmd) && !decided.contains(b.chord) {
             // The first binding on a key that the app can perform runs; one it can't falls through.
             guard let action = keymap.action(b) else { continue }
             decided.insert(b.chord)
@@ -1146,7 +1183,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         case "edit:paste": perform(.paste, press: nil)
         case "edit:selectAll": perform(.selectAll, press: nil)
         default:
-            guard let chord = KeyChord(spelling: payload), let (_, action) = keymap?.resolve([chord]) else { return }
+            guard let chord = KeyChord(spelling: payload), let (_, action) = keymap?.resolve([chord], in: stream.creator) else { return }
             perform(action, press: nil)
         }
     }
@@ -1164,7 +1201,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         }
         guard let keymap, !KeyInput.isModifierKey(key.keyCode) else { return false }
         let press = KeyInput.Press(key)
-        guard let (binding, action) = keymap.resolve(press: press) else { return false }
+        guard let (binding, action) = keymap.resolve(press: press, in: stream.creator) else { return false }
         perform(action, press: press)
         if KeyActions.repeats(binding.action) {
             keyRepeat.start(usage: key.keyCode.rawValue, timing: .command, while: { [weak self] in self?.mayRepeatKeys ?? false }) {
@@ -1180,7 +1217,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func keyBarShortcut(_ press: KeyInput.Press, isRepeat: Bool) -> Bool {
         // Under the board and the lock no shortcut is this pane's.
         guard !term.takesNothing else { return false }
-        guard let keymap, let (binding, action) = keymap.resolve(press: press) else { return false }
+        guard let keymap, let (binding, action) = keymap.resolve(press: press, in: stream.creator) else { return false }
         if !isRepeat || KeyActions.repeats(binding.action) { perform(action, press: press) }
         return true
     }
@@ -1234,14 +1271,25 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         case .promptNext:
             term.scrollToPrompt(next: true)
         case .server(let name, let args):
-            let ended = onServerRun?(name, keymap?.title(forAction: name) ?? name)
-            stream.perform(action: name, args: args, ended: ended) { [weak self] queued in
+            let run = following(onServerRun?(name, keymap?.title(forAction: name) ?? name))
+            stream.perform(action: name, args: args, first: beforeServerRun, left: run.left, ended: run.ended) { [weak self] queued in
                 // A configuration-file action may ask this client to perform its own actions.
                 self?.performQueued(queued)
             }
         case .forwardKey:
             if let press { stream.forward(key: KeyInput.clientKeyEvent(press)) }
         }
+    }
+
+    /// `run`, and what this pane keeps of it: whose a copy is.
+    private func following(_ run: ServerRun?) -> ServerRun {
+        ServerRun(left: { [weak self] in
+            self?.runCopy.left(at: Date())
+            run?.left()
+        }, ended: { [weak self] ran in
+            self?.runCopy.ended(ran: ran, at: Date())
+            run?.ended(ran)
+        })
     }
 
     /// Performs the client actions an action asked for (`rex.client.queue`), as their keys would.
@@ -1265,19 +1313,32 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     /// A pane action from the palette (Paste into Pane, a bound Send Key, …): exactly what its key
     /// runs, so typed bytes take the same input queue.
-    func performFromPalette(_ action: AppAction) { perform(action, press: nil) }
+    func performFromPalette(_ action: AppAction) {
+        picked()
+        perform(action, press: nil)
+    }
+
+    /// An action was picked for this pane. The palette it was picked in has closed; SwiftUI says so
+    /// a moment later.
+    private func picked() {
+        pickedAt = Date()
+        underPalette = false
+        refreshProgramFocus()
+    }
 
     /// Text is selected in the terminal: Copy from Pane has something to copy.
     var hasSelection: Bool { term.hasActiveSelection }
 
     /// Runs a Lua or block action on this pane from the palette (`origin: palette`): behind the
-    /// keys typed before it, never later than now (`TerminalStream.perform`). `ended` hears how
-    /// its `client.action` ended; `skipped` how many of the client actions it asked for this app
+    /// keys typed before it, never later than now (`TerminalStream.perform`). `run` hears how
+    /// it goes; `skipped` how many of the client actions it asked for this app
     /// doesn't have.
     func runFromPalette(_ name: String, args: JSONObject?, title: String,
-                        ended: @escaping @MainActor (Bool) -> Void, skipped: @escaping @MainActor (Int) -> Void) {
+                        run: ServerRun, skipped: @escaping @MainActor (Int) -> Void) {
         used()
-        stream.perform(action: name, args: args, origin: .palette, title: title, ended: ended) { [weak self] queued in
+        picked()
+        let run = following(run)
+        stream.perform(action: name, args: args, origin: .palette, title: title, first: beforeServerRun, left: run.left, ended: run.ended) { [weak self] queued in
             skipped(self?.performQueued(queued) ?? 0)
         }
     }
@@ -1367,6 +1428,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func appActiveChanged(_ active: Bool) {
         guard active != appActive else { return }
         appActive = active
+        if !active { runCopy.drop() }
         refreshProgramFocus()
     }
 
@@ -2039,6 +2101,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     func park() {
         guard !isParked else { return }
         isParked = true
+        runCopy.drop()
         isWarm = false
         if away.end() { endAway() }
         loader?.removeFromSuperview()

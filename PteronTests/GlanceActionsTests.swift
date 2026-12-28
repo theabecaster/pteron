@@ -546,7 +546,7 @@ import Testing
 
         init(record: JSONObject = GlanceActionsTests.waiting) async throws {
             fake = try FakeRexServer(revision: RexControl.apiRevision, serverRevision: RexControl.apiRevision)
-            address = await fake.start()
+            address = try await fake.start()
             let name = "GlanceActionsTests-\(UUID().uuidString)"
             let d = UserDefaults(suiteName: name)!
             d.removePersistentDomain(forName: name)
