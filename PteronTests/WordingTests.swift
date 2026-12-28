@@ -37,7 +37,7 @@ import Testing
             [AccessCopy.title(offer, "studio"), AccessCopy.allowing("studio"), AccessCopy.notAllowed("studio")]
                 + AccessCopy.about(offer, "studio").map { String($0.characters) }
         }
-        let choice = [ChoiceCopy.menuTitle, ChoiceCopy.sent, ChoiceCopy.ended, ChoiceCopy.unsure, ChoiceCopy.onlyInPane, ChoiceCopy.partly, ChoiceCopy.everywhere, ChoiceCopy.next,
+        let choice = [ChoiceCopy.menuTitle, ChoiceCopy.sent, ChoiceCopy.answered, ChoiceCopy.ended, ChoiceCopy.unsure, ChoiceCopy.onlyInPane, ChoiceCopy.partly, ChoiceCopy.everywhere, ChoiceCopy.next,
                       ChoiceCopy.notSent, ChoiceCopy.unreached("studio"), ChoiceCopy.says("Claude"), ChoiceCopy.hasQuestion("Claude"),
                       NotificationCopy.choiceUnreached, NotificationCopy.choiceNotSent, NotificationCopy.actionLocked]
         for text in access + choice {

@@ -347,8 +347,16 @@ struct ChoiceAnswersTests {
         #expect(Set(line.sent.map(\.action)).count == 1 && line.sent[0].action.count == 32)
         #expect(line.sent[0].action.allSatisfy { "0123456789abcdef".contains($0) })
         // Answered: nothing leaves any more, whatever it is.
-        for id in ["d0", "d1"] { #expect(await answers.answer(.decision(id), to: choice, on: studio, send: line.send) == .ended) }
+        for id in ["d0", "d1"] { #expect(await answers.answer(.decision(id), to: choice, on: studio, send: line.send) == .answered) }
         #expect(line.sent.count == 4)
+    }
+
+    /// A request that Beacon doesn't know was not answered by this phone, also when it is tried again.
+    @Test func aRequestThatIsGoneIsNotCalledAnswered() async throws {
+        let file = file(), gone = Result<JSONObject, HelperFailure>.success(["result": "ended"]), choice = try choice()
+        let line = Line([gone, gone], file: file), answers = ChoiceAnswers(file: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        for _ in 0..<2 { #expect(await answers.answer(.decision("d0"), to: choice, on: studio, send: line.send) == .ended) }
     }
 
     /// Another decision after one that never left is another try: Beacon takes one id for one answer.

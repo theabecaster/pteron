@@ -102,7 +102,7 @@ struct ChoiceNotificationTests {
     /// Hazards 12 and 13: what isn't certain is said. A tap opens the sheet, unless an answer may have arrived.
     @Test func eachEndHasItsWords() async {
         let ends: [(ChoiceEnd, String, Bool)] = [
-            (.ended, "Already answered.", true), (.waits, "Answer this one in the pane.", false),
+            (.answered, "Already answered.", false), (.ended, "No longer waiting. Check the pane.", false), (.waits, "Answer this one in the pane.", false),
             (.unsure, "It may have been answered. Look in the pane.", false),
             (.onlyInPane, "Not sent. Open \(Brand.appName) to see the request.", true), (.unreached, NotificationCopy.choiceUnreached, true),
             (.notAllowed, NotificationCopy.actionLocked, true),
@@ -266,6 +266,22 @@ struct ChoiceNotificationTests {
             }
             short.close()
             #expect(await short.stillWaits(ask) == nil, "no connection")
+        }
+        // What can't be read says nothing, unless another record there waits.
+        let blocked: JSONObject = ["id": "a", "state": "blocked"], done: JSONObject = ["id": "b", "state": "done"]
+        let replies: [(JSONObject, Bool?)] = [
+            ([:], nil), (["records": NSNull()], nil), (["records": "none"], nil), (["records": [JSONObject]()], nil),
+            (["records": [["id": "a"] as JSONObject]], nil), (["records": [["id": "a", "state": 3] as JSONObject]], nil),
+            (["records": [done, "x"] as [Any]], nil), (["records": ["x", blocked] as [Any]], true), (["records": [done]], false),
+        ]
+        for (reply, waits) in replies {
+            let w = try await GlanceActionsTests.World()
+            defer { w.fake.stop() }
+            w.fake.reply(GlanceActionsTests.status, reply)
+            let short = OneShotHelper(w.server.id, address: w.address, deviceID: "a1b2c3d4")
+            #expect(await short.connect())
+            #expect(await short.stillWaits(ask) == waits, "\(reply)")
+            short.close()
         }
     }
 }

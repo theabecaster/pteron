@@ -127,7 +127,7 @@ struct ChoiceLookTests {
     // MARK: How it ends
 
     @Test func eachEndIsSaid() async throws {
-        for (end, phase) in [(ChoiceEnd.ended, ChoiceLook.Phase.ended), (.unsure, .unsure), (.onlyInPane, .onlyInPane), (.notAllowed, .permission(problem: nil))] {
+        for (end, phase) in [(ChoiceEnd.answered, ChoiceLook.Phase.answered), (.ended, .ended), (.unsure, .unsure), (.onlyInPane, .onlyInPane), (.notAllowed, .permission(problem: nil))] {
             let w = World(), look = try await w.asking()
             w.ends = [end]
             look.answer(Self.allow)
@@ -141,9 +141,9 @@ struct ChoiceLookTests {
         }
     }
 
-    /// Beacon says `ended` also of a request it forgot with a restart. Only a pane where nothing waits any
-    /// more is answered, and it is asked after that word came. Nothing is offered again.
-    @Test func aRequestIsAnsweredOnlyWhenItsPaneWaitsNoMore() async throws {
+    /// Beacon says `ended` also of a request it forgot with a restart. So its pane is asked after that word
+    /// came, and nobody is said to have answered. Nothing is offered again.
+    @Test func aRequestBeaconDoesntKnowIsWhatItsPaneSays() async throws {
         for (waits, phase, late) in [(false, ChoiceLook.Phase.ended, ChoiceEnd.ended), (true, .onlyInPane, .waits), (nil, .unsure, .unsure)] as [(Bool?, ChoiceLook.Phase, ChoiceEnd)] {
             let w = World(), look = try await w.asking()
             w.waits = waits
@@ -173,7 +173,7 @@ struct ChoiceLookTests {
             #expect(w.late == [late] && closed.phase == .closed, "\(phase)")
         }
         // Any other end is certain by itself.
-        for end in [ChoiceEnd.sent, .unsure, .unreached, .onlyInPane, .notAllowed] {
+        for end in [ChoiceEnd.sent, .answered, .unsure, .unreached, .onlyInPane, .notAllowed] {
             #expect(await end.checked { Issue.record("asked"); return true } == end)
         }
     }

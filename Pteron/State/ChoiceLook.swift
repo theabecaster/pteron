@@ -7,7 +7,8 @@ import RexKit
 enum ChoiceCopy {
     static let menuTitle = "Answer"
     static let sent = "Sent."
-    static let ended = "Already answered."
+    static let answered = "Already answered."
+    static let ended = "No longer waiting. Check the pane."
     static let unsure = "It may have been answered. Look in the pane."
     static let onlyInPane = "Answer this one in the pane."
     static let partly = "Part of this can't be shown here. Answer it in the pane."
@@ -90,6 +91,7 @@ final class ChoiceLook {
         case sending(AgentChoice)
         /// It is certain that nothing was done with this answer. Only the person sends it again.
         case unsent(AgentChoice, ChoiceAnswer)
+        case answered
         case ended
         case unsure
         case onlyInPane
@@ -182,6 +184,7 @@ final class ChoiceLook {
     /// Nothing can be answered here any more.
     private func over(_ end: ChoiceEnd) {
         phase = switch end {
+        case .answered: .answered
         case .ended: .ended
         case .unsure: .unsure
         default: .onlyInPane
@@ -259,7 +262,7 @@ final class ChoiceLook {
             guard case .sending = phase else { return onLate(end) }
             switch end {
             case .sent: onSent()
-            case .ended, .waits, .unsure, .onlyInPane: over(end)
+            case .answered, .ended, .waits, .unsure, .onlyInPane: over(end)
             case .unreached: phase = .unsent(choice, answer)
             case .notAllowed: askPermission()
             }

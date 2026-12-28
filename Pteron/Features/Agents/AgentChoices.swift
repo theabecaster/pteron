@@ -134,6 +134,7 @@ final class AgentChoices {
         case .sent: Notice.shared.show(ChoiceCopy.sent, style: .neutral)
         case .ended: Notice.shared.show(ChoiceCopy.ended, style: .neutral)
         case .waits: Notice.shared.show(ChoiceCopy.onlyInPane)
+        case .answered: Notice.shared.show(ChoiceCopy.answered, style: .neutral)
         case .unsure: Notice.shared.show(ChoiceCopy.unsure)
         case .unreached, .notAllowed, .onlyInPane: Notice.shared.show(ChoiceCopy.notSent)
         }

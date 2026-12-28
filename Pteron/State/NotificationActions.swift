@@ -77,10 +77,12 @@ enum PushAction {
     static func outcome(_ end: ChoiceEnd) -> (Outcome, isOpen: Bool) {
         switch end {
         case .sent: (.remove, false)
-        case .ended: (.replace(ChoiceCopy.ended), true)
-        // A tap opens the pane.
+        // From here on a tap opens the pane.
+        case .answered: (.replace(ChoiceCopy.answered), false)
+        case .ended: (.replace(ChoiceCopy.ended), false)
         case .waits: (.replace(ChoiceCopy.onlyInPane), false)
         case .unsure: (.replace(ChoiceCopy.unsure), false)
+        // And here the sheet.
         case .unreached: (.replace(NotificationCopy.choiceUnreached), true)
         case .onlyInPane: (.replace(NotificationCopy.choiceNotSent), true)
         case .notAllowed: (.replace(NotificationCopy.actionLocked), true)

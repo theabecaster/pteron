@@ -77,7 +77,8 @@ the sheet has stood still for half a second, so a touch meant for what was there
 | What came back | What the sheet does |
 |---|---|
 | sent | closes, "Sent." |
-| ended, and nothing waits in the pane any more | "Already answered.", Show Pane |
+| this phone sent an answer to it before | "Already answered.", Show Pane |
+| ended, and nothing waits in the pane any more | "No longer waiting. Check the pane.", Show Pane |
 | ended, and the pane still waits | "Answer this one in the pane.", Show Pane |
 | ended, and the pane couldn't be asked | as unsure |
 | unsure | "It may have been answered. Look in the pane.", Show Pane |
@@ -85,7 +86,8 @@ the sheet has stood still for half a second, so a touch meant for what was there
 | anything else | "Answer this one in the pane.", Show Pane |
 
 Beacon says "ended" of every request it doesn't know, also of one it forgot when it restarted. So the phone reads the
-pane's status after that word (`ChoiceEnd.checked`), for the sheet and for a notification's buttons.
+pane's status after that word (`ChoiceEnd.checked`), for the sheet and for a notification's buttons. A pane where nothing
+waits doesn't say who answered, so the app doesn't either. A status that is missing or malformed says nothing at all.
 
 A notification asks for its tab first, and showing a tab puts away every sheet. So the notification's sheet comes up once
 the tab shows and nothing is on its way off the screen (`AgentChoices.open(_:ask:…)`).

@@ -6,7 +6,10 @@ import RexKit
 enum ChoiceEnd: Equatable, Sendable {
     /// The agent was given it.
     case sent
-    /// Answered elsewhere or taken back. Nothing was sent.
+    /// This phone answered it before. Nothing was sent.
+    case answered
+    /// Beacon no longer knows the request, and nothing waits in its pane: answered elsewhere, taken back, or
+    /// about to be asked there. Nothing was sent.
     case ended
     /// Beacon no longer knows the request, and its pane still waits. Nothing was sent.
     case waits
@@ -18,8 +21,9 @@ enum ChoiceEnd: Equatable, Sendable {
     case onlyInPane
     case notAllowed
 
-    /// Beacon says `ended` of every request it doesn't know, also of one it forgot with a restart. So whether
-    /// it is over is the pane's word, asked after that answer. `stillWaits`: nil when the pane couldn't be asked.
+    /// Beacon says `ended` of every request it doesn't know, also of one it forgot with a restart. So the pane
+    /// is asked after that answer. Even one where nothing waits doesn't say that anybody answered.
+    /// `stillWaits`: nil when that isn't known.
     @MainActor
     func checked(_ stillWaits: @MainActor () async -> Bool?) async -> ChoiceEnd {
         guard self == .ended else { return self }
@@ -30,12 +34,15 @@ enum ChoiceEnd: Equatable, Sendable {
         }
     }
 
-    /// Whether an agent waits in a pane, asked of the computer now. Nil also when Rex refuses to say: that is
-    /// no word that nothing waits.
+    /// Whether an agent waits in a pane, asked of the computer now. Nil also when Rex refuses to say, has no
+    /// status for the pane, or one that can't be read: that is no word that nothing waits.
     @MainActor
     static func stillWaits(_ control: RexControl, session: String, block: String) async -> Bool? {
-        guard let r = try? await control.blockCall("com.superlogical.terminal.program_status", session: session, block: block) else { return nil }
-        return r.arr("records").contains { ProgramStatus($0).state == ActionGuard.waiting }
+        guard let r = try? await control.blockCall("com.superlogical.terminal.program_status", session: session, block: block),
+              let records = r["records"] as? [Any], !records.isEmpty else { return nil }
+        let states = records.map { ($0 as? JSONObject)?.str("state") }
+        if states.contains(ActionGuard.waiting) { return true }
+        return states.contains(nil) ? nil : false
     }
 }
 
@@ -55,7 +62,7 @@ final class ChoiceAnswers {
             case sending
             /// It is certain that nothing was done with it.
             case unsent
-            /// The request is answered.
+            /// The agent was given it.
             case over
         }
         var action: String
@@ -99,7 +106,7 @@ final class ChoiceAnswers {
         if let last = before[key] {
             switch last.state {
             case .sending: return .unsure
-            case .over: return .ended
+            case .over: return .answered
             case .unsent:
                 let same = unsent[key].map { $0 == json } ?? (decision != nil && last.decision == decision)
                 if same { entry.action = last.action }
@@ -111,9 +118,9 @@ final class ChoiceAnswers {
         defer { running.remove(key) }
         let end = Self.end(of: await send(choice.id, entry.action, json, mayLeave))
         switch end {
-        case .sent, .ended: entry.state = .over
+        case .sent, .answered: entry.state = .over
         case .waits, .unsure: return end
-        case .unreached, .onlyInPane, .notAllowed: entry.state = .unsent
+        case .ended, .unreached, .onlyInPane, .notAllowed: entry.state = .unsent
         }
         unsent[key] = entry.state == .unsent ? json : nil
         // Not written: it stays one that may have arrived.

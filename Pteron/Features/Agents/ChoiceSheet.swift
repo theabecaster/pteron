@@ -56,8 +56,10 @@ struct ChoiceSheet: View {
             SlowSpinner()
         case .unread:
             StatusLine(glyph: "arrow.clockwise", text: ChoiceCopy.unreached(look.computer), theme: theme, button: ("Try Again", look.tryAgain))
+        case .answered:
+            StatusLine(glyph: "checkmark.circle", text: ChoiceCopy.answered, theme: theme, button: ("Show Pane", onPane))
         case .ended:
-            StatusLine(glyph: "checkmark.circle", text: ChoiceCopy.ended, theme: theme, button: ("Show Pane", onPane))
+            StatusLine(glyph: "terminal", text: ChoiceCopy.ended, theme: theme, button: ("Show Pane", onPane))
         case .unsure:
             StatusLine(glyph: "questionmark.circle", text: ChoiceCopy.unsure, theme: theme, button: ("Show Pane", onPane))
         case .onlyInPane:
