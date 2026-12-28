@@ -649,7 +649,13 @@ public final class RexControl {
         // 1008 `event backlog exceeded` included, is tried again.
         if wantConnected, kind == .final || !dialled { retryStopped = true }
         governor.failed(governorID, outcome, now: clock.now.timeIntervalSinceReferenceDate)
-        if wantConnected, governor.holds(governorID) { isHeld = true }
+        // The breaker holds only what waits to be tried: a host whose retries stopped has no turn
+        // to wait for, and must not be given one.
+        if retryStopped {
+            isHeld = false
+        } else if wantConnected, governor.holds(governorID) {
+            isHeld = true
+        }
         // Every fact is as it is after this failure: now the observers hear of it.
         onStateChange?(state)
         if wentDormant { onDormant?() }

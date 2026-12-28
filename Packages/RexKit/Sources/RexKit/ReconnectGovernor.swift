@@ -227,9 +227,10 @@ public final class ReconnectGovernor {
     }
 
     /// The selected host is the one the user came back to: if the breaker holds it, it takes
-    /// the turn. Nothing is tried by this; its schedule and the policy decide when.
+    /// the turn. Nothing is tried by this; its schedule and the policy decide when. Never a host
+    /// whose retries stopped: it would keep the turn and the others would wait for good.
     func giveTurnToSelected(_ id: Int) {
-        guard selected == id, let was = breaker.testHost, was != id, breaker.give(id) else { return }
+        guard selected == id, hosts[id]?.control?.wantsAttempts == true, let was = breaker.testHost, was != id, breaker.give(id) else { return }
         hosts[was]?.control?.heldByBreaker()
         hosts[id]?.control?.becameTestHost()
     }

@@ -739,6 +739,42 @@ final class ReconnectGovernorTests: XCTestCase {
         XCTAssertEqual(hosts.filter(\.isConnecting).count, 1)
     }
 
+    /// The selected host is one that only the person can mend (a refused sign-in). It takes no turn
+    /// at the return, so the ordinary hosts behind the breaker are still tried and come back.
+    func testAStoppedSelectedHostTakesNoTurnFromTheOthers() async {
+        makeHosts(4)
+        let stopped = hosts[0]
+        await connectAll()
+        stopped.sockets.standstill = NSError(domain: ConnectionFailure.sshDomain, code: ConnectionFailure.SSHReason.signInRefused.rawValue)
+        for h in hosts { h.sockets.last.failReceive() }
+        await pump()
+        XCTAssertTrue(governor.breakerOpen)
+
+        governor.select(stopped.control)
+        stopped.control.kick()
+        await pump()
+        XCTAssertTrue(stopped.control.retryStopped)
+        XCTAssertFalse(stopped.control.isHeld, "it waits for the person, not for a turn")
+
+        for h in hosts { h.control.enteredBackground() }
+        await clock.advance(by: 600)
+        for h in hosts { h.control.wake() }
+        await pump()
+        let test = try! XCTUnwrap(testHost, "one host has the turn and wants it")
+        let tried = await untilConnecting(test)
+        XCTAssertTrue(tried)
+        test.sockets.last.welcome()
+        await pump()
+        XCTAssertFalse(governor.breakerOpen)
+        for h in hosts where h !== stopped && h !== test {
+            let back = await untilConnecting(h)
+            XCTAssertTrue(back, "released")
+            h.sockets.last.welcome()
+            await pump()
+        }
+        XCTAssertTrue(stopped.control.retryStopped)
+    }
+
     /// open -> open: the route changes. The held hosts stay held and are not tried; the test
     /// host is asked no sooner than its floor allows.
     func testARouteChangeLeavesTheBreakerOpenAndTheHeldHostsHeld() async {
