@@ -72,6 +72,12 @@ jobs:
         run: |
           HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           xcodegen generate --quiet
+      # The app's packages, fetched on their own: GitHub or SwiftPM's cache fails now and then, so this is
+      # tried once more. The archive never is.
+      - name: Fetch the app's packages
+        run: |
+          fetch() { xcodebuild -resolvePackageDependencies -project Pteron.xcodeproj -scheme Pteron -derivedDataPath build/dd; }
+          fetch || { echo "Fetching the packages once more"; fetch; }
       # The date and time in New York, as scripts/testflight.sh numbers builds on the owner's Mac.
       - name: Build number
         id: number

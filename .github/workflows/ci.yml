@@ -67,6 +67,12 @@ jobs:
         run: |
           HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           xcodegen generate --quiet
+      # The app's packages, fetched on their own: GitHub or SwiftPM's cache fails now and then, so this is
+      # tried once more. The tests never are.
+      - name: Fetch the app's packages
+        run: |
+          fetch() { xcodebuild -resolvePackageDependencies -project Pteron.xcodeproj -scheme Pteron -derivedDataPath build/dd; }
+          fetch || { echo "Fetching the packages once more"; fetch; }
       # A simulator made for this run, on the iOS 27.2 runtime, by its id: the framework's
       # simulator slice is arm64 only, so a generic destination would fail. One test process
       # (the scheme marks nothing parallelizable), as in the gate. The plain runtime only, as
@@ -170,6 +176,14 @@ jobs:
         run: swift test --package-path Packages/RexKit
       - name: RexGlance tests
         run: swift test --package-path Packages/RexGlance
+      # What the SSH packages need, fetched on its own: GitHub or SwiftPM's cache fails now and then, so
+      # this is tried once more. The tests never are.
+      - name: Fetch the SSH packages
+        run: |
+          for package in NIOSSH RexSSH; do
+            fetch() { swift package --package-path "Packages/$package" --force-resolved-versions resolve; }
+            fetch || { echo "Fetching the packages once more"; fetch; }
+          done
       # The SSH library is upstream's with our patches and nothing else, and passes upstream's
       # tests. Then our side of it, in this process and against a real sshd on 127.0.0.1.
       # `--force-resolved-versions`: the packages from the commits in Package.resolved, or none.
