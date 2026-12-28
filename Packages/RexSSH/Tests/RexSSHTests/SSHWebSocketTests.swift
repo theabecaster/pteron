@@ -97,7 +97,7 @@ final class SSHWebSocketTests: XCTestCase {
         try await within(10) { try await s.ping() }
         data.close(code: 4006, reason: "not yours")
         let error = await failure { _ = try await s.receive() }
-        XCTAssertNotNil(error)
+        XCTAssertEqual((error as NSError?)?.code, Int(ENOTCONN))
         XCTAssertEqual(s.closeCode, 4006)
     }
 
@@ -135,7 +135,10 @@ final class SSHWebSocketTests: XCTestCase {
             XCTAssertEqual(back, Data("key".utf8))
         }
         link.close()
-        for s in [stuck, other] { await until { s.closeCode == 0 }; _ = await failure { while true { _ = try await s.receive() } } }
+        for s in [stuck, other] {
+            let error = await failure { while true { _ = try await s.receive() } }
+            XCTAssertEqual((error as? URLError)?.code, .networkConnectionLost)
+        }
     }
 
     // MARK: Hostile bytes
@@ -221,8 +224,7 @@ final class SSHWebSocketTests: XCTestCase {
                        after(Data(), extra: "Sec-WebSocket-Protocol: rex.control.v1\r\n"),
                        after(Data(), extra: "Sec-WebSocket-Extensions: permessage-deflate\r\n")] {
             let error = await ends(socket)
-            XCTAssertNotNil(error)
-            XCTAssertFalse(error is TookTooLong)
+            XCTAssertEqual((error as? URLError)?.code, .badServerResponse)
         }
     }
 
@@ -230,7 +232,6 @@ final class SSHWebSocketTests: XCTestCase {
         for start in ["HTTP/1.1 200 ", "HTTP/1.1 101 OK\r\nX: ", "garbage"] {
             let error = await ends(.script { _ in Data(start.utf8) + Data(repeating: 0x61, count: 200_000) })
             XCTAssertNotNil(error, start)
-            XCTAssertFalse(error is TookTooLong, start)
         }
     }
 
@@ -247,6 +248,6 @@ final class SSHWebSocketTests: XCTestCase {
         XCTAssertEqual(got, Data([42]))
         s.abort()
         let error = await failure { try await ping.value }
-        XCTAssertNotNil(error, "a stray pong is no answer")
+        XCTAssertEqual((error as? URLError)?.code, .cancelled, "a stray pong is no answer")
     }
 }

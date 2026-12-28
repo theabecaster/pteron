@@ -79,6 +79,9 @@ extension SSHFailure {
         case is NIOHTTPClientUpgradeError, is HTTPParserError:
             // No WebSocket, or no HTTP, behind the socket: as URLSession says it.
             return url(.badServerResponse)
+        case let e as NSError where e.domain == NSPOSIXErrorDomain:
+            // `closed` and `messageTooLong`, on their way through a second time.
+            return e
         case ChannelError.connectTimeout:
             return url(.timedOut)
         case is ChannelError:

@@ -103,8 +103,8 @@ final class SSHTransportTests: XCTestCase {
         await until { data.ends == [.vanished, .vanished] }
         let paneEnd = await failure { _ = try await pane.receive() }
         let tunnelEnd = await failure { _ = try await tunnel.receive() }
-        XCTAssertNotNil(paneEnd)
-        XCTAssertNotNil(tunnelEnd)
+        XCTAssertEqual((paneEnd as? URLError)?.code, .networkConnectionLost)
+        XCTAssertEqual((tunnelEnd as? URLError)?.code, .networkConnectionLost)
 
         // Connected again, the pane's stream goes on where it was.
         rig.server.answer(with: rexSocket!)

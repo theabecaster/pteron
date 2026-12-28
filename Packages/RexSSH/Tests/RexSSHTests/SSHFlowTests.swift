@@ -78,8 +78,8 @@ final class SSHFlowTests: XCTestCase {
             }
         }
         XCTAssertGreaterThan(rig.server.rekeys, 10)
-        XCTAssertEqual(rig.server.accepted, 1, "one connection, the whole time")
-        XCTAssertEqual(rig.server.offers.count, 1)
+        // Not by the connections: other programs on a Mac look at ports that open.
+        XCTAssertEqual(rig.server.offers.count, 1, "one connection, the whole time")
         link.close()
     }
 }

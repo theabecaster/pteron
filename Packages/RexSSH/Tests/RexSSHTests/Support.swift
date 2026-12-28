@@ -51,16 +51,21 @@ struct Rig {
 
 struct TookTooLong: Error {}
 
-/// `body`'s result, or `TookTooLong`. For a wait that a fault would make endless.
-func within<T: Sendable>(_ seconds: Double, _ body: @escaping @Sendable () async throws -> T) async throws -> T {
+/// `body`'s result, or `TookTooLong`, which fails the test whatever is made of the error. For a
+/// wait that a fault would make endless. `body` is cancelled then.
+func within<T: Sendable>(_ seconds: Double, file: StaticString = #filePath, line: UInt = #line,
+                         _ body: @escaping @Sendable () async throws -> T) async throws -> T {
     let box = ResultBox<T>()
-    let work = Task { box.put(await Task { try await body() }.result) }
+    let work = Task {
+        do { box.put(.success(try await body())) } catch { box.put(.failure(error)) }
+    }
     defer { work.cancel() }
     let end = ContinuousClock.now + .seconds(seconds)
     while ContinuousClock.now < end {
         if let r = box.take() { return try r.get() }
         try await Task.sleep(for: .milliseconds(5))
     }
+    XCTFail("not over within \(seconds) s", file: file, line: line)
     throw TookTooLong()
 }
 
@@ -83,7 +88,8 @@ func until(_ seconds: Double = 10, isolation: isolated (any Actor)? = #isolation
     XCTFail("not within \(seconds) s", file: file, line: line)
 }
 
-/// The error `body` ends with, or nil.
-func failure(within seconds: Double = 10, _ body: @escaping @Sendable () async throws -> Void) async -> (any Error)? {
-    do { try await within(seconds, body); return nil } catch { return error }
+/// The error `body` ends with, or nil. Taking too long fails the test.
+func failure(within seconds: Double = 10, file: StaticString = #filePath, line: UInt = #line,
+             _ body: @escaping @Sendable () async throws -> Void) async -> (any Error)? {
+    do { try await within(seconds, file: file, line: line, body); return nil } catch { return error }
 }
