@@ -603,9 +603,11 @@ final class PairingModel {
     }
 
     /// A computer reached over SSH, which the person signed in to (`SSHModel`): its card.
-    func found(_ url: URL, _ identity: ServerIdentity?) {
+    /// `name`: what the person typed for it, if anything.
+    func found(_ url: URL, _ identity: ServerIdentity?, name typed: String = "") {
         guard step == .scanning else { return }
-        name = ServerConfig.name(for: url)
+        name = typed
+        name = displayName(url)
         show(url, identity)
     }
 

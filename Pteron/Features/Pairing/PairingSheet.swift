@@ -516,7 +516,7 @@ struct PairingSheet: View {
                     Haptic.success()
                     model.server(again.id)?.reconnect()
                 } else if let url = URL(string: place.url) {
-                    pairing.found(url, identity)
+                    pairing.found(url, identity, name: start.name)
                 }
             })
         ssh = setup

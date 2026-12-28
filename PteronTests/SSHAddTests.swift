@@ -322,6 +322,18 @@ struct SSHAddTests {
         #expect(opened == ["Studio"] && pairing.isFinished)
     }
 
+    @Test func aNameTypedWithTheAddressIsTheComputers() throws {
+        let url = try #require(URL(string: Self.place.url))
+        for (typed, name) in [(" Office Mac ", "Office Mac"), (" ", "studio"), ("", "studio")] {
+            var added: [String] = []
+            let pairing = PairingModel(servers: { [] }, probe: { _ in .reachable(nil) }, onExisting: { _ in }, onAdd: { added.append($0.name) })
+            pairing.found(url, nil, name: typed)
+            #expect(pairing.name == name)
+            pairing.add()
+            #expect(added == [name])
+        }
+    }
+
     /// The same server is saved in another window while its card shows here.
     @Test func theSameServerIsLookedForAgainWhenItIsAdded() throws {
         var saved: ServerConfig?, added = 0

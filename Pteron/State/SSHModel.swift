@@ -16,6 +16,8 @@ final class SSHModel {
     struct Start: Equatable {
         var address = ""
         var user = ""
+        /// The name typed with the address; empty for the computer's own.
+        var name = ""
         /// Sign In Again… and Review…: the computer that is in the app. Its address and user stay.
         var again: ServerConfig?
         /// Start Rex on the offline screen: with `again`, that comes first.

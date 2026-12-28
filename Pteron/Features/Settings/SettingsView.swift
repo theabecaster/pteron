@@ -365,7 +365,7 @@ struct AddServerView: View {
         if sample {
             appWindow.prepareSamplePairing()
         } else if let ssh {
-            appWindow.sshStart = .init(address: ssh.typed, user: ssh.user ?? "")
+            appWindow.sshStart = .init(address: ssh.typed, user: ssh.user ?? "", name: name)
         } else if let url {
             appWindow.preparePairing(typed: url, name: name)
         } else {
