@@ -651,6 +651,7 @@ mod tests {
         let id = all.add(None, permission("ls"), place("b"), Tie::Blocked, 0, to).unwrap();
         assert_eq!((all.answer("s", "phone", &id, "a", r#"{"decision":"d9"}"#, |_| None).await, all.of_pane("s", "b").len()), (Err(Not::Fits), 1));
         assert_eq!(all.answer("other", "phone", &id, "z", YES, |_| None).await, Ok(Outcome::Ended));
+        assert!(all.json("s", &id, |_| None).is_some() && all.json("other", &id, |_| None).is_none(), "it is another Rex server's");
         let first = tokio::spawn({
             let (all, id) = (all.clone(), id.clone());
             async move { all.answer("s", "phone", &id, "a", YES, |_| None).await }

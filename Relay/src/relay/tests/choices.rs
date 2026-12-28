@@ -417,6 +417,8 @@ async fn a_request_belongs_to_the_agent_that_was_asked_about() {
     };
     service.asks(7, RUN, theirs("not-mine"));
     service.asks(0, RUN, run("mine"));
+    // Another thread's comes on the same connection too.
+    *service.first.lock().unwrap() = vec![json!({"id": 70, "method": RUN, "params": theirs("not-mine")})];
     let blocked = || d.reports("codex", "blocked");
     let resumes = |record: Value| *d.rex.resumes.lock().unwrap() = vec![record];
     blocked();
@@ -669,6 +671,74 @@ async fn claude_codes_hook_waits_for_an_answer_as_long_as_its_dialog_does() {
         drop(io);
     });
     assert_eq!(result, "unsure");
+    d.end().await;
+}
+
+/// Each thing that keeps a phone away does so by itself.
+#[tokio::test]
+async fn a_phone_is_kept_from_what_it_was_not_allowed() {
+    let d = Desk::new("codex-names").await;
+    let service = d.codex();
+    service.asks(0, RUN, run("ls"));
+    d.reports("codex", "blocked");
+    let code = |r: Result<Vec<Value>, Value>| r.map_or_else(|e| e["code"].as_str().unwrap().to_string(), |v| format!("{} found", v.len()));
+    let pane = |session: &str| grants::Which::Pane(session.into(), "block:1".into());
+    d.allows(&["choices"]).await;
+    let id = d.choices().await[0]["id"].as_str().unwrap().to_string();
+    // The pane is in another session than the one that is named.
+    assert_eq!(code(d.asked_for(pane("session:2")).await), "0 found");
+    // `answers` is all that Beacon 0.12.0 could allow.
+    d.allows(&["answers"]).await;
+    assert_eq!(d.open(), 0);
+    d.r.agents.look_for_choices(&d.r.servers[0].conn, d.sense.clone(), &d.r.servers[0].key(), "session:1", "block:1").await.unwrap();
+    let open = d.r.agents.choices.of_pane(&d.r.servers[0].key(), "block:1")[0].clone();
+    for which in [pane("session:1"), grants::Which::One(open.clone()), grants::Which::One(id)] {
+        assert_eq!(code(d.asked_for(which).await), "not_allowed");
+    }
+    assert_eq!((d.chooses(&open, 'a', YES).await.as_str(), service.answers.lock().unwrap().len(), d.open()), ("not_allowed", 0, 1));
+    // It is taken back while the agent is asked.
+    d.r.agents.choices.end_all();
+    d.allows(&["choices"]).await;
+    let r = d.r.clone();
+    *service.during.lock().unwrap() = Some(Box::new(move || assert!(r.store().allow("a1b2c3d4", None).unwrap())));
+    assert_eq!(code(d.asked_for(pane("session:1")).await), "not_allowed");
+    d.end().await;
+}
+
+/// Who asks has to be told by Rex or by the agent's own note, and neither may name another session.
+#[tokio::test]
+async fn a_hook_is_heard_when_its_session_is_known() {
+    let d = Desk::new("claude-session").await;
+    d.allows(&["choices", "hooks"]).await;
+    tokio::spawn(d.r.clone().hooks_watch());
+    assert!(d.is_open().await);
+    let told = d.rex.resumes.lock().unwrap().clone();
+    // By Rex's word alone, by the note alone, and by neither.
+    for (rex, note, heard) in [(true, false, true), (false, true, true), (false, false, false)] {
+        *d.rex.resumes.lock().unwrap() = if rex { told.clone() } else { vec![] };
+        let is_there = d.dir.join("home/.claude/sessions/4242.json").exists();
+        if note != is_there {
+            d.notes(note.then_some(Desk::SESSION));
+        }
+        let mut other = bash("ls");
+        other["session_id"] = json!(Desk::OTHER);
+        let mut io = d.hook("claude-code", &other).await;
+        assert_eq!((said(&mut io).await, d.open()), (None, 0), "{rex} {note}: another session");
+        let mut io = d.hook("claude-code", &bash("ls")).await;
+        if heard {
+            assert!(until(|| d.open() == 1).await, "{rex} {note}");
+            drop(io);
+            assert!(until(|| d.open() == 0).await);
+        } else {
+            assert_eq!((said(&mut io).await, d.open()), (None, 0));
+        }
+    }
+    // No phone has the name any more, and the door is still there.
+    *d.rex.resumes.lock().unwrap() = told;
+    let grant = d.r.store().get("a1b2c3d4").unwrap().grant.clone().unwrap();
+    assert!(d.r.store().allow("a1b2c3d4", Some(grants::Grant { allows: vec!["choices".into()], ..grant })).unwrap());
+    let mut io = d.hook("claude-code", &bash("ls")).await;
+    assert_eq!((said(&mut io).await, d.open()), (None, 0));
     d.end().await;
 }
 

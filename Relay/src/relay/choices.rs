@@ -337,16 +337,13 @@ impl Relay {
         let (began, came) = (tokio::time::Instant::now(), now());
         let (Request { agent, block, input }, visit) = Visit::hear(io).await?;
         let agent = hooks::named(&agent)?;
-        if !self.some_phone_may(grants::HOOKS) {
-            return None;
-        }
         let mut asked = asked(agent, hooks::name(agent), &input)?;
         let (s, place, record) = tokio::time::timeout(LOOK, self.whose_hook(agent, &block, pid, &asked.session)).await.ok()??;
         asked.choice.agent = record.name.clone();
         let (to, told) = mpsc::unbounded_channel();
         let choices = &self.agents.choices;
         let id = {
-            // A phone may have lost it meanwhile. Whoever takes it back ends what is noted by then.
+            // Whoever takes this back from the last phone ends what is noted by then.
             let store = self.store();
             if !store.devices.iter().any(|d| d.allows(grants::HOOKS)) {
                 return None;

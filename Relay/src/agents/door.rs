@@ -145,6 +145,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         assert!(knock(&dir).await.is_err());
         let mut door = Door::open(&dir).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+            let sockets: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path().metadata().unwrap()).filter(|m| m.file_type().is_socket()).collect();
+            assert!(sockets.iter().all(|m| m.permissions().mode() & 0o777 == 0o600), "nobody else may knock");
+        }
         for n in 0..2 {
             let hook = async {
                 let mut io = BufReader::new(knock(&dir).await.unwrap());
