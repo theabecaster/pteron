@@ -18,7 +18,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     /// for the unlocked phone, since they type into a terminal. iOS shows them when the
     /// notification is expanded.
     ///
-    /// Show comes before them and opens the app, as a tap does: a Double Tap on Apple Watch runs the
+    /// Show comes before them and opens the app, as a tap does: a Double Tap at the wrist runs the
     /// first action that isn't marked as destructive, and that must never send anything.
     static var notificationCategories: Set<UNNotificationCategory> {
         let show = UNNotificationAction(identifier: PushAction.show, title: "Show", options: [.foreground])
