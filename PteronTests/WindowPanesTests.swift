@@ -8,6 +8,8 @@ import XCTest
 final class WindowPanesTests: XCTestCase {
     private var screens: [UIWindow] = []
     private var panesBefore = 0
+    /// UIKit may keep the last view that had the keyboard, for as long as it likes: one pane at most.
+    private var paneHadKeyboard = false
 
     override func setUp() async throws {
         panesBefore = GhosttyRenderThread.shared.paneCount
@@ -19,7 +21,9 @@ final class WindowPanesTests: XCTestCase {
         UserDefaults.standard.removeObject(forKey: "focus")
         for w in screens { remove(w) }
         screens = []
-        let gone = await wait { GhosttyRenderThread.shared.paneCount <= self.panesBefore }
+        let allowed = panesBefore + (paneHadKeyboard ? 1 : 0)
+        paneHadKeyboard = false
+        let gone = await wait { GhosttyRenderThread.shared.paneCount <= allowed }
         XCTAssertTrue(gone, "panes left behind")
     }
 
@@ -261,23 +265,68 @@ final class WindowPanesTests: XCTestCase {
         host.evict()
     }
 
+    // MARK: The palette's root
+
+    private func letPanesHaveTheKeyboard() throws {
+        UserDefaults.standard.removeObject(forKey: "focus")
+        try XCTSkipUnless(UIApplication.shared.applicationState == .active, "the test host is not in the foreground")
+        paneHadKeyboard = true
+    }
+
+    private func pane(_ block: String, in app: AppModel, _ s: ServerConnection) -> (TerminalHostPool.Key, TerminalHost) {
+        let key = TerminalHostPool.Key(server: s.id, session: "work", block: block), host = makeHost()
+        // Without one, a pane takes the keyboard only if it had it or is owed it.
+        host.hardwareKeyboard = { false }
+        // Its delayed give-back holds the pane that long after it left the screen.
+        host.leaveTiming.claimGrace = 1
+        app.pool.add(host, for: key)
+        return (key, host)
+    }
+
+    private final class Old {
+        weak var panes: WindowPanes?
+        init(_ p: WindowPanes?) { panes = p }
+    }
+
+    /// A root that shows the pane with the keyboard, the palette opened and closed on it, and gone
+    /// again. What is left of it shows in its panes' object, which the root owns.
+    private func rootThatShowsThePalette(_ app: AppModel, _ s: ServerConnection, _ host: TerminalHost) async throws -> Old {
+        let last = Old(app.front.panes), screen = showRoot(app)
+        await wait { host.window === screen && host.isActive && app.front.panes != nil && app.front.panes !== last.panes }
+        host.retakeKeyboard(.shown)
+        await wait { host.keyboardUp }
+        try XCTSkipUnless(host.keyboardUp, "the test host gave no first responder")
+        app.front.palette.open(.anything, target: GoToTarget(serverID: s.id, sessionID: "work", windowID: "w1", blockID: "b0"))
+        await wait { app.front.goTo?.field?.isFirstResponder == true }
+        XCTAssertEqual(app.front.goTo?.field?.isFirstResponder, true)
+        app.front.palette.close()
+        await wait { host.keyboardUp }
+        let old = Old(app.front.panes)
+        remove(screen)
+        await wait { host.isWarm || host.isParked }
+        return old
+    }
+
+    /// The last root can stay a while after its window went. The ones before it don't, so what is
+    /// left never adds up.
+    func testOfThreeRootsThatShowedThePaletteOneIsLeftAtMost() async throws {
+        try letPanesHaveTheKeyboard()
+        let (app, s) = try app()
+        let (_, host) = pane("b0", in: app, s)
+        var old: [Old] = []
+        for _ in 0..<3 { old.append(try await rootThatShowsThePalette(app, s, host)) }
+        await wait { old.count { $0.panes != nil } <= 1 }
+        XCTAssertLessThanOrEqual(old.count { $0.panes != nil }, 1)
+        host.evict()
+    }
+
     // MARK: The palette's hand-over when the root goes
 
     /// A root with the keyboard in its pane, the palette opened on it, the other tab's pane picked,
     /// and the root gone before that pane showed. Returns the picked pane.
     private func pickAndLoseTheRoot(_ app: AppModel, _ s: ServerConnection) async throws -> (from: TerminalHost, picked: TerminalHost) {
-        UserDefaults.standard.removeObject(forKey: "focus")
-        try XCTSkipUnless(UIApplication.shared.applicationState == .active, "the test host is not in the foreground")
-        func pane(_ block: String) -> (TerminalHostPool.Key, TerminalHost) {
-            let key = TerminalHostPool.Key(server: s.id, session: "work", block: block), host = makeHost()
-            // Without one, a pane takes the keyboard only if it had it or is owed it.
-            host.hardwareKeyboard = { false }
-            // Its delayed give-back holds the pane that long after it left the screen.
-            host.leaveTiming.claimGrace = 1
-            app.pool.add(host, for: key)
-            return (key, host)
-        }
-        let (_, from) = pane("b0"), (key, picked) = pane("b1")
+        try letPanesHaveTheKeyboard()
+        let (_, from) = pane("b0", in: app, s), (key, picked) = pane("b1", in: app, s)
         let screen = showRoot(app)
         await wait { from.window === screen && from.isActive && app.front.panes != nil }
         from.retakeKeyboard(.shown)
@@ -306,34 +355,8 @@ final class WindowPanesTests: XCTestCase {
         XCTAssertFalse(from.term.isFirstResponder)
         await wait { !app.front.palette.padHold.active }
         XCTAssertFalse(app.front.palette.padHold.active, "the pane that took it ended the hold")
-        // UIKit may keep a view that left with the keyboard for a while.
-        picked.hideKeyboard()
         remove(second)
         await wait { picked.isWarm || picked.isParked }
-        from.evict()
-        picked.evict()
-    }
-
-    func testAHandOverEndsWithNoRootToComeBackTo() async throws {
-        let (app, s) = try app()
-        // Time for the old root to be gone first: its panes' keyboard goes with it.
-        app.front.owedKeyboard.lifetime = 6
-        let (from, picked) = try await pickAndLoseTheRoot(app, s)
-        // UIKit keeps the last view that had the keyboard, and with the palette's field its root,
-        // until another takes it.
-        let other = UIWindow(frame: CGRect(x: 0, y: 0, width: 10, height: 10)), field = UITextField()
-        other.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-        other.addSubview(field)
-        other.isHidden = false
-        field.becomeFirstResponder()
-        field.resignFirstResponder()
-        remove(other)
-        await wait { app.front.panes == nil }
-        XCTAssertNil(app.front.panes, "the old root is gone")
-        XCTAssertTrue(app.front.palette.padHold.active, "before the hand-over ran out")
-        await wait { !app.front.palette.padHold.active }
-        XCTAssertFalse(app.front.palette.padHold.active, "it ran out")
-        XCTAssertFalse(picked.term.isFirstResponder)
         from.evict()
         picked.evict()
     }

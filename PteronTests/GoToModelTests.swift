@@ -959,6 +959,49 @@ final class GoToModelTests: XCTestCase {
         r.window.isHidden = true
     }
 
+    /// The root went with its panes before the picked pane showed, and none comes: the hand-over
+    /// runs out all the same, and with it the palette's hold.
+    func testAHandOverRunsOutWithoutItsRoot() async throws {
+        let m = model()
+        var r = try hostRig(m)
+        r.a.isActive = true
+        r.a.retakeKeyboard(.shown)
+        try await settle()
+        try XCTSkipUnless(r.a.term.isFirstResponder, "the test host gave no first responder")
+        _ = openOnA(m, r)
+        m.front.palette.close(.other(r.keyB))
+        r.panes = WindowPanes()
+        XCTAssertNil(m.front.panes, "the root's panes are gone")
+        XCTAssertTrue(m.front.palette.padHold.active, "the hand-over is under way")
+        let ended = await eventually(10) { !m.front.palette.padHold.active }
+        XCTAssertTrue(ended, "it ran out")
+        XCTAssertFalse(r.b.term.isFirstResponder)
+        r.window.isHidden = true
+    }
+
+    /// UIKit can keep the field after the palette closed: nothing of the palette hangs on it then.
+    func testTheFieldLetsGoOfThePaletteAsItCloses() throws {
+        final class Thing {}
+        let m = model()
+        let field = PaletteField(frame: .zero)
+        weak var held: Thing?
+        do {
+            let thing = Thing()
+            held = thing
+            field.onText = { [thing] _ in _ = thing }
+            field.onReturn = { [thing] in _ = thing }
+            field.onEscape = { [thing] in _ = thing }
+            field.onMove = { [thing] _ in _ = thing }
+            field.onBackspaceEmpty = { [thing] in _ = thing }
+            field.paletteKey = { [thing] _ in _ = thing; return nil }
+            field.onScope = { [thing] _ in _ = thing }
+        }
+        XCTAssertNotNil(held)
+        try open(m).field = field
+        m.front.palette.close()
+        XCTAssertNil(held)
+    }
+
     private func stall(_ seconds: TimeInterval) { Thread.sleep(forTimeInterval: seconds) }
 
     func testAnOwedKeyboardRunsOut() async throws {
