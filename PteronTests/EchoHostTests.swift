@@ -44,15 +44,6 @@ final class EchoHostTests: XCTestCase {
         var core: GhosttyCore { host.term.core }
     }
 
-    private func wait(_ what: String, _ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
-        let giveUp = ContinuousClock.now + .seconds(10)
-        for _ in 0..<2500 where ContinuousClock.now < giveUp {
-            if condition() { return }
-            try? await Task.sleep(for: .milliseconds(2))
-        }
-        XCTFail("timed out waiting for \(what)", file: file, line: line)
-    }
-
     /// A live pane at a prompt marked with OSC 133, on a link whose gate says `level`. With
     /// `settled`, the 50 ms since the host began to listen have passed.
     private func pane(level: EchoLevel?, agent: Bool = false, foreground: String? = "zsh", context: Bool = true,
@@ -75,27 +66,16 @@ final class EchoHostTests: XCTestCase {
         return p
     }
 
-    /// How long `settle` waits for the settle's task, each way. The task is ready within a few
-    /// turns of the main queue; on a loaded machine those turns can be slow to come, so the
-    /// wait is bounded by time, not by a count of turns.
-    private static let settleLimit = Duration.seconds(5)
 
     /// Lets the settle of the last answer (or of the moment the host began to listen) pass: its
     /// task is waiting soon after, and tells the core in the turn that resumes it.
     private func settle(_ p: Pane, file: StaticString = #filePath, line: UInt = #line) async {
-        let clock = ContinuousClock()
-        var deadline = clock.now + Self.settleLimit
-        while p.settles.count == 0, clock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(1))
-        }
-        XCTAssertGreaterThan(p.settles.count, 0, "no settle was waiting within \(Self.settleLimit)", file: file, line: line)
+        await eventually { p.settles.count > 0 }
+        XCTAssertGreaterThan(p.settles.count, 0, "no settle was waiting", file: file, line: line)
         let want = p.settles.passed + p.settles.count
         p.settles.pass()
-        deadline = clock.now + Self.settleLimit
-        while p.settles.passed < want, clock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(1))
-        }
-        XCTAssertEqual(p.settles.passed, want, "the settle's task did not run on within \(Self.settleLimit)", file: file, line: line)
+        await eventually { p.settles.passed >= want }
+        XCTAssertEqual(p.settles.passed, want, "the settle's task did not run on", file: file, line: line)
         p.core.sync()
     }
 
@@ -117,10 +97,7 @@ final class EchoHostTests: XCTestCase {
             }
         panes = []
         // No more than at the start: a pane another test left there may go while this one runs.
-        let end = Date().addingTimeInterval(30)
-        while GhosttyRenderThread.shared.paneCount > panesBefore, Date() < end {
-            try? await Task.sleep(for: .milliseconds(2))
-        }
+        await eventually { GhosttyRenderThread.shared.paneCount <= panesBefore }
         XCTAssertLessThanOrEqual(GhosttyRenderThread.shared.paneCount, panesBefore,
                        "LEAKCHECK \(name): panes left; the first host is \(host == nil ? "gone" : "alive"), its stream \(stream == nil ? "gone" : "alive")")
     }
@@ -492,12 +469,7 @@ final class EchoHostTests: XCTestCase {
     }
 
     private func assertReleased(_ held: Held, gate: EchoGate?, _ what: String, file: StaticString = #filePath, line: UInt = #line) async {
-        var turns = 0
-        let giveUp = ContinuousClock.now + .seconds(10)
-        while !held.alive.isEmpty || (gate?.watcherCount ?? 0) > 0, turns < 1500, ContinuousClock.now < giveUp {
-            turns += 1
-            try? await Task.sleep(for: .milliseconds(2))
-        }
+        await eventually { held.alive.isEmpty && (gate?.watcherCount ?? 0) == 0 }
         XCTAssertEqual(held.alive, [], "\(what): still alive", file: file, line: line)
         XCTAssertEqual(gate?.watcherCount ?? 0, 0, "\(what): the gate still holds the pane's watch", file: file, line: line)
     }

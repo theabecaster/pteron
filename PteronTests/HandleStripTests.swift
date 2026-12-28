@@ -63,7 +63,7 @@ final class HandleStripTests: XCTestCase {
         window = w
         w.layoutIfNeeded()
         var strip: HandleStripView?
-        _ = await Hosted.settle {
+        _ = await eventually {
             strip = Hosted.views(HandleStripView.self, in: w).first { $0.bounds.width > 0 && $0.window != nil }
             return strip != nil && left.bounds.width > 0
         }

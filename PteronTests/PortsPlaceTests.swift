@@ -143,7 +143,7 @@ final class PortsPlaceServerTests: XCTestCase {
 
     private func ready(_ r: Rig) async throws -> PortRow {
         await r.connect()
-        let listed = await eventually(seconds: 20) { r.server.portRows.count == 4 && r.server.meta["block:1a"]?.foregroundPID == 7 }
+        let listed = await eventually { r.server.portRows.count == 4 && r.server.meta["block:1a"]?.foregroundPID == 7 }
         XCTAssertTrue(listed)
         return try XCTUnwrap(r.server.portRows.first { $0.blockID == "block:1a" })
     }
@@ -619,14 +619,4 @@ final class PortsPlaceServerTests: XCTestCase {
         XCTAssertEqual(row, "block:1a:5173")
         r.stop()
     }
-}
-
-@MainActor
-private func eventually(seconds: Double = 5, _ condition: @MainActor () -> Bool) async -> Bool {
-    let end = Date().addingTimeInterval(seconds)
-    while Date() < end {
-        if condition() { return true }
-        try? await Task.sleep(for: .milliseconds(20))
-    }
-    return condition()
 }

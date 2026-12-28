@@ -32,11 +32,6 @@ import Testing
             return w
         }
 
-        func eventually(_ done: () -> Bool) async {
-            let giveUp = ContinuousClock.now + .seconds(10)
-            for _ in 0..<400 where !done() && ContinuousClock.now < giveUp { try? await Task.sleep(nanoseconds: 5_000_000) }
-        }
-
         /// Lets a timer that was just set reach its sleep, moves the clock, and lets what woke
         /// up finish.
         func pass(_ seconds: TimeInterval) async {
@@ -103,14 +98,14 @@ import Testing
         await world.pass(0.25)
         #expect(s.read() == .missing)
         await world.pass(0.25)
-        await world.eventually { s.read() != .missing }
+        await eventually { s.read() != .missing }
         let snap = try #require(s.read().snapshot)
         // Whole seconds, as the file keeps them.
         #expect(snap.seq == 1 && snap.asOf == world.clock.now.addingTimeInterval(-0.5))
         #expect(snap == w.latest)
         #expect(snap.machines[0].counts == GlanceSnapshot.Counts(waiting: 1, working: 2))
         #expect(snap.machines[0].waiting.map(\.block) == ["b1"])
-        await world.eventually { world.reloads == 1 }
+        await eventually { world.reloads == 1 }
         #expect(world.reloads == 1)
         world.clock.release()
     }
@@ -125,7 +120,7 @@ import Testing
         await world.pass(1.5)
         #expect(s.read() == .missing)
         await world.pass(0.5)
-        await world.eventually { s.read() != .missing }
+        await eventually { s.read() != .missing }
         #expect(s.read().snapshot?.machines[0].counts.working == 1)
         world.clock.release()
     }
@@ -163,7 +158,8 @@ import Testing
         world.machines = [machine(waiting: [wait("b1")], working: 1)]
         await w.flush()
         await world.pass(0)
-        await world.eventually { (s.read().snapshot?.seq ?? 0) >= 2 }
+        // Time for the timer's write to land after the flush. The two may also have been one write.
+        _ = await within(2) { (s.read().snapshot?.seq ?? 0) >= 2 }
         let snap = try #require(s.read().snapshot)
         #expect(snap == w.latest)
         #expect(snap.seq == s.lastSeq())
@@ -246,19 +242,19 @@ import Testing
         world.machines = [machine(working: 1)]
         w.changed(newWaiting: false)
         await world.pass(2)
-        await world.eventually { s.read().snapshot?.seq == 1 }
+        await eventually { s.read().snapshot?.seq == 1 }
         await world.pass(899)
         #expect(s.read().snapshot?.seq == 1)
         await world.pass(1)
-        await world.eventually { s.read().snapshot?.seq == 2 }
+        await eventually { s.read().snapshot?.seq == 2 }
         #expect(s.read().snapshot?.seq == 2 && s.read().snapshot?.asOf == world.clock.now)
-        await world.eventually { world.reloads == 2 }
+        await eventually { world.reloads == 2 }
         #expect(world.reloads == 2)
         // No machine live: nothing is restamped.
         world.machines = [machine(working: 1, link: .stale)]
         w.changed(newWaiting: false)
         await world.pass(2)
-        await world.eventually { s.read().snapshot?.seq == 3 }
+        await eventually { s.read().snapshot?.seq == 3 }
         await world.pass(2000)
         #expect(s.read().snapshot?.seq == 3)
         world.clock.release()

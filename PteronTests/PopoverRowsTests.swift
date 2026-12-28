@@ -102,7 +102,7 @@ import UIKit
             #expect(button.accessibilityActivate(), "\(note)")
         }
 
-        let appeared = await Hosted.settle {
+        let appeared = await eventually {
             let up = top(window)
             guard up !== popover else { return false }
             switch row {

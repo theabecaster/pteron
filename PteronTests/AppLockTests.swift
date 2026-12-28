@@ -230,10 +230,7 @@ import UIKit
         world.answer(.passed)
         await world.settle()
         // The keyboard may take a slow simulator longer than a few turns.
-        for _ in 0..<100 where !field.isFirstResponder {
-            try await Task.sleep(for: .milliseconds(50))
-            try await trace.giveBack()
-        }
+        try await eventually(after: trace.giveBack) { field.isFirstResponder }
         #expect(!LockWindow.isUp && !window.accessibilityElementsHidden && field.isFirstResponder)
     }
 
@@ -314,7 +311,7 @@ import UIKit
 
         away(model.lock, world, 60)
         #expect(model.lock.state == .locked && LockWindow.isUp && look.phase == .closed)
-        #expect(await Hosted.settle { window.rootViewController?.presentedViewController == nil })
+        #expect(await eventually { window.rootViewController?.presentedViewController == nil })
         await world.settle()
         world.answer(.passed)
         await world.settle()

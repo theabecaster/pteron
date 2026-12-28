@@ -25,12 +25,6 @@ final class GlideLoaderTests: XCTestCase {
         wait(for: [done], timeout: seconds + 60)
     }
 
-    private func eventually(_ seconds: TimeInterval = 3, _ condition: () -> Bool) -> Bool {
-        let end = Date().addingTimeInterval(seconds)
-        while !condition(), Date() < end { pause(0.01) }
-        return condition()
-    }
-
     // MARK: Timing
 
     func testItWaits400msThenFadesInOver180AndLoopsIn1200() {
@@ -80,9 +74,9 @@ final class GlideLoaderTests: XCTestCase {
         window.addSubview(loader)
         pause(0.08)
         XCTAssertEqual(loader.layer.presentation()?.opacity ?? 0, 0, accuracy: 0.01, "a fast open shows nothing")
-        XCTAssertTrue(eventually { (loader.layer.presentation()?.opacity ?? 0) > 0.99 })
+        XCTAssertTrue(eventuallyOnRunLoop { (loader.layer.presentation()?.opacity ?? 0) > 0.99 })
         loader.dismiss()
-        XCTAssertTrue(eventually { loader.superview == nil }, "fades out and removes itself")
+        XCTAssertTrue(eventuallyOnRunLoop { loader.superview == nil }, "fades out and removes itself")
     }
 
     func testALoaderThatNeverShowedGoesAtOnce() {
@@ -126,7 +120,7 @@ final class GlideLoaderTests: XCTestCase {
         // The fallback screen read: text for the terminal, then the size it already has.
         host.streamSnapshot("hello")
         host.streamResized(cols: 80, rows: 24, owner: nil)
-        XCTAssertTrue(eventually { host.loader == nil })
+        XCTAssertTrue(eventuallyOnRunLoop { host.loader == nil })
         host.removeFromSuperview()
     }
 
@@ -151,9 +145,9 @@ final class GlideLoaderTests: XCTestCase {
         show(host)
         host.streamSnapshot("hello")
         host.streamResized(cols: 80, rows: 24, owner: nil)
-        XCTAssertTrue(eventually { host.loader == nil })
+        XCTAssertTrue(eventuallyOnRunLoop { host.loader == nil })
         host.removeFromSuperview()
-        XCTAssertTrue(eventually { host.isParked })
+        XCTAssertTrue(eventuallyOnRunLoop { host.isParked })
         show(host)
         XCTAssertNil(host.loader, "its last screen is there")
         host.removeFromSuperview()
@@ -167,7 +161,7 @@ final class GlideLoaderTests: XCTestCase {
         pool.add(host, for: TerminalHostPool.Key(server: UUID(), session: "s", block: "b"))
         show(host)
         host.removeFromSuperview()
-        XCTAssertTrue(eventually { host.isParked })
+        XCTAssertTrue(eventuallyOnRunLoop { host.isParked })
         XCTAssertNil(host.loader, "nothing animates off screen")
         show(host)
         XCTAssertNotNil(host.loader)
@@ -183,7 +177,7 @@ final class GlideLoaderTests: XCTestCase {
         host.streamStatus(.connecting)
         pause(0.1)
         XCTAssertNil(host.statusChipText, "not before its own, longer delay")
-        XCTAssertTrue(eventually { host.statusChipText == "Connecting…" })
+        XCTAssertTrue(eventuallyOnRunLoop { host.statusChipText == "Connecting…" })
         let loader = try? XCTUnwrap(host.loader)
         XCTAssertGreaterThan(host.statusChipFrame.minY, loader?.frame.maxY ?? .infinity)
         XCTAssertEqual(host.statusChipFrame.midX, host.bounds.midX, accuracy: 0.5)

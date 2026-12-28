@@ -267,7 +267,7 @@ final class PanesServerTests: XCTestCase {
 
         let tapped = ContinuousClock.now
         let done = Task { await rig.server.newWindow("session:1") }
-        let opened = await eventually(seconds: 2) { rig.fake.count("session.new_window") == 1 }
+        let opened = await within(2) { rig.fake.count("session.new_window") == 1 }
         XCTAssertTrue(opened, "the tab waits for the folder longer than its limit")
         XCTAssertEqual(rig.fake.count("\(Self.terminal).process"), 1, "the folder was asked for")
         _ = await done.value
@@ -375,7 +375,7 @@ final class PanesServerTests: XCTestCase {
 
         let done = Task { await rig.server.balance("session:1", changes) }
         // All three are out before the first answer comes back.
-        let together = await eventually(seconds: 0.3) { rig.fake.count("session.resize_pane") == 3 }
+        let together = await within(0.3) { rig.fake.count("session.resize_pane") == 3 }
         XCTAssertTrue(together)
         await done.value
         _ = await eventually { rig.fake.count("session.view") >= 1 }
@@ -452,7 +452,7 @@ final class PanesServerTests: XCTestCase {
         let move = try XCTUnwrap(TabOrder.before(["window:1", "window:2"], moving: "window:2", gap: 0))
         let start = Date()
         rig.server.dragTab("session:1", "window:2", move)
-        let released = await eventually(seconds: 4) { rig.server.pendingOrder.isEmpty }
+        let released = await within(4) { rig.server.pendingOrder.isEmpty }
         XCTAssertTrue(released)
         // Counted from the return (0.5 s), not from the drop.
         XCTAssertGreaterThan(Date().timeIntervalSince(start), 2.4)
@@ -466,7 +466,7 @@ final class PanesServerTests: XCTestCase {
         await rig.connect()
         let move = try XCTUnwrap(TabOrder.before(["window:1", "window:2"], moving: "window:2", gap: 0))
         rig.server.dragTab("session:1", "window:2", move)
-        let released = await eventually(seconds: 1) { rig.server.pendingOrder.isEmpty }
+        let released = await within(1) { rig.server.pendingOrder.isEmpty }
         XCTAssertTrue(released)
         XCTAssertNil(Notice.shared.message, "a tab that is gone drops the hold silently")
     }
@@ -523,7 +523,7 @@ final class PanesServerTests: XCTestCase {
         rig.server.dragTab("session:1", "window:2", move)
         _ = await eventually { rig.fake.count("session.move_window") == 1 }
         rig.fake.dropAll()
-        let back = await eventually(seconds: 6) { rig.server.control.state == .connected && rig.server.pendingOrder.isEmpty }
+        let back = await eventually { rig.server.control.state == .connected && rig.server.pendingOrder.isEmpty }
         XCTAssertTrue(back)
         XCTAssertEqual(rig.fake.count("session.move_window"), 1, "never sent again")
     }
@@ -604,13 +604,13 @@ final class PanesServerTests: XCTestCase {
         XCTAssertTrue(rig.server.keymap.panes.has(.balance))
         rig.fake.play(revision: nil)
         rig.fake.dropAll()
-        let old = await eventually(seconds: 6) { rig.server.control.state == .connected && rig.server.capabilities.revision == 0 }
+        let old = await eventually { rig.server.control.state == .connected && rig.server.capabilities.revision == 0 }
         XCTAssertTrue(old)
         XCTAssertFalse(PaneCommand.allCases.contains { rig.server.capabilities.paneSupport.has($0) })
         XCTAssertEqual(rig.server.keymap.panes.revision, 0)
         rig.fake.play(revision: 18, serverRevision: 18)
         rig.fake.dropAll()
-        let back = await eventually(seconds: 6) { rig.server.control.state == .connected && rig.server.capabilities.revision == 18 }
+        let back = await eventually { rig.server.control.state == .connected && rig.server.capabilities.revision == 18 }
         XCTAssertTrue(back)
         XCTAssertTrue(rig.server.keymap.panes.has(.balance))
     }
@@ -624,7 +624,7 @@ final class PanesServerTests: XCTestCase {
         _ = await eventually { rig.fake.count("block.close") == 1 }
         rig.fake.dropAll()
         await closing.value
-        _ = await eventually(seconds: 6) { rig.server.control.state == .connected && rig.server.synced }
+        _ = await eventually { rig.server.control.state == .connected && rig.server.synced }
         try? await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(rig.fake.count("block.close"), 1)
     }
@@ -679,14 +679,4 @@ private final class Flag: @unchecked Sendable {
     private var on = false
     func set() { lock.withLock { on = true } }
     var value: Bool { lock.withLock { on } }
-}
-
-@MainActor
-private func eventually(seconds: Double = 5, _ condition: () -> Bool) async -> Bool {
-    let end = Date().addingTimeInterval(seconds)
-    while Date() < end {
-        if condition() { return true }
-        try? await Task.sleep(for: .milliseconds(10))
-    }
-    return condition()
 }

@@ -32,7 +32,7 @@ struct ChangesModelTests {
         /// Waits for the next question and answers it.
         @discardableResult
         func answer(_ action: String, _ result: Result<JSONObject, HelperFailure>?) async throws -> JSONObject {
-            try #require(await Hosted.settle { !self.asked.isEmpty })
+            try #require(await eventually { !self.asked.isEmpty })
             let a = asked.removeFirst()
             #expect(a.action == action)
             a.reply.resume(returning: Reply(value: result))
@@ -74,7 +74,7 @@ struct ChangesModelTests {
         let (m, beacon) = make(review: review)
         m.load()
         try await beacon.list(Self.list(paths))
-        try #require(await Hosted.settle { m.listPhase == .ready })
+        try #require(await eventually { m.listPhase == .ready })
         return (m, beacon)
     }
 
@@ -96,7 +96,7 @@ struct ChangesModelTests {
         #expect(try await beacon.list(Self.list(["a", "b"], total: 3, next: 2)).str("scope") == "uncommitted")
         let more = try await beacon.list(Self.list(["c"], total: 3))
         #expect(more.int("offset") == 2 && more.str("list") == "l")
-        #expect(await Hosted.settle { m.list?.files.map(\.path) == ["a", "b", "c"] })
+        #expect(await eventually { m.list?.files.map(\.path) == ["a", "b", "c"] })
         #expect(m.base == "main" && beacon.asked.isEmpty)
     }
 
@@ -106,21 +106,21 @@ struct ChangesModelTests {
         try await beacon.list(Self.list(["a", "b"], total: 3, next: 2))
         try await beacon.fail(ChangeList.action, "stale")
         try await beacon.list(Self.list(["x"], total: 3, next: 1, id: "l2"))
-        #expect(await Hosted.settle { !beacon.asked.isEmpty })
+        #expect(await eventually { !beacon.asked.isEmpty })
         #expect(m.list?.files.map(\.path) == ["a", "b"])
         try await beacon.list(Self.list(["y", "z"], total: 3, id: "l2"))
-        #expect(await Hosted.settle { m.list?.files.map(\.path) == ["x", "y", "z"] })
+        #expect(await eventually { m.list?.files.map(\.path) == ["x", "y", "z"] })
     }
 
     @Test func aLateAnswerIsDropped() async throws {
         let (m, beacon) = try await loaded(["a", "b"])
         let files = try #require(m.list).files
         m.open(files[0])
-        #expect(await Hosted.settle { beacon.asked.count == 1 })
+        #expect(await eventually { beacon.asked.count == 1 })
         m.open(files[1])
         try await beacon.diff(Self.diff("a"))
         #expect(try await beacon.diff(Self.diff("b", stamp: "2")).str("path") == "b")
-        #expect(await Hosted.settle { m.diff?.path == "b" })
+        #expect(await eventually { m.diff?.path == "b" })
         #expect(m.file?.path == "b")
     }
 
@@ -134,7 +134,7 @@ struct ChangesModelTests {
         #expect(beacon.asked.count == 1, "one question at a time")
         try await beacon.diff(Self.diff("a"))
         #expect(try await beacon.diff(Self.diff("c")).str("path") == "c", "b was passed over")
-        #expect(await Hosted.settle { m.diff?.path == "c" })
+        #expect(await eventually { m.diff?.path == "c" })
         #expect(beacon.count == 3)
     }
 
@@ -144,16 +144,16 @@ struct ChangesModelTests {
         try await beacon.fail(FileDiff.action, "stale")
         try await beacon.list(Self.list(["a"], comparison: "c2"))
         #expect(try await beacon.diff(Self.diff("a")).str("comparison") == "c2")
-        #expect(await Hosted.settle { m.filePhase == .ready })
+        #expect(await eventually { m.filePhase == .ready })
     }
 
     @Test func aFileWithoutChangesSaysSoAndTheListIsReadAgain() async throws {
         let (m, beacon) = try await loaded(["a", "b"])
         m.open(try #require(m.list?.files.first))
         try await beacon.fail(FileDiff.action, "gone")
-        #expect(await Hosted.settle { m.filePhase == .failed(.computer(.gone)) })
+        #expect(await eventually { m.filePhase == .failed(.computer(.gone)) })
         try await beacon.list(Self.list(["b"]))
-        #expect(await Hosted.settle { m.list?.files.map(\.path) == ["b"] })
+        #expect(await eventually { m.list?.files.map(\.path) == ["b"] })
     }
 
     @Test func aLostConnectionEndsTheWaitAndKeepsWhatWasRead() async throws {
@@ -161,21 +161,21 @@ struct ChangesModelTests {
         let files = try #require(m.list).files
         m.open(files[0])
         try await beacon.diff(Self.diff("a"))
-        #expect(await Hosted.settle { m.filePhase == .ready })
+        #expect(await eventually { m.filePhase == .ready })
         m.open(files[0])
         try await beacon.answer(FileDiff.action, nil)
-        #expect(await Hosted.settle { m.filePhase == .failed(.lost) })
+        #expect(await eventually { m.filePhase == .failed(.lost) })
         #expect(m.diff?.path == "a" && m.list?.files.count == 2)
         m.reconnected()
         try await beacon.diff(Self.diff("a", stamp: "2"))
-        #expect(await Hosted.settle { m.filePhase == .ready && m.diff?.stamp == "2" })
+        #expect(await eventually { m.filePhase == .ready && m.diff?.stamp == "2" })
     }
 
     @Test func aQuestionNobodyAnswersEnds() async throws {
         let (m, beacon) = make()
         m.channel.limit = .milliseconds(50)
         m.load()
-        #expect(await Hosted.settle { m.listPhase == .failed(.lost) })
+        #expect(await eventually { m.listPhase == .failed(.lost) })
         beacon.asked.removeFirst().reply.resume(returning: Reply(value: .success(Self.list(["late"]))))
         try await Task.sleep(for: .milliseconds(30))
         #expect(m.list == nil)
@@ -186,10 +186,10 @@ struct ChangesModelTests {
         m.load()
         try await beacon.fail(ChangeList.action, "busy")
         try await beacon.list(Self.list(["a"]))
-        #expect(await Hosted.settle { m.listPhase == .ready })
+        #expect(await eventually { m.listPhase == .ready })
         m.load()
         for _ in 0..<ChangesChannel.tries { try await beacon.fail(ChangeList.action, "busy") }
-        #expect(await Hosted.settle { m.listPhase == .failed(.computer(.busy)) })
+        #expect(await eventually { m.listPhase == .failed(.computer(.busy)) })
         #expect(m.list?.files.count == 1)
     }
 
@@ -197,7 +197,7 @@ struct ChangesModelTests {
         let (m, beacon) = try await loaded(["caf\u{e9}"])
         m.open(try #require(m.list?.files.first))
         try await beacon.diff(Self.diff("cafe\u{301}"))
-        #expect(await Hosted.settle { m.filePhase == .failed(.unreadable) })
+        #expect(await eventually { m.filePhase == .failed(.unreadable) })
         #expect(m.diff == nil)
     }
 
@@ -207,7 +207,7 @@ struct ChangesModelTests {
         var o = Self.list(["a", "b", "c"])
         o["files"] = [["path": "a", "kind": "modified"], ["path": "b", "kind": "repository"], ["path": "c", "kind": "new"]] as [JSONObject]
         try await beacon.list(o)
-        try #require(await Hosted.settle { m.listPhase == .ready })
+        try #require(await eventually { m.listPhase == .ready })
         m.open(try #require(m.list?.files.first))
         #expect(m.neighbor(1)?.path == "c" && m.neighbor(-1) == nil)
         beacon.asked.first?.reply.resume(returning: Reply(value: nil))
@@ -218,7 +218,7 @@ struct ChangesModelTests {
     private func open(_ m: ChangesModel, _ beacon: Beacon, _ path: String, _ lines: [String] = [" a", "+b", " c"], stamp: String = "1") async throws {
         m.open(try #require(m.list?.files.first { $0.path == path }))
         try await beacon.diff(Self.diff(path, lines, stamp: stamp))
-        try #require(await Hosted.settle { m.filePhase == .ready })
+        try #require(await eventually { m.filePhase == .ready })
     }
 
     private func comment(_ m: ChangesModel, _ rows: ClosedRange<Int>, _ text: String) {
@@ -267,12 +267,12 @@ struct ChangesModelTests {
         comment(m, 2...2, "Rename it.")
         m.handOver()
         try await beacon.diff(Self.diff("a", [" a", "+other", " c"], stamp: "2"))
-        #expect(await Hosted.settle { m.showsChanged })
+        #expect(await eventually { m.showsChanged })
         #expect(added.isEmpty && m.comments.first?.comment.state == .changed(now: "2"))
         m.review.keep(try #require(m.comments.first).id)
         m.handOver()
         try await beacon.diff(Self.diff("a", [" a", "+other", " c"], stamp: "2"))
-        #expect(await Hosted.settle { added.count == 1 })
+        #expect(await eventually { added.count == 1 })
         #expect(added.first == "Comments on the changes in /w/app:\n\n1. a:2 (+), changed since\n> b\nRename it.")
         #expect(m.comments.isEmpty)
     }
@@ -289,7 +289,7 @@ struct ChangesModelTests {
         comment(m, 2...2, "Why?")
         m.handOver()
         try await beacon.answer(FileDiff.action, nil)
-        #expect(await Hosted.settle { !said.isEmpty })
+        #expect(await eventually { !said.isEmpty })
         #expect(m.comments.count == 1 && !m.isHanding)
     }
 
@@ -305,14 +305,14 @@ struct ChangesModelTests {
         comment(m, 2...2, "Why?")
         // It is replaced while the files are read again.
         m.handOver()
-        #expect(await Hosted.settle { !beacon.asked.isEmpty })
+        #expect(await eventually { !beacon.asked.isEmpty })
         beacon.agent = FrontProgram(pid: 8, name: "claude")
         try await beacon.diff(Self.diff("a"))
-        #expect(await Hosted.settle { !m.isHanding })
+        #expect(await eventually { !m.isHanding })
         #expect(added == 0 && m.comments.count == 1 && !m.reachesAgent)
         m.handOver()
         try await beacon.diff(Self.diff("a"))
-        #expect(await Hosted.settle { copied.count == 1 })
+        #expect(await eventually { copied.count == 1 })
         #expect(added == 0 && m.comments.count == 1, "a copy takes nothing away")
     }
 
@@ -329,7 +329,7 @@ struct ChangesModelTests {
         other["root"] = "/w/other"
         try await beacon.list(other)
         try await beacon.list(other)
-        #expect(await Hosted.settle { m.list?.root == "/w/other" })
+        #expect(await eventually { m.list?.root == "/w/other" })
         #expect(m.comments.isEmpty, "they stay with their repository")
         #expect(m.diff == nil && m.filePhase == .failed(.moved) && m.neighbor(1) == nil)
         comment(m, 2...2, "For whom?")
@@ -357,7 +357,7 @@ struct ChangesModelTests {
         #expect(!m.reachesAgent && ChangesCopy.onlyCopied(m.comments, now: agent) != nil && ChangesCopy.onlyCopied(m.comments, now: nil) == nil)
         m.handOver()
         try await beacon.diff(Self.diff("a"))
-        #expect(await Hosted.settle { copied == 1 })
+        #expect(await eventually { copied == 1 })
         // The next one is for whoever is there when it starts, not when it is saved.
         m.review.remove(Set(m.comments.map(\.id)))
         m.select(2...2)
@@ -397,18 +397,18 @@ struct ChangesModelTests {
         try await open(m, beacon, "a")
         m.cancelComment()
         m.handOver()
-        try #require(await Hosted.settle { !beacon.asked.isEmpty })
+        try #require(await eventually { !beacon.asked.isEmpty })
         m.edit(id)
         m.write("Third.")
         try await beacon.diff(Self.diff("a"))
-        #expect(await Hosted.settle { said.count == 2 && !m.isHanding })
+        #expect(await eventually { said.count == 2 && !m.isHanding })
         #expect(added.isEmpty && m.unfinished?.entry.comment.text == "Third.")
         m.finishComment()
         // Opened and not changed: that is no reason to wait.
         m.edit(id)
         m.handOver()
         try await beacon.diff(Self.diff("a"))
-        #expect(await Hosted.settle { added.count == 1 })
+        #expect(await eventually { added.count == 1 })
         #expect(added.first?.hasSuffix("Third.") == true && m.comments.isEmpty && m.unfinished == nil)
         m.finishComment()
         #expect(m.comments.isEmpty)
@@ -433,10 +433,10 @@ struct ChangesModelTests {
         m.closeFile()
         m.load()
         try await beacon.list(Self.list([]))
-        #expect(await Hosted.settle { m.list?.total == 0 })
+        #expect(await eventually { m.list?.total == 0 })
         m.handOver()
         try await beacon.fail(FileDiff.action, "gone")
-        #expect(await Hosted.settle { m.showsChanged })
+        #expect(await eventually { m.showsChanged })
         #expect(m.comments.map(\.comment.text) == ["Second."] && m.comments.first?.comment.isSent == false)
         try await beacon.list(Self.list([]))
     }
@@ -447,7 +447,7 @@ struct ChangesModelTests {
         comment(m, 2...2, "Why?")
         m.handOver()
         try await beacon.fail(FileDiff.action, "gone")
-        #expect(await Hosted.settle { m.showsChanged })
+        #expect(await eventually { m.showsChanged })
         #expect(m.diff == nil && m.filePhase == .failed(.computer(.gone)))
         #expect(m.comments.first?.comment.state == .changed(now: nil))
         try await beacon.list(Self.list([]))
@@ -459,12 +459,12 @@ struct ChangesModelTests {
         try await open(m, beacon, "a")
         comment(m, 2...2, "Why?")
         m.open(try #require(m.neighbor(1)))
-        try #require(await Hosted.settle { beacon.asked.count == 1 })
+        try #require(await eventually { beacon.asked.count == 1 })
         m.handOver()
         try await beacon.diff(Self.diff("b"))
         try await beacon.diff(Self.diff("a"))
         try await beacon.diff(Self.diff("b", stamp: "2"))
-        #expect(await Hosted.settle { m.filePhase == .ready && m.diff?.path == "b" })
+        #expect(await eventually { m.filePhase == .ready && m.diff?.path == "b" })
     }
 
     // MARK: The computer's turns
@@ -474,13 +474,13 @@ struct ChangesModelTests {
         let (m, beacon) = make()
         m.channel.grace = .milliseconds(20)
         m.load()
-        try #require(await Hosted.settle { beacon.asked.count == 1 })
+        try #require(await eventually { beacon.asked.count == 1 })
         let never = beacon.asked.removeFirst()
         m.stop()
         let next = ChangesModel(computer: "studio", channel: m.channel, review: m.review, pane: { ("s", "b") }, facts: m.facts)
         next.load()
         try await beacon.list(Self.list(["a"]))
-        #expect(await Hosted.settle { next.listPhase == .ready })
+        #expect(await eventually { next.listPhase == .ready })
         never.reply.resume(returning: Reply(value: .success(Self.list(["late"]))))
         try await Task.sleep(for: .milliseconds(20))
         #expect(m.list == nil && next.list?.files.map(\.path) == ["a"])
@@ -490,7 +490,7 @@ struct ChangesModelTests {
     @Test func aClosedSheetLeavesTheLine() async throws {
         let (m, beacon) = make()
         m.load()
-        try #require(await Hosted.settle { beacon.asked.count == 1 })
+        try #require(await eventually { beacon.asked.count == 1 })
         let waits = Task { await m.channel.ask(ChangeList.action, [:]) == nil }
         try await Task.sleep(for: .milliseconds(20))
         waits.cancel()
@@ -512,7 +512,7 @@ struct ChangesModelTests {
         for m in [first] + others {
             #expect(beacon.asked.count <= 1, "one question at a time")
             try await beacon.list(Self.list(["a"]))
-            #expect(await Hosted.settle { m.listPhase == .ready })
+            #expect(await eventually { m.listPhase == .ready })
         }
     }
 

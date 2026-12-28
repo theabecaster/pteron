@@ -321,11 +321,7 @@ struct ComposeTests {
     }
 
     private func ready(_ host: TerminalHost) async -> Bool {
-        for _ in 0..<1000 {
-            if host.keyBar.compose.capsule?.ready == true { return true }
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-        return false
+        await eventually { host.keyBar.compose.capsule?.ready == true }
     }
 
     /// An upload's end sends nothing; Send then writes the paths under the text, and the files
@@ -624,7 +620,7 @@ struct ComposeTests {
         #expect(row?.title == "Recent Messages…")
         host.showRecentMessages()
         let screen = try #require(root.presentedViewController as? RecentMessagesScreen)
-        _ = await Poll.until { screen.viewIfLoaded?.window != nil && !screen.isBeingPresented ? true : nil }
+        #expect(await eventually { screen.viewIfLoaded?.window != nil && !screen.isBeingPresented })
         let list = screen.rootView
         switch meanwhile {
         case .nothing, .notPicked: break
@@ -636,7 +632,7 @@ struct ComposeTests {
         }
         if meanwhile == .notPicked { list.done() } else { list.pick(try #require(list.messages.log.recent.first).text) }
         #expect(text("s1", "b1") == "half a thought", "not while the list is up")
-        #expect(await Poll.until(timeout: 5) { root.presentedViewController == nil && screen.onGone == nil ? true : nil } == true)
+        #expect(await eventually { root.presentedViewController == nil && screen.onGone == nil })
 
         let added = "half a thought\n\n  one\ntwo"
         switch meanwhile {

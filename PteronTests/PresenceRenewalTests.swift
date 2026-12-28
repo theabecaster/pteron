@@ -112,7 +112,7 @@ struct PresenceRenewalTests {
         let s = make(servers)
         s.push.start()
         s.push.becameActive()
-        await s.world.eventually { servers.allSatisfy { !s.helpers[$0].presence.isEmpty } }
+        await eventually { servers.allSatisfy { !s.helpers[$0].presence.isEmpty } }
         await s.world.quiet()
         return s
     }
@@ -148,7 +148,7 @@ struct PresenceRenewalTests {
         await s.minute()
         let before = s.helpers[server].presence.count
         s.push.enteredBackground()
-        await s.world.eventually { s.helpers[server].presence.count == before + 1 }
+        await eventually { s.helpers[server].presence.count == before + 1 }
         #expect(s.helpers[server].presence.last == false)
         // Minutes pass in the background, and a wait that was held ends: nothing more is said.
         for _ in 0..<4 { await s.minute() }
@@ -161,10 +161,10 @@ struct PresenceRenewalTests {
     @Test func comingBackStartsTheRepeatsAgainFromTheReturn() async {
         let s = await inFront([server])
         s.push.enteredBackground()
-        await s.world.eventually { s.helpers[server].presence.last == false }
+        await eventually { s.helpers[server].presence.last == false }
         s.world.clock.now = s.world.clock.now.addingTimeInterval(1000)
         s.push.becameActive()
-        await s.world.eventually { s.helpers[server].presence.last == true }
+        await eventually { s.helpers[server].presence.last == true }
         await s.world.quiet()
         let before = s.helpers[server].presence.count
         await s.minute()
@@ -191,7 +191,7 @@ struct PresenceRenewalTests {
     @Test func noClaimGoesOutBeforeTheAppIsActive() async {
         let s = make([server])
         s.push.start()
-        await s.world.eventually { s.helpers[server].secret != nil }
+        await eventually { s.helpers[server].secret != nil }
         for _ in 0..<3 { await s.minute() }
         #expect(s.helpers[server].presence.isEmpty)
         #expect(s.ticks.sleeps.isEmpty)
@@ -203,7 +203,7 @@ struct PresenceRenewalTests {
         let s = make([server])
         s.push.becameActive()
         s.push.start()
-        await s.world.eventually { !s.helpers[server].presence.isEmpty }
+        await eventually { !s.helpers[server].presence.isEmpty }
         await s.world.quiet()
         let before = s.helpers[server].presence.count
         await s.minute()
@@ -216,7 +216,7 @@ struct PresenceRenewalTests {
         s.helpers[other].installed = false
         s.push.start()
         s.push.becameActive()
-        await s.world.eventually { !s.helpers[server].presence.isEmpty }
+        await eventually { !s.helpers[server].presence.isEmpty }
         await s.world.quiet()
         await s.minute()
         #expect(s.helpers[server].presence.count >= 2)

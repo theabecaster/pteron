@@ -31,19 +31,10 @@ enum Hosted {
         return window
     }
 
-    /// Lets the window lay out until `done`, for up to 3 s. True when it was done.
-    static func settle(_ done: () -> Bool) async -> Bool {
-        let giveUp = ContinuousClock.now + .seconds(10)
-        for _ in 0..<30 where ContinuousClock.now < giveUp {
-            if done() { return true }
-            try? await Task.sleep(nanoseconds: 100_000_000)
-        }
-        return done()
-    }
-
+    /// What `find` finds once it is there.
     static func eventually<T>(_ find: () -> T?, sourceLocation: SourceLocation = #_sourceLocation) async throws -> T {
         var found: T?
-        _ = await settle { found = find(); return found != nil }
+        await PteronTests.eventually { found = find(); return found != nil }
         return try #require(found, sourceLocation: sourceLocation)
     }
 

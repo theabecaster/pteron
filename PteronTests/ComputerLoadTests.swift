@@ -40,7 +40,7 @@ struct ComputerLoadTests {
         let m = AppModel(prefs: prefs, connect: true)
         m.sceneVisible()
         let s = try #require(m.server(SampleComputer.id))
-        try #require(await Poll.until { s.agentStatesKnown ? true : nil } != nil)
+        try #require(await eventually { s.agentStatesKnown })
         let line = try #require(ComputerLoad.line(s, busy: m.push.readings.busy(s.id)))
         #expect(line.contains("working") && !line.contains("Busy"))
         await m.push.readings.read(s.id)
