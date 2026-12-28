@@ -480,8 +480,8 @@ writer.
     the network, the return, the breaker letting a host go). Only a tap goes past it.
   - *Kinds of failure:* silent (a timeout, no route, a lost connection), answered (a refused
     port, a 5xx, an ordinary close: the normal schedule), final (not allowed, a 4xx, no common
-    API revision, and of SSH's own a sign-in that was refused or cut, a host key that isn't
-    trusted and no common algorithm: retries stop and only the user asks again). A TLS failure is tried again on
+    API revision, and of SSH's own a refused sign-in, three in a row that got no
+    answer, a host key that isn't trusted and no common algorithm: retries stop and only the user asks again). A TLS failure is tried again on
     the normal schedule, and is final only at the third in a row while another host is
     connected: a tunnel that is half up fails TLS too. For the breaker it is an answer (bytes
     came back from the host), never a silence.
@@ -911,13 +911,20 @@ command runs on the computer.
   `SSHMemory`: from then on no link dials it until the person trusts it anew. The library asks
   again at every later key exchange, so the answer never waits for anyone; a key that changes
   there ends every socket of the connection with that reason (`SSHLink.failure`).
-- **One credential, once.** Another offer of a key or a password that was refused could lock the
-  account, and a computer that hangs up at the sign-in may be saying no. Both are final and kept
-  in `SSHMemory`, which outlives the process because iOS ends the app while it is away: no retry,
-  change of network, move to the computer or launch offers it again. `RexControl` asks the
-  transport before each attempt (`RexTransport.standstill`), and then nothing is dialled and
-  nothing counts as an attempt; a link asks again before it dials. Try Again
+- **A refused key is offered once.** Another offer could lock the account. The no is final and
+  kept in `SSHMemory`, which outlives the process because iOS ends the app while it is away: no
+  retry, change of network, move to the computer or launch offers the key again. `RexControl` asks
+  the transport before each attempt (`RexTransport.standstill`), and then nothing is dialled and
+  nothing counts as an attempt; a link asks again before it dials and before it offers. Try Again
   (`RexControl.tryAgain`) is good for one more offer, and not for a changed host key.
+- **A sign-in that got no answer is no refusal:** it is a lost connection, on the normal schedule.
+  But a computer that hangs up every time may be saying no, so the third in a row, counted across
+  launches, stops it as a refusal does. A success starts the count over.
+- **One sign-in at a time per account.** A link that has reached the computer waits for its turn in
+  `SSHMemory` until the answer to the one before it is known, so two connections never both offer
+  a key that is refused, and a success never hides a newer no.
+- **A password** is good for one link, which offers it once. `SSHTransport`, which `RexControl`
+  makes new links from, takes only the phone's key.
 - **Failures.** The network's are the `URLError`s URLSession would give, with the POSIX code
   beneath, so the reconnect rules and the log sort them as before. SSH's own are `SSHFailure`, with
   fixed numbers. SSH says the same of a socket that isn't there and of forwarding that isn't

@@ -11,7 +11,7 @@ import XCTest
 final class SSHDaemonTests: XCTestCase {
     private var dir = ""
     private var port = 0
-    private let memory = MemoryStore()
+    private let memory = SSHMemory(store: nil)
     private let key = P256.Signing.PrivateKey()
     private var relays: [any Channel] = []
     private var data: FakeDataServer!
@@ -27,7 +27,7 @@ final class SSHDaemonTests: XCTestCase {
         memory.trust(try hostKey(), port: port)
         rex = try FakeRexServer()
         data = try FakeDataServer()
-        let address = await rex.start(), dataPort = await data.start()
+        let address = try await rex.start(), dataPort = await data.start()
         try await listen("rex.sock", to: try XCTUnwrap(URL(string: address)?.port))
         try await listen("data.sock", to: dataPort)
     }
@@ -71,7 +71,7 @@ final class SSHDaemonTests: XCTestCase {
 
     func testRexIsReachedAndReachedAgain() async throws {
         rex.reply("session.list", ["note": "one"])
-        let transport = SSHTransport(place: place("rex.sock"), credential: .key(SSHKey(key)), memory: memory)
+        let transport = SSHTransport(place: place("rex.sock"), key: SSHKey(key), memory: memory)
         let control = RexControl(address: "ssh://test", client: ClientInfo(name: "test", version: "0", label: "test"), transport: transport)
         try await control.connect()
         let answer = try await control.call("session.list")

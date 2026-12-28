@@ -6,7 +6,7 @@ import XCTest
 /// What a link sends, to whom, and what it says when it doesn't come about.
 final class SSHLinkTests: XCTestCase {
     /// Opens the link; the error it ended with, or nil once it is signed in.
-    private nonisolated static func outcome(_ link: SSHLink) async -> (any Error)? {
+    nonisolated static func outcome(_ link: SSHLink) async -> (any Error)? {
         defer { link.close() }
         return await failure {
             try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in
@@ -39,7 +39,7 @@ final class SSHLinkTests: XCTestCase {
         defer { server.stop() }
         let port = try await server.start()
         server.answer(with: .script { _ in nil })
-        let memory = MemoryStore()
+        let memory = SSHMemory(store: nil)
         memory.trust(server.shownKey, port: port)
         let place = SSHPlace(host: "127.0.0.1", port: port, user: TestSSHServer.user, socketPath: TestSSHServer.path)
         let error = await Self.outcome(SSHLink(place: place, credential: .password("correct horse"), memory: memory))
@@ -50,7 +50,7 @@ final class SSHLinkTests: XCTestCase {
     func testAnUnknownComputerIsAskedForNothing() async throws {
         let rig = try await Rig()
         defer { rig.server.stop() }
-        let link = SSHLink(place: rig.place(), credential: .password("secret"), memory: MemoryStore())
+        let link = SSHLink(place: rig.place(), credential: .password("secret"), memory: SSHMemory(store: nil))
         let error = await Self.outcome(link)
         XCTAssertEqual(error as? SSHFailure, .hostKeyUnknown(rig.server.shownKey))
         XCTAssertEqual(rig.server.accepted, 1)
@@ -82,21 +82,83 @@ final class SSHLinkTests: XCTestCase {
     func testARefusedCredentialIsOfferedOnce() async throws {
         let rig = try await Rig()
         defer { rig.server.stop() }
-        for credential in [SSHCredential.password("wrong"), .key(SSHKey(P384.Signing.PrivateKey()))] {
-            let before = rig.server.offers.count
-            rig.memory.setSignInStop(nil, host: "127.0.0.1", port: rig.port, user: TestSSHServer.user)
+        for (n, credential) in [SSHCredential.password("wrong"), .key(SSHKey(P384.Signing.PrivateKey()))].enumerated() {
             let error = await Self.outcome(rig.link(credential))
             XCTAssertEqual(error as? SSHFailure, .signInRefused)
-            XCTAssertEqual(rig.server.offers.count, before + 1)
+            XCTAssertEqual(rig.server.offers.count, n + 1)
         }
     }
 
-    /// `MaxAuthTries 1`: the server hangs up instead of saying no.
-    func testAServerThatHangsUpAtTheCredentialIsNoLostConnection() async throws {
+    /// `MaxAuthTries 1`: the server hangs up instead of saying no. The password isn't kept or
+    /// counted, since nothing offers it again.
+    func testAServerThatHangsUpAtThePasswordIsNoLostConnection() async throws {
         let rig = try await Rig(cutsAtRefusal: true)
         defer { rig.server.stop() }
+        let before = rig.store.kept
         let error = await Self.outcome(rig.link(.password("wrong")))
         XCTAssertEqual(error as? SSHFailure, .signInCut)
+        XCTAssertEqual(rig.store.kept, before)
+    }
+
+    /// Two connections to one account at once: the second offers nothing before the first has its
+    /// answer, and nothing at all when that is a no.
+    func testOneSignInAtATimeAndARefusalEndsTheOthers() async throws {
+        let rig = try await Rig()
+        defer { rig.server.stop() }
+        rig.server.mood = .waits
+        let first = rig.link(.key(SSHKey(P384.Signing.PrivateKey())))
+        async let refused = Self.outcome(first)
+        await until { rig.server.offers.count == 1 }
+        async let second = Self.outcome(rig.link())
+        await until { rig.server.accepted == 2 }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(rig.server.offers.count, 1, "the second waits for the first one's answer")
+        rig.server.answerWaiting()
+        let (a, b) = await (refused, second)
+        XCTAssertEqual(a as? SSHFailure, .signInRefused)
+        XCTAssertEqual(b as? SSHFailure, .signInRefused)
+        XCTAssertEqual(rig.server.offers.count, 1)
+    }
+
+    /// A link that ends while it has the turn, or while it waits for it, holds up nobody.
+    func testALinkThatEndsGivesItsTurnAway() async throws {
+        let rig = try await Rig()
+        defer { rig.server.stop() }
+        rig.server.answer(with: .script { _ in nil })
+        rig.server.mood = .waits
+        let first = rig.link(), waiting = rig.link()
+        async let a = Self.outcome(first)
+        await until { rig.server.offers.count == 1 }
+        async let b = Self.outcome(waiting)
+        await until { rig.server.accepted == 2 }
+        async let c = Self.outcome(rig.link())
+        await until { rig.server.accepted == 3 }
+        try await Task.sleep(for: .milliseconds(100))
+        rig.server.mood = .judges
+        waiting.close()
+        first.close()
+        let ends = await (a, b, c)
+        XCTAssertEqual((ends.0 as? URLError)?.code, .cancelled)
+        XCTAssertEqual((ends.1 as? URLError)?.code, .cancelled)
+        XCTAssertNil(ends.2)
+        XCTAssertEqual(rig.server.offers.count, 2)
+    }
+
+    /// Before the phone's first unlock nothing can be read of what it knows: nothing is dialled,
+    /// nothing is taken for an unknown computer, and later all is as it was.
+    func testWithoutItsMemoryNothingIsDialled() async throws {
+        let rig = try await Rig()
+        defer { rig.server.stop() }
+        rig.server.answer(with: .script { _ in nil })
+        rig.store.lock(true)
+        let memory = rig.launchedAgain(), kept = rig.store.kept
+        let error = await Self.outcome(SSHLink(place: rig.place(), credential: .key(SSHKey(rig.key)), memory: memory))
+        XCTAssertEqual(error as? SSHFailure, .protocolBroken("memory"))
+        XCTAssertEqual(rig.server.accepted, 0)
+        rig.store.lock(false)
+        XCTAssertEqual(rig.store.kept, kept)
+        let later = await Self.outcome(SSHLink(place: rig.place(), credential: .key(SSHKey(rig.key)), memory: memory))
+        XCTAssertNil(later)
     }
 
     func testNoSocketAtThePathIsSaidAsThat() async throws {
@@ -118,7 +180,7 @@ final class SSHLinkTests: XCTestCase {
 
     func testANameThatDoesNotResolveIsWhatURLSessionCallsIt() async throws {
         let place = SSHPlace(host: "no-such-host.invalid", user: "u", socketPath: "/s")
-        let error = try unwrapped(await Self.outcome(SSHLink(place: place, credential: .password("x"), memory: MemoryStore())))
+        let error = try unwrapped(await Self.outcome(SSHLink(place: place, credential: .password("x"), memory: SSHMemory(store: nil))))
         XCTAssertEqual(error.code, NSURLErrorCannotFindHost)
     }
 

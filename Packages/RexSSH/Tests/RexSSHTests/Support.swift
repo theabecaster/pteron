@@ -4,34 +4,37 @@ import Foundation
 @testable import RexSSH
 import XCTest
 
-/// What the phone remembers, in memory.
-final class MemoryStore: SSHMemory, @unchecked Sendable {
+/// The Keychain, in memory.
+final class MemoryStore: SSHStore, @unchecked Sendable {
     // `@unchecked`: the `var`s are read and written under `lock`.
     private let lock = NSLock()
-    private var pins: [String: HostPin] = [:]
+    private var data: Data?
+    private var locked = false
+    struct Locked: Error {}
 
-    func trust(_ key: HostKey, port: Int) { lock.withLock { pins["127.0.0.1:\(port)"] = .trusted(key) } }
-    func pin(host: String, port: Int) -> HostPin { lock.withLock { pins["\(host):\(port)"] ?? .none } }
-    private var stops: [String: SignInStop] = [:]
+    var kept: Data? { lock.withLock { data } }
+    func lock(_ on: Bool) { lock.withLock { locked = on } }
+    func read() throws -> Data? { try lock.withLock { if locked { throw Locked() }; return data } }
+    func write(_ d: Data) throws { try lock.withLock { if locked { throw Locked() }; data = d } }
+}
 
-    func signInStop(host: String, port: Int, user: String) -> SignInStop? { lock.withLock { stops["\(user)@\(host):\(port)"] } }
-    func setSignInStop(_ stop: SignInStop?, host: String, port: Int, user: String) {
-        lock.withLock { stops["\(user)@\(host):\(port)"] = stop }
-    }
-
-    func keyChanged(host: String, port: Int, to key: HostKey) { lock.withLock { pins["\(host):\(port)"] = .changed(key) } }
+extension SSHMemory {
+    /// Trusts `key` at a port of this Mac.
+    func trust(_ key: HostKey, port: Int) { try! trust(key, host: "127.0.0.1", port: port) }
 }
 
 /// An SSH server, a phone's key it takes, and the trust in its host key.
 struct Rig {
     let key = P256.Signing.PrivateKey()
-    let memory = MemoryStore()
+    let store = MemoryStore()
+    let memory: SSHMemory
     let server: TestSSHServer
     let port: Int
 
     init(rekeyEvery: Int = 0, cutsAtRefusal: Bool = false) async throws {
         server = TestSSHServer(secret: SSHKey(key).publicLine, rekeyEvery: rekeyEvery, cutsAtRefusal: cutsAtRefusal)
         port = try await server.start()
+        memory = SSHMemory(store: store)
         memory.trust(server.shownKey, port: port)
     }
 
@@ -39,8 +42,11 @@ struct Rig {
         SSHPlace(host: "127.0.0.1", port: port ?? self.port, user: TestSSHServer.user, socketPath: TestSSHServer.path)
     }
 
-    @MainActor func transport(_ credential: SSHCredential? = nil, port: Int? = nil) -> SSHTransport {
-        SSHTransport(place: place(port: port), credential: credential ?? .key(SSHKey(key)), memory: memory)
+    /// What the next launch of the app remembers.
+    func launchedAgain() -> SSHMemory { SSHMemory(store: store) }
+
+    @MainActor func transport(_ key: SSHKey? = nil, port: Int? = nil, memory: SSHMemory? = nil) -> SSHTransport {
+        SSHTransport(place: place(port: port), key: key ?? SSHKey(self.key), memory: memory ?? self.memory)
     }
 
     func link(_ credential: SSHCredential? = nil, port: Int? = nil) -> SSHLink {

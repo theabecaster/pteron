@@ -50,7 +50,7 @@ struct ConnectionProblem: Equatable, Sendable {
         /// SSH: the computer said no to this iPhone's key or the password. Offered again only when
         /// the person asks.
         case signInRefused
-        /// SSH: the computer hung up during the sign-in. It may be a no as well.
+        /// SSH: the computer hung up at each sign-in. It may be a no as well.
         case signInCut
         /// SSH: nobody trusted the computer's host key yet.
         case identityUnknown

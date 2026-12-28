@@ -40,6 +40,7 @@ final class TestSSHServer: @unchecked Sendable {
     private var listener: (any Channel)?
     private var connections: [any Channel] = []
     private var _accepted = 0
+    private var _open = 0
     private var _offers: [Offer] = []
     private var _sockets: [String: Socket] = [:]
     private var _opened: [String] = []
@@ -50,8 +51,23 @@ final class TestSSHServer: @unchecked Sendable {
     private var _rekeys = 0
     /// The connection ends at the first wrong credential, as with `MaxAuthTries 1`.
     private let cutsAtRefusal: Bool
+    /// What the server does at every offer, instead of judging it.
+    enum Mood { case judges, hangsUp, waits }
+    private var _mood = Mood.judges
+    private var _waiting: [@Sendable () -> Void] = []
+    var mood: Mood { get { lock.withLock { _mood } } set { lock.withLock { _mood = newValue } } }
+    /// Judges what waits.
+    func answerWaiting() {
+        let all = lock.withLock {
+            defer { _waiting = [] }
+            return _waiting
+        }
+        for w in all { w() }
+    }
 
     var accepted: Int { lock.withLock { _accepted } }
+    /// The connections that are up now.
+    var open: Int { lock.withLock { _open } }
     var offers: [Offer] { lock.withLock { _offers } }
     var opened: [String] { lock.withLock { _opened } }
     var rekeys: Int { lock.withLock { _rekeys } }
@@ -75,7 +91,8 @@ final class TestSSHServer: @unchecked Sendable {
             .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
             .childChannelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
-                    self.lock.withLock { self.connections.append(channel); self._accepted += 1 }
+                    self.lock.withLock { self.connections.append(channel); self._accepted += 1; self._open += 1 }
+                    channel.closeFuture.whenComplete { _ in self.lock.withLock { self._open -= 1 } }
                     let config = SSHServerConfiguration(hostKeys: [self.hostKey], userAuthDelegate: Judge(server: self, channel: channel))
                     try channel.pipeline.syncOperations.addHandlers([
                         NIOSSHHandler(role: .server(config), allocator: channel.allocator) { child, type in
@@ -176,6 +193,11 @@ final class TestSSHServer: @unchecked Sendable {
             }
             server.lock.withLock { server._offers.append(Offer(user: request.username, secret: secret)) }
             let good = request.username == TestSSHServer.user && secret == server.secret
+            switch server.mood {
+            case .hangsUp: return channel.close(promise: nil)
+            case .waits: return server.lock.withLock { server._waiting.append { responsePromise.succeed(good ? .success : .failure) } }
+            case .judges: break
+            }
             if !good, server.cutsAtRefusal { return channel.close(promise: nil) }
             responsePromise.succeed(good ? .success : .failure)
         }

@@ -8,23 +8,28 @@ import RexKit
 ///
 /// A sign-in that was refused or a host key that changed ends the attempt with an `SSHFailure`, and
 /// is remembered: from then on nothing is dialled (`standstill`) until the person does something.
-/// Try Again (`personAsks`) is good for one more offer; a changed key has to be trusted anew.
+/// Try Again (`personAsks`) is good for one more offer; a changed key has to be trusted anew. An
+/// offer that got no answer is tried again as any lost connection, up to three in a row.
+///
+/// It signs in with the phone's key only. A password is good for one link (`SSHLink`), so no retry
+/// can ever offer one.
 @MainActor
 public final class SSHTransport: RexTransport {
     private let place: SSHPlace
-    private let credential: SSHCredential
+    private let key: SSHKey
+    private let permit = Permit()
     private let gate: SignInGate
     private let current = CurrentLink()
 
     /// `memory`: the app's one store of what it knows of computers over SSH.
-    public init(place: SSHPlace, credential: SSHCredential, memory: any SSHMemory) {
+    public init(place: SSHPlace, key: SSHKey, memory: SSHMemory) {
         self.place = place
-        self.credential = credential
-        gate = SignInGate(place: place, memory: memory)
+        self.key = key
+        gate = SignInGate(place: place, memory: memory, permit: permit)
     }
 
     public var standstill: (any Error)? { gate.standstill() }
-    public func personAsks() { gate.stop(nil) }
+    public func personAsks() { permit.give() }
 
     public var heard: UInt64 { current.heard }
 
@@ -38,7 +43,7 @@ public final class SSHTransport: RexTransport {
     }
 
     public func controlSocket() -> any ControlSocket {
-        let link = SSHLink(place: place, credential: credential, memory: gate.memory)
+        let link = SSHLink(place: place, credential: .key(key), memory: gate.memory, permit: permit)
         current.replace(with: link)
         return SSHWebSocket(link: link, path: "api/control", subprotocol: "rex.control.v1", ownsLink: true)
     }

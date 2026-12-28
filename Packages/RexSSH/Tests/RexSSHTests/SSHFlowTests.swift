@@ -56,7 +56,7 @@ final class SSHFlowTests: XCTestCase {
             let error = await failure { while true { _ = try await s.receive() } }
             XCTAssertEqual(error as? SSHFailure, .hostKeyChanged(rig.server.shownKey))
         }
-        XCTAssertEqual(rig.memory.pin(host: "127.0.0.1", port: rig.port), .changed(rig.server.shownKey))
+        XCTAssertEqual(try rig.memory.pin(host: "127.0.0.1", port: rig.port), .changed(rig.server.shownKey))
     }
 
     /// The server asks for new keys every megabyte it sends, while bytes move both ways and keys

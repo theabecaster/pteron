@@ -39,13 +39,20 @@ final class SSHLink: @unchecked Sendable {
     private var phase = Phase.idle
     private var parent: (any Channel)?
     private var waiting: [@Sendable (Result<any Channel, any Error>) -> Void] = []
-    fileprivate var offered = false
+    /// The library's question for a credential, while another link has the account's turn.
+    private var asked: EventLoopPromise<SSHCredential>?
+    /// When the credential went out.
+    private var offered: NIODeadline?
+
+    /// An offer the computer had this long to answer, when this side gave the attempt up, counts
+    /// as one that was never answered. Sooner, the phone changed its mind.
+    private static let answerTime = TimeAmount.seconds(5)
 
     /// `credential` nil: a link that only reads the host key, and has nothing it could send.
-    init(place: SSHPlace, credential: SSHCredential?, memory: any SSHMemory) {
+    init(place: SSHPlace, credential: SSHCredential?, memory: SSHMemory, permit: Permit = Permit()) {
         self.place = place
         self.credential = credential
-        gate = SignInGate(place: place, memory: memory)
+        gate = SignInGate(place: place, memory: memory, permit: permit)
         // Process-wide loops that are never shut down: a link then has nothing to free. A link
         // and its channels stay on one of them.
         loop = NIOTSEventLoopGroup.singleton.next()
@@ -107,7 +114,12 @@ final class SSHLink: @unchecked Sendable {
         phase = .opening
         // Not even dialled: every sign-in there waits for the person. The transport asked this
         // before; another connection may have learnt it since.
-        if let why = gate.standstill() { return end(why) }
+        do {
+            _ = try gate.memory.pin(host: place.host, port: place.port)
+        } catch {
+            return end(SSHFailure.protocolBroken("memory"))
+        }
+        if let why = gate.standstill(offersKey: offersKey) { return end(why) }
         NIOTSConnectionBootstrap(group: loop)
             // Longer than any deadline above it: `RexControl`'s says when an attempt is over.
             .connectTimeout(.seconds(60))
@@ -119,7 +131,7 @@ final class SSHLink: @unchecked Sendable {
                     self.parent = channel
                     // Not from the pipeline: the library's handler keeps `channelInactive` to itself.
                     channel.closeFuture.whenComplete { _ in self.closed() }
-                    var config = SSHClientConfiguration(userAuthDelegate: SSHSignIn(user: self.place.user, credential: self.credential, link: self),
+                    var config = SSHClientConfiguration(userAuthDelegate: SSHSignIn(user: self.place.user, link: self),
                                                         serverAuthDelegate: TrustedKeyOnly(place: self.place, memory: self.gate.memory, link: self))
                     config.maximumPacketSize = Self.packet
                     config.windowPacketMultiple = Self.windowPackets
@@ -148,7 +160,8 @@ final class SSHLink: @unchecked Sendable {
     fileprivate func signedIn() {
         guard case .opening = phase, let parent else { return }
         phase = .open(parent)
-        gate.stop(nil)
+        if offersKey { try? gate.memory.offered(place, .accepted) }
+        gate.memory.leave(place, turn: self)
         let ready = waiting
         waiting = []
         for w in ready { w(.success(parent)) }
@@ -160,6 +173,9 @@ final class SSHLink: @unchecked Sendable {
         if case .ended = phase { return }
         let why = signInEnd(SSHFailure.from(error))
         phase = .ended(why)
+        gate.memory.leave(place, turn: self)
+        asked?.fail(why)
+        asked = nil
         parent?.close(promise: nil)
         parent = nil
         let left = waiting
@@ -167,21 +183,60 @@ final class SSHLink: @unchecked Sendable {
         for w in left { w(.failure(why)) }
     }
 
-    /// What an end during the sign-in is: the computer's no, or that it hung up once it had the
-    /// credential. Both are remembered. The phone's own reasons (its network went, the app gave
-    /// the attempt up) are neither.
+    private var offersKey: Bool {
+        if case .key = credential { return true }
+        return false
+    }
+
+    /// The credential, once no other link is signing in to the account, or why it isn't offered.
+    fileprivate func offer(_ next: EventLoopPromise<SSHCredential>) {
+        // The library asks again when the computer refused the credential, or wants more than
+        // that: either way the sign-in is over. Another try could lock the person out.
+        guard let credential, offered == nil else {
+            end(SSHFailure.signInRefused)
+            return next.fail(SSHFailure.signInRefused)
+        }
+        asked = next
+        gate.memory.wait(place, turn: self) { [self] in
+            loop.execute { [self] in
+                guard case .opening = phase else { return }
+                // Asked again: what another link learnt meanwhile holds for this one.
+                if let why = gate.standstill(offersKey: offersKey) { return end(why) }
+                if offersKey { gate.permit.use() }
+                offered = .now()
+                asked = nil
+                next.succeed(credential)
+            }
+        }
+    }
+
+    /// What an end during the sign-in is. The computer's no is kept. No answer isn't one: the
+    /// connection was lost as any other, until it happened so often that it may be how this
+    /// computer says no. The phone's own reasons (its network went, the app gave the attempt up)
+    /// are neither. A password is never offered again by itself, so nothing is kept of it.
     private func signInEnd(_ why: any Error) -> any Error {
-        guard case .opening = phase, offered else { return why }
+        guard case .opening = phase, let offered else { return why }
         if why as? SSHFailure == .signInRefused {
-            gate.stop(.refused)
+            if offersKey { try? gate.memory.offered(place, .refused) }
             return why
         }
-        guard let e = why as? URLError, e.code == .networkConnectionLost else { return why }
-        // Closed with no error, or reset: the other side did it.
-        let posix = (e.userInfo[NSUnderlyingErrorKey] as? NSError)?.code
-        guard posix == nil || posix == Int(ECONNRESET) || posix == Int(EPIPE) else { return why }
-        gate.stop(.cut)
-        return SSHFailure.signInCut
+        guard Self.isUnanswered(why, after: .now() - offered) else { return why }
+        guard offersKey else { return SSHFailure.signInCut }
+        try? gate.memory.offered(place, .none)
+        return (try? gate.memory.signInStop(place)) ?? why
+    }
+
+    private static func isUnanswered(_ why: any Error, after time: TimeAmount) -> Bool {
+        guard let e = why as? URLError else { return false }
+        switch e.code {
+        case .cancelled: return time >= answerTime
+        case .timedOut: return true
+        case .networkConnectionLost:
+            // Closed with no error, or reset: the other side did it.
+            let posix = (e.userInfo[NSUnderlyingErrorKey] as? NSError)?.code
+            return posix == nil || posix == Int(ECONNRESET) || posix == Int(EPIPE)
+        default: return false
+        }
     }
 
     /// Connected, to this address.
@@ -200,7 +255,7 @@ extension SSHLink {
     /// The host key a computer shows, for the person to look at before they trust it. The link
     /// has no credential, and ends as soon as it has seen the key.
     static func hostKey(host: String, port: Int, within seconds: Double) async throws -> HostKey {
-        let link = SSHLink(place: SSHPlace(host: host, port: port, user: "", socketPath: ""), credential: nil, memory: Nothing())
+        let link = SSHLink(place: SSHPlace(host: host, port: port, user: "", socketPath: ""), credential: nil, memory: SSHMemory(store: nil))
         let limit = link.loop.scheduleTask(in: .milliseconds(Int64(seconds * 1000))) { link.end(URLError(.timedOut)) }
         defer { limit.cancel() }
         do {
@@ -221,34 +276,23 @@ extension SSHLink {
         link.close()
         throw SSHFailure.protocolBroken("no host key")
     }
-
-    /// Knows no computer.
-    private final class Nothing: SSHMemory {
-        func pin(host: String, port: Int) -> HostPin { .none }
-        func keyChanged(host: String, port: Int, to key: HostKey) {}
-        func signInStop(host: String, port: Int, user: String) -> SignInStop? { nil }
-        func setSignInStop(_ stop: SignInStop?, host: String, port: Int, user: String) {}
-    }
 }
 
-/// Offers the credential once. The library asks again when the computer refused it, or wants more
-/// than that: either way the sign-in is over. Another try could lock the person out.
+/// Offers the credential, once.
 private struct SSHSignIn: NIOSSHClientUserAuthenticationDelegate {
     let user: String
-    let credential: SSHCredential?
     let link: SSHLink
 
     func nextAuthenticationType(availableMethods: NIOSSHAvailableUserAuthenticationMethods,
                                 nextChallengePromise next: EventLoopPromise<NIOSSHUserAuthenticationOffer?>) {
-        guard let credential, !link.offered else {
-            link.end(SSHFailure.signInRefused)
-            return next.fail(SSHFailure.signInRefused)
-        }
-        link.offered = true
-        switch credential {
-        case .key(let k): next.succeed(.init(username: user, serviceName: "", offer: .privateKey(.init(privateKey: k.key))))
-        case .password(let p): next.succeed(.init(username: user, serviceName: "", offer: .password(.init(password: p))))
-        }
+        let credential = next.futureResult.eventLoop.makePromise(of: SSHCredential.self)
+        next.completeWith(credential.futureResult.map { [user] in
+            switch $0 {
+            case .key(let k): .init(username: user, serviceName: "", offer: .privateKey(.init(privateKey: k.key)))
+            case .password(let p): .init(username: user, serviceName: "", offer: .password(.init(password: p)))
+            }
+        })
+        link.offer(credential)
     }
 }
 
@@ -256,19 +300,19 @@ private struct SSHSignIn: NIOSSHClientUserAuthenticationDelegate {
 /// and at every later one, so the answer comes at once and never waits for a person.
 private struct TrustedKeyOnly: NIOSSHClientServerAuthenticationDelegate {
     let place: SSHPlace
-    let memory: any SSHMemory
+    let memory: SSHMemory
     let link: SSHLink
 
     func validateHostKey(hostKey: NIOSSHPublicKey, validationCompletePromise done: EventLoopPromise<Void>) {
         let shown = HostKey(hostKey)
         let failure: SSHFailure
-        switch HostKeyCheck(shown: shown, pin: memory.pin(host: place.host, port: place.port)) {
+        switch HostKeyCheck(shown: shown, pin: (try? memory.pin(host: place.host, port: place.port)) ?? .none) {
         case .trusted:
             return done.succeed(())
         case .firstUse:
             failure = .hostKeyUnknown(shown)
         case .changed:
-            memory.keyChanged(host: place.host, port: place.port, to: shown)
+            try? memory.keyChanged(host: place.host, port: place.port, to: shown)
             failure = .hostKeyChanged(shown)
         }
         link.end(failure)

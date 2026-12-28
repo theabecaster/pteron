@@ -162,7 +162,7 @@ public struct ReconnectPolicy: Sendable, Equatable {
         case answered
         /// Trying again can't help until something is changed: not allowed, a 4xx, no common
         /// API revision, TLS time after time while other hosts answer, a sign-in over SSH that was
-        /// refused or cut, or an identity nobody trusts. Retries stop; only the user asks again.
+        /// refused or cut time after time, or an identity nobody trusts. Retries stop; only the user asks again.
         case final
     }
 
@@ -178,8 +178,8 @@ public struct ReconnectPolicy: Sendable, Equatable {
         case .refused, .closed: return .answered
         case .ssh:
             switch f.sshReason {
-            // A computer that hangs up at the sign-in may be saying no: offered again and again,
-            // the key or the password could lock the account.
+            // A computer that hangs up at every sign-in may be saying no (`SSHMemory` counts them):
+            // offered again and again, the key could lock the account.
             case .hostKeyUnknown, .hostKeyChanged, .signInRefused, .signInCut, .noCommonAlgorithm: return .final
             // Rex may start later.
             case .socketRefused, .protocolBroken, nil: return .answered

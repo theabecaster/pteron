@@ -16,8 +16,8 @@ public enum SSHFailure: Error, Equatable, Sendable {
     case hostKeyChanged(HostKey)
     /// The computer said no to the one credential it was offered.
     case signInRefused
-    /// The computer ended the connection after it was offered the credential, with no answer. An
-    /// `sshd` that allows a single try says no this way, and so does one that is stopped.
+    /// The computer ended the connection after it was offered the password, or the phone's key
+    /// several times in a row, with no answer. An `sshd` that allows a single try says no this way.
     case signInCut
     /// The two sides share no key exchange, cipher or host key type.
     case noCommonAlgorithm

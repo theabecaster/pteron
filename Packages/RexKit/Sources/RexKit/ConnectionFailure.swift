@@ -17,7 +17,7 @@ public struct ConnectionFailure: Error, Equatable, Sendable, CustomStringConvert
         case hostKeyChanged
         /// The computer said no to the key or the password.
         case signInRefused
-        /// The computer hung up during the sign-in.
+        /// The computer hung up at the sign-in, several times in a row when it was the key's.
         case signInCut
         /// The two sides share no algorithm.
         case noCommonAlgorithm
