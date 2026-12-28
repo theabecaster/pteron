@@ -2125,8 +2125,13 @@ reader takes a strict part of the shell's language, runs nothing, reads no file,
 
 | Finding | When | Allowed from a notification |
 |---|---|---|
-| `admin` | `sudo`, `doas`, `su`, `runas`, `pkexec`, wherever a program can stand | no |
-| `internet_code` | a download goes into a shell or an interpreter, also by way of a file | no |
+The findings are looked for in every command, also one without a rule: past variables, `env`, `sudo` and the
+like with their flags, and past the flags that a program such as `git` has before its command. Where that
+can't be followed, as with a flag Beacon doesn't know or a command in quotes, a word that a finding looks for
+is enough. So a command that only names such a word can have the finding too.
+
+| `admin` | `sudo`, `sudoedit`, `doas`, `su`, `runas`, `pkexec`, wherever a program can stand | no |
+| `internet_code` | a download or a cloned project goes into a shell or an interpreter, also by way of a file | no |
 | `deletes_outside` | a delete that leaves the folder, or takes all of it or `.git`, or whose place isn't known | no |
 | `rewrites` | a push that forces or deletes | no |
 | `unlimited` | the agent asks to run without its sandbox or with more permissions | no |

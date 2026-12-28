@@ -5,7 +5,7 @@
 //! `Look` is the other half: it goes over the programs of any command, known or not, for what a
 //! person should see before they allow it.
 
-use super::{host_of, name, names, After, Found, Part, Way, Word};
+use super::{host_of, name, names, resolved, After, Found, Part, Way, Word};
 
 /// One command as its rule read it.
 struct Call<'a> {
@@ -30,6 +30,17 @@ impl Call<'_> {
 
     fn value(&self, flag: &str) -> Option<&str> {
         self.flags.iter().find(|(f, _)| *f == flag).map(|(_, v)| *v)
+    }
+
+    /// What the one of these flags takes. Of two a line would tell only one.
+    fn given(&self, any: &str) -> Option<&str> {
+        let mut all = self.flags.iter().filter(|(f, _)| any.split(' ').any(|a| a == *f));
+        all.next().filter(|_| all.next().is_none()).map(|(_, v)| *v)
+    }
+
+    /// Whether what this flag takes, if it is there, is in this folder.
+    fn is_here(&self, flag: &str) -> bool {
+        self.flags.iter().filter(|(f, _)| *f == flag).all(|(_, v)| !v.starts_with(['/', '~']) && !v.contains(".."))
     }
 
     /// The one argument.
@@ -118,11 +129,12 @@ fn pull(c: &Call, what: &str) -> Option<String> {
 }
 
 fn stage(c: &Call) -> Option<String> {
-    if c.has("-A --all") || c.args == ["."] {
-        return says("Stage all changes").filter(|_| c.args.is_empty() || c.args == ["."]);
-    }
+    let all = c.has("-A --all");
     if c.has("-u --update") {
-        return c.none().and_then(|()| says("Stage the changes of files that git knows"));
+        return c.none().filter(|()| !all).and_then(|()| says("Stage the changes of files that git knows"));
+    }
+    if all || c.args == ["."] {
+        return says("Stage all changes").filter(|_| c.args.is_empty() || c.args == ["."]);
     }
     Some(format!("Stage {}", c.files()?))
 }
@@ -169,14 +181,20 @@ fn mode(c: &Call) -> Option<String> {
     let letters = mode.find(['+', '-', '=']).is_some_and(|n| mode[..n].bytes().all(|b| b"ugoa".contains(&b)) && mode.len() > n + 1 && mode[n + 1..].bytes().all(|b| b"rwx".contains(&b)));
     (digits || letters).then_some(())?;
     let all = names(files, "item", "items")?;
-    Some(format!("Change who may use {all}{}", if c.has("-R") { " and everything in it" } else { "" }))
+    Some(format!("Change who may use {all}{}", match (c.has("-R"), files.len()) {
+        (false, _) => "",
+        (true, 1) => " and everything in it",
+        (true, _) => " and everything in them",
+    }))
 }
 
 fn download(c: &Call, into: &str) -> Option<String> {
     let [url] = c.args[..] else { return None };
     let host = host_of(url)?;
-    let to = c.value(into).filter(|to| *to != "-");
+    let to = if c.has(into) { Some(c.given(into)?).filter(|to| *to != "-") } else { None };
     Some(match to {
+        // Only what is said about it is written there.
+        Some(_) if c.has("-I --head") => return None,
         Some(to) => format!("Download from {host} into {}", name(to)?),
         None if c.has("-I --head") => format!("Ask {host} about a page"),
         None => format!("Download from {host}"),
@@ -211,13 +229,15 @@ const fn rule(program: &'static str, then: &'static [&'static str], flags: &'sta
 }
 
 const NPM_ADD: &str = "-D --save-dev -S --save -E --save-exact -P --save-prod -O --save-optional --no-audit --no-fund --silent -s --legacy-peer-deps --prefer-offline --ignore-scripts";
-const CARGO: &str = "--release -r --all --workspace --all-targets --all-features --no-default-features --locked --offline --frozen -q --quiet -v --verbose --lib --bins --tests --examples --no-run --keep-going -p: --package: --features: -F: --test: --bin: --example: -j: --jobs: --target:";
+const CARGO: &str = "--release -r --all --workspace --all-targets --all-features --no-default-features --locked --offline --frozen -q --quiet -v --verbose --lib --bins --tests --examples --keep-going -p: --package: --features: -F: --test: --bin: --example: -j: --jobs: --target:";
+const CARGO_TEST: &str = "--no-run --release -r --all --workspace --all-targets --all-features --no-default-features --locked --offline --frozen -q --quiet -v --verbose --lib --bins --tests --examples -p: --package: --features: -F: --test: --bin: --example: -j: --jobs: --target:";
 const SWIFT: &str = "-c: --configuration: --package-path: --filter: --skip: -v --verbose -q --quiet --parallel --product: --target:";
-const GO: &str = "-v -race -short -cover -run: -count: -timeout: -tags: -bench:";
+const GO: &str = "-v -race -short -cover -run: -count: -timeout: -tags:";
 const GREP: &str = "-r -R -n -i -l -L -c -v -w -x -E -F -P -H -h -o -s -q -a -I --color: --color -A: -B: -C: -m: -e: --include: --exclude: --exclude-dir:";
 const RG: &str = "-n -i -S -s -l -c -v -w -x -F -o -N -u -uu -U -H --hidden --no-ignore --no-heading --line-number --ignore-case --smart-case --count --files-with-matches -g: --glob: -t: --type: -T: --type-not: -A: -B: -C: --context: -m: --max-count: -e: --color: --sort:";
 const FIND: &str = "-name: -iname: -type: -maxdepth: -mindepth: -path: -ipath: -not -size: -mtime: -mmin: -newer: -empty -print -print0 -o -a -prune";
 const LOG: &str = "--oneline -n: -# --max-count: --graph --all --stat -p --patch --decorate --since: --until: --author: --grep: --format: --pretty: --name-only --name-status --no-merges --reverse --follow --abbrev-commit";
+const SHOW: &str = "--oneline --stat -p --patch --decorate --format: --pretty: --name-only --name-status --abbrev-commit";
 const DIFF: &str = "--stat --cached --staged --name-only --name-status --numstat --shortstat --color --no-color --word-diff -w -b --no-ext-diff --minimal -U:";
 
 const RULES: &[Rule] = &[
@@ -236,15 +256,15 @@ const RULES: &[Rule] = &[
     rule("git", &["status"], "-s --short -b --branch --porcelain -v", |c| c.none().and_then(|()| says("Show what changed"))),
     rule("git", &["diff"], DIFF, |_| says("Show what changed")),
     rule("git", &["log"], LOG, |_| says("Show the project's history")),
-    rule("git", &["show"], LOG, |c| if c.args.is_empty() { says("Show the last commit") } else { Some(format!("Show {} from the project's history", c.one()?)) }),
+    rule("git", &["show"], SHOW, |c| if c.args.is_empty() { says("Show the last commit") } else { Some(format!("Show {} from the project's history", c.one()?)) }),
     rule("git", &["add"], "-A --all -u --update -v", stage),
-    rule("git", &["commit"], "-m: -am: -a --all -q --quiet -v --amend --no-edit --allow-empty -s --signoff", commit),
+    rule("git", &["commit"], "-m: -am: -a --all -q --quiet -v --amend --no-edit -s --signoff", commit),
     rule("git", &["push"], "-u --set-upstream -q --quiet -v --progress", push),
     rule("git", &["pull"], "--rebase --no-rebase --ff-only --no-edit -q --quiet -v", |c| pull(c, "Pull")),
     rule("git", &["fetch"], "--all --tags -t -q --quiet -v", |c| pull(c, "Fetch")),
     rule("git", &["switch"], "-q --quiet", |c| c.args.iter().all(|a| is_ref(a)).then(|| c.one())?.map(|b| format!("Switch to {b}"))),
-    rule("git", &["switch"], "-c: --create: -q --quiet", |c| c.none().and_then(|()| branch(c, "-c", "--create"))),
-    rule("git", &["checkout"], "-b: -q --quiet", |c| c.none().and_then(|()| branch(c, "-b", "-b"))),
+    rule("git", &["switch"], "-c: --create: -q --quiet", |c| c.none().and_then(|()| branch(c, "-c --create"))),
+    rule("git", &["checkout"], "-b: -q --quiet", |c| c.none().and_then(|()| branch(c, "-b"))),
     rule("git", &["checkout", "--"], "", |c| Some(format!("Discard changes in {}", c.files()?))),
     rule("git", &["checkout", "."], "", |c| c.none().and_then(|()| says("Discard all changes in this folder"))),
     rule("git", &["restore"], "-W --worktree -q --quiet", |c| Some(format!("Discard changes in {}", c.files()?))),
@@ -261,8 +281,11 @@ const RULES: &[Rule] = &[
     rule("git", &["rebase"], "-q --quiet", |c| c.args.iter().all(|a| is_ref(a)).then(|| c.one())?.map(|b| format!("Rebase onto {b}"))),
     rule("git", &["rebase", "--abort"], "", |c| c.none().and_then(|()| says("Stop the rebase"))),
     rule("git", &["clone"], "--depth: -b: --branch: --single-branch -q --quiet", clone),
-    rule("git", &["clean"], "-f --force -d -x -q --quiet", |c| (c.none().is_some() && c.has("-f --force")).then(|| "Delete the files that git does not know".into())),
-    rule("git", &["branch"], "-a -r -v -vv --all --list --show-current", |c| c.none().and_then(|()| says("List the branches"))),
+    rule("git", &["clean"], "-f --force -d -x -q --quiet", |c| {
+        (c.none().is_some() && c.has("-f --force")).then(|| if c.has("-x") { "Delete the files that git does not know or that it ignores" } else { "Delete the files that git does not know" }.into())
+    }),
+    rule("git", &["branch"], "-a -r -v -vv --all --list", |c| c.none().and_then(|()| says("List the branches"))),
+    rule("git", &["branch", "--show-current"], "", |c| c.none().and_then(|()| says("Show which branch this is"))),
     rule("git", &["branch"], "", |c| c.args.iter().all(|a| is_ref(a)).then(|| c.one())?.map(|b| format!("Create the branch {b}"))),
     rule("git", &["branch", "-d|-D|--delete"], "", |c| c.args.iter().all(|a| is_ref(a)).then(|| c.one())?.map(|b| format!("Delete the branch {b}"))),
     // Install.
@@ -279,7 +302,7 @@ const RULES: &[Rule] = &[
     rule("pip|pip3", &["install"], "-U --upgrade -q --quiet --user --no-cache-dir", |c| packages(c, "pip", is_package)),
     rule("pip|pip3", &["install"], "-r: --requirement: -q --quiet --no-cache-dir", |c| {
         c.none()?;
-        Some(format!("Install the packages that {} lists with pip", name(c.value("-r").or_else(|| c.value("--requirement"))?)?))
+        Some(format!("Install the packages that {} lists with pip", name(c.given("-r --requirement")?)?))
     }),
     rule("uv", &["add"], "--dev -q --quiet", |c| packages(c, "uv", is_package)),
     rule("uv", &["pip", "install"], "-U --upgrade -q --quiet", |c| packages(c, "uv", is_package)),
@@ -287,7 +310,10 @@ const RULES: &[Rule] = &[
     rule("cargo", &["add"], "--dev --build -F: --features: --no-default-features -p: --package: -q --quiet", |c| packages(c, "Cargo", is_package)),
     rule("cargo", &["install"], "--locked --force -f -F: --features: -q --quiet", |c| packages(c, "Cargo", is_package)),
     rule("brew", &["install"], "--cask --formula -q --quiet", |c| packages(c, "Homebrew", is_long_package)),
-    rule("go", &["install|get"], "-u -v", |c| packages(c, "Go", is_long_package)),
+    rule("go", &["install|get"], "-u -v", |c| {
+        // Which takes it out of the project.
+        (!c.args.iter().any(|p| p.ends_with("@none"))).then(|| packages(c, "Go", is_long_package))?
+    }),
     // The project's scripts.
     rule("npm", &["run|run-script"], "--silent -s", |c| script(c, "npm")),
     rule("npm", &["test|t"], "--silent -s", |c| c.none().and_then(|()| says("Run the project's script \"test\" with npm"))),
@@ -301,11 +327,11 @@ const RULES: &[Rule] = &[
     // Build and test.
     rule("cargo", &["build|b"], CARGO, |c| c.none().and_then(|()| says("Build the project with Cargo"))),
     rule("cargo", &["check|c|clippy"], CARGO, |c| c.none().and_then(|()| says("Check the project with Cargo"))),
-    rule("cargo", &["test|t"], CARGO, |c| (c.args.len() < 2).then(|| "Run the project's tests with Cargo".into())),
+    rule("cargo", &["test|t"], CARGO_TEST, |c| (c.args.len() < 2).then(|| if c.has("--no-run") { "Build the project's tests with Cargo" } else { "Run the project's tests with Cargo" }.into())),
     rule("cargo", &["run|r"], CARGO, |c| c.none().and_then(|()| says("Build and run the project with Cargo"))),
     rule("cargo", &["fmt"], "--all --check", |c| c.none().and_then(|()| says(if c.has("--check") { "Check the form of the project's code with Cargo" } else { "Put the project's code in form with Cargo" }))),
-    rule("swift", &["build"], SWIFT, |c| c.none().and_then(|()| says("Build the project with Swift"))),
-    rule("swift", &["test"], SWIFT, |c| c.none().and_then(|()| says("Run the project's tests with Swift"))),
+    rule("swift", &["build"], SWIFT, |c| c.none().filter(|()| c.is_here("--package-path")).and_then(|()| says("Build the project with Swift"))),
+    rule("swift", &["test"], SWIFT, |c| c.none().filter(|()| c.is_here("--package-path")).and_then(|()| says("Run the project's tests with Swift"))),
     rule("go", &["build"], GO, |c| local(c).and_then(|()| says("Build the project with Go"))),
     rule("go", &["test"], GO, |c| local(c).and_then(|()| says("Run the project's tests with Go"))),
     rule("go", &["vet"], GO, |c| local(c).and_then(|()| says("Check the project with Go"))),
@@ -320,7 +346,8 @@ const RULES: &[Rule] = &[
         ["clean"] => says("Remove what Xcode built of the project"),
         ["clean", "build"] => says("Build the project anew with Xcode"),
         _ => None,
-    }),
+    }
+    .filter(|_| c.is_here("-project") && c.is_here("-workspace"))),
     // Run a file.
     rule("python|python3", &[], "-u -B", |c| file_with(c, "Python")),
     rule("node", &[], "", |c| file_with(c, "Node")),
@@ -338,7 +365,7 @@ const RULES: &[Rule] = &[
     // Network.
     rule("curl", &[], "-s -S -f -L -I -o: -O --silent --show-error --fail --location --head --output: --compressed", |c| {
         (!c.has("-O") || !c.has("-o --output")).then_some(())?;
-        if c.has("-O") { download(c, "").map(|d| format!("{d} into this folder")) } else { download(c, if c.has("-o") { "-o" } else { "--output" }) }
+        if c.has("-O") { download(c, "").filter(|_| !c.has("-I --head")).map(|d| format!("{d} into this folder")) } else { download(c, "-o --output") }
     }),
     rule("wget", &[], "-q -O: --quiet", |c| if c.has("-O") { download(c, "-O") } else { download(c, "").map(|d| format!("{d} into this folder")) }),
     // Containers.
@@ -356,8 +383,8 @@ const RULES: &[Rule] = &[
 
 const XCODE: &str = "-project: -workspace: -scheme: -configuration: -destination: -derivedDataPath: -sdk: -quiet";
 
-fn branch(c: &Call, short: &str, long: &str) -> Option<String> {
-    let new = c.value(short).or_else(|| c.value(long)).filter(|b| is_ref(b))?;
+fn branch(c: &Call, flags: &str) -> Option<String> {
+    let new = c.given(flags).filter(|b| is_ref(b))?;
     Some(format!("Create the branch {} and switch to it", name(new)?))
 }
 
@@ -514,24 +541,100 @@ fn flagged<'a>(words: &[&'a str], known: &'static str) -> Option<Call<'a>> {
 
 // MARK: What to see before it is allowed
 
-/// These run what follows them.
-const BEFORE: [&str; 11] = ["env", "command", "builtin", "exec", "nohup", "time", "nice", "timeout", "stdbuf", "setsid", "xargs"];
+/// A program that runs what follows it, with the flags it may have before that.
+struct Runs {
+    name: &'static str,
+    /// The flags that take the next word, and those that take none.
+    takes: &'static str,
+    alone: &'static str,
+}
+
+const fn runs(name: &'static str, takes: &'static str, alone: &'static str) -> Runs {
+    Runs { name, takes, alone }
+}
+
+const BEFORE: [Runs; 17] = [
+    runs("env", "-u -C -S -P --unset --chdir --split-string", "-i -0 -v --ignore-environment --null --debug"),
+    runs("command", "", "-p -v -V"),
+    runs("builtin", "", ""),
+    runs("exec", "-a", "-c -l"),
+    runs("nohup", "", ""),
+    runs("time", "-o -f --output --format", "-p -l -v -a -h -q --portability --verbose --append --quiet"),
+    runs("nice", "-n --adjustment", "-0 -1 -2 -3 -4 -5 -6 -7 -8 -9"),
+    runs("timeout", "-s -k --signal --kill-after", "-v -f -p --verbose --foreground --preserve-status"),
+    runs("stdbuf", "-i -o -e --input --output --error", ""),
+    runs("setsid", "", "-c -f -w --ctty --fork --wait"),
+    runs("xargs", "-I -J -n -P -L -d -s -E -a -R -S --arg-file --delimiter --max-args --max-procs --max-chars", "-0 -r -t -p -x -o --null --no-run-if-empty --verbose --interactive --exit --open-tty"),
+    runs(
+        "sudo",
+        "-u -g -p -C -h -r -t -T -U -D -R -c -a --user --group --prompt --close-from --host --role --type --command-timeout --other-user --chdir --chroot --login-class --auth-type",
+        "-A -b -B -E -e -H -i -K -k -l -n -N -P -S -s -v -V --askpass --background --bell --preserve-env --edit --set-home --login --remove-timestamp --reset-timestamp --list --non-interactive --no-update --preserve-groups --stdin --shell --validate",
+    ),
+    runs("sudoedit", "-u -g -p --user --group --prompt", "-n -S -k --non-interactive --stdin"),
+    runs("doas", "-u -C -a", "-n -s -L"),
+    runs("su", "", ""),
+    runs("runas", "", ""),
+    runs("pkexec", "-u --user", "--disable-internal-agent --keep-cwd"),
+];
+const ADMINS: [&str; 6] = ["sudo", "sudoedit", "doas", "su", "runas", "pkexec"];
+
+/// The programs with a word that says what they do, and the flags they may have before it. What an
+/// unknown flag takes isn't known, so any word after one may be that word.
+const COMMANDS: [Runs; 13] = [
+    runs(
+        "git",
+        "-C -c --git-dir --work-tree --namespace --config-env --super-prefix --attr-source",
+        "-p -P -v -h --paginate --no-pager --bare --no-replace-objects --no-lazy-fetch --no-optional-locks --no-advice --literal-pathspecs --glob-pathspecs --noglob-pathspecs --icase-pathspecs --exec-path --version --help",
+    ),
+    runs("docker", "-c -H -l --config --context --host --log-level --tlscacert --tlscert --tlskey", "-D -v --debug --tls --tlsverify --version"),
+    runs("docker-compose", "-f -p --file --project-name --profile --env-file --project-directory --ansi --parallel --progress", "--compatibility --dry-run --all-resources"),
+    runs("npm", "-C -w --prefix --workspace --registry --userconfig --globalconfig --cache --loglevel --tag --otp --access", "-s -g -q -d -y -f --silent --global --workspaces --quiet --yes --force --no-audit --no-fund --offline --ignore-scripts"),
+    runs("pnpm", "-C -F --dir --filter --filter-prod --loglevel --reporter --registry", "-r -w -s --recursive --workspace-root --silent --stream --parallel --color --no-color --offline"),
+    runs("yarn", "--cwd --registry --cache-folder --modules-folder --mutex --use-yarnrc", "-s --silent --verbose --offline --json --frozen-lockfile"),
+    runs("bun", "-c --config --cwd --filter", "-b --bun --silent"),
+    runs(
+        "pip|pip3",
+        "--python --proxy --timeout --retries --log --cache-dir --cert --client-cert --exists-action --trusted-host --use-feature --use-deprecated --keyring-provider",
+        "-q -v --quiet --verbose --isolated --debug --require-virtualenv --no-input --no-cache-dir --no-color --disable-pip-version-check",
+    ),
+    runs("uv", "-p --directory --project --config-file --cache-dir --color --python --allow-insecure-host", "-q -v -n --quiet --verbose --no-cache --offline --no-config --no-progress --native-tls"),
+    runs("cargo", "-Z -C --config --color", "-v -q --verbose --quiet --locked --offline --frozen --list"),
+    runs("go", "-C", ""),
+    runs("brew", "", "-v -q -d --verbose --quiet --debug"),
+    runs("gem|apt|apt-get|dnf|yum|snap|apk|port", "-o -c -t --config-file --option --target-release --repo --enablerepo --disablerepo --setopt", "-y -q -v --yes --quiet --assumeyes --assume-yes"),
+];
+/// What git itself knows. Any other word is a name that somebody gave to who knows what.
+const GIT: &str = "add am apply archive bisect blame branch bundle cat-file check-ignore checkout cherry cherry-pick clean clone commit config count-objects describe diff diff-tree difftool fetch for-each-ref format-patch fsck gc grep help init log ls-files ls-remote ls-tree merge merge-base merge-tree mergetool mv notes prune pull push range-diff rebase reflog remote repack replace rerere reset restore rev-list rev-parse revert rm send-pack shortlog show show-ref sparse-checkout stash status submodule switch symbolic-ref tag update-index update-ref var version whatchanged worktree write-tree";
+
 /// Words of the shell's own language, after which a program may stand.
 const WORDS: [&str; 18] = ["if", "then", "elif", "else", "fi", "for", "while", "until", "do", "done", "case", "esac", "select", "function", "in", "!", "[[", "coproc"];
-const ADMINS: [&str; 5] = ["sudo", "doas", "su", "runas", "pkexec"];
 const SHELLS: [&str; 7] = ["sh", "bash", "zsh", "dash", "ksh", "fish", "ash"];
 const DELETES: [&str; 6] = ["rm", "rmdir", "unlink", "shred", "srm", "trash"];
 const LOADS: [&str; 2] = ["curl", "wget"];
+/// These make files of what they are given, under names that only that knows.
+const UNPACKS: [&str; 12] = ["tar", "bsdtar", "gtar", "unzip", "7z", "7za", "cpio", "ditto", "gunzip", "gzip", "unxz", "xz"];
+/// These only tell of what follows them, or print it.
+const TELLS: [&str; 6] = ["echo", "printf", "which", "type", "man", "whatis"];
+/// The flags of `curl` and `wget` with one letter that take something.
+const CURL: &str = "AbcCDdeEFhHKmoPQrtTuUwxXyYz";
+const WGET: &str = "aABDeGiIlnoOPQRtTUwX";
+/// The most files that are kept in mind.
+const FILES: usize = 64;
 
+/// The commands of one text, as they are gone over.
 pub(super) struct Look<'a, 'b> {
     pub found: &'a mut Found<'b>,
-    /// Where the commands run, if that is known.
-    pub folder: Option<&'a str>,
+    /// Where the next command runs, if that is known.
+    pub folder: Option<String>,
     pub clear: bool,
-    /// The files that something was downloaded into.
-    pub loaded: Vec<String>,
     /// What is told only where no line says it.
     pub notes: Vec<(&'static str, &'static str)>,
+    /// The files that something was downloaded into, by the folders on the way to them.
+    loaded: Vec<Vec<String>>,
+    /// More was downloaded, and the names of that aren't known.
+    unpacked: bool,
+    /// What a command is given to read is from the internet.
+    piped: bool,
 }
 
 /// Whether what it is given or named runs as a program.
@@ -539,25 +642,119 @@ fn runs_code(program: &str) -> bool {
     SHELLS.contains(&program) || ["eval", "source", ".", "node", "ruby", "perl", "php", "deno", "bun", "osascript"].contains(&program) || program.starts_with("python")
 }
 
-impl Look<'_, '_> {
+fn base(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or("")
+}
+
+/// The parts of a text that can be a program's name or a flag, wherever they stand in it.
+fn pieces(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_ascii_alphanumeric() && !"-_.+:".contains(c)).filter(|p| !p.is_empty())
+}
+
+/// Whether this word of a push has it replace or delete what is on the server. git takes a long flag
+/// by its beginning too.
+fn forces(word: &str) -> bool {
+    let name = word.split('=').next().unwrap_or("");
+    let long = name.len() > 3 && ["--force", "--mirror", "--delete", "--prune"].iter().any(|f| f.starts_with(name));
+    long || name.starts_with("--force-") || (word.starts_with(['+', ':']) && word.len() > 1) || is_cluster(word, "fd")
+}
+
+/// Whether `word` is flags of one letter with one of `letters` among them.
+fn is_cluster(word: &str, letters: &str) -> bool {
+    word.starts_with('-') && !word.starts_with("--") && word.contains(|c| letters.contains(c))
+}
+
+/// How many of `words` are flags that come first, with what they take, and whether each is known.
+fn flags_of(runs: &Runs, words: &[Word]) -> (usize, bool) {
+    let has = |any: &str, flag: &str| any.split(' ').any(|f| f == flag);
+    let (mut n, mut known) = (0, true);
+    while let Some(text) = words.get(n).map(|w| w.text.as_str()).filter(|t| t.starts_with('-')) {
+        n += 1;
+        if text == "--" {
+            break;
+        }
+        if text.starts_with("--") {
+            let (name, value) = text.split_once('=').map_or((text, None), |(name, value)| (name, Some(value)));
+            let takes = has(runs.takes, name);
+            n += usize::from(takes && value.is_none());
+            known &= takes || has(runs.alone, name);
+            continue;
+        }
+        for (at, letter) in text.char_indices().skip(1) {
+            let flag = format!("-{letter}");
+            if has(runs.takes, &flag) {
+                n += usize::from(at + letter.len_utf8() == text.len());
+                break;
+            }
+            known &= has(runs.alone, &flag);
+        }
+    }
+    (n.min(words.len()), known)
+}
+
+/// The words after the program that are no flags.
+fn args(words: &[Word]) -> impl Iterator<Item = &Word> {
+    let after = words.iter().position(|w| w.text == "--").unwrap_or(words.len());
+    words.iter().enumerate().filter(move |(n, w)| *n > after || (*n < after && !w.text.starts_with('-'))).map(|(_, w)| w)
+}
+
+/// A command that is still to be looked at, and where `find` looks if that runs it.
+type Todo<'w> = (&'w [Word], Option<Vec<&'w Word>>);
+
+impl<'a, 'b> Look<'a, 'b> {
+    pub fn new(found: &'a mut Found<'b>, folder: Option<String>) -> Look<'a, 'b> {
+        Look { found, folder, clear: true, notes: vec![], loaded: vec![], unpacked: false, piped: false }
+    }
+
     /// `within`: the programs of commands that stand within a word.
     pub fn over(&mut self, parts: &[Part], within: &[String]) {
-        let base = |w: &str| w.rsplit('/').next().unwrap_or("").to_string();
-        let mut loads = within.iter().any(|w| LOADS.contains(&base(w).as_str()));
-        if within.iter().any(|w| ADMINS.contains(&base(w).as_str())) {
+        let is_within = |any: &[&str]| within.iter().any(|w| any.contains(&base(w)));
+        let inner = is_within(&LOADS);
+        if is_within(&ADMINS) {
             self.admin();
         }
-        let inner = loads;
-        for (n, part) in parts.iter().enumerate() {
+        if is_within(&DELETES) {
+            self.deletes_somewhere();
+        }
+        self.piped = inner;
+        for part in parts {
+            let reads = part.words.iter().skip(1).chain(part.files.iter().map(|(_, f)| f)).any(|w| self.has(&w.text));
             let program = self.part(part);
-            loads |= LOADS.contains(&program.as_str());
-            if runs_code(&program) && (inner || (loads && n > 0 && parts[n - 1].after == After::Pipe)) {
+            if runs_code(&program) && self.piped {
                 self.internet();
             }
+            self.piped |= reads || LOADS.contains(&program.as_str());
+            if self.piped {
+                self.unpacked |= UNPACKS.contains(&program.as_str());
+                let tee = if program == "tee" { &part.words[1..] } else { &[] };
+                args(tee).chain(part.files.iter().filter(|(way, _)| *way != Way::From).map(|(_, f)| f)).for_each(|f| self.load(f));
+            }
             if part.after != After::Pipe {
-                loads = inner;
+                self.piped = inner;
+            }
+            // After `||` it did not work, and with `&` the rest runs beside it.
+            if [After::End, After::And].contains(&part.after) {
+                self.goes(&program, part);
             }
         }
+    }
+
+    /// Follows a command that changes the folder.
+    fn goes(&mut self, program: &str, part: &Part) {
+        if ["cd", "pushd", "popd"].contains(&program) {
+            let to = part.words.last().filter(|w| base(&w.text) != program || part.words.len() > 1);
+            self.folder = match to {
+                _ if program == "popd" => None,
+                None => Some(self.found.at.home.into()),
+                Some(to) if to.varies || to.text.starts_with('-') => None,
+                Some(to) => self.at(&to.text),
+            };
+        }
+    }
+
+    /// The folder `path`, from the one there is.
+    fn at(&self, path: &str) -> Option<String> {
+        resolved(path, self.folder.as_deref(), self.found.at.home).map(|p| format!("/{}", p.join("/")))
     }
 
     fn admin(&mut self) {
@@ -568,107 +765,268 @@ impl Look<'_, '_> {
         self.found.note("internet_code", "Runs something from the internet".into(), true);
     }
 
+    fn rewrites(&mut self) {
+        self.found.note("rewrites", "Replaces history on the server".into(), true);
+    }
+
+    fn deletes_somewhere(&mut self) {
+        self.found.note("deletes_outside", "Deletes files, and it isn't known where".into(), true);
+    }
+
+    // MARK: What was downloaded
+
+    /// Where a file is, by its folders, as systems that take `A` for `a` tell them apart.
+    fn place(&self, path: &str) -> Vec<String> {
+        let there = resolved(path, self.folder.as_deref(), self.found.at.home);
+        there.unwrap_or_else(|| vec![path.trim_start_matches("./").into()]).iter().map(|p| p.to_lowercase()).collect()
+    }
+
+    /// Notes that `file` has something from the internet, or that what is in it has.
+    fn load(&mut self, file: &Word) {
+        if file.text.starts_with("/dev/") || ["-", "."].contains(&file.text.as_str()) {
+            return;
+        }
+        let there = self.place(&file.text);
+        let holds_all = self.folder.is_some() && self.place(".").starts_with(&there);
+        if file.varies || holds_all || self.loaded.len() >= FILES {
+            self.unpacked = true;
+        } else {
+            self.loaded.push(there);
+        }
+    }
+
+    /// Whether `path` is such a file, or in such a folder. Where the folder isn't known the name counts.
+    fn has(&self, path: &str) -> bool {
+        if self.loaded.is_empty() {
+            return false;
+        }
+        let there = self.place(path);
+        let by_name = self.folder.is_none() || !path.contains('/');
+        self.loaded.iter().any(|l| there.starts_with(l) || (by_name && there.last() == l.last()))
+    }
+
+    // MARK: One command
+
     /// The name of the program that a command runs in the end.
     fn part(&mut self, part: &Part) -> String {
         for (way, file) in &part.files {
             if *way != Way::From && !file.varies {
-                self.found.changes(&file.text, self.folder);
+                self.found.changes(&file.text, self.folder.as_deref());
             }
         }
         let message = part.words.first().is_some_and(|w| w.text == "git") && part.words.get(1).is_some_and(|w| w.text == "commit");
         self.clear &= message || !part.words.iter().any(|w| w.lines);
-        let mut words = &part.words[..];
-        while let Some((word, rest)) = words.split_first() {
-            let program = word.text.rsplit('/').next().unwrap_or("");
-            // Nobody can say what a variable runs, nor whose letters these are.
-            self.clear &= !word.varies && word.text.is_ascii();
-            let assigns = !word.quoted && word.text.split_once('=').is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
-            if ADMINS.contains(&program) {
-                self.admin();
-            } else if WORDS.contains(&program) {
-                self.clear = false;
-            } else if BEFORE.contains(&program) {
-                self.clear &= program != "xargs";
-            } else if !assigns {
-                self.program(program, word, rest);
-                return program.into();
-            }
-            words = rest;
-            // Flags of those, and what `-u` and the like take.
-            while let Some((flag, rest)) = words.split_first().filter(|_| !assigns) {
-                if flag.text.starts_with('-') {
-                    let takes = ["-u", "-g", "-n", "-s", "-k", "-I", "-L", "-P"].contains(&flag.text.as_str()) && !(program == "sudo" && flag.text != "-u" && flag.text != "-g");
-                    words = if takes { rest.get(1..).unwrap_or(rest) } else { rest };
-                } else if program == "timeout" && flag.text.starts_with(|c: char| c.is_ascii_digit()) {
-                    words = rest;
-                } else {
-                    break;
-                }
-            }
+        let from: Vec<&Word> = part.files.iter().filter(|(way, _)| *way == Way::From).map(|(_, f)| f).collect();
+        let folder = self.folder.clone();
+        let mut todo: Vec<Todo> = vec![(&part.words, None)];
+        let mut name = None;
+        while let Some((words, places)) = todo.pop() {
+            let program = self.command(words, places.as_deref(), &from, &mut todo);
+            name.get_or_insert(program);
+            self.folder.clone_from(&folder);
         }
-        String::new()
+        name.unwrap_or_default()
     }
 
-    fn program(&mut self, program: &str, word: &Word, rest: &[Word]) {
-        let words: Vec<&str> = rest.iter().map(|w| w.text.as_str()).collect();
-        let after = words.iter().position(|w| *w == "--").unwrap_or(words.len());
-        let args = || rest.iter().enumerate().filter(move |(n, w)| *n > after || (*n < after && !w.text.starts_with('-'))).map(|(_, w)| w);
-        let first = words.iter().find(|w| !w.starts_with('-')).copied().unwrap_or("");
-        let cluster = |letter: char| words[..after].iter().any(|w| w.starts_with('-') && !w.starts_with("--") && w.contains(letter));
-        let is = |any: &[&str]| words.iter().any(|w| any.contains(w));
-
-        // Its own command in a word, which nobody read.
-        if program == "eval" || (SHELLS.contains(&program) && cluster('c')) {
-            self.clear = false;
+    /// Goes past what only runs another program, to that.
+    fn command<'w>(&mut self, all: &'w [Word], places: Option<&[&'w Word]>, from: &[&Word], todo: &mut Vec<Todo<'w>>) -> String {
+        let (mut words, mut known, mut sets) = (all, true, false);
+        let name = loop {
+            let Some((word, rest)) = words.split_first() else { break String::new() };
+            let program = base(&word.text);
+            // Nobody can say what a variable runs, nor whose letters these are.
+            self.clear &= !word.varies && word.text.is_ascii();
+            words = rest;
+            if word.assigns || (sets && word.text.contains('=')) {
+                continue;
+            }
+            if WORDS.contains(&program) {
+                self.clear = false;
+                continue;
+            }
+            let Some(runs) = BEFORE.iter().find(|r| r.name == program) else {
+                known &= !word.varies;
+                self.program(word, rest, known, places, from, todo);
+                break program.into();
+            };
+            let (n, fine) = flags_of(runs, rest);
+            let has = |letters: &str, long: &str| rest[..n].iter().any(|w| is_cluster(&w.text, letters) || (w.text.len() > 2 && w.text.starts_with(long)));
+            known &= fine;
+            match program {
+                "command" if has("vV", "--v") => break String::new(),
+                "xargs" => self.clear = false,
+                // A command in one word, which nobody read.
+                "env" if has("S", "--split") => (self.clear, known) = (false, false),
+                // Whose name comes first, and then who knows what.
+                "su" | "runas" => known = false,
+                _ => {}
+            }
+            if ADMINS.contains(&program) {
+                self.admin();
+            }
+            if (program == "env" && has("C", "--ch")) || (program == "sudo" && has("DR", "--ch")) {
+                self.folder = None;
+            }
+            sets = ["env", "sudo", "doas"].contains(&program);
+            words = &rest[n..];
+            if program == "timeout" {
+                words = words.get(1..).unwrap_or_default();
+            }
+        };
+        if !known {
+            self.searches(all, args(all));
         }
-        if (runs_code(program) && args().any(|a| self.loaded.contains(&a.text))) || self.loaded.iter().any(|l| word.text.strip_prefix("./").unwrap_or(&word.text) == l) {
+        name
+    }
+
+    /// Looks for the words that matter in a command that can't be followed. `then`: those of its words
+    /// that may name a program to run.
+    fn searches<'w>(&mut self, words: &[Word], mut then: impl Iterator<Item = &'w Word>) {
+        let text = words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+        self.search(&text);
+        let has_code = pieces(&text).any(|p| p != "." && runs_code(p));
+        if has_code && (self.piped || self.unpacked || text.split_whitespace().any(|w| self.has(w))) {
             self.internet();
         }
+        let is_command = |w: &Word| w.text.contains(' ') && pieces(&w.text).any(|p| DELETES.contains(&p));
+        if words.iter().any(is_command) || then.any(|w| DELETES.contains(&base(&w.text))) {
+            self.deletes_somewhere();
+        }
+    }
+
+    /// The same in any text, also one that isn't read as commands at all.
+    pub fn search(&mut self, text: &str) {
+        let has = |any: &[&str]| pieces(text).any(|p| any.contains(&p));
+        if has(&ADMINS) {
+            self.admin();
+        }
+        if has(&["git"]) && pieces(text).skip_while(|p| !["push", "send-pack"].contains(p)).any(forces) {
+            self.rewrites();
+        }
+        // `apt install curl zsh` runs neither.
+        if text.contains(['|', '$', '`', '<', ';', '&']) && has(&LOADS) && (has(&SHELLS) || has(&["eval", "source"])) {
+            self.internet();
+        }
+    }
+
+    /// `known`: how it is run is known.
+    fn program<'w>(&mut self, word: &Word, rest: &'w [Word], known: bool, places: Option<&[&'w Word]>, from: &[&Word], todo: &mut Vec<Todo<'w>>) {
+        let program = base(&word.text);
+        let runs = COMMANDS.iter().find(|r| one_of(r.name, program));
+        // `cargo +nightly …`
+        let from_word = usize::from(program == "cargo" && rest.first().is_some_and(|w| w.text.starts_with('+')));
+        let (n, fine) = runs.map_or((0, true), |r| flags_of(r, &rest[from_word..]));
+        let (before, then) = rest.split_at(from_word + n);
+        let fine = fine && !then.first().is_some_and(|w| w.varies);
+        // Whether one of these is what it is to do, or may be.
+        let does = |any: &[&str]| then.iter().take(if fine { 1 } else { then.len() }).any(|w| any.contains(&w.text.as_str()));
+        let is = |any: &[&str]| rest.iter().any(|w| any.contains(&w.text.as_str()));
+        let is_a_rules = known && (!word.text.contains('/') || word.text.starts_with('/')) && (TELLS.contains(&program) || has_rule(program, then));
+        if !is_a_rules && program != "find" {
+            // The first two may say what the program does, as in `docker volume rm`.
+            let own = if runs.is_none() || !fine { 0 } else if does(&["run", "exec", "x", "dlx"]) { 1 } else { 2 };
+            self.searches(rest, args(if fine { then } else { rest }).skip(own));
+        }
+
+        // Its own command in a word, which nobody read.
+        if program == "eval" || (SHELLS.contains(&program) && rest.iter().take_while(|w| w.text != "--").any(|w| is_cluster(&w.text, "c"))) {
+            self.clear = false;
+        }
+        let is_file = word.text.contains('/') && !["/bin/", "/sbin/", "/usr/", "/opt/", "/nix/"].iter().any(|own| word.text.starts_with(own));
+        let named = || args(rest).chain(from.iter().copied());
+        let runs_it = runs_code(program) && named().any(|w| self.unpacked || w.text.split_whitespace().any(|w| self.has(w)));
+        if runs_it || self.has(&word.text) || (self.unpacked && is_file) {
+            self.internet();
+        }
+        // What it makes of such a file may be anywhere it names.
+        if !runs_code(program) && (!is_a_rules || ["mv", "cp"].contains(&program)) && rest.iter().any(|w| self.has(&w.text)) {
+            self.unpacked |= UNPACKS.contains(&program);
+            args(rest).for_each(|w| self.load(w));
+        }
         if LOADS.contains(&program) {
-            self.loads(program, rest, &words);
+            self.loads(program, rest);
         }
 
         // Deletes.
         if DELETES.contains(&program) {
-            self.deletes(args());
-        } else if program == "find" && is(&["-delete"]) {
-            self.deletes(rest.iter().take_while(|w| !w.text.starts_with('-')).filter(|w| w.varies || w.text.trim_end_matches('/') != "."));
-        } else if program == "git" && first == "clean" && !cluster('n') && !is(&["--dry-run"]) {
-            self.deletes([].iter());
+            // `{}` is each thing that `find` found.
+            let own = args(rest).filter(|w| places.is_none() || !w.text.contains("{}"));
+            let all: Vec<&Word> = own.chain(places.unwrap_or_default().iter().copied()).collect();
+            self.deletes(all.into_iter());
+        } else if program == "find" {
+            let given = rest.iter().skip_while(|w| ["-H", "-L", "-P", "-E", "-X", "-x", "-s"].contains(&w.text.as_str()));
+            let places: Vec<&Word> = given.take_while(|w| !w.text.starts_with('-')).filter(|w| w.varies || w.text.trim_end_matches('/') != ".").collect();
+            if is(&["-delete"]) {
+                self.deletes(places.iter().copied());
+            }
+            let mut left = rest;
+            while let Some(at) = left.iter().position(|w| ["-exec", "-execdir", "-ok", "-okdir"].contains(&w.text.as_str())) {
+                left = &left[at + 1..];
+                let end = left.iter().position(|w| [";", "+"].contains(&w.text.as_str())).unwrap_or(left.len());
+                todo.push((&left[..end], Some(places.clone())));
+                left = &left[end..];
+            }
+        } else if program == "git" {
+            self.git(before, then, fine);
         }
 
         // The rest is for the person to know.
         match program {
-            "git" if first == "push" => {
-                self.notes.push(("sends", "Sends data out"));
-                let forces = words.iter().any(|w| ["--force", "--force-with-lease", "--force-if-includes", "--mirror", "--delete", "--prune"].contains(&w.split('=').next().unwrap_or("")));
-                if forces || cluster('f') || cluster('d') || args().any(|a| a.text.starts_with(['+', ':'])) {
-                    self.found.note("rewrites", "Replaces history on the server".into(), true);
-                }
-            }
-            "npm" | "pnpm" | "yarn" | "bun" | "cargo" if first == "publish" => self.notes.push(("sends", "Sends data out")),
+            "npm" | "pnpm" | "yarn" | "bun" | "cargo" if does(&["publish"]) => self.notes.push(("sends", "Sends data out")),
             "scp" | "sftp" => self.notes.push(("sends", "Sends data out")),
-            "rsync" if args().any(|a| a.text.contains(':')) => self.notes.push(("sends", "Sends data out")),
+            "rsync" if args(rest).any(|a| a.text.contains(':')) => self.notes.push(("sends", "Sends data out")),
             "npm" | "pnpm" | "yarn" | "bun" | "pip" | "pip3" | "uv" | "cargo" | "brew" | "go" | "gem" | "apt" | "apt-get" | "dnf" | "yum" | "snap" | "apk" | "port" => {
-                if ["install", "i", "add", "ci", "get", "sync"].contains(&first) || is(&["install"]) {
+                if does(&["install", "i", "add", "ci", "get", "sync"]) || is(&["install"]) {
                     self.notes.push(("installs", "Installs software"));
                 }
             }
-            "pacman" if cluster('S') => self.notes.push(("installs", "Installs software")),
+            "pacman" if rest.iter().any(|w| is_cluster(&w.text, "S")) => self.notes.push(("installs", "Installs software")),
             "cp" | "install" | "ln" => {
-                if let Some(to) = args().last().filter(|w| !w.varies) {
-                    self.found.changes(&to.text, self.folder);
+                if let Some(to) = args(rest).last().filter(|w| !w.varies) {
+                    self.changes(to);
                 }
             }
-            "mv" | "mkdir" | "touch" | "tee" => args().filter(|w| !w.varies).for_each(|w| self.found.changes(&w.text, self.folder)),
-            "chmod" | "chown" => args().skip(1).filter(|w| !w.varies).for_each(|w| self.found.changes(&w.text, self.folder)),
-            "git" if first == "clone" => {
-                if let Some(to) = args().nth(2).filter(|w| !w.varies) {
-                    self.found.changes(&to.text, self.folder);
-                }
-            }
+            "mv" | "mkdir" | "touch" | "tee" => args(rest).filter(|w| !w.varies).for_each(|w| self.changes(w)),
+            "chmod" | "chown" => args(rest).skip(1).filter(|w| !w.varies).for_each(|w| self.changes(w)),
             _ => {}
         }
+    }
+
+    /// `before`: git's own flags. `fine`: they are known, and so is the word after them.
+    fn git(&mut self, before: &[Word], then: &[Word], fine: bool) {
+        let after = |flags: &'static [&str]| before.windows(2).filter(|w| flags.contains(&w[0].text.as_str())).map(|w| &w[1]);
+        // One that sets a name for a command, or what is pushed.
+        let sets = |what: &str| after(&["-c", "--config-env"]).map(|w| w.text.as_str()).chain(before.iter().filter_map(|w| w.text.strip_prefix("--config-env="))).any(|s| s.to_lowercase().starts_with(what));
+        let does = then.first().map_or("", |w| w.text.as_str());
+        let fine = fine && !sets("alias.") && (does.is_empty() || GIT.split(' ').any(|g| g == does));
+        let may = |any: &[&str]| if fine { any.contains(&does) } else { then.iter().any(|w| any.contains(&w.text.as_str())) };
+        for w in after(&["-C", "--work-tree"]) {
+            self.folder = if w.varies { None } else { self.at(&w.text) };
+        }
+        if may(&["push"]) {
+            self.notes.push(("sends", "Sends data out"));
+        }
+        let forced = || before.iter().filter(|_| !fine).chain(then).any(|w| forces(&w.text) || (!fine && w.text.contains(' ') && pieces(&w.text).any(forces)));
+        if (!fine || ["push", "send-pack"].contains(&does)) && (forced() || sets("remote.")) {
+            self.rewrites();
+        }
+        // Without one of these letters, and nothing else that could be one, it does delete.
+        let only_tells = |w: &Word| w.text == "--dry-run" || (is_cluster(&w.text, "n") && w.text[1..].bytes().all(|b| b"dfinqxX".contains(&b)));
+        if may(&["clean"]) && !(fine && then.iter().any(only_tells)) {
+            self.notes.push(("deletes", "Deletes files"));
+            self.found.deletes("untracked", self.folder.as_deref());
+        }
+        if may(&["clone"]) {
+            self.unpacked = true;
+            let to = args(then).skip(2).last();
+            if let Some(to) = to.filter(|w| !w.varies && !w.text.contains(':')) {
+                self.changes(to);
+            }
+        }
+    }
+
+    fn changes(&mut self, file: &Word) {
+        self.found.changes(&file.text, self.folder.as_deref());
     }
 
     fn deletes<'w>(&mut self, targets: impl Iterator<Item = &'w Word>) {
@@ -677,49 +1035,74 @@ impl Look<'_, '_> {
             if target.varies {
                 self.clear = false;
             } else {
-                self.found.deletes(&target.text, self.folder);
+                self.found.deletes(&target.text, self.folder.as_deref());
             }
         }
     }
 
-    fn loads(&mut self, program: &str, rest: &[Word], words: &[&str]) {
-        let mut into: Option<&Word> = None;
-        let mut own_name = program == "wget";
-        let mut sends = false;
-        for (n, w) in words.iter().enumerate() {
-            let next = words.get(n + 1).copied().unwrap_or("");
-            let long = w.split('=').next().unwrap_or("");
-            if program == "curl" {
-                let short = if w.starts_with("--") { None } else { w.strip_prefix('-') };
-                sends |= long.starts_with("--data") || ["--form", "--form-string", "--json", "--upload-file"].contains(&long) || short.is_some_and(|s| s.starts_with(['d', 'F', 'T']));
-                let method = match (short, long) {
-                    (Some("X"), _) => next,
-                    (Some(s), _) if s.starts_with('X') => &s[1..],
-                    (_, "--request") => w.split_once('=').map_or(next, |(_, v)| v),
-                    _ => "GET",
-                };
-                sends |= !["GET", "HEAD"].contains(&method);
-                own_name |= *w == "--remote-name" || short.is_some_and(|s| s.contains('O'));
-                if *w == "--output" || short.is_some_and(|s| s.ends_with('o')) {
-                    into = rest.get(n + 1);
-                }
+    /// What `curl` or `wget` sends, and where it puts what comes.
+    fn loads(&mut self, program: &str, rest: &[Word]) {
+        let curl = program == "curl";
+        let (mut own_name, mut sends) = (!curl, false);
+        let mut urls = vec![];
+        let mut left = rest.iter();
+        while let Some(word) = left.next() {
+            let (flag, given) = if word.text.starts_with("--") {
+                let (name, value) = word.text.split_once('=').map_or((word.text.as_str(), None), |(name, value)| (name, Some(value)));
+                (name.to_string(), value)
+            } else if word.text.starts_with('-') && word.text.len() > 1 {
+                // Of several letters the first that takes something takes the rest, or the next word.
+                let letters = &word.text[1..];
+                own_name |= curl && letters.split(|c| CURL.contains(c)).next().is_some_and(|l| l.contains('O'));
+                self.unpacked |= curl && letters.split(|c| CURL.contains(c)).next().is_some_and(|l| l.contains('J'));
+                self.unpacked |= !curl && letters.split(|c| WGET.contains(c)).next().is_some_and(|l| l.contains(['r', 'm']));
+                let Some(at) = letters.find(|c| if curl { CURL } else { WGET }.contains(c)) else { continue };
+                (format!("-{}", &letters[at..=at]), Some(&letters[at + 1..]).filter(|v| !v.is_empty()))
             } else {
-                sends |= long.starts_with("--post") || long.starts_with("--body");
-                if *w == "--output-document" || (w.starts_with('-') && !w.starts_with("--") && w.ends_with('O')) {
-                    (into, own_name) = (rest.get(n + 1), false);
+                urls.push(word);
+                continue;
+            };
+            let is_out = if curl { flag == "-o" || (flag.len() > 4 && "--output".starts_with(&flag)) } else { flag == "-O" || (flag.len() > 8 && "--output-document".starts_with(&flag)) };
+            // What takes something, as far as it matters here.
+            let value = given.or_else(|| if is_out || !flag.starts_with("--") { left.next().map(|w| w.text.as_str()) } else { left.clone().next().map(|w| w.text.as_str()) }).unwrap_or("");
+            if is_out {
+                own_name &= curl;
+                let file = Word { text: value.into(), varies: word.varies || rest.iter().any(|w| w.varies && w.text == value), ..Word::default() };
+                if !file.varies && value != "-" && !value.starts_with("/dev/") {
+                    self.changes(&file);
                 }
+                self.load(&file);
+            }
+            match flag.as_str() {
+                "-d" | "-F" | "-T" if curl => sends = true,
+                "-X" if curl => sends |= !["GET", "HEAD"].contains(&value),
+                "--request" => sends |= !["GET", "HEAD"].contains(&value),
+                "--method" if !curl => sends |= !["GET", "HEAD"].contains(&value),
+                "--form" | "--form-string" | "--json" | "--upload-file" => sends = true,
+                "--remote-name" | "--remote-name-all" => own_name = true,
+                // Names and places that aren't in the command, or in another flag of it.
+                "-K" if curl => self.unpacked = true,
+                "-P" | "-i" if !curl => self.unpacked = true,
+                "--config" | "--output-dir" | "--remote-header-name" | "--directory-prefix" | "--input-file" | "--recursive" | "--mirror" | "--content-disposition" => self.unpacked = true,
+                long => sends |= if curl { long.starts_with("--data") } else { long.starts_with("--post") || long.starts_with("--body") },
             }
         }
         if sends {
             self.notes.push(("sends", "Sends data out"));
         }
-        if let Some(to) = into.filter(|to| !to.varies && to.text != "-") {
-            self.found.changes(&to.text, self.folder);
-            self.loaded.push(to.text.strip_prefix("./").unwrap_or(&to.text).into());
-        }
         if own_name {
-            let urls = words.iter().filter(|w| !w.starts_with('-') && w.contains('/'));
-            self.loaded.extend(urls.filter_map(|u| u.split(['?', '#']).next()?.rsplit('/').next().filter(|n| !n.is_empty()).map(String::from)));
+            for url in urls {
+                let path = url.text.split(['?', '#']).next().unwrap_or("").split_once("://").map_or(url.text.as_str(), |(_, path)| path.split(['?', '#']).next().unwrap_or(""));
+                let name = path.split_once('/').map(|(_, path)| base(path)).filter(|n| !n.is_empty()).unwrap_or("index.html");
+                self.load(&Word { text: name.into(), varies: url.varies, ..Word::default() });
+            }
         }
     }
+}
+
+/// Whether a rule fits, so that each word is known for what it is.
+fn has_rule(program: &str, then: &[Word]) -> bool {
+    let words = std::iter::once(Word { text: program.into(), ..Word::default() }).chain(then.iter().cloned()).collect();
+    let part = Part { words, files: vec![], after: After::End };
+    call(&part).is_some() || filters(&part)
 }

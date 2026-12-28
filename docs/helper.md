@@ -384,7 +384,8 @@ Beacon writes one plain line above each permission, such as "Delete build and ev
 out on the computer, by fixed rules, from the command itself, and never from what the agent says about it. The
 line says what is asked for, not what will come of it. Where no rule fits for certain it is "Run a command".
 Beacon also names what it recognizes, such as "Runs as administrator" or "Hard to check. Read it closely.". That
-nothing is named doesn't mean that a request does no harm: read the command.
+nothing is named doesn't mean that a request does no harm: read the command. A command that Beacon can't follow
+can be named for a word in it, such as `sudo`.
 
 - Codex (macOS and Linux) needs nothing more.
 - Claude Code, and Qwen Code on Linux, need an entry in their settings, which Beacon adds only when that is

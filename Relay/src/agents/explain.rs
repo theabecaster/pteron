@@ -18,14 +18,15 @@ const LONGEST: usize = 8 << 10;
 /// The most characters of the line, of a name in it and of a finding, and the most findings.
 const TEXT: usize = 200;
 const NAME: usize = 60;
+const FINDING: usize = 80;
 const FINDINGS: usize = 5;
 /// So many blanks in a row can push the rest of a command out of sight.
 pub const BLANKS: usize = 8;
 
-/// Something Beacon recognized in a request.
 /// The line for a tool whose name can't stand in one.
 pub const NAMELESS: &str = "Use a tool";
 
+/// Something Beacon recognized in a request.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Finding {
     pub name: &'static str,
@@ -149,13 +150,11 @@ impl Found<'_> {
         self.note("unclear", "Hard to check. Read it closely.".into(), true);
     }
 
-    /// The folder's own name, for a finding.
-    fn folder(&self) -> String {
-        let Some(folder) = self.at.folder else { return "this folder".into() };
-        if folder == self.at.home {
-            return "~".into();
-        }
-        folder.rsplit(['/', '\\']).find(|n| !n.is_empty()).and_then(name).unwrap_or_else(|| "this folder".into())
+    /// `words` and the folder's own name, for a finding. One that would be too long names no folder.
+    fn of_folder(&self, words: &str) -> String {
+        let own = self.at.folder.and_then(|f| if f == self.at.home { Some("~".into()) } else { f.rsplit(['/', '\\']).find(|n| !n.is_empty()).and_then(name) });
+        let text = own.map(|own| format!("{words} {own}")).filter(|t| t.chars().count() <= FINDING);
+        text.unwrap_or_else(|| format!("{words} this folder"))
     }
 
     /// Something at `path`, by what runs in `from`, is deleted.
@@ -168,9 +167,9 @@ impl Found<'_> {
         let text = if there.last().is_some_and(|n| n == ".git") {
             "Deletes the project's history".into()
         } else if there == folder {
-            format!("Deletes all of {}", self.folder())
+            self.of_folder("Deletes all of")
         } else if !there.starts_with(&folder[..]) {
-            format!("Deletes outside {}", self.folder())
+            self.of_folder("Deletes outside")
         } else {
             return;
         };
@@ -181,7 +180,7 @@ impl Found<'_> {
     fn changes(&mut self, path: &str, from: Option<&str>) {
         let Some(folder) = self.at.folder.and_then(|f| resolved(f, None, self.at.home)) else { return };
         if !resolved(path, from, self.at.home).is_some_and(|there| there.starts_with(&folder)) {
-            let text = format!("Changes files outside {}", self.folder());
+            let text = self.of_folder("Changes files outside");
             self.note("outside", text, false);
         }
     }
@@ -317,6 +316,8 @@ struct Word {
     lines: bool,
     /// Some of it is in quotes or marked.
     quoted: bool,
+    /// It begins as `NAME=` does, whatever is in quotes after that.
+    assigns: bool,
 }
 
 /// What stands after a command.
@@ -489,6 +490,11 @@ fn read(text: &str) -> Read {
                 step(&mut r, &mut part, &mut word, &mut to, After::End);
                 next
             }
+            // By itself this pair is text, by which `find` and `xargs` know a place.
+            '{' if next.starts_with('}') => {
+                word.get_or_insert_default().text.push_str("{}");
+                &next[1..]
+            }
             // Braces make words of one, and a comment says what nothing does.
             '{' | '}' => {
                 r.clear = false;
@@ -501,7 +507,10 @@ fn read(text: &str) -> Read {
                 next
             }
             c => {
-                word.get_or_insert_default().text.push(c);
+                let w = word.get_or_insert_default();
+                let name = w.text.strip_suffix('+').unwrap_or(&w.text);
+                w.assigns |= c == '=' && !w.quoted && !w.varies && !name.starts_with(|c: char| c.is_ascii_digit()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+                w.text.push(c);
                 next
             }
         };
@@ -598,6 +607,7 @@ const SETTINGS: [&str; 5] = ["CI", "NO_COLOR", "FORCE_COLOR", "RUST_BACKTRACE", 
 fn command(text: &str, codex: bool, found: &mut Found) -> Option<String> {
     if text.len() > LONGEST {
         found.unclear();
+        rules::Look::new(found, None).search(text);
         return Some("Run a long command".into());
     }
     let mut r = read(text);
@@ -627,7 +637,8 @@ fn command(text: &str, codex: bool, found: &mut Found) -> Option<String> {
             }
         }
     }
-    let mut look = rules::Look { found, folder: folder.as_deref(), clear: r.clear && seen, loaded: vec![], notes: vec![] };
+    let mut look = rules::Look::new(found, folder);
+    look.clear = r.clear && seen;
     look.over(parts, &r.within);
     let (clear, notes) = (look.clear, look.notes);
     if !clear {

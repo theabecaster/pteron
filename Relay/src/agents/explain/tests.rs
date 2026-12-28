@@ -37,8 +37,11 @@ fn every_request_of_the_list_has_its_line_and_findings() {
     assert_eq!((all.str("folder"), all.str("home")), (HERE.folder, Some(HERE.home)));
     let mut wrong = vec![];
     for r in all.arr("requests") {
-        let s = r.str("command").map_or_else(|| hook(r.str("tool").unwrap(), &r["input"]), of);
-        if (json!(s.text), json!(found(&s))) != (r["line"].clone(), r["findings"].clone()) || !is_fit(&s) {
+        let at = At { folder: r.str("folder").or(HERE.folder), ..HERE };
+        let s = r.str("command").map_or_else(|| hook(r.str("tool").unwrap(), &r["input"]), |c| explain(&Request::Command(c), at, false));
+        let texts: Vec<&str> = s.findings.iter().map(|f| f.text.as_str()).collect();
+        let is_said = r.get("texts").is_none_or(|t| *t == json!(texts));
+        if (json!(s.text), json!(found(&s))) != (r["line"].clone(), r["findings"].clone()) || !is_said || !is_fit(&s) {
             wrong.push(format!("{}\n  is     {} {:?}\n  wanted {} {}", r.get("command").unwrap_or(&r["tool"]), s.text, found(&s), r["line"], r["findings"]));
         }
     }
@@ -138,6 +141,23 @@ fn hostile_text_gets_a_plain_line_in_no_time() {
         assert!(is_fit(&of(&text)) && is_fit(&hook("Write", &json!({"file_path": text, "content": text}))) && is_fit(&hook(&text, &json!({}))), "{text:?}");
     }
     assert!(began.elapsed() < std::time::Duration::from_secs(20), "{:?}", began.elapsed());
+}
+
+/// A folder's name goes into a finding only where all of it fits.
+#[test]
+fn a_finding_is_never_longer_than_the_wire_allows() {
+    let text = |folder: &str, command: &str| {
+        let s = explain(&Request::Command(command), At { folder: Some(&format!("/home/me/{folder}")), ..HERE }, false);
+        assert!(is_fit(&s), "{s:?}");
+        s.findings[0].text.clone()
+    };
+    let (name, spaced) = (|n: usize| "x".repeat(n), |n: usize| format!("a {}", "x".repeat(n - 2)));
+    assert_eq!(text(&name(58), "touch ../a"), format!("Changes files outside {}", name(58)));
+    assert_eq!(text(&spaced(56), "touch ../a"), format!("Changes files outside \"{}\"", spaced(56)));
+    for folder in [name(59), name(60), name(61), spaced(57), spaced(60)] {
+        assert_eq!(text(&folder, "touch ../a"), "Changes files outside this folder");
+    }
+    assert_eq!((text(&spaced(60), "rm ../a"), text(&spaced(60), "rm -r .")), (format!("Deletes outside \"{}\"", spaced(60)), format!("Deletes all of \"{}\"", spaced(60))));
 }
 
 #[test]
