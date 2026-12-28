@@ -402,6 +402,36 @@ final class SeveralWindowsTests: XCTestCase {
         await finish(app)
     }
 
+    /// An alert that waited for a sheet to go, when the other window is the one in use by then.
+    func testAToastThatWaitedComesUpInNoWindowThatIsNotInUse() async throws {
+        let (app, s) = try app()
+        let one = app.front, two = second(app)
+        two.select(s, session: "work", window: "w2")
+        let a = show(app, one), b = show(app, two)
+        await eventually { one.panes != nil && two.panes != nil }
+        XCTAssertTrue(Hosted.setAccessibility(on: true))
+        defer { _ = Hosted.setAccessibility(on: false) }
+        one.used()
+        let sheet = UIViewController()
+        a.rootViewController?.present(sheet, animated: false)
+        await eventually { ScreenInspector.modalPresented(over: a) }
+        s.meta["bw4"] = BlockMeta()
+        s.meta["bw4"]?.statuses = ["claude": ProgramStatus(["id": "claude", "app": "claude", "state": "blocked"])]
+        app.notifier.post(AgentAlert(serverID: s.id, sessionID: "work", windowID: "w4", blockID: "bw4", title: "Claude has a question",
+                                      body: "", date: Date()))
+        func says(_ w: UIWindow) -> Bool {
+            Hosted.accessibilityElements(in: w).contains { $0.accessibilityLabel?.contains("Claude has a question") == true }
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        two.used()
+        sheet.dismiss(animated: false)
+        try await Task.sleep(for: .milliseconds(2500))
+        XCTAssertFalse(says(a) || says(b))
+        one.used()
+        await wait("the alert") { says(a) }
+        await finish(app)
+    }
+
     // MARK: From outside
 
     func testATabAskedForOpensWhereItIsElseWhereTheSystemSaysElseInTheOneInUse() throws {
