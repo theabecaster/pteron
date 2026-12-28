@@ -140,6 +140,7 @@ struct PairingTests {
         #expect(problem(.insecure).actions == [.tryAgain])
         // What to change on that computer, which its message points to.
         #expect(problem(.forwardingRefused).detail == "NSURLErrorDomain -1")
+        #expect(problem(.forwardingRefused).message.hasSuffix("These settings on that computer decide it:"))
         // A check of one address never finds `tunnelDown`.
         for kind in ConnectionProblem.Kind.allCases
         where ![.unknown, .insecure, .badAddress, .tunnelDown, .forwardingRefused].contains(kind) {

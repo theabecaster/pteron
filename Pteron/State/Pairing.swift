@@ -261,8 +261,11 @@ struct PairingProblem: Equatable {
             return plain
         default:
             let copy = OfflineCopy.of(problem.kind, server: name, address: url)
-            return PairingProblem(symbol: copy.symbol, title: copy.title, message: [copy.message, copy.hint].compactMap { $0 }.joined(separator: " "),
-                                  detail: problem.kind == .forwardingRefused ? problem.detail : nil,
+            // The card shows the settings themselves, where the offline screen has them under Details.
+            let refused = problem.kind == .forwardingRefused
+            let hint = refused ? "These settings on \(name) decide it:" : copy.hint
+            return PairingProblem(symbol: copy.symbol, title: copy.title, message: [copy.message, hint].compactMap { $0 }.joined(separator: " "),
+                                  detail: refused ? problem.detail : nil,
                                   actions: problem.kind == .rexStopped ? [.startRex, .tryAgain] : [.tryAgain])
         }
     }

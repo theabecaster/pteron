@@ -611,7 +611,8 @@ struct PairingCard<Actions: View, Header: View>: View {
                     .accessibilityAddTraits(.isHeader)
             }
             header
-            Text(message)
+            Text(monospacedMessage ? message.breakingAnywhere : message)
+                .accessibilityLabel(message)
                 .font(monospacedMessage ? .system(.footnote, design: .monospaced) : leadMessage ? .body : .subheadline)
                 .foregroundStyle(leadMessage ? theme.fg : theme.chrome.secondary)
                 .multilineTextAlignment(.center)

@@ -127,11 +127,10 @@ struct SSHCards: View {
             if let label {
                 Text(label).font(.caption).foregroundStyle(theme.chrome.secondary)
             }
-            Text(key.fingerprint)
+            Text(key.fingerprint.breakingAnywhere)
                 .font(.system(.footnote, design: .monospaced))
                 .foregroundStyle(theme.fg)
                 .multilineTextAlignment(.center)
-                .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .combine)
@@ -155,7 +154,8 @@ struct SSHCards: View {
             SecondaryButton(title: "Cancel", theme: theme, action: back)
         } header: {
             VStack(spacing: 10) {
-                Text(model.place?.shown ?? "")
+                Text((model.place?.shown ?? "").breakingAnywhere)
+                    .accessibilityLabel(model.place?.shown ?? "")
                     .font(.system(.footnote, design: .monospaced))
                     .foregroundStyle(theme.chrome.secondary)
                     .multilineTextAlignment(.center)
@@ -272,4 +272,11 @@ struct SSHCards: View {
                 .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(theme.fg.opacity(theme.isDark ? 0.06 : 0.05)))
         }
     }
+}
+
+extension String {
+    /// For an address or a fingerprint on several lines: it may break after any character. Text
+    /// breaks a long word with a hyphen, which would read as a part of it. Only to look at: the
+    /// spaces of no width between the characters would be copied along.
+    var breakingAnywhere: String { map(String.init).joined(separator: "\u{200B}") }
 }
