@@ -59,9 +59,16 @@ final class KeyboardTrace {
     func follow(_ host: TerminalHost) {
         let hook = host.term.keyboardFocusHook
         host.term.keyboardFocusHook = { [weak self] focused in
-            self?.mark(focused ? "the terminal has the keyboard" : "the terminal lost the keyboard")
+            self?.mark(focused ? "the terminal has the keyboard" : "the terminal lost the keyboard, by \(Self.callers())")
             hook?(focused)
         }
+    }
+
+    /// The functions that led here, the nearest first, without this file's own.
+    private static func callers() -> String {
+        Thread.callStackSymbols.dropFirst(3).prefix(24).map { line in
+            line.split(separator: " ", omittingEmptySubsequences: true).dropFirst(3).prefix(2).joined(separator: " ")
+        }.joined(separator: " < ")
     }
 
     /// Asks the terminal to take the keyboard as its last step, so call it only for a failure.
