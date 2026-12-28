@@ -16,9 +16,9 @@ extension AppModel {
     }
 
     /// Forgets the computers over SSH that aren't saved: one that was removed, or that was looked at
-    /// and never added. What can't be forgotten now (the Keychain is closed) goes the next time.
+    /// and never added. Not one that a window is still setting up. What can't be forgotten now (the Keychain is closed) goes the next time.
     func forgetUnsavedSSH() {
-        try? ssh.memory.keepOnly(prefs.servers.compactMap(\.ssh))
+        try? ssh.memory.keepOnly(prefs.servers.compactMap(\.ssh) + ssh.setups.compactMap(\.place))
     }
 
     /// The saved computer that is the same running server as the one that answered at `url`, when

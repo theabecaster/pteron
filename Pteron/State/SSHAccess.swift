@@ -74,6 +74,11 @@ final class SSHAccess {
 
     let key: PhoneKey
     let memory: SSHMemory
+    /// Connect with SSH as it is open, in every window: its computer isn't saved yet.
+    private(set) var setups: [SSHModel] = []
+
+    func began(_ setup: SSHModel) { setups.append(setup) }
+    func ended(_ setup: SSHModel) { setups.removeAll { $0 === setup } }
 
     init(keychain: KeychainCalls = .system) {
         key = PhoneKey(keychain: keychain)

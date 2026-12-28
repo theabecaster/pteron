@@ -322,6 +322,27 @@ struct SSHAddTests {
         #expect(opened == ["Studio"] && pairing.isFinished)
     }
 
+    /// Another window's setup ends, or a computer is removed: what this one has trusted stays until
+    /// it ends too.
+    @Test func aSetupInOneWindowSurvivesTheEndOfAnother() async throws {
+        let app = app(.init()), desk = Desk(), memory = app.ssh.memory
+        let mine = desk.model(), other = desk.model(.init(address: "attic.local", user: "alex"))
+        for setup in [mine, other] {
+            app.ssh.began(setup)
+            setup.proceed()
+            await setup.task?.value
+        }
+        try memory.trust(Self.key, host: "studio.local", port: 22)
+        try memory.trust(Self.key, host: "attic.local", port: 22)
+        app.ssh.ended(other)
+        app.forgetUnsavedSSH()
+        #expect(memory.trustedKey(host: "studio.local", port: 22) == Self.key)
+        #expect(memory.trustedKey(host: "attic.local", port: 22) == nil)
+        app.ssh.ended(mine)
+        app.forgetUnsavedSSH()
+        #expect(memory.trustedKey(host: "studio.local", port: 22) == nil)
+    }
+
     @Test func removingAComputerForgetsWhatIsKeptOfIt() throws {
         let keychain = PushGatewayTests.KeychainRecorder()
         let app = app(keychain)

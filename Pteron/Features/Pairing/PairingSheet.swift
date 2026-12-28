@@ -115,6 +115,7 @@ struct PairingSheet: View {
             leaving?.cancel()
             if let ssh {
                 ssh.cancel()
+                model.ssh.ended(ssh)
                 model.forgetUnsavedSSH()
             }
         }
@@ -503,7 +504,7 @@ struct PairingSheet: View {
     }
 
     private func beginSSH(_ start: SSHModel.Start, _ pairing: PairingModel) {
-        ssh = SSHModel(start, steps: model.sshSteps, network: { [model] in model.network?.snapshot ?? .unknown },
+        let setup = SSHModel(start, steps: model.sshSteps, network: { [model] in model.network?.snapshot ?? .unknown },
             isSaved: { [prefs] place in
                 guard let url = URL(string: place.url), let saved = PairingCode.existing(url, in: prefs.servers) else { return false }
                 pairing.open(saved)
@@ -518,6 +519,8 @@ struct PairingSheet: View {
                     pairing.found(url, identity)
                 }
             })
+        ssh = setup
+        model.ssh.began(setup)
     }
 
     /// Done: back to the sidebar, where the server is, closing Settings when the scan started there.
