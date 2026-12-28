@@ -132,9 +132,11 @@ final class KeyboardTrace {
 
     /// The functions that led here, the nearest first.
     private static func stack() -> [Frame] {
-        Thread.callStackSymbols.map { line in
+        // The app's binary, its debug library and the tests all start with the executable's name.
+        let app = Bundle.main.executableURL?.lastPathComponent ?? "no executable"
+        return Thread.callStackSymbols.map { line in
             let parts = line.split(separator: " ")
-            return Frame(ours: parts.dropFirst().first?.hasPrefix("Pteron") == true,
+            return Frame(ours: parts.dropFirst().first?.hasPrefix(app) == true,
                          function: parts.dropFirst(3).prefix(2).filter { $0 != "+" }.joined(separator: " "))
         }
     }
