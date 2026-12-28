@@ -177,32 +177,36 @@ struct ChoiceNotificationTests {
     /// with one such decision, is answered; everything else sends nothing.
     @Test func onlyTheWordsBeaconHasAreAnswered() throws {
         func made(_ o: JSONObject) throws -> AgentChoice { try #require(AgentChoice(o)) }
-        let choice = try made(AgentChoiceTests.permission()), shown = "Run a command?\nnpm test\n/app"
+        let shown = "Run the tests\nnpm test\nIn /app", choice = try made(AgentChoiceTests.permission(["notice": shown]))
         func verdict(_ role: AgentChoice.Decision.Role = .allow, _ text: String = shown, _ read: ChoiceRead) -> ChoiceNotice {
             ChoiceNotice(role, shown: text, read: read)
         }
-        #expect(ChoiceNotice.body(of: choice) == shown)
+        #expect(choice.whole)
         #expect(verdict(.choice(choice)) == .answer(choice, decision: "d0") && verdict(.deny, .choice(choice)) == .answer(choice, decision: "d1"))
         for role in [AgentChoice.Decision.Role.allow, .deny] {
             // Other text, down to one space.
-            for other in ["", "Run a command?\nls\n/app", shown + " ", shown + "\n", "Run a command?\nnpm test", shown.uppercased()] {
+            for other in ["", "Run the tests\nls\nIn /app", shown + " ", shown + "\n", "Run the tests", "Run a command?\nnpm test\n/app"] {
                 #expect(verdict(role, other, .choice(choice)) == .sheet(.onlyInPane), "\(other)")
             }
             // Not whole.
-            let cut = try made(AgentChoiceTests.permission(["whole": false]))
+            let cut = try made(AgentChoiceTests.permission(["whole": false, "notice": shown]))
             #expect(verdict(role, .choice(cut)) == .sheet(.onlyInPane))
+            // Beacon says nothing that may stand in a notification.
+            for notice: Any in [NSNull(), 3, ""] {
+                #expect(verdict(role, "", .choice(try made(AgentChoiceTests.permission(["notice": notice])))) == .sheet(.onlyInPane))
+            }
             // No decision of that role, or two.
             for roles in [["allow_always"], ["allow", "allow", "deny", "deny"]] {
-                #expect(verdict(role, .choice(try made(AgentChoiceTests.permission(roles: roles)))) == .sheet(.onlyInPane), "\(roles)")
+                #expect(verdict(role, .choice(try made(AgentChoiceTests.permission(roles: roles, ["notice": shown])))) == .sheet(.onlyInPane), "\(roles)")
             }
             #expect(verdict(role, .none) == .sheet(.ended), "the request is gone")
             #expect(verdict(role, .unreached) == .sheet(.unreached), "no connection")
             #expect(verdict(role, .onlyInPane) == .sheet(.onlyInPane) && verdict(role, .notAllowed) == .sheet(.notAllowed))
         }
         // Written with other characters that Swift calls equal.
-        let accent = try made(AgentChoiceTests.permission([("command", "cat caf\u{E9}")]))
-        #expect(verdict(.allow, "Run a command?\ncat cafe\u{301}", .choice(accent)) == .sheet(.onlyInPane))
-        #expect(verdict(.allow, "Run a command?\ncat caf\u{E9}", .choice(accent)) == .answer(accent, decision: "d0"))
+        let accent = try made(AgentChoiceTests.permission(["notice": "cat caf\u{E9}"]))
+        #expect(verdict(.allow, "cat cafe\u{301}", .choice(accent)) == .sheet(.onlyInPane))
+        #expect(verdict(.allow, "cat caf\u{E9}", .choice(accent)) == .answer(accent, decision: "d0"))
     }
 
     // MARK: The app's half

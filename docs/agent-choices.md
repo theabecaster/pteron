@@ -91,7 +91,7 @@ An app that registers with `push_version` 4 gets three more categories.
 `ask` in the payload is the request's id. A button answers that request on the one computer the notification came
 from, never one found by its pane. The words in a notification came through the push gateway, and the phone's
 signature covers the id and the answer, not the words. So `AppModel.answerChoice` first asks Beacon for the
-request, and `ChoiceNotice` lets the answer go only when Beacon's own text is the notification's body byte for byte,
+request, and `ChoiceNotice` lets the answer go only when Beacon's own text for a notification (`notice`) is the body byte for byte,
 the request is whole, exactly one decision has the role that was tapped, and, for Allow, none of the warnings
 is one that belongs on the sheet (`Finding.sheetOnly`). Anything else sends nothing, also when Beacon can't be asked or
 the time runs out. Any new way to answer that doesn't show Beacon's own text has to go through the same check. In

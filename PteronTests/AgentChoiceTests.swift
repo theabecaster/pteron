@@ -41,8 +41,12 @@ struct AgentChoiceTests {
         #expect(command.details.map(\.name) == [.command, .folder, .reason])
         // A hidden character arrives as something to see, and is shown like that.
         #expect(command.details[0].text == "rm -r build‹U+202E›")
-        #expect(command.decisions.map(\.role) == [.allow, .deny] && command.only(.allow)?.id == "d0" && command.only(.deny)?.id == "d1")
-        #expect(!command.headline.isEmpty)
+        #expect(command.decisions.map(\.role) == [.allow, .deny] && command.only(.deny)?.id == "d1")
+        // Beacon's line, its warning, and no Allow outside the sheet.
+        #expect(command.headline == "Run a command" && command.findings.first?.name == "unclear" && command.only(.allow) == nil && command.notice == nil)
+        let short = try read("a short command")
+        #expect(short.whole && short.findings.isEmpty && short.notice == "Run the project's script \"test\" with npm\nnpm test\nIn /app")
+        #expect(ChoiceNotice(.allow, shown: short.notice ?? "", read: .choice(short)) == .answer(short, decision: "d0"))
         #expect(try read("a change").details.map(\.name) == [.file, .change, .change, .input])
         let cut = try read("too long to be shown whole")
         #expect(!cut.whole && cut.only(.allow) == nil && cut.only(.deny)?.id == "d1")

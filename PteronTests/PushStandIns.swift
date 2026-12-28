@@ -460,7 +460,9 @@ final class HelperStandIn: HelperChannel {
                 guard c.secret != nil else { return refuse("not_registered") }
                 let ask = args.str("ask"), session = args.str("session") ?? "", block = args.str("block") ?? ""
                 guard signed(["rexduo-agents-choices-v1", relay, Self.app] + (ask.map { ["ask:" + $0] } ?? ["pane:" + session, block])) else { return refuse("not_allowed") }
-                return .success(["choices": c.requests.filter { ask.map { a in $0.str("id") == a } ?? ($0.str("session") == session && $0.str("block") == block) }])
+                return .success(["choices": c.requests.filter { o in
+                    ask.map { o.str("id") == $0 } ?? (o.str("session") == session && o.str("block") == block)
+                }])
             }
             c.choiceAnswers.append(args)
             guard c.secret != nil else { return refuse("not_registered") }

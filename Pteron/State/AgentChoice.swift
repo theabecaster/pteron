@@ -59,7 +59,9 @@ struct AgentChoice: Equatable, Sendable {
     let kind: Kind
     /// Beacon's line that says what is asked, else the request's title.
     let headline: String
-    let title: String
+    /// The body of the notification that may be answered, with the whole request in it. Nil: only the sheet
+    /// may answer.
+    let notice: String?
     let findings: [Finding]
     let details: [Detail]
     /// All of it is here and can be shown. Without that nothing in it can be allowed or answered.
@@ -71,7 +73,7 @@ struct AgentChoice: Equatable, Sendable {
     /// More than Beacon ever sends.
     static let limit = 256 * 1024
     private static let fields: Set<String> = ["id", "agent", "session", "block", "kind", "title", "details", "whole", "decisions", "questions",
-                                              "asked_at", "summary"]
+                                              "asked_at", "summary", "notice"]
 
     /// Nil for a request that has to be answered in its pane.
     init?(_ o: JSONObject) {
@@ -120,7 +122,7 @@ struct AgentChoice: Equatable, Sendable {
 
         // One that is damaged is left out, and everything else holds.
         let summary = kind == .permission ? o.obj("summary") : nil
-        self.title = title
+        notice = o.text("notice")
         headline = summary?.text("text").flatMap { $0.count <= 200 && !Self.hides($0) && !$0.contains("\n") ? $0 : nil } ?? title
         findings = (summary?.arr("findings") ?? []).prefix(5).compactMap { f in
             guard let text = f.text("text"), text.count <= 80, !Self.hides(text), !text.contains("\n") else { return nil }

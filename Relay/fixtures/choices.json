@@ -72,8 +72,13 @@
    ],
    "id": "00112233445566ff",
    "kind": "permission",
+   "notice": "Change a: 1 line out, 2 lines in, everywhere they are\n/app/a\n- one\n+ two\n+ three\nreplace_all: true",
    "questions": [],
    "session": "session:1",
+   "summary": {
+    "findings": [],
+    "text": "Change a: 1 line out, 2 lines in, everywhere they are"
+   },
    "title": "Change a file?",
    "whole": true
   },
@@ -111,6 +116,61 @@
    "kind": "permission",
    "questions": [],
    "session": "session:1",
+   "summary": {
+    "findings": [
+     {
+      "name": "unclear",
+      "text": "Hard to check. Read it closely."
+     },
+     {
+      "name": "deletes",
+      "text": "Deletes files"
+     }
+    ],
+    "text": "Run a command"
+   },
+   "title": "Run a command?",
+   "whole": true
+  },
+  "a short command": {
+   "agent": "claude-code",
+   "asked_at": "2026-12-27T10:00:00Z",
+   "block": "block:1",
+   "decisions": [
+    {
+     "id": "d0",
+     "label": "Allow Once",
+     "role": "allow"
+    },
+    {
+     "id": "d1",
+     "label": "Deny",
+     "role": "deny"
+    }
+   ],
+   "details": [
+    {
+     "name": "command",
+     "text": "npm test"
+    },
+    {
+     "name": "folder",
+     "text": "/app"
+    },
+    {
+     "name": "reason",
+     "text": "Look around"
+    }
+   ],
+   "id": "00112233445566ff",
+   "kind": "permission",
+   "notice": "Run the project's script \"test\" with npm\nnpm test\nIn /app",
+   "questions": [],
+   "session": "session:1",
+   "summary": {
+    "findings": [],
+    "text": "Run the project's script \"test\" with npm"
+   },
    "title": "Run a command?",
    "whole": true
   },
@@ -191,6 +251,15 @@
    "kind": "permission",
    "questions": [],
    "session": "session:1",
+   "summary": {
+    "findings": [
+     {
+      "name": "unclear",
+      "text": "Hard to check. Read it closely."
+     }
+    ],
+    "text": "Run a long command"
+   },
    "title": "Run a command?",
    "whole": false
   }
