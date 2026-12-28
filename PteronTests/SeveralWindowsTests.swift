@@ -540,6 +540,15 @@ final class SeveralWindowsTests: XCTestCase {
         XCTAssertNil(app.windowList.ticket)
     }
 
+    /// The menu too, before there is a computer whose keys it could read.
+    func testTheMenuOffersANewWindowWithNoComputer() throws {
+        let app = AppModel(prefs: Prefs(defaults: try XCTUnwrap(UserDefaults(suiteName: "SeveralWindowsTests-\(UUID().uuidString)"))),
+                           connect: false)
+        XCTAssertFalse(AppShortcutCommands.list(app).contains { $0.command == .newWindow })
+        app.front.offersNewWindow = true
+        XCTAssertTrue(AppShortcutCommands.list(app).contains { $0.command == .newWindow })
+    }
+
     func testAWindowIsOfferedOnlyWhereTwoLieSideBySide() throws {
         XCTAssertTrue(NewWindow.offered(severalWindows: true, inline: true))
         XCTAssertFalse(NewWindow.offered(severalWindows: true, inline: false), "the Duo's outer screen, a narrow window")
