@@ -292,6 +292,17 @@ struct RootLookTests {
 
     // MARK: Whose request it is
 
+    /// Two computers may call themselves the same. Then the app's own name says which one asks.
+    @Test func computersOfTheSameNameAreToldApart() async throws {
+        let w = try await world(), other = UUID(), pairing = try #require(w.center.pairings[w.id])
+        #expect(w.center.name(w.id, own: "Home Server") == "studio" && w.center.name(other, own: "Attic") == nil)
+        let named = { (name: String) in RootPairing(owner: pairing.owner, name: name, computerKey: pairing.computerKey, keys: pairing.keys) }
+        try w.center.pairings.put(other, named("Studio"))
+        #expect(w.center.name(w.id, own: "Home Server") == "studio (Home Server)" && w.center.name(other, own: "Attic") == "Studio (Attic)")
+        try w.center.pairings.put(other, named("desk"))
+        #expect(w.center.name(w.id, own: "Home Server") == "studio")
+    }
+
     @Test func anAddressIsNoName() {
         for address in ["100.101.102.103", "fd7a:115c:a1e0::1", "[fd7a:115c:a1e0::1]"] { #expect(RootCopy.asks(address) == "A computer asks for root") }
         for name in ["studio", "10", "box-100.101", "beef"] { #expect(RootCopy.asks(name) == "\(name) asks for root") }

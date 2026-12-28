@@ -29,13 +29,13 @@ final class RootApprovals {
             default: break
             }
         }
-        present(server, name: app.root.name(server.id) ?? server.config.name, .live(app.root, server.id, isInFront: Self.isInFront))
+        present(server, name: app.root.name(server.id, own: server.config.name) ?? server.config.name, .live(app.root, server.id, isInFront: Self.isInFront))
     }
 
     /// A request came while the app is in front: a short notice, never the sheet, and nothing at all from a
     /// computer that this phone isn't paired with.
     func told(_ server: ServerConnection) {
-        guard app.root.name(server.id) != nil else { return }
+        guard app.root.pairings[server.id] != nil else { return }
         waiting = (server, .now)
         tellWaiting()
     }
@@ -43,7 +43,7 @@ final class RootApprovals {
     private func tellWaiting() {
         guard let (server, since) = waiting, sheet == nil || shown?.isSettled != false else { return }
         waiting = nil
-        guard ContinuousClock.now - since < Self.longest, let name = app.root.name(server.id) else { return }
+        guard ContinuousClock.now - since < Self.longest, let name = app.root.name(server.id, own: server.config.name) else { return }
         Notice.shared.show(RootCopy.asks(name), style: .neutral, action: Notice.Action(title: "Show", settles: 0.7) { [weak self, weak server] in
             if let server { self?.open(server) }
         }, in: appWindow)

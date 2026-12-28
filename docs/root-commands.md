@@ -45,6 +45,8 @@ finds under the name …".
   place while the app is in front. The notice also shows only for a computer this phone is paired with.
 - The request on it is never replaced. One that comes meanwhile is told of in a notice, once the first has ended.
 - The buttons come after the whole command and take a touch only once the sheet has stood still for half a second.
+- It names the computer as it named itself when it was paired. If two paired computers gave the same name, the app's own name for
+  it follows: "ubuntu (Home Server)".
 - Its time runs from before the question left the phone, so the phone's count is never too long. When it is
   over, the sheet says that nothing waits any more.
 - The app covers the sheet when it resigns, so the command isn't in the app switcher. The command is in memory

@@ -76,6 +76,18 @@ import UIKit
         desk.model.front.root.locked()
     }
 
+    @Test func theSheetTellsComputersOfTheSameNameApart() async throws {
+        let desk = try await Desk()
+        defer { desk.window.isHidden = true }
+        try desk.model.root.pairings.put(UUID(), RootStandIn().pair(try await desk.keys.make()))
+        desk.ask("apt-get", "update")
+        await desk.model.open(try #require(route(false)))
+        #expect(Notice.shared.message == "studio (Desk) asks for root")
+        await desk.model.open(try #require(route(true)))
+        #expect(try await Hosted.eventually { desk.model.front.root.shown }.computer == "studio (Desk)")
+        desk.model.front.root.locked()
+    }
+
     @Test func aComputerThatIsNotPairedSaysNothing() async throws {
         let desk = try await Desk(paired: false)
         defer { desk.window.isHidden = true }

@@ -34,6 +34,11 @@ final class RootPairings {
         return read()?[id]
     }
 
+    func others(_ id: UUID) -> [RootPairing] {
+        _ = changes
+        return (read() ?? [:]).filter { $0.key != id }.map(\.value)
+    }
+
     /// Nil while the file is there and can't be read: that is not the same as no pairing, and nothing is
     /// written over it.
     private func read() -> [UUID: RootPairing]? {
@@ -122,8 +127,13 @@ final class RootCenter {
 
     // MARK: One request
 
-    /// The name that a sheet shows: the one given when the computer was paired.
-    func name(_ id: UUID) -> String? { pairings[id]?.name }
+    /// The name that a sheet shows: the one given when the computer was paired. If another computer gave the same
+    /// one, with the name it has in the app behind it.
+    func name(_ id: UUID, own: String) -> String? {
+        pairings[id].map { pairing in
+            pairings.others(id).contains { $0.name.caseInsensitiveCompare(pairing.name) == .orderedSame } ? "\(pairing.name) (\(own))" : pairing.name
+        }
+    }
 
     /// Asks which command waits there now.
     func read(_ id: UUID) async -> RootRead {

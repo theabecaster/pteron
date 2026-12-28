@@ -38,7 +38,7 @@ struct RootSetupTests {
         setup.yes()
         #expect(setup.phase == .paired(problem: nil))
         // The name the computer gave, which the digits vouch for.
-        #expect(w.center.name(w.id) == "studio" && w.center.pairings[w.id]?.owner == RootFixture.owner)
+        #expect(w.center.name(w.id, own: "Home") == "studio" && w.center.pairings[w.id]?.owner == RootFixture.owner)
 
         let look = await w.look()
         w.keys.answers = [.success(())]
