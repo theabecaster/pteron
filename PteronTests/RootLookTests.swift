@@ -250,7 +250,7 @@ struct RootLookTests {
             #expect(look.phase == .ended(end), "\(code)")
             #expect(w.keys.proofs.isEmpty && w.computer.approvals.isEmpty)
         }
-        #expect(RootEnd.denied.text("Studio") == "Denied. Studio can't ask again for 10 minutes.")
+        #expect(RootEnd.denied.text("Studio") == "Denied. Nothing was approved.")
     }
 
     /// The sheet was closed right after the approval: how it ended is still told. A lock lets nothing

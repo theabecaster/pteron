@@ -59,7 +59,7 @@ that still comes is dropped. After it, the app must be in front again before any
 | the sealed word that it started | Running on studio |
 | the sealed word that it didn't | Not run. (Not run: the time was over. if the phone's count was) |
 | anything else: no answer, an empty one, one that doesn't open, a lost connection | Couldn't confirm. Look in the pane. |
-| a denial that arrived | Denied. studio can't ask again for 10 minutes. |
+| a denial that arrived | Denied. Nothing was approved. |
 
 After an approval has left there is no second one for that request, and no Try Again. Only `busy`, with which Beacon says
 that it passed nothing on, sends the same bytes again; when the time ends meanwhile, the sheet says "Couldn't confirm."

@@ -32,7 +32,8 @@ enum RootCopy {
     static let unread = "This request can't be read here, so it can't be approved."
 
     static func running(_ computer: String) -> String { "Running on \(computer)" }
-    static func denied(_ computer: String) -> String { "Denied. \(computer) can't ask again for 10 minutes." }
+    /// An empty answer also comes for a request that had ended by then, so nothing is said of a pause.
+    static let denied = "Denied. Nothing was approved."
     static func denyUnsure(_ computer: String) -> String { "Couldn't reach \(computer). Nothing was approved." }
     static func nothing(_ computer: String) -> String { "Nothing waits on \(computer) any more." }
     static func unreached(_ computer: String) -> String { "Couldn't reach \(computer)." }
@@ -356,7 +357,7 @@ enum RootEnd: Equatable {
         case .late: RootCopy.late
         case .notRun: RootCopy.notRun
         case .unsure: RootCopy.unsure
-        case .denied: RootCopy.denied(computer)
+        case .denied: RootCopy.denied
         case .denyUnsure: RootCopy.denyUnsure(computer)
         }
     }
