@@ -383,7 +383,8 @@ is not a cold start.
   - A warm pane whose stream drops reconnects as a pane on screen does, behind its fence.
 - **All of them go** on a memory warning, on return after 10 minutes in the background, when
   their server is left or removed, and when their session closes (`ParkWatcher`). A pane on screen
-  as its server is removed goes when it leaves the screen. A pane let go
+  as its server is removed, or whose session closes before its 0.5 s are over, goes instead of
+  being kept. A pane let go
   stops: status 1000, claim released.
 
 ## Fit and mirror
@@ -627,9 +628,9 @@ is not a cold start.
   one host, one stream and one fit claim whatever root shows it, and its terminal is still there
   when the system builds the scene anew.
 - What a window has over its panes is `WindowPanes`, owned by its root: the agent board and the
-  drawer over them, the vertical bar's Hide Keyboard, the keyboard the palette owes one, and which
-  of them is in front. A host becomes a window's as that window's container takes it
-  (`WindowPanes.take`), and leaves behind what lay over it before.
+  drawer over them, the vertical bar's Hide Keyboard, and which of them is in front. The keyboard
+  the palette owes one is the window's (`WindowModel.owedKeyboard`). A host becomes a window's as
+  that window's container takes it (`WindowPanes.take`), and leaves behind what lay over it before.
 
 ## Input
 

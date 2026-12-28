@@ -185,7 +185,7 @@ final class GoToCenter {
         let window = s.field?.window ?? appWindow.uiWindow
         if let f = s.field, f.isFirstResponder { _ = f.resignFirstResponder() }
         // Its time runs from here: letting the keyboard go can take long on a slow phone.
-        if let owed { appWindow.panes?.owe(owed.key, quiet: owed.quiet) }
+        if let owed { appWindow.owedKeyboard.owe(owed.key, quiet: owed.quiet) }
         record = nil
         appWindow.goTo = nil
         returnCard()

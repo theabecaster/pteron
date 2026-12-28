@@ -12,14 +12,19 @@ final class WindowModel {
     /// It owns this one, and outlives it.
     @ObservationIgnored unowned let app: AppModel
 
-    init(app: AppModel) { self.app = app }
+    init(app: AppModel) {
+        self.app = app
+        owedKeyboard.onSettled = { [weak self] in self?.palette.padHold.release() }
+    }
 
     /// The window its root is in. Written by the root (`WindowReader`).
     @ObservationIgnored weak var uiWindow: UIWindow?
     /// What is this window's about its panes. Its root's; nil while there is none.
     @ObservationIgnored weak var panes: WindowPanes? {
-        didSet { panes?.onOwedSettled = { [weak self] in self?.palette.padHold.release() } }
+        didSet { panes?.owedKeyboard = owedKeyboard }
     }
+    /// The keyboard its palette owes a pane, which outlives the root that showed the palette.
+    @ObservationIgnored let owedKeyboard = OwedKeyboard()
 
     // MARK: Commands
 

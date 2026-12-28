@@ -2,10 +2,10 @@ import SwiftUI
 import UIKit
 
 /// What belongs to one window about the panes it shows: the agent board and the drawer over them,
-/// the vertical bar's Hide Keyboard, the keyboard the palette owes one, and who listens to their
-/// keys. The panes themselves are the app's (`TerminalHostPool`), one host each. Owned by the
-/// window's root and gone with it: a root the system builds anew starts with nothing over its
-/// panes, and a host that comes over from the old one is told so (`take`).
+/// the vertical bar's Hide Keyboard, and who listens to their keys. The panes themselves are the
+/// app's (`TerminalHostPool`), one host each. Owned by the window's root and gone with it: a root
+/// the system builds anew starts with nothing over its panes, and a host that comes over from the
+/// old one is told so (`take`).
 @MainActor
 @Observable
 final class WindowPanes {
@@ -53,38 +53,61 @@ final class WindowPanes {
         for host in hosts.allObjects { host.setUnderDrawer(up, restore: restore) }
     }
 
-    /// A keyboard the palette owes the pane it showed (`owe`): shown or quiet, until it expires.
-    @ObservationIgnored private var owed: (key: TerminalHostPool.Key, quiet: Bool, until: CFTimeInterval)?
-    @ObservationIgnored private var owedExpiry: DispatchWorkItem?
+    /// The keyboard owed to one of them. The window's own once this is the panes of its root
+    /// (`WindowModel.panes`).
+    @ObservationIgnored var owedKeyboard = OwedKeyboard()
     /// Told once when an owed keyboard was taken or ran out.
-    @ObservationIgnored var onOwedSettled: (() -> Void)?
+    var onOwedSettled: (() -> Void)? {
+        get { owedKeyboard.onSettled }
+        set { owedKeyboard.onSettled = newValue }
+    }
     static let owedLifetime: CFTimeInterval = 2
+
+    func owe(_ key: TerminalHostPool.Key, quiet: Bool) { owedKeyboard.owe(key, quiet: quiet) }
+
+    func takeOwed(_ key: TerminalHostPool.Key, asked: CFTimeInterval = CACurrentMediaTime()) -> Bool? {
+        owedKeyboard.take(key, asked: asked)
+    }
+}
+
+/// A keyboard the palette owes the pane it showed: shown or quiet, until it is taken or runs out.
+/// `WindowModel` keeps it, not the root: when the system builds the root anew in between, the pane
+/// still gets it in the new one, and with no new root it runs out all the same, which ends the
+/// palette's hold on the keyboard's room (`PadHold`).
+@MainActor
+final class OwedKeyboard {
+    private var owed: (key: TerminalHostPool.Key, quiet: Bool, until: CFTimeInterval)?
+    private var expiry: DispatchWorkItem?
+    /// Told once when it was taken or ran out.
+    var onSettled: (() -> Void)?
+    /// Tests put their own here.
+    var lifetime = WindowPanes.owedLifetime
 
     /// The palette showed another pane while the keyboard was up: that pane's host takes it once
     /// it is active and on screen, also a host that is still to be made (another session or
-    /// server). It runs out after `owedLifetime`, so a later pane switch never raises it unasked.
+    /// server). It runs out after `lifetime`, so a later pane switch never raises it unasked.
     func owe(_ key: TerminalHostPool.Key, quiet: Bool) {
-        owedExpiry?.cancel()
-        owed = (key, quiet, CACurrentMediaTime() + Self.owedLifetime)
-        let work = DispatchWorkItem { [weak self] in self?.settleOwed() }
-        owedExpiry = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.owedLifetime, execute: work)
+        expiry?.cancel()
+        owed = (key, quiet, CACurrentMediaTime() + lifetime)
+        let work = DispatchWorkItem { [weak self] in self?.settle() }
+        expiry = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + lifetime, execute: work)
     }
 
     /// Whether `key`'s host, which asked at `asked`, takes a keyboard, and quietly or not; at
     /// most once. In time is by when it asked: a stall before its turn must not cost it. The pane
     /// keeps its ID when its tab moves to another session, so the session doesn't count.
-    func takeOwed(_ key: TerminalHostPool.Key, asked: CFTimeInterval = CACurrentMediaTime()) -> Bool? {
+    func take(_ key: TerminalHostPool.Key, asked: CFTimeInterval) -> Bool? {
         guard let o = owed, o.key.server == key.server, o.key.block == key.block, asked < o.until else { return nil }
-        settleOwed()
+        settle()
         return o.quiet
     }
 
-    private func settleOwed() {
+    private func settle() {
         guard owed != nil else { return }
         owed = nil
-        owedExpiry?.cancel()
-        owedExpiry = nil
-        onOwedSettled?()
+        expiry?.cancel()
+        expiry = nil
+        onSettled?()
     }
 }
