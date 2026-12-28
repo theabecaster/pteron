@@ -488,18 +488,37 @@ final class PushReconciler {
         guard setups[id] == nil, !heldBack.contains(id), let serial = channel.connection(id) else { return nil }
         guard let pinned = record?.servers[id.uuidString]?.helperKey else { return nil }
         let link = link(id, serial)
-        guard case .found(let relay) = await find(id, link), let me = channel.clientID(id) else { return nil }
-        let challenge = HelperIdentity.challenge()
-        let asked = await channel.perform(id, relay: relay, action: "helper_identity",
-                                          args: ["challenge": challenge, "device_id": phone.deviceID], timeout: 5000)
+        guard case .found(let relay) = await find(id, link), channel.clientID(id) != nil else { return nil }
+        let asked = await provenKey(id, relay, over: channel)
         // It may have left unseen: the next question looks for it anew. A run holds on to its own.
-        if case .failure = asked, link.relay == relay, link.held == nil, !running.contains(id) { link.relay = nil }
-        guard case .success(let reply) = asked, link === links[id], link.relay == relay, channel.connection(id) == serial, setups[id] == nil,
-              case .success(let key) = HelperIdentity.verify(reply: reply, challenge: challenge, called: relay, requester: me,
-                                                             device: phone.deviceID),
+        if case .failure(let f) = asked, f.code != Self.unproven, link.relay == relay, link.held == nil, !running.contains(id) { link.relay = nil }
+        guard case .success(let key) = asked, link === links[id], link.relay == relay, channel.connection(id) == serial, setups[id] == nil,
               key == pinned else { return nil }
         link.proven = relay
         return relay
+    }
+
+    /// The same over a connection that is not the app's own, made for one short job: the computer's Beacon,
+    /// once it proved the pinned key there. Nothing is remembered of it.
+    func provenRelay(_ id: UUID, over other: HelperChannel) async -> String? {
+        guard setups[id] == nil, !heldBack.contains(id), let pinned = record?.servers[id.uuidString]?.helperKey,
+              let relay = await other.clients(id).flatMap(RelayLookup.relayID(in:)),
+              case .success(let key) = await provenKey(id, relay, over: other), key == pinned, setups[id] == nil else { return nil }
+        return relay
+    }
+
+    /// It answered, and proved nothing.
+    private static let unproven = "unproven"
+
+    /// The key that the client `relay` proves it holds.
+    private func provenKey(_ id: UUID, _ relay: String, over channel: HelperChannel) async -> Result<String, HelperFailure> {
+        guard let me = channel.clientID(id) else { return .failure(HelperFailure(code: "", message: "not connected")) }
+        let challenge = HelperIdentity.challenge()
+        return await channel.perform(id, relay: relay, action: "helper_identity",
+                                     args: ["challenge": challenge, "device_id": phone.deviceID], timeout: 5000).flatMap {
+            HelperIdentity.verify(reply: $0, challenge: challenge, called: relay, requester: me, device: phone.deviceID)
+                .mapError { HelperFailure(code: Self.unproven, message: "\($0)") }
+        }
     }
 
     func isRelay(_ client: String, on id: UUID) -> Bool { links[id]?.relay == client }

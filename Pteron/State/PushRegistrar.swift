@@ -102,7 +102,7 @@ final class PushRegistrar {
     private(set) var versions: [UUID: HelperVersion] = [:]
     /// How many statuses each helper has given (`statusReads`).
     private var statusReadCounts: [UUID: Int] = [:]
-    /// What each computer's Beacon last said of agents' answers (`agentAccess`).
+    /// What each computer's Beacon last said of its agents (`agentAccess`).
     private var accessSaid: [UUID: AccessSaid] = [:]
     /// The version each helper gave when it took this phone (`register_push`'s
     /// `helper_version`). It usually arrives before the helper's status does, and the row shows
@@ -318,7 +318,7 @@ final class PushRegistrar {
                              full: reconciler.full.contains(id),
                              removal: removals[id], test: tests[id], version: shownVersion(id),
                              updating: updating.contains(id) || versions[id]?.updating == true,
-                             readsAnswers: agentAccess(id)?.allowed == true)
+                             hasAccess: agentAccess(id)?.allowed.isEmpty == false)
             // The app's word on the version, the same release for every computer.
             .judged(against: release?.latest)
     }
@@ -569,16 +569,16 @@ final class PushRegistrar {
     /// The Beacon there now doesn't know the question after all: Changes is away until its next status.
     func changesRefused(_ id: UUID) { versions[id]?.changesPossible = false }
 
-    // MARK: Agents' answers
+    // MARK: Agents
 
-    /// What a Beacon said of agents' answers, and on which connection.
+    /// What a Beacon said of its agents, and on which connection.
     private struct AccessSaid: Equatable {
         var connection: Int
         var beacon: String
         var access: AgentAccess?
     }
 
-    /// What the computer's Beacon says of reading agents' answers for this phone, also while
+    /// What the computer's Beacon says of its agents for this phone, also while
     /// notifications are off there. Nil where it can't, and while the Beacon that said it isn't
     /// known to be the one on the computer's connection.
     func agentAccess(_ id: UUID) -> AgentAccess? {
@@ -586,7 +586,7 @@ final class PushRegistrar {
         return said.access
     }
 
-    /// The computers where this phone may read answers, while their rows and so the menus that take
+    /// The computers where this phone may do something with agents, while their rows and so the menus that take
     /// it back are away.
     var accessWithoutRows: [ComputerRow] {
         master.showsComputers ? [] : computers.filter { $0.status.menu.contains(.agentAccess) }
@@ -608,47 +608,92 @@ final class PushRegistrar {
         guard !simulated, let relay = await reconciler.provenRelay(id), let me = channel.clientID(id) else { return nil }
         guard let key = reconciler.answerKey(id),
               let signature = try? key.signature(for: AgentProof.question(place, helper: relay, requester: me)) else {
-            accessSaid[id]?.access?.allowed = false
+            accessSaid[id]?.access?.allowed = []
             return .failure(HelperFailure(code: "not_allowed", message: ""))
         }
         let args: JSONObject = ["session": place.session, "block": place.block, "record": place.record, "at": place.at,
                                 "signature": signature.base64EncodedString()]
         let answer = await channel.perform(id, relay: relay, action: "last_answer", args: args, timeout: 10_000)
         if case .failure(let f) = answer {
-            if f.code == "not_allowed" { accessSaid[id]?.access?.allowed = false }
+            if f.code == "not_allowed" { accessSaid[id]?.access?.allowed.remove(AgentAccess.answers) }
             accessLost(id, relay, f)
         }
         return answer
     }
 
-    /// Lets this phone read agents' answers there, with a code that computer's Beacon was given.
-    func allowAnswers(_ id: UUID, code: String) async -> Bool {
+    /// The computer's open requests that `query` names. `short`: a connection made for this one job, in the
+    /// place of the app's own. Nil when no Beacon there is known to be this phone's.
+    func choices(_ id: UUID, _ query: ChoiceQuery, over short: HelperChannel? = nil) async -> Result<JSONObject, HelperFailure>? {
+        let args: JSONObject = switch query {
+        case .pane(let session, let block): ["session": session, "block": block]
+        case .ask(let ask): ["ask": ask]
+        }
+        return await askSigned(id, "choices", args, over: short) { AgentProof.choices(query, helper: $0, requester: $1) }
+    }
+
+    /// Gives an agent one answer, once: nothing here or below sends it again. `mayLeave` is asked as the
+    /// last thing before it leaves. Nil when it didn't.
+    func answerChoice(_ id: UUID, choice: String, action: String, answer: String, over short: HelperChannel? = nil,
+                      mayLeave: @escaping @MainActor () -> Bool) async -> Result<JSONObject, HelperFailure>? {
+        await askSigned(id, "choice_answer", ["id": choice, "action_id": action, "answer": answer], over: short, mayLeave: mayLeave) {
+            AgentProof.choiceAnswer(id: choice, action: action, answer: answer, helper: $0, requester: $1)
+        }
+    }
+
+    /// Asks the computer's Beacon for something that only the allowed key may, signed for this connection.
+    private func askSigned(_ id: UUID, _ action: String, _ args: JSONObject, over short: HelperChannel?,
+                           mayLeave: @MainActor () -> Bool = { true },
+                           _ signed: (_ helper: String, _ requester: String) -> Data) async -> Result<JSONObject, HelperFailure>? {
+        guard !simulated else { return nil }
+        let way = short ?? channel
+        let proven = if let short { await reconciler.provenRelay(id, over: short) } else { await reconciler.provenRelay(id) }
+        guard let relay = proven, let me = way.clientID(id) else { return nil }
+        guard let key = reconciler.answerKey(id), let signature = try? key.signature(for: signed(relay, me)) else {
+            accessSaid[id]?.access?.allowed = []
+            return .failure(HelperFailure(code: "not_allowed", message: ""))
+        }
+        guard mayLeave() else { return nil }
+        let reply = await way.perform(id, relay: relay, action: action, args: args.merging(["signature": signature.base64EncodedString()]) { $1 },
+                                      timeout: 10_000)
+        if case .failure(let f) = reply {
+            if f.code == "not_allowed" { accessSaid[id]?.access?.allowed.remove(AgentAccess.choices) }
+            accessLost(id, relay, f)
+        }
+        return reply
+    }
+
+    /// Lets this phone do what `offer` names there, with a code that computer's Beacon was given. Done only
+    /// when all of it is allowed.
+    func allowAgents(_ id: UUID, _ offer: AgentAccess.Offer, code: String) async -> AccessChange {
         guard !simulated, let relay = await reconciler.provenRelay(id), let me = channel.clientID(id),
               let key = reconciler.answerKey(id, making: true)?.publicKey.rawRepresentation.base64EncodedString(),
-              let seal = AgentProof.seal(code: code, key: key, device: deviceID, helper: relay, requester: me) else { return false }
-        return await changeAccess(id, relay: relay, "allow_agents", ["allow": [AgentAccess.answers], "key": key, "seal": seal]) == true
+              let seal = AgentProof.seal(code: code, names: offer.names, key: key, device: deviceID, helper: relay, requester: me) else { return .failed }
+        return await changeAccess(id, relay: relay, "allow_agents", ["allow": offer.names, "key": key, "seal": seal]) {
+            $0.isSuperset(of: offer.names)
+        }
     }
 
-    /// Takes that back. False when nothing changed there: this phone is still allowed.
-    func revokeAnswers(_ id: UUID) async -> Bool {
-        guard !simulated, let relay = await reconciler.provenRelay(id) else { return false }
-        return await changeAccess(id, relay: relay, "revoke_agents", [:]) == false
+    /// Takes all of it back. Failed when nothing changed there: this phone is still allowed.
+    func revokeAgents(_ id: UUID) async -> AccessChange {
+        guard !simulated, let relay = await reconciler.provenRelay(id) else { return .failed }
+        return await changeAccess(id, relay: relay, "revoke_agents", [:]) { $0.isEmpty }
     }
 
-    /// What this phone is allowed after the change; nil when it was refused or no answer came.
-    private func changeAccess(_ id: UUID, relay: String, _ action: String, _ args: JSONObject) async -> Bool? {
+    /// `holds`: whether what this phone is allowed afterwards is what was asked for.
+    private func changeAccess(_ id: UUID, relay: String, _ action: String, _ args: JSONObject,
+                              holds: (Set<String>) -> Bool) async -> AccessChange {
         let answer = await channel.perform(id, relay: relay, action: action, args: args, timeout: 10_000)
         // A status read meanwhile may still say what was before.
         defer { Task { await readings.read(id, afterChange: true) } }
         if case .failure(let f) = answer {
             accessLost(id, relay, f)
             // The permission is a part of the registration: with none there is none to take back.
-            return f.code == "not_registered" && action == "revoke_agents" ? false : nil
+            return f.code == "not_registered" && action == "revoke_agents" ? .done(note: nil) : .failed
         }
-        guard case .success(let o) = answer, reconciler.knownRelay(id) == relay else { return nil }
-        let allowed = AgentAccess.isAllowed(o)
+        guard case .success(let o) = answer, reconciler.knownRelay(id) == relay else { return .failed }
+        let allowed = AgentAccess.allowed(o)
         accessSaid[id]?.access?.allowed = allowed
-        return allowed
+        return holds(allowed) ? .done(note: AgentAccess.left(o)) : .failed
     }
 
     /// The Beacon holds nothing for this phone any more, and so no permission: it is signed up again
@@ -1162,12 +1207,55 @@ final class ServerHelpers: HelperChannel {
     }
 
     func perform(_ computer: UUID, relay: String, action: String, args: JSONObject, timeout: Int) async -> Result<JSONObject, HelperFailure> {
-        guard let s = server(computer) else { return .failure(HelperFailure(code: "", message: "not connected")) }
+        guard let s = server(computer) else { return .failure(HelperFailure(code: "", message: "not connected", neverSent: true)) }
+        return await Self.perform(s.control, relay: relay, action: action, args: args, timeout: timeout)
+    }
+
+    static func perform(_ control: RexControl, relay: String, action: String, args: JSONObject, timeout: Int) async -> Result<JSONObject, HelperFailure> {
         do {
-            return HelperFailure.read(try await s.control.call(
+            return HelperFailure.read(try await control.call(
                 "client.perform", ["client_id": relay, "action": action, "args": args, "timeout_ms": timeout]))
         } catch {
             return .failure(HelperFailure(error))
         }
+    }
+}
+
+/// One short connection to one computer's Beacon, for a button of a notification while the app is not in
+/// front. Its label carries the device id, by which Beacon knows this phone. It attaches to no session,
+/// asks for no pane and never says that the app is open (`push_presence`), so Beacon goes on sending
+/// notifications. One attempt: a connection that fails is not made again.
+@MainActor
+final class OneShotHelper: HelperChannel {
+    private let computer: UUID
+    private let control: RexControl
+
+    init(_ computer: UUID, address: String, deviceID: String) {
+        self.computer = computer
+        control = RexControl(address: address, client: ServerConnection.client(deviceID: deviceID))
+    }
+
+    /// False when it couldn't connect.
+    func connect() async -> Bool {
+        do {
+            try await control.connect()
+            return true
+        } catch {
+            control.disconnect()
+            return false
+        }
+    }
+
+    func close() { control.invalidate() }
+
+    var computers: [UUID] { [computer] }
+    func connection(_ computer: UUID) -> Int? { control.state == .connected ? 1 : nil }
+    func clientID(_ computer: UUID) -> String? { control.clientID }
+    func name(_ computer: UUID) -> String { "" }
+
+    func clients(_ computer: UUID) async -> [JSONObject]? { try? await control.call("client.list").arr("clients") }
+
+    func perform(_ computer: UUID, relay: String, action: String, args: JSONObject, timeout: Int) async -> Result<JSONObject, HelperFailure> {
+        await ServerHelpers.perform(control, relay: relay, action: action, args: args, timeout: timeout)
     }
 }
