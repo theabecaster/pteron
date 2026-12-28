@@ -595,7 +595,12 @@ final class PreviewBrowserTests: XCTestCase {
             let before = b.pageChanges
             change()
             let there = await settled(from: before)
-            XCTAssertTrue(there, name)
+            // The steps after one that never settled would only fail with it.
+            guard there else {
+                XCTFail("\(name) never settled: changes \(b.pageChanges - before), offers \(b.offersMarkup), loading \(web.isLoading), "
+                    + "progress \(web.estimatedProgress), at \(web.url?.path ?? "-"), error \(b.shownReason ?? "-")")
+                return b.close()
+            }
             hand?(picture)
             XCTAssertEqual(b.said, Array(repeating: Messages.pageChanged, count: index + 1), name)
             XCTAssertNil(b.presentedViewController, name)
