@@ -55,19 +55,41 @@ final class KeyboardTrace {
         lines.append(String(format: "%.2f %@", CACurrentMediaTime() - start, what))
     }
 
-    /// Writes down each time the host's terminal gets or loses the keyboard.
+    /// The terminals whose keyboard the system took, and that have not had it since.
+    private var systemTook: Set<ObjectIdentifier> = []
+
+    /// Writes down each time the host's terminal gets or loses the keyboard, and who took it.
     func follow(_ host: TerminalHost) {
         let hook = host.term.keyboardFocusHook
+        let id = ObjectIdentifier(host.term)
         host.term.keyboardFocusHook = { [weak self] focused in
-            self?.mark(focused ? "the terminal has the keyboard" : "the terminal lost the keyboard, by \(Self.callers())")
+            if focused {
+                self?.systemTook.remove(id)
+                self?.mark("the terminal has the keyboard")
+            } else {
+                let callers = Self.callers()
+                if callers.contains("_UIRemoteKeyboards queue_failedConnection:") { self?.systemTook.insert(id) }
+                self?.mark("the terminal lost the keyboard, by " + callers)
+            }
             hook?(focused)
         }
     }
 
-    /// The functions that led here, the nearest first, without this file's own.
+    /// The host's terminal has the keyboard, or had it until UIKit lost its connection to the
+    /// system's keyboard process and took it from whoever held it. A simulator that is starved
+    /// for seconds does that, sometimes within the same stall in which the pane took the
+    /// keyboard, so a test never sees it there. A keyboard lost in any other way doesn't count,
+    /// nor one the system took before the wait began (`waitBegins`).
+    func tookKeyboard(_ host: TerminalHost) -> Bool {
+        host.term.isFirstResponder || systemTook.contains(ObjectIdentifier(host.term))
+    }
+
+    func waitBegins() { systemTook = [] }
+
+    /// The functions that led here, the nearest first.
     private static func callers() -> String {
-        Thread.callStackSymbols.dropFirst(3).prefix(24).map { line in
-            line.split(separator: " ", omittingEmptySubsequences: true).dropFirst(3).prefix(2).joined(separator: " ")
+        Thread.callStackSymbols.dropFirst(3).prefix(10).map { line in
+            line.split(separator: " ").dropFirst(3).prefix(2).filter { $0 != "+" }.joined(separator: " ")
         }.joined(separator: " < ")
     }
 

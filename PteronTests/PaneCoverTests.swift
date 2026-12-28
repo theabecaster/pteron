@@ -44,11 +44,12 @@ final class PaneCoverTests: XCTestCase {
         }
     }
 
-    /// The same, then up to five seconds more for the keyboard to be where it belongs: on a slow
+    /// The same, then up to twenty seconds more for the keyboard to be where it belongs: on a slow
     /// simulator it takes longer than a few turns.
     private func settle(until done: @autoclosure () -> Bool) async {
+        trace.waitBegins()
         await settle()
-        for _ in 0..<100 where !done() { try? await Task.sleep(for: .milliseconds(50)) }
+        for _ in 0..<400 where !done() { try? await Task.sleep(for: .milliseconds(50)) }
     }
 
     private func makeView() -> (GhosttyTerminalView, Sink) {
@@ -221,8 +222,8 @@ final class PaneCoverTests: XCTestCase {
 
         // With a hardware keyboard the pane has the keyboard again afterwards, as it had it.
         host.setCovered(false)
-        await settle(until: host.term.isFirstResponder)
-        XCTAssertTrue(host.term.isFirstResponder)
+        await settle(until: trace.tookKeyboard(host))
+        XCTAssertTrue(trace.tookKeyboard(host), trace.report(host))
         XCTAssertTrue(host.term.renderer.isVisible.load(ordering: .relaxed))
     }
 
@@ -255,8 +256,8 @@ final class PaneCoverTests: XCTestCase {
         // app active again, a pane switch) it takes the hardware keyboard quietly.
         XCTAssertFalse(host.term.isFirstResponder)
         NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
-        await settle(until: host.term.isFirstResponder)
-        XCTAssertTrue(host.term.isFirstResponder)
+        await settle(until: trace.tookKeyboard(host))
+        XCTAssertTrue(trace.tookKeyboard(host), trace.report(host))
         XCTAssertTrue(host.keyboardQuiet)
     }
 
@@ -279,8 +280,8 @@ final class PaneCoverTests: XCTestCase {
         XCTAssertFalse(host.term.hardwareKeyDown(usage: 0x52, flags: [], characters: "", charactersIgnoringModifiers: ""))
         XCTAssertTrue(sink.sent.isEmpty)
         host.setCovered(false)
-        await settle(until: host.term.isFirstResponder)
-        XCTAssertTrue(host.term.isFirstResponder)
+        await settle(until: trace.tookKeyboard(host))
+        XCTAssertTrue(trace.tookKeyboard(host), trace.report(host))
         XCTAssertTrue(host.keyboardQuiet)
         host.term.insertText("x")
         XCTAssertEqual(sink.sent.count, 1)
@@ -348,8 +349,8 @@ final class PaneCoverTests: XCTestCase {
     func testALockedPaneTakesNothingAndGetsItsKeyboardBack() async {
         let host = makeHost()
         host.isActive = true
-        await settle(until: host.term.isFirstResponder)
-        XCTAssertTrue(host.term.isFirstResponder, trace.report(host))
+        await settle(until: trace.tookKeyboard(host))
+        XCTAssertTrue(trace.tookKeyboard(host), trace.report(host))
         let sink = Sink()
         host.term.engineDelegate = sink
         var pastes = 0
@@ -374,8 +375,8 @@ final class PaneCoverTests: XCTestCase {
         XCTAssertEqual(pastes, 0)
         trace.mark("unlock")
         host.setLocked(false)
-        await settle(until: host.term.isFirstResponder)
-        XCTAssertTrue(host.term.isFirstResponder, trace.report(host))
+        await settle(until: trace.tookKeyboard(host))
+        XCTAssertTrue(trace.tookKeyboard(host), trace.report(host))
     }
 
     /// Compose's field had the keyboard: it gets it back after the lock, with its draft.

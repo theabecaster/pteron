@@ -47,6 +47,7 @@ final class KeyboardFocusHostTests: XCTestCase {
     /// The same, then up to twenty seconds more for the keyboard to be where it belongs: on a slow
     /// simulator it takes longer than a few turns.
     private func settle(until done: @autoclosure () -> Bool) async {
+        trace.waitBegins()
         await settle()
         for _ in 0..<400 where !done() { try? await Task.sleep(for: .milliseconds(50)) }
     }
@@ -163,8 +164,8 @@ final class KeyboardFocusHostTests: XCTestCase {
         // A hardware keyboard connects: its keys go to the active pane, and still nothing shows.
         hardware = true
         NotificationCenter.default.post(name: .GCKeyboardDidConnect, object: nil)
-        await settle(until: a.term.isFirstResponder)
-        XCTAssertTrue(a.term.isFirstResponder)
+        await settle(until: trace.tookKeyboard(a))
+        XCTAssertTrue(trace.tookKeyboard(a), trace.report(a))
         XCTAssertTrue(a.keyboardQuiet)
         XCTAssertNil(a.term.inputAccessoryView)
     }
@@ -184,8 +185,8 @@ final class KeyboardFocusHostTests: XCTestCase {
 
         // The cover goes: the pane has the keyboard again, without a hardware keyboard too.
         a.coverChanged(covered: false)
-        await settle(until: a.term.isFirstResponder)
-        XCTAssertTrue(a.term.isFirstResponder)
+        await settle(until: trace.tookKeyboard(a))
+        XCTAssertTrue(trace.tookKeyboard(a), trace.report(a))
 
         // A pane that had no keyboard takes none when a cover goes.
         let b = makeHost()
@@ -294,8 +295,8 @@ final class KeyboardFocusHostTests: XCTestCase {
             XCTAssertFalse(a.isFrontPane)
             // Close: the pane has its keyboard again.
             a.setUnderGuide(false)
-            await settle(until: a.term.isFirstResponder)
-            XCTAssertTrue(a.term.isFirstResponder)
+            await settle(until: trace.tookKeyboard(a))
+            XCTAssertTrue(trace.tookKeyboard(a), trace.report(a))
             a.isActive = false
             a.removeFromSuperview()
         }
@@ -313,8 +314,8 @@ final class KeyboardFocusHostTests: XCTestCase {
         XCTAssertFalse(a.term.isFirstResponder)
         a.coverChanged(covered: false)
         stall()
-        await settle(until: a.term.isFirstResponder)
-        XCTAssertTrue(a.term.isFirstResponder)
+        await settle(until: trace.tookKeyboard(a))
+        XCTAssertTrue(trace.tookKeyboard(a), trace.report(a))
         XCTAssertFalse(a.keyboardQuiet)
 
         // The user hides the keyboard: a cover and the same stall bring nothing up.
@@ -339,8 +340,8 @@ final class KeyboardFocusHostTests: XCTestCase {
         XCTAssertFalse(a.term.isFirstResponder)
         a.setUnderDrawer(false)
         stall()
-        await settle(until: a.term.isFirstResponder)
-        XCTAssertTrue(a.term.isFirstResponder)
+        await settle(until: trace.tookKeyboard(a))
+        XCTAssertTrue(trace.tookKeyboard(a), trace.report(a))
 
         a.setUnderDrawer(true)
         XCTAssertFalse(a.term.isFirstResponder)
@@ -382,8 +383,8 @@ final class KeyboardFocusHostTests: XCTestCase {
 
         await leaveAsTheCoverGoes()
         comeBack()
-        await settle(until: a.term.isFirstResponder)
-        XCTAssertTrue(a.term.isFirstResponder, trace.report(a))
+        await settle(until: trace.tookKeyboard(a))
+        XCTAssertTrue(trace.tookKeyboard(a), trace.report(a))
         XCTAssertFalse(b.term.isFirstResponder)
 
         // The lock came meanwhile: the pane gets it when that goes, not before.
@@ -393,8 +394,8 @@ final class KeyboardFocusHostTests: XCTestCase {
         await settle()
         XCTAssertFalse(a.term.isFirstResponder)
         a.setLocked(false)
-        await settle(until: a.term.isFirstResponder)
-        XCTAssertTrue(a.term.isFirstResponder, trace.report(a))
+        await settle(until: trace.tookKeyboard(a))
+        XCTAssertTrue(trace.tookKeyboard(a), trace.report(a))
 
         // The person put the keyboard away.
         await leaveAsTheCoverGoes()
@@ -435,7 +436,7 @@ final class KeyboardFocusHostTests: XCTestCase {
         XCTAssertFalse(a.term.isFirstResponder)
         trace.mark("uncover")
         root.tintAdjustmentMode = .automatic
-        await settle(until: a.term.isFirstResponder)
-        XCTAssertTrue(a.term.isFirstResponder, trace.report(a))
+        await settle(until: trace.tookKeyboard(a))
+        XCTAssertTrue(trace.tookKeyboard(a), trace.report(a))
     }
 }
