@@ -262,13 +262,15 @@ fn choice(agent: &str, method: &str, p: &Value, item: Option<&Value>, at: At) ->
             let title = if p.get("networkApprovalContext").is_some_and(|n| !n.is_null()) { "Reach the network?" } else { "Run a command?" };
             let at = At { folder, ..at };
             let unlimited = p.get("additionalPermissions").is_some_and(|a| !a.is_null());
-            let mut summary = run.map(|c| explain(&Request::Codex(c), at, unlimited));
-            if let Some((host, _)) = network {
-                // The command is what would reach it.
-                let findings = summary.map(|s| s.findings).unwrap_or_default();
-                summary = Some(Summary { findings, ..explain(&Request::Host(host), at, false) });
-            }
-            let summary = summary.or_else(|| Some(explain(&Request::OtherShell, at, unlimited)));
+            let of_run = explain(&run.map_or(Request::OtherShell, Request::Codex), at, unlimited);
+            // Of a host, the command is what would reach it.
+            let summary = Some(match network {
+                Some((host, _)) => {
+                    let of_host = explain(&Request::Host(host), at, unlimited);
+                    Summary { findings: if run.is_some() { of_run.findings } else { of_host.findings }, ..of_host }
+                }
+                None => of_run,
+            });
             Some((Choice { title: title.into(), summary, details, whole, decisions, ..base }, Native::Decisions(natives)))
         }
         "item/fileChange/requestApproval" => {
@@ -668,6 +670,30 @@ mod tests {
             [("file", "/app/gone.txt (deleted)"), ("change", "- g"), ("file", "/app/mv.txt (changed, and moved to /app/mv2.txt)"), ("change", "@@ -1 +1 @@\n-m\n+n\n\n\nMoved to: /app/mv2.txt"), ("file", "/app/new.txt (new)"), ("change", "+ one\n+ -two"), ("file", "/app/old.txt (changed)"), ("change", "@@ -1,2 +1,2 @@\n-a\n+b\n c\n")]
                 .map(|(n, t)| (n, t.to_string()))
         );
+    }
+
+    #[test]
+    fn each_request_has_the_line_of_what_is_asked() {
+        let line = |method: &str, p: Value, item: Option<&Value>| {
+            let s = choice("codex", method, &p, item, AT).unwrap().0.summary.unwrap();
+            (s.text, s.kind.wants(), s.findings.iter().map(|f| f.name).collect::<Vec<_>>())
+        };
+        let of = |p: Value| line(RUN, p, None);
+        let (command, network) = ("Wants to run a command. Open to read it.", "Wants to reach the network. Open to read it.");
+        assert_eq!(of(run("rm -r build")), ("Delete build and everything in it".into(), command, vec![]));
+        assert_eq!(of(with(run("ls"), "additionalPermissions", json!({"network": true}))), ("List files".into(), command, vec!["unlimited"]));
+        let host = |command: Value| with(with(run("x"), "networkApprovalContext", json!({"host": "a.example", "protocol": "https"})), "command", command);
+        assert_eq!(of(host(json!("sudo x"))), ("Connect to a.example".into(), network, vec!["admin"]));
+        assert_eq!(of(host(json!(null))), ("Connect to a.example".into(), network, vec![]));
+        assert_eq!(of(with(host(json!(null)), "additionalPermissions", json!({"network": true}))).2, ["unlimited"]);
+        assert_eq!(of(with(run("x"), "command", json!(null))), ("Run a command".into(), command, vec!["unclear"]));
+        let p = json!({"threadId": "t", "turnId": "u", "itemId": "call_1", "startedAtMs": 1});
+        let files = |changes: Value| line("item/fileChange/requestApproval", p.clone(), Some(&json!({"type": "fileChange", "id": "call_1", "changes": changes}))).0;
+        let changed = |to: Value| json!([{"path": "/app/a", "kind": {"type": "update", "move_path": to}, "diff": "@@ -1,2 +1,3 @@\n-a\n+b\n+d\n c\n"}]);
+        assert_eq!(files(changed(json!(null))), "Change a: 1 line out, 2 lines in");
+        assert_eq!(files(changed(json!("/app/b"))), "Change a and move it to b");
+        assert_eq!(files(json!([{"path": "/app/a", "kind": {"type": "add"}, "diff": "-x\ny\n"}])), "Write the file a, 2 lines");
+        assert_eq!(line("item/fileChange/requestApproval", p, None).0, "Change files");
     }
 
     #[test]
