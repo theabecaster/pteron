@@ -429,24 +429,26 @@ final class SeveralWindowsTests: XCTestCase {
 
         // Its window is gone and there is no next one: nobody's pane stays nobody's, and one made for
         // it goes with it.
-        let last = try XCTUnwrap(one.panes)
-        remove(b)
-        await eventually { app.pool.warm.contains(key) || app.pool.parked.contains(key) }
-        let ask = PaneHostView.Container(pane, key: key, pool: app.pool, windowPanes: last)
-        app.pool.attach(ask)
-        XCTAssertFalse(ask.owns)
-        XCTAssertTrue(pane.window == nil && (app.pool.warm.contains(key) || app.pool.parked.contains(key)), "it stays as it was")
-        app.pool.detach(ask)
-        XCTAssertTrue(app.pool.host(for: key) === pane)
-        let other = TerminalHostPool.Key(server: s.id, session: "work", block: "bw3")
-        let made = TerminalHost(stream: TerminalStream(control: s.control, sessionID: "work", blockID: "bw3"), sizing: .mirror,
-                                fontSize: 12, theme: ThemeStore.fallback)
-        app.pool.add(made, for: other)
-        let its = PaneHostView.Container(made, key: other, pool: app.pool, windowPanes: last)
-        app.pool.attach(its)
-        XCTAssertFalse(its.owns)
-        app.pool.detach(its)
-        XCTAssertNil(app.pool.host(for: other))
+        do {
+            let last = try XCTUnwrap(one.panes)
+            remove(b)
+            await eventually { app.pool.warm.contains(key) || app.pool.parked.contains(key) }
+            let ask = PaneHostView.Container(pane, key: key, pool: app.pool, windowPanes: last)
+            app.pool.attach(ask)
+            XCTAssertFalse(ask.owns)
+            XCTAssertTrue(pane.window == nil && (app.pool.warm.contains(key) || app.pool.parked.contains(key)), "it stays as it was")
+            app.pool.detach(ask)
+            XCTAssertTrue(app.pool.host(for: key) === pane)
+            let other = TerminalHostPool.Key(server: s.id, session: "work", block: "bw3")
+            let made = TerminalHost(stream: TerminalStream(control: s.control, sessionID: "work", blockID: "bw3"), sizing: .mirror,
+                                    fontSize: 12, theme: ThemeStore.fallback)
+            app.pool.add(made, for: other)
+            let its = PaneHostView.Container(made, key: other, pool: app.pool, windowPanes: last)
+            app.pool.attach(its)
+            XCTAssertFalse(its.owns)
+            app.pool.detach(its)
+            XCTAssertNil(app.pool.host(for: other))
+        }
         await finish(app)
     }
 
