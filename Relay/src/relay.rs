@@ -18,7 +18,7 @@ use crate::changes::{self, Changes};
 use crate::desk::{is_local_desktop_app, Desk, Edge, Moment, NOTICE_MEMORY, NOTICE_WAIT, POLL, SLEEP_GRACE};
 use crate::devices::{is_app_claimed, secret_hash, ClientSnapshot, Device, DeviceStore, Strikes};
 use crate::discovery::{self, Endpoint};
-use crate::gateway::{describe, Loss, SendResult, Sender};
+use crate::gateway::{describe, Gets, Loss, SendResult, Sender};
 use crate::hold::{Holds, Parked, SendKind, Verdict, KEEP};
 use crate::identity::HelperKey;
 use crate::idle::{Power, Sense, Supply};
@@ -314,7 +314,7 @@ struct ServerState {
 }
 
 pub struct Server {
-    conn: Conn,
+    conn: Arc<Conn>,
     /// From the config or `--server`; None means discover the local server each attempt.
     fixed: Option<Endpoint>,
     st: Mutex<ServerState>,
@@ -540,7 +540,7 @@ impl Relay {
             no_rex_in_test: watch.iter().all(Option::is_none),
             servers: watch
                 .into_iter()
-                .map(|f| Arc::new(Server { conn: Conn::default(), fixed: f, st: Mutex::new(ServerState::default()) }))
+                .map(|f| Arc::new(Server { conn: Arc::default(), fixed: f, st: Mutex::new(ServerState::default()) }))
                 .collect(),
             policy: Mutex::new(policy),
             limiter: Mutex::new(RateLimiter::new(o.burst, o.per_minute)),
@@ -815,6 +815,7 @@ impl Relay {
                 }
                 self.agents_work(|a| a.lost(&s.key(), Moment::now()));
                 self.agents.turns.lock().unwrap().lost(&s.key());
+                self.agents.choices.lost(&s.key());
                 if !self.stopping.load(Ordering::SeqCst) {
                     self.write_status();
                 }
@@ -2710,15 +2711,17 @@ impl Relay {
         stands
     }
 
-    /// The last step of every push, a test's too. Whether the phone wants names and words in it is
-    /// read here for each single request, from its registration as it is then. Without one that
-    /// has this secret nothing is sent.
+    /// The last step of every push, a test's too. Whether the phone wants names and words in it, and
+    /// whether it may still answer the request it is about, is read here for each single request, from
+    /// its registration as it is then. Without one that has this secret nothing is sent.
     async fn hand_over(&self, m: &PushMessage, d: &Device) -> SendResult {
-        let private = || {
+        let last = || {
             let store = self.store();
-            store.get(&d.device_id).filter(|now| now.push_secret == d.push_secret).map(|now| store.is_private(&now.device_id, &now.owner))
+            let now = store.get(&d.device_id).filter(|now| now.push_secret == d.push_secret)?;
+            let answers = m.ask.as_ref().is_some_and(|ask| self.may_be_asked(now, ask.needed) && self.agents.choices.choice(&ask.id).is_some());
+            Some(Gets { private: store.is_private(&now.device_id, &now.owner), answers })
         };
-        self.sender.send(m, d, &private).await
+        self.sender.send(m, d, &last).await
     }
 
     /// One push to one phone at `at`, through the rate limiter. This is the one place a push for
@@ -3578,7 +3581,7 @@ mod tests {
 
     /// The server the helper is connected to, where it is `client:helper`.
     fn server() -> Server {
-        Server { conn: Conn::default(), fixed: None, st: Mutex::new(ServerState { client_id: Some("client:helper".into()), ..Default::default() }) }
+        Server { conn: Arc::default(), fixed: None, st: Mutex::new(ServerState { client_id: Some("client:helper".into()), ..Default::default() }) }
     }
 
     /// The phone app on a phone with this device id, as the server reports the caller.
@@ -3859,7 +3862,7 @@ mod tests {
             assert_eq!(r.act(&s, "helper_identity", &bad, &alex).await.0.unwrap_err()["code"], "bad_request", "{bad}");
         }
         // Before the welcome told the helper who it is on this server, it signs nothing.
-        let early = Server { conn: Conn::default(), fixed: None, st: Mutex::new(ServerState::default()) };
+        let early = Server { conn: Arc::default(), fixed: None, st: Mutex::new(ServerState::default()) };
         assert_eq!(r.act(&early, "helper_identity", &args, &alex).await.0.unwrap_err()["code"], "internal");
         std::fs::remove_dir_all(dir).unwrap();
     }

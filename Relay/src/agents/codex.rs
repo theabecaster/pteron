@@ -4,17 +4,20 @@
 //! a second client that joins a thread is sent the requests that are open in it. Beacon joins
 //! only a thread that is loaded and that Rex names for the pane, only while the pane says that
 //! the agent waits, and leaves when nothing is open any more: joined, it keeps the thread loaded.
-//! The prompt at the computer stays usable, and the first answer counts.
+//! The prompt at the computer stays usable, and the first answer counts. That it is still this
+//! thread, of this process, in this pane is asked again before a request is noted and before an
+//! answer is passed on (`Stand`).
 //!
 //! The service counts its requests from 0 each time it starts, so a request is known only on the
 //! connection it came on. Beacon never refuses or answers one it can't show, and does not claim
 //! that a person sits here (`requiredHumanApproval`).
 
-use super::choice::{Choice, Choices, Given, Outcome, Place, Question, Role, Tie, Told};
+use super::choice::{Choice, Choices, Given, Look, Outcome, Place, Question, Role, Tie, Told};
+use super::Stand;
 use crate::debug;
 use crate::platform::{LocalStream, SocketCheck};
 use crate::util::Json;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
@@ -38,6 +41,11 @@ const SETTLED: Duration = Duration::from_secs(4);
 const STAY: Duration = Duration::from_secs(3600);
 /// The most pages of loaded threads that are read.
 const PAGES: usize = 20;
+/// The largest message that is taken, and the most bytes that are kept of all those that wait to be
+/// looked at, and of the items that a request may be about.
+const ROOM: usize = 16 << 20;
+/// The most of either that are kept.
+const KEPT: usize = 256;
 /// What Codex sends for text typed in the place of an option, and before such text.
 const OTHER: &str = "None of the above";
 const NOTE: &str = "user_note: ";
@@ -265,8 +273,9 @@ fn choice(agent: &str, method: &str, p: &Value, item: Option<&Value>) -> Option<
 struct Service {
     ws: WebSocketStream<LocalStream>,
     calls: u64,
-    /// What came while an answer was waited for.
+    /// What came while an answer was waited for, and how many bytes that is.
     heard: Vec<Value>,
+    bytes: usize,
 }
 
 impl Service {
@@ -276,9 +285,9 @@ impl Service {
             return None;
         }
         let io = crate::platform::connect_local(&path).await.ok().filter(crate::platform::is_own)?;
-        let limits = WebSocketConfig::default().max_message_size(Some(16 << 20));
+        let limits = WebSocketConfig::default().max_message_size(Some(ROOM));
         let (ws, _) = tokio_tungstenite::client_async_with_config("ws://localhost/", io, Some(limits)).await.ok()?;
-        let mut service = Service { ws, calls: 0, heard: vec![] };
+        let mut service = Service { ws, calls: 0, heard: vec![], bytes: 0 };
         let me = json!({"name": "rex-duo-helper", "title": crate::brand::BEACON, "version": env!("CARGO_PKG_VERSION")});
         service.call("initialize", json!({"clientInfo": me, "capabilities": {"experimentalApi": false, "requestAttestation": false, "optOutNotificationMethods": UNHEARD}})).await?;
         service.send(json!({"method": "initialized"})).await.then_some(service)
@@ -288,13 +297,13 @@ impl Service {
         self.ws.send(Message::text(message.to_string())).await.is_ok()
     }
 
-    /// The next message. None: the connection ended.
-    async fn next(&mut self) -> Option<Value> {
+    /// The next message and its length. None: the connection ended.
+    async fn next(&mut self) -> Option<(Value, usize)> {
         loop {
             match self.ws.next().await?.ok()? {
                 Message::Text(t) => {
                     if let Ok(v) = serde_json::from_str(&t) {
-                        return Some(v);
+                        return Some((v, t.len()));
                     }
                 }
                 Message::Close(_) => return None,
@@ -303,17 +312,25 @@ impl Service {
         }
     }
 
-    /// The result of a call. None: an error, or the connection ended.
+    /// The result of a call. None: an error, more than there is room for came in between, or the
+    /// connection ended.
     async fn call(&mut self, method: &str, params: Value) -> Option<Value> {
         self.calls += 1;
         let id = self.calls;
         self.send(json!({"id": id, "method": method, "params": params})).await.then_some(())?;
         loop {
-            let m = self.next().await?;
-            if m.get("method").is_none() && m.get("id") == Some(&json!(id)) {
-                return m.get("result").cloned();
+            let (m, len) = self.next().await?;
+            match m.str("method") {
+                None if m.get("id") == Some(&json!(id)) => return m.get("result").cloned(),
+                Some(method) if m.get("id").is_some() || HEARD.contains(&method) => {
+                    self.bytes += len;
+                    if self.heard.len() >= KEPT || self.bytes > ROOM {
+                        return None;
+                    }
+                    self.heard.push(m);
+                }
+                _ => {}
             }
-            self.heard.push(m);
         }
     }
 
@@ -334,36 +351,56 @@ impl Service {
     }
 }
 
-/// Beacon in one thread of the service.
+/// The notifications that are looked at.
+const HEARD: [&str; 3] = ["item/started", "item/completed", "serverRequest/resolved"];
+
+/// A request that came and isn't noted yet.
+struct Came {
+    native: Value,
+    choice: Choice,
+    answers: Native,
+    asked: i64,
+}
+
+/// Beacon in one thread of the service. The requests noted for it end with this.
 struct Joined {
     service: Service,
     choices: Arc<Choices>,
+    look: Look,
+    stand: Stand,
     place: Place,
     agent: String,
-    thread: String,
-    /// The service's id of each request that is open here, with ours.
+    came: Vec<Came>,
+    /// The service's id of each request that is noted, with ours.
     open: Vec<(Value, String, Native)>,
-    items: HashMap<String, Value>,
+    /// The changes of files that are under way, by their ids, and their lengths.
+    items: HashMap<String, (Value, usize)>,
 }
 
-/// Has what is open in the loaded thread `thread` noted in `choices`, and stays joined while that
-/// is so. It returns once what was open is noted. `root` is Codex's folder.
-pub async fn join(choices: &Arc<Choices>, root: &Path, place: Place, agent: &str, thread: &str) -> Option<()> {
+impl Drop for Joined {
+    fn drop(&mut self) {
+        self.open.iter().for_each(|(_, id, _)| self.choices.ended(id));
+    }
+}
+
+/// Has what is open in the thread of `stand` noted in `choices`, if the service has it loaded, and
+/// stays joined while that is so. It returns once what was open is noted. `root` is Codex's folder.
+pub async fn join(choices: &Arc<Choices>, look: Look, root: &Path, stand: Stand, place: Place, agent: &str) -> Option<()> {
     let mut service = Service::connect(root).await?;
-    if !service.has_loaded(thread).await {
+    if !service.has_loaded(&stand.thread).await {
         return None;
     }
-    service.call("thread/resume", json!({"threadId": thread, "excludeTurns": true})).await?;
-    let mut me = Joined { service, choices: choices.clone(), place, agent: agent.into(), thread: thread.into(), open: vec![], items: HashMap::new() };
+    service.call("thread/resume", json!({"threadId": stand.thread, "excludeTurns": true})).await?;
+    let mut me = Joined { service, choices: choices.clone(), look, stand, place, agent: agent.into(), came: vec![], open: vec![], items: HashMap::new() };
     let (to, told) = mpsc::unbounded_channel();
-    let known = me.gather(&to).await;
-    let any = !me.open.is_empty();
+    let mut known = me.gather().await.is_some();
+    known = known && me.note(&to).await;
     // From here on only the open requests hold it.
     let weak = to.downgrade();
     drop(to);
-    if known.is_none() || !any {
+    if !known || me.open.is_empty() {
         me.leave().await;
-        return known;
+        return known.then_some(());
     }
     debug!("joined an agent's thread: {} open", me.open.len());
     tokio::spawn(me.stay(told, weak));
@@ -372,50 +409,76 @@ pub async fn join(choices: &Arc<Choices>, root: &Path, place: Place, agent: &str
 
 impl Joined {
     /// Takes the requests that are open now. The service sends them again to who joins.
-    async fn gather(&mut self, to: &mpsc::UnboundedSender<Told>) -> Option<()> {
-        let read = self.service.call("thread/read", json!({"threadId": self.thread, "includeTurns": false})).await?;
+    async fn gather(&mut self) -> Option<()> {
+        let read = self.service.call("thread/read", json!({"threadId": self.stand.thread, "includeTurns": false})).await?;
         let waits = read.obj("thread").and_then(|t| t.obj("status")).is_some_and(|s| !texts(s, "activeFlags").is_empty());
-        let mut until = Instant::now() + if waits { REPLAY } else { MORE };
+        self.service.bytes = 0;
+        for m in std::mem::take(&mut self.service.heard) {
+            self.take(&m, m.to_string().len());
+        }
+        let mut until = Instant::now() + if waits && self.came.is_empty() { REPLAY } else { MORE };
         loop {
-            for m in std::mem::take(&mut self.service.heard) {
-                let had = self.open.len();
-                self.take(&m, Some(to));
-                if had == 0 && !self.open.is_empty() {
-                    until = Instant::now() + MORE;
-                }
-            }
             match tokio::time::timeout_at(until, self.service.next()).await {
-                Ok(Some(m)) => self.service.heard.push(m),
+                Ok(Some((m, len))) => {
+                    let had = self.came.len();
+                    self.take(&m, len);
+                    if had == 0 && !self.came.is_empty() {
+                        until = Instant::now() + MORE;
+                    }
+                }
                 Ok(None) => return None,
                 Err(_) => return Some(()),
             }
         }
     }
 
-    /// Takes one message in. `to`: where answers to a new request go. The id of ours that it
-    /// settles, if any.
-    fn take(&mut self, m: &Value, to: Option<&mpsc::UnboundedSender<Told>>) -> Option<String> {
+    /// Notes the requests that came, if the agent still is where it was and waits. False: it isn't.
+    async fn note(&mut self, to: &mpsc::UnboundedSender<Told>) -> bool {
+        if self.came.is_empty() {
+            return true;
+        }
+        if !self.stand.holds(&self.place.session).await {
+            return false;
+        }
+        for c in std::mem::take(&mut self.came) {
+            // None: it went on meanwhile, or too many are open.
+            if let Some(id) = self.choices.add(Some(&self.look), c.choice, self.place.clone(), Tie::Blocked, c.asked, to.clone()) {
+                self.open.push((c.native, id, c.answers));
+            }
+        }
+        true
+    }
+
+    /// Takes one message in, which has `len` bytes. The id of ours that it settles, if any.
+    fn take(&mut self, m: &Value, len: usize) -> Option<String> {
         let (method, p) = (m.str("method")?, m.get("params")?);
-        if p.str("threadId") != Some(&self.thread) {
+        if p.str("threadId") != Some(&self.stand.thread) {
             return None;
         }
+        let item = || p.get("item").filter(|i| i.str("type") == Some("fileChange"));
         if method == "item/started" {
-            let item = p.get("item").filter(|i| i.str("type") == Some("fileChange"))?;
-            self.items.insert(item.str("id")?.into(), item.clone());
+            let item = item()?;
+            // Without its item a request is not whole.
+            if self.items.len() < KEPT && self.items.values().map(|(_, len)| len).sum::<usize>() + len <= ROOM {
+                self.items.insert(item.str("id")?.into(), (item.clone(), len));
+            }
+        } else if method == "item/completed" {
+            self.items.remove(item()?.str("id")?);
         } else if method == "serverRequest/resolved" {
-            let n = self.open.iter().position(|(native, ..)| Some(native) == p.get("requestId"))?;
+            let native = p.get("requestId")?;
+            self.came.retain(|c| c.native != *native);
+            let n = self.open.iter().position(|(known, ..)| known == native)?;
             let (_, id, _) = self.open.remove(n);
             self.choices.ended(&id);
             return Some(id);
         } else if let Some(native) = m.get("id") {
-            if self.open.iter().any(|(known, ..)| known == native) {
+            if self.open.iter().any(|(known, ..)| known == native) || self.came.iter().any(|c| c.native == *native) || self.came.len() >= KEPT {
                 return None;
             }
-            let item = p.str("itemId").and_then(|i| self.items.get(i));
+            let item = p.str("itemId").and_then(|i| self.items.get(i)).map(|(item, _)| item);
             let (choice, answers) = choice(&self.agent, method, p, item)?;
             let asked = p.int("startedAtMs").map_or_else(|| crate::util::now() as i64, |ms| ms / 1000);
-            let id = self.choices.add(choice, self.place.clone(), Tie::Blocked, asked, to?.clone())?;
-            self.open.push((native.clone(), id, answers));
+            self.came.push(Came { native: native.clone(), choice, answers, asked });
         }
         None
     }
@@ -426,28 +489,36 @@ impl Joined {
         while !self.open.is_empty() {
             tokio::select! {
                 m = self.service.next() => {
-                    let Some(m) = m else { break };
-                    self.take(&m, to.upgrade().as_ref());
+                    let Some((m, len)) = m else { break };
+                    self.take(&m, len);
                 }
                 // None: each of them ended without the service (`Choices::heard`).
                 t = told.recv() => {
                     let Some(t) = t else { break };
-                    self.pass(t, &to).await;
+                    self.pass(t).await;
                 }
                 () = tokio::time::sleep_until(until) => break,
             }
-        }
-        for (_, id, _) in std::mem::take(&mut self.open) {
-            self.choices.ended(&id);
+            if let Some(to) = to.upgrade() {
+                if !self.note(&to).await {
+                    break;
+                }
+            }
         }
         self.leave().await;
     }
 
-    /// Gives the service an answer. It says nothing to that, only that the request is settled,
-    /// whoever did it.
-    async fn pass(&mut self, t: Told, to: &mpsc::WeakUnboundedSender<Told>) {
-        let found = self.open.iter().find(|(_, id, _)| *id == t.id).and_then(|(native, _, answers)| Some((native.clone(), answers.result(&t.given)?)));
+    /// Gives the service an answer, if the agent still is where it was and waits. The service says
+    /// nothing to that, only that the request is settled, whoever did it.
+    async fn pass(&mut self, t: Told) {
+        let stands = self.stand.holds(&t.session).await;
+        // It may have been settled before this one.
+        while let Some(Some((m, len))) = self.service.next().now_or_never() {
+            self.take(&m, len);
+        }
+        let found = self.open.iter().find(|(_, id, _)| *id == t.id).filter(|_| stands).and_then(|(native, _, answers)| Some((native.clone(), answers.result(&t.given)?)));
         let Some((native, result)) = found else {
+            self.open.retain(|(_, id, _)| *id != t.id);
             let _ = t.back.send(Outcome::Ended);
             return;
         };
@@ -456,8 +527,8 @@ impl Joined {
                 return None;
             }
             loop {
-                let m = self.service.next().await?;
-                if self.take(&m, to.upgrade().as_ref()).as_ref() == Some(&t.id) {
+                let (m, len) = self.service.next().await?;
+                if self.take(&m, len).as_ref() == Some(&t.id) {
                     return Some(());
                 }
             }
@@ -470,9 +541,12 @@ impl Joined {
         let _ = t.back.send(outcome);
     }
 
-    /// Leaves the thread, so that the service may unload it when it wants to.
+    /// Leaves the thread, so that the service may unload it when it wants to. Its requests end first.
     async fn leave(mut self) {
-        let thread = json!({"threadId": self.thread});
+        for (_, id, _) in std::mem::take(&mut self.open) {
+            self.choices.ended(&id);
+        }
+        let thread = json!({"threadId": self.stand.thread});
         let _ = tokio::time::timeout(Duration::from_secs(1), self.service.call("thread/unsubscribe", thread)).await;
         let _ = tokio::time::timeout(Duration::from_secs(1), self.service.ws.close(None)).await;
     }

@@ -8,13 +8,19 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 const THREAD: &str = Desk::SESSION;
 
 /// Codex's service, as 0.180.0 behaves: it sends what is open to who joins a thread, says nothing
-/// to an answer but that the request is settled, and numbers its requests from 0.
+/// to an answer but that the request is settled, and numbers its requests from 0. It has two
+/// threads loaded, `another` and `THREAD`.
 #[derive(Default)]
 struct Service {
     /// The requests: id, method, parameters.
     open: Mutex<Vec<(u64, String, Value)>>,
-    /// What was answered.
+    /// What was answered while it was open, and what came after.
     answers: Mutex<Vec<Value>>,
+    late: Mutex<Vec<Value>>,
+    /// What happens before it says how the thread is, once.
+    during: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// The connection ends right after that.
+    breaks: AtomicBool,
     joined: AtomicBool,
     joins: std::sync::atomic::AtomicUsize,
     /// It does not say what comes of an answer.
@@ -39,6 +45,14 @@ impl Service {
         me
     }
 
+    fn mutes(&self, on: bool) {
+        self.mute.store(on, Ordering::SeqCst);
+    }
+
+    fn joins(&self) -> usize {
+        self.joins.load(Ordering::SeqCst)
+    }
+
     fn settle(&self, id: &Value) {
         self.open.lock().unwrap().retain(|(n, ..)| json!(n) != *id);
         if let Some(out) = &*self.out.lock().unwrap() {
@@ -47,7 +61,9 @@ impl Service {
     }
 
     fn asks(&self, id: u64, method: &str, mut params: Value) {
-        params["threadId"] = json!(THREAD);
+        if params.get("threadId").is_none() {
+            params["threadId"] = json!(THREAD);
+        }
         self.open.lock().unwrap().push((id, method.into(), params));
     }
 
@@ -71,25 +87,37 @@ impl Service {
                 },
             };
             let Some(method) = q.str("method") else {
+                if !self.open.lock().unwrap().iter().any(|(id, ..)| json!(id) == q["id"]) {
+                    self.late.lock().unwrap().push(q);
+                    continue;
+                }
                 self.answers.lock().unwrap().push(q.clone());
                 if !self.mute.load(Ordering::SeqCst) {
                     self.settle(&q["id"]);
                 }
                 continue;
             };
+            let thread = q["params"].str("threadId").unwrap_or("").to_string();
+            let of_thread = |p: &Value| p.str("threadId") == Some(&thread);
+            if method == "thread/read" {
+                if let Some(what) = self.during.lock().unwrap().take() {
+                    what();
+                }
+            }
             let result = match method {
                 "initialize" => json!({"userAgent": "x"}),
                 "initialized" => continue,
                 "thread/loaded/list" if q["params"].get("cursor").is_none() => json!({"data": ["another"], "nextCursor": "2"}),
                 "thread/loaded/list" => json!({"data": [THREAD], "nextCursor": null}),
                 "thread/read" => {
-                    let flags = if self.open.lock().unwrap().is_empty() { json!([]) } else { json!(["waitingOnApproval"]) };
-                    json!({"thread": {"id": THREAD, "status": {"type": "active", "activeFlags": flags}}})
+                    let waits = self.open.lock().unwrap().iter().any(|(_, _, p)| of_thread(p));
+                    let flags = if waits { json!(["waitingOnApproval"]) } else { json!([]) };
+                    json!({"thread": {"id": thread, "status": {"type": "active", "activeFlags": flags}}})
                 }
                 "thread/resume" => {
                     self.joined.store(true, Ordering::SeqCst);
                     self.joins.fetch_add(1, Ordering::SeqCst);
-                    json!({"thread": {"id": THREAD}})
+                    json!({"thread": {"id": thread}})
                 }
                 "thread/unsubscribe" => {
                     self.joined.store(false, Ordering::SeqCst);
@@ -98,14 +126,28 @@ impl Service {
                 other => panic!("{other}"),
             };
             let _ = out.send(json!({"id": q["id"], "result": result}));
+            if method == "thread/read" && self.breaks.swap(false, Ordering::SeqCst) {
+                let out = out.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                    out.send(Value::Null)
+                });
+            }
             if method == "thread/resume" {
-                for (id, method, params) in self.open.lock().unwrap().iter() {
+                for (id, method, params) in self.open.lock().unwrap().iter().filter(|(_, _, p)| of_thread(p)) {
                     let _ = out.send(json!({"id": id, "method": method, "params": params}));
                 }
             }
         }
         self.joined.store(false, Ordering::SeqCst);
     }
+}
+
+/// Codex's word of the thread it has open.
+fn resume(thread: &str) -> Value {
+    let mut resume = agents::recorded("codex")["resume"][0].clone();
+    (resume["owner"]["pid"], resume["command"][2]) = (json!(4242), json!(thread));
+    resume
 }
 
 fn run(command: &str) -> Value {
@@ -119,9 +161,7 @@ const YES: &str = r#"{"decision":"d0"}"#;
 impl Desk {
     /// The agent in the pane is Codex, and its service runs.
     fn codex(&self) -> Arc<Service> {
-        let mut resume = agents::recorded("codex")["resume"][0].clone();
-        (resume["owner"]["pid"], resume["command"][2]) = (json!(4242), json!(THREAD));
-        *self.rex.resumes.lock().unwrap() = vec![resume];
+        *self.rex.resumes.lock().unwrap() = vec![resume(THREAD)];
         Service::start(&self.dir)
     }
 
@@ -278,12 +318,17 @@ async fn codexs_request_ends_with_its_prompt_and_with_its_service() {
     service.open.lock().unwrap().clear();
     // It ends while an answer is on its way.
     let id = ask(2).await;
+    let joins = service.joins();
     service.mute.store(true, Ordering::SeqCst);
     let (result, ()) = tokio::join!(d.chooses(&id, 'c', YES), async {
         assert!(until(|| service.answers.lock().unwrap().len() == 1).await);
         service.out.lock().unwrap().take().unwrap().send(Value::Null).unwrap();
     });
     assert_eq!((result.as_str(), d.open()), ("unsure", 0));
+    // Nobody knows what came of it. It is not offered again until the agent went on.
+    assert_eq!((d.choices().await, service.joins()), (vec![], joins));
+    d.reports("codex", "working");
+    a_moment().await;
     // Two at once: the oldest first, each with its own answer.
     service.mute.store(false, Ordering::SeqCst);
     service.open.lock().unwrap().clear();
@@ -303,6 +348,151 @@ async fn codexs_request_ends_with_its_prompt_and_with_its_service() {
     let alex = app("a1b2c3d4", Some(ALEX));
     d.r.act(&d.r.servers[0], "revoke_agents", &json!({}), &alex).await.0.unwrap();
     assert!(until(|| d.open() == 0 && !service.joined.load(Ordering::SeqCst)).await);
+    d.end().await;
+}
+
+/// Another phone looks, and two answer, while Codex has not said what came of the first answer.
+#[tokio::test]
+async fn a_request_is_not_found_again_while_its_answer_is_on_its_way() {
+    let d = Desk::new("codex-two").await;
+    let service = d.codex();
+    d.allows(&["choices"]).await;
+    service.asks(0, RUN, run("x"));
+    d.reports("codex", "blocked");
+    a_moment().await;
+    let id = d.choices().await[0]["id"].as_str().unwrap().to_string();
+    service.mutes(true);
+    let (first, second, found) = tokio::join!(d.chooses(&id, 'a', YES), d.chooses(&id, 'b', r#"{"decision":"d2"}"#), async {
+        assert!(until(|| service.answers.lock().unwrap().len() == 1).await);
+        let found = d.choices().await;
+        service.settle(&json!(0));
+        found
+    });
+    assert_eq!((first.as_str(), second.as_str(), found, service.joins()), ("sent", "ended", vec![], 1));
+    assert_eq!(*service.answers.lock().unwrap(), [json!({"id": 0, "result": {"decision": "accept"}})]);
+
+    // Two requests, answered at once and settled the other way round: each gets its own.
+    d.reports("codex", "working");
+    service.asks(1, RUN, run("first"));
+    let mut later = run("second");
+    later["startedAtMs"] = json!(1_798_406_747_000_i64);
+    service.asks(2, RUN, later);
+    d.reports("codex", "blocked");
+    a_moment().await;
+    let found = d.choices().await;
+    let id = |n: usize| found[n]["id"].as_str().unwrap().to_string();
+    let (one, two) = (id(0), id(1));
+    let (first, second, ()) = tokio::join!(d.chooses(&two, 'c', r#"{"decision":"d2"}"#), d.chooses(&one, 'd', YES), async {
+        assert!(until(|| service.answers.lock().unwrap().len() == 2).await);
+        service.settle(&json!(2));
+        assert!(until(|| service.answers.lock().unwrap().len() == 3).await);
+        service.settle(&json!(1));
+    });
+    assert_eq!((first.as_str(), second.as_str()), ("sent", "sent"));
+    assert_eq!(service.answers.lock().unwrap()[1..], [json!({"id": 2, "result": {"decision": "cancel"}}), json!({"id": 1, "result": {"decision": "accept"}})]);
+    // Settled at the computer, and an answer that crosses that: nothing is sent.
+    d.reports("codex", "working");
+    service.asks(3, RUN, run("x"));
+    d.reports("codex", "blocked");
+    a_moment().await;
+    let id = d.choices().await[0]["id"].as_str().unwrap().to_string();
+    let (result, ()) = tokio::join!(biased; d.chooses(&id, 'e', YES), async { service.settle(&json!(3)) });
+    assert_eq!((result.as_str(), service.answers.lock().unwrap().len(), service.late.lock().unwrap().len()), ("ended", 3, 0));
+    d.end().await;
+}
+
+/// The agent goes on, or is another, while Beacon asks its service or before an answer leaves.
+#[tokio::test]
+async fn a_request_belongs_to_the_agent_that_was_asked_about() {
+    let d = Desk::new("codex-moves").await;
+    let service = d.codex();
+    d.allows(&["choices"]).await;
+    let theirs = |command: &str| {
+        let mut p = run(command);
+        p["threadId"] = json!("another");
+        p
+    };
+    service.asks(7, RUN, theirs("not-mine"));
+    service.asks(0, RUN, run("mine"));
+    let blocked = || d.reports("codex", "blocked");
+    let resumes = |record: Value| *d.rex.resumes.lock().unwrap() = vec![record];
+    blocked();
+    a_moment().await;
+    let rex = d.rex.clone();
+    let working = { let mut r = blocked(); r["state"] = json!("working"); r };
+    a_moment().await;
+    let sense = d.sense.clone();
+    let changes: [(&str, Box<dyn FnOnce() + Send>); 4] = [
+        ("another thread", Box::new({ let rex = rex.clone(); move || *rex.resumes.lock().unwrap() = vec![resume(Desk::OTHER)] })),
+        ("no word of one", Box::new({ let rex = rex.clone(); move || rex.resumes.lock().unwrap().clear() })),
+        ("another process", Box::new(move || { sense.births.lock().unwrap().insert(4242, crate::platform::Birth { mark: "99".into(), by: 1.0 }); })),
+        // Rex's list says that it waits still: only the event tells.
+        ("it went on", Box::new(move || rex.tell("block:1", working))),
+    ];
+    for (n, (what, change)) in changes.into_iter().enumerate() {
+        *service.during.lock().unwrap() = Some(change);
+        assert_eq!((d.choices().await, d.open(), service.joins()), (vec![], 0, n + 1), "{what}");
+        resumes(resume(THREAD));
+        d.born(4242, "10.5");
+        assert!(until(|| !service.joined.load(Ordering::SeqCst)).await, "{what}");
+    }
+    // The service goes away while it tells what is open: the next look finds it.
+    service.breaks.store(true, Ordering::SeqCst);
+    assert_eq!((d.choices().await, d.open()), (vec![], 0));
+    let found = d.choices().await;
+    assert_eq!((found.len(), &found[0]["details"][0]["text"]), (1, &json!("mine")), "and not the other thread's");
+    // The pane has another thread open when the answer comes, and nothing told of it.
+    resumes(resume(Desk::OTHER));
+    assert_eq!(d.chooses(found[0]["id"].as_str().unwrap(), 'a', YES).await, "ended");
+    assert_eq!((d.open(), service.answers.lock().unwrap().len()), (0, 0));
+
+    // It moved to another session of Rex: it is still the same one.
+    resumes(resume(THREAD));
+    let id = d.choices().await[0]["id"].as_str().unwrap().to_string();
+    d.rex.homes.lock().unwrap().insert("block:1".into(), "session:2".into());
+    d.r.servers[0].st.lock().unwrap().homes.insert("block:1".into(), "session:2".into());
+    assert_eq!(d.chooses(&id, 'b', YES).await, "sent");
+    d.rex.homes.lock().unwrap().clear();
+    d.r.servers[0].st.lock().unwrap().homes.insert("block:1".into(), "session:1".into());
+
+    // One that keeps its thread to itself: the service may have the same, for somebody else.
+    service.asks(1, RUN, run("again"));
+    let mut apart = resume(THREAD);
+    apart["command"].as_array_mut().unwrap().push(json!("--no-daemon"));
+    resumes(apart);
+    let joins = service.joins();
+    assert_eq!((d.choices().await, service.joins()), (vec![], joins));
+    // Rex goes away: what its agents did meanwhile is not known.
+    resumes(resume(THREAD));
+    let id = d.choices().await[0]["id"].as_str().unwrap().to_string();
+    d.r.servers[0].conn.close(CloseCode::Away);
+    assert!(until(|| d.open() == 0).await);
+    assert!(until(|| d.r.servers[0].st.lock().unwrap().checked).await);
+    d.r.servers[0].st.lock().unwrap().client_id = Some("client:helper".into());
+    assert_eq!(d.chooses(&id, 'c', YES).await, "ended");
+    assert!(service.answers.lock().unwrap().len() == 1 && service.late.lock().unwrap().is_empty());
+    d.end().await;
+}
+
+/// Two agents wait in one pane: a push tells of the one it is about.
+#[tokio::test]
+async fn a_push_names_the_request_of_its_own_agent_only() {
+    let d = Desk::new("codex-beside").await;
+    let (base, seen) = serve(vec![crate::net::testing::canned(200, r#"{"status":200}"#)]).await;
+    d.r.store().register(Device { push_version: 4, ..phone("a1b2c3d4", &base) }).unwrap();
+    d.codex().asks(0, RUN, run("ls"));
+    d.allows(&["choices"]).await;
+    let mut codex = agents::recorded("codex")["status"].clone();
+    (codex["state"], codex["updated_at"], codex["owner"]["pid"]) = (json!("blocked"), json!(precisely(now())), json!(4242));
+    let mut other = codex.clone();
+    (other["id"], other["app"], other["effective_app"], other["owner"]["name"]) = (json!("helper"), json!("aider"), json!("aider"), json!("aider"));
+    d.rex.panes.lock().unwrap().insert("block:1".into(), vec![codex, other.clone()]);
+    assert_eq!(d.choices().await.len(), 1);
+    d.rex.tell("block:1", other);
+    assert_eq!(requests(&seen, 1).await, 1);
+    let sent = &bodies(&seen)[0]["payload"];
+    assert!(sent.get("ask").is_none() && sent["aps"]["category"].as_str().unwrap().starts_with("AGENT_BLOCKED"), "{sent}");
+    assert_eq!(d.open(), 1, "{sent}");
     d.end().await;
 }
 
@@ -537,7 +727,7 @@ fn the_app_and_beacon_say_the_same_of_agents_choices() {
     };
     let question = |text: &str, multiple: bool| json!({"question": text, "header": "Header", "multiSelect": multiple, "options": [{"label": "A", "description": "The first"}, {"label": "B", "description": "The second"}]});
     let shown = |choice| {
-        let id = choices.add(choice, place.clone(), Tie::Blocked, 1_798_365_600, to.clone()).unwrap();
+        let id = choices.add(None, choice, place.clone(), Tie::Blocked, 1_798_365_600, to.clone()).unwrap();
         let mut made = choices.json("s", &id, |_| None).unwrap();
         made["id"] = json!("00112233445566ff");
         made

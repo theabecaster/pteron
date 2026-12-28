@@ -88,7 +88,8 @@ impl Relay {
         let bad = || error("bad_request", "That doesn't answer this request.");
         let (Some(id), Some(action), Some(answer)) = (hex("id", 16), hex("action_id", 32), args.str("answer")) else { return Err(bad()) };
         self.may_choose(&device, grants::choice_answer_message(id, action, answer, ends(&helper, requester)), args, &who)?;
-        match self.agents.choices.answer(&s.key(), &device.device_id, id, action, answer).await {
+        let home = |block: &str| s.st.lock().unwrap().homes.get(block).cloned();
+        match self.agents.choices.answer(&s.key(), &device.device_id, id, action, answer, home).await {
             Ok(outcome) => {
                 info!("choice_answer from {who}: {}", outcome.name());
                 Ok(json!({"result": outcome.name()}))
@@ -123,16 +124,26 @@ impl Relay {
         choices.of_pane(&key, block)
     }
 
+    /// Whether a push to this phone may name a request. `hook`: it is one that a hook brought, which
+    /// nothing at the computer shows.
+    pub(super) fn may_be_asked(&self, d: &Device, hook: bool) -> bool {
+        !d.paused && d.push_version >= CHOOSES && d.allows(if hook { grants::HOOKS } else { grants::CHOICES })
+    }
+
     /// Names in a question's push the request that it is about, for a phone that may answer it and
     /// whose app can. Without one the push stays as it is.
     pub(super) async fn offer(&self, d: &Device, i: &PushIntent, m: &mut PushMessage) {
-        if !d.allows(grants::CHOICES) || d.push_version < CHOOSES {
+        if !self.may_be_asked(d, false) {
             return;
         }
         let Some(s) = self.server_named(&i.block.server).filter(|s| s.is_here()) else { return };
         let (session, block) = (m.session_id.clone(), i.block.block_id.clone());
+        // The one whose word this is, and no other in the pane.
+        let (Some(record), Some(agent)) = (&i.record_id, &i.agent) else { return };
+        let asks = || self.agents.choices.of_agent(&s.key(), &block, record, agent);
         let look = async {
-            let ids = self.open_in(&s, &session, &block).await;
+            self.open_in(&s, &session, &block).await;
+            let ids = asks();
             // An agent's hook and its word that it waits come in any order.
             if !ids.is_empty() || !i.agent.as_deref().is_some_and(|a| Agent::Claude.is_named(a)) || !d.allows(grants::HOOKS) {
                 return ids;
@@ -140,7 +151,7 @@ impl Relay {
             let until = tokio::time::Instant::now() + COMES;
             loop {
                 tokio::time::sleep(Duration::from_millis(100)).await;
-                let ids = self.agents.choices.of_pane(&s.key(), &block);
+                let ids = asks();
                 if !ids.is_empty() || tokio::time::Instant::now() > until {
                     return ids;
                 }
@@ -148,8 +159,9 @@ impl Relay {
         };
         let ids = tokio::time::timeout(LOOK, look).await.unwrap_or_default();
         let Some(choice) = ids.first().and_then(|id| self.agents.choices.choice(id)) else { return };
-        // Which of several a button would answer can't be seen.
-        m.ask = Some(Ask { id: ids[0].clone(), whole: choice.notice().filter(|_| ids.len() == 1), needed: false });
+        // Which of several in the pane a button would answer can't be seen.
+        let alone = self.agents.choices.of_pane(&s.key(), &block).len() == 1;
+        m.ask = Some(Ask { id: ids[0].clone(), whole: choice.notice().filter(|_| alone), needed: false });
     }
 
     /// What Rex told of a pane, for the requests that are open in it.
@@ -308,12 +320,12 @@ impl Relay {
                     (Tie::Working, QWEN_WAIT)
                 }
                 _ => {
-                    // The process asks again, so what it asked before is over.
-                    choices.closed(&place.server, &place.block);
+                    // The agent asks again, so what it asked before is over.
+                    choices.removed(&place.server, &place.block, std::slice::from_ref(&place.record));
                     (Tie::Report(None, came), CLAUDE_WAIT)
                 }
             };
-            let id = choices.add(asked.choice.clone(), place.clone(), tie, came as i64, to)?;
+            let id = choices.add(None, asked.choice.clone(), place.clone(), tie, came as i64, to)?;
             choices.heard(&place.server, &place.block, &place.record, &record.state, record.told);
             if agent == Agent::Qwen && !self.tell_of(s, &place, &id, &record.name).await {
                 choices.ended(&id);
@@ -407,7 +419,7 @@ impl Relay {
         m.wait = None;
         m.ask = Some(Ask { id: id.into(), whole: choice.notice(), needed: true });
         let on_server = app_clients(s).await.unwrap_or_default();
-        let devices: Vec<Device> = self.store().devices.iter().filter(|d| !d.paused && d.allows(grants::HOOKS) && d.push_version >= CHOOSES).cloned().collect();
+        let devices: Vec<Device> = self.store().devices.iter().filter(|d| self.may_be_asked(d, true)).cloned().collect();
         let mut told = false;
         for d in devices {
             let t = now();

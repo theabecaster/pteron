@@ -81,7 +81,8 @@ pub fn push_body(m: &PushMessage, now: f64) -> Value {
     body
 }
 
-/// What a dry run logs in place of sending: all of the push but `at`, which is never logged.
+/// What a dry run logs in place of sending: all of the push but `at`, which is never logged, and
+/// the text and the id of a request that can be answered, which no log has either.
 pub fn describe(m: &PushMessage) -> String {
     let mut h = format!("priority={}", m.priority());
     if let Some(c) = &m.collapse_id {
@@ -93,6 +94,10 @@ pub fn describe(m: &PushMessage) -> String {
     let mut payload = m.payload();
     if let Some(fields) = payload.as_object_mut() {
         fields.remove("at");
+        fields.remove("ask");
+    }
+    if m.ask.is_some() {
+        payload["aps"]["alert"] = json!({"characters": payload["aps"]["alert"]["body"].as_str().unwrap_or("").chars().count()});
     }
     format!("{h} payload={payload}")
 }
@@ -139,10 +144,33 @@ pub fn outcome(status: u16, body: &[u8], retry_after: Option<&str>) -> SendResul
     }
 }
 
-/// Whether the phone wants names and words kept out of its notifications, as it is registered at
-/// the moment of the call. None: not any more with the secret the push would go with. Asked right
-/// before each single request.
-pub type Private<'a> = &'a (dyn Fn() -> Option<bool> + Sync);
+/// What a phone is to get, as it is registered at the moment of the call.
+#[derive(Clone, Copy, Debug)]
+pub struct Gets {
+    /// Names and words are kept out of its notifications.
+    pub private: bool,
+    /// It may still answer the request that the push names, and that is still open.
+    pub answers: bool,
+}
+
+/// Asked right before each single request. None: the phone isn't registered any more with the
+/// secret the push would go with.
+pub type AtLast<'a> = &'a (dyn Fn() -> Option<Gets> + Sync);
+
+impl Gets {
+    /// The push as the phone is to get it. None: it is about a request that the phone may no longer
+    /// answer, and no use without it.
+    fn of(self, m: &PushMessage) -> Option<PushMessage> {
+        let mut m = if self.private { m.private() } else { m.clone() };
+        if !self.answers && m.ask.take().is_some_and(|ask| ask.needed) {
+            return None;
+        }
+        Some(m)
+    }
+}
+
+/// Why a push about a request was not sent.
+const NOT_ASKED: &str = "the request is over, or it may not answer any more";
 
 pub enum Sender {
     Gateway,
@@ -181,13 +209,13 @@ impl Sender {
     /// Sends `m` to `d`'s phone, as its app can use it (`PushMessage::for_version`), and without
     /// names and words when its user wants none (`PushMessage::private`). Every push goes through
     /// here, whatever it is about, and so does what a dry run logs.
-    pub async fn send(&self, m: &PushMessage, d: &Device, private: Private<'_>) -> SendResult {
+    pub async fn send(&self, m: &PushMessage, d: &Device, last: AtLast<'_>) -> SendResult {
         let m = m.for_version(d.push_version);
         if self.reaches(d) {
-            return post(m, d, private).await;
+            return post(m, d, last).await;
         }
-        let Some(private) = private() else { return SendResult::Unregistered };
-        let m = &if private { m.private() } else { m };
+        let Some(gets) = last() else { return SendResult::Unregistered };
+        let Some(m) = &gets.of(&m) else { return SendResult::Failed(NOT_ASKED.into()) };
         match self {
             Sender::Gateway => unreachable!("the gateway is always reached"),
             Sender::DryRun | Sender::DryRunLocal => {
@@ -251,9 +279,9 @@ static PLAIN_AGAIN_LOGGED: AtomicBool = AtomicBool::new(false);
 /// A question whose push names an open request (`PushMessage::ask`) goes once more before all that,
 /// as the question it was without. So one send is four requests at most, and whatever the last one
 /// brings stands.
-async fn post(mut m: PushMessage, d: &Device, private: Private<'_>) -> SendResult {
+async fn post(mut m: PushMessage, d: &Device, last: AtLast<'_>) -> SendResult {
     loop {
-        let (status, result) = post_once(&mut m, d, private).await;
+        let (status, result) = post_once(&mut m, d, last).await;
         if let Some(ask) = m.ask.as_ref().filter(|_| status == Some(400)) {
             if ask.needed {
                 return result;
@@ -284,7 +312,7 @@ async fn post(mut m: PushMessage, d: &Device, private: Private<'_>) -> SendResul
 
 /// One request and what came of it, with the status when the gateway answered. Whether the phone
 /// wants names and words is asked once the gateway is reached, and `m` is left as it went out.
-async fn post_once(m: &mut PushMessage, d: &Device, private: Private<'_>) -> (Option<u16>, SendResult) {
+async fn post_once(m: &mut PushMessage, d: &Device, last: AtLast<'_>) -> (Option<u16>, SendResult) {
     let Some(url) = Url::parse(&format!("{}/v1/push", d.gateway)) else {
         return (None, SendResult::Failed("bad gateway address".into()));
     };
@@ -293,15 +321,17 @@ async fn post_once(m: &mut PushMessage, d: &Device, private: Private<'_>) -> (Op
         ("Content-Type", "application/json".to_string()),
         ("User-Agent", USER_AGENT.to_string()),
     ];
-    let (mut began, mut unregistered) = (false, false);
+    let (mut began, mut refused) = (false, None);
     let mut body = || {
-        let Some(private) = private() else {
-            unregistered = true;
+        let Some(gets) = last() else {
+            refused = Some(SendResult::Unregistered);
             return Err("not registered any more".into());
         };
-        if private {
-            *m = m.private();
-        }
+        let Some(wanted) = gets.of(m) else {
+            refused = Some(SendResult::Failed(NOT_ASKED.into()));
+            return Err(NOT_ASKED.into());
+        };
+        *m = wanted;
         began = true;
         Ok(Some(push_body(m, now()).to_string().into_bytes()))
     };
@@ -312,11 +342,12 @@ async fn post_once(m: &mut PushMessage, d: &Device, private: Private<'_>) -> (Op
         let body = x.body(16 << 10).await.unwrap_or_default();
         Ok::<_, String>((Some(status), outcome(status, &body, retry_after.as_deref())))
     };
-    match tokio::time::timeout(TIMEOUT, exchange).await {
-        Ok(Ok(r)) => r,
-        Ok(Err(_)) if unregistered => (None, SendResult::Unregistered),
-        Ok(Err(e)) => (None, SendResult::lost(format!("could not reach the gateway: {e}"), began)),
-        Err(_) => (None, SendResult::lost("the gateway did not answer in 10 s", began)),
+    let came = tokio::time::timeout(TIMEOUT, exchange).await;
+    match (came, refused) {
+        (Ok(Ok(r)), _) => r,
+        (_, Some(refused)) => (None, refused),
+        (Ok(Err(e)), _) => (None, SendResult::lost(format!("could not reach the gateway: {e}"), began)),
+        (Err(_), _) => (None, SendResult::lost("the gateway did not answer in 10 s", began)),
     }
 }
 
@@ -330,8 +361,8 @@ mod tests {
     const SECRET: &str = "S3cr3tS3cr3tS3cr3tS3cr3tS3cr3tS3cr3tS3cr3t0";
 
     /// A registered phone that wants its words.
-    fn words() -> Option<bool> {
-        Some(false)
+    fn words() -> Option<Gets> {
+        Some(Gets { private: false, answers: true })
     }
 
     fn message(category: PushCategory) -> PushMessage {
@@ -679,6 +710,40 @@ mod tests {
         })
         .await;
         assert!(may_have(&format!("http://127.0.0.1:{port}")).await);
+    }
+
+    /// Between the look at what a phone may and the request there is time to take that back.
+    #[tokio::test]
+    async fn a_request_goes_only_to_a_phone_that_may_answer_it_at_the_last_moment() {
+        use crate::push::Ask;
+        let sent = async |needed: bool, last: AtLast<'_>| {
+            let (base, seen) = serve(vec![canned(200, "{}")]).await;
+            let mut m = question();
+            m.ask = Some(Ask { id: "00112233445566ff".into(), whole: Some("secret-command".into()), needed });
+            let result = Sender::Gateway.send(&m, &Device { push_version: 4, ..phone(&base) }, last).await;
+            let bodies: Vec<String> = seen.lock().unwrap().iter().map(|q| String::from_utf8(q.body.clone()).unwrap()).collect();
+            (result, bodies)
+        };
+        let gets = |private, answers| move || Some(Gets { private, answers });
+        let (result, bodies) = sent(true, &gets(false, true)).await;
+        assert!(result == SendResult::Sent(None) && bodies[0].contains("secret-command") && bodies[0].contains("AGENT_CHOICE"));
+        for private in [false, true] {
+            let (result, bodies) = sent(false, &gets(private, false)).await;
+            assert_eq!(result, SendResult::Sent(None));
+            assert!(bodies.len() == 1 && !bodies[0].contains("secret-command") && !bodies[0].contains("\"ask\"") && bodies[0].contains("AGENT_BLOCKED"), "{bodies:?}");
+            assert_eq!(sent(true, &gets(private, false)).await, (SendResult::Failed(NOT_ASKED.into()), vec![]));
+        }
+    }
+
+    #[test]
+    fn a_dry_run_tells_nothing_of_a_request() {
+        let mut m = question();
+        for whole in [None, Some("secret-command\nIn ~/secret-folder".to_string())] {
+            m.body = "secret-body".into();
+            m.ask = Some(crate::push::Ask { id: "00112233445566ff".into(), whole, needed: false });
+            let said = describe(&m);
+            assert!(!said.contains("secret") && !said.contains("00112233445566ff") && said.contains(m.category_name()) && said.contains("characters"), "{said}");
+        }
     }
 
     #[tokio::test]

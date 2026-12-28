@@ -326,20 +326,13 @@ impl Agents {
     }
 
     /// Has what Codex waits with in a pane noted in `choices`, when its status says that it waits.
-    pub async fn look_for_choices(&self, conn: &Conn, sense: Arc<dyn Sense>, server: &str, session: &str, block: &str) -> Option<()> {
-        let is = |r: &&Value| app(r) == Some(Agent::Codex) && r.str("state") == Some("blocked");
-        let records = Pane::records(conn, session, block).await.ok()?;
-        let mut waiting = records.iter().filter(is);
-        let (record, None) = (waiting.next()?, waiting.next()) else { return None };
-        let pane = Pane::of(conn, session, block, record).await.ok()?;
-        let (home, place) = (self.home.clone(), choice::Place { server: server.into(), session: session.into(), block: block.into(), record: record.str("id").unwrap_or("").into() });
-        let (thread, root) = tokio::task::spawn_blocking(move || {
-            session::process(&*sense, pane.pid, pane.child)?;
-            Some((pane.resumed()?, session::root(Agent::Codex, &home)?))
-        })
-        .await
-        .ok()??;
-        codex::join(&self.choices, &root, place, called(record), &thread).await
+    pub async fn look_for_choices(&self, conn: &Arc<Conn>, sense: Arc<dyn Sense>, server: &str, session: &str, block: &str) -> Option<()> {
+        let look = self.choices.look(server, block)?;
+        let (stand, name) = Stand::find(conn, sense, session, block).await?;
+        look.is_about(&stand.record);
+        let place = choice::Place { server: server.into(), session: session.into(), block: block.into(), record: stand.record.clone() };
+        let root = session::root(Agent::Codex, &self.home)?;
+        codex::join(&self.choices, look, &root, stand, place, &name).await
     }
 
     /// The agent in a pane that started the process `pid`, a hook that names the session `id`. None
@@ -474,6 +467,41 @@ impl Hooked {
     fn of(record: &Value) -> Hooked {
         let get = |k: &str| record.str(k).unwrap_or("").to_string();
         Hooked { name: called(record).into(), record: get("id"), state: get("state"), told: record.str("updated_at").and_then(crate::policy::seconds_of) }
+    }
+}
+
+/// Codex in a pane, waiting, as it was found: a request of its thread is noted and an answer passed
+/// on only while all of this is still so.
+struct Stand {
+    conn: Arc<Conn>,
+    sense: Arc<dyn Sense>,
+    block: String,
+    /// The one status record of the pane by which a Codex waits.
+    record: String,
+    pane: (u32, String, u32),
+    process: Running,
+    thread: String,
+}
+
+impl Stand {
+    /// It, and what it calls itself. None: it doesn't wait, or it isn't certain which thread it has open
+    /// in the service that all of them share.
+    async fn find(conn: &Arc<Conn>, sense: Arc<dyn Sense>, session: &str, block: &str) -> Option<(Stand, String)> {
+        let records = Pane::records(conn, session, block).await.ok()?;
+        let mut waiting = records.iter().filter(|r| app(r) == Some(Agent::Codex) && r.str("state") == Some("blocked"));
+        let (record, None) = (waiting.next()?, waiting.next()) else { return None };
+        let pane = Pane::of(conn, session, block, record).await.ok()?;
+        let thread = pane.resumed().filter(|_| !session::is_apart(&pane.resumes, pane.pid))?;
+        let (at, looks) = ((pane.pid, pane.owner, pane.child), sense.clone());
+        let process = tokio::task::spawn_blocking(move || session::process(&*looks, pane.pid, pane.child)).await.ok()??;
+        let stand = Stand { conn: conn.clone(), sense, block: block.into(), record: record.str("id").unwrap_or("").into(), pane: at, process, thread };
+        Some((stand, called(record).into()))
+    }
+
+    /// Whether it is so now, with the pane in `session`.
+    async fn holds(&self, session: &str) -> bool {
+        let now = tokio::time::timeout(LOOK, Stand::find(&self.conn, self.sense.clone(), session, &self.block)).await.ok().flatten();
+        now.is_some_and(|(now, _)| (&now.record, &now.pane, &now.process, &now.thread) == (&self.record, &self.pane, &self.process, &self.thread))
     }
 }
 

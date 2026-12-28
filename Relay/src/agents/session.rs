@@ -82,6 +82,13 @@ pub fn is_told_of(records: &[Value], pid: u32) -> bool {
     records.iter().any(|r| r.obj("owner").and_then(|o| o.int("pid")) == Some(pid.into()))
 }
 
+/// Whether the agent with the process `pid` keeps its thread to itself, and not in the service that
+/// Codex's others share (`--no-daemon`): that one may have the same thread, for somebody else.
+pub fn is_apart(records: &[Value], pid: u32) -> bool {
+    let words = |r: &Value, k: &str| r.get(k).and_then(Value::as_array).is_some_and(|w| w.iter().any(|w| w.as_str() == Some("--no-daemon")));
+    records.iter().any(|r| r.obj("owner").and_then(|o| o.int("pid")) == Some(pid.into()) && (words(r, "command") || words(r, "reported_command")))
+}
+
 /// The session a resume command names. Only the exact forms the agents write.
 fn named<'a>(agent: Agent, words: &[&'a str]) -> Option<&'a str> {
     match (agent, words) {
@@ -453,6 +460,8 @@ mod tests {
         assert_eq!(resume(Agent::Claude, &[another]), None);
         assert_eq!(resume(Agent::Claude, &[good.clone(), good.clone()]), None);
         assert_eq!(resume(Agent::Claude, &[]), None);
+        let apart = |r: Value| is_apart(&[r], 500);
+        assert!(apart(with("command", json!(["codex", "resume", ID, "--no-daemon"]))) && apart(with("reported_command", json!(["codex", "--no-daemon"]))) && !apart(good.clone()));
         for bad in [
             with("owner", json!({"pid": 500, "name": "someone"})),
             with("source", json!("detected")),

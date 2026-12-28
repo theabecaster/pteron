@@ -244,9 +244,17 @@ pub struct Place {
     pub record: String,
 }
 
+impl Place {
+    fn is_in(&self, server: &str, block: &str) -> bool {
+        (self.server.as_str(), self.block.as_str()) == (server, block)
+    }
+}
+
 /// An answer on its way to the source of its request.
 pub struct Told {
     pub id: String,
+    /// Where the pane is now.
+    pub session: String,
     pub given: Given,
     pub back: oneshot::Sender<Outcome>,
 }
@@ -292,66 +300,140 @@ pub enum Not {
     Now,
 }
 
+/// A request that was given an answer, until it is known what came of that. The agent may go on
+/// saying that it waits, and its source may tell of the request again: it is offered once.
+struct Away {
+    id: String,
+    place: Place,
+    /// Nobody said what came of it. Then only the agent's own next word ends this.
+    unsure: bool,
+    /// The agent went on meanwhile.
+    over: bool,
+}
+
+/// A pane whose agent is being asked what it waits with.
+struct Asking {
+    number: u64,
+    server: String,
+    block: String,
+    /// The status record it is about, once that is known.
+    record: Option<String>,
+}
+
+impl Asking {
+    fn is_about(&self, server: &str, block: &str, is: impl Fn(&str) -> bool) -> bool {
+        (self.server.as_str(), self.block.as_str()) == (server, block) && self.record.as_deref().is_none_or(is)
+    }
+}
+
+#[derive(Default)]
+struct State {
+    open: Vec<Open>,
+    away: Vec<Away>,
+    asking: Vec<Asking>,
+    count: u64,
+}
+
+impl State {
+    /// Ends the requests that are `over`, and the looks at the panes that are.
+    fn end(&mut self, over: impl Fn(&mut Open) -> bool, away: impl Fn(&Place) -> bool, asking: impl Fn(&Asking) -> bool) {
+        self.open.retain_mut(|o| !over(o));
+        self.away.iter_mut().filter(|a| away(&a.place)).for_each(|a| a.over = true);
+        self.away.retain(|a| !(a.over && a.unsure));
+        self.asking.retain(|a| !asking(a));
+    }
+}
+
+/// One look at what the agent in a pane waits with. It ends when the agent goes on or its pane is
+/// gone: what was found by then is of the past, and is not noted.
+pub struct Look {
+    all: Arc<Choices>,
+    number: u64,
+}
+
+impl Look {
+    /// The status record that is asked about. Until then the word of any in the pane ends this.
+    pub fn is_about(&self, record: &str) {
+        if let Some(a) = self.all.state.lock().unwrap().asking.iter_mut().find(|a| a.number == self.number) {
+            a.record = Some(record.into());
+        }
+    }
+}
+
+impl Drop for Look {
+    fn drop(&mut self) {
+        self.all.state.lock().unwrap().asking.retain(|a| a.number != self.number);
+    }
+}
+
 /// The requests that are open now, and the answers that were given.
 #[derive(Default)]
 pub struct Choices {
-    open: Mutex<Vec<Open>>,
+    state: Mutex<State>,
     given: Mutex<VecDeque<Action>>,
     /// Held while an agent is asked what it waits with.
     pub looking: tokio::sync::Mutex<()>,
 }
 
 impl Choices {
-    /// Notes a request, whose answer goes to `to`. None: there are too many. While nothing else
-    /// holds that sender, its receiver ends with the request.
-    pub fn add(&self, choice: Choice, place: Place, tie: Tie, asked: i64, to: mpsc::UnboundedSender<Told>) -> Option<String> {
+    /// Notes a request, whose answer goes to `to`. `look`: it was found by that, which has to go on
+    /// still. None: it doesn't, or there are too many. While nothing else holds that sender, its
+    /// receiver ends with the request.
+    pub fn add(&self, look: Option<&Look>, choice: Choice, place: Place, tie: Tie, asked: i64, to: mpsc::UnboundedSender<Told>) -> Option<String> {
         let mut id = [0u8; 8];
         ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut id).ok()?;
         let id: String = id.iter().map(|b| format!("{b:02x}")).collect();
-        let mut open = self.open.lock().unwrap();
-        if open.len() >= OPEN {
+        let choice = choice.shown();
+        let mut state = self.state.lock().unwrap();
+        if state.open.len() >= OPEN || look.is_some_and(|l| !state.asking.iter().any(|a| a.number == l.number)) {
             return None;
         }
-        open.push(Open { id: id.clone(), choice: choice.shown(), place, tie, asked, since: mono(), to });
+        state.open.push(Open { id: id.clone(), choice, place, tie, asked, since: mono(), to });
         Some(id)
     }
 
-    /// Ends the requests that are `over`: no answer reaches them any more, and their sources learn
-    /// of it from their receivers.
-    fn end(&self, over: impl Fn(&mut Open) -> bool) {
-        let mut open = self.open.lock().unwrap();
-        let mut n = 0;
-        while n < open.len() {
-            if over(&mut open[n]) {
-                open.remove(n);
-            } else {
-                n += 1;
-            }
+    /// Begins to ask the agent in a pane what it waits with. None: an answer to it is on its way, or
+    /// left and nobody knows what came of it, so the same request could be found again.
+    pub fn look(self: &Arc<Self>, server: &str, block: &str) -> Option<Look> {
+        let mut state = self.state.lock().unwrap();
+        if state.away.iter().any(|a| a.place.is_in(server, block)) {
+            return None;
         }
+        state.count += 1;
+        let number = state.count;
+        state.asking.push(Asking { number, server: server.into(), block: block.into(), record: None });
+        Some(Look { all: self.clone(), number })
     }
 
     pub fn ended(&self, id: &str) {
-        self.end(|o| o.id == id);
+        self.state.lock().unwrap().end(|o| o.id == id, |_| false, |_| false);
     }
 
     pub fn end_all(&self) {
-        self.end(|_| true);
+        self.state.lock().unwrap().end(|_| true, |_| false, |_| true);
+    }
+
+    /// The connection to that server ended: what its agents did since is not known.
+    pub fn lost(&self, server: &str) {
+        self.state.lock().unwrap().end(|o| o.place.server == server, |p| p.server == server, |a| a.server == server);
     }
 
     /// The pane closed.
     pub fn closed(&self, server: &str, block: &str) {
-        self.end(|o| (o.place.server.as_str(), o.place.block.as_str()) == (server, block));
+        self.state.lock().unwrap().end(|o| o.place.is_in(server, block), |p| p.is_in(server, block), |a| (a.server.as_str(), a.block.as_str()) == (server, block));
     }
 
-    /// These records of the pane are gone.
+    /// These records of the pane are gone, or their agents ask something new.
     pub fn removed(&self, server: &str, block: &str, records: &[String]) {
-        self.end(|o| (o.place.server.as_str(), o.place.block.as_str()) == (server, block) && records.contains(&o.place.record));
+        let is = |p: &Place| p.is_in(server, block) && records.contains(&p.record);
+        self.state.lock().unwrap().end(|o| is(&o.place), is, |a| a.is_about(server, block, |r| records.iter().any(|gone| gone == r)));
     }
 
     /// The agent of a record reported a state: a request it no longer waits with is over.
     pub fn heard(&self, server: &str, block: &str, record: &str, state: &str, told: Option<f64>) {
-        self.end(|o| {
-            if (o.place.server.as_str(), o.place.block.as_str(), o.place.record.as_str()) != (server, block, record) {
+        let is = |p: &Place| p.is_in(server, block) && p.record == record;
+        let over = |o: &mut Open| {
+            if !is(&o.place) {
                 return false;
             }
             match &mut o.tie {
@@ -363,41 +445,53 @@ impl Choices {
                     false
                 }
             }
-        });
+        };
+        let went_on = state != "blocked";
+        self.state.lock().unwrap().end(over, |p| went_on && is(p), |a| went_on && a.is_about(server, block, |r| r == record));
     }
 
     /// Whether the request is still open and still has no report of its own.
     pub fn unreported(&self, id: &str) -> bool {
-        self.open.lock().unwrap().iter().any(|o| o.id == id && matches!(o.tie, Tie::Report(None, _)))
+        self.state.lock().unwrap().open.iter().any(|o| o.id == id && matches!(o.tie, Tie::Report(None, _)))
     }
 
     /// The ids of a pane's open requests, the oldest first.
     pub fn of_pane(&self, server: &str, block: &str) -> Vec<String> {
-        let open = self.open.lock().unwrap();
-        let mut found: Vec<&Open> = open.iter().filter(|o| (o.place.server.as_str(), o.place.block.as_str()) == (server, block)).collect();
+        self.of(|o| o.place.is_in(server, block))
+    }
+
+    /// Those of them that the agent `agent` with that status record asks.
+    pub fn of_agent(&self, server: &str, block: &str, record: &str, agent: &str) -> Vec<String> {
+        self.of(|o| o.place.is_in(server, block) && (o.place.record.as_str(), o.choice.agent.as_str()) == (record, agent))
+    }
+
+    fn of(&self, is: impl Fn(&Open) -> bool) -> Vec<String> {
+        let state = self.state.lock().unwrap();
+        let mut found: Vec<&Open> = state.open.iter().filter(|o| is(o)).collect();
         found.sort_by(|a, b| (a.asked, a.since).partial_cmp(&(b.asked, b.since)).unwrap_or(std::cmp::Ordering::Equal));
         found.into_iter().map(|o| o.id.clone()).collect()
     }
 
     pub fn len(&self) -> usize {
-        self.open.lock().unwrap().len()
+        self.state.lock().unwrap().open.len()
     }
 
     pub fn choice(&self, id: &str) -> Option<Choice> {
-        self.open.lock().unwrap().iter().find(|o| o.id == id).map(|o| o.choice.clone())
+        self.state.lock().unwrap().open.iter().find(|o| o.id == id).map(|o| o.choice.clone())
     }
 
     /// The request as a phone gets it, when it is of that server. `session` is the pane's now.
     pub fn json(&self, server: &str, id: &str, session: impl Fn(&str) -> Option<String>) -> Option<Value> {
-        let open = self.open.lock().unwrap();
-        let o = open.iter().find(|o| o.id == id && o.place.server == server)?;
+        let state = self.state.lock().unwrap();
+        let o = state.open.iter().find(|o| o.id == id && o.place.server == server)?;
         let place = Place { session: session(&o.place.block).unwrap_or_else(|| o.place.session.clone()), ..o.place.clone() };
         Some(o.choice.json(id, &place, o.asked))
     }
 
     /// Gives the request `id` the answer of a phone. The id is used up before it leaves, and the
-    /// same `action` of that phone again brings the first result and sends nothing.
-    pub async fn answer(self: &Arc<Self>, server: &str, device: &str, id: &str, action: &str, answer: &str) -> Result<Outcome, Not> {
+    /// same `action` of that phone again brings the first result and sends nothing. `session` is
+    /// where the pane is now.
+    pub async fn answer(self: &Arc<Self>, server: &str, device: &str, id: &str, action: &str, answer: &str, session: impl Fn(&str) -> Option<String>) -> Result<Outcome, Not> {
         let of = (id.to_string(), crate::util::sha256_hex(answer.as_bytes()));
         let waiting = {
             let mut given = self.given.lock().unwrap();
@@ -405,12 +499,17 @@ impl Choices {
                 return if a.of == of { a.outcome.ok_or(Not::Now) } else { Err(Not::Fits) };
             }
             let taken = {
-                let mut open = self.open.lock().unwrap();
-                match open.iter().position(|o| o.id == id && o.place.server == server) {
+                let mut state = self.state.lock().unwrap();
+                match state.open.iter().position(|o| o.id == id && o.place.server == server) {
                     None => None,
                     Some(n) => {
-                        let what = open[n].choice.given(answer).ok_or(Not::Fits)?;
-                        Some((open.remove(n), what))
+                        let what = state.open[n].choice.given(answer).ok_or(Not::Fits)?;
+                        let open = state.open.remove(n);
+                        if state.away.len() >= OPEN {
+                            state.away.remove(0);
+                        }
+                        state.away.push(Away { id: id.into(), place: open.place.clone(), unsure: false, over: false });
+                        Some((open, what))
                     }
                 }
             };
@@ -420,15 +519,21 @@ impl Choices {
             given.push_back(Action { device: device.into(), id: action.into(), of, outcome: taken.is_none().then_some(Outcome::Ended) });
             let Some((open, what)) = taken else { return Ok(Outcome::Ended) };
             let (back, outcome) = oneshot::channel();
-            let left = open.to.send(Told { id: id.into(), given: what, back }).is_ok();
+            let session = session(&open.place.block).unwrap_or(open.place.session);
+            let left = open.to.send(Told { id: id.into(), session, given: what, back }).is_ok();
             (left, outcome)
         };
         // Its own task: the answer is on its way, whether or not the phone still waits.
-        let (me, device, action) = (self.clone(), device.to_string(), action.to_string());
+        let (me, id, device, action) = (self.clone(), id.to_string(), device.to_string(), action.to_string());
         let done = tokio::spawn(async move {
             let (left, outcome) = waiting;
             // A source that went before it took the answer sent nothing.
             let outcome = if left { outcome.await.unwrap_or(Outcome::Ended) } else { Outcome::Ended };
+            {
+                let mut state = me.state.lock().unwrap();
+                state.away.iter_mut().filter(|a| a.id == id).for_each(|a| a.unsure = outcome == Outcome::Unsure);
+                state.away.retain(|a| a.id != id || (a.unsure && !a.over));
+            }
             if let Some(a) = me.given.lock().unwrap().iter_mut().find(|a| (a.device.as_str(), a.id.as_str()) == (device.as_str(), action.as_str())) {
                 a.outcome = Some(outcome);
             }
@@ -520,29 +625,73 @@ mod tests {
     async fn a_request_takes_one_answer() {
         let all = Arc::new(Choices::default());
         let (to, mut told) = mpsc::unbounded_channel();
-        let id = all.add(permission("ls"), place("b"), Tie::Blocked, 0, to).unwrap();
-        assert_eq!((all.answer("s", "phone", &id, "a", r#"{"decision":"d9"}"#).await, all.of_pane("s", "b").len()), (Err(Not::Fits), 1));
-        assert_eq!(all.answer("other", "phone", &id, "z", YES).await, Ok(Outcome::Ended));
+        let id = all.add(None, permission("ls"), place("b"), Tie::Blocked, 0, to).unwrap();
+        assert_eq!((all.answer("s", "phone", &id, "a", r#"{"decision":"d9"}"#, |_| None).await, all.of_pane("s", "b").len()), (Err(Not::Fits), 1));
+        assert_eq!(all.answer("other", "phone", &id, "z", YES, |_| None).await, Ok(Outcome::Ended));
         let first = tokio::spawn({
             let (all, id) = (all.clone(), id.clone());
-            async move { all.answer("s", "phone", &id, "a", YES).await }
+            async move { all.answer("s", "phone", &id, "a", YES, |_| None).await }
         });
         let t = told.recv().await.unwrap();
         assert_eq!((t.id.as_str(), &t.given), (id.as_str(), &Given::Decision(0)));
-        assert_eq!(all.answer("s", "phone", &id, "a", YES).await, Err(Not::Now));
-        assert_eq!(all.answer("s", "other", &id, "a", YES).await, Ok(Outcome::Ended), "another phone comes too late");
+        assert_eq!(all.answer("s", "phone", &id, "a", YES, |_| None).await, Err(Not::Now));
+        assert_eq!(all.answer("s", "other", &id, "a", YES, |_| None).await, Ok(Outcome::Ended), "another phone comes too late");
+        // While it is on its way nobody finds the same request a second time, and also not when
+        // nobody knows what came of it, until the agent goes on.
+        assert!(all.look("s", "b").is_none() && all.look("s", "other").is_some());
         t.back.send(Outcome::Unsure).unwrap();
         assert_eq!(first.await.unwrap(), Ok(Outcome::Unsure));
-        assert_eq!(all.answer("s", "phone", &id, "a", YES).await, Ok(Outcome::Unsure), "the same tap again");
-        assert_eq!(all.answer("s", "phone", &id, "a", r#"{"decision":"d2"}"#).await, Err(Not::Fits));
+        assert_eq!(all.answer("s", "phone", &id, "a", YES, |_| None).await, Ok(Outcome::Unsure), "the same tap again");
+        assert_eq!(all.answer("s", "phone", &id, "a", r#"{"decision":"d2"}"#, |_| None).await, Err(Not::Fits));
         assert!(told.recv().await.is_none() && all.len() == 0);
+        all.heard("s", "b", "", "blocked", Some(1.0));
+        all.heard("s", "b", "another", "working", Some(1.0));
+        assert!(all.look("s", "b").is_none());
+        all.heard("s", "b", "", "working", Some(2.0));
+        assert!(all.look("s", "b").is_some());
+        // The agent went on before it was known.
+        for (outcome, over) in [(Outcome::Sent, false), (Outcome::Ended, false), (Outcome::Unsure, true)] {
+            let (to, mut told) = mpsc::unbounded_channel();
+            let id = all.add(None, permission("ls"), place("b"), Tie::Blocked, 0, to).unwrap();
+            let (result, ()) = tokio::join!(all.answer("s", "phone", &id, &id, YES, |_| Some("session:2".into())), async {
+                let t = told.recv().await.unwrap();
+                assert!(t.session == "session:2" && all.look("s", "b").is_none());
+                if over {
+                    all.heard("s", "b", "", "working", Some(3.0));
+                    assert!(all.look("s", "b").is_none());
+                }
+                t.back.send(outcome).unwrap();
+            });
+            assert!(result == Ok(outcome) && all.look("s", "b").is_some(), "{outcome:?}");
+        }
+    }
+
+    /// What is found by a look counts only while the agent still waits.
+    #[test]
+    fn a_look_ends_when_its_agent_goes_on() {
+        let all = Arc::new(Choices::default());
+        let (to, _told) = mpsc::unbounded_channel();
+        let finds = |look: &Look| all.add(Some(look), permission("ls"), place("b"), Tie::Blocked, 0, to.clone()).is_some();
+        let after = |record: Option<&str>, what: &dyn Fn()| {
+            let look = all.look("s", "b").unwrap();
+            record.iter().for_each(|r| look.is_about(r));
+            what();
+            finds(&look)
+        };
+        assert!(after(None, &|| {}) && after(Some("r"), &|| all.heard("s", "b", "r", "blocked", Some(5.0))));
+        assert!(after(Some("r"), &|| all.heard("s", "b", "other", "working", None)) && after(None, &|| all.heard("s", "c", "r", "working", None)));
+        assert!(!after(None, &|| all.heard("s", "b", "other", "working", None)), "it isn't known yet whom it is about");
+        assert!(!after(Some("r"), &|| all.heard("s", "b", "r", "working", None)));
+        assert!(!after(Some("r"), &|| all.removed("s", "b", &["r".into()])) && after(Some("r"), &|| all.removed("s", "b", &["other".into()])));
+        assert!(!after(None, &|| all.closed("s", "b")) && !after(None, &|| all.lost("s")) && !after(None, &|| all.end_all()) && after(None, &|| all.lost("t")));
+        assert_eq!(all.state.lock().unwrap().asking.len(), 0);
     }
 
     #[test]
     fn a_request_ends_when_its_agent_no_longer_waits_with_it() {
         let all = Choices::default();
         let (to, _told) = mpsc::unbounded_channel();
-        let add = |tie| all.add(permission("ls"), place("b"), tie, 0, to.clone()).unwrap();
+        let add = |tie| all.add(None, permission("ls"), place("b"), tie, 0, to.clone()).unwrap();
         let hear = |state: &str, told: f64| all.heard("s", "b", "", state, Some(told));
         add(Tie::Blocked);
         hear("blocked", 1.0);
