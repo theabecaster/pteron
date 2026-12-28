@@ -447,9 +447,10 @@ struct ChoiceLookTests {
         #expect(await Hosted.settle { window.rootViewController?.presentedViewController == nil })
     }
 
+    @MainActor @Observable final class There { var yes = true }
+
     @Test func theSheetGoesWithItsComputer() async throws {
         let w = World(), look = try await w.asking()
-        @MainActor @Observable final class There { var yes = true }
         let there = There()
         let parts = ChoiceLook(query: look.query, agent: "", detail: "", computer: "", parts: .init(
             isAllowed: { true }, offer: { .all }, allow: { _, _ in .failed }, read: { _ in .choice(look.choice!) }, answer: { _, _, _ in .sent },
