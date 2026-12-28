@@ -195,8 +195,8 @@ final class Prefs {
     /// The folders tasks started in, and the agents seen, per server, newest first (New Task).
     @ObservationIgnored var taskFolders: [String: [String]] { didSet { d.set(taskFolders, forKey: "taskFolders") } }
     @ObservationIgnored var taskAgents: [String: [String]] { didSet { d.set(taskAgents, forKey: "taskAgents") } }
-    /// The system's Light or Dark Mode, which `PteronApp` reads each time the app becomes active.
-    /// Views can't read it from the environment: the root forces the app's scheme to the theme's own.
+    /// The system's Light or Dark Mode, kept current by `SystemSchemeReader`. Views can't read it
+    /// from the environment: the window has the theme's own mode.
     var systemScheme: ColorScheme
 
     // MARK: Fixed choices

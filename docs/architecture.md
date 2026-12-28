@@ -191,6 +191,21 @@ the app shows is still what the server has:
 - Anything else, a suspension above all, is read at once. Events that came meanwhile may still
   be on their way in when the pong is here, so the pong alone doesn't prove a screen fresh.
 
+## Light and Dark Mode
+
+The theme follows the system's mode (`Prefs.systemScheme`), and the app shows the theme's own mode,
+since a dark theme can be the one chosen for Light Mode. `SystemSchemeReader`, a zero-size view in
+the root, does both: it puts the theme's mode on the window (`overrideUserInterfaceStyle`) and
+reads the system's from the window scene, on every change of the scene's trait and as the scene
+comes to the front.
+
+- **Never `preferredColorScheme` on the root.** SwiftUI puts it on the window scene too. The
+  scene then reports the theme's mode, and no change of the system's reaches the app; `UIScreen`
+  still has the right value, but tells nobody when it changes. Sheets may use it.
+- **A scene in the background is not read.** The system turns it to both modes in turn for the
+  app switcher's pictures.
+- A window of the app's own beside the root's (the lock's cover) sets its mode itself.
+
 ## The snapshot for the widgets
 
 The agents widget can't reach Rex, so the app tells it what it knows through one file
