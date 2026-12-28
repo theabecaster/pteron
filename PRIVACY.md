@@ -125,8 +125,13 @@ If you set up a Linux computer to ask your phone before it runs a command as roo
 encrypted on that computer for your phone alone. Beacon and the push service pass it on and cannot read
 it. The notification says only which computer asks. The app keeps the command in memory while it is on
 screen, and never saves or logs it. The keys for this are made in your phone's Secure Enclave and never
-leave it. **Forget** in the app deletes them. iOS checks your face or fingerprint for each approval and
-tells the app only the result.
+leave it. **Forget** in the app deletes them, and so does removing the computer. iOS checks your face or
+fingerprint for each approval and never gives it to the app. The app gets the result, and stores a code
+from iOS that changes when a face or finger is added or removed, to tell you when you have to pair again.
+
+The computer keeps a record of its own. Its root program writes each command, the account that asked and
+how it ended into the system journal, which administrators of that computer can read. It also keeps the end
+of the output of the last four commands until the computer restarts.
 
 ## Installing Beacon
 
