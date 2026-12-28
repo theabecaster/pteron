@@ -1,0 +1,180 @@
+diff --git a/Sources/NIOSSH/Child Channels/SSHChannelMultiplexer.swift b/Sources/NIOSSH/Child Channels/SSHChannelMultiplexer.swift
+index e72047f..13c4472 100644
+--- a/Sources/NIOSSH/Child Channels/SSHChannelMultiplexer.swift	
++++ b/Sources/NIOSSH/Child Channels/SSHChannelMultiplexer.swift	
+@@ -11,6 +11,7 @@
+ // SPDX-License-Identifier: Apache-2.0
+ //
+ //===----------------------------------------------------------------------===//
++// Changed for Pteron: PATCHES.md lists the changes.
+ 
+ import NIOCore
+ 
+diff --git a/Sources/NIOSSH/Child Channels/SSHChannelType.swift b/Sources/NIOSSH/Child Channels/SSHChannelType.swift
+index b2f8448..04ecf3f 100644
+--- a/Sources/NIOSSH/Child Channels/SSHChannelType.swift	
++++ b/Sources/NIOSSH/Child Channels/SSHChannelType.swift	
+@@ -11,6 +11,7 @@
+ // SPDX-License-Identifier: Apache-2.0
+ //
+ //===----------------------------------------------------------------------===//
++// Changed for Pteron: PATCHES.md lists the changes.
+ 
+ import NIOCore
+ 
+diff --git a/Sources/NIOSSH/Child Channels/SSHChildChannel.swift b/Sources/NIOSSH/Child Channels/SSHChildChannel.swift
+index 5e0e75c..4e44ff4 100644
+--- a/Sources/NIOSSH/Child Channels/SSHChildChannel.swift	
++++ b/Sources/NIOSSH/Child Channels/SSHChildChannel.swift	
+@@ -11,6 +11,7 @@
+ // SPDX-License-Identifier: Apache-2.0
+ //
+ //===----------------------------------------------------------------------===//
++// Changed for Pteron: PATCHES.md lists the changes.
+ 
+ import Atomics
+ import NIOConcurrencyHelpers
+diff --git a/Sources/NIOSSH/Connection State Machine/SSHConnectionStateMachine.swift b/Sources/NIOSSH/Connection State Machine/SSHConnectionStateMachine.swift
+index 90d0788..acc44c2 100644
+--- a/Sources/NIOSSH/Connection State Machine/SSHConnectionStateMachine.swift	
++++ b/Sources/NIOSSH/Connection State Machine/SSHConnectionStateMachine.swift	
+@@ -11,6 +11,7 @@
+ // SPDX-License-Identifier: Apache-2.0
+ //
+ //===----------------------------------------------------------------------===//
++// Changed for Pteron: PATCHES.md lists the changes.
+ 
+ import NIOCore
+ 
+diff --git a/Sources/NIOSSH/Key Exchange/EllipticCurveKeyExchange.swift b/Sources/NIOSSH/Key Exchange/EllipticCurveKeyExchange.swift
+index 2f85562..e638bee 100644
+--- a/Sources/NIOSSH/Key Exchange/EllipticCurveKeyExchange.swift	
++++ b/Sources/NIOSSH/Key Exchange/EllipticCurveKeyExchange.swift	
+@@ -11,6 +11,7 @@
+ // SPDX-License-Identifier: Apache-2.0
+ //
+ //===----------------------------------------------------------------------===//
++// Changed for Pteron: PATCHES.md lists the changes.
+ 
+ import Crypto
+ import NIOCore
+diff --git a/Sources/NIOSSH/Key Exchange/SSHKeyExchangeStateMachine.swift b/Sources/NIOSSH/Key Exchange/SSHKeyExchangeStateMachine.swift
+index ef5ed92..16d0425 100644
+--- a/Sources/NIOSSH/Key Exchange/SSHKeyExchangeStateMachine.swift	
++++ b/Sources/NIOSSH/Key Exchange/SSHKeyExchangeStateMachine.swift	
+@@ -11,6 +11,7 @@
+ // SPDX-License-Identifier: Apache-2.0
+ //
+ //===----------------------------------------------------------------------===//
++// Changed for Pteron: PATCHES.md lists the changes.
+ 
+ import Crypto
+ import NIOCore
+diff --git a/Sources/NIOSSH/NIOSSHHandler.swift b/Sources/NIOSSH/NIOSSHHandler.swift
+index 8aed2b6..1aa25bb 100644
+--- a/Sources/NIOSSH/NIOSSHHandler.swift
++++ b/Sources/NIOSSH/NIOSSHHandler.swift
+@@ -11,6 +11,7 @@
+ // SPDX-License-Identifier: Apache-2.0
+ //
+ //===----------------------------------------------------------------------===//
++// Changed for Pteron: PATCHES.md lists the changes.
+ 
+ import NIOCore
+ 
+diff --git a/Sources/NIOSSH/Role.swift b/Sources/NIOSSH/Role.swift
+index c654016..322abe5 100644
+--- a/Sources/NIOSSH/Role.swift
++++ b/Sources/NIOSSH/Role.swift
+@@ -11,6 +11,7 @@
+ // SPDX-License-Identifier: Apache-2.0
+ //
+ //===----------------------------------------------------------------------===//
++// Changed for Pteron: PATCHES.md lists the changes.
+ 
+ /// The role of a given party in an SSH connection.
+ public enum SSHConnectionRole {
+diff --git a/Sources/NIOSSH/SSHClientConfiguration.swift b/Sources/NIOSSH/SSHClientConfiguration.swift
+index 7ddb35e..537a7a3 100644
+--- a/Sources/NIOSSH/SSHClientConfiguration.swift
++++ b/Sources/NIOSSH/SSHClientConfiguration.swift
+@@ -11,6 +11,7 @@
+ // SPDX-License-Identifier: Apache-2.0
+ //
+ //===----------------------------------------------------------------------===//
++// Changed for Pteron: PATCHES.md lists the changes.
+ 
+ /// Configuration for an SSH client.
+ public struct SSHClientConfiguration {
+diff --git a/Sources/NIOSSH/SSHMessages.swift b/Sources/NIOSSH/SSHMessages.swift
+index 4fc7c89..01329c6 100644
+--- a/Sources/NIOSSH/SSHMessages.swift
++++ b/Sources/NIOSSH/SSHMessages.swift
+@@ -11,6 +11,7 @@
+ // SPDX-License-Identifier: Apache-2.0
+ //
+ //===----------------------------------------------------------------------===//
++// Changed for Pteron: PATCHES.md lists the changes.
+ 
+ import NIOCore
+ 
+diff --git a/Tests/NIOSSHTests/ChildChannelMultiplexerTests.swift b/Tests/NIOSSHTests/ChildChannelMultiplexerTests.swift
+index df30380..1b4fffe 100644
+--- a/Tests/NIOSSHTests/ChildChannelMultiplexerTests.swift
++++ b/Tests/NIOSSHTests/ChildChannelMultiplexerTests.swift
+@@ -11,6 +11,7 @@
+ // SPDX-License-Identifier: Apache-2.0
+ //
+ //===----------------------------------------------------------------------===//
++// Changed for Pteron: PATCHES.md lists the changes.
+ 
+ import NIOCore
+ import NIOEmbedded
+diff --git a/Tests/NIOSSHTests/ECKeyExchangeTests.swift b/Tests/NIOSSHTests/ECKeyExchangeTests.swift
+index 18476c2..625b191 100644
+--- a/Tests/NIOSSHTests/ECKeyExchangeTests.swift
++++ b/Tests/NIOSSHTests/ECKeyExchangeTests.swift
+@@ -11,6 +11,7 @@
+ // SPDX-License-Identifier: Apache-2.0
+ //
+ //===----------------------------------------------------------------------===//
++// Changed for Pteron: PATCHES.md lists the changes.
+ 
+ import Crypto
+ import NIOCore
+diff --git a/Tests/NIOSSHTests/EndToEndTests.swift b/Tests/NIOSSHTests/EndToEndTests.swift
+index 540b9cc..79b158a 100644
+--- a/Tests/NIOSSHTests/EndToEndTests.swift
++++ b/Tests/NIOSSHTests/EndToEndTests.swift
+@@ -11,6 +11,7 @@
+ // SPDX-License-Identifier: Apache-2.0
+ //
+ //===----------------------------------------------------------------------===//
++// Changed for Pteron: PATCHES.md lists the changes.
+ 
+ import Crypto
+ import NIOCore
+diff --git a/Tests/NIOSSHTests/SSHMessagesTests.swift b/Tests/NIOSSHTests/SSHMessagesTests.swift
+index 8d845c5..3ea204f 100644
+--- a/Tests/NIOSSHTests/SSHMessagesTests.swift
++++ b/Tests/NIOSSHTests/SSHMessagesTests.swift
+@@ -11,6 +11,7 @@
+ // SPDX-License-Identifier: Apache-2.0
+ //
+ //===----------------------------------------------------------------------===//
++// Changed for Pteron: PATCHES.md lists the changes.
+ 
+ import Crypto
+ import NIOCore
+diff --git a/Tests/NIOSSHTests/Utilities.swift b/Tests/NIOSSHTests/Utilities.swift
+index 3d059ea..41bd8c2 100644
+--- a/Tests/NIOSSHTests/Utilities.swift
++++ b/Tests/NIOSSHTests/Utilities.swift
+@@ -11,6 +11,7 @@
+ // SPDX-License-Identifier: Apache-2.0
+ //
+ //===----------------------------------------------------------------------===//
++// Changed for Pteron: PATCHES.md lists the changes.
+ 
+ import Crypto
+ import NIOCore

@@ -11,6 +11,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
+// Changed for Pteron: PATCHES.md lists the changes.
 
 /// Configuration for an SSH client.
 public struct SSHClientConfiguration {

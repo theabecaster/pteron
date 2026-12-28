@@ -12,6 +12,7 @@ are ours; the examples and the benchmarks are left out.
 | `0003-direct-streamlocal-channel` | ours, with a test | not offered yet | A channel to a Unix socket: Rex listens on one | upstream has the channel type |
 | `0004-window-size-setting` | ours, with tests | not offered yet | A smaller window, so that a pane's flood doesn't hold up a key | upstream has a setting |
 | `0005-bound-waiting-reads` | ours, with a test | not offered yet | The window counts bytes and not messages: a computer could fill the memory with empty ones | upstream bounds them |
+| `0006-change-notices` | ours | never offered | The licence asks for a notice in each changed file (Apache-2.0 §4b) | the patches do |
 
 `scripts/check-nio-ssh.sh` takes upstream at that commit, applies the patches and compares the result
 with this folder: run it after any change here. `scripts/check-nio-ssh.sh --news` lists newer
@@ -21,3 +22,6 @@ releases, security advisories and patches that upstream has merged; a weekly job
 To move to a newer release: put the new tag and commit here and in the script, apply the patches to
 the new files (drop the ones upstream has), run its tests (`swift test --package-path Packages/NIOSSH`),
 the ones of `Packages/RexSSH`, and `scripts/ssh-check.sh`.
+
+Keep `0006-change-notices` last. A patch that changes another file of theirs adds its line there: the
+check fails without it.
