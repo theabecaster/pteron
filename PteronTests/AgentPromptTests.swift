@@ -160,6 +160,95 @@ struct AgentPromptTests {
         }
     }
 
+    // MARK: Text that may be cleared
+
+    /// The keys that clear what is typed there, nil when nothing may be.
+    private func keys(_ screen: String, _ agent: AgentKind) -> Int? { AgentPrompt.halfTyped(ScreenRows(drawn: screen), of: agent)?.keys.count }
+
+    /// Codex's screen while something is typed, at the width of the captures: status rows, then the hints.
+    static func codexDraft(_ field: String = "› draft▮", status: String = "  gpt-5.6 default · /private/tmp/claude-501/\n  work · hi", hints: String = "") -> String {
+        "› hi\n\n• READY\n\n  Worked for <1s • 13:19\n\n\n\(field)\n\n\(status)\n\(hints)"
+    }
+
+    /// As captured from Claude Code 2.1.358 and Codex 0.177.4, 30 to 120 columns wide.
+    @Test func textLeftInTheMainFieldMayBeCleared() {
+        #expect(AgentPrompt.halfTyped(ScreenRows(drawn: Self.claude("❯\u{A0}one two▮")), of: .claude)
+            == AgentPrompt.HalfTyped(text: "\u{A0}one two", keys: "\u{15}\u{15}"))
+        for (field, count) in [("one▮", 2), ("one\n\n  two two\n  three▮", 8), ("one\n  ▮", 4), ("[Pasted text #1 +3 lines]▮", 2),
+                               ("one" + String(repeating: "\n  x", count: 15) + "▮", 32)] {
+            #expect(keys(Self.claude("❯\u{A0}" + field), .claude) == count, "\(field)")
+            #expect(keys(Self.codexDraft("› " + field), .codex) == count, "\(field)")
+        }
+        for footer in ["  ⏸ manual mode on", "  ⏸ plan mode on (shift+tab to cycle)", "  ⏵⏵ accept edits on", "  ⏵⏵ bypass permissions on",
+                       "  -- INSERT -- ⏵⏵ auto mode on (shift+tab to cycle)",
+                       "  ⏵⏵ bypass permissions on (shift+tab to cycle) · ↓ to manage\n\n  ⏺ main\n  ◯ general-purpose  wait a bit      8s"] {
+            #expect(keys(Self.claude("❯\u{A0}draft▮", footer: footer), .claude) == 2, "\(footer)")
+        }
+        let named = "─── api work ─\n❯\u{A0}draft▮\n──────────────\n  ⏵⏵ auto mode on\n\n  ⏺ main\n  ◯ general-purpose"
+        #expect(keys(named, .claude) == 2)
+        for hints in ["", "  ⌃/ for side", "      ⚠ 1 warning · f2 to view", "  ctrl+/ for side      ⚠ 2 warnings · f2 to view", "  ⌃/ for side   ⚠ 1 · f2"] {
+            #expect(keys(Self.codexDraft(hints: hints), .codex) == 2, "\(hints)")
+        }
+        #expect(keys(Self.codexDraft(status: "  gpt-5.6 default · ~/work · hi · Main\n  [default]"), .codex) == 2)
+    }
+
+    /// After the keys the field may hold less than before, and never more or something else.
+    @Test func whatIsLeftOfTheTextIsToldFromNewText() {
+        func half(_ field: String) -> AgentPrompt.HalfTyped? { AgentPrompt.halfTyped(ScreenRows(drawn: Self.claude("❯\u{A0}" + field)), of: .claude) }
+        for (before, after, less) in [
+            ("one\n  two▮", "one\n  two▮", true), ("one\n  two▮", "one\n  ▮", true), ("one\n  two▮", "one ▮", true), ("one\n  two▮", "one tw▮", true),
+            ("on▮", "one▮", false), ("one▮", "two▮", false), ("one▮", "one ▮", false), ("one▮", "one\n  ▮", false), ("one two▮", "two▮", false),
+        ] {
+            #expect(half(before)?.shrinks(to: half(after)!) == less, "\(before) \(after)")
+        }
+    }
+
+    @Test func nothingElseIsCleared() {
+        // Another destination, or one that can't be told from it.
+        let rule = String(repeating: "─", count: 40)
+        let claude = [
+            "\(rule) wait a bit ─\n❯\u{A0}note▮\n\(rule)\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to stop\n\n  ◯ main\n  ⏺ general-purpose",
+            "\(rule) wait a bit ─\n❯\u{A0}note▮\n\(rule)\n  ⏵⏵ bypass permissions on\n\n  ◯ main",
+            "\(rule) api work ─\n❯\u{A0}draft▮\n\(rule)\n  ⏵⏵ auto mode on (shift+tab to cycle)",
+            Self.claude("❯\u{A0}some text▮", footer: "  ⏵⏵ auto mode · enter to create · esc twice to clear · ctrl+f to find"),
+            Self.claude("❯\u{A0}some text▮", footer: "  ⏵⏵ auto mode · enter to c…"),
+            Self.claude("❯\u{A0}note▮", footer: "  ⏵⏵ bypass permissions on\n\n  ◯ main\n  ⏺ general-purpose"),
+            // Layouts that say nothing.
+            Self.claude("❯\u{A0}draft▮", footer: ""), Self.claude("❯\u{A0}draft▮", footer: "  ? for shortcuts"),
+            Self.claude("❯\u{A0}fix▮", footer: "  search prompts: fix"), Self.claude("!\u{A0}ls▮"),
+            // More than is on the screen, or than one write clears; the cursor not at the end.
+            "─── ↑ 30 more \(rule)\n  line 30\n  line 31▮\n\(rule)\n  ⏵⏵ auto mode on",
+            Self.claude("❯\u{A0}one" + String(repeating: "\n  x", count: 16) + "▮"),
+            Self.claude("❯\u{A0}hello ther▮e"), Self.claude("❯\u{A0}one▮\n  two"), Self.claude("❯\u{A0}▮draft"),
+            // Nothing typed.
+            Self.claude("❯\u{A0}▮"), Self.claude("❯\u{A0}▯/agents"),
+        ]
+        for screen in claude { #expect(keys(screen, .claude) == nil, "\(screen)") }
+        let status = "  gpt-5.6 default · /private/tmp/claude-501/\n  work"
+        let codex = [
+            // A side conversation, with its name in the last row and in a pane too narrow for that.
+            Self.codexDraft(status: status + " · Agent", hints: "  Side from main thread · ⌃/ to switch · ⌃c to archive"),
+            Self.codexDraft(hints: "  Side from main thread · ⌃/ to switch · ⌃c to archive"),
+            Self.codexDraft(status: status + " · Agent"), Self.codexDraft(status: status + " ·\n  Agent"),
+            Self.codexDraft(status: status + " · Robie [explorer]"), Self.codexDraft(status: "  gpt-5.6 default · ~/very/lo…"),
+            // Beside the main one.
+            "                  │› child text▮\n›                 │\n                  │  gpt-5.6 · Agent\n  gpt-5.6 · hi    │\n                  │",
+            "› parent▮         │\n                  │  gpt-5.6\n  gpt-5.6 · hi    │\n                  │",
+            "› parent          │\n                  │› child text▮\n                  │\n  gpt-5.6 · hi    │  gpt-5.6\n                  │",
+            Self.codexDraft(hints: "  Dot · ⌃/ to switch"), Self.codexDraft(hints: "   NORMAL"), Self.codexDraft(hints: "   Shell mode"),
+            Self.codexDraft(hints: "  Copied"), Self.codexDraft("! ls▮", hints: "   Shell mode"),
+            // No status line, more text above, the cursor not at the end, a further paragraph below.
+            "› draft▮\n\n", Self.codexDraft("› line 42      ↑\n  line 43▮"), Self.codexDraft("› dra▮ft"), Self.codexDraft("› one▮\n  two"),
+            Self.codexDraft("› one▮\n\n  two"), Self.codexDraft("› one" + String(repeating: "\n  x", count: 16) + "▮"),
+            Self.codexDraft("› ▯Ask Codex to do anything"), Self.codexDraft("› ▮"),
+        ] + Self.codexDialogs + Self.codexDialogs.map { $0 + "\n" }
+        for screen in codex { #expect(keys(screen, .codex) == nil, "\(screen)") }
+        for agent in [AgentKind.gemini, .opencode, .amp, .aider, .cursor] {
+            #expect(keys(Self.claude("❯\u{A0}draft▮"), agent) == nil && keys(Self.codexDraft(), agent) == nil)
+        }
+        #expect(keys(Self.claude("❯\u{A0}draft▮"), .codex) == nil && keys(Self.codexDraft(), .claude) == nil)
+    }
+
     /// A dialog that opened after the paste went holds the text, and Return is held back.
     @Test func aDialogThatHoldsTheReplyIsNoEcho() {
         #expect(prompt("  Rename thread\n\n› yes▮\n\n  enter submit · esc back", .codex) == nil)

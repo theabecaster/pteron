@@ -131,7 +131,7 @@ final class ControlClientTests: XCTestCase {
         sockets = FakeControlSockets()
         control = RexControl(address: "https://desk.example.ts.net",
                              client: ClientInfo(name: "test", version: "0", label: "test"),
-                             clock: clock, sockets: sockets.factory, random: { 0.5 })
+                             clock: clock, transport: sockets, random: { 0.5 })
         notes = []
         control.onNote = { [unowned self] in self.notes.append($0) }
     }

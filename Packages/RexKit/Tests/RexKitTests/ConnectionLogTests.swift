@@ -428,7 +428,7 @@ final class ConnectionLogTests: XCTestCase {
         let clock = FakeControlClock(), sockets = FakeControlSockets()
         let control = RexControl(address: "https://desk.example.ts.net",
                                  client: ClientInfo(name: "test", version: "0", label: "test"),
-                                 clock: clock, sockets: sockets.factory, random: { 0.5 })
+                                 clock: clock, transport: sockets, random: { 0.5 })
         var uptime = 100.0
         let reporter = ConnectionReporter(log: log, server: "https://desk.example.ts.net") { uptime }
         control.onStateChange = { reporter.changed($0) }

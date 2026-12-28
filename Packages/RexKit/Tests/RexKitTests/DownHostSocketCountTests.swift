@@ -77,7 +77,7 @@ final class DownHostSocketCountTests: XCTestCase {
         controlSockets = FakeControlSockets()
         control = RexControl(address: "https://desk.example.ts.net",
                              client: ClientInfo(name: "test", version: "0", label: "test"),
-                             clock: clock, sockets: controlSockets.factory, random: { 0.5 })
+                             clock: clock, transport: controlSockets, random: { 0.5 })
         sinks = []
         logs = []
     }
