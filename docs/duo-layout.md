@@ -179,7 +179,7 @@ SDK (iOS 27.1+): `UITraitCollection.verticalBarEdge`, SwiftUI `EnvironmentValues
     ones. The headline is "Reconnecting…" with none connected, and also instead of "All quiet"
     or "All done" while such tiles show: a dimmed tile that last needed you is not quiet. A pane whose program has exited
     has no tile.
-  - **Display only** (`TerminalHostPool.setCovered`). The tab stays mounted under the board,
+  - **Display only** (`WindowPanes.setCovered`). The tab stays mounted under the board,
     with its streams, so it is there at once afterwards. Meanwhile its panes draw nothing and
     take no key, from a hardware keyboard or the key bar's cmd. Nothing is claimed, resized or
     given back on the Mac when the board comes or goes, also when the phone turns under it

@@ -11,9 +11,6 @@ struct PaneView: View {
     let onFocus: () -> Void
     /// Horizontal swipe on the terminal: +1 = next pane, -1 = previous pane.
     var onSwipe: ((Int) -> Void)? = nil
-    /// App-level commands from this pane (hardware keyboard shortcuts, two-finger tap).
-    /// Defaults to the environment's `WindowModel.perform(_:)`.
-    var onCommand: ((RexCommand) -> Void)? = nil
     /// The pane's size with the software keyboard down, when the layout knows it
     /// (`TerminalHost.setRestSize`).
     var restSize: CGSize? = nil
@@ -28,7 +25,7 @@ struct PaneView: View {
             NoTerminalPane(onFocus: onFocus, onSwipe: onSwipe)
         } else {
             PaneHostView(server: server, sessionID: sessionID, blockID: blockID, active: active,
-                         onFocus: onFocus, onSwipe: onSwipe, onCommand: onCommand, restSize: restSize, sheetCover: sheetCover)
+                         onFocus: onFocus, onSwipe: onSwipe, restSize: restSize, sheetCover: sheetCover)
                 .overlay(alignment: .top) { LinkNoticeSlot(serverID: server.id, blockID: blockID) }
         }
     }
@@ -42,7 +39,6 @@ struct PaneHostView: UIViewRepresentable {
     let active: Bool
     let onFocus: () -> Void
     var onSwipe: ((Int) -> Void)?
-    var onCommand: ((RexCommand) -> Void)?
     var restSize: CGSize?
     var sheetCover: CGFloat = 0
 
@@ -51,14 +47,16 @@ struct PaneHostView: UIViewRepresentable {
     @Environment(AppModel.self) private var model: AppModel?
     @Environment(WindowModel.self) private var appWindow: WindowModel?
     @Environment(TerminalHostPool.self) private var pool: TerminalHostPool?
+    @Environment(WindowPanes.self) private var windowPanes: WindowPanes?
     @Environment(\.verticalBarColumn) private var barColumn
     @Environment(\.division) private var division
     @Environment(\.rootOrigin) private var rootOrigin
     @Environment(\.handleStrips) private var handleStrips
     @Environment(\.tabCovered) private var tabCovered
 
+    /// App-level commands from this pane (hardware keyboard shortcuts, two-finger tap). A pane off
+    /// screen keeps it, for a late answer that asks for one: it holds no view, and the window weakly.
     private var commandHandler: ((RexCommand) -> Void)? {
-        if let onCommand { return onCommand }
         guard let appWindow else { return nil }
         return { [weak appWindow] in appWindow?.perform($0) }
     }
@@ -67,7 +65,8 @@ struct PaneHostView: UIViewRepresentable {
         let key = TerminalHostPool.Key(server: server.id, session: sessionID, block: blockID)
         // A fold or unfold rebuilt the layout: take over the pane's live host instead of starting over.
         if let pool, let host = pool.host(for: key) {
-            let c = Container(host, key: key, pool: pool)
+            let c = Container(host, key: key, pool: pool, windowPanes: windowPanes)
+            connect(c)
             pool.attach(c)
             apply(host)
             return c
@@ -176,7 +175,8 @@ struct PaneHostView: UIViewRepresentable {
             }
         }
         apply(host)
-        let c = Container(host, key: key, pool: pool)
+        let c = Container(host, key: key, pool: pool, windowPanes: windowPanes)
+        connect(c)
         if let pool {
             pool.add(host, for: key)
             pool.attach(c)
@@ -187,9 +187,16 @@ struct PaneHostView: UIViewRepresentable {
     }
 
     func updateUIView(_ c: Container, context: Context) {
+        connect(c)
         // A newer PaneView shows this host now; this one is on its way out.
         guard c.owns else { return }
         apply(c.host)
+    }
+
+    private func connect(_ c: Container) {
+        c.onFocus = onFocus
+        c.onSwipe = onSwipe
+        c.giveCallbacks()
     }
 
     private func apply(_ host: TerminalHost) {
@@ -211,8 +218,6 @@ struct PaneHostView: UIViewRepresentable {
         host.setUnderGuide(appWindow?.guide != nil)
         host.isActive = active
         host.refreshProgramFocus()
-        host.onFocus = onFocus
-        host.onSwipe = onSwipe
         host.handleStrips = handleStrips
         // After a reconnect the server is asked again whether it takes files.
         if server.phase == .online { host.refreshFiles() }
@@ -236,11 +241,19 @@ struct PaneHostView: UIViewRepresentable {
         /// The pane's key in the pool; a new session's when the pane's tab moves (`TerminalHostPool.moved`).
         var key: TerminalHostPool.Key
         weak var pool: TerminalHostPool?
+        /// The window this container is made for: the host becomes that window's with it.
+        private weak var windowPanes: WindowPanes?
+        /// What the view does on a tap and a swipe. They hold the view, and with it the app, which
+        /// owns the pool: the host has them only from here, and gives them up once it has settled
+        /// off screen (`TerminalHost.settledOffScreen`).
+        var onFocus: (() -> Void)?
+        var onSwipe: ((Int) -> Void)?
 
-        init(_ host: TerminalHost, key: TerminalHostPool.Key, pool: TerminalHostPool?) {
+        init(_ host: TerminalHost, key: TerminalHostPool.Key, pool: TerminalHostPool?, windowPanes: WindowPanes? = nil) {
             self.host = host
             self.key = key
             self.pool = pool
+            self.windowPanes = windowPanes
             super.init(frame: .zero)
         }
 
@@ -253,13 +266,25 @@ struct PaneHostView: UIViewRepresentable {
             guard !owns else { return }
             // UIKit takes the keyboard from a view it moves; the host takes it back where it lands.
             host.noteKeyboardBeforeMove()
+            windowPanes?.take(host, key: key)
             host.frame = bounds
             addSubview(host)
+            giveCallbacks()
+        }
+
+        /// Also when this container comes back into a window with the host still in it, as after a
+        /// full-screen cover: SwiftUI may have nothing to update then.
+        func giveCallbacks() {
+            guard owns, window != nil else { return }
+            host.onFocus = onFocus
+            host.onSwipe = onSwipe
         }
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            if window != nil { pool?.show(key) }
+            guard window != nil else { return }
+            pool?.show(key)
+            giveCallbacks()
         }
 
         override func layoutSubviews() {
@@ -282,7 +307,8 @@ struct PaneHostView: UIViewRepresentable {
 /// pool keeps the `limits.count` panes parked last, within `limits.bytes` of terminal memory,
 /// and lets the oldest go first (`ParkPolicy`). All of them go on a memory warning, when the app
 /// comes back after `limits.backgroundLife`, and when their server is left or their session
-/// closes (`keep`). Owned by `RootView`.
+/// closes (`keep`). Owned by `AppModel`, one for the app, so a pane has one host, stream and fit
+/// claim whatever root shows it. What belongs to a window about its panes is `WindowPanes`'s.
 @MainActor
 @Observable
 final class TerminalHostPool {
@@ -306,7 +332,7 @@ final class TerminalHostPool {
     @ObservationIgnored private(set) var parked: [Key] = []
     /// The warm panes, oldest first: off screen with their streams running (`WarmPolicy`).
     @ObservationIgnored private(set) var warm: [Key] = []
-    /// The network is cellular or a hotspot. `RootView` says; tests put their own here.
+    /// The network is cellular or a hotspot. `ParkWatcher` says; tests put their own here.
     @ObservationIgnored var expensiveNetwork: () -> Bool = { false }
     /// Low Power Mode and the thermal state. Tests put their own here.
     @ObservationIgnored var power: () -> (lowPower: Bool, hot: Bool) = {
@@ -319,8 +345,9 @@ final class TerminalHostPool {
         return WarmPolicy.limit(WarmPolicy.Facts(foreground: backgroundedAt == nil, lowPower: p.lowPower, hot: p.hot,
                                                  expensive: expensiveNetwork()))
     }
-    /// The computers of the app, as `keep` last heard them. Nil: not told yet.
-    @ObservationIgnored private var servers: Set<UUID>?
+    /// The computers of the app and the sessions of those online, as `keep` last heard them. Nil:
+    /// not told yet.
+    @ObservationIgnored private var known: (servers: Set<UUID>, sessions: [UUID: Set<String>])?
     @ObservationIgnored var limits = ParkLimits()
     /// The clock the time in the background is read from. Tests put their own here.
     @ObservationIgnored var now: () -> CFTimeInterval = { CACurrentMediaTime() }
@@ -331,7 +358,7 @@ final class TerminalHostPool {
         self.composeSlots = composeSlots
         let center = NotificationCenter.default
         func observe(_ name: Notification.Name, _ body: @escaping @MainActor (TerminalHostPool) -> Void) {
-            // Never removed: the pool lives as long as the app's root, and the closure holds it weakly.
+            // Never removed: the pool lives as long as the app, and the closure holds it weakly.
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { if let self { body(self) } }
             })
@@ -393,7 +420,6 @@ final class TerminalHostPool {
         for b in blocks {
             let old = Key(server: server, session: from, block: b), new = Key(server: server, session: to, block: b)
             composeSlots.rekey(old, to: new)
-            if let o = owed, o.key == old { owed = (new, o.quiet, o.until) }
             guard let host = hosts.removeValue(forKey: old) else { continue }
             // A host the new key already has (none, unless a view of the destination showed the
             // pane before this) gives way to the one with the screen.
@@ -403,10 +429,11 @@ final class TerminalHostPool {
             containers[new, default: []].append(contentsOf: boxes)
             parked = parked.map { $0 == old ? new : $0 }
             warm = warm.map { $0 == old ? new : $0 }
-            // Its callbacks name its key: added again under the new one, which also hands the
-            // vertical bar's Hide Keyboard to the new key.
-            hideKeyboard.set(old, shown: false)
+            // Its callbacks name its key: added again under the new one. The vertical bar's Hide
+            // Keyboard goes to the new key too.
+            host.windowPanes?.hideKeyboard.set(old, shown: false)
             add(host, for: new)
+            if host.barHidesKeyboard { host.windowPanes?.hideKeyboard.set(new, shown: true) }
             host.moved(to: to)
         }
     }
@@ -415,8 +442,10 @@ final class TerminalHostPool {
     /// more, and the warm panes over the limit park, oldest first.
     private func didLeave(_ key: Key) {
         guard let host = hosts[key] else { return }
-        // Its computer was removed while it was on screen: there is nothing to come back to.
-        if let servers, !servers.contains(key.server) { return host.evict() }
+        // Its computer was removed or its session closed before it settled: there is nothing to come
+        // back to. Which computer is selected doesn't count here: going back at once finds the pane.
+        if let known, ParkPolicy.isStale(server: key.server, session: key.session, selected: nil,
+                                         servers: known.servers, sessions: known.sessions) { return host.evict() }
         guard warmLimit > 0 else { return host.park() }
         warm.removeAll { $0 == key }
         warm.append(key)
@@ -440,7 +469,7 @@ final class TerminalHostPool {
     /// What the app shows changed: parked panes of a server the user left, of a server that is
     /// gone, and of a session that closed are let go (`ParkPolicy.isStale`).
     func keep(selected: UUID?, servers: Set<UUID>, sessions: [UUID: Set<String>]) {
-        self.servers = servers
+        known = (servers, sessions)
         evictParked { key in
             ParkPolicy.isStale(server: key.server, session: key.session, selected: selected, servers: servers, sessions: sessions)
         }
@@ -477,24 +506,6 @@ final class TerminalHostPool {
     /// (`AttachMenuItem`), so a new pane redraws them and nothing else.
     private(set) var hostsChanged = 0
 
-    /// The vertical bar's Hide Keyboard item: the pane whose key bar it hides now. Only the tab's
-    /// toolbar reads it, where the system has a vertical bar.
-    let hideKeyboard = HideKeyboardItem()
-
-    /// The agent board covers every pane (`TerminalHost.setCovered`), the ones made later too.
-    @ObservationIgnored private(set) var covered = false
-    /// A hardware key reached a pane. The hosts are told only while someone listens.
-    @ObservationIgnored var onKeyPress: (() -> Void)? {
-        didSet { for host in hosts.values { host.onKeyPress = onKeyPress } }
-    }
-
-    /// `softwareKeyboard`: the software keyboard is on screen as the cover comes.
-    func setCovered(_ c: Bool, softwareKeyboard: Bool = false) {
-        guard c != covered else { return }
-        covered = c
-        for host in hosts.values { host.setCovered(c, softwareKeyboard: softwareKeyboard) }
-    }
-
     /// The app is locked (`TerminalHost.setLocked`), and its cover hides the key bars, which
     /// live in the keyboard's window with Compose's text (`LockCover`). The panes made later too.
     @ObservationIgnored private var locked = false
@@ -511,65 +522,22 @@ final class TerminalHostPool {
         for host in hosts.values { host.keyBar.alpha = on ? 0 : 1 }
     }
 
-    /// The sidebar's drawer came over the panes with the software keyboard up, or went
-    /// (`TerminalHost.setUnderDrawer`).
-    func setUnderDrawer(_ up: Bool, restore: Bool = true) {
-        for host in hosts.values { host.setUnderDrawer(up, restore: restore) }
-    }
-
-    /// A keyboard the palette owes the pane it showed (`owe`): shown or quiet, until it expires.
-    @ObservationIgnored private var owed: (key: Key, quiet: Bool, until: CFTimeInterval)?
-    @ObservationIgnored private var owedExpiry: DispatchWorkItem?
-    /// Told once when an owed keyboard was taken or ran out.
-    @ObservationIgnored var onOwedSettled: (() -> Void)?
-    static let owedLifetime: CFTimeInterval = 2
-
-    /// The palette showed another pane while the keyboard was up: that pane's host takes it once
-    /// it is active and on screen, also a host that is still to be made (another session or
-    /// server). It runs out after `owedLifetime`, so a later pane switch never raises it unasked.
-    func owe(_ key: Key, quiet: Bool) {
-        owedExpiry?.cancel()
-        owed = (key, quiet, CACurrentMediaTime() + Self.owedLifetime)
-        let work = DispatchWorkItem { [weak self] in self?.settleOwed() }
-        owedExpiry = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.owedLifetime, execute: work)
-    }
-
-    /// Whether `key`'s host, which asked at `asked`, takes a keyboard, and quietly or not; at
-    /// most once. In time is by when it asked: a stall before its turn must not cost it.
-    func takeOwed(_ key: Key, asked: CFTimeInterval = CACurrentMediaTime()) -> Bool? {
-        guard let o = owed, o.key == key, asked < o.until else { return nil }
-        settleOwed()
-        return o.quiet
-    }
-
-    private func settleOwed() {
-        guard owed != nil else { return }
-        owed = nil
-        owedExpiry?.cancel()
-        owedExpiry = nil
-        onOwedSettled?()
-    }
-
     func add(_ host: TerminalHost, for key: Key) {
         hosts[key] = host
         hostsChanged &+= 1
-        if covered { host.setCovered(true) }
         host.setLocked(locked)
         host.keyBar.alpha = keyBarsHidden ? 0 : 1
-        host.onKeyPress = onKeyPress
-        host.takeOwedKeyboard = { [weak self] asked in self?.takeOwed(key, asked: asked) }
-        // A pane on its way out (its tab was left) loses the focus as the next one gains it.
+        host.takeOwedKeyboard = { [weak host] asked in host?.windowPanes?.takeOwed(key, asked: asked) }
+        // A pane on its way out (its tab was left) loses the focus as the next one of its window gains it.
         host.onCameToFront = { [weak self, weak host] in
             guard let self, let host else { return }
-            for other in self.hosts.values where other !== host { other.leftForAnother() }
+            for other in self.hosts.values where other !== host && other.windowPanes === host.windowPanes { other.leftForAnother() }
         }
         host.anotherIsFront = { [weak self, weak host] in
             guard let self, let host else { return false }
-            return self.hosts.values.contains { $0 !== host && $0.isFrontPane }
+            return self.hosts.values.contains { $0 !== host && $0.windowPanes === host.windowPanes && $0.isFrontPane }
         }
-        host.onBarHidesKeyboard = { [weak self] shown in self?.hideKeyboard.set(key, shown: shown) }
-        if host.barHidesKeyboard { hideKeyboard.set(key, shown: true) }
+        host.onBarHidesKeyboard = { [weak host] shown in host?.windowPanes?.hideKeyboard.set(key, shown: shown) }
         host.canPark = true
         host.onParked = { [weak self, weak host] in
             guard let self, let host, self.hosts[key] === host else { return }
@@ -589,7 +557,7 @@ final class TerminalHostPool {
             self.hosts[key] = nil
             self.hostsChanged &+= 1
             self.containers[key] = nil
-            self.hideKeyboard.set(key, shown: false)
+            host.windowPanes?.drop(host, key: key)
             self.parked.removeAll { $0 == key }
             self.warm.removeAll { $0 == key }
         }
@@ -646,7 +614,6 @@ final class TerminalHostPool {
 struct ParkWatcher: View {
     @Environment(AppModel.self) private var model
     @Environment(WindowModel.self) private var appWindow
-    let pool: TerminalHostPool
 
     private struct Facts: Equatable {
         var selected: UUID?
@@ -667,15 +634,18 @@ struct ParkWatcher: View {
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
-            .onChange(of: facts) { _, now in
-                pool.keep(selected: now.selected, servers: now.servers, sessions: now.sessions)
+            // `initial`: the pool outlives the root, and may hold panes from before it (old and new
+            // are then the same).
+            .onChange(of: facts, initial: true) { old, now in
+                model.pool.keep(selected: now.selected, servers: now.servers, sessions: now.sessions)
+                guard old != now else { return }
                 model.compose.prune()
                 model.messages.tidy()
             }
             // On a cellular network or a hotspot one pane less stays warm.
             .onChange(of: model.network?.snapshot.expensive ?? false, initial: true) { _, expensive in
-                pool.expensiveNetwork = { expensive }
-                pool.settleWarm()
+                model.pool.expensiveNetwork = { expensive }
+                model.pool.settleWarm()
             }
     }
 }

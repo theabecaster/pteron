@@ -47,6 +47,26 @@ struct ConnectionProblem: Equatable, Sendable {
         case updateApp
         /// The configured address isn't a server address; retrying can't help.
         case badAddress
+        /// SSH: the computer said no to this iPhone's key or the password. Offered again only when
+        /// the person asks.
+        case signInRefused
+        /// SSH: the computer hung up at each sign-in. It may be a no as well.
+        case signInCut
+        /// SSH: nobody trusted the computer's host key yet.
+        case identityUnknown
+        /// SSH: the computer shows another host key than the trusted one.
+        case identityChanged
+        /// SSH: the two sides share no algorithm.
+        case sshTooOld
+        /// SSH: signed in, and Rex isn't open on that Mac. The rules go on trying here and in the
+        /// next three: Rex may start.
+        case rexClosed
+        /// SSH: signed in, and Rex's server isn't running on that computer with Linux.
+        case rexStopped
+        /// SSH: Rex runs there, and the computer's SSH settings don't lead to it.
+        case forwardingRefused
+        /// SSH: signed in, and no way to Rex there, for a reason nobody could tell.
+        case rexNotRunning
         case unknown
         /// Every computer stopped answering together while the phone has a network: the way to
         /// them, not this server, looks down. `classify` never gives it: it stands in for a
@@ -56,7 +76,8 @@ struct ConnectionProblem: Equatable, Sendable {
         /// Shown at once, without waiting for a second failure of the same kind.
         var isDecisive: Bool {
             switch self {
-            case .noInternet, .notAllowed, .insecure, .badAddress, .updateServer, .updateApp: return true
+            case .noInternet, .notAllowed, .insecure, .badAddress, .updateServer, .updateApp,
+                 .signInRefused, .signInCut, .identityUnknown, .identityChanged, .sshTooOld: return true
             default: return false
             }
         }
@@ -82,13 +103,43 @@ struct ConnectionProblem: Equatable, Sendable {
 
     // MARK: Classification
 
+    private static let forwardingSettings = "sshd_config: AllowTcpForwarding, AllowStreamLocalForwarding, PermitOpen"
+
+    #if DEBUG
+    /// What a launch argument shows, with the detail of the real one where the page points to it.
+    static func simulated(_ kind: Kind) -> ConnectionProblem {
+        ConnectionProblem(kind: kind, detail: kind == .forwardingRefused ? forwardingSettings : "simulated")
+    }
+    #endif
+
     static func classify(_ f: ConnectionFailure, network: NetworkSnapshot) -> ConnectionProblem {
-        ConnectionProblem(kind: kind(of: f, network: network), detail: f.detail)
+        let kind = kind(of: f, network: network)
+        // What to change there, for the person who can.
+        let detail = kind == .forwardingRefused ? forwardingSettings : f.detail
+        return ConnectionProblem(kind: kind, detail: detail)
     }
 
     private static func kind(of f: ConnectionFailure, network: NetworkSnapshot) -> Kind {
         if f.isInvalidAddress { return .badAddress }
+        // What only the person can mend, before the network: nothing is tried again when that is back.
+        switch f.sshReason {
+        case .hostKeyUnknown: return .identityUnknown
+        case .hostKeyChanged: return .identityChanged
+        case .signInRefused: return .signInRefused
+        case .signInCut: return .signInCut
+        case .noCommonAlgorithm: return .sshTooOld
+        case .socketRefused, .rexClosed, .rexStopped, .forwardingRefused, .protocolBroken, nil: break
+        }
         if !network.reachable { return .noInternet }
+
+        switch f.sshReason {
+        case .socketRefused: return .rexNotRunning
+        case .rexClosed: return .rexClosed
+        case .rexStopped: return .rexStopped
+        case .forwardingRefused: return .forwardingRefused
+        case .protocolBroken: return .unknown
+        default: break
+        }
 
         // The server answered over HTTP but didn't upgrade to Rex's socket.
         if let s = f.httpStatus {

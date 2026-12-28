@@ -111,7 +111,7 @@ struct AppWindow: View {
             // Show nothing, so no real pane is ever opened.
             Color.clear
         } else {
-            RootView(launchHold: model.front.launchHold, composeSlots: model.compose.slots)
+            RootView(launchHold: model.front.launchHold)
                 .launchTransition()
                 .agentToasts()
                 .environment(model)

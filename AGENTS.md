@@ -8,8 +8,10 @@ macOS, Linux and Windows that sends push notifications for Rex events, and `Gate
 Cloudflare Worker that passes them to Apple.
 
 Stack: Swift 6 language mode, SwiftUI + UIKit, iOS 18, Xcode 27.2, XcodeGen, libghostty-vt (a
-static xcframework built locally), Swift Testing and XCTest. No other app dependencies. Beacon
-is Rust (tokio, rustls; `Relay/Cargo.lock` pins them) and the gateway is TypeScript on Cloudflare
+static xcframework built locally), Swift Testing and XCTest. For Rex over SSH, and only for that:
+a patched copy of Apple's swift-nio-ssh (`Packages/NIOSSH`) and the Apple packages it needs, at
+exact versions. No other app dependencies; a new one needs the owner's yes. Beacon is Rust
+(tokio, rustls; `Relay/Cargo.lock` pins them) and the gateway is TypeScript on Cloudflare
 Workers with D1. Bundle id `dev.abrahamgonzalez.rexduo`
 stays fixed: App Store Connect and the APNs topic depend on it.
 
@@ -39,6 +41,14 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   folder listing (`DirLister`), `ShellEscape`, the connection log (`ConnectionLog`) and the reconnect rules (`ReconnectPolicy`, `RouteWatch`,
   `ReconnectGovernor`; docs/architecture.md, Offline). Foundation only,
   so it tests on macOS.
+- `Packages/RexSSH`: Rex over SSH (docs/architecture.md, SSH): `SSHTransport`, the `RexTransport` whose
+  sockets are channels of one `SSHLink` (`SSHWebSocket`), the host key check, the sign-in and
+  `SSHFailure`. A package of its own, so RexKit stays Foundation only. Its tests run an SSH
+  server in the process; `scripts/ssh-check.sh` and `scripts/ssh-linux-check.sh` run some of them
+  against a real `sshd`, on macOS and in a Linux container.
+- `Packages/NIOSSH`: the SSH library, a copy of swift-nio-ssh with our patches (`PATCHES.md` there).
+  Only RexSSH imports it. Never edit it by hand without its patch: `scripts/check-nio-ssh.sh`
+  compares it with upstream, and a weekly job reports upstream's news.
 - `Packages/RexGlance`: what the app shares with its extensions (docs/glance.md). `GlanceModel`
   holds `Brand` (the product's names), the `rexduo:` links that open the app (`DeepLink`,
   `PaneLink`), and the snapshot of the agents that the app writes and the widgets read, with
@@ -61,6 +71,7 @@ stays fixed: App Store Connect and the APNs topic depend on it.
 - `Pteron/State`: `AppModel` (what the app knows), `WindowModel` (what one window shows;
   docs/architecture.md, Windows), one `ServerConnection` per server, `Prefs`, `AgentNotifier`,
   `TerminalFonts` (the panes' font; docs/architecture.md), `PushRegistrar`,
+  `SSHAccess` (this phone's key and what it remembers of computers over SSH; docs/architecture.md, SSH),
   `ComputerReadings` (Keep Awake and whether a computer is busy, as its Beacon says;
   docs/notifications.md, The computer itself), `Posture.swift` (arrangement, sidebar state), `ConnectionProblem`, `NetworkWatch`,
   `WindowsSetup` (installing Beacon on Windows: which installer a computer takes, the bootstrap's
@@ -90,13 +101,14 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   `TabStrip`, its layout `StripLayout`, the chips, the session popover, `StripRoutes` and
   `DismissalWait`; docs/tab-mode.md),
   Terminal (`PaneView` → UIKit `TerminalHost` → `GhosttyTerminalView`; `PaneBlockActions` lists what a pane
-  that isn't a shell can do; `TerminalHostPool` keeps the panes on screen and parks the ones that left it last (docs/terminal.md, Parking); `Ghostty/` is the engine,
+  that isn't a shell can do; `TerminalHostPool` keeps the panes on screen and parks the ones that left it last (docs/terminal.md, Parking) and `WindowPanes` what a window has over them; `Ghostty/` is the engine,
   `Selection/` the touch selection UI, `Predict/` predicted echo on a slow link (docs/terminal.md, Predicted echo), `Find/` find in history (docs/terminal.md, Find), `Perf/` the benchmark's replay and probe), KeyBar (the key bar's three capsules, the setup Settings arranges and Compose; docs/terminal.md, Input and Compose), Keyboard
   (hardware keys, Rex's keymap, `TypingAids`: the system keyboard's corrections in an agent's prompt), Settings, Notifications (toasts), Offline, Lock (the cover of Require
   Face ID), Onboarding (the
   first-run guide and Setup Guide's checklist; docs/architecture.md, First run),
   Pairing ("Pair via QR Code": the scanner and the check before a server is added; its logic is
-  `State/Pairing.swift`), Board (the agent board of tent mode; docs/duo-layout.md, Tent mode), Files (sending photos and files to a pane, drops, Open from a selection, the file
+  `State/Pairing.swift`; and Connect with SSH: `SSHCards`, with its logic in `State/SSHModel.swift`;
+  docs/architecture.md, Pairing), Board (the agent board of tent mode; docs/duo-layout.md, Tent mode), Files (sending photos and files to a pane, drops, Open from a selection, the file
   browser of a pane and Insert Path; docs/terminal.md, Files), Ports (a computer's dev server in the app's own browser through a Rex dial
   tunnel: the pane menu's row and tapped `localhost` links, and Mark Up Page; docs/terminal.md, Ports), Links (the
   notice for a link a program asks to open, decided by `State/LinkCenter`, and the in-app page of a
@@ -144,6 +156,8 @@ xcodebuild -project Pteron.xcodeproj -scheme Pteron -destination id=<sim-id> \
   -derivedDataPath build/dd build         # `test` instead of `build` runs PteronTests (~1 min)
 swift test --package-path Packages/RexKit         # protocol and stream tests on macOS, ~15 s
 swift test --package-path Packages/RexGlance      # links, the snapshot, the watch's rules and the widgets' colors, on macOS
+swift test --package-path Packages/RexSSH         # Rex over SSH, against a server in the process, ~20 s (fetches its packages once)
+scripts/ssh-check.sh                              # the same against a real sshd of its own on 127.0.0.1, never the system's
 xcodebuild -project Pteron.xcodeproj -scheme PteronWatch -destination id=<watch-sim-id> \
   -derivedDataPath build/dd-watch test    # the watch app's tests; needs a watchOS simulator runtime
 cargo test --manifest-path Relay/Cargo.toml       # helper: push policy, payloads, gateway client, updates
@@ -181,7 +195,7 @@ cargo test --manifest-path Relay/Cargo.toml       # helper: push policy, payload
   Every push to `dev` that passes CI goes to TestFlight and its testers by itself, so push only
   what is ready for them and update `docs/whats-new.txt` with it.
 - CI (`.github/workflows/ci.yml`) runs the app tests in three parts side by side (`app-tests`; `build`
-  passes when all of them did), the RexKit and RexGlance tests (`packages`) and the watch app's
+  passes when all of them did), the package tests (`packages`) and the watch app's
   (`watch`) on GitHub's `xcode-27` runners, the brand check and `cargo test` on Linux (job `helper`),
   and `cargo test` and install.ps1's test on Windows (job `helper-windows`), for pushes to main and
   dev and pull requests. `scripts/test-parts.mjs` splits the app tests from xcodebuild's own list, so

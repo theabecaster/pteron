@@ -6,7 +6,7 @@ import RexKit
 ///
 /// The board is an overlay on the root's layout, not a screen of its own: the tab under it stays
 /// mounted with its streams, so leaving tent shows it at once. It only displays. Under it the
-/// panes stop drawing and take no key (`TerminalHostPool.setCovered`), and nothing is claimed,
+/// panes stop drawing and take no key (`WindowPanes.setCovered`), and nothing is claimed,
 /// resized or given back on the Mac.
 ///
 /// The hinge decides when the board comes and goes (`TentDetector`) and nothing about layout:
@@ -15,7 +15,7 @@ import RexKit
 /// **Only on a phone with a hinge.** UIKit has no question "does this device have a hinge": the
 /// one sign is a `UIHingeInteraction` update that carries a `UIHinge` (iOS 27.1+). So on iOS
 /// 27.1 and later a view of no size holds that interaction (`HingeObserver`), and everything
-/// else here (the detector, the timers, the touch watch, the power observer, the pool's key
+/// else here (the detector, the timers, the touch watch, the power observer, the panes' key
 /// hook) starts with the first update that has a hinge. On an iPhone that never reports one,
 /// and on older systems, this modifier adds an empty overlay and nothing more. The tab's own
 /// view is the same view either way, so the first hinge update rebuilds nothing.
@@ -29,7 +29,7 @@ struct TentBoard: ViewModifier {
     /// window is asked.
     let fills: Bool?
     @Binding var sidebar: SidebarState
-    let pool: TerminalHostPool
+    let panes: WindowPanes
     /// The room the docked keyboard or the key bar takes at the bottom. 0 with neither.
     let keyboardHeight: CGFloat
     /// The part of `keyboardHeight` Compose's card takes (`EnvironmentValues.composeRoom`).
@@ -89,7 +89,7 @@ struct TentBoard: ViewModifier {
                                input: .init(hasDivision: division != nil, divisionActive: division?.isActive, size: size,
                                             fills: fills, keyboardHeight: keyboardHeight, composeRoom: composeRoom,
                                             inline: inline),
-                               sidebar: $sidebar, pool: pool)
+                               sidebar: $sidebar, panes: panes)
                 }
             }
     }
@@ -226,7 +226,7 @@ private struct TentDriver: View {
     let tent: TentModel
     let input: TentModel.Input
     @Binding var sidebar: SidebarState
-    let pool: TerminalHostPool
+    let panes: WindowPanes
 
     @Environment(AppModel.self) private var model
     @Environment(WindowModel.self) private var appWindow
@@ -270,13 +270,13 @@ private struct TentDriver: View {
                 updateAwake()
             }
             .onAppear {
-                pool.onKeyPress = { [tent] in tent.presence.activity(now: Date()) }
+                panes.onKeyPress = { [tent] in tent.presence.activity(now: Date()) }
                 #if DEBUG
                 if let s = TentSimulation.returnAfter { tent.presence.returnAfter = s }
                 #endif
             }
             .onDisappear {
-                pool.onKeyPress = nil
+                panes.onKeyPress = nil
                 // The screen may sleep again, whatever happens to this view.
                 model.awake.want(.board, false)
             }
@@ -305,7 +305,7 @@ private struct TentDriver: View {
     private func apply(_ on: Bool) {
         if on {
             // More than a key bar: the software keyboard is on screen, and stays down afterwards.
-            pool.setCovered(true, softwareKeyboard: tent.input.softwareKeyboard)
+            panes.setCovered(true, softwareKeyboard: tent.input.softwareKeyboard)
             // A text field somewhere else (a rename, the sidebar's search) gives the keyboard up
             // too. The panes have decided for themselves.
             if let holder = UIResponder.rexCurrentFirstResponder(), !(holder is GhosttyTerminalView || holder is TerminalHost) {
@@ -316,7 +316,7 @@ private struct TentDriver: View {
             AccessibilityNotification.ScreenChanged().post()
         } else {
             appWindow.boardShown = false
-            pool.setCovered(false)
+            panes.setCovered(false)
             AccessibilityNotification.ScreenChanged().post()
         }
         updateAwake()

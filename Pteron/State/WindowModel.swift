@@ -12,10 +12,19 @@ final class WindowModel {
     /// It owns this one, and outlives it.
     @ObservationIgnored unowned let app: AppModel
 
-    init(app: AppModel) { self.app = app }
+    init(app: AppModel) {
+        self.app = app
+        owedKeyboard.onSettled = { [weak self] in self?.palette.padHold.release() }
+    }
 
     /// The window its root is in. Written by the root (`WindowReader`).
     @ObservationIgnored weak var uiWindow: UIWindow?
+    /// What is this window's about its panes. Its root's; nil while there is none.
+    @ObservationIgnored weak var panes: WindowPanes? {
+        didSet { panes?.owedKeyboard = owedKeyboard }
+    }
+    /// The keyboard its palette owes a pane, which outlives the root that showed the palette.
+    @ObservationIgnored let owedKeyboard = OwedKeyboard()
 
     // MARK: Commands
 
@@ -368,6 +377,8 @@ final class WindowModel {
     var coverShown: Bool { showPairing || app.helperSetup.active != nil }
     /// A computer picked from the sidebar's known hosts: the scanner opens straight at its check.
     var pairingStart: PairingStart?
+    /// Connect with SSH: the pairing sheet opens at its first page instead of the camera.
+    var sshStart: SSHModel.Start?
 
     struct PairingStart: Equatable {
         var candidate: PairingCode.Candidate
@@ -396,6 +407,13 @@ final class WindowModel {
         pairingStart = PairingStart(candidate: PairingCode.Candidate(url: url, guessed: false, typed: true),
                                     name: typed.isEmpty ? ServerConfig.name(for: url) : typed)
     }
+
+    /// Opens Connect with SSH over the app.
+    func connectSSH(_ start: SSHModel.Start) {
+        sshStart = start
+        showPairing = true
+    }
+
     /// The sample computer's code, typed in Settings → Add Computer or opened as a link: its card,
     /// as if scanned.
     func prepareSamplePairing() {

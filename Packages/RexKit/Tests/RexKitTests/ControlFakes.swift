@@ -198,6 +198,15 @@ final class FakeControlSockets: RexTransport {
     /// What each `finish` was given, and how that socket had been closed by then.
     private(set) var finished: [(closing: FakeControlSocket?, closedWith: URLSessionWebSocketTask.CloseCode?)] = []
 
+    /// What only the person can mend, and how often they asked for another try.
+    var standstill: (any Error)?
+    private(set) var asked = 0
+    var onAsk: (() -> Void)?
+    func personAsks() { asked += 1; onAsk?() }
+    /// Set by a test: what a transport whose sockets share one connection counts.
+    var heard: UInt64 = 0
+    var sharesTailnet = true
+
     func controlSocket() -> any ControlSocket {
         let s = FakeControlSocket()
         all.append(s)

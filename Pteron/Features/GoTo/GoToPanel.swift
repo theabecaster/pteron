@@ -190,7 +190,7 @@ struct GoToPanel: View {
             }
             PaletteFieldView(model: session, placeholder: placeholder, font: .preferredFont(forTextStyle: .body),
                              color: UIColor(theme.fg), placeholderColor: UIColor(theme.chrome.tertiary),
-                             paletteKey: paletteKey, onScope: { appWindow.palette.keyPressed($0) })
+                             paletteKey: paletteKey, onScope: { [weak window = appWindow] in window?.palette.keyPressed($0) })
                 .accessibilityFocused($fieldFocused)
                 .frame(height: fieldHeight)
             if !session.query.isEmpty {

@@ -206,6 +206,44 @@ final class ReconnectGovernorTests: XCTestCase {
         XCTAssertEqual(hosts[2].control.state, .connected)
     }
 
+    // MARK: Hosts that aren't on the tailnet
+
+    /// Leaving home silences two computers on the Wi-Fi together. That says nothing about the
+    /// tunnel: the breaker stays closed, and nobody is held.
+    func testTwoHostsOutsideTheTailnetGoingSilentDoNotOpenTheBreaker() async {
+        makeHosts(3)
+        for h in hosts[0...1] { h.sockets.sharesTailnet = false }
+        await connectAll()
+        hosts[2].sockets.last.failReceive(refused)
+        for h in hosts[0...1] { h.sockets.last.failReceive() }
+        await pump()
+        XCTAssertFalse(governor.breakerOpen)
+        XCTAssertFalse(hosts.contains { $0.control.isHeld })
+    }
+
+    /// And the other way: with the tunnel down they are not held and not asked to test it, and
+    /// their welcome doesn't close the breaker.
+    func testAHostOutsideTheTailnetIsNotHeldAndItsWelcomeSaysNothing() async {
+        makeHosts(4)
+        hosts[3].sockets.sharesTailnet = false
+        await connectAll()
+        for h in hosts[0...2] { h.sockets.last.failReceive() }
+        await pump()
+        XCTAssertTrue(governor.breakerOpen, "that it is up doesn't show that the tunnel is")
+        XCTAssertEqual(hosts[3].control.state, .connected)
+
+        hosts[3].sockets.last.failReceive()
+        await pump()
+        XCTAssertFalse(hosts[3].control.isHeld)
+        let before = hosts[3].sockets.count
+        for _ in 0..<5 where hosts[3].sockets.count == before { await clock.advance(by: 1) }
+        XCTAssertEqual(hosts[3].sockets.count, before + 1)
+        hosts[3].sockets.last.welcome()
+        await pump()
+        XCTAssertEqual(hosts[3].control.state, .connected)
+        XCTAssertTrue(governor.breakerOpen)
+    }
+
     // MARK: A dead host never holds healthy ones (the turn-taking)
 
     /// When each attempt of `h` began since `from`, and that from the third on each began 120 s
@@ -699,6 +737,42 @@ final class ReconnectGovernorTests: XCTestCase {
         let tried = await untilConnecting(chosen, limit: 2)
         XCTAssertTrue(tried, "and it is tried at the return")
         XCTAssertEqual(hosts.filter(\.isConnecting).count, 1)
+    }
+
+    /// The selected host is one that only the person can mend (a refused sign-in). It takes no turn
+    /// at the return, so the ordinary hosts behind the breaker are still tried and come back.
+    func testAStoppedSelectedHostTakesNoTurnFromTheOthers() async {
+        makeHosts(4)
+        let stopped = hosts[0]
+        await connectAll()
+        stopped.sockets.standstill = NSError(domain: ConnectionFailure.sshDomain, code: ConnectionFailure.SSHReason.signInRefused.rawValue)
+        for h in hosts { h.sockets.last.failReceive() }
+        await pump()
+        XCTAssertTrue(governor.breakerOpen)
+
+        governor.select(stopped.control)
+        stopped.control.kick()
+        await pump()
+        XCTAssertTrue(stopped.control.retryStopped)
+        XCTAssertFalse(stopped.control.isHeld, "it waits for the person, not for a turn")
+
+        for h in hosts { h.control.enteredBackground() }
+        await clock.advance(by: 600)
+        for h in hosts { h.control.wake() }
+        await pump()
+        let test = try! XCTUnwrap(testHost, "one host has the turn and wants it")
+        let tried = await untilConnecting(test)
+        XCTAssertTrue(tried)
+        test.sockets.last.welcome()
+        await pump()
+        XCTAssertFalse(governor.breakerOpen)
+        for h in hosts where h !== stopped && h !== test {
+            let back = await untilConnecting(h)
+            XCTAssertTrue(back, "released")
+            h.sockets.last.welcome()
+            await pump()
+        }
+        XCTAssertTrue(stopped.control.retryStopped)
     }
 
     /// open -> open: the route changes. The held hosts stay held and are not tried; the test

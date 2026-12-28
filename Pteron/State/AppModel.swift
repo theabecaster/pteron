@@ -501,6 +501,8 @@ final class AppModel {
     @ObservationIgnored let treeBlocks = TreeBlocks()
     /// The panes' drafts, and the one way for anything but typing to add to them.
     @ObservationIgnored let compose: ComposeIntake
+    /// The panes' terminals, one host for each pane, whatever root shows it.
+    @ObservationIgnored let pool: TerminalHostPool
     @ObservationIgnored let fonts: TerminalFonts
     /// The messages sent to agents, to use again.
     @ObservationIgnored let messages: RecentMessages
@@ -515,15 +517,18 @@ final class AppModel {
     /// The sample computer's world, one for as long as the sample is in the app
     /// (`SampleComputer`); nil otherwise.
     @ObservationIgnored private(set) var sampleRex: SampleRex?
+    /// This phone's key and what it knows of computers it reaches over SSH.
+    @ObservationIgnored let ssh: SSHAccess
 
     /// `connect: false` builds no servers (unit tests and the test host). With `connect`, the
     /// servers are built here and none is started: `sceneVisible()` starts them. `glance`: the
     /// snapshot's writer; without one, a writer that is on only in the app's own launches.
     /// `log`: the connection log (`ConnectionDiagnostics`); nil records nothing. `files`: what a
-    /// launch of the person's own keeps on disk. `lock`, `fonts`: a test's own.
+    /// launch of the person's own keeps on disk. `lock`, `fonts`, `ssh`: a test's own.
     init(prefs: Prefs, connect: Bool = true, glance: GlanceWriter? = nil, log: ConnectionLog? = nil, files: LaunchFiles = LaunchFiles(),
-         lock: AppLock? = nil, fonts: TerminalFonts? = nil) {
+         lock: AppLock? = nil, fonts: TerminalFonts? = nil, ssh: SSHAccess? = nil) {
         self.prefs = prefs
+        self.ssh = ssh ?? SSHAccess()
         self.fonts = fonts ?? TerminalFonts(prefs: prefs)
         // First of all that shows something: a launch with the setting on starts locked.
         #if DEBUG
@@ -547,6 +552,7 @@ final class AppModel {
         // The app's own launches only: a test launch must not touch what waits to be sent.
         let kept = connect && files.areKept
         compose = ComposeIntake(store: kept ? DraftStore(folder: files.drafts) : nil)
+        pool = TerminalHostPool(composeSlots: compose.slots)
         messages = RecentMessages(store: kept ? MessageStore(folder: files.drafts) : nil)
         share = ShareIntake(files: kept ? ShareFiles { ShareBox.shared() } : nil, compose: compose)
         results = SeenResults(store: kept ? SeenResultsStore(file: files.results) : nil)
@@ -602,6 +608,8 @@ final class AppModel {
             guard let self else { return nil }
             return (Set(self.servers.map(\.id)), { id in self.server(id).flatMap(Self.draftPlace) })
         }
+        compose.pool = pool
+        compose.owe = { [weak self] in self?.front.panes?.owe($0, quiet: false) }
         compose.inFront = { UIApplication.shared.applicationState == .active }
         compose.whenOpen = { [lock = self.lock] in lock.whenOpen(.reply, $0) }
         messages.servers = { [weak self] in self.map { Set($0.servers.map(\.id)) } }
@@ -670,15 +678,17 @@ final class AppModel {
             // A server that is gone from the list: its helper's secret must stop working.
             push.serverRemoved(id)
             // Its panes off screen go now; one on screen goes as it leaves it (`TerminalHostPool.keep`).
-            front.palette.pool?.evictParked { $0.server == id }
+            pool.evictParked { $0.server == id }
             stop(s, after: [forward.serverRemoved(s), treeBlocks.serverRemoved(s)].compactMap { $0 })
+            if s.config.ssh != nil { forgetUnsavedSSH() }
         }
         servers = configs.map { cfg in
             if let s = old[cfg.id], s.config == cfg { return s }
             old[cfg.id]?.stop()
             if SampleComputer.isSample(cfg.id) { return makeSample() }
             let s = ServerConnection(config: cfg, prefs: prefs, notifier: notifier, push: push, network: network,
-                                     deviceID: push.deviceID, log: connectionLog, governor: reconnect)
+                                     deviceID: push.deviceID, log: connectionLog, governor: reconnect,
+                                     control: makeControl(cfg, client: ServerConnection.client(deviceID: push.deviceID), governor: reconnect))
             helperSetup.attach(s)
             s.forward = forward
             s.treeBlocks = treeBlocks
@@ -933,7 +943,7 @@ final class AppModel {
     /// The setup guide, if it is up, goes: the new computer's tab is what comes next.
     @discardableResult
     func addServer(_ config: ServerConfig) -> Bool {
-        if let url = ServerConfig.url(from: config.url), PairingCode.existing(url, in: prefs.servers) != nil { return false }
+        if let url = config.address, PairingCode.existing(url, in: prefs.servers) != nil { return false }
         prefs.servers.append(config)
         rebuildServers()
         front.closeGuide()
@@ -946,7 +956,7 @@ final class AppModel {
     /// so the server drops it on close and the helper doesn't take it for this iPhone being open.
     func check(_ url: URL) async -> PairingCheck {
         #if DEBUG
-        if let kind = Self.simulatedProblem { return .problem(ConnectionProblem(kind: kind, detail: "simulated")) }
+        if let kind = Self.simulatedProblem { return .problem(.simulated(kind)) }
         if let fake = Self.simulatedIdentity { return .reachable(fake) }
         #endif
         if let failure = await ServerProbe.check(address: url.absoluteString) {
@@ -1132,7 +1142,7 @@ final class AppModel {
     private func undoClose(on s: ServerConnection) async {
         let window = front
         guard let place = await s.undoClose() else { return }
-        window.palette.pool?.dropClosedPanes(server: s.id)
+        pool.dropClosedPanes(server: s.id)
         let end = Date().addingTimeInterval(5)
         while !window.openPane(s, session: place.session, window: place.window, block: place.block), Date() < end {
             try? await Task.sleep(for: .milliseconds(100))
@@ -1169,7 +1179,7 @@ final class AppModel {
     /// streams through it, the tab on screen stays on screen, and the places that name it (recent
     /// tabs, Navigate Back) name the new session.
     private func tabMoved(on server: ServerConnection, _ m: TabMoves.Move) {
-        front.palette.pool?.moved(server: server.id, blocks: m.blocks, from: m.from, to: m.to)
+        pool.moved(server: server.id, blocks: m.blocks, from: m.from, to: m.to)
         let old = Selection(serverID: server.id, sessionID: m.from, windowID: m.window)
         let new = Selection(serverID: server.id, sessionID: m.to, windowID: m.window)
         front.placesMoved(m, on: server)
@@ -1186,8 +1196,8 @@ final class AppModel {
 
     private func tabMoving(on server: ServerConnection, _ moving: TabMoves.Moving) {
         switch moving {
-        case .began(let blocks): front.palette.pool?.moving(server: server.id, blocks: blocks)
-        case .failed(let blocks): front.palette.pool?.moveFailed(server: server.id, blocks: blocks)
+        case .began(let blocks): pool.moving(server: server.id, blocks: blocks)
+        case .failed(let blocks): pool.moveFailed(server: server.id, blocks: blocks)
         }
     }
 
@@ -1302,7 +1312,7 @@ final class AppModel {
     /// A pane on screen shows the block: the tab's active one, or any other its layout draws (a
     /// split, a floating window). A pane that zoom or paging hides is not on screen.
     func isOnScreen(_ block: String, _ server: ServerConnection) -> Bool {
-        if front.palette.pool?.isShown(server: server.id, block: block) == true { return true }
+        if pool.isShown(server: server.id, block: block) { return true }
         guard let c = front.current, c.server === server else { return false }
         return ActivePane.of(c.window, phone: focusedPane[c.window.id]) == block
     }
@@ -1324,8 +1334,9 @@ final class AppModel {
         }
         // A computer that has stopped answering, or a tunnel that looks down: no socket is
         // opened for the action, and it is answered as one that couldn't reach the computer.
-        if server.control.dormant || reconnect.breakerOpen { return UnreachableActionChannel() }
-        return OneShotActionChannel(address: server.config.url, client: previewClient) { [weak self, weak server] in
+        // The breaker is about the tailnet alone.
+        if server.control.dormant || reconnect.breakerOpen && server.control.sharesTailnet { return UnreachableActionChannel() }
+        return OneShotActionChannel(control: makeControl(server.config, client: previewClient)) { [weak self, weak server] in
             // A server that was replaced meanwhile counts anew.
             guard let server, self?.server(server.id) === server else { return nil }
             return server.control.inputActivity
@@ -1333,7 +1344,7 @@ final class AppModel {
     }
 
     /// A short connection's client: labelled without the device id.
-    private var previewClient: ClientInfo {
+    var previewClient: ClientInfo {
         ClientInfo(
             name: Brand.appName,
             version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",

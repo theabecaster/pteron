@@ -5,6 +5,34 @@ import Foundation
 /// sorts these into cases a person can act on; RexKit only records them.
 public struct ConnectionFailure: Error, Equatable, Sendable, CustomStringConvertible {
     public static let rexDomain = "RexControl"
+    /// The domain of the failures that are SSH's own. `code` is an `SSHReason`.
+    public static let sshDomain = "RexSSH"
+
+    /// Why SSH, and not the network, ended a connection. The numbers are fixed: the connection
+    /// log keeps them.
+    public enum SSHReason: Int, Sendable, CaseIterable {
+        /// Nobody trusted the computer's host key yet.
+        case hostKeyUnknown = 1
+        /// The computer showed another host key than the trusted one.
+        case hostKeyChanged
+        /// The computer said no to the key or the password.
+        case signInRefused
+        /// The computer hung up at the sign-in, several times in a row when it was the key's.
+        case signInCut
+        /// The two sides share no algorithm.
+        case noCommonAlgorithm
+        /// No channel to Rex's socket, and nothing says why: it isn't there, or `sshd` doesn't
+        /// allow forwarding to it.
+        case socketRefused
+        /// The other side broke the rules, or is no SSH server.
+        case protocolBroken
+        /// Rex isn't open on that Mac.
+        case rexClosed
+        /// Rex isn't running on that computer with Linux.
+        case rexStopped
+        /// Rex runs there, and `sshd` doesn't allow forwarding to its socket.
+        case forwardingRefused
+    }
 
     public var domain: String
     public var code: Int
@@ -94,10 +122,14 @@ public struct ConnectionFailure: Error, Equatable, Sendable, CustomStringConvert
 
     public var isInvalidAddress: Bool { domain == Self.rexDomain && code == 1 }
 
-    /// The server's side answered: an HTTP status, a close code, or a refused port. The computer
-    /// is on and in reach, whatever it said. False for a timeout, a lost connection or no route.
+    /// SSH's own reason, when it is one of those.
+    public var sshReason: SSHReason? { domain == Self.sshDomain ? SSHReason(rawValue: code) : nil }
+
+    /// The server's side answered: an HTTP status, a close code, a refused port, or anything SSH
+    /// said. The computer is on and in reach, whatever it said. False for a timeout, a lost
+    /// connection or no route.
     public var peerAnswered: Bool {
-        httpStatus != nil || closeCode != nil || posixCode == Int(ECONNREFUSED)
+        sshReason != nil || httpStatus != nil || closeCode != nil || posixCode == Int(ECONNREFUSED)
     }
 
     /// The POSIX errno behind the failure, wherever URLSession put it.

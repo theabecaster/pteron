@@ -25,6 +25,10 @@ packages:
   # widgets read (GlanceModel, Foundation only), and what the widgets draw with (GlanceUI, SwiftUI only).
   RexGlance:
     path: Packages/RexGlance
+  # Rex over SSH. Through it the app gets the SSH library (Packages/NIOSSH) and Apple's packages
+  # under that, each at an exact version (Packages/RexSSH/Package.swift). The app alone has it.
+  RexSSH:
+    path: Packages/RexSSH
 targets:
   Pteron:
     type: application
@@ -44,6 +48,8 @@ targets:
     dependencies:
       - package: RexKit
         product: RexKit
+      - package: RexSSH
+        product: RexSSH
       - package: RexGlance
         product: GlanceModel
       # The agents' glyphs (AgentGlyph), and the widgets' colors the app's tests hold to the app's.

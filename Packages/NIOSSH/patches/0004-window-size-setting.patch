@@ -1,0 +1,152 @@
+diff --git a/Sources/NIOSSH/Child Channels/SSHChannelMultiplexer.swift b/Sources/NIOSSH/Child Channels/SSHChannelMultiplexer.swift
+index fab224e..e72047f 100644
+--- a/Sources/NIOSSH/Child Channels/SSHChannelMultiplexer.swift	
++++ b/Sources/NIOSSH/Child Channels/SSHChannelMultiplexer.swift	
+@@ -37,11 +37,15 @@ final class SSHChannelMultiplexer {
+     /// The maximum channel data payload size we advertise to peers when opening channels.
+     private let maximumPacketSize: UInt32
+ 
++    /// The receive window we advertise, in packets.
++    private let windowPacketMultiple: Int
++
+     init(
+         delegate: SSHMultiplexerDelegate,
+         allocator: ByteBufferAllocator,
+         childChannelInitializer: SSHChildChannel.Initializer?,
+-        maximumPacketSize: UInt32
++        maximumPacketSize: UInt32,
++        windowPacketMultiple: Int = Constants.channelWindowSizePacketMultiple
+     ) {
+         self.channels = [:]
+         self.channels.reserveCapacity(8)
+@@ -52,6 +56,7 @@ final class SSHChannelMultiplexer {
+         self.childChannelInitializer = childChannelInitializer
+         self.canCreateNewChannels = true
+         self.maximumPacketSize = maximumPacketSize
++        self.windowPacketMultiple = windowPacketMultiple
+     }
+ 
+     // Time to clean up. We drop references to things that may be keeping us alive.
+@@ -207,7 +212,7 @@ extension SSHChannelMultiplexer {
+         }
+ 
+         var (windowsize, overflow) = Int(self.maximumPacketSize).multipliedReportingOverflow(
+-            by: Constants.channelWindowSizePacketMultiple
++            by: self.windowPacketMultiple
+         )
+         if overflow || windowsize > Int32.max {
+             windowsize = Int(Int32.max)
+diff --git a/Sources/NIOSSH/NIOSSHHandler.swift b/Sources/NIOSSH/NIOSSHHandler.swift
+index cd803c9..8aed2b6 100644
+--- a/Sources/NIOSSH/NIOSSHHandler.swift
++++ b/Sources/NIOSSH/NIOSSHHandler.swift
+@@ -97,7 +97,8 @@ public final class NIOSSHHandler {
+             delegate: self,
+             allocator: allocator,
+             childChannelInitializer: inboundChildChannelInitializer,
+-            maximumPacketSize: role.maximumPacketSize
++            maximumPacketSize: role.maximumPacketSize,
++            windowPacketMultiple: role.windowPacketMultiple
+         )
+     }
+ }
+diff --git a/Sources/NIOSSH/Role.swift b/Sources/NIOSSH/Role.swift
+index dec0701..c654016 100644
+--- a/Sources/NIOSSH/Role.swift
++++ b/Sources/NIOSSH/Role.swift
+@@ -47,6 +47,16 @@ public enum SSHConnectionRole {
+         }
+     }
+ 
++    /// The receive window of a channel, in packets of `maximumPacketSize`.
++    internal var windowPacketMultiple: Int {
++        switch self {
++        case .client(let configuration):
++            return configuration.windowPacketMultiple
++        case .server:
++            return Constants.channelWindowSizePacketMultiple
++        }
++    }
++
+     /// The maximum size of a channel data payload this peer advertises it is willing to receive,
+     /// and against which inbound encrypted packets are bounded.
+     ///
+diff --git a/Sources/NIOSSH/SSHClientConfiguration.swift b/Sources/NIOSSH/SSHClientConfiguration.swift
+index b45b328..7ddb35e 100644
+--- a/Sources/NIOSSH/SSHClientConfiguration.swift
++++ b/Sources/NIOSSH/SSHClientConfiguration.swift
+@@ -51,6 +51,15 @@ public struct SSHClientConfiguration {
+         }
+     }
+ 
++    /// The receive window of a channel, in packets of `maximumPacketSize`.
++    ///
++    /// - Precondition: Must be at least 1: a peer can send nothing into an empty window.
++    public var windowPacketMultiple: Int = Constants.channelWindowSizePacketMultiple {
++        didSet {
++            precondition(self.windowPacketMultiple >= 1, "windowPacketMultiple must be at least 1")
++        }
++    }
++
+     public init(
+         userAuthDelegate: NIOSSHClientUserAuthenticationDelegate,
+         serverAuthDelegate: NIOSSHClientServerAuthenticationDelegate,
+diff --git a/Tests/NIOSSHTests/ChildChannelMultiplexerTests.swift b/Tests/NIOSSHTests/ChildChannelMultiplexerTests.swift
+index ef9b13f..15abed7 100644
+--- a/Tests/NIOSSHTests/ChildChannelMultiplexerTests.swift
++++ b/Tests/NIOSSHTests/ChildChannelMultiplexerTests.swift
+@@ -182,13 +182,17 @@ final class ChildChannelMultiplexerTests: XCTestCase {
+         }
+     }
+ 
+-    private func harness(_ initializer: SSHChildChannel.Initializer? = nil) -> TestHarness {
++    private func harness(
++        windowPacketMultiple: Int = Constants.channelWindowSizePacketMultiple,
++        _ initializer: SSHChildChannel.Initializer? = nil
++    ) -> TestHarness {
+         let delegate = DummyDelegate()
+         let multiplexer = SSHChannelMultiplexer(
+             delegate: delegate,
+             allocator: delegate.allocator,
+             childChannelInitializer: initializer,
+-            maximumPacketSize: UInt32(Constants.defaultMaximumChannelPacketSize)
++            maximumPacketSize: UInt32(Constants.defaultMaximumChannelPacketSize),
++            windowPacketMultiple: windowPacketMultiple
+         )
+         return TestHarness(delegate: delegate, multiplexer: multiplexer)
+     }
+@@ -1384,6 +1388,34 @@ final class ChildChannelMultiplexerTests: XCTestCase {
+         self.assertChannelClose(harness.flushedMessages.last, recipientChannel: 1)
+     }
+ 
++    func testTheConfiguredWindowIsAdvertised() throws {
++        for multiple in [1, 8] {
++            let harness = self.harness(windowPacketMultiple: multiple)
++            defer {
++                harness.finish()
++            }
++
++            harness.multiplexer.createChildChannel(channelType: .session, nil)
++            guard case .some(.channelOpen(let message)) = harness.flushedMessages.first else {
++                XCTFail("No channel open")
++                return
++            }
++            XCTAssertEqual(
++                message.initialWindowSize,
++                UInt32(Constants.defaultMaximumChannelPacketSize * multiple)
++            )
++        }
++    }
++
++    func testAClientsConfiguredWindowReachesItsChannels() throws {
++        var configuration = SSHClientConfiguration(
++            userAuthDelegate: SimplePasswordDelegate(username: "", password: ""),
++            serverAuthDelegate: AcceptAllHostKeysDelegate()
++        )
++        configuration.windowPacketMultiple = 8
++        XCTAssertEqual(SSHConnectionRole.client(configuration).windowPacketMultiple, 8)
++    }
++
+     func testWeDealWithFlowControlProperly() throws {
+         let harness = self.harnessForbiddingInboundChannels()
+         defer {

@@ -2,12 +2,14 @@
 
 ## Layers
 
-App → Features → State → RexKit. Features also use DesignSystem. Nothing points back up.
+App → Features → State → RexKit. State also uses RexSSH, which uses RexKit. Features also use DesignSystem. Nothing points back up.
 The app and its extensions use `Packages/RexGlance`, which uses nothing of ours.
 
 | Layer | Owns | Doesn't |
 |---|---|---|
 | `Packages/RexKit` | sockets, RPC, JSON → models, terminal byte stream | import UIKit or SwiftUI, read settings |
+| `Packages/RexSSH` | the sockets of a computer reached over SSH: the connection, the host key check, the sign-in, WebSockets over its channels (SSH, below) | decide when to connect or try again (`RexControl`), store a key or a password, ask the person anything |
+| `Packages/NIOSSH` | the SSH protocol: a copy of swift-nio-ssh with our patches | get used by anything but RexSSH |
 | `Pteron/State` | `AppModel`, one `ServerConnection` per server, `Prefs`, `AgentNotifier`, `PushRegistrar` and its `PushReconciler` | build views |
 | `Pteron/Features` | screens, and UIKit where the terminal needs it | talk to `RexControl` for session changes (go through `ServerConnection`) |
 | `Pteron/DesignSystem` | `TermTheme`, chrome colors, fonts, reading a theme file (`ThemeImport`) and making its colors readable in the interface | hold state |
@@ -88,7 +90,8 @@ What a window shows is `WindowModel`'s; what the app knows is `AppModel`'s.
   `UIWindow` its root is in. Views take it as `@Environment(WindowModel.self) private var appWindow`:
   Rex's word for a tab is window, and `window` is one there. A sheet that is given `AppModel` is
   given it too.
-- `AppModel`: the computers and their connections, settings, the lock, notifications, shares,
+- `AppModel`: the computers and their connections, the panes' terminals (`TerminalHostPool`;
+  [terminal.md](terminal.md), Fit and mirror), settings, the lock, notifications, shares,
   drafts, replies, tasks, results, ports and link notices, and the runs of actions that go on
   behind their card.
 - `AppModel` makes the one window (`front`) and owns it, before any scene exists: a link, a tapped
@@ -100,6 +103,19 @@ What a window shows is `WindowModel`'s; what the app knows is `AppModel`'s.
   one window ([goto.md](goto.md), Questions). `Notice.show(in:)` keeps a notice to one window.
 - Code that needs the `UIWindow` (what covers it, what to present over, which panes are in view)
   asks `WindowModel.uiWindow`, which the root sets (`WindowReader`), not for the key window.
+- What lies over the window's panes is `WindowPanes`, the root's own: `WindowModel.panes` is nil
+  while there is no root. The keyboard the palette owes one is the window's (`OwedKeyboard`): a new
+  root's pane takes it in time, else it runs out and the palette's hold ends.
+- The pool outlives every root, so a terminal kept off screen holds no view: it gives up the view's
+  callbacks when it has settled, and the container that shows it next gives its own
+  (`PaneHostView.Container.giveCallbacks`). It gives up its views' traits too: they carry SwiftUI's
+  environment, and with it the app (`TerminalHost.forgetTraits`).
+- A root goes with its window, and at most one old root is alive (`WindowPanesTests`). One that goes
+  in the moment the palette closes onto another pane stays until the next root has gone the same way:
+  of five in a row only the newest was left, also 12 s later. Of five that showed a pane with its key
+  bar, or whose palette had closed before, none was left after 2 s. So nothing may count on an old
+  root being gone: the palette's field drops its closures as it closes (`PaletteField.letGo`), and
+  work that must end belongs to the window or the app.
 
 ## Which tab a launch opens
 
@@ -481,7 +497,8 @@ writer.
     the network, the return, the breaker letting a host go). Only a tap goes past it.
   - *Kinds of failure:* silent (a timeout, no route, a lost connection), answered (a refused
     port, a 5xx, an ordinary close: the normal schedule), final (not allowed, a 4xx, no common
-    API revision: retries stop and only the user asks again). A TLS failure is tried again on
+    API revision, and of SSH's own a refused sign-in, three in a row that got no
+    answer, a host key that isn't trusted and no common algorithm: retries stop and only the user asks again). A TLS failure is tried again on
     the normal schedule, and is final only at the third in a row while another host is
     connected: a tunnel that is half up fails TLS too. For the breaker it is an answer (bytes
     came back from the host), never a silence.
@@ -502,6 +519,8 @@ writer.
     comes back is found within about 10 min however many others are away; dormant hosts that
     come due together go 500 ms apart and within the budget. Any welcome or answer from any host
     closes it, and the held hosts go 500 ms apart, each when its floor and the budget allow.
+    A host that isn't reached through the tailnet (`RexTransport.sharesTailnet`: SSH on the same
+    Wi-Fi) has no part in any of this: leaving home silences two of those together.
   - *Triggers:* a tap is Try Again, a pull to refresh, or moving to another server (a tab or a
     pane of the same server is not one). It is one attempt now, past the floor, the budget and
     the breaker, at most once per 10 s per host and with fewer than 2 attempts under way; a pull
@@ -520,7 +539,9 @@ writer.
     the same attempt, with the old socket dropped, a full deadline for the new one and the floor
     counted from it. A launch opens one socket per server (`ControlKickTests`).
   - *Liveness:* a ping when nothing came in for 30 s, and at once when a request got nothing
-    back for 5 s (10 s on cellular); no pong in 10 s (20 s) is a dead connection. The connect
+    back for 5 s (10 s on cellular); no pong in 10 s (20 s) is a dead connection. Over SSH
+    every socket shares one connection, so a pong can be behind a pane's flood: while bytes
+    come (`RexTransport.heard`) its wait is renewed, up to 60 s in all. The connect
     deadline is 10 s (15 s), the wake pong 2.5 s (5 s), and the hold on a drop after a return
     (`ForegroundWake.grace`) 5 s (8 s). One watchdog per connection, not a deadline per call
     (Slow calls and the watchdog, below). It neither waits nor fires in the background, and a
@@ -779,7 +800,7 @@ hotspot), read from the same word the cellular deadlines go by (`RexControl.onEx
   Pairing Code); two cards (what the app is, answering agents), paged with a spring, each with
   one motion the first time it shows; the checklist (`ChecklistCopy`): Rex on the computer (Get
   Rex, Rex's installation page; nothing ticks it), Tailscale on this iPhone, Tailscale turned on
-  in Rex (Mac, Windows or Linux), the pairing code, then Scan Code or Enter Address.
+  in Rex (Mac, Windows or Linux), the pairing code, then Scan Code, Enter Address or Connect with SSH.
   - VoiceOver reads each step as "Step n of 4, title", with done or not done only for the
     Tailscale step.
   - Back, and Skip or Not Now, are toolbar items of the guide's own navigation stack
@@ -851,6 +872,38 @@ the scanner opens) and `PairingModel` (`State/Pairing.swift`) takes it from ther
   On the unfolded Duo the cards and the Beacon offer sit on the page past the crease
   (`PairingLayout.cardRect`).
 
+### Connect with SSH
+
+A computer without Tailscale: Settings → Computers → Add Computer, the guide's link, or
+`ssh://user@host` typed as an address. It is the pairing sheet without a camera
+(`WindowModel.sshStart`). `SSHModel` holds the pages and `SSHCards` draws them; what they ask of a
+computer is `AppModel.sshSteps`, and tests give their own. What runs underneath is in SSH, below.
+
+1. **Address and user name** (`SSHAddress`: a port may follow). An account that is saved is opened.
+2. **Is This Your Computer?** once, with the fingerprint and a command that prints it there.
+3. **The phone's key is tried.** Where it is in already, the password never shows.
+4. **Password.** It goes out once, the key is added, and a sign-in with the key proves it. The
+   field is emptied at the tap, and `SSHModel` has no copy.
+5. **Use a Key**, with one command to run there: where no password is taken, the key can't be
+   written or isn't accepted, or the person chose it.
+6. **The computer's card**, Add & Open and the Beacon offer, as above.
+
+- **Again.** Sign In Again…, Review… and Start Rex on the offline screen (`OfflineAction`) open the
+  same pages for a saved computer, without the form, and end with a reconnect.
+- **One offer per tap.** Try Again after a password starts with the key and asks for the password anew.
+- **`ServerConfig`** keeps `ssh://user@host[:port]` as its address and nothing else. An app version that
+  knows no SSH shows such a computer as an address that won't work and keeps it. A new phone gets
+  the computers from a backup, but not the key or the trusted identities, so it asks for both again.
+- **The same server twice.** Two connections would be two clients that fight over a pane's size, so
+  a server whose `instance_id` is a connected computer's is opened instead (`sameServer`) when one of
+  the two is reached over SSH. A computer that isn't connected at that moment can't be recognized.
+- **Names.** A push names a Rex server by its Tailscale name, so an SSH address never matches one
+  by its host, only by the name the server reports (`PushRoute.matches`). Open in Browser isn't
+  offered: the page's address is a Tailscale one.
+- **Removing** forgets the trusted identity, the refusals and the socket (`forgetUnsavedSSH`), as
+  does leaving the pages before Add. The key's line stays on the computer, and the question
+  before Remove says so.
+
 ## The sample computer
 
 A made-up computer that runs inside the app, so a fresh install with no computer and no
@@ -889,6 +942,76 @@ Tailscale can try the whole app: App Review uses it, and the store screenshots c
   real computer left the empty state returns, with Setup Guide.
 - **Screenshots:** `-sample <session>/<tab>` ([debug-args.md](debug-args.md)).
 
+## SSH
+
+`SSHTransport` reaches Rex through the computer's own SSH server and Rex's Unix socket there.
+
+- **One link per attempt.** Each control socket gets a new `SSHLink` (one TCP and SSH connection),
+  and the terminals, files and tunnels of that connection are channels of the same link. When the
+  control socket ends, the link does, and with it every channel: Rex sees streams that vanished
+  and keeps them for a RESUME.
+- **A socket is a channel** of the kind OpenSSH calls `direct-streamlocal` to Rex's socket, on
+  which `SSHWebSocket` asks for `ws://localhost/api/…` as a program on the computer would. It
+  behaves as a `URLSessionWebSocketTask`, so nothing above it knows the difference.
+- **Finding the socket.** `SSHMemory` keeps where it was. Without that, or when no channel to it
+  opens, the link runs `RexFinder` once: a fixed script that asks `rex server status` with
+  autostart off. It only looks. What it finds also says why there is no way to Rex: it isn't open
+  (a Mac), its server isn't running (Linux), `sshd` doesn't allow the forwarding, or nobody can
+  tell. Rex's server is started only on a computer with Linux and only by a tap on Start Rex.
+- **Commands.** Three things run on the computer, each only when needed: the finder, Start Rex and the
+  key's installer. `SSHCommand` holds them to one form: `/bin/sh -c` with one fixed
+  text, whatever the login shell is, no value inside it, the key on standard input, and an answer
+  between two lines with a random word, so a banner or a shell's greeting is never read as one.
+- **The host key comes first.** Without a trusted key nothing is sent, not the user's name either:
+  the attempt ends with `hostKeyUnknown` and the key, for the person to look at. `HostKeyCheck` has
+  three answers (trusted, first use, changed), and a changed key marks the host in the app's one
+  `SSHMemory`: from then on no link dials it until the person trusts it anew. The library asks
+  again at every later key exchange, so the answer never waits for anyone; a key that changes
+  there ends every socket of the connection with that reason (`SSHLink.failure`).
+- **A refused key is offered once.** Another offer could lock the account. The no is final and
+  kept in `SSHMemory`, which outlives the process because iOS ends the app while it is away: no
+  retry, change of network, move to the computer or launch offers the key again. `RexControl` asks
+  the transport before each attempt (`RexTransport.standstill`), and then nothing is dialled and
+  nothing counts as an attempt; a link asks again before it dials and before it offers. Try Again
+  (`RexControl.tryAgain`) is good for one more offer, and not for a changed host key.
+- **A sign-in that got no answer is no refusal:** it is a lost connection, on the normal schedule.
+  But a computer that hangs up every time may be saying no, so the third in a row, counted across
+  launches, stops it as a refusal does. A success starts the count over.
+- **One sign-in at a time per account.** A link that has reached the computer waits for its turn in
+  `SSHMemory` until the answer to the one before it is known, so two connections never both offer
+  a key that is refused, and a success never hides a newer no.
+- **The phone's key** (`PhoneKey`) is one P-256 key for all computers, in the Secure Enclave, or in
+  the Keychain where there is none. It and `SSHMemory`'s store are Keychain items on this device
+  only, in no backup, readable after the first unlock. Only something the person does makes the
+  key: a connection that finds none ends as a refused sign-in.
+- **A password** is good for one sign-in, which offers it once, and is gone then
+  (`OneTimePassword`). It serves to add the phone's key: `SSHSession` is the connection for what the
+  person does (check, sign in, add the key, start Rex). `SSHTransport`, which `RexControl` makes new
+  links from, takes only the phone's key.
+- **`~/.ssh/authorized_keys`** is only appended to (`KeyInstaller`), with one write of one line, so
+  a cut connection leaves the file as it was or with the whole line. A file that can't be written, a
+  link to nothing or something that is no file is left alone, and the person gets the command to
+  run there instead, which also sets the modes. Neither adds a second line for a key that is there,
+  which would lift what the first one restricts. The app finds it as sshd reads the file, options and
+  all (`KeyInstaller.pattern`); the person's command, which must stay short enough to be read, takes
+  the key anywhere in the file for it, even in a comment. The line ends in `Pteron-` and a short id of the key, so the removal
+  question can name this device's own.
+- **Failures.** The network's are the `URLError`s URLSession would give, with the POSIX code
+  beneath, so the reconnect rules and the log sort them as before. SSH's own are `SSHFailure`, with
+  fixed numbers. `socketRefused`: no channel to the socket, and the finder couldn't say why.
+- **A write that failed may have arrived.** While new keys are agreed the library holds messages
+  back, so the error of a send the channel had says nothing of what left. It ends with
+  `SendFateUnknown`, and `RexControl` doesn't call the request unsent. A socket that ends tells
+  its senders at once: the channel may keep a message for as long as the computer reads nothing.
+- **Flow.** A channel's window is 256 KiB, which bounds how long a pane's flood holds up a key in
+  another pane. A socket nobody reads holds 256 KiB of messages and then stops reading, and the
+  computer waits.
+- **Limits against a hostile server:** 64 KiB for the answer to the upgrade, the socket's
+  `maximumMessageSize` for a message (whole or in fragments), one pong waiting at a time, no channel the computer opens, and no messages that pile up where the
+  window doesn't count them (patches 0005 and 0007). "Nothing more comes" on a channel ends its
+  socket, whether or not the computer closes the channel, and a channel the computer doesn't close
+  in answer is given up after 10 s (patch 0006).
+
 ## Concurrency
 
 - Swift 6 language mode for the app and RexKit.
@@ -903,8 +1026,12 @@ Tailscale can try the whole app: App Review uses it, and the store screenshots c
 - `RexControl` gets its sockets from a `RexTransport` (`RexTransport.swift`): the control socket
   of each attempt, the data sockets and a browser's tunnel session. A transport only makes them;
   when one may open, and everything after that (the gate, the generations, the deadlines, the
-  retries), stays in `RexControl` and `TerminalStream`. There are two: `URLSessionTransport` for
-  every real computer and `SampleTransport` for the sample computer.
+  retries), stays in `RexControl` and `TerminalStream`. There are three: `URLSessionTransport` for
+  a computer with an HTTPS address, `SSHTransport` (RexSSH) for one reached over SSH and
+  `SampleTransport` for the sample computer.
+- An SSH link and all its channels run on one event loop of their own, off the main actor. Whole
+  messages come from it, as from URLSession's queue. An `SSHWebSocket`'s state belongs to that
+  loop; what other threads read of it is under a lock.
 - Time and the control socket are seams for tests too (`ControlSeam.swift`): a `ControlClock`
   (now, a wait, a repeating timer) and `ControlSocket`, whose requirements are
   `URLSessionWebSocketTask`'s own methods. Tests pass a clock they move by hand and a transport

@@ -20,6 +20,18 @@ final class PaletteField: UITextField, UITextFieldDelegate {
     var focusOnAppear = true
     private var tookFocus = false
 
+    /// The palette closed. UIKit can keep a text field long after it left the screen: from here on
+    /// it holds nothing of the palette or its window.
+    func letGo() {
+        onText = { _ in }
+        onReturn = {}
+        onEscape = {}
+        onMove = { _ in }
+        onBackspaceEmpty = {}
+        paletteKey = { _ in nil }
+        onScope = { _ in }
+    }
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         delegate = self
@@ -153,6 +165,8 @@ struct PaletteFieldView: UIViewRepresentable {
 
     private func wire(_ f: PaletteField) {
         let m = model
+        // On its way out: `letGo` has its last word.
+        guard !m.closed else { return }
         f.onText = { [weak m] in m?.setQuery($0) }
         f.onReturn = { [weak m] in m?.submit() }
         f.onEscape = { [weak m] in m?.dismiss() }
@@ -161,6 +175,9 @@ struct PaletteFieldView: UIViewRepresentable {
         f.paletteKey = paletteKey
         f.onScope = onScope
     }
+
+    /// Also when the root went with the palette open.
+    static func dismantleUIView(_ f: PaletteField, coordinator: Coordinator) { f.letGo() }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 

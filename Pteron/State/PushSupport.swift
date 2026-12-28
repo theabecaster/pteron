@@ -189,9 +189,10 @@ struct PushRoute: Equatable, Sendable {
 
     /// True when the push came from this server: its address as entered in the app, or the
     /// Tailscale name the server reported. Hosts compare without case, scheme or trailing dot.
+    /// An SSH address names a computer's own sshd, not a Rex server, so only the reported name counts.
     func matches(serverURL: String, hostName: String?) -> Bool {
         guard let want = Self.host(server) else { return false }
-        if Self.host(serverURL) == want { return true }
+        if !SSHAddress.isSSH(serverURL), Self.host(serverURL) == want { return true }
         if let hostName, Self.host(hostName) == want { return true }
         return false
     }

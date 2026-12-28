@@ -36,7 +36,7 @@ exec > $LOG 2>&1
 echo "== start $(date) build $BUILD"
 rm -rf build/Pteron.xcarchive build/export
 # Each xcodebuild's own status is taken from the pipe: the filter after it always succeeds.
-$XCODEBUILD -project Pteron.xcodeproj -scheme Pteron -configuration Release \
+$XCODEBUILD -project Pteron.xcodeproj -scheme Pteron -configuration Release -xcconfig scripts/release.xcconfig \
   -destination "generic/platform=iOS" -derivedDataPath build/dd \
   -allowProvisioningUpdates $AUTH \
   CURRENT_PROJECT_VERSION=$BUILD -archivePath build/Pteron.xcarchive archive | grep -E "error:|ARCHIVE|warning: .*sign"

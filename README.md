@@ -60,6 +60,15 @@ app, with sessions and agents to try. Remove it from its menu in the sidebar.
    `studio-rex.your-tailnet.ts.net`) with **Enter Address**, or in Settings → Computers → Add
    Computer under **Or Enter Its Address**; a typed address is checked the same way.
 
+**Without Tailscale:** a Mac or Linux computer can also be reached with SSH, over the same Wi-Fi, a
+VPN or a public address. On a Mac, first turn on Remote Login (System Settings → General →
+Sharing). In Pteron, choose Settings → Computers → Add Computer → **Connect with SSH**, enter the
+address and your user name, check the fingerprint, and sign in with your password once. Pteron
+adds a key for your iPhone to `~/.ssh/authorized_keys` there and doesn't keep the password. If the
+computer takes no passwords, Pteron shows the command that adds the key. After you remove the
+computer from Pteron, delete your iPhone's line from that file: it ends in `Pteron-` and eight
+characters, which Pteron names when it asks whether to remove the computer.
+
 Repeat step 4 for each computer. A computer that Rex already knows about shows up under
 **Not Added** in the sidebar, with an **Add** button.
 
@@ -244,7 +253,13 @@ Everything else is in Settings → Notifications:
 ## Privacy and security
 
 - **Your sessions stay between your phone and your computers.** Pteron connects straight to
-  each Rex server over your Tailscale network. There is no Pteron account and no analytics.
+  each Rex server over your Tailscale network, or with SSH. There is no Pteron account and no
+  analytics.
+- **With SSH, the key stays on the phone.** It is made in the Secure Enclave where the device has
+  one, is in no backup, and only its public half goes to a computer. On iOS 26 and later,
+  with a computer that runs OpenSSH 9.9 or later, the connection uses a post-quantum key exchange
+  (`mlkem768x25519-sha256`). With an older iOS or an older OpenSSH it doesn't: someone who records
+  that traffic today might be able to read it one day.
 - **Notifications go through a small relay.** Pteron Beacon sends each notification to the
   Pteron push service, which only passes it on to Apple for delivery. Beacon never holds your
   phone's notification token or an Apple key.
@@ -269,6 +284,10 @@ Pteron reconnects by itself as soon as it can.
 
 **"Isn't answering".**
 The computer may be asleep, or Rex isn't running there. Wake it and open Rex.
+
+**"Didn't accept the sign-in" or "The identity … has changed" (SSH).**
+Tap **Sign In Again…** and enter your password once more. If the identity changed and you didn't
+reinstall that computer, don't connect: another one may be answering in its place.
 
 **"Didn't let this iPhone in".**
 The iPhone is signed in to Tailscale with a different account than the computer. Sign in with

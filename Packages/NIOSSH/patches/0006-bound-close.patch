@@ -1,0 +1,139 @@
+diff --git a/Sources/NIOSSH/Child Channels/SSHChannelMultiplexer.swift b/Sources/NIOSSH/Child Channels/SSHChannelMultiplexer.swift
+index e72047f..6e6a88a 100644
+--- a/Sources/NIOSSH/Child Channels/SSHChannelMultiplexer.swift	
++++ b/Sources/NIOSSH/Child Channels/SSHChannelMultiplexer.swift	
+@@ -18,6 +18,11 @@ import NIOCore
+ final class SSHChannelMultiplexer {
+     private var channels: [UInt32: SSHChildChannel]
+ 
++    /// The number of channels it keeps. For tests.
++    internal var channelCount: Int {
++        self.channels.count
++    }
++
+     private var erroredChannels: [UInt32]
+ 
+     // This object can cause a reference cycle, so we require it to be optional so that we can
+diff --git a/Sources/NIOSSH/Child Channels/SSHChildChannel.swift b/Sources/NIOSSH/Child Channels/SSHChildChannel.swift
+index 5e0e75c..9d9a223 100644
+--- a/Sources/NIOSSH/Child Channels/SSHChildChannel.swift	
++++ b/Sources/NIOSSH/Child Channels/SSHChildChannel.swift	
+@@ -110,6 +110,9 @@ final class SSHChildChannel {
+ 
+     private var didClose = false
+ 
++    /// Ends the channel when the peer doesn't answer our close.
++    private var closeTimeout: Scheduled<Void>?
++
+     private var type: SSHChannelType?
+ 
+     /// A promise from the user that will be fired when the channel goes active.
+@@ -565,6 +568,8 @@ extension SSHChildChannel: Channel, ChannelCore {
+             return
+         }
+         self.didClose = true
++        self.closeTimeout?.cancel()
++        self.closeTimeout = nil
+ 
+         self.deliverPendingReads()
+         self.failPendingWrites(error: ChannelError.eof)
+@@ -597,6 +602,8 @@ extension SSHChildChannel: Channel, ChannelCore {
+             return
+         }
+         self.didClose = true
++        self.closeTimeout?.cancel()
++        self.closeTimeout = nil
+ 
+         self.deliverPendingReads()
+         self.failPendingWrites(error: error)
+@@ -1032,9 +1039,19 @@ extension SSHChildChannel {
+         // If we didn't throw, this must be acceptable to process.
+         if self.state.isClosed {
+             self.closedCleanly()
++        } else if !self.didClose {
++            // The peer has to answer with a close of its own. One that doesn't would keep this channel for as long as
++            // the connection is up. The multiplexer still tolerates its messages for the channel after that.
++            self.closeTimeout = self.eventLoop.scheduleTask(in: Self.closeAnswerTime) {
++                self.errorEncountered(
++                    error: NIOSSHError.protocolViolation(protocolName: "channel", violation: "Close not answered")
++                )
++            }
+         }
+     }
+ 
++    internal static let closeAnswerTime = TimeAmount.seconds(10)
++
+     private func handleOutboundChannelWindowAdjust(
+         _ message: SSHMessage.ChannelWindowAdjustMessage,
+         _ promise: EventLoopPromise<Void>?
+diff --git a/Tests/NIOSSHTests/ChildChannelMultiplexerTests.swift b/Tests/NIOSSHTests/ChildChannelMultiplexerTests.swift
+index df30380..560bfc0 100644
+--- a/Tests/NIOSSHTests/ChildChannelMultiplexerTests.swift
++++ b/Tests/NIOSSHTests/ChildChannelMultiplexerTests.swift
+@@ -1479,6 +1479,66 @@ final class ChildChannelMultiplexerTests: XCTestCase {
+         XCTAssertEqual(extended, 1)
+     }
+ 
++    func testAChannelEndsWhenThePeerDoesNotAnswerItsClose() throws {
++        let harness = self.harnessForbiddingInboundChannels()
++        defer {
++            harness.finish()
++        }
++
++        var childChannel: Channel?
++        harness.multiplexer.createChildChannel(channelType: .session) { channel, _ in
++            childChannel = channel
++            return channel.eventLoop.makeSucceededFuture(())
++        }
++
++        let channel = try XCTUnwrap(childChannel)
++        let channelID = try XCTUnwrap(self.assertChannelOpen(harness.flushedMessages.first))
++        try harness.multiplexer.receiveMessage(self.openConfirmation(originalChannelID: channelID, peerChannelID: 1))
++
++        var closed = false
++        channel.closeFuture.whenComplete { _ in closed = true }
++        channel.close(promise: nil)
++        XCTAssertEqual(harness.flushedMessages.count, 2)
++        harness.eventLoop.advanceTime(by: SSHChildChannel.closeAnswerTime - .seconds(1))
++        XCTAssertFalse(closed)
++        XCTAssertEqual(harness.multiplexer.channelCount, 1)
++
++        harness.eventLoop.advanceTime(by: .seconds(1))
++        XCTAssertTrue(closed)
++        XCTAssertFalse(channel.isActive)
++        XCTAssertEqual(harness.multiplexer.channelCount, 0)
++        XCTAssertEqual(harness.flushedMessages.count, 2, "nothing more is sent")
++
++        // What the peer still says to the channel, its close at last, doesn't end the connection.
++        XCTAssertNoThrow(
++            try harness.multiplexer.receiveMessage(self.data(peerChannelID: channelID, data: ByteBuffer(string: "late")))
++        )
++        XCTAssertNoThrow(try harness.multiplexer.receiveMessage(self.close(peerChannelID: channelID)))
++    }
++
++    func testAnAnsweredCloseLeavesNoTimer() throws {
++        let harness = self.harnessForbiddingInboundChannels()
++        defer {
++            harness.finish()
++        }
++
++        var childChannel: Channel?
++        let errors = ErrorLoggingHandler()
++        harness.multiplexer.createChildChannel(channelType: .session) { channel, _ in
++            childChannel = channel
++            return channel.pipeline.addHandler(errors)
++        }
++
++        let channel = try XCTUnwrap(childChannel)
++        let channelID = try XCTUnwrap(self.assertChannelOpen(harness.flushedMessages.first))
++        try harness.multiplexer.receiveMessage(self.openConfirmation(originalChannelID: channelID, peerChannelID: 1))
++        channel.close(promise: nil)
++        try harness.multiplexer.receiveMessage(self.close(peerChannelID: channelID))
++        harness.eventLoop.advanceTime(by: SSHChildChannel.closeAnswerTime * 2)
++        XCTAssertEqual(errors.errors.count, 0)
++        XCTAssertEqual(harness.multiplexer.channelCount, 0)
++    }
++
+     func testWeDealWithFlowControlProperly() throws {
+         let harness = self.harnessForbiddingInboundChannels()
+         defer {

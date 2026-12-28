@@ -22,6 +22,7 @@ xcuserdata/
 Vendor
 
 # XcodeGen output: run `xcodegen generate` after cloning and after adding, moving or deleting
-# files. Nothing in it is tracked (the app has no remote Swift packages to pin).
+# files. Nothing in it is tracked (the app's remote Swift packages are pinned to exact
+# versions in Packages/RexSSH/Package.swift, the ones under them too).
 Pteron.xcodeproj/
 RexDuo.xcodeproj/

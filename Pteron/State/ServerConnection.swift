@@ -1035,8 +1035,9 @@ final class ServerConnection: Identifiable {
         control.kick(.user)
     }
 
-    /// Try Again: retry now, with `retrying` set until the attempt ends.
-    func retryNow() {
+    /// Try Again: retry now, with `retrying` set until the attempt ends. `asked` false for a pull to
+    /// refresh, which doesn't offer a refused sign-in again.
+    func retryNow(asked: Bool = true) {
         wanted?()
         guard phase != .online else { return }
         retrying = true
@@ -1052,7 +1053,8 @@ final class ServerConnection: Identifiable {
             return
         }
         #endif
-        if started { control.kick(.user) } else { start() }
+        guard started else { return start() }
+        if asked { control.tryAgain() } else { control.kick(.user) }
     }
 
     /// Reconnect from the sidebar: a fresh connection when online, else a retry that keeps the
@@ -1094,7 +1096,7 @@ final class ServerConnection: Identifiable {
         if control.state == .connected {
             await bootstrap()
         } else {
-            if retry { retryNow() }
+            if retry { retryNow(asked: false) }
             try? await Task.sleep(nanoseconds: 1_500_000_000)
         }
     }

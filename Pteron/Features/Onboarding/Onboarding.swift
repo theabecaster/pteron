@@ -104,6 +104,8 @@ final class OnboardingModel {
         var pair: @MainActor () -> Void = {}
         /// Settings → Add Computer, over the guide.
         var enterAddress: @MainActor () -> Void = {}
+        /// Connect with SSH, over the guide.
+        var connectSSH: @MainActor () -> Void = {}
         /// The Tailscale app's App Store page, in the app. It calls its argument once the page is
         /// gone.
         var getTailscale: @MainActor (_ closed: @escaping @MainActor () -> Void) -> Void = { _ in }
@@ -230,6 +232,11 @@ final class OnboardingModel {
     func enterAddress() {
         scanWhenConnected = false
         effects.enterAddress()
+    }
+
+    func connectSSH() {
+        scanWhenConnected = false
+        effects.connectSSH()
     }
 
     func getTailscale() {

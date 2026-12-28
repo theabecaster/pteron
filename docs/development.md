@@ -70,12 +70,20 @@ xcodebuild -project Pteron.xcodeproj -scheme Pteron -destination id=<simulator i
   -derivedDataPath build/dd test                  # app tests in the simulator, about 1 minute
 swift test --package-path Packages/RexKit         # protocol and stream tests on macOS
 swift test --package-path Packages/RexGlance      # what the app shares with its extensions, on macOS
+swift test --package-path Packages/RexSSH         # Rex over SSH, on macOS, against a server in the process
+scripts/ssh-check.sh                              # Rex over SSH against a real sshd
+scripts/ssh-linux-check.sh                        # the same on Linux, with four login shells (needs Docker)
 xcodebuild -project Pteron.xcodeproj -scheme PteronWatch -destination id=<watch simulator id> \
   -derivedDataPath build/dd-watch test            # the watch app, on a watchOS simulator
 cargo test --manifest-path Relay/Cargo.toml       # the helper
 (cd Gateway && npm ci && npx vitest run)          # the gateway
 ```
 
+- `scripts/ssh-check.sh` starts an `sshd` of its own on 127.0.0.1 with its own keys and
+  configuration in a temporary folder, and stops it at the end. It never reads `~/.ssh` or touches
+  the system's `sshd`, and the server allows nothing but the tests' own sockets.
+- After a change in `Packages/NIOSSH` run `swift test --package-path Packages/NIOSSH` (upstream's
+  tests) and `scripts/check-nio-ssh.sh`, which fails when the copy isn't upstream plus the patches.
 - A change to the terminal's feed path, renderer or main-thread work also runs the benchmark,
   `scripts/bench/run.sh <simulator id>` (about 5 minutes, no server needed). It fails when a
   number passes its budget ([ghostty-engine.md](ghostty-engine.md), Measurements).
@@ -120,7 +128,8 @@ used.
   fails after 10 minutes (XCTest) or ends the step after 50; `Last tests started` then prints the
   tests that never ended.
 - `build`: passes when every part of `app-tests` did. It is the check main and dev require.
-- `packages`: the RexKit and RexGlance tests, on the same kind of runner.
+- `packages`: the tests of RexKit, RexGlance, NIOSSH and RexSSH, `scripts/check-nio-ssh.sh` and
+  `scripts/ssh-check.sh`, on the same kind of runner.
 - `watch`: the watch app's tests, on a watchOS simulator there.
 - `helper`: the brand check and `cargo test` on GitHub's Linux runner.
 - `helper-windows`: `cargo test` and the self-test of Windows's installer
@@ -128,6 +137,11 @@ used.
   runner.
 
 Pull requests from forks run only after the owner approves them.
+
+`.github/workflows/ssh-library.yml` looks once a week for releases and security advisories of the
+SSH library and the packages under it, and for our patches being merged there. It keeps them in one
+GitHub issue, a look that failed too, and the run stays green. GitHub runs it from `main`, so it starts once `main` has it and compares with the
+versions `main` holds.
 
 ## Releases
 

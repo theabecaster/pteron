@@ -40,6 +40,11 @@ import Foundation
 /// | any    | a dormant host's own ten minutes are over                | unchanged; it is tried, the   |
 /// |        |                                                          | breaker never holds it        |
 ///
+/// A host that isn't reached through the tailnet (`RexTransport.sharesTailnet`: SSH on the same
+/// Wi-Fi) is outside the breaker both ways: its silence doesn't open it, its welcome doesn't close
+/// it, and it is never held. Leaving home silences two of those together, which says nothing about
+/// the tunnel. The budget is shared by all.
+///
 /// The order of the turns: the host that was connected last, then the others by their last
 /// welcome; the selected one first among hosts that never connected. Only hosts that are not
 /// dormant take turns and are held. A dormant host (off for a while already) keeps its own timer
@@ -71,9 +76,9 @@ public final class ReconnectGovernor {
     /// The tunnel looks down: only the test host is tried.
     public var breakerOpen: Bool { breaker.isOpen }
 
-    /// How each host that the app wants connected looks, for `TunnelSuspicion`.
+    /// How each host that the app wants connected through the tailnet looks, for `TunnelSuspicion`.
     public var tunnelHosts: [TunnelSuspicion.Host] {
-        hosts.sorted { $0.key < $1.key }.compactMap { $0.value.control }.filter(\.isWanted).map(\.tunnelFact)
+        hosts.sorted { $0.key < $1.key }.compactMap { $0.value.control }.filter { $0.isWanted && $0.sharesTailnet }.map(\.tunnelFact)
     }
 
     /// The user selected this host's server, or none.
@@ -83,7 +88,10 @@ public final class ReconnectGovernor {
 
     /// The breaker is open and holds this host: it is not the one that is tried, and it is not
     /// dormant (a dormant host keeps its own timer).
-    func holds(_ id: Int) -> Bool { !breaker.allows(id) && hosts[id]?.control?.dormant != true }
+    func holds(_ id: Int) -> Bool { !breaker.allows(id) && hosts[id]?.control?.dormant != true && isInBreaker(id) }
+
+    /// Whether the breaker is about this host at all: it is reached through the tailnet.
+    private func isInBreaker(_ id: Int) -> Bool { hosts[id]?.control?.sharesTailnet != false }
 
     /// When a dormant host's attempt was last let through, for the stagger between them.
     private var lastDormantGo = -Double.infinity
@@ -138,7 +146,7 @@ public final class ReconnectGovernor {
         // A test host that went away without a word must not keep the others held.
         if let test = breaker.testHost, hosts[test]?.control == nil { passTurn(from: test) }
         let dormant = hosts[id]?.control?.dormant == true
-        guard breaker.allows(id) || dormant else { return .held }
+        guard breaker.allows(id) || dormant || !isInBreaker(id) else { return .held }
         // Dormant hosts whose ten minutes end together go half a second apart.
         if dormant, now - lastDormantGo < policy.breakerResumeSpacing {
             return .wait(policy.breakerResumeSpacing - (now - lastDormantGo))
@@ -184,6 +192,7 @@ public final class ReconnectGovernor {
     /// The attempt ended without a welcome, or the connection dropped.
     func failed(_ id: Int, _ outcome: Outcome, now: Double) {
         defer { wakeQueued() }
+        guard isInBreaker(id) else { return }
         switch outcome {
         case .unknown:
             return
@@ -197,10 +206,10 @@ public final class ReconnectGovernor {
             }
             guard evidence, !breaker.isOpen else { return }
             // Never while a host is connected: that one shows the tunnel works.
-            let anyUp = hosts.contains { $0.value.control?.state == .connected }
+            let anyUp = tunnelWorks(besides: id)
             guard breaker.failedSilently(id, now: now, policy: policy, mayOpen: !anyUp, order: { self.order() }) else { return }
             onBreaker?(true)
-            for (other, host) in hosts where other != breaker.testHost { host.control?.heldByBreaker() }
+            for (other, host) in hosts where other != breaker.testHost && isInBreaker(other) { host.control?.heldByBreaker() }
         }
     }
 
@@ -209,18 +218,19 @@ public final class ReconnectGovernor {
     func welcomed(_ id: Int) {
         defer { wakeQueued() }
         budget.forget(id)
-        if breaker.answered(id) { release(after: id) }
+        if isInBreaker(id), breaker.answered(id) { release(after: id) }
     }
 
-    /// Whether a host other than `id` is connected: the tunnel works.
+    /// Whether a host other than `id` is connected through the tailnet: the tunnel works.
     func tunnelWorks(besides id: Int) -> Bool {
-        hosts.contains { $0.key != id && $0.value.control?.state == .connected }
+        hosts.contains { $0.key != id && $0.value.control?.state == .connected && isInBreaker($0.key) }
     }
 
     /// The selected host is the one the user came back to: if the breaker holds it, it takes
-    /// the turn. Nothing is tried by this; its schedule and the policy decide when.
+    /// the turn. Nothing is tried by this; its schedule and the policy decide when. Never a host
+    /// whose retries stopped: it would keep the turn and the others would wait for good.
     func giveTurnToSelected(_ id: Int) {
-        guard selected == id, let was = breaker.testHost, was != id, breaker.give(id) else { return }
+        guard selected == id, hosts[id]?.control?.wantsAttempts == true, let was = breaker.testHost, was != id, breaker.give(id) else { return }
         hosts[was]?.control?.heldByBreaker()
         hosts[id]?.control?.becameTestHost()
     }
@@ -263,7 +273,7 @@ public final class ReconnectGovernor {
     /// to answer first. The one that was connected last, then the others by their last welcome;
     /// among hosts that never connected, the selected one first.
     private func order() -> [Int] {
-        hosts.compactMap { $0.value.control }.filter { $0.wantsAttempts && !$0.dormant }
+        hosts.compactMap { $0.value.control }.filter { $0.wantsAttempts && !$0.dormant && $0.sharesTailnet }
             .sorted { a, b in
                 let x = a.lastGood ?? .distantPast, y = b.lastGood ?? .distantPast
                 if x != y { return x > y }
