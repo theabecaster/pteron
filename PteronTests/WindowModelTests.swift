@@ -171,6 +171,53 @@ import UIKit
         #expect(await eventually { sheet() == nil })
     }
 
+    /// The sheet of a notification's request waits for its tab, or for another sheet to go. Meanwhile the
+    /// person can go elsewhere: then it doesn't come, there or later.
+    @Test func aNotificationsRequestDoesNotFollowThePersonElsewhere() async throws {
+        let (app, s) = appWithTabs()
+        s.views["work"] = CloseNextTests.view("work", ["w1", "w2"], blocks: ["w1": [], "w2": ["b2"]])
+        let window = Hosted.window(Color.clear)
+        defer { remove(window) }
+        app.front.uiWindow = window
+        let route = try #require(PushRoute(userInfo: ["server": s.config.url, "session_id": "work", "window_id": "w2", "block_id": "b2",
+                                                      "ask": AgentChoiceTests.id]))
+        /// As a root does.
+        func shows() {
+            if let r = app.front.takeOpenRequest() { app.front.selection = r.selection }
+        }
+        let elsewhere: [(String, () -> Void)] = [
+            ("another tab, before it showed", { app.front.select(s, session: "work", window: "w1") }),
+            ("another tab, after it showed", { shows(); app.front.select(s, session: "work", window: "w1") }),
+            ("another notification", { app.front.openPane(s, session: "work", window: "w1", block: nil); shows() }),
+        ]
+        for (name, go) in elsewhere {
+            #expect(await app.open(route, timeout: 1))
+            go()
+            try? await Task.sleep(for: .milliseconds(300))
+            #expect(app.front.choices.shown == nil, "\(name)")
+            // Nor when the person comes to its tab later.
+            app.front.select(s, session: "work", window: "w2")
+            try? await Task.sleep(for: .milliseconds(100))
+            #expect(app.front.choices.shown == nil, "\(name)")
+        }
+
+        // Another request's sheet goes first, and the person moves on while it does.
+        #expect(await app.open(route, timeout: 1))
+        shows()
+        let first = try await Hosted.eventually { app.front.choices.shown }
+        try? await Task.sleep(for: .milliseconds(800))
+        var other = route
+        other.ask = "ffffffffffffffff"
+        #expect(await app.open(other, timeout: 1))
+        shows()
+        #expect(await eventually { window.rootViewController?.presentedViewController?.isBeingDismissed == true })
+        app.front.select(s, session: "work", window: "w1")
+        #expect(await eventually { window.rootViewController?.presentedViewController == nil })
+        try? await Task.sleep(for: .milliseconds(300))
+        #expect(first.phase == .closed && window.rootViewController?.presentedViewController == nil)
+        #expect(app.front.choices.shown?.query != .ask("ffffffffffffffff"))
+    }
+
     // MARK: Sign-in
 
     /// The scene is built anew while the phone's listener starts: the page comes up in the window

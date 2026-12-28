@@ -24,26 +24,28 @@ final class AgentChoices {
         open(server, .pane(session: session, block: block), session: session, block: block, host: host)
     }
 
-    /// From a notification: that very request, whatever else its pane asks by now. Its tab was asked for just
-    /// before, and showing that puts away every sheet that is up. So the sheet comes once that is done.
-    func open(_ server: ServerConnection, ask: String, session: String, block: String) {
+    /// From a notification: that very request, whatever else its pane asks by now. `tab`: its tab was asked for
+    /// with this just before, and showing that puts away every sheet that is up. So the sheet comes once that is
+    /// done, and not at all when the person has gone elsewhere by then.
+    func open(_ server: ServerConnection, ask: String, session: String, block: String, over tab: OpenRequest) {
         coming?.cancel()
         coming = Task { [weak self, weak server] in
             let end = ContinuousClock.now + .seconds(Self.comes)
-            while let self, self.appWindow.requestWaits || self.isLeaving {
+            while let self, self.appWindow.waits(tab) || self.isLeaving {
                 guard ContinuousClock.now < end else { return }
                 try? await Task.sleep(for: .milliseconds(30))
                 if Task.isCancelled { return }
             }
             guard let self, let server, !Task.isCancelled else { return }
-            self.open(server, .ask(ask), session: session, block: block)
+            self.open(server, .ask(ask), session: session, block: block, over: tab)
         }
     }
 
     /// A sheet is on its way off the screen: nothing can be presented yet.
     private var isLeaving: Bool { appWindow.uiWindow?.rootViewController?.presentedViewController?.isBeingDismissed == true }
 
-    private func open(_ server: ServerConnection, _ query: ChoiceQuery, session: String, block: String, host: TerminalHost? = nil) {
+    private func open(_ server: ServerConnection, _ query: ChoiceQuery, session: String, block: String, host: TerminalHost? = nil,
+                      over tab: OpenRequest? = nil) {
         let id = server.id
         let isThere = { [weak app, weak server] in app?.servers.contains { $0 === server } == true }
         let parts = ChoiceLook.Parts(
@@ -69,18 +71,18 @@ final class AgentChoices {
                 return await ChoiceEnd.stillWaits(server.control, session: server.session(holding: block) ?? session, block: block)
             },
             isThere: isThere)
-        present(server, query, session: session, block: block, parts, host: host)
+        present(server, query, session: session, block: block, parts, host: host, over: tab)
     }
 
     func present(_ server: ServerConnection, _ query: ChoiceQuery, session: String, block: String, _ parts: ChoiceLook.Parts,
-                 agent known: String? = nil, host: TerminalHost? = nil) {
-        guard !app.lock.hides else { return }
+                 agent known: String? = nil, host: TerminalHost? = nil, over asked: OpenRequest? = nil) {
+        guard !app.lock.hides, asked.map(appWindow.shows) ?? true else { return }
         if let sheet {
             // The same one stays. Another never takes its place on the sheet: that goes, and a new one comes.
             guard shown?.query != query else { return }
             next = { [weak self, weak server] in
                 guard let server else { return }
-                self?.present(server, query, session: session, block: block, parts, agent: known)
+                self?.present(server, query, session: session, block: block, parts, agent: known, over: asked)
             }
             return LastAnswers.dismiss(sheet, animated: true)
         }
@@ -132,9 +134,9 @@ final class AgentChoices {
     private static func say(_ end: ChoiceEnd, _ computer: String) {
         switch end {
         case .sent: Notice.shared.show(ChoiceCopy.sent, style: .neutral)
+        case .answered: Notice.shared.show(ChoiceCopy.answered, style: .neutral)
         case .ended: Notice.shared.show(ChoiceCopy.ended, style: .neutral)
         case .waits: Notice.shared.show(ChoiceCopy.onlyInPane)
-        case .answered: Notice.shared.show(ChoiceCopy.answered, style: .neutral)
         case .unsure: Notice.shared.show(ChoiceCopy.unsure)
         case .unreached, .notAllowed, .onlyInPane: Notice.shared.show(ChoiceCopy.notSent)
         }

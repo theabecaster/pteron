@@ -60,8 +60,11 @@ final class WindowModel {
     /// The last request a root took, or that the person's own later pick took the place of.
     @ObservationIgnored private var requestDone: UUID?
 
-    /// A root has still to show a tab that was asked for, and puts away every sheet as it does.
-    var requestWaits: Bool { openRequest.map { $0.id != requestDone } ?? false }
+    /// A root has still to show the tab that this asked for, and puts away every sheet as it does.
+    func waits(_ r: OpenRequest) -> Bool { openRequest?.id == r.id && r.id != requestDone }
+
+    /// The tab that this asked for came on screen and is still there, and none was asked for since.
+    func shows(_ r: OpenRequest) -> Bool { openRequest?.id == r.id && r.id == requestDone && selection == r.selection }
 
     /// The request that is still to be shown, once. A root the system builds anew finds one here
     /// that came while there was none, and never one that was shown before.

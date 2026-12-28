@@ -478,9 +478,13 @@ struct ChoiceLookTests {
         #expect(model.front.takeOpenRequest() != nil)
         try? await Task.sleep(for: .milliseconds(200))
         #expect(model.front.choices.shown == nil)
+        /// As a root does.
+        func shows() {
+            guard let r = model.front.takeOpenRequest() else { Issue.record("no tab was asked for"); return }
+            model.front.selection = r.selection
+        }
         #expect(await model.open(route, timeout: 1))
-        // As a root does.
-        #expect(model.front.takeOpenRequest() != nil)
+        shows()
         #expect(model.front.choices.shown == nil)
         model.lock.unlock()
         await lock.settle()
@@ -491,11 +495,13 @@ struct ChoiceLookTests {
         try? await Task.sleep(for: .milliseconds(800))
 
         // The same tap again changes nothing. Another request gets a sheet of its own.
-        model.front.choices.open(server, ask: AgentChoiceTests.id, session: "s1", block: "b1")
+        #expect(await model.open(route, timeout: 1))
+        shows()
+        try? await Task.sleep(for: .milliseconds(200))
         #expect(model.front.choices.shown === first)
         route.ask = "ffffffffffffffff"
         #expect(await model.open(route, timeout: 1))
-        #expect(model.front.takeOpenRequest() != nil)
+        shows()
         #expect(first.query == .ask(AgentChoiceTests.id))
         #expect(await eventually { model.front.choices.shown?.query == .ask("ffffffffffffffff") })
         #expect(first.phase == .closed)

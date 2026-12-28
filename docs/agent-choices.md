@@ -80,7 +80,7 @@ the sheet has stood still for half a second, so a touch meant for what was there
 | this phone sent an answer to it before | "Already answered.", Show Pane |
 | ended, and nothing waits in the pane any more | "No longer waiting. Check the pane.", Show Pane |
 | ended, and the pane still waits | "Answer this one in the pane.", Show Pane |
-| ended, and the pane couldn't be asked | as unsure |
+| ended, and the pane's status can't be had or read | as unsure |
 | unsure | "It may have been answered. Look in the pane.", Show Pane |
 | nothing left, or Beacon was busy | "Couldn't reach studio.", Try Again |
 | anything else | "Answer this one in the pane.", Show Pane |
@@ -90,7 +90,8 @@ pane's status after that word (`ChoiceEnd.checked`), for the sheet and for a not
 waits doesn't say who answered, so the app doesn't either. A status that is missing or malformed says nothing at all.
 
 A notification asks for its tab first, and showing a tab puts away every sheet. So the notification's sheet comes up once
-the tab shows and nothing is on its way off the screen (`AgentChoices.open(_:ask:…)`).
+the tab shows and nothing is on its way off the screen (`AgentChoices.open(_:ask:…)`). When the person has gone to
+another tab by then, it doesn't come (`WindowModel.shows`).
 
 Closing the sheet doesn't take back an answer that is on its way; a notice then says how it ended. When the app
 locks, or the computer is removed, the sheet goes and an answer that hasn't left stays here. That holds for every answer

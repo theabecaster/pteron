@@ -1403,8 +1403,8 @@ final class AppModel {
         while true {
             if let s = servers.first(where: { route.matches(serverURL: $0.config.url, hostName: $0.hostName) }),
                front.openPane(s, session: route.sessionID, window: route.windowID, block: route.blockID, compose: route.compose) {
-                if let ask = route.ask, let block = route.blockID {
-                    lock.whenOpen(.request) { [weak self] in self?.front.choices.open(s, ask: ask, session: route.sessionID, block: block) }
+                if let ask = route.ask, let block = route.blockID, let tab = front.openRequest {
+                    lock.whenOpen(.request) { [weak self] in self?.front.choices.open(s, ask: ask, session: route.sessionID, block: block, over: tab) }
                 }
                 return true
             }
