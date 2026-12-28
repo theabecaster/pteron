@@ -752,7 +752,7 @@ final class BrowserKeyboardTests: XCTestCase {
         try XCTSkipUnless(host.term.isFirstResponder, "the test host gave no first responder")
         XCTAssertEqual(KeyboardRecord.capture(host), .shown)
         try await openAndClose(files)
-        let back = await eventually { KeyboardRecord.capture(host) == .shown }
+        let back = try await eventually { KeyboardRecord.capture(host) == .shown }
         XCTAssertTrue(back, "\(KeyboardRecord.capture(host))")
     }
 
@@ -764,7 +764,7 @@ final class BrowserKeyboardTests: XCTestCase {
         host.setKeyboardQuiet(true)
         XCTAssertEqual(KeyboardRecord.capture(host), .quiet)
         try await openAndClose(files)
-        let back = await eventually { KeyboardRecord.capture(host) == .quiet }
+        let back = try await eventually { KeyboardRecord.capture(host) == .quiet }
         XCTAssertTrue(back, "\(KeyboardRecord.capture(host))")
     }
 
@@ -783,12 +783,12 @@ final class BrowserKeyboardTests: XCTestCase {
         host.focusKeyboard()
         try XCTSkipUnless(host.term.isFirstResponder, "the test host gave no first responder")
         host.openFind(text: "", focus: true)
-        let held = await eventually { host.findFieldHoldingKeyboard != nil }
+        let held = try await eventually { host.findFieldHoldingKeyboard != nil }
         try XCTSkipUnless(held, "the find field took no keyboard here")
         let before = KeyboardRecord.capture(host)
         guard case .ownFindField = before else { return XCTFail("\(before)") }
         try await openAndClose(files)
-        let back = await eventually { KeyboardRecord.capture(host) == before }
+        let back = try await eventually { KeyboardRecord.capture(host) == before }
         XCTAssertTrue(back, "\(KeyboardRecord.capture(host)) for \(before)")
         XCTAssertTrue(host.findOpen)
         host.closeFind()
@@ -809,7 +809,7 @@ final class BrowserKeyboardTests: XCTestCase {
         let record = KeyboardRecord.capture(host)
         host.coverChanged(covered: true)
         host.coverChanged(covered: false)
-        let back = await eventually { host.term.isFirstResponder }
+        let back = try await eventually { host.term.isFirstResponder }
         XCTAssertTrue(back)
         // What the system takes and the wait gives back comes after.
         XCTAssertEqual(moves.prefix(2), [false, true], "given up once, taken back once")
@@ -852,7 +852,7 @@ final class BrowserKeyboardTests: XCTestCase {
         files.insertText = { written.append($0) }
         host.focusKeyboard()
         try await openAndClose(files, .insert, insert: "/srv/data/my file.txt")
-        let done = await eventually { !written.isEmpty }
+        let done = try await eventually { !written.isEmpty }
         XCTAssertTrue(done)
         XCTAssertEqual(written, ["/srv/data/my\\ file.txt "])
     }

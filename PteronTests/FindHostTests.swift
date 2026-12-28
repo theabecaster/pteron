@@ -97,20 +97,20 @@ final class FindHostTests: XCTestCase {
         host.term.feed(text: "an error here\r\n")
         host.openFind(text: "error", focus: false)
         let find = try XCTUnwrap(host.term.core.find)
-        let made = await eventually { find.hasHandle && host.term.findResult.total == 1 }
+        let made = try await eventually { find.hasHandle && host.term.findResult.total == 1 }
         XCTAssertTrue(made)
         host.closeFind()
-        let freed = await eventually { !find.hasHandle && !host.term.findResult.open }
+        let freed = try await eventually { !find.hasHandle && !host.term.findResult.open }
         XCTAssertTrue(freed)
         XCTAssertFalse(host.findOpen)
     }
 
-    func testStoppingThePaneClosesFind() async {
+    func testStoppingThePaneClosesFind() async throws {
         let host = makeHost()
         host.openFind(text: "x", focus: false)
         host.stop()
         XCTAssertFalse(host.findOpen)
-        let freed = await eventually { host.term.core.find?.hasHandle == false }
+        let freed = try await eventually { host.term.core.find?.hasHandle == false }
         XCTAssertTrue(freed)
     }
 
@@ -136,7 +136,7 @@ final class FindHostTests: XCTestCase {
         // Quiet (path C): the field in the pane takes the keyboard.
         host.hideKeyboard()
         host.performFind(.open)
-        let editing = await eventually { host.findFieldHoldingKeyboard == .overlay }
+        let editing = try await eventually { host.findFieldHoldingKeyboard == .overlay }
         XCTAssertTrue(editing)
         let during = Set((host.keyCommands ?? []).compactMap { $0.propertyList as? String })
         XCTAssertFalse(during.contains("edit:paste"), "⌘V is the field's")
@@ -164,7 +164,7 @@ final class FindHostTests: XCTestCase {
         // Escape on an empty field closes.
         field.text = ""
         host.performFind(.open)
-        _ = await eventually { host.findFieldHoldingKeyboard != nil }
+        _ = try await eventually { host.findFieldHoldingKeyboard != nil }
         host.findFieldEscape(field)
         XCTAssertFalse(host.findOpen)
     }
@@ -234,9 +234,9 @@ final class FindHostTests: XCTestCase {
             let host = makeHost(sizing: .fit, claim: claim, small: false)
             host.layoutIfNeeded()
             // The first request settles and lands: the pane has its size, on the server too.
-            _ = await eventually { !gates.isEmpty }
+            _ = try await eventually { !gates.isEmpty }
             gates.removeFirst().resume()
-            _ = await eventually { transport.resizes.count == 1 }
+            _ = try await eventually { transport.resizes.count == 1 }
             let first = transport.resizes
             guard let wanted = claim.wanted else { return XCTFail("nothing claimed") }
             host.streamResized(cols: wanted.cols, rows: wanted.rows, owner: nil)
@@ -247,7 +247,7 @@ final class FindHostTests: XCTestCase {
             }
             // Another size is asked for (a layout mid-animation) and settles slowly.
             claim.request(cols: wanted.cols, rows: wanted.rows - 3)
-            _ = await eventually { gates.count == 1 }
+            _ = try await eventually { gates.count == 1 }
             host.relayoutAfterHold()
             host.layoutIfNeeded()
             try await settle()
@@ -349,7 +349,7 @@ final class FindHostTests: XCTestCase {
         try XCTSkipUnless(a.term.isFirstResponder, "the test host gave no first responder")
         a.hideKeyboard()
         a.performFind(.open)
-        let editing = await eventually { a.findFieldHoldingKeyboard == .overlay }
+        let editing = try await eventually { a.findFieldHoldingKeyboard == .overlay }
         XCTAssertTrue(editing)
         // The moments the keyboard may be free don't take it from the pane's own field.
         NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
@@ -372,7 +372,7 @@ final class FindHostTests: XCTestCase {
         try XCTSkipUnless(host.term.isFirstResponder, "the test host gave no first responder")
         host.hideKeyboard()
         host.performFind(.open)
-        _ = await eventually { host.findFieldHoldingKeyboard == .overlay }
+        _ = try await eventually { host.findFieldHoldingKeyboard == .overlay }
         host.setCovered(true)
         XCTAssertNil(host.findFieldHoldingKeyboard, "covered, the field takes no key")
         XCTAssertTrue(host.finder!.overlay.isHidden, "no bar over the board")
