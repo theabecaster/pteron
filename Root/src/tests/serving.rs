@@ -123,7 +123,6 @@ fn a_length_that_is_not_allowed_is_an_error_before_its_body_comes() {
     for length in [0, MAX_FRAME as u32 + 1, u32::MAX] {
         let mut frames = Frames::default();
         frames.add(&length.to_be_bytes());
-        assert!(frames.has_one());
         assert!(frames.take().is_err());
     }
 }

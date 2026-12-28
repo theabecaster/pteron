@@ -199,7 +199,7 @@ impl Phone {
         } else if self.heard {
             "The connection to the iPhone broke."
         } else {
-            "Beacon doesn't answer on this computer. Check that it runs and is up to date."
+            "Beacon doesn't answer on this computer. Check that it runs, is up to date and is started without XDG_STATE_HOME."
         }
     }
 }

@@ -381,9 +381,11 @@ impl Caller {
 
     /// The next message, unless `until` comes first.
     fn receive(&mut self, until: Duration) -> Got {
+        let mut late = false;
         loop {
             match self.frames.take() {
                 Ok(Some((kind, body))) => return ToRoot::decode(kind, &body).map_or(Got::Gone, Got::Message),
+                Ok(None) if late => return Got::Late,
                 Ok(None) => {}
                 Err(_) => return Got::Gone,
             }
@@ -394,14 +396,11 @@ impl Caller {
             let mut part = [0; 4096];
             // Before the read: a whole message that came late is still read, and refused by the
             // clock later. Bytes that come one by one don't hold the end off.
-            let late = now() >= until;
+            late = now() >= until;
             match self.stream.read(&mut part) {
                 Ok(0) => return Got::Gone,
                 Ok(count) => {
                     self.frames.add(&part[..count]);
-                    if late && !self.frames.has_one() {
-                        return Got::Late;
-                    }
                     continue;
                 }
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}

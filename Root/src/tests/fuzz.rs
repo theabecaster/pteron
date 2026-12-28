@@ -94,10 +94,9 @@ fn frames_come_out_as_they_went_in_however_they_are_cut() {
             let rest = bytes.split_off(dice.roll(bytes.len()) + 1);
             frames.add(&bytes);
             bytes = rest;
-            while frames.has_one() {
-                got.push(frames.take().unwrap().unwrap());
+            while let Some(one) = frames.take().unwrap() {
+                got.push(one);
             }
-            assert_eq!(frames.take(), Ok(None));
         }
         assert_eq!(got, sent);
     }

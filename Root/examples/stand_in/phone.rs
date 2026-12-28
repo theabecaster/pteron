@@ -189,6 +189,7 @@ impl Phone {
             ("LISTEN_FDS", "1"),
             ("SUDO_USER", "root"),
             ("LD_LIBRARY_PATH", "/tmp/evil"),
+            ("XDG_STATE_HOME", "/tmp/evil"),
         ]);
         command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         Call { phone: self, child: command.spawn().unwrap(), beacon: None, frames: Frames::default(), number: 0 }

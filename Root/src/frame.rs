@@ -31,14 +31,6 @@ impl Frames {
         self.0.extend(bytes);
     }
 
-    /// Whether `take` has something to say.
-    pub fn has_one(&self) -> bool {
-        self.0.first_chunk().is_some_and(|front| {
-            let count = u32::from_be_bytes(*front) as usize;
-            count == 0 || count > MAX_FRAME || self.0.len() >= 4 + count
-        })
-    }
-
     /// The next whole frame. A length that is not allowed is an error at once, before its body
     /// is here, so the other end can't make this grow.
     pub fn take(&mut self) -> Result<Option<(u8, Vec<u8>)>, Bad> {

@@ -321,6 +321,8 @@ fn the_line() {
     // It listens again after a start of the computer.
     let enabled = Command::new("systemctl").args(["is-enabled", "pteron-root.socket"]).output().unwrap();
     assert_eq!(enabled.stdout, b"enabled\n");
+    let notices = Command::new(INSTALLED).arg("--licences").output().unwrap();
+    assert!(notices.stdout == include_bytes!("../../licences.txt"), "the notices of the crates are missing");
 }
 
 fn wrong_file() {
@@ -349,6 +351,13 @@ fn refused() {
         std::fs::set_permissions(folder, mode).unwrap();
         refused_with(end, &format!("{folder} can be changed by others than root."));
     }
+    // As Debian had it for a long time: the group `staff` may write there.
+    let (group, _) = (std::fs::metadata("/usr/local/bin").unwrap().gid(), chown("/usr/local/bin", None, Some(50)).unwrap());
+    std::fs::set_permissions("/usr/local/bin", Permissions::from_mode(0o2775)).unwrap();
+    let end = installs().end();
+    chown("/usr/local/bin", None, Some(group)).unwrap();
+    std::fs::set_permissions("/usr/local/bin", Permissions::from_mode(0o755)).unwrap();
+    refused_with(end, "/usr/local/bin can be changed by others than root. Nothing was installed.");
     std::fs::write(SUDO, "somebody's own\n").unwrap();
     let terminal = installs().end();
     assert!(terminal.0 == 1 && terminal.1.contains("is something else already. Nothing was installed."), "{terminal:?}");
@@ -536,7 +545,7 @@ fn without_beacon() {
     std::fs::rename(socket, format!("{socket}.away")).unwrap();
     let (code, seen) = installs().end();
     std::fs::rename(format!("{socket}.away"), socket).unwrap();
-    assert!(code == 1 && seen.contains("Beacon doesn't answer on this computer.") && seen.contains("Nothing was paired. Run this again: sudo"), "{seen}");
+    assert!(code == 1 && seen.contains("Beacon doesn't answer on this computer. Check that it runs, is up to date and is started without XDG_STATE_HOME.") && seen.contains("Nothing was paired. Run this again: sudo"), "{seen}");
     unpaired(&phone);
     let terminal = pairs(uid());
     phone.meets().no_phone();

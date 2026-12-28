@@ -235,11 +235,10 @@ fn fill(stream: &mut UnixStream, frames: &mut Frames) -> bool {
     }
 }
 
-/// Beacon's socket for this. Beacon keeps its state under its first name.
+/// Beacon's socket for this. Beacon keeps its state under its first name. `XDG_STATE_HOME` isn't
+/// followed: `install` and `pair` can't know what it is for Beacon.
 pub fn beacon() -> Option<UnixStream> {
-    let folder = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).filter(|folder| folder.is_absolute());
-    let folder = folder.or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/state")))?;
-    let path = folder.join("rex-duo-helper/root.sock");
+    let path = PathBuf::from(std::env::var_os("HOME")?).join(".local/state/rex-duo-helper/root.sock");
     // A program that listens and never answers would hold up `connect`.
     let (to, from) = mpsc::channel();
     std::thread::spawn(move || to.send(UnixStream::connect(path)));
