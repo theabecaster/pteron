@@ -934,8 +934,8 @@ computer is `AppModel.sshSteps`, and tests give their own. What runs underneath 
 3. **The phone's key is tried.** Where it is in already, the password never shows.
 4. **Password.** It goes out once, the key is added, and a sign-in with the key proves it. The
    field is emptied at the tap, and `SSHModel` has no copy.
-5. **Use a Key**, with one command to run there: where no password is taken, the key can't be
-   written or isn't accepted, or the person chose it.
+5. **Use a Key**, with one command to run on the computer whose address the page names: where no
+   password is taken, the key can't be written or isn't accepted, or the person chose it.
 6. **The computer's card**, Add & Open and the Beacon offer, as above.
 
 - **Again.** Sign In Again…, Review… and Start Rex on the offline screen (`OfflineAction`) open the
@@ -1049,7 +1049,8 @@ Tailscale can try the whole app: App Review uses it, and the store screenshots c
 - **`~/.ssh/authorized_keys`** is only appended to (`KeyInstaller`), with one write of one line, so
   a cut connection leaves the file as it was or with the whole line. A file that can't be written, a
   link to nothing or something that is no file is left alone, and the person gets the command to
-  run there instead, which also sets the modes. Neither adds a second line for a key that is there,
+  run there instead, which also sets the modes. That command first looks for the trusted host key in
+  `/etc/ssh/*.pub`, and on a computer without it changes nothing and says so. Neither adds a second line for a key that is there,
   which would lift what the first one restricts. The app finds it as sshd reads the file, options and
   all (`KeyInstaller.pattern`); the person's command, which must stay short enough to be read, takes
   the key anywhere in the file for it, even in a comment. The line ends in `Pteron-` and a short id of the key, so the removal

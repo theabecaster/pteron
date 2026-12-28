@@ -75,7 +75,8 @@ struct SSHAddTests {
         var trusted: HostKey?
         var done: [(SSHPlace, ServerIdentity?)] = []
 
-        func model(_ start: SSHModel.Start = .init(address: "studio.local", user: "alex"), saved: Bool = false) -> SSHModel {
+        func model(_ start: SSHModel.Start = .init(address: "studio.local", user: "alex"), saved: Bool = false,
+                   network: NetworkSnapshot = .unknown) -> SSHModel {
             SSHModel(start, steps: .init(
                 signIn: { [self] _ in
                     log.append("key")
@@ -99,8 +100,8 @@ struct SSHAddTests {
                     return true
                 },
                 trust: { [self] key, _ in trusted = key; log.append("trust") },
-                trusted: { [self] _ in trusted }, command: { "the command" }),
-                isSaved: { _ in saved }, onDone: { [self] in done.append(($0, $1)) })
+                trusted: { [self] _ in trusted }, command: { "the command for \($0.host)" }),
+                network: { network }, isSaved: { _ in saved }, onDone: { [self] in done.append(($0, $1)) })
         }
     }
 
@@ -162,7 +163,7 @@ struct SSHAddTests {
         let model = desk.model()
         model.proceed()
         await model.task?.value
-        #expect(model.step == .key(.noPasswords) && model.command == "the command")
+        #expect(model.step == .key(.noPasswords) && model.command == "the command for studio.local")
         // Not there yet: the page stays, whatever else the computer takes.
         model.tryAgain()
         await model.task?.value
@@ -287,7 +288,8 @@ struct SSHAddTests {
         }
         #expect(OfflineCopy.of(.notAnswering, server: "studio", address: Self.place.url).message == "It may be asleep, or SSH is off there.")
         #expect(SSHCards.passwordNote("studio").contains("~/.ssh/authorized_keys") && SSHCards.passwordNote("studio").contains("doesn't keep the password"))
-        let there = SSHCards.keyNote(.refusedThere, name: "studio", user: "alex")
+        let there = SSHCards.keyNote(.refusedThere, name: "studio", user: "alex", address: "studio.local")
+        #expect(there.contains("on the computer at studio.local as alex"))
         #expect(there.contains("has the key") && there.contains("look at its entry in ~/.ssh/authorized_keys") && !there.contains("adds"))
         // The removal names this device's own line, and none when it has no key.
         let stays = ServersPage.keyStays(on: "studio", lineEnd: "App-0a1b2c3d")

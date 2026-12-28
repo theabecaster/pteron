@@ -130,8 +130,9 @@ public final class AppPause: @unchecked Sendable {
 }
 
 extension SSHKey {
-    /// One command that adds this key to an account, for the person to run on the computer.
-    public func command(for app: String) -> String { KeyInstaller(app: app).command(publicLine) }
+    /// One command that adds this key to an account, for the person to run on the computer whose
+    /// host key is `computer`. On any other it adds nothing.
+    public func command(for app: String, on computer: HostKey) -> String { KeyInstaller(app: app).command(publicLine, on: computer) }
     /// What its line in `authorized_keys` ends with.
     public func lineEnd(for app: String) -> String { KeyInstaller(app: app).comment(publicLine) }
 }
