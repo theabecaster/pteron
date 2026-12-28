@@ -25,14 +25,11 @@ import UIKit
         return m
     }
 
-    /// Waits, a few seconds at most, for the sample computer to be online with its sessions read.
+    /// Waits for the sample computer to be online with its sessions read.
     private func synced(_ m: AppModel) async throws -> ServerConnection {
-        for _ in 0..<200 {
-            if let s = m.server(SampleComputer.id), s.phase == .online, s.synced, !s.sessions.isEmpty { return s }
-            try await Task.sleep(for: .milliseconds(25))
+        try await Hosted.eventually {
+            m.server(SampleComputer.id).flatMap { $0.phase == .online && $0.synced && !$0.sessions.isEmpty ? $0 : nil }
         }
-        Issue.record("the sample computer never synced")
-        throw CancellationError()
     }
 
     /// The sample runs no programs, so nothing offers to start one there.
@@ -42,7 +39,7 @@ import UIKit
         let m = model(prefs, start: true)
         m.sceneVisible()
         let s = try await synced(m)
-        _ = await Poll.until { s.capabilities.catalog }
+        await eventually { s.capabilities.catalog != nil }
         #expect(s.capabilities.hasOption("cwd", flavor: PaneFolder.shellFlavor, host: s.capabilities.hostID))
         #expect(!m.startsTasks)
         #expect(prefs.taskAgents.isEmpty)
@@ -108,7 +105,7 @@ import UIKit
         defer { m.removeSample() }
         m.sceneVisible()
         let s = try await synced(m)
-        for _ in 0..<200 where s.capabilities.catalog == nil { try await Task.sleep(for: .milliseconds(25)) }
+        await eventually { s.capabilities.catalog != nil }
         let sid = s.sessions[0].id
         let shell = try #require(s.views[sid]?.windows.first { $0.label == "dev" }?.orderedBlockIDs.last)
         #expect(await s.folder(of: shell, in: sid) == "/Users/sample/code/web-app")
@@ -117,11 +114,11 @@ import UIKit
         #expect(await s.folder(of: shell, in: sid) == "/Users/sample/notes")
 
         let tab = try #require(await s.newWindow(sid, from: shell))
-        let inTab = try #require(await Poll.until { s.views[sid]?.window(tab)?.orderedBlockIDs.first })
+        let inTab = try await Hosted.eventually { s.views[sid]?.window(tab)?.orderedBlockIDs.first }
         #expect(await s.folder(of: inTab, in: sid) == "/Users/sample/notes")
 
         let split = try #require(await s.split(sid, anchor: shell, vertical: true))
-        _ = try #require(await Poll.until { s.blockInfo(session: sid, block: split) })
+        _ = try await Hosted.eventually { s.blockInfo(session: sid, block: split) }
         #expect(await s.folder(of: split, in: sid) == "/Users/sample/notes")
     }
 
@@ -133,7 +130,7 @@ import UIKit
         let m = model(prefs, start: true)
         m.sceneVisible()
         let s = try await synced(m)
-        for _ in 0..<200 where s.platform == nil { try await Task.sleep(for: .milliseconds(25)) }
+        await eventually { s.platform != nil }
         #expect(s.platform == "unknown")
         #expect(MachineGlyph.symbol(platform: s.platform) == "desktopcomputer")
         #expect(!HelperOffer.installable(platform: s.platform))
@@ -175,19 +172,15 @@ import UIKit
         let dev = try #require(s.views[sid]?.windows.first { $0.label == "dev" })
         let pane = try #require(dev.allBlocks.first?.id)
         func holds() -> Bool { s.views[sid]?.windows.contains { $0.allBlocks.contains { $0.id == pane } } ?? false }
-        func wait(_ condition: () -> Bool) async throws -> Bool {
-            for _ in 0..<200 where !condition() { try await Task.sleep(for: .milliseconds(25)) }
-            return condition()
-        }
-        #expect(try await wait { s.currentMeta(pane)?.foregroundPID != nil })
+        #expect(await eventually { s.currentMeta(pane)?.foregroundPID != nil })
         for tab in [true, false] {
             if tab { await s.closeWindow(sid, dev.id) } else { await s.closeBlock(sid, pane) }
             // The view without it comes after every event of the close.
-            #expect(try await wait { !holds() })
+            #expect(await eventually { !holds() })
             #expect(Notice.shared.message == (tab ? "Tab closed." : "Pane closed."))
             #expect(Notice.shared.actionTitle == "Undo")
             Notice.shared.runAction()
-            #expect(try await wait { holds() })
+            #expect(await eventually { holds() })
         }
     }
 
@@ -200,11 +193,10 @@ import UIKit
         m.sceneVisible()
         let s = try await synced(m)
         var rows: [(app: String?, title: String?)] = []
-        for _ in 0..<200 {
+        await eventually {
             let blocks = s.views.values.flatMap { $0.windows.flatMap(\.allBlocks) }
             rows = blocks.compactMap { b in s.meta[b.id].flatMap { meta in meta.topStatus.map { ($0.app, meta.title) } } }
-            if rows.count == 3, rows.allSatisfy({ $0.title != nil }) { break }
-            try await Task.sleep(for: .milliseconds(25))
+            return rows.count == 3 && rows.allSatisfy { $0.title != nil }
         }
         #expect(rows.count == 3)
         #expect(rows.allSatisfy { $0.app == "Agent" })
@@ -272,10 +264,9 @@ import UIKit
         _ = try await synced(m)
         // The agent that needs permission, as the snapshot lists it.
         var wait: GlanceInput.Wait?
-        for _ in 0..<200 {
+        await eventually {
             wait = m.glance.source().first?.waiting.first { $0.why == "permission" }
-            if wait != nil { break }
-            try await Task.sleep(for: .milliseconds(25))
+            return wait != nil
         }
         let w = try #require(wait)
         #expect(w.kind == nil, "no product's agent is named")
@@ -425,7 +416,7 @@ import UIKit
         rig.model.rescan()
         #expect(!rig.model.sample)
         #expect(rig.model.scanned("https://devbox-rex.tail1234.ts.net"))
-        for _ in 0..<50 where rig.probed.isEmpty { await Task.yield() }
+        await eventually { !rig.probed.isEmpty }
         #expect(rig.probed.count == 1)
     }
 
@@ -442,14 +433,14 @@ import UIKit
         m.sceneVisible()
         let s = try await synced(m)
         func new() -> [AgentKey] { s.agentKeys.filter { m.results.isNew($0, on: s) } }
-        try #require(await Poll.until { s.agentStatesKnown && m.results.computers[s.id] != nil ? true : nil } != nil)
+        try #require(await eventually { s.agentStatesKnown && m.results.computers[s.id] != nil })
         #expect(s.agentKeys.contains { $0.state == "done" && $0.result != nil })
         #expect(new().isEmpty)
 
         let asks = try #require(s.agentKeys.first { $0.why == "permission" })
         _ = try await s.control.blockCall("com.superlogical.terminal.write", session: asks.sessionID, block: asks.blockID,
                                           args: ["data": "1"])
-        try #require(await Poll.until { new().map(\.blockID) == [asks.blockID] ? true : nil } != nil)
+        try #require(await eventually { new().map(\.blockID) == [asks.blockID] })
         #expect(s.agentKeys.filter { $0.state == "done" }.count == 2, "the other one was done before")
 
         #expect(BoardSource.machines([s], since: [:], results: m.results)[0].agents.filter(\.isNew).map(\.blockID) == [asks.blockID])

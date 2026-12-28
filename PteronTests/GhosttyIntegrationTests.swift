@@ -452,8 +452,7 @@ final class GhosttyIntegrationTests: XCTestCase {
                 && GhosttyCore.liveTerminals.load(ordering: .relaxed) == before
                 && (panesBefore > 0 || !GhosttyRenderThread.shared.alive.load(ordering: .relaxed))
         }
-        let end = Date().addingTimeInterval(10)
-        while !gone(), Date() < end { wait(0.05) }
+        eventuallyOnRunLoop(gone)
         XCTAssertEqual(GhosttyRenderThread.shared.paneCount, panesBefore)
         XCTAssertEqual(GhosttyCore.liveTerminals.load(ordering: .relaxed), before)
         if panesBefore == 0 { XCTAssertFalse(GhosttyRenderThread.shared.alive.load(ordering: .relaxed)) }

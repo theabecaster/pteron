@@ -133,7 +133,7 @@ struct ChoiceNotificationTests {
             w.holds = true
             w.leaves = leaves
             let tap = Task { await w.rig.handle(Self.response()) }
-            try #require(await Hosted.settle { w.held != nil })
+            try #require(await eventually { w.held != nil })
             let expire = try #require(w.rig.seen.expire)
             expire()
             #expect(w.rig.seen.posted.map(\.body) == [leaves ? ChoiceCopy.unsure : NotificationCopy.choiceUnreached], "\(leaves)")
@@ -152,7 +152,7 @@ struct ChoiceNotificationTests {
             let held = Base.HeldLimits(), w = World(held: held)
             w.slow = true
             let tap = Task { await w.rig.handle(Self.response()) }
-            try #require(await Hosted.settle { w.held != nil })
+            try #require(await eventually { w.held != nil })
             let expire = try #require(w.rig.seen.expire)
             if system { expire() } else { await held.release() }
             await tap.value

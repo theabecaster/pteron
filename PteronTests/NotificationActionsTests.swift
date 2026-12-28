@@ -680,8 +680,7 @@ import UserNotifications
         let held = HeldLimits()
         let rig = Rig(attached: false, held: held)
         let handled = Task { await rig.actions.handle(Self.response()) }
-        let begun = Date().addingTimeInterval(30)
-        while rig.seen.log.isEmpty, Date() < begun { try? await Task.sleep(nanoseconds: 2_000_000) }
+        await eventually { !rig.seen.log.isEmpty }
         #expect(rig.seen.log == ["begin"])
         rig.attach()
         await handled.value
@@ -730,8 +729,7 @@ import UserNotifications
         #expect(rig.seen.replaced.isEmpty && rig.seen.removed.isEmpty && rig.seen.handled == 1)
         // The read answers now, and the pane still waits for exactly this: no write.
         gated.answerRead()
-        let closed = Date().addingTimeInterval(30)
-        while !gated.calls.contains("close"), Date() < closed { try? await Task.sleep(nanoseconds: 2_000_000) }
+        await eventually { gated.calls.contains("close") }
         #expect(gated.calls == ["status", "close"])
         #expect(gated.written.isEmpty)
         // The same tap again is not typed either, and leaves the notification as it is.

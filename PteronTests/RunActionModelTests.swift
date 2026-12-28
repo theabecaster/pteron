@@ -82,9 +82,7 @@ import Testing
     }
 
     static func until(_ done: () -> Bool) async {
-        let end = Date().addingTimeInterval(10)
-        while !done(), Date() < end { try? await Task.sleep(for: .milliseconds(5)) }
-        let ended = done()
+        let ended = await eventually(done)
         #expect(ended)
     }
 

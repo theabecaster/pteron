@@ -35,11 +35,6 @@ final class PaneBlockActionsTests: XCTestCase {
         return rig
     }
 
-    private func eventually(_ condition: () -> Bool) async -> Bool {
-        for _ in 0..<200 where !condition() { try? await Task.sleep(for: .milliseconds(25)) }
-        return condition()
-    }
-
     private func titles(_ rig: ServerEventsTests.Rig, _ block: String) -> [String] {
         rig.server.blockActions(rig.server.blockInfo(session: "session:1", block: block)).map(\.title)
     }
@@ -100,7 +95,7 @@ final class PaneBlockActionsTests: XCTestCase {
                 }
             }
             window = Hosted.window(panes.environment(model).environment(model.front).environment(model.prefs).environment(pool))
-            _ = await Hosted.settle { self.pool.host(for: self.key("block:f"))?.isActive == true && self.pool.host(for: self.key("block:g"))?.window != nil }
+            _ = await eventually { self.pool.host(for: self.key("block:f"))?.isActive == true && self.pool.host(for: self.key("block:g"))?.window != nil }
             for b in ["block:f", "block:g"] {
                 host(b).appActiveChanged(true)
                 host(b).term.core.clipboard.setSink { [weak self] in self?.copied.append("\(b) \($0)") }
@@ -228,8 +223,8 @@ final class PaneBlockActionsTests: XCTestCase {
             ("locked", { host.setLocked(true) }, { host.setLocked(false) }),
             ("the palette is up", {
                 front.palette.open(.anything, target: nil)
-                _ = await self.eventually { host.underPalette }
-            }, { front.palette.close(); _ = await self.eventually { !host.underPalette } }),
+                _ = await eventually { host.underPalette }
+            }, { front.palette.close(); _ = await eventually { !host.underPalette } }),
         ]
         for (n, (name, away, back)) in cases.enumerated() {
             try panes.pick("Copy Path", in: "block:f")

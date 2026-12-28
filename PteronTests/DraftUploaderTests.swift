@@ -46,14 +46,6 @@ final class DraftUploaderTests {
         slot.draft.files.append(f)
     }
 
-    private func eventually(_ done: () -> Bool) async -> Bool {
-        for _ in 0..<1000 {
-            if done() { return true }
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-        return done()
-    }
-
     private func settle() async { try? await Task.sleep(for: .milliseconds(60)) }
 
     private var title: String? { up.capsule(for: slot.draft.files)?.title }

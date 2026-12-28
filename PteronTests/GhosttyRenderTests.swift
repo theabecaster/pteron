@@ -436,7 +436,7 @@ final class GhosttyRenderTests: XCTestCase {
         XCTAssertEqual(view!.core.gridSize.cols, 30)
 
         let renderer = view!.renderer
-        let drew = try await eventually(10) { renderer.framesDrawn > 0 }
+        let drew = await eventually { renderer.framesDrawn > 0 }
         XCTAssertTrue(drew, "the pane drew")
         XCTAssertTrue(thread.alive.load(ordering: .relaxed))
         // Past the grace period that follows a frame.
@@ -451,7 +451,7 @@ final class GhosttyRenderTests: XCTestCase {
         // Output wakes it.
         view!.feed(text: "\r\nmore")
         view!.core.sync()
-        let woke = try await eventually(10) { renderer.framesDrawn > frames }
+        let woke = await eventually { renderer.framesDrawn > frames }
         XCTAssertTrue(woke, "output drew no frame")
 
         // A font change keeps the grid and changes the cell.
@@ -468,7 +468,7 @@ final class GhosttyRenderTests: XCTestCase {
         XCTAssertTrue(cleared, "the pane is still registered")
         // The thread is one for the process: it stops when no pane of any test is left.
         if thread.paneCount == 0 {
-            let stopped = try await eventually(30) { !thread.alive.load(ordering: .relaxed) }
+            let stopped = await eventually { !thread.alive.load(ordering: .relaxed) }
             XCTAssertTrue(stopped, "render thread still running")
         }
     }
@@ -479,14 +479,6 @@ final class GhosttyRenderTests: XCTestCase {
         if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first { window.windowScene = scene }
         window.isHidden = false
         return window
-    }
-
-    /// Waits until `condition` holds, for at most `seconds`.
-    @MainActor
-    private func eventually(_ seconds: TimeInterval = 3, _ condition: () -> Bool) async throws -> Bool {
-        let deadline = Date().addingTimeInterval(seconds)
-        while !condition() && Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
-        return condition()
     }
 
     /// A pane's view is let go while it still has megabytes to parse, a restore queued, a hold
@@ -510,7 +502,7 @@ final class GhosttyRenderTests: XCTestCase {
             core = view.core
             renderer = view.renderer
             gone = view
-            let drew = try await eventually { view.renderer.framesDrawn > 0 }
+            let drew = await eventually { view.renderer.framesDrawn > 0 }
             XCTAssertTrue(drew)
             XCTAssertEqual(thread.paneCount, panes.before + 1)
             view.feed(text: String(repeating: "a line of output that scrolls\r\n", count: 100_000))
@@ -521,7 +513,7 @@ final class GhosttyRenderTests: XCTestCase {
             view.removeFromSuperview()
             window.isHidden = true
         }
-        let freed = try await eventually(30) {
+        let freed = await eventually {
             gone == nil && core == nil && renderer == nil && panes.left == 0
                 && GhosttyCore.liveTerminals.load(ordering: .relaxed) <= terminals
         }
@@ -533,7 +525,7 @@ final class GhosttyRenderTests: XCTestCase {
         // The thread is one for the process: it stops, and nothing wakes it, when no pane of
         // any test is left.
         guard thread.paneCount == 0 else { return }
-        let stopped = try await eventually(30) { !thread.alive.load(ordering: .relaxed) }
+        let stopped = await eventually { !thread.alive.load(ordering: .relaxed) }
         XCTAssertTrue(stopped, "render thread still running")
         // Nothing left that wakes: the hold's timer finds no core.
         let passes = thread.passes.load(ordering: .relaxed)
@@ -552,7 +544,7 @@ final class GhosttyRenderTests: XCTestCase {
         window.addSubview(view!)
         view!.layoutIfNeeded()
         view!.feed(text: "shown\u{1b}[2 q")
-        let drew = try await eventually { renderer.framesDrawn > 0 }
+        let drew = await eventually { renderer.framesDrawn > 0 }
         XCTAssertTrue(drew)
         try await Task.sleep(nanoseconds: 200_000_000)
 
@@ -574,7 +566,7 @@ final class GhosttyRenderTests: XCTestCase {
         // With area again, it draws what was written meanwhile.
         view!.frame = window.bounds
         view!.layoutIfNeeded()
-        let again = try await eventually { renderer.framesDrawn > frames }
+        let again = await eventually { renderer.framesDrawn > frames }
         XCTAssertTrue(again)
         XCTAssertEqual(renderer.drawableMisses, 0)
         view!.removeFromSuperview()
@@ -678,7 +670,7 @@ final class GhosttyRenderTests: XCTestCase {
         late.drawableSize = own.drawableSize
         window.layer.addSublayer(late)
         view!.feed(text: "before\u{1b}[2 q")
-        let settled = try await eventually { renderer.framesDrawn > 0 }
+        let settled = await eventually { renderer.framesDrawn > 0 }
         XCTAssertTrue(settled)
         try await Task.sleep(nanoseconds: 500_000_000)
         // From here every frame is a late one, and each is counted once it was handed over.
@@ -687,7 +679,7 @@ final class GhosttyRenderTests: XCTestCase {
         let ranDry = { late.empty.load(ordering: .relaxed) > 0 }
         for n in 1...6 where !ranDry() {
             view!.feed(text: "\r\nlate \(n)")
-            let drew = try await eventually(8) {
+            let drew = await eventually {
                 let drawn = renderer.framesDrawn - base
                 return drawn >= n && renderer.drawableMisses - missed == drawn || ranDry()
             }
@@ -695,7 +687,7 @@ final class GhosttyRenderTests: XCTestCase {
         }
         let frames = renderer.framesDrawn, start = CACurrentMediaTime()
         view!.feed(text: "\r\nthe text")
-        let drew = try await eventually(8) { renderer.framesDrawn > frames || ranDry() }
+        let drew = await eventually { renderer.framesDrawn > frames || ranDry() }
         let took = CACurrentMediaTime() - start
         view!.removeFromSuperview()
         view = nil
@@ -722,7 +714,7 @@ final class GhosttyRenderTests: XCTestCase {
             view.layoutIfNeeded()
             view.feed(text: "idle pane\u{1b}[2 q")
         }
-        let drew = try await eventually { first.framesDrawn > 0 && second.framesDrawn > 0 }
+        let drew = await eventually { first.framesDrawn > 0 && second.framesDrawn > 0 }
         XCTAssertTrue(drew)
         try await Task.sleep(nanoseconds: 500_000_000)
         let a = first.framesDrawn, b = second.framesDrawn
@@ -733,7 +725,7 @@ final class GhosttyRenderTests: XCTestCase {
         atlas.lock()
         atlas.wipeForTesting()
         atlas.unlock()
-        let both = try await eventually { first.framesDrawn > a && second.framesDrawn > b }
+        let both = await eventually { first.framesDrawn > a && second.framesDrawn > b }
         XCTAssertTrue(both, "\(first.framesDrawn - a) and \(second.framesDrawn - b) frames after the wipe")
         for view in [one!, two!] { view.removeFromSuperview() }
         one = nil

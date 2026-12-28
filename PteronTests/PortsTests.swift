@@ -157,7 +157,7 @@ final class PortsTests: XCTestCase {
         r.server.control.pathChanged(satisfied: true, expensive: true, interfaceChanged: false)
         r.fake.forget()
         r.fake.dropAll()
-        _ = await eventually(seconds: 8) { r.server.connectionSerial == 2 && r.fake.count(Self.ports) == 4 }
+        _ = await eventually { r.server.connectionSerial == 2 && r.fake.count(Self.ports) == 4 }
         await r.settle(keymapLoads: 1)
         _ = await eventually { r.server.syncCalls.inFlight == 0 }
         let reads = ["program_status", "title", "process"].reduce(0) { $0 + r.fake.count("\(Self.terminal).\($1)") }
@@ -228,7 +228,7 @@ final class PortsTests: XCTestCase {
         r.fake.reply(Self.ports, Self.reply([4000]))
         r.fake.dropAll()
         XCTAssertEqual(r.server.portRows.count, 4, "the group doesn't leave while the connection is away")
-        let back = await eventually(seconds: 8) { r.fake.count(Self.ports) == 8 && r.server.portRows.map(\.entry.port) == [4000, 4000, 4000, 4000] }
+        let back = await eventually { r.fake.count(Self.ports) == 8 && r.server.portRows.map(\.entry.port) == [4000, 4000, 4000, 4000] }
         XCTAssertTrue(back, "read again once the server is back")
         r.stop()
     }
@@ -517,13 +517,6 @@ enum TunnelLedgerProbe {
         forward.ledger.remember(server: server.id, session: session, block: block)
         forward.serverSynced(server)
     }
-}
-
-@MainActor
-private func eventually(seconds: Double = 5, _ condition: @MainActor () -> Bool) async -> Bool {
-    let end = Date().addingTimeInterval(seconds)
-    while !condition(), Date() < end { try? await Task.sleep(for: .milliseconds(10)) }
-    return condition()
 }
 
 /// Counts the writes to a box that its readers hear.

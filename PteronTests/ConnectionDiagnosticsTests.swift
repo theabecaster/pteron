@@ -17,15 +17,6 @@ final class ConnectionDiagnosticsTests: XCTestCase {
         try? FileManager.default.removeItem(at: folder)
     }
 
-    private func wait(_ condition: @MainActor () -> Bool) async -> Bool {
-        let giveUp = ContinuousClock.now + .seconds(10)
-        for _ in 0..<1000 where ContinuousClock.now < giveUp {
-            if condition() { return true }
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-        return condition()
-    }
-
     func testAServersConnectionIsLoggedWithoutItsNameOrAddress() async throws {
         let fake = try FakeRexServer()
         let address = try await fake.start()
@@ -50,10 +41,10 @@ final class ConnectionDiagnosticsTests: XCTestCase {
         let server = ServerConnection(config: config, prefs: prefs, notifier: model.notifier,
                                       deviceID: "a1b2c3d4", log: log, governor: ReconnectGovernor(policy: policy))
         server.start()
-        let up = await wait { server.control.state == .connected }
+        let up = await eventually { server.control.state == .connected }
         XCTAssertTrue(up)
         fake.dropAll()
-        let down = await wait { server.control.state != .connected }
+        let down = await eventually { server.control.state != .connected }
         XCTAssertTrue(down)
         server.stop()
 

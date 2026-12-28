@@ -106,14 +106,6 @@ final class PageMarkupTests: XCTestCase {
         return window
     }
 
-    private func eventually(_ condition: () -> Bool) async -> Bool {
-        for _ in 0..<600 {
-            if condition() { return true }
-            try? await Task.sleep(for: .milliseconds(50))
-        }
-        return condition()
-    }
-
     /// Next lets the page's bitmap go; back from Send To both are as they were.
     func testThePageIsSetAsideWhileSendToIsUp() async throws {
         final class Seen { var made: [Data] = [] }

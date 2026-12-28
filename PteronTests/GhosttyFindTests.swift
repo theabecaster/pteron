@@ -6,15 +6,12 @@ import Testing
 /// Find with the real library, through the app's types (GhosttyCore+Find.swift).
 @Suite(.serialized)
 struct GhosttyFindTests {
-    /// Waits on the find queue until `predicate` holds for the published result, or 5 s pass.
+    /// Waits on the find queue until `predicate` holds for the published result.
     @discardableResult
     private func wait(_ find: GhosttyFind, _ predicate: (FindResult) -> Bool) -> FindResult {
-        let deadline = Date().addingTimeInterval(5)
-        while Date() < deadline {
+        eventuallyBlocking {
             GhosttyFind.queue.sync {}
-            let r = find.published.withLock { $0 }
-            if predicate(r) { return r }
-            Thread.sleep(forTimeInterval: 0.01)
+            return predicate(find.published.withLock { $0 })
         }
         return find.published.withLock { $0 }
     }

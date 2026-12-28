@@ -82,7 +82,7 @@ final class AlertEventsTests: XCTestCase {
         // Every report is in when the last value shows.
         progress(rig, "set", 7)
         // 30 s only guards a hang: the pace is checked against the time it took.
-        let drained = await eventually(seconds: 30) { self.bar(rig)?.percent == 7 }
+        let drained = await eventually { self.bar(rig)?.percent == 7 }
         XCTAssertTrue(drained, situation(rig))
         let elapsed = Date().timeIntervalSince(start)
         let n = RenderCount.value(.progressWrites) - writes
@@ -119,7 +119,7 @@ final class AlertEventsTests: XCTestCase {
             let title = "zz title \(k)"
             let sent = Date()
             blockEvent(rig, "title_changed", ["title": title])
-            let shown = await eventually(seconds: 15) { rig.server.meta["block:1a"]?.title == title }
+            let shown = await eventually { rig.server.meta["block:1a"]?.title == title }
             XCTAssertTrue(shown)
             lags.append(Date().timeIntervalSince(sent))
         }
@@ -127,7 +127,7 @@ final class AlertEventsTests: XCTestCase {
         let sent = Date()
         blockEvent(rig, "program_status_changed", ["id": "s", "record": ["id": "s", "app": "claude", "state": "blocked"] as JSONObject],
                    block: "block:1b")
-        let blocked = await eventually(seconds: 15) { rig.server.meta["block:1b"]?.topStatus?.state == "blocked" }
+        let blocked = await eventually { rig.server.meta["block:1b"]?.topStatus?.state == "blocked" }
         XCTAssertTrue(blocked)
         let blockedLag = Date().timeIntervalSince(sent)
         await flood.value
@@ -368,7 +368,7 @@ final class AlertEventsTests: XCTestCase {
         blockEvent(rig, "desktop_notification", ["title": "", "body": "zz other pane"], block: "block:1b")
         // The server sends in order, so every event has come in once the other pane's has, and
         // every notice has been judged once none waits (`noticeWait`). 15 s guards a hang.
-        let judged = await eventually(seconds: 15) {
+        let judged = await eventually {
             rig.server.noticeTexts["block:1b"] != nil && rig.server.noticesInWait.isEmpty
         }
         XCTAssertTrue(judged)
@@ -431,13 +431,4 @@ final class VisiblePanesTests: XCTestCase {
         XCTAssertEqual(VisiblePanes.inTab(w, active: "block:1b", single: true), ["block:1b"])
         XCTAssertEqual(VisiblePanes.inTab(w, active: "block:1b", single: false), ["block:1a", "block:1b"])
     }
-}
-
-/// Waits until `condition` holds. The 15 s only guard a hang: the fake server's events and a
-/// reconnect take seconds on a busy machine.
-@MainActor
-private func eventually(seconds: Double = 15, _ condition: @MainActor () -> Bool) async -> Bool {
-    let end = Date().addingTimeInterval(seconds)
-    while !condition(), Date() < end { try? await Task.sleep(for: .milliseconds(10)) }
-    return condition()
 }

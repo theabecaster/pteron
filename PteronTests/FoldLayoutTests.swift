@@ -108,12 +108,11 @@ final class FoldLayoutTests: XCTestCase {
         window.layoutIfNeeded()
     }
 
-    /// Waits for the `n`th resize (10 s guards a hang), then for as long again as the layout
+    /// Waits for the `n`th resize, then for as long again as the layout
     /// and the claim's 120 ms settle take, so a resize sent twice would be there too. A slow
     /// machine takes longer to send the first; how long is no part of the test.
     private func settled(_ n: Int, _ transport: Transport) async {
-        let end = Date().addingTimeInterval(10)
-        while transport.resizes.count < n, Date() < end { await wait(0.02) }
+        await eventually { transport.resizes.count >= n }
         await wait(0.6)
     }
 

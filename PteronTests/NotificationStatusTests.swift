@@ -1170,7 +1170,7 @@ struct NotificationChoiceTests {
     private func signedUp(_ servers: [UUID]) async -> Setup {
         let s = make(servers)
         await s.push.refresh()
-        await s.world.eventually { servers.allSatisfy { s.helpers[$0].secret != nil } }
+        await eventually { servers.allSatisfy { s.helpers[$0].secret != nil } }
         await s.world.quiet()
         return s
     }
@@ -1182,12 +1182,12 @@ struct NotificationChoiceTests {
     @Test func aRegistrationBeforeTheAppIsActiveSaysNothingAboutBeingInFront() async {
         let s = make([server])
         s.push.start()
-        await s.world.eventually { s.helpers[server].secret != nil }
+        await eventually { s.helpers[server].secret != nil }
         await s.world.quiet()
         #expect(s.helpers[server].presence.isEmpty)
         // The app reaches the screen: now the helper hears it.
         s.push.becameActive()
-        await s.world.eventually { !s.helpers[server].presence.isEmpty }
+        await eventually { !s.helpers[server].presence.isEmpty }
         await s.world.quiet()
         #expect(s.helpers[server].presence == [true])
     }
@@ -1200,7 +1200,7 @@ struct NotificationChoiceTests {
         await s.world.quiet()
         #expect(s.helpers[server].presence.isEmpty)
         s.push.start()
-        await s.world.eventually { !s.helpers[server].presence.isEmpty }
+        await eventually { !s.helpers[server].presence.isEmpty }
         await s.world.quiet()
         #expect(s.helpers[server].secret != nil && s.helpers[server].presence == [true])
     }
@@ -1211,7 +1211,7 @@ struct NotificationChoiceTests {
         // Active before the helper holds the phone: nobody to tell yet.
         s.push.becameActive()
         #expect(s.helpers[server].presence.isEmpty)
-        await s.world.eventually { !s.helpers[server].presence.isEmpty }
+        await eventually { !s.helpers[server].presence.isEmpty }
         await s.world.quiet()
         #expect(s.helpers[server].secret != nil && s.helpers[server].presence == [true])
     }
@@ -1220,10 +1220,10 @@ struct NotificationChoiceTests {
         let s = make([server])
         s.push.start()
         s.push.becameActive()
-        await s.world.eventually { !s.helpers[server].presence.isEmpty }
+        await eventually { !s.helpers[server].presence.isEmpty }
         await s.world.quiet()
         s.push.enteredBackground()
-        await s.world.eventually { s.helpers[server].presence.count == 2 }
+        await eventually { s.helpers[server].presence.count == 2 }
         #expect(s.helpers[server].presence == [true, false])
     }
 
@@ -1250,7 +1250,7 @@ struct NotificationChoiceTests {
         await s.push.refresh()
         // The registration's version shows at once; its status is asked for afterwards, in a
         // task of its own.
-        await s.world.eventually {
+        await eventually {
             s.push.registeredVersions[self.server] != nil && s.push.versions[self.other] != nil
                 && s.helpers[self.server].count("helper_status") >= 1
         }
@@ -1267,7 +1267,7 @@ struct NotificationChoiceTests {
         let s = await signedUp([server, other])
         let before = (s.helpers[server].count("push_presence"), s.helpers[other].count("push_presence"))
         s.push.enteredBackground()
-        await s.world.eventually {
+        await eventually {
             s.helpers[self.server].count("push_presence") == before.0 + 1 && s.helpers[self.other].count("push_presence") == before.1 + 1
         }
         await s.world.quiet()
@@ -1293,7 +1293,7 @@ struct NotificationChoiceTests {
         for flip in 0..<100 {
             let on = flip % 2 == 1
             s.push.setComputer(server, on: on)
-            await s.world.eventually { s.helpers[server].paused == !on && !s.push.reconciler.isBusy(server) }
+            await eventually { s.helpers[server].paused == !on && !s.push.reconciler.isBusy(server) }
         }
         await s.world.quiet()
         #expect(s.gateway.seen.count == requests && s.gateway.writes == writes && s.world.store.saves == saves)
@@ -1306,7 +1306,7 @@ struct NotificationChoiceTests {
         for flip in 0..<100 {
             let on = flip % 2 == 1
             s.push.setMaster(on: on)
-            await s.world.eventually {
+            await eventually {
                 s.helpers[server].paused == !on && s.helpers[other].paused == !on
                     && !s.push.reconciler.isBusy(server) && !s.push.reconciler.isBusy(other)
             }
@@ -1345,11 +1345,11 @@ struct NotificationChoiceTests {
             }
             #expect(s.prefs.pushEnabled == endsOn)
             if endsOn {
-                await s.world.eventually { healthy(s, [server, other]) }
+                await eventually { healthy(s, [server, other]) }
                 await s.world.quiet()
                 #expect(healthy(s, [server, other]))
             } else {
-                await s.world.eventually { [server, other].allSatisfy { s.helpers[$0].paused && !s.push.reconciler.isBusy($0) } }
+                await eventually { [server, other].allSatisfy { s.helpers[$0].paused && !s.push.reconciler.isBusy($0) } }
                 await s.world.quiet()
                 for id in [server, other] {
                     #expect(s.helpers[id].paused && s.helpers[id].pauseCalls.last == "set_push_paused true")
@@ -1379,7 +1379,7 @@ struct NotificationChoiceTests {
         s.push.setComputer(server, on: false)
         s.push.setComputer(other, on: true)
         s.push.setMaster(on: true)
-        await s.world.eventually { s.helpers[server].paused && healthy(s, [other]) && !s.push.reconciler.isBusy(server) }
+        await eventually { s.helpers[server].paused && healthy(s, [other]) && !s.push.reconciler.isBusy(server) }
         await s.world.quiet()
         #expect(s.helpers[server].paused && s.helpers[server].pauseCalls.last == "set_push_paused true")
         #expect(healthy(s, [other]) && s.prefs.notificationsOff == [server] && s.prefs.helpersToTell.isEmpty)
@@ -1392,12 +1392,12 @@ struct NotificationChoiceTests {
         // Paused behind the app's back.
         s.helpers[server].paused = true
         s.push.sendTest(for: server)
-        await s.world.eventually { healthy(s, [server]) }
+        await eventually { healthy(s, [server]) }
         #expect(s.helpers[server].count("send_test") == 1 && s.helpers[server].pauseCalls == ["set_push_paused false"])
         #expect(s.gateway.seen.count == requests)
         // The next test goes out.
         s.push.sendTest(for: server)
-        await s.world.eventually { s.push.tests[server] == .sent }
+        await eventually { s.push.tests[server] == .sent }
         #expect(s.push.tests[server] == .sent)
     }
 
@@ -1408,13 +1408,13 @@ struct NotificationChoiceTests {
         s.phone.permission = .notAsked
         s.phone.answersAfter = 30
         await s.push.refresh()
-        await s.world.eventually { healthy(s, [server]) }
+        await eventually { healthy(s, [server]) }
         let requests = s.gateway.seen.count
         for flip in 0..<40 {
             s.push.setMaster(on: flip % 2 == 1)
             try? await Task.sleep(nanoseconds: 1_000_000)
         }
-        await s.world.eventually { healthy(s, [server]) }
+        await eventually { healthy(s, [server]) }
         await s.world.quiet()
         #expect(healthy(s, [server]) && s.prefs.pushEnabled)
         // The stand-in address needs no question and no word to Apple.
@@ -1428,12 +1428,12 @@ struct NotificationChoiceTests {
         // The permission reads as never asked, and the question takes the person a while.
         s.phone.answersAfter = 30
         s.push.setMaster(on: false)
-        await s.world.eventually { s.helpers[server].paused }
+        await eventually { s.helpers[server].paused }
         s.phone.permission = .notAsked
         s.push.setMaster(on: true)
         s.push.setMaster(on: false)
         s.push.setMaster(on: true)
-        await s.world.eventually { s.phone.asked == 1 }
+        await eventually { s.phone.asked == 1 }
         await s.world.quiet()
         // One question, and the app is not held by it.
         #expect(s.phone.asked == 1 && s.prefs.pushEnabled)
@@ -1447,18 +1447,18 @@ struct NotificationChoiceTests {
         let requests = s.gateway.seen.count
         let stored = s.world.store.value
         s.push.setComputer(other, on: false)
-        await s.world.eventually { s.helpers[other].paused }
+        await eventually { s.helpers[other].paused }
         #expect(s.prefs.notificationsOff == [other])
 
         s.push.setMaster(on: false)
         #expect(!s.prefs.pushEnabled && !s.push.master.switchOn && !s.push.master.showsComputers)
-        await s.world.eventually { s.helpers[server].paused }
+        await eventually { s.helpers[server].paused }
         // Every helper holds the phone's notifications back. The other one had been told already.
         #expect(s.helpers[other].pauseCalls == ["set_push_paused true"] && s.phone.addressReleases == 1)
         #expect(s.prefs.notificationsOff == [other] && s.push.intent(for: server) == .paused)
 
         s.push.setMaster(on: true)
-        await s.world.eventually { s.push.master.switchOn && !s.helpers[server].paused }
+        await eventually { s.push.master.switchOn && !s.helpers[server].paused }
         await s.world.quiet()
         #expect(s.prefs.pushEnabled && s.push.master.showsComputers)
         // The computer that was off by its own switch stays off.
@@ -1473,21 +1473,21 @@ struct NotificationChoiceTests {
         let s = await signedUp([server])
         let requests = s.gateway.seen.count
         s.push.setMaster(on: false)
-        await s.world.eventually { s.helpers[server].paused }
+        await eventually { s.helpers[server].paused }
         s.push.setMaster(on: true)
-        await s.world.eventually { s.phone.addressRequests == 2 }
+        await eventually { s.phone.addressRequests == 2 }
         // iOS gives the address it gave before: nothing to send.
         s.push.tokenReceived(Data(repeating: 0xab, count: 32))
-        await s.world.eventually { !s.helpers[server].paused }
+        await eventually { !s.helpers[server].paused }
         await s.world.quiet()
         #expect(s.gateway.seen.count == requests)
 
         // Off and on again, and this time iOS gives another: one request, and the secret stays.
         s.push.setMaster(on: false)
-        await s.world.eventually { s.helpers[server].paused }
+        await eventually { s.helpers[server].paused }
         s.push.setMaster(on: true)
         s.push.tokenReceived(Data(repeating: 0xcd, count: 32))
-        await s.world.eventually { !s.helpers[server].paused && s.world.store.value?.token == String(repeating: "cd", count: 32) }
+        await eventually { !s.helpers[server].paused && s.world.store.value?.token == String(repeating: "cd", count: 32) }
         await s.world.quiet()
         #expect(s.gateway.seen.count == requests + 1 && s.gateway.seen.last?.method == "PUT")
         #expect(s.gateway.seen.last?.body["apns_token"] == String(repeating: "cd", count: 32))
@@ -1501,7 +1501,7 @@ struct NotificationChoiceTests {
         await s.push.refresh()
         #expect(!s.push.master.switchOn)
         s.push.setMaster(on: true)
-        await s.world.eventually { s.phone.asked == 1 && s.push.master.switchOn }
+        await eventually { s.phone.asked == 1 && s.push.master.switchOn }
         #expect(s.phone.asked == 1 && s.prefs.pushEnabled && s.push.master.switchOn)
 
         // Don't Allow: the choice is kept and the switch shows off.
@@ -1511,7 +1511,7 @@ struct NotificationChoiceTests {
         no.phone.answer = .denied
         await no.push.refresh()
         no.push.setMaster(on: true)
-        await no.world.eventually { no.push.permission == .denied }
+        await eventually { no.push.permission == .denied }
         #expect(no.prefs.pushEnabled && !no.push.master.switchOn && no.push.master.line?.text == "Turned off in iOS Settings")
     }
 
@@ -1564,7 +1564,7 @@ struct NotificationChoiceTests {
         // The address arrives: the line goes, and the computer signs up.
         s.push.tokenReceived(Data([0xab, 0xcd]))
         #expect(s.push.master.line == nil && s.push.token == "abcd")
-        await s.world.eventually { s.helpers[server].secret != nil }
+        await eventually { s.helpers[server].secret != nil }
         #expect(s.gateway.seen.first?.body["apns_token"] == "abcd")
     }
 
@@ -1584,7 +1584,7 @@ struct NotificationChoiceTests {
         // The computer is back: its helper is told, once.
         s.helpers[server].serial = 2
         s.push.reconciler.trigger(server)
-        await s.world.eventually { s.helpers[server].paused }
+        await eventually { s.helpers[server].paused }
         s.push.reconciler.reconcileAll()
         await s.world.quiet()
         #expect(s.prefs.helpersToTell.isEmpty && s.helpers[server].pauseCalls == ["set_push_paused true"])
@@ -1612,7 +1612,7 @@ struct NotificationChoiceTests {
             // The Beacon paused: it sends nothing, and isn't named.
             s.helpers[server].serial = 2
             s.push.reconciler.trigger(server)
-            await s.world.eventually { s.helpers[server].paused && s.prefs.helpersToTell.isEmpty }
+            await eventually { s.helpers[server].paused && s.prefs.helpersToTell.isEmpty }
             #expect(s.push.stillShowingText.away.isEmpty)
         }
     }
@@ -1659,10 +1659,10 @@ struct NotificationChoiceTests {
         s.prefs.helpersToTell = [server]
         s.push.serverRemoved(server)
         #expect(s.prefs.notificationsOff == [other] && s.prefs.helperSeen.isEmpty)
-        await s.world.eventually { s.world.store.value?.servers[server.uuidString] == nil }
+        await eventually { s.world.store.value?.servers[server.uuidString] == nil }
         #expect(s.prefs.helpersToTell.isEmpty)
         // The secret is taken back after the store has let it go.
-        await s.world.eventually { s.gateway.lines.last == "DELETE /v1/devices/\(device)/secrets/\(secret)" }
+        await eventually { s.gateway.lines.last == "DELETE /v1/devices/\(device)/secrets/\(secret)" }
         #expect(s.gateway.lines.last == "DELETE /v1/devices/\(device)/secrets/\(secret)")
         // The other computer's secret and the device stay.
         #expect(s.gateway.devices[device]?.secrets.count == 1 && s.world.store.value?.servers[other.uuidString]?.pushSecret != nil)
