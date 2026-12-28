@@ -88,6 +88,10 @@ final class ChoiceAnswers {
     /// The answers whose last try is `unsent`, for this launch, to tell whether the next is the same one.
     private var unsent: [String: String] = [:]
 
+    /// How often the app has locked (`AppLock.locks`). A lock ends every answer that hasn't left, whether or
+    /// not its sheet still shows.
+    var locks: @MainActor () -> Int = { 0 }
+
     init(file: URL = ChoiceAnswers.standardFile, now: @escaping () -> Date = { Date() }) {
         self.file = file
         self.now = now
@@ -96,6 +100,7 @@ final class ChoiceAnswers {
     func answer(_ answer: ChoiceAnswer, to choice: AgentChoice, on computer: UUID, mayLeave: @escaping @MainActor () -> Bool = { true },
                 send: Send) async -> ChoiceEnd {
         guard let json = answer.json(for: choice) else { return .onlyInPane }
+        let began = locks()
         let key = "\(computer.uuidString)|\(choice.id)"
         // Another answer to it is on its way.
         guard !running.contains(key) else { return .unsure }
@@ -116,7 +121,7 @@ final class ChoiceAnswers {
         guard save(key, entry) else { return .onlyInPane }
         running.insert(key)
         defer { running.remove(key) }
-        let end = Self.end(of: await send(choice.id, entry.action, json, mayLeave))
+        let end = Self.end(of: await send(choice.id, entry.action, json) { [locks] in locks() == began && mayLeave() })
         switch end {
         case .sent, .answered: entry.state = .over
         case .waits, .unsure: return end

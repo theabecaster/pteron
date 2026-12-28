@@ -359,6 +359,24 @@ struct ChoiceAnswersTests {
         for _ in 0..<2 { #expect(await answers.answer(.decision("d0"), to: choice, on: studio, send: line.send) == .ended) }
     }
 
+    /// The app locked after the person's tap, and may be open again by the time the answer could leave. Its
+    /// sheet, or its notification, need not be there any more.
+    @Test func aLockEndsAnAnswerThatHasntLeft() async throws {
+        let file = file(), line = Line(file: file), answers = ChoiceAnswers(file: file), choice = try choice()
+        defer { try? FileManager.default.removeItem(at: file) }
+        var locks = 3
+        answers.locks = { locks }
+        let late: ChoiceAnswers.Send = { id, action, answer, mayLeave in
+            locks += 1
+            return await line.send(id, action, answer, mayLeave)
+        }
+        #expect(await answers.answer(.decision("d0"), to: choice, on: studio, send: late) == .unreached)
+        #expect(line.sent.isEmpty)
+        // The person sends it again.
+        #expect(await answers.answer(.decision("d0"), to: choice, on: studio, send: line.send) == .sent)
+        #expect(line.sent.count == 1)
+    }
+
     /// Another decision after one that never left is another try: Beacon takes one id for one answer.
     @Test func anotherAnswerIsAnotherTry() async throws {
         let file = file(), line = Line([fail("busy"), fail("busy")], file: file), choice = try choice()

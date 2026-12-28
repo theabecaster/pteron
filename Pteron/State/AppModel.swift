@@ -1284,9 +1284,11 @@ final class AppModel {
     /// Enter or Interrupt from an agent's row, for the report its swipe showed (`AgentRowGuard`). Only
     /// over the computer's live connection. Says why when nothing was typed.
     func act(_ kind: WatchAction.Kind, on key: AgentKey, showing report: AgentReport, server: ServerConnection) async {
-        let block = key.blockID, serial = server.connectionSerial
+        let block = key.blockID, serial = server.connectionSerial, locks = lock.locks
         let channel = LiveActionChannel(server) { [weak self, unowned server] in
-            AgentRowGuard.refusal(report, block: block, on: server, serial: serial, only: LaunchTab.autoOpen,
+            // A lock ends what hasn't left, as it does an answer (`ChoiceAnswers.locks`).
+            guard self?.lock.locks == locks else { return .unsent }
+            return AgentRowGuard.refusal(report, block: block, on: server, serial: serial, only: LaunchTab.autoOpen,
                               onScreen: self?.isOnScreen(block, server) ?? false)
         }
         let target = report.target(server: server.id, session: key.sessionID, block: block)

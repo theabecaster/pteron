@@ -93,7 +93,9 @@ A notification asks for its tab first, and showing a tab puts away every sheet. 
 the tab shows and nothing is on its way off the screen (`AgentChoices.open(_:ask:…)`).
 
 Closing the sheet doesn't take back an answer that is on its way; a notice then says how it ended. When the app
-locks, or the computer is removed, the sheet goes and an answer that hasn't left stays here.
+locks, or the computer is removed, the sheet goes and an answer that hasn't left stays here. That holds for every answer
+that was on its way when the app locked, also one whose sheet was closed before and after the app is open again:
+`ChoiceAnswers` compares `AppLock.locks` as the last thing before it sends.
 
 ## Once
 

@@ -48,7 +48,9 @@ import UIKit
         }
     }
 
-    private func away(_ lock: AppLock, _ world: World, _ seconds: Double) {
+    private func away(_ lock: AppLock, _ world: World, _ seconds: Double) { Self.away(lock, world, seconds) }
+
+    static func away(_ lock: AppLock, _ world: World, _ seconds: Double) {
         lock.resigned()
         lock.enteredBackground()
         world.now += .seconds(seconds)
@@ -125,6 +127,36 @@ import UIKit
         await world.settle()
         #expect(world.asked.count == before + 2)
         world.answer(.refused)
+    }
+
+    /// What the person started and that waits compares it: a lock counts once, from the moment it is due, and
+    /// opening it again takes nothing back.
+    @Test func eachLockCountsFromTheMomentItIsDue() async {
+        let world = World(), lock = AppLock(on: false, parts: world.parts)
+        away(lock, world, 3600)
+        #expect(lock.locks == 0, "off")
+        async let turned = lock.turn(on: true)
+        await world.settle()
+        world.answer(.passed)
+        #expect(await turned == .passed)
+        away(lock, world, 59)
+        #expect(lock.locks == 0 && lock.state == .open)
+        // The app may run on for a while in the background.
+        lock.resigned()
+        lock.enteredBackground()
+        world.now += .seconds(59)
+        #expect(lock.locks == 0)
+        world.now += .seconds(1)
+        #expect(lock.locks == 1)
+        lock.willEnterForeground()
+        #expect(lock.locks == 1 && lock.state == .locked)
+        lock.becameActive()
+        await world.panel(lock, .passed)
+        #expect(lock.locks == 1 && lock.state == .open)
+        async let off = lock.turn(on: false)
+        await world.settle()
+        world.answer(.passed)
+        #expect(await off == .passed && lock.locks == 1)
     }
 
     @Test func turningItOnOrOffNeedsTheCheck() async {

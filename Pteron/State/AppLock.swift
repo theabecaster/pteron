@@ -25,6 +25,7 @@ struct LockRules: Equatable {
     private var left: ContinuousClock.Instant?
     /// The check that starts by itself was made since the app came to the front.
     private var asked = false
+    private var lockCount = 0
 
     /// A launch with the setting on is locked.
     init(on: Bool) { state = on ? .locked : .off }
@@ -42,9 +43,21 @@ struct LockRules: Equatable {
     }
 
     mutating func willEnterForeground(at now: ContinuousClock.Instant) {
-        if state == .covered, let left, now - left >= Self.grace { state = .locked }
+        if isDue(at: now) {
+            state = .locked
+            lockCount += 1
+        }
         left = nil
     }
+
+    /// The app was away too long to open again without the check.
+    private func isDue(at now: ContinuousClock.Instant) -> Bool {
+        state == .covered && left.map { now - $0 >= Self.grace } ?? false
+    }
+
+    /// How often the app has locked since its launch. A lock counts from the moment it is due: the app may
+    /// still run in the background, and only its return makes it `locked`.
+    func locks(at now: ContinuousClock.Instant) -> Int { lockCount + (isDue(at: now) ? 1 : 0) }
 
     /// The app is active. True when the check starts by itself: once for each stay in front, so
     /// a person who cancelled it is not asked again until they tap Unlock.
@@ -63,7 +76,9 @@ struct LockRules: Equatable {
 
     /// The setting changed, after a check of its own.
     mutating func turned(on: Bool) {
+        let count = lockCount
         self = LockRules(on: on)
+        lockCount = count
         if on { state = .open }
     }
 }
@@ -183,6 +198,10 @@ final class AppLock {
     var hides: Bool { state == .covered || state == .locked }
 
     var method: LockMethod { parts.method() }
+
+    /// How often the app has locked (`LockRules.locks`). What the person started and that waited meanwhile
+    /// compares it as the last thing before it leaves.
+    var locks: Int { rules.locks(at: parts.now()) }
 
     /// Runs `work` now, or once the cover is gone.
     func whenOpen(_ kind: Waiting, _ work: @escaping @MainActor () -> Void) {
