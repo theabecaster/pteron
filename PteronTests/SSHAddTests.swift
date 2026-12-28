@@ -322,6 +322,20 @@ struct SSHAddTests {
         #expect(opened == ["Studio"] && pairing.isFinished)
     }
 
+    /// The same server is saved in another window while its card shows here.
+    @Test func theSameServerIsLookedForAgainWhenItIsAdded() throws {
+        var saved: ServerConfig?, added = 0
+        let pairing = PairingModel(servers: { [] }, probe: { _ in .reachable(nil) }, onExisting: { _ in }, onAdd: { _ in added += 1 },
+                                   same: { identity, _ in identity.instance == "one" ? saved : nil })
+        let url = try #require(URL(string: Self.place.url))
+        pairing.found(url, ServerIdentity(instance: "one"))
+        #expect(pairing.step == .found(url, ServerIdentity(instance: "one")))
+        let other = ServerConfig(name: "Studio", url: "https://studio-rex.tail1234.ts.net")
+        saved = other
+        pairing.add()
+        #expect(pairing.step == .already(other) && added == 0)
+    }
+
     /// Another window's setup ends, or a computer is removed: what this one has trusted stays until
     /// it ends too.
     @Test func aSetupInOneWindowSurvivesTheEndOfAnother() async throws {

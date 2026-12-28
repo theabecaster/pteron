@@ -645,6 +645,11 @@ final class PairingModel {
             onExisting(saved)
             return
         }
+        // Or saved another way: its card says so, as it would have when it was found.
+        if let saved = identity.flatMap({ same($0, url) }) {
+            step = .already(saved)
+            return
+        }
         step = .added(url, identity)
         let typed = name.trimmingCharacters(in: .whitespaces)
         onAdd(ServerConfig(name: typed.isEmpty ? ServerConfig.name(for: url) : typed, url: url.absoluteString))
