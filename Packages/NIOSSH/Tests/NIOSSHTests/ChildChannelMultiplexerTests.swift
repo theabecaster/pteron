@@ -182,13 +182,17 @@ final class ChildChannelMultiplexerTests: XCTestCase {
         }
     }
 
-    private func harness(_ initializer: SSHChildChannel.Initializer? = nil) -> TestHarness {
+    private func harness(
+        windowPacketMultiple: Int = Constants.channelWindowSizePacketMultiple,
+        _ initializer: SSHChildChannel.Initializer? = nil
+    ) -> TestHarness {
         let delegate = DummyDelegate()
         let multiplexer = SSHChannelMultiplexer(
             delegate: delegate,
             allocator: delegate.allocator,
             childChannelInitializer: initializer,
-            maximumPacketSize: UInt32(Constants.defaultMaximumChannelPacketSize)
+            maximumPacketSize: UInt32(Constants.defaultMaximumChannelPacketSize),
+            windowPacketMultiple: windowPacketMultiple
         )
         return TestHarness(delegate: delegate, multiplexer: multiplexer)
     }
@@ -1382,6 +1386,34 @@ final class ChildChannelMultiplexerTests: XCTestCase {
         // The channel should have been closed.
         XCTAssertFalse(channel.isActive)
         self.assertChannelClose(harness.flushedMessages.last, recipientChannel: 1)
+    }
+
+    func testTheConfiguredWindowIsAdvertised() throws {
+        for multiple in [1, 8] {
+            let harness = self.harness(windowPacketMultiple: multiple)
+            defer {
+                harness.finish()
+            }
+
+            harness.multiplexer.createChildChannel(channelType: .session, nil)
+            guard case .some(.channelOpen(let message)) = harness.flushedMessages.first else {
+                XCTFail("No channel open")
+                return
+            }
+            XCTAssertEqual(
+                message.initialWindowSize,
+                UInt32(Constants.defaultMaximumChannelPacketSize * multiple)
+            )
+        }
+    }
+
+    func testAClientsConfiguredWindowReachesItsChannels() throws {
+        var configuration = SSHClientConfiguration(
+            userAuthDelegate: SimplePasswordDelegate(username: "", password: ""),
+            serverAuthDelegate: AcceptAllHostKeysDelegate()
+        )
+        configuration.windowPacketMultiple = 8
+        XCTAssertEqual(SSHConnectionRole.client(configuration).windowPacketMultiple, 8)
     }
 
     func testWeDealWithFlowControlProperly() throws {

@@ -72,16 +72,81 @@ index dec0701..c654016 100644
      /// and against which inbound encrypted packets are bounded.
      ///
 diff --git a/Sources/NIOSSH/SSHClientConfiguration.swift b/Sources/NIOSSH/SSHClientConfiguration.swift
-index b45b328..9c06ecd 100644
+index b45b328..7ddb35e 100644
 --- a/Sources/NIOSSH/SSHClientConfiguration.swift
 +++ b/Sources/NIOSSH/SSHClientConfiguration.swift
-@@ -51,6 +51,9 @@ public struct SSHClientConfiguration {
+@@ -51,6 +51,15 @@ public struct SSHClientConfiguration {
          }
      }
  
 +    /// The receive window of a channel, in packets of `maximumPacketSize`.
-+    public var windowPacketMultiple: Int = Constants.channelWindowSizePacketMultiple
++    ///
++    /// - Precondition: Must be at least 1: a peer can send nothing into an empty window.
++    public var windowPacketMultiple: Int = Constants.channelWindowSizePacketMultiple {
++        didSet {
++            precondition(self.windowPacketMultiple >= 1, "windowPacketMultiple must be at least 1")
++        }
++    }
 +
      public init(
          userAuthDelegate: NIOSSHClientUserAuthenticationDelegate,
          serverAuthDelegate: NIOSSHClientServerAuthenticationDelegate,
+diff --git a/Tests/NIOSSHTests/ChildChannelMultiplexerTests.swift b/Tests/NIOSSHTests/ChildChannelMultiplexerTests.swift
+index ef9b13f..15abed7 100644
+--- a/Tests/NIOSSHTests/ChildChannelMultiplexerTests.swift
++++ b/Tests/NIOSSHTests/ChildChannelMultiplexerTests.swift
+@@ -182,13 +182,17 @@ final class ChildChannelMultiplexerTests: XCTestCase {
+         }
+     }
+ 
+-    private func harness(_ initializer: SSHChildChannel.Initializer? = nil) -> TestHarness {
++    private func harness(
++        windowPacketMultiple: Int = Constants.channelWindowSizePacketMultiple,
++        _ initializer: SSHChildChannel.Initializer? = nil
++    ) -> TestHarness {
+         let delegate = DummyDelegate()
+         let multiplexer = SSHChannelMultiplexer(
+             delegate: delegate,
+             allocator: delegate.allocator,
+             childChannelInitializer: initializer,
+-            maximumPacketSize: UInt32(Constants.defaultMaximumChannelPacketSize)
++            maximumPacketSize: UInt32(Constants.defaultMaximumChannelPacketSize),
++            windowPacketMultiple: windowPacketMultiple
+         )
+         return TestHarness(delegate: delegate, multiplexer: multiplexer)
+     }
+@@ -1384,6 +1388,34 @@ final class ChildChannelMultiplexerTests: XCTestCase {
+         self.assertChannelClose(harness.flushedMessages.last, recipientChannel: 1)
+     }
+ 
++    func testTheConfiguredWindowIsAdvertised() throws {
++        for multiple in [1, 8] {
++            let harness = self.harness(windowPacketMultiple: multiple)
++            defer {
++                harness.finish()
++            }
++
++            harness.multiplexer.createChildChannel(channelType: .session, nil)
++            guard case .some(.channelOpen(let message)) = harness.flushedMessages.first else {
++                XCTFail("No channel open")
++                return
++            }
++            XCTAssertEqual(
++                message.initialWindowSize,
++                UInt32(Constants.defaultMaximumChannelPacketSize * multiple)
++            )
++        }
++    }
++
++    func testAClientsConfiguredWindowReachesItsChannels() throws {
++        var configuration = SSHClientConfiguration(
++            userAuthDelegate: SimplePasswordDelegate(username: "", password: ""),
++            serverAuthDelegate: AcceptAllHostKeysDelegate()
++        )
++        configuration.windowPacketMultiple = 8
++        XCTAssertEqual(SSHConnectionRole.client(configuration).windowPacketMultiple, 8)
++    }
++
+     func testWeDealWithFlowControlProperly() throws {
+         let harness = self.harnessForbiddingInboundChannels()
+         defer {

@@ -52,7 +52,13 @@ public struct SSHClientConfiguration {
     }
 
     /// The receive window of a channel, in packets of `maximumPacketSize`.
-    public var windowPacketMultiple: Int = Constants.channelWindowSizePacketMultiple
+    ///
+    /// - Precondition: Must be at least 1: a peer can send nothing into an empty window.
+    public var windowPacketMultiple: Int = Constants.channelWindowSizePacketMultiple {
+        didSet {
+            precondition(self.windowPacketMultiple >= 1, "windowPacketMultiple must be at least 1")
+        }
+    }
 
     public init(
         userAuthDelegate: NIOSSHClientUserAuthenticationDelegate,
