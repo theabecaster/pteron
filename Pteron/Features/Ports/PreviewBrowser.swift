@@ -1001,15 +1001,21 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
         }
     }
 
-    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
-        if action.shouldPerformDownload { return .download }
-        return PreviewAddress.loads(action.request.url) ? .allow : .cancel
+    // These three answer through WebKit's handler and are not `async`: a page waits for each answer,
+    // and an `async` one first waits for a thread of the pool that all tasks share. While that pool
+    // stood still, a page that had arrived ran into WebKit's 60 s and showed as too slow.
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
+        if action.shouldPerformDownload { return decisionHandler(.download) }
+        decisionHandler(PreviewAddress.loads(action.request.url) ? .allow : .cancel)
     }
 
-    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                 decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void) {
         let disposition = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")
-        guard response.isForMainFrame else { return .allow }
-        return PreviewAddress.isDownload(canShow: response.canShowMIMEType, disposition: disposition) ? .download : .allow
+        guard response.isForMainFrame else { return decisionHandler(.allow) }
+        decisionHandler(PreviewAddress.isDownload(canShow: response.canShowMIMEType, disposition: disposition) ? .download : .allow)
     }
 
     /// A link for a new window or tab opens here: there is one view.
@@ -1091,13 +1097,14 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
         download.delegate = self
     }
 
-    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String) async -> URL? {
+    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String,
+                  completionHandler: @escaping @MainActor @Sendable (URL?) -> Void) {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("preview-\(UUID().uuidString)", isDirectory: true)
-        guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else { return nil }
+        guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else { return completionHandler(nil) }
         let name = (suggestedFilename as NSString).lastPathComponent
         let file = folder.appendingPathComponent(name.isEmpty ? "download" : name)
         downloads[ObjectIdentifier(download)] = file
-        return file
+        completionHandler(file)
     }
 
     /// The file goes to the share sheet, and leaves the phone's temporary folder with it.

@@ -557,9 +557,13 @@ final class PreviewBrowserTests: XCTestCase {
         b.takePicture = { _, _, done in hand = done }
         let picture = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 40)).image { _ in }
         func settled(from change: Int) async -> Bool {
-            for _ in 0..<400 {
+            // On the main queue's timer: `Task.sleep` comes back through the pool of threads all
+            // tasks share, which has stood still for a minute on a crowded Mac.
+            for _ in 0..<1200 {
                 if b.pageChanges > change, b.offersMarkup, !web.isLoading { return true }
-                try? await Task.sleep(for: .milliseconds(50))
+                await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { done.resume() }
+                }
             }
             return false
         }
