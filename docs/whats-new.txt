@@ -29,3 +29,4 @@
 - Light and Dark Mode: Pteron's theme changes with the system right away, and no longer stays on the wrong one.
 - Pages in Pteron's browser no longer say they took too long while the phone is busy.
 - Connect to a Mac or Linux computer with SSH, without Tailscale.
+- Answer Agents: read what Codex or Claude Code asks and allow it, deny it or choose an answer, from its notification or the pane's menu. Qwen Code's commands can be answered from their notification. Needs Pteron Beacon 0.13.0.
