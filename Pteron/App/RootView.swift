@@ -180,6 +180,10 @@ struct RootView: View {
                 #if DEBUG
                 // What a launch argument opens, the first window shows.
                 guard !appWindow.later else { return }
+                // `-simulateSSH <page>` (testing): open Connect with SSH at launch.
+                if UserDefaults.standard.string(forKey: "simulateSSH") != nil {
+                    appWindow.connectSSH(.init(address: "studio.local", user: "alex"))
+                }
                 // `-simulateScan <payload>` (testing): open the scanner at launch.
                 if UserDefaults.standard.string(forKey: "simulateScan") != nil, SettingsPage.debugLaunch == nil {
                     appWindow.showPairing = true

@@ -10,7 +10,7 @@ enum TailscaleApp {
 
     /// A server address on a tailnet (`*.ts.net`).
     static func isTailnetAddress(_ address: String) -> Bool {
-        guard let host = ServerConfig.url(from: address)?.host()?.lowercased() else { return false }
+        guard let host = ServerConfig(name: "", url: address).address?.host()?.lowercased() else { return false }
         return host.hasSuffix(".ts.net")
     }
 

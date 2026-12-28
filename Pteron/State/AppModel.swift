@@ -566,15 +566,18 @@ final class AppModel {
     /// The sample computer's world, one for as long as the sample is in the app
     /// (`SampleComputer`); nil otherwise.
     @ObservationIgnored private(set) var sampleRex: SampleRex?
+    /// This phone's key and what it knows of computers it reaches over SSH.
+    @ObservationIgnored let ssh: SSHAccess
 
     /// `connect: false` builds no servers (unit tests and the test host). With `connect`, the
     /// servers are built here and none is started: `sceneVisible()` starts them. `glance`: the
     /// snapshot's writer; without one, a writer that is on only in the app's own launches.
     /// `log`: the connection log (`ConnectionDiagnostics`); nil records nothing. `files`: what a
-    /// launch of the person's own keeps on disk. `lock`, `fonts`: a test's own.
+    /// launch of the person's own keeps on disk. `lock`, `fonts`, `ssh`: a test's own.
     init(prefs: Prefs, connect: Bool = true, glance: GlanceWriter? = nil, log: ConnectionLog? = nil, files: LaunchFiles = LaunchFiles(),
-         lock: AppLock? = nil, fonts: TerminalFonts? = nil) {
+         lock: AppLock? = nil, fonts: TerminalFonts? = nil, ssh: SSHAccess? = nil) {
         self.prefs = prefs
+        self.ssh = ssh ?? SSHAccess()
         self.fonts = fonts ?? TerminalFonts(prefs: prefs)
         // First of all that shows something: a launch with the setting on starts locked.
         #if DEBUG
@@ -734,13 +737,15 @@ final class AppModel {
             // Its panes off screen go now; one on screen goes as it leaves it (`TerminalHostPool.keep`).
             pool.evictParked { $0.server == id }
             stop(s, after: [forward.serverRemoved(s), treeBlocks.serverRemoved(s)].compactMap { $0 })
+            if s.config.ssh != nil { forgetUnsavedSSH() }
         }
         servers = configs.map { cfg in
             if let s = old[cfg.id], s.config == cfg { return s }
             old[cfg.id]?.stop()
             if SampleComputer.isSample(cfg.id) { return makeSample() }
             let s = ServerConnection(config: cfg, prefs: prefs, notifier: notifier, push: push, network: network,
-                                     deviceID: push.deviceID, log: connectionLog, governor: reconnect)
+                                     deviceID: push.deviceID, log: connectionLog, governor: reconnect,
+                                     control: makeControl(cfg, client: ServerConnection.client(deviceID: push.deviceID), governor: reconnect))
             helperSetup.attach(s)
             s.forward = forward
             s.treeBlocks = treeBlocks
@@ -996,7 +1001,7 @@ final class AppModel {
     /// The setup guide, if it is up, goes: the new computer's tab is what comes next.
     @discardableResult
     func addServer(_ config: ServerConfig) -> Bool {
-        if let url = ServerConfig.url(from: config.url), PairingCode.existing(url, in: prefs.servers) != nil { return false }
+        if let url = config.address, PairingCode.existing(url, in: prefs.servers) != nil { return false }
         prefs.servers.append(config)
         rebuildServers()
         for w in windows { w.closeGuide() }
@@ -1009,7 +1014,7 @@ final class AppModel {
     /// so the server drops it on close and the helper doesn't take it for this iPhone being open.
     func check(_ url: URL) async -> PairingCheck {
         #if DEBUG
-        if let kind = Self.simulatedProblem { return .problem(ConnectionProblem(kind: kind, detail: "simulated")) }
+        if let kind = Self.simulatedProblem { return .problem(.simulated(kind)) }
         if let fake = Self.simulatedIdentity { return .reachable(fake) }
         #endif
         if let failure = await ServerProbe.check(address: url.absoluteString) {
@@ -1389,8 +1394,9 @@ final class AppModel {
         }
         // A computer that has stopped answering, or a tunnel that looks down: no socket is
         // opened for the action, and it is answered as one that couldn't reach the computer.
-        if server.control.dormant || reconnect.breakerOpen { return UnreachableActionChannel() }
-        return OneShotActionChannel(address: server.config.url, client: previewClient) { [weak self, weak server] in
+        // The breaker is about the tailnet alone.
+        if server.control.dormant || reconnect.breakerOpen && server.control.sharesTailnet { return UnreachableActionChannel() }
+        return OneShotActionChannel(control: makeControl(server.config, client: previewClient)) { [weak self, weak server] in
             // A server that was replaced meanwhile counts anew.
             guard let server, self?.server(server.id) === server else { return nil }
             return server.control.inputActivity
@@ -1398,7 +1404,7 @@ final class AppModel {
     }
 
     /// A short connection's client: labelled without the device id.
-    private var previewClient: ClientInfo {
+    var previewClient: ClientInfo {
         ClientInfo(
             name: Brand.appName,
             version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",

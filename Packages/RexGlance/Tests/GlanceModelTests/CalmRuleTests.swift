@@ -269,8 +269,20 @@ import Testing
         let channels = model.components(separatedBy: "OneShotActionChannel(").dropFirst()
         #expect(!channels.isEmpty)
         for rest in channels { #expect(rest.prefix(200).contains("client: previewClient)"), "a short connection without previewClient") }
-        let client = try #require(model.range(of: "private var previewClient: ClientInfo {"))
+        let client = try #require(model.range(of: "var previewClient: ClientInfo {"))
         #expect(model[client.upperBound...].prefix(400).contains("PushIdentity.previewLabel("))
+        // Over SSH too it is a connection of its own that starts nothing: what makes it takes the
+        // label it is given, starts no server of the app's and no Rex there, and offers the key no
+        // more often than the app by itself may.
+        let ssh = try #require(try Self.sources(["Pteron/State/AppModel+SSH.swift"]).first).text
+        let from = try #require(ssh.range(of: "func makeControl(")), to = try #require(ssh.range(of: "func forgetUnsavedSSH("))
+        let made = ssh[from.lowerBound..<to.lowerBound]
+        #expect(made.components(separatedBy: "RexControl(address: config.url, client: client").count == 3)
+        #expect(made.components(separatedBy: "RexControl(").count == 3 && made.components(separatedBy: "SSHTransport(").count == 2)
+        for word in ["startRex", "personAsks", "SSHSession", "readOrMake", "password", "startNow", "sceneVisible", "clientLabel", "deviceID"] {
+            #expect(!made.contains(word), "a connection over SSH uses \(word)")
+            #expect(!text.contains(word), "GlanceActions uses \(word)")
+        }
         // The root view of a launch made in the background starts no server either.
         let app = try #require(try Self.sources(["Pteron/App/PteronApp.swift"]).first).text
         #expect(app.contains("if ScenePhases.appearedCounts(inBackground: UIApplication.shared.applicationState == .background) {\n                        model.sceneVisible()"))

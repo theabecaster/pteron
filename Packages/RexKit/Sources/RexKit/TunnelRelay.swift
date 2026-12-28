@@ -203,33 +203,40 @@ public final class TunnelRelay: @unchecked Sendable {
     }
 }
 
-/// The URLSession that carries one browser's tunnel connections: its own, so its connections
-/// and delegate queue are off the main actor and go away with the browser (`invalidate`).
-public final class TunnelSession: @unchecked Sendable {
+/// Makes the tunnel sockets of one browser: over URLSession, or over a computer's SSH connection.
+public protocol TunnelDialer: Sendable {
+    /// A new data socket (`BytesStream.subprotocol`), opening, before its handshake.
+    func dial() -> any TunnelSocket
+    /// Drops every socket with no close frame. More may be dialled after it.
+    func abortAll()
+    /// Drops every socket and frees what they ran on. Nothing is dialled after it.
+    func invalidate()
+}
+
+/// What carries one browser's tunnel connections, off the main actor. It goes away with the
+/// browser (`invalidate`).
+public final class TunnelSession: Sendable {
     /// One per open slot: the browser's connections run at most this many at once.
     public static let slots = 16
 
-    private let session: URLSession
-    private let base: URL
+    private let dialer: any TunnelDialer
     private let gate: @MainActor @Sendable () -> Bool
     private let handshakeDeadline: @MainActor @Sendable () -> Double
 
-    /// `base` is the server's `wss://` origin (`RexControl.webSocketBase`). `gate`: the host's gate,
-    /// asked before every connection (`RexControl.makeTunnelSession` gives the host's own).
-    /// `handshakeDeadline`: how long a connection may wait for its WELCOME, in seconds.
-    init(base: URL, handshakeDeadline: @escaping @MainActor @Sendable () -> Double = { ReconnectPolicy.standard.connectDeadline },
-         gate: @escaping @MainActor @Sendable () -> Bool) {
-        self.base = base
+    /// `gate`: the host's gate, asked before every connection (`RexControl.makeTunnelSession` gives
+    /// the host's own). `handshakeDeadline`: how long a connection may wait for its WELCOME, in
+    /// seconds.
+    public init(dialer: any TunnelDialer, handshakeDeadline: @escaping @MainActor @Sendable () -> Double,
+                gate: @escaping @MainActor @Sendable () -> Bool) {
+        self.dialer = dialer
         self.gate = gate
         self.handshakeDeadline = handshakeDeadline
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.waitsForConnectivity = false
-        cfg.timeoutIntervalForRequest = 20
-        cfg.httpMaximumConnectionsPerHost = Self.slots
-        let queue = OperationQueue()
-        queue.name = "tunnel"
-        queue.maxConcurrentOperationCount = 1
-        session = URLSession(configuration: cfg, delegate: nil, delegateQueue: queue)
+    }
+
+    /// `base` is the server's `wss://` origin (`RexControl.webSocketBase`).
+    convenience init(base: URL, handshakeDeadline: @escaping @MainActor @Sendable () -> Double = { ReconnectPolicy.standard.connectDeadline },
+                     gate: @escaping @MainActor @Sendable () -> Bool) {
+        self.init(dialer: URLSessionTunnelDialer(base: base), handshakeDeadline: handshakeDeadline, gate: gate)
     }
 
     /// A data connection that has had its handshake: HELLO with the ticket, then the WELCOME.
@@ -238,10 +245,7 @@ public final class TunnelSession: @unchecked Sendable {
         // The host's one gate, here so that no caller can go around it: nothing is dialed
         // without the control connection's welcome, in the background, or before its verdict.
         guard await gate() else { throw RexError.unsent("not connected") }
-        let task = session.webSocketTask(with: base.appendingPathComponent("api/data"), protocols: [BytesStream.subprotocol])
-        task.maximumMessageSize = 1 << 20
-        task.resume()
-        let socket = URLSessionTunnelSocket(task)
+        let socket = dialer.dial()
         // No WELCOME by the deadline: the connection is dropped, which ends the wait below. A
         // browser's request that comes later dials again, through the gate.
         let limit = await handshakeDeadline()
@@ -261,16 +265,46 @@ public final class TunnelSession: @unchecked Sendable {
         return socket
     }
 
-    /// Cancels every connection and frees the session.
-    public func invalidate() { session.invalidateAndCancel() }
+    /// Cancels every connection and frees what they ran on.
+    public func invalidate() { dialer.invalidate() }
 
     /// Drops every connection with no close frame and keeps the session: the host stopped
     /// answering. A browser's request that comes later dials again, through the gate.
-    public func abortAll() {
+    public func abortAll() { dialer.abortAll() }
+}
+
+/// A browser's own URLSession, so its connections and delegate queue are off the main actor and
+/// go away with the browser.
+private struct URLSessionTunnelDialer: TunnelDialer {
+    private let session: URLSession
+    private let base: URL
+
+    init(base: URL) {
+        self.base = base
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.waitsForConnectivity = false
+        cfg.timeoutIntervalForRequest = 20
+        cfg.httpMaximumConnectionsPerHost = TunnelSession.slots
+        let queue = OperationQueue()
+        queue.name = "tunnel"
+        queue.maxConcurrentOperationCount = 1
+        session = URLSession(configuration: cfg, delegate: nil, delegateQueue: queue)
+    }
+
+    func dial() -> any TunnelSocket {
+        let task = session.webSocketTask(with: base.appendingPathComponent("api/data"), protocols: [BytesStream.subprotocol])
+        task.maximumMessageSize = 1 << 20
+        task.resume()
+        return URLSessionTunnelSocket(task)
+    }
+
+    func abortAll() {
         session.getAllTasks { tasks in
             for t in tasks { t.cancel() }
         }
     }
+
+    func invalidate() { session.invalidateAndCancel() }
 }
 
 final class URLSessionTunnelSocket: TunnelSocket, @unchecked Sendable {

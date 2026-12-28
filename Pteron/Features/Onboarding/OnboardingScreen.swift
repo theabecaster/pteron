@@ -52,6 +52,7 @@ struct OnboardingScreen: View {
                 appWindow?.showPairing = true
             },
             enterAddress: { [weak appWindow] in appWindow?.openSettings(at: .addServer) },
+            connectSSH: { [weak appWindow] in appWindow?.connectSSH(.init()) },
             getTailscale: { [weak appWindow] closed in TailscaleApp.showInAppStore(over: appWindow?.uiWindow, onClose: closed) },
             close: { [weak appWindow] in appWindow?.closeGuide() },
             explore: { [weak appWindow] in appWindow?.app.exploreSample() },

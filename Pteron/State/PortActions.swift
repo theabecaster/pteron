@@ -229,6 +229,8 @@ final class PortActions {
     }
 
     private func sharePossible(_ server: ServerConnection) -> Bool {
+        // The page opens at the computer's Tailscale address, and this one is reached another way.
+        guard server.config.ssh == nil else { return false }
         if let given = parts.sharePossible { return given(server) }
         return model?.push.sharePossible(server.id) ?? false
     }

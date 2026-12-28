@@ -129,12 +129,15 @@ check_archive() {
 }
 
 check_linked() {
-  local bin=$1 arch tmp
-  for arch in $(xcrun lipo -archs $bin); do
+  local bin=$1 archs arch tmp
+  archs=$(xcrun lipo -archs $bin) || { note "error: could not read $bin"; exit 1 }
+  for arch in ${=archs}; do
     tmp=$(mktemp -d)
     xcrun dyld_info -arch $arch -imports $bin > $tmp/imports
     awk '/\(from libSystem\)/ { print $2 }' $tmp/imports | LC_ALL=C sort -u > $tmp/need
-    [[ -s $tmp/need ]] || { note "error: could not read imports of $bin ($arch)"; exit 1 }
+    # Apple's libswiftCompatibilitySpan.dylib, which Swift puts beside an app for iOS 18, takes all
+    # it needs from the Swift runtime. No import from any library at all means they weren't read.
+    grep -q '(from ' $tmp/imports || { note "error: could not read imports of $bin ($arch)"; exit 1 }
     check "${bin#$ROOT/} ($arch)" $(sdk_of $bin $arch) linked $tmp/need
     rm -rf $tmp
   done

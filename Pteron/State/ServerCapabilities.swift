@@ -44,7 +44,7 @@ final class ServerCapabilities {
 
     /// The probes that came back without an answer on this connection: how often, and when last.
     @ObservationIgnored private var asks: [ProbeKey: (count: Int, last: Date)] = [:]
-    @ObservationIgnored private var instance: String?
+    @ObservationIgnored private(set) var instance: String?
     /// Which server a creator list belongs to. The list is 70 to 180 KB, so it is read once per
     /// server process and API revision, not on every sync. A server that names no process
     /// (`instance_id`) may be another one after any reconnect, so there the connection counts too.

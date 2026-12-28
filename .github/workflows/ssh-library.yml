@@ -1,0 +1,55 @@
+name: SSH library
+
+# Looks once a week for what upstream has that the app doesn't: releases and security advisories of
+# the SSH library the app holds a copy of and of the packages under it, and our patches when they
+# are merged there (scripts/check-nio-ssh.sh --news, Packages/NIOSSH/PATCHES.md). What it finds goes
+# into one issue, and so does a look that failed. The run is green either way: a red one mails the
+# owner.
+# GitHub runs a schedule from the default branch alone, so it looks at what main holds.
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: pteron-ssh-library
+
+jobs:
+  news:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TITLE: The SSH library has news upstream
+    steps:
+      - uses: actions/checkout@v4
+      - name: Look
+        run: |
+          for try in 1 2 3; do
+            scripts/check-nio-ssh.sh --news > news.md && break
+            if [ "$try" = 3 ]; then
+              echo "- The weekly look failed, so there may be news that isn't listed: [the run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)." > news.md
+              echo "::warning::check-nio-ssh.sh --news failed three times"
+              break
+            fi
+            sleep 60
+          done
+          tee -a "$GITHUB_STEP_SUMMARY" < news.md
+      # One open issue, changed only when the news changed, so that nobody is told twice.
+      - name: Tell
+        run: |
+          [ -s news.md ] || exit 0
+          # A failure to tell is no reason for a red run either; the next week tells it.
+          trap 'echo "::warning::the issue could not be written"; exit 0' ERR
+          number=$(gh issue list --state open --limit 200 --json number,title --jq '[.[] | select(.title == env.TITLE)][0].number // empty')
+          if [ -z "$number" ]; then
+            gh issue create --title "$TITLE" --body-file news.md
+          elif [ "$(gh issue view "$number" --json body --jq .body | tr -d '\r')" != "$(cat news.md)" ]; then
+            gh issue edit "$number" --body-file news.md
+            gh issue comment "$number" --body "The list changed."
+          fi

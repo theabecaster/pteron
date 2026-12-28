@@ -133,7 +133,7 @@ extension StreamSocket {
 
 /// One data WebSocket.
 @MainActor
-protocol StreamSocket: AnyObject {
+public protocol StreamSocket: AnyObject {
     func send(_ data: Data) async throws
     /// The next binary message, or nil for a text message (the server sends none). Throws when
     /// the socket closes or fails.

@@ -634,16 +634,15 @@ final class OneShotActionChannel: ActionChannel {
     /// The same, before the job's first look. Nil: it never looked.
     private var typedBefore: Int?
 
-    init(address: String, client: ClientInfo, activity: @escaping @MainActor () -> InputActivity?) {
-        control = RexControl(address: address, client: client)
+    /// `control`: a connection made for this job, which isn't connected yet.
+    init(control: RexControl, activity: @escaping @MainActor () -> InputActivity?) {
+        self.control = control
         self.activity = activity
     }
 
-    /// The same job over a connection made elsewhere: the sample computer's
-    /// (`RexControl(sample:)`), which never touches the network.
-    init(control: RexControl) {
-        self.control = control
-        activity = { control.inputActivity }
+    /// The same for the sample computer's (`RexControl(sample:)`), which never touches the network.
+    convenience init(control: RexControl) {
+        self.init(control: control) { control.inputActivity }
     }
 
     /// Connects at the first call. False when it couldn't.

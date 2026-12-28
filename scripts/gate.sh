@@ -34,10 +34,10 @@ xcodegen generate -q || FAILED+=(xcodegen)
 # The package tests, one package after the other, at normal priority: under background priority
 # their sleeps stretch 5-6 times and a wall-time test (EarlySocketStreamTests) can pass when it
 # should fail. A caller that ran this script under `taskpolicy -b` is undone here as far as
-# macOS allows; run it at normal priority. Either package failing fails the gate and names the
+# macOS allows; run it at normal priority. Any package failing fails the gate and names the
 # package.
 taskpolicy -B -p $$ 2>/dev/null
-for pkg in RexKit RexGlance; do
+for pkg in RexKit RexGlance RexSSH; do
   swift test --package-path "Packages/$pkg" > "build/gate-$pkg.log" 2>&1
   rc=$?; echo "$pkg tests: exit $rc"
   if (( rc != 0 )); then
@@ -61,7 +61,7 @@ grep -E "Executed [0-9]+ tests|Test run with|\*\* TEST|error:" build/gate-test.l
 grep -E "✘|failed|recorded an issue|Expectation failed|error:" build/gate-test.log | grep -v "0 failures" | head -20
 
 # ONLY_ACTIVE_ARCH: the framework's simulator slice is arm64 only.
-xcodebuild -project Pteron.xcodeproj -scheme Pteron -configuration Release -destination id=$SIM \
+xcodebuild -project Pteron.xcodeproj -scheme Pteron -configuration Release -xcconfig scripts/release.xcconfig -destination id=$SIM \
   -derivedDataPath build/dd-gate-rel ONLY_ACTIVE_ARCH=YES build > build/gate-rel.log 2>&1
 rc=$?; echo "release build: exit $rc"; (( rc == 0 )) || FAILED+=(release)
 grep -E "error:" build/gate-rel.log | sort -u | head -10
@@ -73,7 +73,7 @@ scripts/check-brand.sh || FAILED+=(brand)
 
 # The failure lines are printed above; the logs go somewhere safe before build/ goes.
 if (( $#FAILED )); then
-  KEEP=$(mktemp -d "${TMPDIR:-/tmp}/pteron-gate.XXXXXX") && cp build/gate-test.log build/gate-rel.log build/gate-RexKit.log build/gate-RexGlance.log $KEEP/ 2>/dev/null
+  KEEP=$(mktemp -d "${TMPDIR:-/tmp}/pteron-gate.XXXXXX") && cp build/gate-test.log build/gate-rel.log build/gate-RexKit.log build/gate-RexGlance.log build/gate-RexSSH.log $KEEP/ 2>/dev/null
 fi
 cleanup
 if (( $#FAILED )); then

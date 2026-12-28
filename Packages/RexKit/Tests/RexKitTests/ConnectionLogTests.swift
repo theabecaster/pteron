@@ -73,6 +73,7 @@ final class ConnectionLogTests: XCTestCase {
             (ConnectionFailure(domain: NSPOSIXErrorDomain, code: Int(ENETDOWN), message: "x"), .noInternet, ENETDOWN),
             (ConnectionFailure(domain: "kCFErrorDomainCFNetwork", code: 310, message: "x", streamCode: -9807), .tls, 310),
             (ConnectionFailure(domain: "SomethingElse", code: 42, message: "x"), .other, 42),
+            (ConnectionFailure(domain: ConnectionFailure.sshDomain, code: 3, message: "x"), .ssh, 3),
         ]
         for (f, cause, code) in cases {
             let e = ConnectionEvent.closed(f)
@@ -507,6 +508,8 @@ final class ConnectionLogTests: XCTestCase {
                 NSLocalizedDescriptionKey: "no such host \(host)",
                 NSURLErrorFailingURLStringErrorKey: "https://\(host)/api/control",
             ])),
+            ConnectionFailure(domain: ConnectionFailure.sshDomain, code: ConnectionFailure.SSHReason.hostKeyChanged.rawValue,
+                              message: "\(host) (192.0.2.7) shows another key"),
             ConnectionFailure(RexError.local("superseded while opening wss://\(host)")),
         ]
         for key in keys {
@@ -526,6 +529,7 @@ final class ConnectionLogTests: XCTestCase {
         XCTAssertGreaterThan(bytes.count, 40 * ConnectionEvent.size, "the events are in the file")
         XCTAssertTrue(text.contains("Computer 4"))
         XCTAssertTrue(text.contains("closed dns code=-1003"))
+        XCTAssertTrue(text.contains("closed ssh code=2"))
         for stored in [bytes, try Data(contentsOf: file)] {
             for secret in secrets {
                 for encoding in [String.Encoding.utf8, .utf16LittleEndian, .utf16BigEndian] {

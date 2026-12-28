@@ -1,4 +1,5 @@
 import GlanceModel
+import RexSSH
 import SwiftUI
 import UIKit
 
@@ -25,6 +26,18 @@ struct ServerConfig: Codable, Identifiable, Hashable {
     var id: UUID = UUID()
     var name: String
     var url: String
+
+    /// The account a computer is reached at over SSH; nil for one with an https address. An app
+    /// version that knows no SSH reads such an address as one that won't work.
+    var ssh: SSHPlace? { SSHAddress.isSSH(url) ? SSHAddress(url)?.place : nil }
+
+    /// The address as saved, for comparing.
+    var address: URL? { ssh == nil ? Self.url(from: url) : URL(string: url) }
+
+    /// What stands for an address under the computer's name: its host, or `user@host` over SSH.
+    static func place(_ url: String) -> String {
+        ServerConfig(name: "", url: url).ssh?.shown ?? URL(string: url)?.host() ?? url
+    }
 
     /// A server address as the user typed it, as a URL: https unless they wrote http://. Nil when
     /// there is no host.

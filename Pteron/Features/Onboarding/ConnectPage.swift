@@ -186,6 +186,7 @@ struct ConnectPage: View {
         VStack(spacing: 4) {
             // Not Now is in the bar, with Back.
             GuideLink(title: "Enter Address", theme: theme) { flow.enterAddress() }
+            GuideLink(title: "Connect with SSH", theme: theme) { flow.connectSSH() }
             // Not for the sample's own Set Up Your Computer: it is already there.
             if !model.hasSample {
                 ExploreSampleLink(theme: theme) { flow.exploreSample() }

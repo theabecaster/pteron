@@ -82,6 +82,53 @@ struct ConnectionProblemTests {
         #expect(p.detail == "Weird 7")
     }
 
+    /// What SSH itself says keeps its own words, on the tailnet and off it.
+    @Test func sshsReasonsHaveTheirOwnKinds() {
+        func ssh(_ r: ConnectionFailure.SSHReason) -> ConnectionFailure {
+            ConnectionFailure(domain: ConnectionFailure.sshDomain, code: r.rawValue, message: "x")
+        }
+        let kinds: [(ConnectionFailure.SSHReason, ConnectionProblem.Kind)] = [
+            (.hostKeyUnknown, .identityUnknown), (.hostKeyChanged, .identityChanged), (.signInRefused, .signInRefused),
+            (.signInCut, .signInCut), (.noCommonAlgorithm, .sshTooOld), (.socketRefused, .rexNotRunning), (.protocolBroken, .unknown),
+            (.rexClosed, .rexClosed), (.rexStopped, .rexStopped), (.forwardingRefused, .forwardingRefused),
+        ]
+        #expect(kinds.count == ConnectionFailure.SSHReason.allCases.count)
+        for (reason, expected) in kinds {
+            for net in [onTailnet, offTailnet] { #expect(kind(ssh(reason), net) == expected) }
+            // What stops the retries is shown at the first failure: there may be no second one.
+            let final = ReconnectPolicy.standard.kind(of: ssh(reason)) == .final
+            #expect(expected.isDecisive == final, "\(reason)")
+        }
+        #expect(OfflineCopy.of(.signInRefused, server: "studio", address: "").title == "Studio didn't accept the sign-in")
+        #expect(OfflineCopy.of(.identityChanged, server: "studio", address: "").message.hasPrefix("If you didn't reinstall it, don't connect."))
+        // Nobody could tell whether Rex is there, so nothing claims that it isn't.
+        #expect(OfflineCopy.of(.rexNotRunning, server: "studio", address: "").title == "Can't connect to Rex on studio")
+        #expect(OfflineCopy.short(.rexNotRunning) == "Can't connect to Rex")
+    }
+
+    /// With no network, what only the person can mend still says so: "it reconnects by itself"
+    /// would be wrong. The others wait for the network as ever.
+    @Test func sshsFinalReasonsAreNotHiddenByAMissingNetwork() {
+        for reason in ConnectionFailure.SSHReason.allCases {
+            let f = ConnectionFailure(domain: ConnectionFailure.sshDomain, code: reason.rawValue, message: "x")
+            let final = ReconnectPolicy.standard.kind(of: f) == .final
+            #expect((kind(f, offline) != .noInternet) == final, "\(reason)")
+        }
+    }
+
+    /// Trying again sends nothing to a computer whose identity nobody checked, so the button that
+    /// would promise it isn't there.
+    @Test func tryAgainIsThereOnlyWhereItCanHelp() {
+        let without = ConnectionProblem.Kind.allCases.filter { OfflineAction.instead(of: $0) != nil }
+        #expect(Set(without) == [.badAddress, .signInRefused, .identityUnknown, .identityChanged, .rexStopped])
+        #expect(OfflineAction.instead(of: .signInRefused)?.title == "Sign In Again…")
+        #expect(OfflineAction.instead(of: .identityChanged)?.title == "Review…")
+        #expect(OfflineAction.instead(of: .rexStopped)?.title == "Start Rex")
+        // A Mac's Rex is started there, by its owner.
+        #expect(OfflineAction.instead(of: .rexClosed) == nil && OfflineAction.secondary(for: .rexClosed) == nil)
+        #expect(OfflineAction.secondary(for: .signInCut) == .signInAgain)
+    }
+
     // MARK: Hysteresis
 
     private func problem(_ k: ConnectionProblem.Kind, _ detail: String = "") -> ConnectionProblem {

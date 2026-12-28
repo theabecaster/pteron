@@ -40,10 +40,18 @@ final class SystemControlClock: ControlClock {
     }
 }
 
+/// What a socket's send ends with when the message was on its way and nobody can know how far it
+/// came. It must not be sent again: a line and its Return could run twice. Any other error of a
+/// send says that the message never left.
+public struct SendFateUnknown: Error {
+    public let reason: any Error
+    public init(_ reason: any Error) { self.reason = reason }
+}
+
 /// What `RexControl` needs of its WebSocket. The requirements are `URLSessionWebSocketTask`'s own
 /// methods, so the real socket is that task as it is; tests pass a socket whose every callback
 /// they call themselves, in any order and at any time.
-protocol ControlSocket: PongSending, Sendable {
+public protocol ControlSocket: PongSending, Sendable {
     var maximumMessageSize: Int { get set }
     var state: URLSessionTask.State { get }
     /// The answer to the upgrade request, once there is one.

@@ -353,6 +353,26 @@ struct ServerIdentityTests {
         #expect(await ServerPreview.fetch(address: "not an address", client: client(), timeout: 1) == nil)
     }
 
+    /// `read` says why, for a flow that has an answer for each reason.
+    @Test func readSaysWhyThereIsNoAnswer() async throws {
+        let refused = await #expect(throws: (any Error).self) {
+            try await ServerPreview.read(RexControl(address: "http://127.0.0.1:1", client: client()), timeout: 5)
+        }
+        #expect(refused.map { ConnectionFailure($0).code } == NSURLErrorCannotConnectToHost)
+        let server = try FakeRex(replies: Self.all, welcomes: false)
+        let port = try await server.start()
+        defer { server.stop() }
+        let late = await #expect(throws: (any Error).self) {
+            try await ServerPreview.read(RexControl(address: "http://127.0.0.1:\(port)", client: client()), timeout: 0.3)
+        }
+        #expect(late.map { ConnectionFailure($0).code } == NSURLErrorTimedOut)
+    }
+
+    @Test func namesTheServersProcess() {
+        #expect(ServerIdentity(status: ["instance_id": "one"], version: nil, whoami: nil, sessions: nil, clients: nil).instance == "one")
+        #expect(ServerIdentity(status: [:], version: nil, whoami: nil, sessions: nil, clients: nil).instance == nil)
+    }
+
     @Test func cancellingEndsTheFetch() async throws {
         let server = try FakeRex(replies: [:])
         let port = try await server.start()

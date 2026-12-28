@@ -29,3 +29,4 @@
 - Light and Dark Mode: Pteron's theme changes with the system right away, and no longer stays on the wrong one.
 - Open Pteron in several windows on iPad and iPhone Duo, each with its own tab. Move Tab to New Window is in a tab's menu.
 - Pages in Pteron's browser no longer say they took too long while the phone is busy.
+- Connect to a Mac or Linux computer with SSH, without Tailscale.

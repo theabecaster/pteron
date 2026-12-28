@@ -793,7 +793,7 @@ import UserNotifications
             if live { try await w.server.control.connect() }
             defer { w.server.control.disconnect() }
             let channel: ActionChannel = live ? LiveActionChannel(w.server)
-                : OneShotActionChannel(address: w.address, client: ClientInfo(name: "t", version: "0", label: "t")) { activity }
+                : OneShotActionChannel(control: RexControl(address: w.address, client: ClientInfo(name: "t", version: "0", label: "t"))) { activity }
             let look = Task { @MainActor in await channel.look(session: target.session, block: target.block) }
             // The look has begun, and its answers are still to come.
             await Task.yield()

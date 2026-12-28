@@ -240,6 +240,13 @@ public final class RexControl {
                   transport: URLSessionTransport(address: address), governor: governor)
     }
 
+    /// A connection whose sockets `transport` makes (RexSSH's `SSHTransport`). `address` only names
+    /// the computer here: nothing is dialled from it.
+    public convenience init(address: String, client: ClientInfo, transport: any RexTransport,
+                            governor: ReconnectGovernor? = nil) {
+        self.init(address: address, client: client, clock: SystemControlClock(), transport: transport, governor: governor)
+    }
+
     /// `transport` makes the sockets: the sample computer's own, or a test's. `clock` replaces the
     /// system's time, for tests. `random`: a number from 0 to 1 for each wait's jitter.
     init(address: String, client: ClientInfo, clock: any ControlClock, transport: (any RexTransport)?,
@@ -340,6 +347,13 @@ public final class RexControl {
         guard wantConnected, trigger == .first || (state != .connected && task == nil) else {
             starting = false
             throw RexError.local(wantConnected ? "not needed" : "disconnected")
+        }
+        // Nothing is dialled that only the person can mend. It is no attempt: nothing counts it.
+        if let why = transport.standstill {
+            starting = false
+            let f = ConnectionFailure(why)
+            handleDrop(gen: generation, failure: f, dialled: false)
+            throw f
         }
         retryStopped = false
         starting = false
@@ -464,12 +478,14 @@ public final class RexControl {
     }
 
     /// Sends a ping and takes the connection for dead when it fails or no pong comes within
-    /// `deadline`. One ping waits at a time; `replacing` lets a new one take the place of one
-    /// that waits (the return to the foreground, with its shorter deadline).
+    /// `deadline`, or longer while other bytes come on the connection it shares
+    /// (`ReconnectPolicy.pongDeadlineHeard`). One ping waits at a time; `replacing` lets a new one
+    /// take the place of one that waits (the return to the foreground, with its shorter deadline).
     private func ping(deadline: Double, replacing: Bool = false, onPong: (@MainActor () -> Void)? = nil) {
         guard let t = task, state == .connected, replacing || pingOut == nil else { return }
         guard !suspended || policy.worksInBackground else { return }
         let gen = generation
+        let heard = transport?.heard ?? 0
         pingSerial += 1
         let id = pingSerial
         pingOut = id
@@ -486,9 +502,18 @@ public final class RexControl {
                 }
             }
         }
-        Task { @MainActor [weak self, clock] in
-            await clock.sleep(seconds: deadline)
-            guard let self, self.pingOut == id else { return }
+        Task { @MainActor [weak self, clock, policy] in
+            var heard = heard, waited = 0.0
+            while true {
+                await clock.sleep(seconds: deadline)
+                guard let self, self.pingOut == id else { return }
+                waited += deadline
+                // The computer is there while its bytes come: the pong is behind them.
+                let now = self.transport?.heard ?? 0
+                if now == heard || waited >= policy.pongDeadlineHeard { break }
+                heard = now
+            }
+            guard let self else { return }
             self.pingOut = nil
             self.handleDrop(gen: gen, failure: .timedOut())
         }
@@ -578,8 +603,9 @@ public final class RexControl {
     // MARK: Retrying
 
     /// The one place a failed or dropped socket is handled: once per generation, so a socket that
-    /// fails several ways at once counts once and backs off once.
-    private func handleDrop(gen: Int, failure: ConnectionFailure) {
+    /// fails several ways at once counts once and backs off once. `dialled` false: the attempt was
+    /// not made (`RexTransport.standstill`), so it says nothing about the host or the tunnel.
+    private func handleDrop(gen: Int, failure: ConnectionFailure, dialled: Bool = true) {
         guard gen == generation else { return }
         generation += 1
         pingTimer?.cancel()
@@ -618,12 +644,18 @@ public final class RexControl {
         // A TLS failure is an answer too: bytes came back from the host.
         let outcome: ReconnectGovernor.Outcome = silent
             ? .silent(evidence: policy.isTunnelEvidence(attempts: attempts, dormant: dormant))
-            : pathSatisfied && (failure.peerAnswered || policy.isTLS(failure)) ? .answered : .unknown
+            : dialled && pathSatisfied && (failure.peerAnswered || policy.isTLS(failure)) ? .answered : .unknown
         // Trying again would be turned away the same way. Only that stops; an ordinary close,
         // 1008 `event backlog exceeded` included, is tried again.
-        if wantConnected, kind == .final { retryStopped = true }
+        if wantConnected, kind == .final || !dialled { retryStopped = true }
         governor.failed(governorID, outcome, now: clock.now.timeIntervalSinceReferenceDate)
-        if wantConnected, governor.holds(governorID) { isHeld = true }
+        // The breaker holds only what waits to be tried: a host whose retries stopped has no turn
+        // to wait for, and must not be given one.
+        if retryStopped {
+            isHeld = false
+        } else if wantConnected, governor.holds(governorID) {
+            isHeld = true
+        }
         // Every fact is as it is after this failure: now the observers hear of it.
         onStateChange?(state)
         if wentDormant { onDormant?() }
@@ -787,6 +819,13 @@ public final class RexControl {
         dormant = false
         isHeld = false
         starting = false
+    }
+
+    /// Try Again: the user saw why the connection stopped and wants another attempt, which `kick`
+    /// makes. Moving to the computer isn't that: a refused sign-in isn't offered again for it.
+    public func tryAgain() {
+        transport?.personAsks()
+        kick(.user)
     }
 
     /// Asks for one attempt: the user asked (the default), the network changed, the app came
@@ -983,6 +1022,9 @@ public final class RexControl {
         if case .failed = state { return true }
         return false
     }
+
+    /// Whether this host is reached through the tailnet, and so has a part in the tunnel breaker.
+    public var sharesTailnet: Bool { transport?.sharesTailnet ?? true }
 
     /// The app wants this host connected: `connect()` until `disconnect()`.
     var isWanted: Bool { wantConnected }
@@ -1375,11 +1417,16 @@ public final class RexControl {
         t.send(.string(text)) { err in
             guard let err else { return }
             Task { @MainActor in
-                // The socket didn't take the message, so the server never saw it. (A request
-                // that was sent and then lost its connection fails in `failAll`.)
+                // The socket didn't take the message, so the server never saw it, unless the socket
+                // says otherwise. (A request that was sent and then lost its connection fails in
+                // `failAll`.)
                 if let c = self.pending.removeValue(forKey: id) {
                     self.sentAt[id] = nil
-                    c(.failure(RexError.unsent(err.localizedDescription)))
+                    if let lost = err as? SendFateUnknown {
+                        c(.failure(RexError.local(lost.reason.localizedDescription)))
+                    } else {
+                        c(.failure(RexError.unsent(err.localizedDescription)))
+                    }
                 }
             }
         }
