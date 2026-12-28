@@ -128,6 +128,22 @@ fn version() -> [u16; 3] {
 fn ask(caller: &mut Caller, state: &State, words: &[String], pairing: &Pairing, bytes: &[u8]) -> Result<FromRoot, Stop> {
     let here: Vec<Tool> = Tool::ALL.into_iter().filter(|tool| Path::new(tool.path()).exists()).collect();
     let listed = list::check(words, &here).map_err(say)?;
+    let line = listed.arguments().join(" ");
+
+    // First, because what follows makes root work, for up to 20 seconds. So that happens once at
+    // a time, and not at all in a pause.
+    let Some(lock) = state.lock().map_err(|e| cant_keep(&e))? else {
+        return Err(say(busy(state)));
+    };
+    let asked = now();
+    lock.name(asked.as_secs(), &line).map_err(|e| cant_keep(&e))?;
+    let start = u32::from_be_bytes(random().map_err(|_| say(format!("This computer has no random numbers. {NOTHING}")))?);
+    let mut counts = lock.counts(start).map_err(|e| cant_keep(&e))?;
+    if let Some(minutes) = counts.paused(asked.as_secs()) {
+        let minutes = if minutes == 1 { "1 more minute".into() } else { format!("{minutes} more minutes") };
+        return Err(say(format!("Asking is paused for {minutes}. {NOTHING}")));
+    }
+
     let request = Request {
         program_version: version(),
         surroundings: 1,
@@ -138,22 +154,11 @@ fn ask(caller: &mut Caller, state: &State, words: &[String], pairing: &Pairing, 
         arguments: listed.arguments().to_vec(),
     };
     let identity = request.identity().map_err(|_| say(format!("That command is too long to show. {NOTHING}")))?;
-    let line = request.arguments.join(" ");
-
-    let Some(lock) = state.lock().map_err(|e| cant_keep(&e))? else {
-        return Err(say(busy(state)));
-    };
-    let start = u32::from_be_bytes(random().map_err(|_| say(format!("This computer has no random numbers. {NOTHING}")))?);
-    let mut counts = lock.counts(start).map_err(|e| cant_keep(&e))?;
-    if let Some(minutes) = counts.paused(now().as_secs()) {
-        let minutes = if minutes == 1 { "1 more minute".into() } else { format!("{minutes} more minutes") };
-        return Err(say(format!("Asking is paused for {minutes}. {NOTHING}")));
-    }
+    // The 90 seconds begin here.
     let asked = now();
     let number = counts.ask(asked.as_secs());
     let record = lock
-        .name(asked.as_secs(), &line)
-        .and_then(|()| lock.keep(&counts))
+        .keep(&counts)
         .and_then(|()| lock.record(number, pairing.account.uid))
         .map_err(|e| cant_keep(&e))?;
     log(&format!("request {number} of {}: {line}", pairing.account.name));

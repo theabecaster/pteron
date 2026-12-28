@@ -19,7 +19,7 @@ const COUNTS: &str = "/run/pteron-root/counts";
 const ENDED: &str = "/run/probe-ended";
 
 pub fn main() {
-    let all: [(&str, fn()); 33] = [
+    let all: [(&str, fn()); 35] = [
         ("shown is what runs", shown_is_what_runs),
         ("a command's end is told as it was", ends),
         ("what the list refuses never reaches the phone", refused_by_the_list),
@@ -35,7 +35,9 @@ pub fn main() {
         ("without a pairing that is root's own nothing works", pairing_file),
         ("the settings file is checked before the phone is asked", settings_before),
         ("what changes while a request waits ends it", changes_while_waiting),
+        ("nothing is looked at in a pause or beside another command", looks_last),
         ("a caller that goes away before the approval cancels", gone_before),
+        ("a caller that is gone when its approval is read cancels", gone_right_before),
         ("a caller that goes away with the approval on its way cancels or not, but never both", gone_with_the_approval),
         ("a caller that goes away after the approval changes nothing", gone_after),
         ("results are fetched in any order, by their account only", results),
@@ -468,6 +470,30 @@ fn settings_before() {
     still_works(&phone);
 }
 
+/// The lock and the pause come before the checks that make root work, `apt-cache` among them. The
+/// first of those checks is made to fail, so the answer tells which came first.
+fn looks_last() {
+    let phone = Phone::pair("asker");
+    let mut call = waiting(&phone, "slow-2");
+    call.start();
+    let whole = std::fs::read(SETTINGS).unwrap();
+    std::fs::write(SETTINGS, "").unwrap();
+    let busy = self::call(&phone, "x").end();
+    let ended = call.end();
+    let checked = self::call(&phone, "x").end();
+    std::fs::write(SETTINGS, &whole).unwrap();
+    let mut call = waiting(&phone, "x");
+    let request = call.read();
+    call.say(&FromPhone::Deny(request.identity().unwrap()).encode());
+    call.end();
+    std::fs::write(SETTINGS, "").unwrap();
+    let paused = self::call(&phone, "x").end();
+    std::fs::write(SETTINGS, &whole).unwrap();
+    assert!(busy.code == 125 && busy.err.contains("Another command is waiting or running. Nothing was asked."), "{busy:?}");
+    assert!(ended.code == 0 && checked.code == 125 && checked.err.contains(SETTINGS), "{ended:?} {checked:?}");
+    assert!(paused.code == 125 && paused.err.contains("Asking is paused"), "{paused:?}");
+}
+
 fn changes_while_waiting() {
     // A valid approval by the phone that was asked, after `change`: nothing runs.
     let refused = |phone: &Phone, name: &str, why: &str, change: &dyn Fn()| {
@@ -567,6 +593,26 @@ fn next(stream: &mut UnixStream, frames: &mut Frames) -> Option<FromRoot> {
             Ok(count) => frames.add(&part[..count]),
         }
     }
+}
+
+/// The approval is there and the caller isn't any more when the root program comes to read both.
+fn gone_right_before() {
+    let phone = Phone::pair("asker");
+    let mut stream = connect("asker");
+    let mut frames = Frames::default();
+    stream.write_all(&ToRoot::Ask(line("x")).encode()).unwrap();
+    let Some(FromRoot::Waiting(number)) = next(&mut stream, &mut frames) else { panic!("it doesn't wait") };
+    stream.write_all(&ToRoot::FromPhone(FromPhone::Ask([1; 16]).encode()).encode()).unwrap();
+    let Some(FromRoot::ToPhone(sealed)) = next(&mut stream, &mut frames) else { panic!("no answer") };
+    let request = phone.open_request(&[1; 16], &sealed);
+    let server = server();
+    signal(server, libc::SIGSTOP);
+    stream.write_all(&ToRoot::FromPhone(phone.approval(&request)).encode()).unwrap();
+    drop(stream);
+    signal(server, libc::SIGCONT);
+    wait_for("the end", || servers().is_empty());
+    assert_eq!(starts(), 0, "it ran for nobody");
+    not_run(&result(&phone, number), "was not run");
 }
 
 fn gone_with_the_approval() {
