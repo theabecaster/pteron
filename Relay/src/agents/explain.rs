@@ -23,6 +23,9 @@ const FINDINGS: usize = 5;
 pub const BLANKS: usize = 8;
 
 /// Something Beacon recognized in a request.
+/// The line for a tool whose name can't stand in one.
+pub const NAMELESS: &str = "Use a tool";
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Finding {
     pub name: &'static str,
@@ -119,7 +122,7 @@ pub fn explain(request: &Request, at: At, unlimited: bool) -> Summary {
         Request::Read(path) => (Kind::Read, found.shown(path).map(|p| format!("Read {p}")), "Read a file"),
         Request::Page(url) => (Kind::Page, host_of(url).map(|h| format!("Open a page at {h}")), "Open a web page"),
         Request::Search => (Kind::Search, None, "Search the web"),
-        Request::Tool(name) => (Kind::Tool, is_name(name).then(|| format!("Use the tool {name}")), "Use a tool"),
+        Request::Tool(name) => (Kind::Tool, is_name(name).then(|| format!("Use the tool {name}")), NAMELESS),
     };
     let text = line.filter(|l| l.chars().count() <= TEXT).unwrap_or_else(|| fallback.into());
     let mut findings = found.all;

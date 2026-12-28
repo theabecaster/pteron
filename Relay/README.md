@@ -2141,8 +2141,12 @@ registered with `push_version` 4. `AGENT_CHOICE` shows a permission whole, and t
 and Deny on it. Its text is `notice`: the line, each file, command, host and change, `In` and the folder,
 and every other input as `name: value`. `reason` is not in it. There is a `notice` only for a request that is
 `whole`, with exactly one decision that allows it once and one that denies it, no finding that needs the
-app, no line break but between the lines of a change, no gap of 8 blanks, and 240 characters and 6 lines at
-most; it is pushed only while no other request is open in the pane, and never cut. **The command is then in the push**, which passes through the gateway
+app, a line that names the tool, no line break but between the lines of a change, no gap of 8 blanks, and
+240 characters and 6 lines at most. The blanks between the mark of a changed line and its text are the code's
+indentation and may be up to 31, the mark's own with them: with spaces the text still begins on the first
+line that is shown of it, and nested code could else never be allowed from a notification. A gap further on in the line
+counts from 8. It is pushed only while no other request is open in the pane, which is looked at again right
+before each request to the gateway, and it is never cut. **The command is then in the push**, which passes through the gateway
 and Apple. Any other permission is `AGENT_PICK` with fixed words for its kind ("Wants to run a command. Open to
 read it."), and a question `AGENT_PICK` with the text it has without this. A phone that wants no names and words
 gets `AGENT_PICK` with the usual neutral ones. Before the app answers from a notification it asks for the

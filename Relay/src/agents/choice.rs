@@ -130,7 +130,9 @@ pub fn differ(options: &[(String, String)]) -> bool {
     labels.windows(2).all(|two| two[0] != two[1])
 }
 
-/// Whether a line has a wide gap. Of a change the blanks that it begins with are its form.
+/// Whether a line has a wide gap. Of a change the blanks between the mark and the text are the code's
+/// own form, so they count only from 32 on, the mark's own blank with them: with spaces the text then
+/// still begins on the first line that a notification shows of it. A tab is one blank.
 fn is_spread(line: &str, changes: bool) -> bool {
     let gap = |text: &str, most: usize| text.split(|c: char| c != ' ' && c != '\t').any(|run| run.len() >= most);
     let text = if changes { line.get(1..).unwrap_or("").trim_start() } else { line };
@@ -226,7 +228,7 @@ impl Choice {
     pub fn notice(&self, home: &str) -> Option<String> {
         let summary = self.summary.as_ref()?;
         let count = |role: Role| self.decisions.iter().filter(|(_, r)| *r == role).count();
-        if !self.whole || !self.questions.is_empty() || (count(Role::Allow), count(Role::Deny)) != (1, 1) || summary.findings.iter().any(|f| f.sheet) {
+        if !self.whole || !self.questions.is_empty() || (count(Role::Allow), count(Role::Deny)) != (1, 1) || summary.findings.iter().any(|f| f.sheet) || summary.text == explain::NAMELESS {
             return None;
         }
         let (mut lines, mut last) = (vec![summary.text.clone()], vec![]);
@@ -660,7 +662,10 @@ mod tests {
         for hidden in ["ls\nIn ~/safe", "ls\tx", "ls        x"] {
             assert_eq!((of(&[("command", hidden)]), of(&[("command", "ls"), ("input", hidden)])), (None, None), "{hidden}");
         }
-        assert!(of(&[("change", "+           x")]).is_some() && of(&[("change", "+ x         y")]).is_none() && of(&[("change", &format!("+{}y", " ".repeat(40)))]).is_none());
+        // The blanks that a changed line begins with are its form, up to 31 with the mark's own.
+        for (line, shown) in [(format!("+{}x", " ".repeat(31)), true), (format!("+{}x", " ".repeat(32)), false), (format!("+ {}x", "\t".repeat(31)), false), (format!("+ x{}y", " ".repeat(7)), true), (format!("+ x{}y", " ".repeat(8)), false), (format!("+         x{}y", " ".repeat(8)), false)] {
+            assert_eq!(of(&[("change", &line)]).is_some(), shown, "{line:?}");
+        }
         assert_eq!((of(&[]), of(&[("reason", "Look")])), (None, None));
         let with = |change: &dyn Fn(&mut Choice)| {
             let mut c = c.clone();

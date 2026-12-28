@@ -283,6 +283,18 @@ mod tests {
         assert!(a.details.contains(&("input", "replace_all: false".into())));
     }
 
+    /// Two tools with the same input must not read the same where they can be allowed.
+    #[test]
+    fn a_tool_that_the_line_does_not_name_has_no_notice() {
+        let notice = |tool: &str| run(tool, json!({"to": "x"})).unwrap().choice.notice("/h");
+        let long = |end: char| format!("mcp__{}{end}", "a".repeat(55));
+        assert_eq!(notice(&long('b')[1..]).unwrap(), format!("Use the tool {}\nto: x", &long('b')[1..]));
+        for tool in [long('b'), long('c'), "a tool".into(), "mcp__d\u{0456}sk".into(), String::new()] {
+            let c = run(&tool, json!({"to": "x"})).unwrap().choice;
+            assert_eq!((c.notice("/h"), c.title), (None, format!("Use {tool}?")));
+        }
+    }
+
     #[test]
     fn an_answer_allows_or_denies_once_and_nothing_more() {
         let a = run("Bash", json!({"command": "ls"})).unwrap();
