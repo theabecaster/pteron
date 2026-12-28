@@ -91,16 +91,26 @@ final class WindowModel {
         useWatch = nil
     }
 
-    @ObservationIgnored private var appearanceWatch: (window: UIWindow, token: any UITraitChangeRegistration)?
+    /// The window is held weakly: it holds its root, and that this model.
+    private struct AppearanceWatch {
+        weak var window: UIWindow?
+        let token: any UITraitChangeRegistration
+    }
+    @ObservationIgnored private var appearanceWatch: AppearanceWatch?
 
     /// Tells when the system draws it as the active window, or no longer.
     func watchAppearance(_ changed: @escaping @MainActor (Bool) -> Void) {
         guard let uiWindow, appearanceWatch?.window !== uiWindow else { return }
-        if let old = appearanceWatch { old.window.unregisterForTraitChanges(old.token) }
+        stopWatchingAppearance()
         let token = uiWindow.registerForTraitChanges([UITraitActiveAppearance.self]) { (w: UIWindow, _) in
             changed(w.traitCollection.activeAppearance == .active)
         }
-        appearanceWatch = (uiWindow, token)
+        appearanceWatch = AppearanceWatch(window: uiWindow, token: token)
+    }
+
+    func stopWatchingAppearance() {
+        if let old = appearanceWatch { old.window?.unregisterForTraitChanges(old.token) }
+        appearanceWatch = nil
     }
 
     /// It covers its screen, so nothing beside it is seen.

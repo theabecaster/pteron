@@ -667,19 +667,26 @@ final class SeveralWindowsTests: XCTestCase {
         let (app, s) = try app()
         let one = app.front, a = show(app, one)
         await eventually { self.host(app, s, "w1")?.window === a }
+        // As on a device that shows several: a window's look is watched only there.
+        app.windowList.allowed = { true }
         struct Weak { weak var window: WindowModel?; weak var panes: WindowPanes? }
         var made: [Weak] = []
         var streams = Set<ObjectIdentifier>()
         for i in 0..<20 {
             let two = second(app, "scene-\(i + 2)")
             two.select(s, session: "work", window: "w2")
-            let b = show(app, two)
+            var b: UIWindow? = show(app, two)
             await eventually { self.host(app, s, "w2")?.window === b }
+            app.windowList.found(b!, for: two)
+            // `found` says the rest a turn later.
+            try await Task.sleep(for: .milliseconds(50))
             if let h = host(app, s, "w2") { streams.insert(ObjectIdentifier(h.stream)) }
             made.append(Weak(window: two, panes: two.panes))
-            screens.removeAll { $0 === b }
-            remove(b)
             app.windowList.sceneGone(two)
+            screens.removeAll { $0 === b }
+            b?.isHidden = true
+            b?.windowScene = nil
+            b = nil
             XCTAssertTrue(app.front === one && app.windows.count == 1)
         }
         await eventually { made.count { $0.window != nil || $0.panes != nil } <= 1 }

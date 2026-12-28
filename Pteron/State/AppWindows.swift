@@ -158,6 +158,7 @@ final class AppWindows {
         all.removeAll { $0 === w }
         w.joined = false
         w.stopWatchingUse()
+        w.stopWatchingAppearance()
         if !several { all[0].stopWatchingUse() }
         if watching === w { watching = nil }
         if inUse === w { inUse = nil }
