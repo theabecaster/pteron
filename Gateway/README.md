@@ -168,15 +168,17 @@ may have (`collapse_id`, `hold_if_desk`, any text or level):
 
 | Field | Holds |
 |---|---|
-| `payload` | `{"aps": {"category": "ROOT_REQUEST"}, "server"}` and nothing else; `server` as above, without control characters |
+| `payload` | `{"aps": {"category": "ROOT_REQUEST"}, "server"}` and nothing else; `server` as above, without control characters and lone surrogates (halves of a character) |
 | `expiration` | required: at most 90 seconds from now, with the same minute either side for the helper's clock. Apple is never told more than 90 seconds from the gateway's own time. |
 | `private` | optional. `true` leaves the computer's name out of the words. |
 | `push_type`, `priority` | optional: `alert` and `10` |
 
 The gateway writes the notification, so a helper can put no word into it, a command least of all: the
 title `studio asks for root`, with the first part of the server's host as the helper's own notifications
-have it, or `A computer asks for root` without such a host or with `private`; the body `Open Pteron to see the command.`; the level
-`time-sensitive`, the sound, and the server as the thread. The app gets `server` beside it. It also sets
+have it, or `A computer asks for root` with `private`, without such a host, or when the host is a bare IP
+address, which has no name in it; the body `Open Pteron to see the command.`; the level `time-sensitive`,
+the sound, and the server as the thread. The app gets `server` beside it. The 4096-byte limit applies to
+what is sent and to what the gateway writes from it. It also sets
 the collapse id, from a hash of `server`, so a newer request replaces the last notification of the same
 computer.
 

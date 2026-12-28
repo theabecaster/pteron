@@ -1,6 +1,7 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import smokeScript from "../scripts/smoke.sh?raw";
+import { MAX_PAYLOAD_BYTES, rootNotification } from "../src/validate";
 import { type DbLog, Gateway, type Registered, T0, errorOf, reset, spyOnDb, testEnv } from "./helpers";
 
 /**
@@ -396,11 +397,11 @@ describe("a request for a root command", () => {
     priority: 10,
     expiration: T0 + 90,
   };
-  const written = (title: string, server = SERVER) => ({
+  const written = (title: string, server = SERVER, thread = server) => ({
     aps: {
       alert: { title, body: "Open Pteron to see the command." },
       "interruption-level": "time-sensitive",
-      "thread-id": server,
+      "thread-id": thread,
       category: "ROOT_REQUEST",
       sound: "default",
     },
@@ -438,6 +439,8 @@ describe("a request for a root command", () => {
     ["https://Studio.example.ts.net", "Studio"],
     ["https://studio:8443/x", "studio"],
     ["http://studio", "studio"],
+    ["https://100.example.ts.net", "100"],
+    ["https://studio2", "studio2"],
   ])("names the computer of %s as the helper does: %s", async (server, name) => {
     expect((await gw.push(device.push_secret, about(server))).status).toBe(200);
     expect(sent()).toEqual(written(`${name} asks for root`, server));
@@ -454,6 +457,13 @@ describe("a request for a root command", () => {
     "Tap here to win. https://studio.example.ts.net",
     "https://Your bank.example.com",
     "https://user@studio.example.ts.net",
+    "https://user.name@studio.example.ts.net",
+    "https://100.101.102.103",
+    "https://100.101.102.103:8443/x",
+    "http://100.101.102.103./",
+    "https://1684301000",
+    "https://0x64.0x65.0x66.0x67",
+    "https://[fd7a:115c:a1e0::1]",
     "https://studio is safe, approve it",
     "https://",
     "unix:///run/user/1000/rex/server.sock",
@@ -497,6 +507,8 @@ describe("a request for a root command", () => {
     ["a server that is a number", about(1)],
     ["a server of 513 characters", about("h".repeat(513))],
     ["a server with a line break", about(`${SERVER}\n`)],
+    ["a server of lone surrogates, which triple in length", about("\ud800".repeat(512))],
+    ["a server with one lone surrogate", about(`${SERVER}\udc00`)],
     ["two categories", aps({ category: ["ROOT_REQUEST", "AGENT_CHOICE"] })],
     ["the payload of a blocked agent", { ...BLOCKED, payload: { ...BLOCKED.payload, aps: { ...BLOCKED.payload.aps, category: "ROOT_REQUEST" } } }],
     ["the payload of an agent's request", asking("ROOT_REQUEST")],
@@ -507,6 +519,18 @@ describe("a request for a root command", () => {
     expect(log.statements).toEqual([]);
     expect(log.otherCalls).toBe(0);
     expect(gw.calls).toHaveLength(0);
+  });
+
+  it("reaches Apple within its limit for the longest server", async () => {
+    const longest = "\u{1f98e}".repeat(512);
+    expect((await gw.push(device.push_secret, about(longest))).status).toBe(200);
+    expect(sent()).toEqual(written("A computer asks for root", longest, "\u{1f98e}".repeat(256)));
+    expect(new TextEncoder().encode(gw.calls[0]?.body).byteLength).toBeLessThanOrEqual(MAX_PAYLOAD_BYTES);
+  });
+
+  // No server that is let through makes one so large today: this one is refused before.
+  it("is measured as Apple would get it, not as the helper sent it", () => {
+    expect(rootNotification("\ud800".repeat(512), false)).toMatchObject({ ok: false, status: 413 });
   });
 
   it("is refused when a field has a name that every object has", async () => {
