@@ -103,7 +103,7 @@ struct ChoiceNotificationTests {
     @Test func eachEndHasItsWords() async {
         let ends: [(ChoiceEnd, String, Bool)] = [
             (.ended, "Already answered.", true), (.unsure, "It may have been answered. Look in the pane.", false),
-            (.onlyInPane, "Not sent. Open Pteron to see the request.", true), (.unreached, NotificationCopy.choiceUnreached, true),
+            (.onlyInPane, "Not sent. Open \(Brand.appName) to see the request.", true), (.unreached, NotificationCopy.choiceUnreached, true),
             (.notAllowed, NotificationCopy.actionLocked, true),
         ]
         for (end, words, isOpen) in ends {

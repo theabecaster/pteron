@@ -228,8 +228,8 @@ struct ChoiceLookTests {
         let all = AccessCopy.about(.all, "studio").map { String($0.characters) }, device = DeviceWord.current
         #expect(AccessCopy.title(.all, "studio") == "Answer Agents From This \(device)?")
         #expect(all == [
-            "Pteron can show the permissions and questions your agents wait with on studio, and give them your answer. It can also show an agent's last answer as text. Pteron Beacon on that computer sends them to this \(device) and keeps none of them.",
-            "A short request is shown whole in its notification, with the command and a line that says what it does. It then passes through Pteron's notification service and Apple, as every notification does. With Require Face ID on, notifications leave it out.",
+            "\(Brand.appName) can show the permissions and questions your agents wait with on studio, and give them your answer. It can also show an agent's last answer as text. \(Brand.beaconName) on that computer sends them to this \(device) and keeps none of them.",
+            "A short request is shown whole in its notification, with the command and a line that says what it does. It then passes through \(Brand.appName)'s notification service and Apple, as every notification does. With Require Face ID on, notifications leave it out.",
             "For Claude Code and Qwen Code, Beacon adds one entry to their settings on studio, and takes it out when you stop allowing this or remove Beacon.",
         ])
         #expect(AgentAccess.Offer.all.names == ["answers", "choices", "hooks"])
