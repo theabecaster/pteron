@@ -289,7 +289,8 @@ struct ChoiceAnswersTests {
                 guard mayLeave() else { return nil }
                 self.sent.append((id, action, answer))
                 self.written.append((try? String(contentsOf: self.file, encoding: .utf8)) ?? "")
-                if self.holds { return await withCheckedContinuation { self.held = $0 }.value }
+                // Only the first is held: a second one must fail its test, not wait for ever.
+                if self.holds, self.held == nil { return await withCheckedContinuation { self.held = $0 }.value }
                 return self.replies.isEmpty ? .success(["result": "sent"]) : self.replies.removeFirst()
             }
         }
