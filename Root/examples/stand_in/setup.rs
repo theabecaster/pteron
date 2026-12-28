@@ -220,7 +220,7 @@ fn finish(mut terminal: Terminal, phone: &mut Phone) {
 
 fn finish_shown(terminal: &mut Terminal, phone: &Phone, meeting: &mut Meeting, shown: &Shown) {
     assert!(meeting.say(&shown.confirm).is_empty());
-    terminal.sees("Type the eight digits your iPhone shows: ");
+    terminal.sees("Pteron's setup screen on your iPhone shows eight digits. Type only those,\r\nnever digits from a notification or another program: ");
     assert!(!phone.is_paired(meeting, shown), "paired before the digits");
     terminal.types(&format!("{}\n", shown.digits));
     terminal.sees("Paired with your iPhone.");
@@ -347,7 +347,7 @@ fn line_stopped() {
     let mut meeting = phone.meets();
     let shown = phone.shows(&mut meeting);
     meeting.say(&shown.confirm);
-    terminal.sees("shows: ");
+    terminal.sees("another program: ");
     assert!(std::fs::read_dir("/root").unwrap().flatten().any(|f| f.file_name().to_string_lossy().starts_with("pteron.")));
     terminal.types("\x03");
     let (code, seen) = terminal.end();
@@ -486,7 +486,7 @@ fn wrong_digits() {
     let mut meeting = phone.meets();
     let shown = phone.shows(&mut meeting);
     meeting.say(&shown.confirm);
-    terminal.sees("shows: ");
+    terminal.sees("another program: ");
     // An empty line is no entry.
     terminal.types("\n");
     let last = if shown.digits.ends_with('0') { "1" } else { "0" };
@@ -536,7 +536,7 @@ fn one_reply() {
     assert!(meeting.say(&wrong).is_empty());
     std::thread::sleep(Duration::from_millis(300));
     terminal.look();
-    assert!(!terminal.seen.contains("Type the eight"), "asked for digits without the phone's signature");
+    assert!(!terminal.seen.contains("eight digits"), "asked for digits without the phone's signature");
     finish_shown(&mut terminal, &phone, &mut meeting, &shown);
     still_works(&phone);
 }
@@ -588,7 +588,7 @@ fn without_beacon() {
     let mut meeting = phone.meets();
     let shown = phone.shows(&mut meeting);
     meeting.say(&shown.confirm);
-    terminal.sees("shows: ");
+    terminal.sees("another program: ");
     drop(meeting);
     let (code, seen) = terminal.end();
     assert!(code == 1 && seen.contains("The connection to the iPhone broke. Nothing was paired."), "{seen}");
@@ -643,7 +643,7 @@ fn new_phone() {
     let mut meeting = new.meets();
     let shown = new.shows(&mut meeting);
     meeting.say(&shown.confirm);
-    terminal.sees("shows: ");
+    terminal.sees("another program: ");
     terminal.types("no\n");
     assert_eq!(terminal.end().0, 1);
     let mut old = old.back();

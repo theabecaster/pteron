@@ -20,6 +20,11 @@ use std::time::Duration;
 const PHONE: Duration = Duration::from_secs(10 * 60);
 const TYPE: Duration = Duration::from_secs(5 * 60);
 
+/// Beacon can put any digits into a notification, so it says where the right ones are.
+const DIGITS: &str = "\
+Pteron's setup screen on your iPhone shows eight digits. Type only those,
+never digits from a notification or another program: ";
+
 /// The terminal of the person who runs this. Not one that other programs can type into: those
 /// could work the digits out and type them.
 pub fn terminal() -> Result<File, String> {
@@ -62,7 +67,7 @@ pub fn run(account: &Administrator, terminal: &mut File) -> Result<Done, String>
     // Whatever was typed before the phone showed the digits isn't them.
     system::forget_typed(terminal);
     let ask = |terminal: &mut File| {
-        let _ = terminal.write_all(b"Type the eight digits your iPhone shows: ").and_then(|()| terminal.flush());
+        let _ = terminal.write_all(DIGITS.as_bytes()).and_then(|()| terminal.flush());
     };
     ask(terminal);
     let until = now() + TYPE;
