@@ -112,3 +112,8 @@ How much of a command the Lock Screen shows has to be measured on a phone: send 
 `AGENT_CHOICE` whose text is numbered lines, to the Lock Screen and expanded, at the standard and at the largest
 text size, and count the lines and characters. Beacon's limit for "short enough to show whole" must stay below
 the smallest count.
+
+On the simulated iPhone 17 (iOS 27.2) the closed notification showed four lines of the text at the standard size,
+about 130 characters, and six short lines at the largest; the rest was cut with an ellipsis. A text at Beacon's
+limit of 240 characters and 6 lines is therefore not whole on the Lock Screen until the notification is held
+open, which is also where its buttons are. The opened notification has not been measured yet.
