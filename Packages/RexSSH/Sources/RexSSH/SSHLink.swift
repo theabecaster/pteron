@@ -64,7 +64,7 @@ final class SSHLink: @unchecked Sendable {
             case .failure(let e): return failed(e)
             }
             let made = parent.eventLoop.makePromise(of: (any Channel).self)
-            made.futureResult.whenFailure { failed(SSHFailure.from($0)) }
+            made.futureResult.whenFailure { failed(self.failure ?? SSHFailure.from($0)) }
             do {
                 try parent.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
                     .createChannel(made, channelType: .directStreamLocal(socketPath: place.socketPath)) { child, _ in
@@ -74,6 +74,13 @@ final class SSHLink: @unchecked Sendable {
                 made.fail(error)
             }
         }
+    }
+
+    /// Why the link ended, when that says more than that the connection is gone. Its sockets see
+    /// only that, and ask here. Read on `loop`.
+    var failure: (any Error)? {
+        guard case .ended(let e) = phase, (e as? URLError)?.code != .cancelled else { return nil }
+        return e
     }
 
     /// Calls `body` on `loop` when the sign-in is done or the link ended.

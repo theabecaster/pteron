@@ -351,6 +351,9 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
         end(SSHFailure.closed)
     }
 
+    /// The channel failed or is gone: by itself, or because the link is.
+    fileprivate func channelEnded(_ error: any Error) { end(link.failure ?? error) }
+
     /// The socket is over. The first reason counts. Everything that waits is told.
     fileprivate func end(_ error: any Error) {
         loop.assertInEventLoop()
@@ -426,7 +429,7 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
         func channelInactive(context: ChannelHandlerContext) {
             // First what the handlers after this one still hold, then the end.
             context.fireChannelInactive()
-            socket.end(SSHFailure.lost)
+            socket.channelEnded(SSHFailure.lost)
         }
     }
 
@@ -451,6 +454,6 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
         init(socket: SSHWebSocket) { self.socket = socket }
 
         func channelRead(context: ChannelHandlerContext, data: NIOAny) { socket.arrived(unwrapInboundIn(data)) }
-        func errorCaught(context: ChannelHandlerContext, error: any Error) { socket.end(error) }
+        func errorCaught(context: ChannelHandlerContext, error: any Error) { socket.channelEnded(error) }
     }
 }
