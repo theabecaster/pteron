@@ -305,6 +305,9 @@ Require Face ID) works too, but it leaves the widgets, the watch and the notific
   sheets, covers, alerts and the keyboard's window with Compose. It goes up in the turn of
   `willResignActive`, before iOS takes the app switcher's picture, and goes without animation.
   Code that looks for the app's window asks its `WindowModel.uiWindow`, never for the key window.
+  A window that goes to the background alone, while the app stays in front with another, is covered
+  in the turn of its scene's `didEnterBackground` and until it is back (`AppLock.isAway`): iOS takes
+  a picture of each. The app stays open, so no check is asked for and nothing else changes.
 - **Covered** only hides: nothing under it changes, so Control Center or iOS's own panel moves
   nothing. **Locked** also takes the keyboard away, with the root's keyboard room held
   (`PadHold`), so no pane is resized, and gives it back afterwards.

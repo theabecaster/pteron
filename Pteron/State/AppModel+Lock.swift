@@ -10,6 +10,7 @@ extension AppModel {
             self.lockCover.update()
             if self.lock.state == .locked { for w in self.windows { w.answers.locked() } }
         }
+        lock.awayChanged = { [weak self] in self?.lockCover.update() }
         glance.redacts = { [prefs] in prefs.requireFaceID }
         actionList.redacts = { [prefs] in prefs.requireFaceID }
         actions.refuses = { [prefs] in prefs.requireFaceID }

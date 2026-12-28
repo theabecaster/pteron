@@ -260,6 +260,53 @@ import UIKit
         #expect(slot("new").open && !slot("old").open)
     }
 
+    /// One window goes to the background while the app stays in front with another: iOS takes a picture
+    /// of it for the app switcher as the post returns.
+    @Test func aWindowThatGoesAloneIsCoveredUntilItIsBack() async throws {
+        let world = World()
+        let (model, window) = try hosted(world)
+        defer { window.isHidden = true }
+        let scene = try #require(window.windowScene)
+        func covers() -> [LockWindow] { scene.windows.compactMap { $0 as? LockWindow }.filter { !$0.isHidden } }
+        func post(_ name: Notification.Name) { NotificationCenter.default.post(name: name, object: scene) }
+        model.lock.start()
+        model.lock.unlock()
+        await world.settle()
+        world.answer(.passed)
+        await world.settle()
+        #expect(model.lock.state == .open && covers().isEmpty)
+        window.rootViewController?.present(UIViewController(), animated: false)
+
+        post(UIScene.didEnterBackgroundNotification)
+        #expect(covers().count == 1 && covers().first?.windowLevel == LockWindow.level, "over its sheets too")
+        #expect(covers().first?.screenView.button.isHidden == true)
+        #expect(!LockWindow.isUp && !window.accessibilityElementsHidden, "the app itself is open")
+        // The app leaves and comes back with the other window only.
+        model.lock.resigned()
+        #expect(LockWindow.isUp && covers().count == 1)
+        model.lock.becameActive()
+        #expect(covers().count == 1 && !LockWindow.isUp)
+
+        post(UIScene.willEnterForegroundNotification)
+        #expect(covers().isEmpty)
+        // Back while the app is locked: the cover stays until the check.
+        post(UIScene.didEnterBackgroundNotification)
+        model.lock.resigned()
+        post(UIScene.willEnterForegroundNotification)
+        #expect(covers().count == 1 && LockWindow.isUp)
+        model.lock.becameActive()
+        #expect(covers().isEmpty)
+    }
+
+    @Test func aWindowThatGoesAloneIsNotCoveredWithTheSettingOff() throws {
+        let model = AppModel(prefs: Prefs(defaults: UserDefaults(suiteName: "PteronTests.\(UUID().uuidString)")!), connect: false)
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        model.lock.start()
+        NotificationCenter.default.post(name: UIScene.didEnterBackgroundNotification, object: scene)
+        #expect(!scene.windows.contains { $0 is LockWindow })
+        NotificationCenter.default.post(name: UIScene.willEnterForegroundNotification, object: scene)
+    }
+
     /// A launch: SwiftUI shows the app's window after the cover is up.
     @Test func aWindowThatComesUnderTheLockIsHiddenFromVoiceOverToo() async throws {
         let world = World()
