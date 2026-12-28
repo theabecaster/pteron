@@ -369,7 +369,7 @@ struct ChoiceLookTests {
         let window = Hosted.window(sheet(look, try computer()))
         defer { window.isHidden = true }
         let wanted = ["Delete ~/Documents/old and everything in it", "Warning: Deletes outside pteron", "Command", "In", "Claude says, Remove old files",
-                      "Allow Once", "Deny"]
+                      "Deny", "Allow Once"]
         var labels: [String] = []
         _ = await eventually {
             labels = Hosted.accessibilityElements(in: window).compactMap(\.accessibilityLabel).filter(wanted.contains)
