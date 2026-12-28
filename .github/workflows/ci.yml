@@ -80,7 +80,7 @@ jobs:
             -derivedDataPath build/dd -resultBundlePath build/tests.xcresult -test-timeouts-enabled YES \
             -default-test-execution-time-allowance 600 -maximum-test-execution-time-allowance 600 \
             > build/tests.log 2>&1; then PASSED=0; else PASSED=$?; fi
-          grep -aE '(error|warning): |^Test [Cc]ase .* failed|^✘ |^\*\* TEST|^Testing failed|^Restarting after' build/tests.log | awk '!seen[$0]++' || true
+          grep -aE '(error|warning): |^Test [Cc]ase .* failed|Test .* (recorded an issue|failed after)|^\*\* TEST|^Testing failed|^Restarting after' build/tests.log | awk '!seen[$0]++' || true
           exit "$PASSED"
       # When the tests ended with no result (a hang): the errors so far, the tests that started and
       # never ended, newest last, and the end of the output.
@@ -93,8 +93,8 @@ jobs:
           grep -a 'error: ' build/tests.log | tail -20 || true
           echo "Started and never ended:"
           perl -ne '
-            if (/Test [Cc]ase .(-\[.+?\]). started/ or /◇ Test (.+) started\./) { $open{$1}++; $at{$1} = $. }
-            elsif (/Test [Cc]ase .(-\[.+?\]). (?:passed|failed|skipped)/ or /Test (.+?) (?:passed after|failed after|skipped)/) { $open{$1}-- }
+            if (/Test [Cc]ase .(-\[.+?\]). started/ or /Test (?!run |case passing )(.+) started\./) { $open{$1}++; $at{$1} = $. }
+            elsif (/Test [Cc]ase .(-\[.+?\]). (?:passed|failed|skipped)/ or /Test (.+?)(?: with \d+ test cases?)? (?:passed after|failed after|skipped)/) { $open{$1}-- }
             END { print "$_\n" for grep { $open{$_} > 0 } sort { $at{$a} <=> $at{$b} } keys %open }' build/tests.log | tail -20
           echo "The last lines:"
           tail -40 build/tests.log
