@@ -39,10 +39,10 @@ final class SSHLinkTests: XCTestCase {
         defer { server.stop() }
         let port = try await server.start()
         server.answer(with: .script { _ in nil })
-        let pins = MemoryPins()
-        pins.trust(server.shownKey, port: port)
+        let memory = MemoryStore()
+        memory.trust(server.shownKey, port: port)
         let place = SSHPlace(host: "127.0.0.1", port: port, user: TestSSHServer.user, socketPath: TestSSHServer.path)
-        let error = await Self.outcome(SSHLink(place: place, credential: .password("correct horse"), pins: pins))
+        let error = await Self.outcome(SSHLink(place: place, credential: .password("correct horse"), memory: memory))
         XCTAssertNil(error)
     }
 
@@ -50,7 +50,7 @@ final class SSHLinkTests: XCTestCase {
     func testAnUnknownComputerIsAskedForNothing() async throws {
         let rig = try await Rig()
         defer { rig.server.stop() }
-        let link = SSHLink(place: rig.place(), credential: .password("secret"), pins: MemoryPins())
+        let link = SSHLink(place: rig.place(), credential: .password("secret"), memory: MemoryStore())
         let error = await Self.outcome(link)
         XCTAssertEqual(error as? SSHFailure, .hostKeyUnknown(rig.server.shownKey))
         XCTAssertEqual(rig.server.accepted, 1)
@@ -62,7 +62,7 @@ final class SSHLinkTests: XCTestCase {
     func testAChangedHostKeyGetsNoCredentialAndEndsEverySignInThere() async throws {
         let rig = try await Rig()
         defer { rig.server.stop() }
-        rig.pins.trust(HostKey(blob: Data("the old one".utf8)), port: rig.port)
+        rig.memory.trust(HostKey(blob: Data("the old one".utf8)), port: rig.port)
         let shown = SSHFailure.hostKeyChanged(rig.server.shownKey)
         let first = await Self.outcome(rig.link(.password("secret")))
         XCTAssertEqual(first as? SSHFailure, shown)
@@ -74,7 +74,7 @@ final class SSHLinkTests: XCTestCase {
 
         // Trusted anew by the person: it goes on.
         rig.server.answer(with: .script { _ in nil })
-        rig.pins.trust(rig.server.shownKey, port: rig.port)
+        rig.memory.trust(rig.server.shownKey, port: rig.port)
         let third = await Self.outcome(rig.link())
         XCTAssertNil(third)
     }
@@ -84,6 +84,7 @@ final class SSHLinkTests: XCTestCase {
         defer { rig.server.stop() }
         for credential in [SSHCredential.password("wrong"), .key(SSHKey(P384.Signing.PrivateKey()))] {
             let before = rig.server.offers.count
+            rig.memory.setSignInStop(nil, host: "127.0.0.1", port: rig.port, user: TestSSHServer.user)
             let error = await Self.outcome(rig.link(credential))
             XCTAssertEqual(error as? SSHFailure, .signInRefused)
             XCTAssertEqual(rig.server.offers.count, before + 1)
@@ -117,7 +118,7 @@ final class SSHLinkTests: XCTestCase {
 
     func testANameThatDoesNotResolveIsWhatURLSessionCallsIt() async throws {
         let place = SSHPlace(host: "no-such-host.invalid", user: "u", socketPath: "/s")
-        let error = try unwrapped(await Self.outcome(SSHLink(place: place, credential: .password("x"), pins: MemoryPins())))
+        let error = try unwrapped(await Self.outcome(SSHLink(place: place, credential: .password("x"), memory: MemoryStore())))
         XCTAssertEqual(error.code, NSURLErrorCannotFindHost)
     }
 

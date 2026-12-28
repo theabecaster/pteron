@@ -11,7 +11,7 @@ import XCTest
 final class SSHDaemonTests: XCTestCase {
     private var dir = ""
     private var port = 0
-    private let pins = MemoryPins()
+    private let memory = MemoryStore()
     private let key = P256.Signing.PrivateKey()
     private var relays: [any Channel] = []
     private var data: FakeDataServer!
@@ -24,7 +24,7 @@ final class SSHDaemonTests: XCTestCase {
         }
         (dir, port) = (d, p)
         try allow(SSHKey(key))
-        pins.trust(try hostKey(), port: port)
+        memory.trust(try hostKey(), port: port)
         rex = try FakeRexServer()
         data = try FakeDataServer()
         let address = await rex.start(), dataPort = await data.start()
@@ -63,7 +63,7 @@ final class SSHDaemonTests: XCTestCase {
     }
 
     private func socket(_ name: String, key: SSHKey? = nil) -> SSHDataSocket {
-        let link = SSHLink(place: place(name), credential: .key(key ?? SSHKey(self.key)), pins: pins)
+        let link = SSHLink(place: place(name), credential: .key(key ?? SSHKey(self.key)), memory: memory)
         let s = SSHWebSocket(link: link, path: "api/data", subprotocol: "rex.data.bytes.v1", ownsLink: true)
         s.resume()
         return SSHDataSocket(s)
@@ -71,7 +71,7 @@ final class SSHDaemonTests: XCTestCase {
 
     func testRexIsReachedAndReachedAgain() async throws {
         rex.reply("session.list", ["note": "one"])
-        let transport = SSHTransport(place: place("rex.sock"), credential: .key(SSHKey(key)), pins: pins)
+        let transport = SSHTransport(place: place("rex.sock"), credential: .key(SSHKey(key)), memory: memory)
         let control = RexControl(address: "ssh://test", client: ClientInfo(name: "test", version: "0", label: "test"), transport: transport)
         try await control.connect()
         let answer = try await control.call("session.list")
@@ -111,7 +111,7 @@ final class SSHDaemonTests: XCTestCase {
     func testTheHostKeyIsTheOneOnDisk() async throws {
         let shown = try await SSHTransport.hostKey(host: "127.0.0.1", port: port, within: 10)
         XCTAssertEqual(shown, try hostKey())
-        pins.trust(HostKey(blob: Data("another".utf8)), port: port)
+        memory.trust(HostKey(blob: Data("another".utf8)), port: port)
         let s = socket("data.sock")
         let error = await failure { try await s.ping() }
         XCTAssertEqual(error as? SSHFailure, .hostKeyChanged(shown))

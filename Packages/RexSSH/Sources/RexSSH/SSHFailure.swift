@@ -4,6 +4,7 @@ import NIOHTTP1
 import NIOSSH
 import NIOWebSocket
 import Network
+import RexKit
 
 /// Why SSH, and not the network, ended a connection. The network's failures are the `URLError`s
 /// URLSession reports for the same thing, with the POSIX code beneath, so the reconnect rules, the
@@ -28,18 +29,19 @@ public enum SSHFailure: Error, Equatable, Sendable {
 }
 
 extension SSHFailure: CustomNSError, LocalizedError {
-    public static let errorDomain = "RexSSH"
+    public static let errorDomain = ConnectionFailure.sshDomain
+    public var errorCode: Int { reason.rawValue }
 
-    /// Fixed numbers: the connection log keeps them.
-    public var errorCode: Int {
+    /// What the reconnect rules, the log and the app's words go by.
+    var reason: ConnectionFailure.SSHReason {
         switch self {
-        case .hostKeyUnknown: 1
-        case .hostKeyChanged: 2
-        case .signInRefused: 3
-        case .signInCut: 4
-        case .noCommonAlgorithm: 5
-        case .socketRefused: 6
-        case .protocolBroken: 7
+        case .hostKeyUnknown: .hostKeyUnknown
+        case .hostKeyChanged: .hostKeyChanged
+        case .signInRefused: .signInRefused
+        case .signInCut: .signInCut
+        case .noCommonAlgorithm: .noCommonAlgorithm
+        case .socketRefused: .socketRefused
+        case .protocolBroken: .protocolBroken
         }
     }
 

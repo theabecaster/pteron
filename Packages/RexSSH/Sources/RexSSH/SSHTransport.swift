@@ -6,21 +6,30 @@ import RexKit
 /// own, and everything else goes over the link of the current one: when the control socket ends,
 /// so do they, which is what `RexControl` makes of a computer that is gone anyway.
 ///
-/// It decides nothing else. A sign-in that was refused or a host key that changed ends the attempt
-/// with an `SSHFailure`; whether to try again is the connection's to say.
+/// A sign-in that was refused or a host key that changed ends the attempt with an `SSHFailure`, and
+/// is remembered: from then on nothing is dialled (`standstill`) until the person does something.
+/// Try Again (`personAsks`) is good for one more offer; a changed key has to be trusted anew.
 @MainActor
 public final class SSHTransport: RexTransport {
     private let place: SSHPlace
     private let credential: SSHCredential
-    private let pins: any HostPins
+    private let gate: SignInGate
     private let current = CurrentLink()
 
-    /// `pins`: the app's one store of trusted host keys.
-    public init(place: SSHPlace, credential: SSHCredential, pins: any HostPins) {
+    /// `memory`: the app's one store of what it knows of computers over SSH.
+    public init(place: SSHPlace, credential: SSHCredential, memory: any SSHMemory) {
         self.place = place
         self.credential = credential
-        self.pins = pins
+        gate = SignInGate(place: place, memory: memory)
     }
+
+    public var standstill: (any Error)? { gate.standstill() }
+    public func personAsks() { gate.stop(nil) }
+
+    public var heard: UInt64 { current.heard }
+
+    /// By the computer's name, and by its address once a connection learnt that.
+    public var sharesTailnet: Bool { TailnetRange.isReached(at: place.host) || current.isOnTailnet }
 
     /// The key a computer shows, for the person to look at. Nothing is sent to the computer: the
     /// connection ends when it has shown its key.
@@ -29,7 +38,7 @@ public final class SSHTransport: RexTransport {
     }
 
     public func controlSocket() -> any ControlSocket {
-        let link = SSHLink(place: place, credential: credential, pins: pins)
+        let link = SSHLink(place: place, credential: credential, memory: gate.memory)
         current.replace(with: link)
         return SSHWebSocket(link: link, path: "api/control", subprotocol: "rex.control.v1", ownsLink: true)
     }
@@ -51,10 +60,22 @@ public final class SSHTransport: RexTransport {
 private final class CurrentLink: @unchecked Sendable {
     private let lock = NSLock()
     private var link: SSHLink?
+    /// A link reached the computer at an address of the tailnet. Kept: the next link may not get
+    /// as far.
+    private var wasOnTailnet = false
+
+    var heard: UInt64 { lock.withLock { link }?.heard ?? 0 }
+    var isOnTailnet: Bool {
+        lock.withLock {
+            wasOnTailnet = wasOnTailnet || link?.isOnTailnet == true
+            return wasOnTailnet
+        }
+    }
 
     func replace(with new: SSHLink?) {
         let old = lock.withLock {
             defer { link = new }
+            wasOnTailnet = wasOnTailnet || link?.isOnTailnet == true
             return link
         }
         old?.close()

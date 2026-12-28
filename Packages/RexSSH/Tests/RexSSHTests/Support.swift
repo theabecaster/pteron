@@ -4,28 +4,35 @@ import Foundation
 @testable import RexSSH
 import XCTest
 
-/// Trusted host keys in memory.
-final class MemoryPins: HostPins, @unchecked Sendable {
-    // `@unchecked`: `pins` is read and written under `lock`.
+/// What the phone remembers, in memory.
+final class MemoryStore: SSHMemory, @unchecked Sendable {
+    // `@unchecked`: the `var`s are read and written under `lock`.
     private let lock = NSLock()
     private var pins: [String: HostPin] = [:]
 
     func trust(_ key: HostKey, port: Int) { lock.withLock { pins["127.0.0.1:\(port)"] = .trusted(key) } }
     func pin(host: String, port: Int) -> HostPin { lock.withLock { pins["\(host):\(port)"] ?? .none } }
+    private var stops: [String: SignInStop] = [:]
+
+    func signInStop(host: String, port: Int, user: String) -> SignInStop? { lock.withLock { stops["\(user)@\(host):\(port)"] } }
+    func setSignInStop(_ stop: SignInStop?, host: String, port: Int, user: String) {
+        lock.withLock { stops["\(user)@\(host):\(port)"] = stop }
+    }
+
     func keyChanged(host: String, port: Int, to key: HostKey) { lock.withLock { pins["\(host):\(port)"] = .changed(key) } }
 }
 
 /// An SSH server, a phone's key it takes, and the trust in its host key.
 struct Rig {
     let key = P256.Signing.PrivateKey()
-    let pins = MemoryPins()
+    let memory = MemoryStore()
     let server: TestSSHServer
     let port: Int
 
     init(rekeyEvery: Int = 0, cutsAtRefusal: Bool = false) async throws {
         server = TestSSHServer(secret: SSHKey(key).publicLine, rekeyEvery: rekeyEvery, cutsAtRefusal: cutsAtRefusal)
         port = try await server.start()
-        pins.trust(server.shownKey, port: port)
+        memory.trust(server.shownKey, port: port)
     }
 
     func place(port: Int? = nil) -> SSHPlace {
@@ -33,11 +40,11 @@ struct Rig {
     }
 
     @MainActor func transport(_ credential: SSHCredential? = nil, port: Int? = nil) -> SSHTransport {
-        SSHTransport(place: place(port: port), credential: credential ?? .key(SSHKey(key)), pins: pins)
+        SSHTransport(place: place(port: port), credential: credential ?? .key(SSHKey(key)), memory: memory)
     }
 
     func link(_ credential: SSHCredential? = nil, port: Int? = nil) -> SSHLink {
-        SSHLink(place: place(port: port), credential: credential ?? .key(SSHKey(key)), pins: pins)
+        SSHLink(place: place(port: port), credential: credential ?? .key(SSHKey(key)), memory: memory)
     }
 
     /// A data socket on a link of its own, opening.

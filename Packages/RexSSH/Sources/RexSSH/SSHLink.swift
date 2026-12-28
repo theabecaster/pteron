@@ -2,6 +2,7 @@ import Foundation
 import NIOCore
 import NIOSSH
 import NIOTransportServices
+import RexKit
 
 /// One TCP and SSH connection to a computer. Every socket to that computer is a channel of it, and
 /// ends with it. It connects once: another attempt is another link.
@@ -9,7 +10,7 @@ import NIOTransportServices
 /// First the computer shows its host key. Only when that is the trusted one is anything sent that
 /// is worth something, and then the one credential, once.
 final class SSHLink: @unchecked Sendable {
-    // `@unchecked`: the `var`s below are read and written on `loop` only.
+    // `@unchecked`: the `var`s below are read and written on `loop` only, `onTailnet` under `lock`.
 
     /// 32 KiB is the smallest packet SSH allows and the size OpenSSH sends. Eight of them, 256 KiB,
     /// is what a computer may send on a channel before this side has read it: enough for full
@@ -21,7 +22,15 @@ final class SSHLink: @unchecked Sendable {
     let loop: any EventLoop
     private let place: SSHPlace
     private let credential: SSHCredential?
-    private let pins: any HostPins
+    private let gate: SignInGate
+
+    /// Grows with whatever comes from the computer (`RexTransport.heard`).
+    private let heardCount = Count()
+    var heard: UInt64 { heardCount.value }
+    private let lock = NSLock()
+    private var onTailnet = false
+    /// The computer's address turned out to be the tailnet's.
+    var isOnTailnet: Bool { lock.withLock { onTailnet } }
 
     private enum Phase {
         case idle, opening, open(any Channel), ended(any Error)
@@ -33,10 +42,10 @@ final class SSHLink: @unchecked Sendable {
     fileprivate var offered = false
 
     /// `credential` nil: a link that only reads the host key, and has nothing it could send.
-    init(place: SSHPlace, credential: SSHCredential?, pins: any HostPins) {
+    init(place: SSHPlace, credential: SSHCredential?, memory: any SSHMemory) {
         self.place = place
         self.credential = credential
-        self.pins = pins
+        gate = SignInGate(place: place, memory: memory)
         // Process-wide loops that are never shut down: a link then has nothing to free. A link
         // and its channels stay on one of them.
         loop = NIOTSEventLoopGroup.singleton.next()
@@ -96,10 +105,9 @@ final class SSHLink: @unchecked Sendable {
     private func connect() {
         guard case .idle = phase else { return }
         phase = .opening
-        // Not even dialled: every sign-in at this host waits for the person.
-        if case .changed(let key) = pins.pin(host: place.host, port: place.port) {
-            return end(SSHFailure.hostKeyChanged(key))
-        }
+        // Not even dialled: every sign-in there waits for the person. The transport asked this
+        // before; another connection may have learnt it since.
+        if let why = gate.standstill() { return end(why) }
         NIOTSConnectionBootstrap(group: loop)
             // Longer than any deadline above it: `RexControl`'s says when an attempt is over.
             .connectTimeout(.seconds(60))
@@ -112,17 +120,23 @@ final class SSHLink: @unchecked Sendable {
                     // Not from the pipeline: the library's handler keeps `channelInactive` to itself.
                     channel.closeFuture.whenComplete { _ in self.closed() }
                     var config = SSHClientConfiguration(userAuthDelegate: SSHSignIn(user: self.place.user, credential: self.credential, link: self),
-                                                        serverAuthDelegate: TrustedKeyOnly(place: self.place, pins: self.pins, link: self))
+                                                        serverAuthDelegate: TrustedKeyOnly(place: self.place, memory: self.gate.memory, link: self))
                     config.maximumPacketSize = Self.packet
                     config.windowPacketMultiple = Self.windowPackets
                     try channel.pipeline.syncOperations.addHandlers([
+                        Heard(count: self.heardCount),
                         NIOSSHHandler(role: .client(config), allocator: channel.allocator, inboundChildChannelInitializer: Self.refuse),
                         SSHLinkEvents(link: self),
                     ])
                 }
             }
             .connect(host: place.host, port: place.port)
-            .whenFailure { self.end($0) }
+            .whenComplete { result in
+                switch result {
+                case .success(let channel): self.reached(channel.remoteAddress)
+                case .failure(let e): self.end(e)
+                }
+            }
     }
 
     /// A channel the computer opens to this side: nobody here asks for one. With no initializer
@@ -134,6 +148,7 @@ final class SSHLink: @unchecked Sendable {
     fileprivate func signedIn() {
         guard case .opening = phase, let parent else { return }
         phase = .open(parent)
+        gate.stop(nil)
         let ready = waiting
         waiting = []
         for w in ready { w(.success(parent)) }
@@ -143,7 +158,7 @@ final class SSHLink: @unchecked Sendable {
     fileprivate func end(_ error: any Error) {
         loop.assertInEventLoop()
         if case .ended = phase { return }
-        let why = SSHFailure.from(error)
+        let why = signInEnd(SSHFailure.from(error))
         phase = .ended(why)
         parent?.close(promise: nil)
         parent = nil
@@ -152,9 +167,32 @@ final class SSHLink: @unchecked Sendable {
         for w in left { w(.failure(why)) }
     }
 
+    /// What an end during the sign-in is: the computer's no, or that it hung up once it had the
+    /// credential. Both are remembered. The phone's own reasons (its network went, the app gave
+    /// the attempt up) are neither.
+    private func signInEnd(_ why: any Error) -> any Error {
+        guard case .opening = phase, offered else { return why }
+        if why as? SSHFailure == .signInRefused {
+            gate.stop(.refused)
+            return why
+        }
+        guard let e = why as? URLError, e.code == .networkConnectionLost else { return why }
+        // Closed with no error, or reset: the other side did it.
+        let posix = (e.userInfo[NSUnderlyingErrorKey] as? NSError)?.code
+        guard posix == nil || posix == Int(ECONNRESET) || posix == Int(EPIPE) else { return why }
+        gate.stop(.cut)
+        return SSHFailure.signInCut
+    }
+
+    /// Connected, to this address.
+    private func reached(_ address: SocketAddress?) {
+        guard let ip = address?.ipAddress, TailnetRange.isReached(at: ip) else { return }
+        lock.withLock { onTailnet = true }
+    }
+
     /// The connection is down, and nothing said why.
     private func closed() {
-        if case .opening = phase, offered { end(SSHFailure.signInCut) } else { end(SSHFailure.lost) }
+        end(SSHFailure.lost)
     }
 }
 
@@ -162,7 +200,7 @@ extension SSHLink {
     /// The host key a computer shows, for the person to look at before they trust it. The link
     /// has no credential, and ends as soon as it has seen the key.
     static func hostKey(host: String, port: Int, within seconds: Double) async throws -> HostKey {
-        let link = SSHLink(place: SSHPlace(host: host, port: port, user: "", socketPath: ""), credential: nil, pins: NoPins())
+        let link = SSHLink(place: SSHPlace(host: host, port: port, user: "", socketPath: ""), credential: nil, memory: Nothing())
         let limit = link.loop.scheduleTask(in: .milliseconds(Int64(seconds * 1000))) { link.end(URLError(.timedOut)) }
         defer { limit.cancel() }
         do {
@@ -184,9 +222,12 @@ extension SSHLink {
         throw SSHFailure.protocolBroken("no host key")
     }
 
-    private final class NoPins: HostPins {
+    /// Knows no computer.
+    private final class Nothing: SSHMemory {
         func pin(host: String, port: Int) -> HostPin { .none }
         func keyChanged(host: String, port: Int, to key: HostKey) {}
+        func signInStop(host: String, port: Int, user: String) -> SignInStop? { nil }
+        func setSignInStop(_ stop: SignInStop?, host: String, port: Int, user: String) {}
     }
 }
 
@@ -215,23 +256,46 @@ private struct SSHSignIn: NIOSSHClientUserAuthenticationDelegate {
 /// and at every later one, so the answer comes at once and never waits for a person.
 private struct TrustedKeyOnly: NIOSSHClientServerAuthenticationDelegate {
     let place: SSHPlace
-    let pins: any HostPins
+    let memory: any SSHMemory
     let link: SSHLink
 
     func validateHostKey(hostKey: NIOSSHPublicKey, validationCompletePromise done: EventLoopPromise<Void>) {
         let shown = HostKey(hostKey)
         let failure: SSHFailure
-        switch HostKeyCheck(shown: shown, pin: pins.pin(host: place.host, port: place.port)) {
+        switch HostKeyCheck(shown: shown, pin: memory.pin(host: place.host, port: place.port)) {
         case .trusted:
             return done.succeed(())
         case .firstUse:
             failure = .hostKeyUnknown(shown)
         case .changed:
-            pins.keyChanged(host: place.host, port: place.port, to: shown)
+            memory.keyChanged(host: place.host, port: place.port, to: shown)
             failure = .hostKeyChanged(shown)
         }
         link.end(failure)
         done.fail(failure)
+    }
+}
+
+/// A number that many threads read and one adds to.
+private final class Count: @unchecked Sendable {
+    // `@unchecked`: `count` is read and written under `lock`.
+    private let lock = NSLock()
+    private var count: UInt64 = 0
+    var value: UInt64 { lock.withLock { count } }
+    func add() { lock.withLock { count &+= 1 } }
+}
+
+/// First in the connection's pipeline: counts what comes from the computer.
+private final class Heard: ChannelInboundHandler {
+    typealias InboundIn = ByteBuffer
+    typealias InboundOut = ByteBuffer
+
+    private let count: Count
+    init(count: Count) { self.count = count }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        count.add()
+        context.fireChannelRead(data)
     }
 }
 

@@ -32,14 +32,6 @@ public enum HostPin: Equatable, Sendable {
     case changed(HostKey)
 }
 
-/// The trusted host keys, one store for every connection of the app, so that a changed key seen by
-/// one ends the sign-ins of all. Called from the main actor and from connections' event loops.
-public protocol HostPins: AnyObject, Sendable {
-    func pin(host: String, port: Int) -> HostPin
-    /// The computer there showed `key` and not the trusted one: `pin` is `.changed(key)` from now on.
-    func keyChanged(host: String, port: Int, to key: HostKey)
-}
-
 /// Whether a connection goes on with the key a computer shows. There is no fourth answer, and
 /// nothing is sent to a computer whose key isn't `.trusted`.
 public enum HostKeyCheck: Equatable, Sendable {

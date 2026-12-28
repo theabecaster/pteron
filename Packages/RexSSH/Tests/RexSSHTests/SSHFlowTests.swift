@@ -12,7 +12,7 @@ final class SSHFlowTests: XCTestCase {
         defer { rig.server.stop(); data.stop(); slow.stop() }
         rig.server.answer(with: .port(await data.start()))
         let port = try await slow.start(to: rig.port, bytesPerSecond: 1 << 20)
-        rig.pins.trust(rig.server.shownKey, port: port)
+        rig.memory.trust(rig.server.shownKey, port: port)
         let link = rig.link(port: port)
         let pane = rig.socket(on: link), typed = rig.socket(on: link)
         try await within(20) { try await pane.ping(); try await typed.ping() }
@@ -50,13 +50,13 @@ final class SSHFlowTests: XCTestCase {
         let link = rig.link()
         let pane = rig.socket(on: link), other = rig.socket(on: link)
         try await within(10) { try await pane.ping(); try await other.ping() }
-        rig.pins.trust(HostKey(blob: Data("another".utf8)), port: rig.port)
+        rig.memory.trust(HostKey(blob: Data("another".utf8)), port: rig.port)
         try await pane.send(FakeDataServer.flood(8 << 20))
         for s in [pane, other] {
             let error = await failure { while true { _ = try await s.receive() } }
             XCTAssertEqual(error as? SSHFailure, .hostKeyChanged(rig.server.shownKey))
         }
-        XCTAssertEqual(rig.pins.pin(host: "127.0.0.1", port: rig.port), .changed(rig.server.shownKey))
+        XCTAssertEqual(rig.memory.pin(host: "127.0.0.1", port: rig.port), .changed(rig.server.shownKey))
     }
 
     /// The server asks for new keys every megabyte it sends, while bytes move both ways and keys

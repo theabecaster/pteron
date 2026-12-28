@@ -7,12 +7,35 @@ import XCTest
 final class SSHTransportTests: XCTestCase {
     private let client = ClientInfo(name: "test", version: "0", label: "test")
 
-    private func rig(_ credential: SSHCredential? = nil) async throws -> (Rig, FakeRexServer, RexControl) {
-        let rig = try await Rig(), rex = try FakeRexServer()
+    private func rig(_ credential: SSHCredential? = nil, cutsAtRefusal: Bool = false) async throws -> (Rig, FakeRexServer, RexControl) {
+        let rig = try await Rig(cutsAtRefusal: cutsAtRefusal), rex = try FakeRexServer()
         let address = await rex.start()
         let port = try XCTUnwrap(URL(string: address)?.port)
         rig.server.answer(with: .port(port))
-        return (rig, rex, RexControl(address: "ssh://someone@127.0.0.1", client: client, transport: rig.transport(credential)))
+        return (rig, rex, control(rig, credential))
+    }
+
+    /// A connection as the app makes one at each launch, on the rig's memory. It would try again
+    /// after a tenth of a second, over and over.
+    private func control(_ rig: Rig, _ credential: SSHCredential? = nil) -> RexControl {
+        var policy = ReconnectPolicy()
+        policy.waits = [0.1]
+        policy.fullJitterFirst = false
+        policy.floor = 0
+        policy.userSpacing = 0
+        policy.budgetAttempts = 1000
+        return RexControl(address: "ssh://someone@127.0.0.1", client: client, transport: rig.transport(credential),
+                          governor: ReconnectGovernor(policy: policy))
+    }
+
+    /// Everything that asks for an attempt without the person asking for another sign-in, and
+    /// time for many retries.
+    private func leaveAlone(_ control: RexControl) async {
+        try? await Task.sleep(for: .milliseconds(600))
+        control.kick(.network)
+        control.kick(.foreground)
+        control.kick(.user)
+        try? await Task.sleep(for: .milliseconds(600))
     }
 
     func testTheControlConnectionRunsOverSSH() async throws {
@@ -74,6 +97,105 @@ final class SSHTransportTests: XCTestCase {
         }
         XCTAssertEqual(rex.helloCount, 0)
         control.invalidate()
+    }
+
+    /// A refused credential, and one the computer hung up on, is offered once: not again by the
+    /// retries, by a change of network, by moving to the computer, or by the app's next launch.
+    /// Try Again offers it once more.
+    func testACredentialIsNotOfferedAgainUntilThePersonAsks() async throws {
+        for (cuts, code) in [(false, SSHFailure.signInRefused.errorCode), (true, SSHFailure.signInCut.errorCode)] {
+            let wrong = SSHCredential.password("wrong")
+            let (rig, rex, control) = try await rig(wrong, cutsAtRefusal: cuts)
+            defer { rig.server.stop(); rex.stop() }
+            let first = await failure { try await control.connect() }
+            XCTAssertEqual((first as? ConnectionFailure)?.code, code)
+            await leaveAlone(control)
+            XCTAssertEqual(rig.server.offers.count, 1)
+            XCTAssertTrue(control.retryStopped)
+            control.invalidate()
+
+            let launched = self.control(rig, wrong)
+            let again = await failure { try await launched.connect() }
+            XCTAssertEqual((again as? ConnectionFailure)?.code, code, "it still says why")
+            await leaveAlone(launched)
+            XCTAssertEqual(rig.server.offers.count, 1)
+
+            launched.tryAgain()
+            await until { rig.server.offers.count == 2 }
+            await leaveAlone(launched)
+            XCTAssertEqual(rig.server.offers.count, 2)
+            launched.invalidate()
+
+            // The right one, once the person asks: it signs in, and nothing is remembered.
+            let right = self.control(rig)
+            _ = await failure { try await right.connect() }
+            XCTAssertEqual(rig.server.offers.count, 2)
+            right.tryAgain()
+            await until { right.state == .connected }
+            XCTAssertNil(rig.memory.signInStop(host: "127.0.0.1", port: rig.port, user: TestSSHServer.user))
+            right.invalidate()
+        }
+    }
+
+    /// A key nobody trusts yet, and one that isn't the trusted one: the person has to look at it.
+    /// Nothing is retried, and Try Again changes nothing about it.
+    func testAHostKeyThatIsNotTrustedStopsTheRetries() async throws {
+        let (rig, rex, _) = try await rig()
+        defer { rig.server.stop(); rex.stop() }
+        rig.memory.trust(HostKey(blob: Data("another".utf8)), port: rig.port)
+        let changed = control(rig)
+        let error = await failure { try await changed.connect() }
+        XCTAssertEqual((error as? ConnectionFailure)?.sshReason, .hostKeyChanged)
+        await leaveAlone(changed)
+        changed.tryAgain()
+        await leaveAlone(changed)
+        XCTAssertTrue(changed.retryStopped)
+        changed.invalidate()
+
+        let place = rig.place(), unknown = RexControl(address: "ssh://someone@127.0.0.1", client: client,
+                                                     transport: SSHTransport(place: place, credential: .password("x"), memory: MemoryStore()))
+        let first = await failure { try await unknown.connect() }
+        XCTAssertEqual((first as? ConnectionFailure)?.sshReason, .hostKeyUnknown)
+        XCTAssertTrue(unknown.retryStopped)
+        XCTAssertEqual(rig.server.offers, [])
+        unknown.invalidate()
+    }
+
+    /// The key changes in the middle of a connection: that ends it for good too.
+    func testAKeyThatChangesInTheMiddleStopsTheConnection() async throws {
+        let rig = try await Rig(rekeyEvery: 1 << 16), rex = try FakeRexServer()
+        defer { rig.server.stop(); rex.stop() }
+        let address = await rex.start()
+        rig.server.answer(with: .port(try XCTUnwrap(URL(string: address)?.port)))
+        rex.reply("session.list", ["pad": String(repeating: "x", count: 200_000)])
+        let control = control(rig)
+        try await control.connect()
+        rig.memory.trust(HostKey(blob: Data("another".utf8)), port: rig.port)
+        _ = try? await control.call("session.list")
+        await until { control.retryStopped }
+        await leaveAlone(control)
+        guard case .failed(let f) = control.state else { return XCTFail("\(control.state)") }
+        XCTAssertEqual(f.sshReason, .hostKeyChanged)
+        XCTAssertEqual(rig.server.offers.count, 1)
+        control.invalidate()
+    }
+
+    func testWhatComesFromTheComputerIsCountedAndItsNameSaysWhereItIs() async throws {
+        let rig = try await Rig()
+        defer { rig.server.stop() }
+        rig.server.answer(with: .script { _ in nil })
+        let transport = rig.transport()
+        XCTAssertEqual(transport.heard, 0)
+        let socket = transport.controlSocket()
+        socket.resume()
+        await until { transport.heard > 0 }
+        await until { rig.server.offers.count == 1 }
+        XCTAssertFalse(transport.sharesTailnet, "127.0.0.1")
+        transport.finish(closing: nil)
+        for (host, expected) in [("desk.example.ts.net", true), ("desk.local", false)] {
+            let place = SSHPlace(host: host, user: "u", socketPath: "/s")
+            XCTAssertEqual(SSHTransport(place: place, credential: .password("x"), memory: MemoryStore()).sharesTailnet, expected)
+        }
     }
 
     /// Terminal streams, files and a browser's tunnels are channels of the one connection, and go
