@@ -84,9 +84,9 @@ struct OfflineCopy: Equatable {
                                message: "It's too old or too restricted for \(Brand.appName).",
                                hint: "Update \(server), then try again.")
         case .rexNotRunning:
-            return OfflineCopy(symbol: "moon.zzz", title: "Rex isn't running on \(server)",
-                               message: "Open Rex there. \(Brand.appName) keeps trying.",
-                               hint: "If Rex is running, the SSH settings of \(server) don't allow this connection.")
+            return OfflineCopy(symbol: "moon.zzz", title: "Can't connect to Rex on \(server)",
+                               message: "Rex isn't open there, or the SSH settings of \(server) don't allow this connection. \(Brand.appName) keeps trying.",
+                               hint: "Open Rex on \(server).")
         case .unknown:
             return OfflineCopy(symbol: "antenna.radiowaves.left.and.right.slash", title: "Can't reach \(server)",
                                message: "Something interrupted the connection. \(Brand.appName) keeps trying.")
@@ -113,7 +113,7 @@ struct OfflineCopy: Equatable {
         case .identityUnknown: return "Not checked yet"
         case .identityChanged: return "Identity changed"
         case .sshTooOld: return "SSH too old"
-        case .rexNotRunning: return "Rex isn't running"
+        case .rexNotRunning: return "Can't connect to Rex"
         case .unknown: return "Can't connect"
         // The row is one computer's: it says what that computer does.
         case .tunnelDown: return "Not answering"

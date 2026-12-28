@@ -58,7 +58,8 @@ struct ConnectionProblem: Equatable, Sendable {
         case identityChanged
         /// SSH: the two sides share no algorithm.
         case sshTooOld
-        /// SSH: signed in, and no way to Rex there. The rules go on trying: Rex may start.
+        /// SSH: signed in, and no way to Rex there: it isn't running, or the computer's SSH settings
+        /// don't lead to it. The rules go on trying: Rex may start.
         case rexNotRunning
         case unknown
         /// Every computer stopped answering together while the phone has a network: the way to
@@ -102,17 +103,21 @@ struct ConnectionProblem: Equatable, Sendable {
 
     private static func kind(of f: ConnectionFailure, network: NetworkSnapshot) -> Kind {
         if f.isInvalidAddress { return .badAddress }
-        if !network.reachable { return .noInternet }
-
+        // What only the person can mend, before the network: nothing is tried again when that is back.
         switch f.sshReason {
         case .hostKeyUnknown: return .identityUnknown
         case .hostKeyChanged: return .identityChanged
         case .signInRefused: return .signInRefused
         case .signInCut: return .signInCut
         case .noCommonAlgorithm: return .sshTooOld
+        case .socketRefused, .protocolBroken, nil: break
+        }
+        if !network.reachable { return .noInternet }
+
+        switch f.sshReason {
         case .socketRefused: return .rexNotRunning
         case .protocolBroken: return .unknown
-        case nil: break
+        default: break
         }
 
         // The server answered over HTTP but didn't upgrade to Rex's socket.

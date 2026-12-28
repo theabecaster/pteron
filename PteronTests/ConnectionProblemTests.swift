@@ -100,7 +100,20 @@ struct ConnectionProblemTests {
         }
         #expect(OfflineCopy.of(.signInRefused, server: "studio", address: "").title == "Studio didn't accept the sign-in")
         #expect(OfflineCopy.of(.identityChanged, server: "studio", address: "").message.hasPrefix("If you didn't reinstall it, don't connect."))
-        #expect(OfflineCopy.of(.rexNotRunning, server: "studio", address: "").title == "Rex isn't running on studio")
+        // SSH doesn't say whether Rex is there, so nothing claims that it isn't.
+        #expect(OfflineCopy.of(.rexNotRunning, server: "studio", address: "").title == "Can't connect to Rex on studio")
+        #expect(OfflineCopy.short(.rexNotRunning) == "Can't connect to Rex")
+    }
+
+    /// With no network, what only the person can mend still says so: "it reconnects by itself"
+    /// would be wrong. The others wait for the network as ever.
+    @Test func sshsFinalReasonsAreNotHiddenByAMissingNetwork() {
+        let offline = NetworkSnapshot(reachable: false, onPrivateNetwork: nil)
+        for reason in ConnectionFailure.SSHReason.allCases {
+            let f = ConnectionFailure(domain: ConnectionFailure.sshDomain, code: reason.rawValue, message: "x")
+            let final = ReconnectPolicy.standard.kind(of: f) == .final
+            #expect((kind(f, offline) != .noInternet) == final, "\(reason)")
+        }
     }
 
     /// Trying again sends nothing to a computer whose identity nobody checked, so the button that
