@@ -21,9 +21,12 @@ final class AppWindows {
     /// Whether the device can show several windows at all. Tests say so themselves.
     @ObservationIgnored var allowed: @MainActor () -> Bool = { UIApplication.shared.supportsMultipleScenes }
 
-    /// What the window asked for shows (`open`), until its root is there.
+    /// What the window asked for shows (`open`), until its root is there. The request carries its
+    /// number, so no other window that comes meanwhile takes it (`requested`).
     struct Ticket {
         var id: Int
+        /// The scene the system makes for it.
+        var scene: String?
         /// The tab that moves there; nil for New Window.
         var tab: Selection?
         weak var from: WindowModel?
@@ -31,11 +34,13 @@ final class AppWindows {
     @ObservationIgnored private(set) var ticket: Ticket?
     /// How long a window asked for has to come.
     @ObservationIgnored var ticketLife: Duration = .seconds(5)
-    /// Asks the system for a window beside `scene`. Tests put their own here.
-    @ObservationIgnored var activate: @MainActor (UIWindowScene?, @escaping @MainActor () -> Void) -> Void = { scene, failed in
+    /// The window that was asked for and has just come (`FrontWindow`).
+    @ObservationIgnored private weak var justAsked: WindowModel?
+    /// Asks the system for a window beside `scene`, for the ticket of that number. Tests put their own here.
+    @ObservationIgnored var activate: @MainActor (UIWindowScene?, Int, @escaping @MainActor () -> Void) -> Void = { scene, ticket, failed in
         let options = UIWindowScene.ActivationRequestOptions()
         options.requestingScene = scene
-        let request = UISceneSessionActivationRequest(role: .windowApplication, options: options)
+        let request = UISceneSessionActivationRequest(role: .windowApplication, userActivity: WindowRequest.activity(ticket), options: options)
         UIApplication.shared.activateSceneSession(for: request) { _ in
             Task { @MainActor in failed() }
         }
@@ -80,7 +85,7 @@ final class AppWindows {
         counter += 1
         let id = counter
         ticket = Ticket(id: id, tab: tab, from: w)
-        activate(w.uiWindow?.windowScene) { [weak self] in
+        activate(w.uiWindow?.windowScene, id) { [weak self] in
             guard let self, self.ticket?.id == id else { return }
             self.ticket = nil
             Notice.shared.show(Messages.noNewWindow)
@@ -89,6 +94,12 @@ final class AppWindows {
             try? await Task.sleep(for: ticketLife)
             if let self, self.ticket?.id == id { self.ticket = nil }
         }
+    }
+
+    /// The system makes the scene `session` for the ticket of that number. It says so before the scene
+    /// connects (`AppDelegate`).
+    func requested(_ id: Int, by session: String) {
+        if ticket?.id == id { ticket?.scene = session }
     }
 
     /// The window a new root shows: the one no root has, else a new one, which joins the others once
@@ -135,14 +146,14 @@ final class AppWindows {
         }
         counter += 1
         w.lastUse = counter
+        let asked = ticket.flatMap { $0.scene != nil && $0.scene == w.sceneID ? $0 : nil }
         // The window the person asked for is the one in use from its first moment, before the system
         // draws it as the active one, or the next keys would go to the tab the old window moves on to.
-        if ticket != nil { for other in all { other.activeAppearance = other === w } }
+        if asked != nil { justAsked = w }
         Notice.shared.place = { [weak self] in self?.several == true ? self?.front : nil }
         decide()
         Notice.shared.moved(from: nil, to: front)
-        let asked = ticket
-        ticket = nil
+        if asked != nil { ticket = nil }
         app.windowJoined(w, ticket: asked)
         w.joined = true
     }
@@ -170,6 +181,7 @@ final class AppWindows {
     /// A touch, a key or a pick of the person's in `w`.
     func used(_ w: WindowModel) {
         guard several, w.lastUse != counter || w !== front else { return }
+        if w !== justAsked { justAsked = nil }
         counter += 1
         w.lastUse = counter
         decide()
@@ -185,6 +197,9 @@ final class AppWindows {
     /// The system draws `w` as the active window, or no longer.
     func appearance(_ active: Bool, of w: WindowModel) {
         guard w.activeAppearance != active else { return }
+        // The window that was asked for is still on its way to that; another one being drawn so anew
+        // is where the person went.
+        if active, w !== justAsked { justAsked = nil }
         w.activeAppearance = active
         decide()
     }
@@ -208,7 +223,7 @@ final class AppWindows {
     private func decide(before: WindowModel? = nil) {
         let was = before ?? front
         let id = FrontWindow.pick(all.map { .init(id: ObjectIdentifier($0), onScreen: $0.onScreen, active: $0.activeAppearance, lastUse: $0.lastUse) },
-                                  now: ObjectIdentifier(was))
+                                  now: ObjectIdentifier(was), asked: justAsked.map { ObjectIdentifier($0) })
         let now = all.first { ObjectIdentifier($0) == id } ?? all[0]
         if several { if inUse !== now { inUse = now } } else if inUse != nil { inUse = nil }
         if !several {
@@ -257,6 +272,25 @@ final class AppWindows {
         if let place, !place.onScreen || place.fillsScreen { return place }
         if let tab, let shows = holder(of: tab), shows.onScreen { return shows }
         return place ?? front
+    }
+}
+
+/// A request for a new window, as the system carries it from `AppWindows.open` to the scene it makes.
+enum WindowRequest {
+    /// In Info.plist's `NSUserActivityTypes`.
+    static let type = "dev.abrahamgonzalez.rexduo.window"
+    private static let ticket = "ticket"
+
+    static func activity(_ id: Int) -> NSUserActivity {
+        let a = NSUserActivity(activityType: type)
+        a.isEligibleForHandoff = false
+        a.isEligibleForSearch = false
+        a.userInfo = [ticket: id]
+        return a
+    }
+
+    static func ticket(in activities: Set<NSUserActivity>) -> Int? {
+        activities.first { $0.activityType == type }?.userInfo?[ticket] as? Int
     }
 }
 

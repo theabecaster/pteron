@@ -3,9 +3,11 @@ import Foundation
 /// Which of the app's windows is the one in use: where keys, commands, notices and links go. Pure;
 /// `AppWindows` asks it on a touch, a key and a change of scene.
 ///
-/// 1. The one window on screen that the system draws as active. Side by side it draws both so.
-/// 2. Else, of those on screen, the one touched, typed in or given a tab last.
-/// 3. With none on screen, the one that was in use stays it.
+/// 1. The window the person asked for, while it is on screen, until a window is used or the system
+///    says anew which it draws as active: it draws the old one so for a moment longer.
+/// 2. Else the one window on screen that the system draws as active. Side by side it draws both so.
+/// 3. Else, of those on screen, the one touched, typed in or given a tab last.
+/// 4. With none on screen, the one that was in use stays it.
 enum FrontWindow {
     struct Window<ID: Equatable> {
         var id: ID
@@ -16,8 +18,9 @@ enum FrontWindow {
         var lastUse: Int
     }
 
-    static func pick<ID>(_ windows: [Window<ID>], now: ID?) -> ID? {
+    static func pick<ID>(_ windows: [Window<ID>], now: ID?, asked: ID? = nil) -> ID? {
         let shown = windows.filter(\.onScreen)
+        if let asked, shown.contains(where: { $0.id == asked }) { return asked }
         guard !shown.isEmpty else {
             if let now, windows.contains(where: { $0.id == now }) { return now }
             return newest(windows, now: now)

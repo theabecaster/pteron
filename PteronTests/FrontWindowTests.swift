@@ -18,6 +18,12 @@ struct FrontWindowTests {
         }
     }
 
+    @Test func theOneThatWasAskedForComesFirstWhileItIsOnScreen() {
+        let w = [W(id: "a", onScreen: true, active: true, lastUse: 9), W(id: "b", onScreen: true, active: false, lastUse: 1)]
+        #expect(FrontWindow.pick(w, now: "a", asked: "b") == "b")
+        #expect(FrontWindow.pick([w[0], W(id: "b", onScreen: false, active: false, lastUse: 1)], now: "a", asked: "b") == "a")
+    }
+
     @Test func aWindowOffTheScreenIsNotInUseWhileAnotherIsOnIt() {
         let w = [W(id: "a", onScreen: false, active: true, lastUse: 9), W(id: "b", onScreen: true, active: false, lastUse: 1)]
         #expect(FrontWindow.pick(w, now: "a") == "b")

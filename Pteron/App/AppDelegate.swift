@@ -92,6 +92,16 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         return true
     }
 
+    /// Before a scene connects: says which one is the window the person asked for (`AppWindows.open`).
+    /// The configuration is the system's own, which SwiftUI completes.
+    func application(_ application: UIApplication, configurationForConnecting connectingSceneSession: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        if let ticket = WindowRequest.ticket(in: options.userActivities) {
+            (model ?? Self.launchModel)?.windowList.requested(ticket, by: connectingSceneSession.persistentIdentifier)
+        }
+        return UISceneConfiguration(name: connectingSceneSession.configuration.name, sessionRole: connectingSceneSession.role)
+    }
+
     /// Puts ⌘, in the place of the system's Settings item (`AppShortcuts.settingsItem`). The rest of
     /// the menu is SwiftUI's (`AppShortcutCommands`).
     override func buildMenu(with builder: any UIMenuBuilder) {

@@ -47,8 +47,9 @@ final class SeveralWindowsTests: XCTestCase {
         CloseNextTests.view("work", ids, revision: revision)
     }
 
-    private func second(_ app: AppModel, _ id: String = "scene-2") -> WindowModel {
+    private func second(_ app: AppModel, _ id: String = "scene-2", active: Bool = false) -> WindowModel {
         let w = WindowModel(app: app, later: true)
+        w.activeAppearance = active
         w.rooted = true
         w.sceneID = id
         app.windowList.join(w)
@@ -131,6 +132,27 @@ final class SeveralWindowsTests: XCTestCase {
         XCTAssertEqual(app.prefs.lastSelection?.windowID, "w2")
         one.used()
         XCTAssertEqual(app.prefs.lastSelection?.windowID, "w1", "a launch opens the tab of the window used last")
+    }
+
+    /// Side by side the system draws both as active. The one that was asked for comes first, until the
+    /// person uses the other.
+    func testTheWindowThatAskedForAnotherComesBackIntoUse() throws {
+        let (app, _) = try app()
+        let one = app.front
+        _ = ask(app)
+        one.offersNewWindow = true
+        one.activeAppearance = true
+        one.openNewWindow()
+        let two = self.asked(app, active: true)
+        XCTAssertTrue(app.front === two)
+        XCTAssertTrue(one.activeAppearance && two.activeAppearance, "as the system says")
+        one.used()
+        XCTAssertTrue(app.front === one)
+        two.used()
+        XCTAssertTrue(app.front === two)
+        // Drawn as the only active one: that decides, as ever.
+        app.windowList.appearance(false, of: two)
+        XCTAssertTrue(app.front === one)
     }
 
     /// Only the window in use has a front pane, and only that one takes the keyboard by itself.
@@ -482,11 +504,36 @@ final class SeveralWindowsTests: XCTestCase {
     /// Stands in for the system: `come` makes the window that was asked for.
     private func ask(_ app: AppModel) -> (asked: () -> Int, fail: () -> Void) {
         var count = 0, failed: () -> Void = {}
-        app.windowList.activate = { _, f in
+        app.windowList.activate = { _, _, f in
             count += 1
             failed = f
         }
         return ({ count }, { failed() })
+    }
+
+    /// The window that was asked for is there.
+    private func asked(_ app: AppModel, _ id: String = "scene-2", active: Bool = false) -> WindowModel {
+        if let ticket = app.windowList.ticket { app.windowList.requested(ticket.id, by: id) }
+        return second(app, id, active: active)
+    }
+
+    /// A window the system brings back by itself, before the one that was asked for.
+    func testAWindowThatWasNotAskedForTakesNoTicket() throws {
+        let (app, s) = try app()
+        let one = app.front
+        _ = ask(app)
+        one.offersNewWindow = true
+        let tab = try XCTUnwrap(one.selection)
+        one.openNewWindow(moving: tab)
+        let other = second(app, "scene-restored")
+        XCTAssertNotEqual(other.selection, tab)
+        XCTAssertEqual(one.selection, tab)
+        XCTAssertNotNil(app.windowList.ticket)
+        other.select(s, session: "work", window: "w3")
+        let two = self.asked(app, "scene-3")
+        XCTAssertEqual(two.selection, tab)
+        XCTAssertNotEqual(one.selection, tab)
+        XCTAssertNil(app.windowList.ticket)
     }
 
     func testAWindowIsOfferedOnlyWhereTwoLieSideBySide() throws {
@@ -544,7 +591,7 @@ final class SeveralWindowsTests: XCTestCase {
         one.openNewWindow(moving: tab)
         XCTAssertEqual(asked.asked(), 1, "one at a time")
         XCTAssertEqual(one.selection, tab, "nothing moves before it is there")
-        let two = second(app)
+        let two = self.asked(app)
         XCTAssertTrue(app.front === two)
         XCTAssertEqual(two.selection, tab)
         XCTAssertTrue(two.holdsTab && one.holdsTab)
@@ -556,7 +603,7 @@ final class SeveralWindowsTests: XCTestCase {
         app.windowList.sceneGone(two)
         one.select(s, session: "work", window: "w1")
         one.openNewWindow(moving: tab)
-        let three = second(app, "scene-3")
+        let three = self.asked(app, "scene-3")
         XCTAssertEqual(three.selection, tab)
         XCTAssertNil(one.selection)
     }
@@ -574,7 +621,7 @@ final class SeveralWindowsTests: XCTestCase {
         one.activeAppearance = true
         one.openNewWindow(moving: one.selection)
         XCTAssertNotNil(app.windowList.ticket)
-        let two = second(app), b = show(app, two)
+        let two = self.asked(app), b = show(app, two)
         await eventually { self.host(app, s, "w1")?.window === b && one.current != nil }
         XCTAssertTrue(host(app, s, "w1")?.window === b)
         let next = try XCTUnwrap(one.selection?.windowID)
@@ -591,7 +638,7 @@ final class SeveralWindowsTests: XCTestCase {
         one.offersNewWindow = true
         s.views["work"] = tabs(["w1"], revision: 2)
         one.openNewWindow()
-        let two = second(app)
+        let two = self.asked(app)
         XCTAssertNil(two.selection)
         XCTAssertEqual(one.selection?.windowID, "w1")
     }

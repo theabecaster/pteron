@@ -47,6 +47,10 @@
 	<string>$(APP_DISPLAY_NAME) adds an image or video to your photo library only when you choose to save it there.</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSUserActivityTypes</key>
+	<array>
+		<string>dev.abrahamgonzalez.rexduo.window</string>
+	</array>
 	<key>UIAppFonts</key>
 	<array>
 		<string>MesloLGS NF Regular.ttf</string>

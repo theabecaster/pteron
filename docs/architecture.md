@@ -121,8 +121,10 @@ What a window shows is `WindowModel`'s; what the app knows is `AppModel`'s.
 window of ours", so with one window none of them applies.
 
 - **The window in use** (`AppModel.front`, `FrontWindow`): of the windows on screen the active one,
-  then the one used last (a touch or a key). `isKeyWindow` is true for every window at once and
-  decides nothing. Shortcuts, the palette's commands, links, notices and toasts go to it.
+  then the one used last (a touch or a key). A window that was asked for comes before both until the
+  person uses another or the system draws another as active anew. `isKeyWindow` is true for
+  every window at once and decides nothing. Shortcuts, the palette's commands, links, notices and
+  toasts go to it.
 - **One tab, one window** (`TabHolder`). A pane has one size on its computer, so a tab is live in
   one window: among those that have it, one on screen comes before one that isn't, then the last to
   take it. The other shows `TabElsewhere`, with Show Here. When the holder leaves the screen the
@@ -138,7 +140,9 @@ window of ours", so with one window none of them applies.
   snapshot, keeping the screen on, results seen and parked panes.
 - **A new window** (`AppWindows.open`): a ticket says what it shows, a tab to move or nothing. The
   tab leaves its window only when the new one is there, which is then the window in use, so nothing
-  typed lands in the tab left behind. A refusal or 5 s without a window drops the ticket.
+  typed lands in the tab left behind. The ticket's number travels in the request's user activity
+  (`WindowRequest`), and `AppDelegate` reads it from the scene the system makes: a window that comes
+  back by itself meanwhile takes nothing. A refusal or 5 s without a window drops the ticket.
 - **After a restart** each window shows its own last tab (`Prefs.windowTabs`, by scene session),
   else the most recent one no other window shows, else the empty state. When the system let go of
   every window but the app ran on, the model of the last one goes on in the next root: with its tab
