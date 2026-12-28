@@ -221,6 +221,7 @@ extension SSHMessage {
             case session
             case forwardedTCPIP(ForwardedTCPIP)
             case directTCPIP(DirectTCPIP)
+            case directStreamLocal(String)
         }
 
         struct ForwardedTCPIP: Equatable {
@@ -876,6 +877,16 @@ extension ByteBuffer {
                     )
                 )
 
+            case "direct-streamlocal@openssh.com":
+                guard
+                    let socketPath = self.readSSHStringAsString(),
+                    self.readSSHString() != nil,
+                    self.readInteger(as: UInt32.self) != nil
+                else {
+                    return nil
+                }
+                type = .directStreamLocal(socketPath)
+
             case "direct-tcpip":
                 guard
                     let hostToConnectTo = self.readSSHStringAsString(),
@@ -1454,6 +1465,9 @@ extension ByteBuffer {
 
         case .directTCPIP:
             writtenBytes += self.writeSSHString("direct-tcpip".utf8)
+
+        case .directStreamLocal:
+            writtenBytes += self.writeSSHString("direct-streamlocal@openssh.com".utf8)
         }
 
         writtenBytes += self.writeInteger(message.senderChannel)
@@ -1477,6 +1491,11 @@ extension ByteBuffer {
             writtenBytes += self.writeInteger(UInt32(data.portToConnectTo))
             writtenBytes += self.writeSSHString((data.originatorAddress.ipAddress ?? "<nio-error>").utf8)
             writtenBytes += self.writeInteger(UInt32(data.originatorAddress.port ?? -1))
+
+        case .directStreamLocal(let path):
+            writtenBytes += self.writeSSHString(path.utf8)
+            writtenBytes += self.writeSSHString("".utf8)
+            writtenBytes += self.writeInteger(UInt32(0))
         }
 
         return writtenBytes

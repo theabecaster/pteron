@@ -557,6 +557,30 @@ final class SSHMessagesTests: XCTestCase {
         XCTAssertEqual(try buffer.readSSHMessage(), message)
         try self.assertCorrectlyManagesPartialRead(message)
 
+        // The bytes are those of OpenSSH's PROTOCOL file.
+        buffer.clear()
+        message = .channelOpen(
+            .init(
+                type: .directStreamLocal("/tmp/a.sock"),
+                senderChannel: 7,
+                initialWindowSize: 42,
+                maximumPacketSize: 24
+            )
+        )
+        buffer.writeSSHMessage(message)
+        var expected = ByteBuffer()
+        expected.writeInteger(SSHMessage.ChannelOpenMessage.id)
+        expected.writeSSHString("direct-streamlocal@openssh.com".utf8)
+        expected.writeInteger(UInt32(7))
+        expected.writeInteger(UInt32(42))
+        expected.writeInteger(UInt32(24))
+        expected.writeSSHString("/tmp/a.sock".utf8)
+        expected.writeSSHString("".utf8)
+        expected.writeInteger(UInt32(0))
+        XCTAssertEqual(buffer, expected)
+        XCTAssertEqual(try buffer.readSSHMessage(), message)
+        try self.assertCorrectlyManagesPartialRead(message)
+
         func writeBadMessage(into buffer: inout ByteBuffer, type: String, firstPort: UInt32, secondPort: UInt32) {
             buffer.writeInteger(SSHMessage.ChannelOpenMessage.id)
             buffer.writeSSHString(type.utf8)

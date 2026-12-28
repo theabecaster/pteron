@@ -35,6 +35,9 @@ public enum SSHChannelType: Equatable, Sendable {
 
     /// "Forwarded TCP/IP" is a connection that was accepted from a listening socket and is being forwarded to the client.
     case forwardedTCPIP(ForwardedTCPIP)
+
+    /// A connection to a Unix socket on the server (OpenSSH PROTOCOL, section 2.4).
+    case directStreamLocal(socketPath: String)
 }
 
 extension SSHChannelType {
@@ -129,6 +132,8 @@ extension SSHChannelType {
                     originatorAddress: message.originatorAddress
                 )
             )
+        case .directStreamLocal(let path):
+            self = .directStreamLocal(socketPath: path)
         }
     }
 }
@@ -154,6 +159,8 @@ extension SSHMessage.ChannelOpenMessage.ChannelType {
                     originatorAddress: data.originatorAddress
                 )
             )
+        case .directStreamLocal(let path):
+            self = .directStreamLocal(path)
         }
     }
 }
