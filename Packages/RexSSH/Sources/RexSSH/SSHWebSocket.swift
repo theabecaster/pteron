@@ -201,6 +201,9 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
         let limit = maximumMessageSize
         // Read when there is room for it (`ChannelBytes`), so the channel's window does its work.
         try channel.syncOptions?.setOption(.autoRead, value: false)
+        // The computer's "nothing more comes" is told after what came before it (`ChannelBytes`).
+        // The library's own answer to it, a close, would wait for the computer to confirm that.
+        try channel.syncOptions?.setOption(.allowRemoteHalfClosure, value: true)
         try channel.pipeline.syncOperations.addHandler(ChannelBytes(socket: self))
 
         var headers = HTTPHeaders()
@@ -325,9 +328,12 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
         }
     }
 
+    fileprivate var isOver: Bool { if case .ended = phase { true } else { false } }
+
     /// Whether to read on after what was just read.
     fileprivate func wantsMore() -> Bool {
-        if case .ended = phase { return false }
+        // What still comes is dropped. The window isn't opened again, so it is soon over.
+        if isOver { return true }
         holdsReads = inboxBytes >= Self.readAhead
         return !holdsReads
     }
@@ -364,6 +370,7 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
         pongDue = nil
         // The channel's own close follows what was written on it, and the link's follows that.
         channel?.close(promise: nil)
+        if holdsReads { channel?.read() }
         channel = nil
         if ownsLink { link.close() }
         failWaiting(why)
@@ -402,6 +409,7 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
         }
 
         func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+            if socket.isOver { return }
             let data = unwrapInboundIn(data)
             // `.stdErr` is nothing a socket's channel has.
             guard data.type == .channel, case .byteBuffer(let bytes) = data.data else { return }
@@ -426,10 +434,19 @@ final class SSHWebSocket: ControlSocket, @unchecked Sendable {
             context.fireChannelWritabilityChanged()
         }
 
-        func channelInactive(context: ChannelHandlerContext) {
-            // First what the handlers after this one still hold, then the end.
-            context.fireChannelInactive()
-            socket.channelEnded(SSHFailure.lost)
+        func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+            // Nothing more comes, which ends a socket whatever becomes of the channel.
+            if case .inputClosed = event as? ChannelEvent { noMoreComes() } else { context.fireUserInboundEventTriggered(event) }
+        }
+
+        func channelInactive(context: ChannelHandlerContext) { noMoreComes() }
+
+        /// In the loop's next turn: only there does the upgrade hand on what came in one piece
+        /// with its answer. The handlers after this one aren't told, for the HTTP decoder would
+        /// then take those bytes for HTTP and drop them.
+        private func noMoreComes() {
+            let socket = socket
+            socket.loop.execute { socket.channelEnded(SSHFailure.lost) }
         }
     }
 

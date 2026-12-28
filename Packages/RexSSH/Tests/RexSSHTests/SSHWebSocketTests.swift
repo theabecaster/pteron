@@ -201,6 +201,17 @@ final class SSHWebSocketTests: XCTestCase {
         link.close()
     }
 
+    /// "Nothing more comes" ends the socket after what came before it, also when the computer
+    /// never closes the channel.
+    func testTheEndOfTheComputersSideEndsTheSocket() async throws {
+        rig.server.answer(with: after(Data([0x82, 1, 7]), then: .endsItsSide))
+        let s = rig.socket()
+        let first = try await within(5) { try await s.receive() }
+        XCTAssertEqual(first, Data([7]))
+        let error = await failure(within: 5) { _ = try await s.receive() }
+        XCTAssertEqual((error as? URLError)?.code, .networkConnectionLost)
+    }
+
     // MARK: Hostile bytes
 
     /// The server's side of the upgrade, right, then `frames`.
