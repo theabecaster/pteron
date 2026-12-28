@@ -88,7 +88,10 @@ struct RootView: View {
                 if barEdge != e { barEdge = e }
                 if barColumn != column { barColumn = column }
             })
-            .background(WindowReader { model.windowList.found($0, for: appWindow) })
+            .background(WindowReader(left: { [weak panes] in panes?.outOfWindow = true }) { [weak panes] in
+                panes?.outOfWindow = false
+                model.windowList.found($0, for: appWindow)
+            })
             .modifier(SidebarDialogs(actions: stripDialogs, shows: [.rename]))
             .background { Color.clear.modifier(SidebarDialogs(actions: commandDialogs, shows: [.closeSession, .closeOthers])) }
             .accessibilityAction(.magicTap) { appWindow.perform(.jumpToWaiting) }
@@ -985,11 +988,14 @@ private struct NoticeHosting: ViewModifier {
 
 /// Tells which window the root is in (`WindowModel.uiWindow`).
 struct WindowReader: UIViewRepresentable {
+    /// It was in a window and is in none now.
+    var left: () -> Void = {}
     let found: (UIWindow) -> Void
 
     func makeUIView(context: Context) -> Probe {
         let v = Probe()
         v.found = found
+        v.left = left
         v.isUserInteractionEnabled = false
         return v
     }
@@ -998,10 +1004,11 @@ struct WindowReader: UIViewRepresentable {
 
     final class Probe: UIView {
         var found: (UIWindow) -> Void = { _ in }
+        var left: () -> Void = {}
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            if let window { found(window) }
+            if let window { found(window) } else { left() }
         }
     }
 }

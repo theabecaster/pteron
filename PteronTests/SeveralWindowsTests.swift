@@ -412,6 +412,76 @@ final class SeveralWindowsTests: XCTestCase {
         XCTAssertEqual(app.windows.count, 2)
     }
 
+    /// The system may keep an old root for a while, and it still follows the tab: it may not take a
+    /// pane, change one, or lose one that nobody shows.
+    func testARootThatHasGoneTakesNoPane() async throws {
+        let (app, s) = try app()
+        let one = app.front, a = show(app, one)
+        await wait { self.host(app, s, "w1")?.window === a }
+        let old = try XCTUnwrap(one.panes), key = TerminalHostPool.Key(server: s.id, session: "work", block: "bw1")
+        let pane = try XCTUnwrap(host(app, s, "w1"))
+        remove(a)
+        await wait { old.outOfWindow }
+        XCTAssertTrue(old.outOfWindow && !old.mayTake(inWindow: false))
+
+        // The next root has the pane; the old one asks for it.
+        let b = show(app, one)
+        await wait { pane.window === b }
+        XCTAssertTrue(pane.window === b && old.retired)
+        let late = PaneHostView.Container(pane, key: key, pool: app.pool, windowPanes: old)
+        app.pool.attach(late)
+        XCTAssertTrue(!late.owns && pane.window === b && pane.windowPanes === one.panes)
+        app.pool.detach(late)
+        XCTAssertTrue(pane.window === b)
+
+        // Its window is gone and there is no next one: nobody's pane stays nobody's, and one made for
+        // it goes with it.
+        let last = try XCTUnwrap(one.panes)
+        remove(b)
+        await wait { app.pool.warm.contains(key) || app.pool.parked.contains(key) }
+        let ask = PaneHostView.Container(pane, key: key, pool: app.pool, windowPanes: last)
+        app.pool.attach(ask)
+        XCTAssertFalse(ask.owns)
+        XCTAssertTrue(pane.window == nil && (app.pool.warm.contains(key) || app.pool.parked.contains(key)), "it stays as it was")
+        app.pool.detach(ask)
+        XCTAssertTrue(app.pool.host(for: key) === pane)
+        let other = TerminalHostPool.Key(server: s.id, session: "work", block: "bw3")
+        let made = TerminalHost(stream: TerminalStream(control: s.control, sessionID: "work", blockID: "bw3"), sizing: .mirror,
+                                fontSize: 12, theme: ThemeStore.fallback)
+        app.pool.add(made, for: other)
+        let its = PaneHostView.Container(made, key: other, pool: app.pool, windowPanes: last)
+        app.pool.attach(its)
+        XCTAssertFalse(its.owns)
+        app.pool.detach(its)
+        XCTAssertNil(app.pool.host(for: other))
+        await finish(app)
+    }
+
+    /// A tab picked in a window that is off the screen: its pane stays with the window that shows it,
+    /// and moves only when that window is back.
+    func testAWindowOffTheScreenTakesItsPaneWhenItIsBack() async throws {
+        let (app, s) = try app()
+        let one = app.front, two = second(app)
+        one.select(s, session: "work", window: "w1")
+        two.select(s, session: "work", window: "w2")
+        let a = show(app, one), b = show(app, two)
+        await wait { self.host(app, s, "w1")?.window === a && self.host(app, s, "w2")?.window === b }
+        let pane = try XCTUnwrap(host(app, s, "w1")), key = TerminalHostPool.Key(server: s.id, session: "work", block: "bw1")
+        app.windowList.set(two, onScreen: false)
+        let c = PaneHostView.Container(pane, key: key, pool: app.pool, windowPanes: two.panes)
+        var applied = 0
+        c.applyLate = { _ in applied += 1 }
+        b.addSubview(c)
+        app.pool.attach(c)
+        XCTAssertTrue(!c.owns && pane.window === a && applied == 0)
+        app.windowList.set(two, onScreen: true)
+        XCTAssertTrue(c.owns && pane.window === b)
+        XCTAssertEqual(applied, 1, "told then what the view wants of it")
+        app.pool.detach(c)
+        c.removeFromSuperview()
+        await finish(app)
+    }
+
     // MARK: New windows
 
     /// Stands in for the system: `come` makes the window that was asked for.

@@ -154,6 +154,7 @@ final class AppWindows {
             w.sceneID = nil
             return
         }
+        w.panes?.closed = true
         all.removeAll { $0 === w }
         w.joined = false
         w.stopWatchingUse()

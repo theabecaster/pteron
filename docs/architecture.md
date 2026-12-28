@@ -130,6 +130,10 @@ window of ours", so with one window none of them applies.
 - **A window off the screen** draws nothing, claims nothing and wakes no computer: its panes get
   what they get when the app goes to the background (`TerminalHost.setWindowAway`). The app's scene
   phase changes only when the last window goes or the first one comes.
+- **Who may take a pane** (`WindowPanes.mayTake`). The system can keep an old root for a while, and it
+  still follows the tab. A root whose window is gone, that another root replaced, or whose window is
+  in the background takes, changes and parks no pane; the pool asks before it moves a terminal. A
+  window that comes back gets then what its tab asked for meanwhile.
 - **Watchers run once**, in `AppWindows.watcher` (`AppWatchers`): waiting agents, the widgets'
   snapshot, keeping the screen on, results seen and parked panes.
 - **A new window** (`AppWindows.open`): a ticket says what it shows, a tab to move or nothing. The
