@@ -6,8 +6,8 @@
 //! computer, and waits for as long as the request is open. Qwen Code shows nothing until its hook
 //! ends. There it waits for a short time only, and only when nobody can be looking at the pane and
 //! a phone was told; whatever isn't known counts as somebody looking. The app in front counts too, so
-//! only the buttons of a notification that shows the request whole can answer it. Every other request
-//! of it, and every change of a file, is let go at once.
+//! only the buttons of a notification that shows the request whole can answer it. So it is held only for
+//! a command. Everything else is let go at once.
 
 use super::*;
 use crate::agents::asks::{asked, Asked};
@@ -350,10 +350,11 @@ impl Relay {
         let (Request { agent, block, input }, visit) = Visit::hear(io).await?;
         let agent = hooks::named(&agent)?;
         let mut asked = asked(agent, hooks::name(agent), &input, &self.home())?;
-        let is_change = || asked.choice.details.iter().any(|(name, _)| *name == "change");
-        if agent == Agent::Qwen && (is_change() || asked.choice.notice(&self.home()).is_none()) {
-            debug!("an agent's hook ends: no notification can answer it");
-            return None;
+        if agent == Agent::Qwen {
+            if !asked.fits_notification(&self.home()) {
+                debug!("an agent's hook ends: no notification can answer it");
+                return None;
+            }
         }
         let until = began + hooks::patience(agent);
         let (s, place, record) = tokio::time::timeout_at(until.min(Instant::now() + LOOK), self.whose_hook(agent, &block, pid, &asked.session)).await.ok()??;

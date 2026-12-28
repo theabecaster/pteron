@@ -22,6 +22,8 @@ const MOST: usize = 32;
 pub struct Asked {
     pub session: String,
     pub choice: Choice,
+    /// It is Qwen Code's own tool that runs a command.
+    is_command: bool,
     /// The tool's input, to be given back with the answers to its questions.
     input: Value,
 }
@@ -56,7 +58,7 @@ pub fn asked(agent: Agent, name: &str, input: &Value, home: &str) -> Option<Aske
         let decisions = vec![("Allow Once".into(), Role::Allow), ("Deny".into(), Role::Deny)];
         Choice { title, summary, details, decisions, whole, ..base }
     };
-    Some(Asked { session: input.str("session_id")?.into(), choice, input: given.clone() })
+    Some(Asked { session: input.str("session_id")?.into(), choice, is_command: tool == "run_shell_command", input: given.clone() })
 }
 
 /// The questions, and whether each part of them is shown. None unless every one of them can be
@@ -209,6 +211,12 @@ pub fn marked(mark: char, text: &str) -> String {
 }
 
 impl Asked {
+    /// Whether a notification alone can answer this, as it has to for Qwen Code: only a command,
+    /// and only one that it shows whole.
+    pub fn fits_notification(&self, home: &str) -> bool {
+        self.is_command && self.choice.notice(home).is_some()
+    }
+
     /// What the hook writes for this answer.
     pub fn output(&self, given: &Given) -> Option<String> {
         let decision = match given {
@@ -292,6 +300,25 @@ mod tests {
         for tool in [long('b'), long('c'), "a tool".into(), "mcp__d\u{0456}sk".into(), String::new()] {
             let c = run(&tool, json!({"to": "x"})).unwrap().choice;
             assert_eq!((c.notice("/h"), c.title), (None, format!("Use {tool}?")));
+        }
+    }
+
+    /// Qwen Code shows nothing while it waits, so all but a command goes to its own dialog, however short.
+    #[test]
+    fn only_a_command_is_for_a_notification_alone() {
+        let qwen = |tool: &str, input: Value| asked(Agent::Qwen, "qwen-code", &json!({"hook_event_name": EVENT, "session_id": "s", "cwd": "/app", "tool_name": tool, "tool_input": input}), "/h").unwrap();
+        assert!(qwen("run_shell_command", json!({"command": "ls"})).fits_notification("/h"));
+        for (tool, input, has_notice) in [
+            ("run_shell_command", json!({"command": "rm -rf ../x"}), false),
+            ("run_shell_command", json!({"command": format!("echo {}", "a".repeat(300))}), false),
+            ("read_file", json!({"file_path": "/a"}), true),
+            ("web_fetch", json!({"url": "https://example.com/a"}), true),
+            ("web_search", json!({"query": "x"}), true),
+            ("mcp__db__drop", json!({"to": "x"}), true),
+            ("edit", json!({"file_path": "/app/a", "old_string": "a", "new_string": "b"}), true),
+        ] {
+            let a = qwen(tool, input);
+            assert_eq!((a.fits_notification("/h"), a.choice.notice("/h").is_some()), (false, has_notice), "{tool}");
         }
     }
 

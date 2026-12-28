@@ -262,6 +262,11 @@ async fn said(io: &mut BufReader<crate::platform::LocalStream>) -> Option<Value>
     serde_json::from_str(&line).ok()
 }
 
+/// What Qwen Code's hook is given for a command.
+fn shell(command: &str) -> Value {
+    json!({"hook_event_name": "PermissionRequest", "session_id": Desk::SESSION, "cwd": "/app", "tool_name": "run_shell_command", "tool_input": {"command": command}})
+}
+
 fn bash(command: &str) -> Value {
     json!({"hook_event_name": "PermissionRequest", "session_id": Desk::SESSION, "cwd": "/app", "tool_name": "Bash", "tool_input": {"command": command}})
 }
@@ -572,7 +577,7 @@ async fn a_push_loses_its_buttons_when_its_request_is_not_alone_any_more() {
     d.allows(&["choices", "hooks"]).await;
     let device = d.r.store().get("a1b2c3d4").unwrap().clone();
     let (s, choices) = (&d.r.servers[0], &d.r.agents.choices);
-    let ask = agents::asks::asked(agents::Agent::Qwen, "qwen-code", &json!({"hook_event_name": "PermissionRequest", "session_id": "s", "cwd": "/app", "tool_name": "run_shell_command", "tool_input": {"command": "ls"}}), "/h").unwrap();
+    let ask = agents::asks::asked(agents::Agent::Qwen, "qwen-code", &shell("ls"), "/h").unwrap();
     let (to, _told) = tokio::sync::mpsc::unbounded_channel();
     let place = |block: &str| agents::choice::Place { server: s.key(), session: "session:1".into(), block: block.into(), record: String::new() };
     let add = |block: &str| choices.add(None, ask.choice.clone(), place(block), agents::choice::Tie::Working, 0, to.clone()).unwrap();
@@ -1011,7 +1016,7 @@ async fn qwen_codes_hook_waits_only_while_nobody_can_look() {
     assert!(d.is_open().await);
     d.reports("qwen", "working");
     a_moment().await;
-    let input = json!({"hook_event_name": "PermissionRequest", "session_id": Desk::SESSION, "cwd": "/app", "tool_name": "run_shell_command", "tool_input": {"command": "ls"}});
+    let input = shell("ls");
     let mut io = d.hook("qwen-code", &input).await;
     assert_eq!((said(&mut io).await, sent(&seen)), (None, 0), "its note names another session");
     note(Desk::SESSION);
@@ -1024,9 +1029,9 @@ async fn qwen_codes_hook_waits_only_while_nobody_can_look() {
     unknown["tool_input"] = json!({"command": ["ls"]});
     let mut io = d.hook("qwen-code", &unknown).await;
     assert_eq!((said(&mut io).await, sent(&seen)), (None, 0), "a phone could only deny what isn't whole");
-    // What a notification can't answer is let go at once, and noted nowhere.
+    // What a notification can't answer is let go at once, and is not open anywhere.
     let edit = json!({"file_path": "/app/a", "old_string": "a", "new_string": "b"});
-    for (tool, asks) in [("run_shell_command", json!({"command": "rm -rf ../x"})), ("run_shell_command", json!({"command": format!("echo {}", "a".repeat(300))})), ("edit", edit)] {
+    for (tool, asks) in [("run_shell_command", json!({"command": "rm -rf ../x"})), ("run_shell_command", json!({"command": format!("echo {}", "a".repeat(300))})), ("edit", edit), ("read_file", json!({"file_path": "/a"})), ("mcp__db__drop", json!({"to": "x"}))] {
         let mut other = input.clone();
         (other["tool_name"], other["tool_input"]) = (json!(tool), asks);
         let mut io = d.hook("qwen-code", &other).await;
