@@ -1522,6 +1522,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                     if situation.hadKeyboard, KeyboardFocusPolicy.takesKeyboard(situation) {
                         self.keyboardWaitsForApp = false
                         self.resignedUnderCover = true
+                        if afterMove { self.findWaitsAfterMove() }
                     }
                 } else if !situation.appActive {
                     // Only the app not being in front stands in the way: later, then.

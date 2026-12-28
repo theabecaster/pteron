@@ -215,6 +215,33 @@ final class WindowOriginTests: XCTestCase {
         await wait("the keyboard that was on its way") { host.term.isFirstResponder }
     }
 
+    /// Two windows side by side, and the person drags the edge between them. The one that isn't in use
+    /// goes from one pane to its splits and back, which moves its pane to another place in it.
+    func testAPaneMovedInTheOtherWindowHasItsKeyboardAgain() async throws {
+        let rig = try await rig(), one = rig.model.front, two = second(rig.model)
+        defer { rig.stop() }
+        UserDefaults.standard.removeObject(forKey: "focus")
+        try XCTSkipUnless(UIApplication.shared.applicationState == .active, "the test host is not in the foreground")
+        one.used()
+        let a = show(rig.model, one)
+        await eventually { self.pane(rig)?.window === a }
+        let host = try XCTUnwrap(pane(rig))
+        host.hardwareKeyboard = { false }
+        host.retakeKeyboard(.shown)
+        try XCTSkipUnless(host.term.isFirstResponder, "the test host gave no first responder")
+        for size in [CGSize(width: 900, height: 700), CGSize(width: 402, height: 874)] {
+            two.used()
+            let place = host.superview
+            a.frame = CGRect(origin: .zero, size: size)
+            a.layoutIfNeeded()
+            await wait("the pane to move at \(size)") { host.superview !== place && host.window === a }
+            // Longer than the second a moved pane has to take its keyboard back.
+            try await Task.sleep(for: .milliseconds(1200))
+            one.used()
+            await wait("the keyboard at \(size)") { host.term.isFirstResponder }
+        }
+    }
+
     // MARK: A split that comes back late
 
     func testASplitThatEndsLateMovesNothingInTheWindowThatHasTheTabNow() async throws {

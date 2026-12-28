@@ -144,8 +144,8 @@ window of ours", so with one window none of them applies.
   keyboard keeps it and its bar while another window is in use, as on the Mac, because the bar takes
   rows and letting go would resize the pane on the computer. A key on the bar goes to the bar's own
   pane and brings its window into use (`KeyBar.onKey`). No pane *takes* the keyboard while another
-  window is in use: what a sheet, find or the guide hands back is noted, and taken once the pane's
-  window is in use again (`TerminalHost.setOtherWindowInUse`, `waitsForWindow`).
+  window is in use: what a sheet, find, the guide or a move in the layout hands back is noted, and
+  taken once the pane's window is in use again (`TerminalHost.setOtherWindowInUse`, `waitsForWindow`).
 - **A window off the screen** draws nothing, claims nothing and wakes no computer: its panes get
   what they get when the app goes to the background (`TerminalHost.setWindowAway`). The app's scene
   phase changes only when the last window goes or the first one comes.

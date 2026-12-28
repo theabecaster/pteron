@@ -436,6 +436,13 @@ extension TerminalHost: FindBarOwner {
         return true
     }
 
+    /// The same while another window is in use: the field takes it when this one is again.
+    func findWaitsAfterMove() {
+        guard let f = finder, f.open, f.movedWithField else { return }
+        f.movedWithField = false
+        f.fieldHadKeyboard = .overlay
+    }
+
     /// Before the pane's view moves: an overlay field resigned in this turn counts as holding.
     func noteFindFieldBeforeMove(now: CFTimeInterval) -> Bool {
         guard let f = finder else { return false }
