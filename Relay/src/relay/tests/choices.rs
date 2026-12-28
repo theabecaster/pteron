@@ -1076,7 +1076,7 @@ async fn qwen_codes_hook_waits_only_while_nobody_can_look() {
     assert_eq!((said(&mut io).await, sent(&seen)), (None, 0), "a phone could only deny what isn't whole");
     // What a notification can't answer is let go at once, and is not open anywhere.
     let edit = json!({"file_path": "/app/a", "old_string": "a", "new_string": "b"});
-    for (tool, asks) in [("run_shell_command", json!({"command": "rm -rf ../x"})), ("run_shell_command", json!({"command": format!("echo {}", "a".repeat(300))})), ("edit", edit), ("read_file", json!({"file_path": "/a"})), ("mcp__db__drop", json!({"to": "x"}))] {
+    for (tool, asks) in [("run_shell_command", json!({"command": "rm -rf ../x"})), ("run_shell_command", json!({"command": format!("echo{}", " aaaa".repeat(20))})), ("edit", edit), ("read_file", json!({"file_path": "/a"})), ("mcp__db__drop", json!({"to": "x"}))] {
         let mut other = input.clone();
         (other["tool_name"], other["tool_input"]) = (json!(tool), asks);
         let mut io = d.hook("qwen-code", &other).await;

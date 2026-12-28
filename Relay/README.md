@@ -2149,8 +2149,13 @@ registered with `push_version` 4. `AGENT_CHOICE` shows a permission whole, and t
 and Deny on it. Its text is `notice`: the line, each file, command, host and change, `In` and the folder,
 and every other input as `name: value`. `reason` is not in it. There is a `notice` only for a request that is
 `whole`, with exactly one decision that allows it once and one that denies it, no finding that needs the
-app, a line that names the tool, no line break but between the lines of a change, no gap of 8 blanks, and
-240 characters and 6 lines at most. The blanks between the mark of a changed line and its text are the code's
+app, a line that names the tool, no line break but between the lines of a change, no gap of 8 blanks, 6 lines
+at most, and 100 columns at most, all of its lines together. A column is the width of a digit: capitals, m, w,
+`@`, `%`, `&` and everything that isn't ASCII count 2, a line break 8, and a text with a character whose size isn't
+known (an emoji, a mark over a letter) has no `notice`. Nor has one with more than 20 columns between two places
+where a line can break (a blank, `/`, `-`): iOS would put a hyphen into that word. The title of such a push is cut
+to 28 columns and its subtitle to 20. The phone was measured to show all of that whole
+([docs/agent-choices.md](../docs/agent-choices.md), What a notification shows whole). The blanks between the mark of a changed line and its text are the code's
 indentation and may be up to 31, the mark's own with them: with spaces the text still begins on the first
 line that is shown of it, and nested code could else never be allowed from a notification. A gap further on in the line
 counts from 8. It is pushed only while no other request is open in the pane, which is looked at again right

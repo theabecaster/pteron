@@ -72,7 +72,6 @@
    ],
    "id": "00112233445566ff",
    "kind": "permission",
-   "notice": "Change a: 1 line out, 2 lines in, everywhere they are\n/app/a\n- one\n+ two\n+ three\nreplace_all: true",
    "questions": [],
    "session": "session:1",
    "summary": {

@@ -295,7 +295,7 @@ mod tests {
     #[test]
     fn a_tool_that_the_line_does_not_name_has_no_notice() {
         let notice = |tool: &str| run(tool, json!({"to": "x"})).unwrap().choice.notice("/h");
-        let long = |end: char| format!("mcp__{}{end}", "a".repeat(55));
+        let long = |end: char| format!("mcp__{}{end}", "aaaa-".repeat(11));
         assert_eq!(notice(&long('b')[1..]).unwrap(), format!("Use the tool {}\nto: x", &long('b')[1..]));
         for tool in [long('b'), long('c'), "a tool".into(), "mcp__d\u{0456}sk".into(), String::new()] {
             let c = run(&tool, json!({"to": "x"})).unwrap().choice;
@@ -310,7 +310,8 @@ mod tests {
         assert!(qwen("run_shell_command", json!({"command": "ls"})).fits_notification("/h"));
         for (tool, input, has_notice) in [
             ("run_shell_command", json!({"command": "rm -rf ../x"}), false),
-            ("run_shell_command", json!({"command": format!("echo {}", "a".repeat(300))}), false),
+            ("run_shell_command", json!({"command": format!("echo{}", " aaaa".repeat(10))}), true),
+            ("run_shell_command", json!({"command": format!("echo{}", " aaaa".repeat(20))}), false),
             ("read_file", json!({"file_path": "/a"}), true),
             ("web_fetch", json!({"url": "https://example.com/a"}), true),
             ("web_search", json!({"query": "x"}), true),
@@ -318,7 +319,7 @@ mod tests {
             ("edit", json!({"file_path": "/app/a", "old_string": "a", "new_string": "b"}), true),
         ] {
             let a = qwen(tool, input);
-            assert_eq!((a.fits_notification("/h"), a.choice.notice("/h").is_some()), (false, has_notice), "{tool}");
+            assert_eq!((a.fits_notification("/h"), a.choice.notice("/h").is_some()), (has_notice && tool == "run_shell_command", has_notice), "{tool}");
         }
     }
 

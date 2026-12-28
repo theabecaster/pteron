@@ -628,7 +628,7 @@ mod tests {
         assert_eq!(native.result(&Given::Decision(2)), Some(json!({"decision": "cancel"})));
         assert_eq!((native.result(&Given::Decision(3)), native.result(&Given::Answers(vec![]))), (None, None));
         // Every character of it is shown: only the line looks through the shell.
-        for whole in ["/bin/bash -lc \"touch 'a b' && echo hi\"", "/bin/zsh -lc 'ls'", "/bin/sh -c ls", "ls"] {
+        for whole in ["/bin/bash -lc \"touch 'a b'\"", "/bin/zsh -lc 'ls'", "/bin/sh -c ls", "ls"] {
             let c = choice("codex", RUN, &with(run("x"), "command", json!(whole)), None, AT).unwrap().0;
             assert_eq!(c.details[0].1, whole);
             if c.summary.as_ref().unwrap().findings.is_empty() {

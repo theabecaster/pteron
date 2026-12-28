@@ -13,6 +13,7 @@
 use super::explain::{self, Summary};
 use crate::desk::mono;
 use crate::policy::StatusReport;
+use crate::push::{columns, WHOLE_COLUMNS, WHOLE_LINES, WHOLE_WORD};
 use crate::util::Json;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -25,9 +26,6 @@ const TEXT: usize = 48 * 1024;
 const OPEN: usize = 64;
 /// The most answers remembered, to give a repeated `action_id` its first result.
 const GIVEN: usize = 256;
-/// The most characters and lines of a request that a notification shows whole.
-const NOTICE_CHARS: usize = 240;
-const NOTICE_LINES: usize = 6;
 /// How much older than a request the report about it may be, in seconds.
 const EARLY: f64 = 2.0;
 /// How long after a request that was left to its agent's own dialog the report of that may come, in
@@ -252,7 +250,9 @@ impl Choice {
         (lines.len() > 1 || !last.is_empty()).then_some(())?;
         lines.append(&mut last);
         let text = lines.join("\n");
-        (text.chars().count() <= NOTICE_CHARS && text.split('\n').count() <= NOTICE_LINES).then_some(text)
+        let wide = |t: &str| t.chars().map(columns).sum::<Option<usize>>();
+        let fits = wide(&text)? <= WHOLE_COLUMNS && text.split([' ', '\n', '/', '-']).all(|word| wide(word).is_some_and(|w| w <= WHOLE_WORD));
+        (fits && text.split('\n').count() <= WHOLE_LINES).then_some(text)
     }
 
     /// What `answer`, the JSON a phone signed, chooses here. None: it doesn't fit this request.
@@ -745,11 +745,27 @@ mod tests {
         let c = Choice { summary: Some(line(false)), ..permission("ls") };
         let of = |details: &[(&'static str, &str)]| Choice { details: details.iter().map(|(n, t)| (*n, t.to_string())).collect(), ..c.clone() }.notice("/h");
         assert_eq!(of(&[("command", "ls"), ("input", "timeout: 5"), ("folder", "/h/app"), ("reason", "Look")]).as_deref(), Some("Run a command\nls\nIn ~/app\ntimeout: 5"));
-        let room = NOTICE_CHARS - "Run a command\n".len();
-        assert!(of(&[("command", &"é".repeat(room))]).is_some() && of(&[("command", &"é".repeat(room + 1))]).is_none());
+        let words = |all: usize| "aaaa ".chars().cycle().take(all).collect::<String>();
+        // iOS would put a hyphen into a longer word.
+        for (long, fits) in [("a".repeat(WHOLE_WORD), true), ("a".repeat(WHOLE_WORD + 1), false), (format!("{0}/{0}-{0}", "a".repeat(WHOLE_WORD)), true), (format!("{0}.{0}", "a".repeat(WHOLE_WORD)), false)] {
+            assert_eq!(of(&[("command", &long)]).is_some(), fits, "{long}");
+        }
+        // "Run a command", with three wide letters, and the line break.
+        let room = WHOLE_COLUMNS - 16 - 8;
+        assert!(of(&[("command", &words(room))]).is_some() && of(&[("command", &words(room + 1))]).is_none());
+        // Wide ones count twice, and nothing goes whose size isn't known.
+        for wide in ["漢", "W", "é", "ж"] {
+            assert!(of(&[("command", &format!("{wide} ").repeat(room / 3))]).is_some() && of(&[("command", &format!("{wide} ").repeat(room / 3 + 1))]).is_none(), "{wide}");
+        }
+        for unknown in ["ls e\u{301}", "ls 😀", "ls ﷽", "ls ௵"] {
+            assert_eq!(of(&[("command", unknown)]), None, "{unknown}");
+        }
+        // Each part counts, and a line break as eight.
+        let with_folder = room - 8 - "In /".len() - 1;
+        assert!(of(&[("command", &words(with_folder)), ("folder", "/")]).is_some() && of(&[("command", &words(with_folder + 1)), ("folder", "/")]).is_none());
         // Only a change has several lines.
         let change = |lines: usize| of(&[("change", &vec!["+ x"; lines].join("\n"))]);
-        assert!(change(NOTICE_LINES - 1).is_some() && change(NOTICE_LINES).is_none());
+        assert!(change(WHOLE_LINES - 1).is_some() && change(WHOLE_LINES).is_none());
         for hidden in ["ls\nIn ~/safe", "ls\tx", "ls        x"] {
             assert_eq!((of(&[("command", hidden)]), of(&[("command", "ls"), ("input", hidden)])), (None, None), "{hidden}");
         }

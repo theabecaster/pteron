@@ -41,6 +41,45 @@ pub const FINISH_REPLIES: u64 = 3;
 /// The category of an agent's open request that the notification shows whole: the app gives it
 /// Allow Once and Deny.
 pub const CHOICE: &str = "AGENT_CHOICE";
+/// The most of a request, in columns (`columns`) and lines, that goes into a `CHOICE`, and the most
+/// columns of its title and its subtitle. iOS cuts an opened notification at a fixed height and says
+/// nothing of it, with Allow Once still in reach: these were measured to be whole
+/// (docs/agent-choices.md, What a notification shows whole). The app looks again (`NotificationRoom`).
+pub const WHOLE_COLUMNS: usize = 100;
+pub const WHOLE_LINES: usize = 6;
+const TITLE_COLUMNS: usize = 28;
+const SUBTITLE_COLUMNS: usize = 20;
+/// The most columns without a place to break the line. iOS breaks a longer word where the line ends and
+/// puts a hyphen there that the command doesn't have.
+pub const WHOLE_WORD: usize = 20;
+
+/// How much room a character takes, for those limits: 1 is as wide as a digit at most, 2 as a W. A line
+/// break leaves the rest of its line empty. None: it could be any size, as a mark over a letter, an emoji or
+/// a ligature is.
+pub fn columns(c: char) -> Option<usize> {
+    match c {
+        '\n' => Some(8),
+        'A'..='Z' | 'm' | 'w' | '@' | '%' | '&' | '…' => Some(2),
+        ' '..='~' | '·' => Some(1),
+        '\u{a1}'..='\u{ac}' | '\u{ae}'..='\u{17f}' | '\u{370}'..='\u{482}' | '\u{48a}'..='\u{52f}' => Some(2),
+        '\u{3041}'..='\u{3096}' | '\u{30a1}'..='\u{30fc}' | '\u{4e00}'..='\u{9fff}' | '\u{ac00}'..='\u{d7a3}' => Some(2),
+        _ => None,
+    }
+}
+
+/// `text` without line breaks, `most` columns wide at most, and without the characters whose size isn't known.
+fn head(text: &str, most: usize) -> String {
+    let known = |c: char| if c.is_whitespace() { Some((' ', 1)) } else { columns(c).map(|n| (c, n)) };
+    let all: Vec<(char, usize)> = text.chars().filter_map(known).collect();
+    if all.iter().map(|(_, n)| n).sum::<usize>() <= most {
+        return all.iter().map(|(c, _)| c).collect();
+    }
+    // The mark is as wide as a W.
+    let mut left = most - 2;
+    let fits = all.iter().take_while(|(_, n)| left.checked_sub(*n).inspect(|l| left = *l).is_some());
+    fits.map(|(c, _)| *c).chain(std::iter::once('…')).collect()
+}
+
 /// The category of any other request that is answered in the app.
 pub const PICK: &str = "AGENT_PICK";
 
@@ -187,11 +226,13 @@ impl PushMessage {
     /// The JSON body APNs gets: the gateway passes it on as it is. It is never larger than
     /// `MAX_PAYLOAD_BYTES` as long as the fields beside the body leave room: a body that
     /// would take it over is cut shorter, since every other field is needed to show the push,
-    /// open its pane or answer it. A request is whole or not there at all.
+    /// open its pane or answer it. A request is whole or not there at all, and its title is short.
     pub fn payload(&self) -> Value {
         let body = match &self.ask {
             Some(Ask { whole: Some(whole), .. }) => {
-                let made = self.payload_with(whole);
+                // Beside a long title the request would be cut.
+                let named = PushMessage { title: head(&self.title, TITLE_COLUMNS), subtitle: self.subtitle.as_deref().map(|s| head(s, SUBTITLE_COLUMNS)), ..self.clone() };
+                let made = named.payload_with(whole);
                 if made.to_string().len() <= MAX_PAYLOAD_BYTES {
                     return made;
                 }
@@ -457,9 +498,9 @@ mod tests {
     /// Allow is never beside a text that was cut.
     #[test]
     fn a_request_that_does_not_fit_is_answered_in_the_app() {
-        let with = |title: usize, kind: Option<&'static str>| {
+        let with = |server: usize, kind: Option<&'static str>| {
             let mut m = PushMessage::compose(&PushIntent::new(PushCategory::Blocked, block()), &BlockContext::default());
-            (m.title, m.body) = ("t".repeat(title), "Usual".into());
+            (m.server, m.body) = ("s".repeat(server), "Usual".into());
             m.ask = Some(Ask { id: "00112233445566ff".into(), whole: Some("List files\nls".into()), kind, needed: false });
             m
         };
@@ -473,6 +514,28 @@ mod tests {
         assert_eq!(of(with(room, Some("Open it"))), pair("AGENT_CHOICE", "List files\nls"));
         assert_eq!(of(with(room + 1, Some("Open it"))), pair("AGENT_PICK", "Open it"));
         assert_eq!(of(with(room + 1, None)), pair("AGENT_PICK", "Usual"));
+    }
+
+    /// A long title takes the room of the request below it.
+    #[test]
+    fn a_request_has_a_short_title() {
+        let alert = |title: &str, subtitle: &str, whole: Option<&str>| {
+            let mut m = PushMessage::compose(&PushIntent::new(PushCategory::Blocked, block()), &BlockContext::default());
+            (m.title, m.subtitle) = (title.into(), Some(subtitle.into()));
+            m.ask = Some(Ask { id: "00112233445566ff".into(), whole: whole.map(Into::into), kind: None, needed: false });
+            let a = m.payload()["aps"]["alert"].clone();
+            (a["title"].as_str().unwrap().to_string(), a["subtitle"].as_str().unwrap().to_string())
+        };
+        let own = |c: &str, title: usize, subtitle: usize, end: &str| (c.repeat(title) + end, c.repeat(subtitle) + end);
+        assert_eq!(alert(&"n".repeat(28), &"n".repeat(20), Some("ls")), own("n", 28, 20, ""));
+        assert_eq!(alert(&"n".repeat(29), &"n".repeat(21), Some("ls")), own("n", 26, 18, "…"));
+        for wide in ["W", "漢", "é"] {
+            assert_eq!(alert(&wide.repeat(14), &wide.repeat(10), Some("ls")), own(wide, 14, 10, ""));
+            assert_eq!(alert(&wide.repeat(15), &wide.repeat(11), Some("ls")), own(wide, 13, 9, "…"));
+        }
+        assert_eq!(alert("Claude · a\nb e\u{301}😀﷽", "", Some("ls")).0, "Claude · a b e");
+        // One that is answered in the app keeps its own.
+        assert_eq!(alert(&"W".repeat(100), "work", None).0, "W".repeat(100));
     }
 
     #[test]
