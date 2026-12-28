@@ -316,7 +316,21 @@ final class WindowPanesTests: XCTestCase {
 
     func testAHandOverEndsWithNoRootToComeBackTo() async throws {
         let (app, s) = try app()
+        // Time for the old root to be gone first: its panes' keyboard goes with it.
+        app.front.owedKeyboard.lifetime = 6
         let (from, picked) = try await pickAndLoseTheRoot(app, s)
+        // UIKit keeps the last view that had the keyboard, and with the palette's field its root,
+        // until another takes it.
+        let other = UIWindow(frame: CGRect(x: 0, y: 0, width: 10, height: 10)), field = UITextField()
+        other.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        other.addSubview(field)
+        other.isHidden = false
+        field.becomeFirstResponder()
+        field.resignFirstResponder()
+        remove(other)
+        await wait { app.front.panes == nil }
+        XCTAssertNil(app.front.panes, "the old root is gone")
+        XCTAssertTrue(app.front.palette.padHold.active, "before the hand-over ran out")
         await wait { !app.front.palette.padHold.active }
         XCTAssertFalse(app.front.palette.padHold.active, "it ran out")
         XCTAssertFalse(picked.term.isFirstResponder)
