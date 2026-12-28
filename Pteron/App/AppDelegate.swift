@@ -27,7 +27,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         let reply = UNTextInputNotificationAction(identifier: PushAction.reply, title: "Reply", options: [.authenticationRequired],
                                                   textInputButtonTitle: "Send", textInputPlaceholder: "Message")
         all.insert(UNNotificationCategory(identifier: PushAction.finished, actions: [reply], intentIdentifiers: [], options: []))
-        // Deny is first, and not marked as destructive: a Double Tap on the watch runs the first action
+        // Deny is first, and not marked as destructive: a Double Tap at the wrist runs the first action
         // that isn't, and must never allow anything.
         let choices = [(PushAction.deny, "Deny"), (PushAction.allowOnce, "Allow Once")].map {
             UNNotificationAction(identifier: $0.0, title: $0.1, options: [.authenticationRequired])
