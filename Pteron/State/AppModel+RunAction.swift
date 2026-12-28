@@ -4,7 +4,7 @@ import RexKit
 
 /// Running a Rex action that a control, a widget or a shortcut names (docs/glance.md, Run Rex
 /// Action): the card for its link, and the list such an action is chosen from.
-extension AppModel {
+extension WindowModel {
     /// How long a link waits for the screen to be free.
     static let actionHolds: TimeInterval = 60
 
@@ -44,27 +44,27 @@ extension AppModel {
     private func showCard(_ link: ActionLink) {
         actionHeld = nil
         // Its run goes on: that card, not one that would run it a second time.
-        actionCards.removeAll { !$0.sent }
-        if let card = actionCards.first(where: { $0.link.id == link.id }) {
+        app.actionCards.removeAll { !$0.sent }
+        if let card = app.actionCards.first(where: { $0.link.id == link.id }) {
             card.reopened()
             runAction = card
             return
         }
         let card = RunActionModel(link: link, parts: actionParts(link))
-        actionCards.append(card)
+        app.actionCards.append(card)
         runAction = card
     }
 
     private func actionParts(_ link: ActionLink) -> RunActionModel.Parts {
         // The sample computer's actions are never listed, so a link to one is nobody's.
         let find: @MainActor () -> ServerConnection? = { [weak self] in
-            self?.servers.first { $0.id.uuidString == link.server && !$0.isSample }
+            self?.app.servers.first { $0.id.uuidString == link.server && !$0.isSample }
         }
         return RunActionModel.Parts(
             computer: { find().map { .init(name: $0.config.name, connected: $0.control.state == .connected) } },
             reach: { [weak self] in
                 guard let server = find() else { return }
-                self?.startNow(server.id)
+                self?.app.startNow(server.id)
                 server.opened()
             },
             look: {
@@ -87,29 +87,14 @@ extension AppModel {
             },
             tell: { [weak self] in
                 guard let self else { return }
-                self.actionNews.append($0)
-                if self.appActive() { self.returnedToAction() }
+                self.app.actionNews.append($0)
+                if self.app.appActive() { self.app.returnedToAction() }
             },
             closed: { [weak self] in
                 guard let self, self.runAction?.link == link else { return }
                 self.runAction = nil
             },
-            active: { [weak self] in self.map { $0.appActive() && !$0.lock.hides } ?? false })
-    }
-
-    /// The app is active again. Under the lock's cover nothing was seen, so it waits for the unlock.
-    func returnedToAction() {
-        lock.whenOpen(.outcome) { [weak self] in
-            self?.runAction?.returned()
-            self?.tellActionNews()
-        }
-    }
-
-    private func tellActionNews() {
-        guard !actionNews.isEmpty else { return }
-        Notice.shared.show(actionNews.map(\.words).joined(separator: " "),
-                           style: actionNews.allSatisfy(\.ran) ? .neutral : .error)
-        actionNews = []
+            active: { [weak self] in self.map { $0.app.appActive() && !$0.app.lock.hides } ?? false })
     }
 
     /// The app left the front: what waited is not asked later, when nobody expects it. With Require
@@ -121,15 +106,32 @@ extension AppModel {
         guard let card = runAction else { return }
         let asked = card.asks, opened = openRequest
         card.left()
-        guard asked, runAction == nil, lock.hides else { return }
-        lock.whenOpen(.link) { [weak self] in
+        guard asked, runAction == nil, app.lock.hides else { return }
+        app.lock.whenOpen(.link) { [weak self] in
             if let self, self.openRequest == opened { self.openAction(card.link) }
         }
     }
 
     /// A sheet, a cover, an alert or a question is up, or still on its way off the screen.
     var screenTaken: Bool {
-        coverShown || goTo != nil || ScreenInspector.keyWindow?.rootViewController?.presentedViewController != nil
+        coverShown || goTo != nil || uiWindow?.rootViewController?.presentedViewController != nil
+    }
+}
+
+extension AppModel {
+    /// The app is active again. Under the lock's cover nothing was seen, so it waits for the unlock.
+    func returnedToAction() {
+        lock.whenOpen(.outcome) { [weak self] in
+            self?.front.runAction?.returned()
+            self?.tellActionNews()
+        }
+    }
+
+    private func tellActionNews() {
+        guard !actionNews.isEmpty else { return }
+        Notice.shared.show(actionNews.map(\.words).joined(separator: " "),
+                           style: actionNews.allSatisfy(\.ran) ? .neutral : .error)
+        actionNews = []
     }
 
     func connectActionList() {

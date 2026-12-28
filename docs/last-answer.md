@@ -9,8 +9,10 @@ for a phone that was allowed there.
 **Last Answer** is in the Pane Actions menu and in the menu of an agent's row (touch and hold).
 `ServerConnection.answerPlace` decides, without asking the computer:
 
-- the computer's Beacon said in its status that it reads this agent's answers (`agents.answers`). An older
-  Beacon says nothing, and nothing new shows;
+- the computer's Beacon said in its status that it reads this agent's answers: `agents.answers` holds the
+  very name in the pane's status record (`claude-code`, `codex`, `pi`, `qwen-code`). An older
+  Beacon says nothing, and nothing new shows. On a Rex below API revision 24 the list lacks the agents
+  whose session only Rex can tell, and they show nothing new either;
 - the pane's top record says `done` and when (`updated_at`). An agent that failed has no answer;
 - every agent's state was read on this connection, and the pane is a terminal of that computer itself, not
   one with ssh, tmux or a container in front.

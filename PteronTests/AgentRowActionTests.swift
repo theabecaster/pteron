@@ -47,6 +47,14 @@ import Testing
                                                              "payload": ["id": "claude", "record": record] as JSONObject])
         }
 
+        /// The pane has this program in front and this title, and the phone has heard it.
+        func front(_ program: String, title: String) {
+            for (name, payload) in [("title_changed", ["title": title]), ("process_changed", ["foreground": ["name": program] as JSONObject])] as [(String, JSONObject)] {
+                server.handleBlockEvent(sessionID: "session:1", ["block_id": AgentRowActionTests.block, "name": name, "payload": payload])
+            }
+            server.flush()
+        }
+
         func channel(_ report: AgentReport, serial: Int? = nil) -> LiveActionChannel {
             let serial = serial ?? server.connectionSerial
             return LiveActionChannel(server) { [server, only, onScreen] in
@@ -80,6 +88,29 @@ import Testing
             #expect(await w.act(.enter, next) == .fresh(.sent))
             #expect(w.typed == ["\r"])
         }
+    }
+
+    /// An installer at a password, in a pane whose shell has the title of its folder, `pi`: an Esc
+    /// would be typed into the password.
+    @Test func aTitleAloneNeverPicksInterruptsKey() async throws {
+        for title in ["pi", "qwen"] {
+            for state in ["blocked", "working"] {
+                let w = try await World(["id": "x", "app": "installer", "state": state, "msg": "Password:"])
+                defer { w.rig.stop() }
+                w.front("apt", title: title)
+                let key = try #require(w.server.currentAgentKeys().first { $0.blockID == Self.block })
+                #expect(key.kind?.rawValue == title)
+                #expect(AgentInterrupt.key(for: key.provenKind, working: state == "working") == "\u{03}", "the row offers it")
+                #expect(await w.act(.interrupt, try #require(w.shown)) == .fresh(.sent))
+                #expect(w.typed == ["\u{03}"], "\(title) \(state)")
+            }
+        }
+        // The program in front does pick it.
+        let w = try await World(["id": "x", "app": "installer", "state": "blocked"])
+        defer { w.rig.stop() }
+        w.front("pi", title: "zsh")
+        #expect(await w.act(.interrupt, try #require(w.shown)) == .fresh(.sent))
+        #expect(w.typed == ["\u{1b}"])
     }
 
     @Test func anAgentWhoseRecordHasNoIDIsAnsweredOnceForTheReportShown() async throws {

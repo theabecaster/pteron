@@ -9,7 +9,8 @@ protocol ActionChannel: AnyObject {
     func label(session: String) async -> String?
     /// The pane's status records, by id, read from the server now. Nil when it couldn't be read.
     func statuses(session: String, block: String) async -> [String: ProgramStatus]?
-    /// The agent the app knows in the pane, for a record that names none. Nil when it knows none.
+    /// The agent the app knows in the pane (`BlockMeta.provenKind`), for a record that names none.
+    /// Nil when it knows none.
     func kind(block: String) -> AgentKind?
     /// The pane as it is now, for a reply. Nil when its status couldn't be read.
     func look(session: String, block: String) async -> PaneLook?
@@ -72,6 +73,10 @@ final class GlanceActions {
         /// How often the pane is looked at for the pasted reply, and the pause between two looks.
         var echoLooks = 8
         var echoPause: TimeInterval = 0.3
+        /// Text half typed at the computer is cleared only if it stays the same for this long.
+        var clearPause: TimeInterval = 1
+        /// And only with this much of `replyLimit` left, for the reply to follow.
+        var clearRoom: TimeInterval = 10
     }
 
     /// How an action ended, for a caller that must tell these apart (a notification, which
@@ -266,8 +271,12 @@ final class GlanceActions {
         case unsure
         /// Nothing was typed: the cursor doesn't stand in the agent's own field, as far as the app knows it.
         case noPrompt
-        /// Nothing was typed: something else is written in the field, or on its way there from this phone.
+        /// Nothing was typed: something else is written in the field and can't be cleared safely, or
+        /// is on its way there from this phone.
         case written
+        /// The keys that clear the field left, and nothing of the reply was typed. `seen`: the field was
+        /// seen to be empty after them. Else nobody knows whether they cleared it.
+        case cleared(seen: Bool)
         /// Nothing was typed: the agent would take it as a command, or offer a list that Return picks from.
         case command
         /// Nothing was typed: something else was typed for this result a moment ago.
@@ -282,7 +291,7 @@ final class GlanceActions {
         fileprivate var result: WatchActionResult {
             switch self {
             case .sent: .sent
-            case .movedOn, .gone, .unsure, .noPrompt, .written, .command, .answered, .locked: .changed
+            case .movedOn, .gone, .unsure, .noPrompt, .written, .cleared, .command, .answered, .locked: .changed
             case .unreachable: .unreachable
             case .typed, .unknown: .unconfirmed
             }
@@ -302,19 +311,21 @@ final class GlanceActions {
     ///
     /// The pane is looked at first: the result still stands (`ReplyGuard`), the agent that
     /// reported it is in front with the cursor in its own field and nothing written there
-    /// (`AgentPrompt`), and it takes a paste as one block. The text goes as such a paste. Then the
+    /// (`AgentPrompt`), and it takes a paste as one block. Text that somebody left half typed there is
+    /// cleared first (`clear`). The text goes as such a paste. Then the
     /// pane is looked at until that field shows the text, and only while all of that still holds
-    /// Return goes, as a write of its own. Each of the two is written once at most, and neither
+    /// Return goes, as a write of its own. Each is written once at most, and none
     /// once anything else was typed there on this phone since before the first look.
     ///
-    /// `mayWrite` is asked before each write; `leaving` is called as the text leaves, and `found` with
-    /// the agent, once it is known to be the one that reported the result.
+    /// `mayWrite` is asked before each write; `leaving` is called as the text leaves,
+    /// `clearing` as the keys leave that clear the field (false) and once it is seen to be empty
+    /// (true), and `found` with the agent, once it is known to be the one that reported the result.
     func reply(_ text: String, id: String, to target: WatchAction.Target, mayWrite: @escaping @MainActor () -> Bool,
-               leaving: @escaping @MainActor () -> Void,
+               leaving: @escaping @MainActor () -> Void, clearing: @escaping @MainActor (_ seen: Bool) -> Void = { _ in },
                found: @escaping @MainActor (FrontProgram) -> Void = { _ in }) async -> ReplyEnd {
         var end: ReplyEnd?
         let answer = await once(id, for: target) {
-            let e = await self.runReply(text, to: target, mayWrite: mayWrite, leaving: leaving, found: found)
+            let e = await self.runReply(text, to: target, mayWrite: mayWrite, leaving: leaving, clearing: clearing, found: found)
             end = e
             return e.result
         }
@@ -322,7 +333,8 @@ final class GlanceActions {
     }
 
     private func runReply(_ text: String, to target: WatchAction.Target, mayWrite: @escaping @MainActor () -> Bool,
-                          leaving: @escaping @MainActor () -> Void, found: @escaping @MainActor (FrontProgram) -> Void) async -> ReplyEnd {
+                          leaving: @escaping @MainActor () -> Void, clearing: @escaping @MainActor (_ seen: Bool) -> Void,
+                          found: @escaping @MainActor (FrontProgram) -> Void) async -> ReplyEnd {
         guard !refuses() else { return .locked }
         guard enabled(), let channel = channel(target) else { return .movedOn }
         defer { channel.close() }
@@ -347,13 +359,64 @@ final class GlanceActions {
               let takesPaste = first.takesPaste, let screen = first.screen else { return .unsure }
         guard takesPaste, front.reported(status), let agent = front.agent else { return .movedOn }
         found(front.front)
-        guard let field = AgentPrompt(screen, of: agent) else { return .noPrompt }
-        guard field.isEmpty else { return .written }
+        let field = AgentPrompt(screen, of: agent), half = AgentPrompt.halfTyped(screen, of: agent)
+        guard field != nil || half != nil else { return .noPrompt }
+        guard field?.isEmpty == true || half != nil else { return .written }
         guard !ReplyText.isCommand(text) else { return .command }
 
         let paste = String(decoding: GhosttyInputMirror.paste(text, bracketed: true), as: UTF8.self)
         guard !paste.isEmpty else { return .unsure }
         let leave = parts.leaveLimit
+        /// The same result still stands, and the same program is in front, as at the first look, and it
+        /// is still the one that reported the result: the guard doesn't compare the record's owner.
+        func same(_ now: PaneLook) -> Bool {
+            guard ReplyGuard.allows(target, current: Self.current(now.statuses)), let status = Self.top(now.statuses)?.status else { return false }
+            return now.front == front && front.reported(status) && now.takesPaste == true
+        }
+
+        // Somebody's text stands in the field. It goes only if nobody is typing there now: a second
+        // look must find the very same. What is typed after that look and before the keys arrive is
+        // lost with it. The keys go once, and the reply only into a field that is seen to be empty.
+        var cleared: ReplyEnd?
+        if let half, field?.isEmpty != true {
+            // Asked again as the keys leave: the second look, and what waits before them, take time too.
+            let room: @MainActor () -> Bool = { [parts] in latest.timeIntervalSince(parts.now()) >= parts.clearRoom }
+            guard room() else { return .written }
+            await parts.sleep(parts.clearPause)
+            guard may(), let again = await look() else { return refuses() ? .locked : .unreachable }
+            guard same(again) else { return .movedOn }
+            guard again.screen.flatMap({ AgentPrompt.halfTyped($0, of: agent) }) == half else { return .written }
+            var late = false
+            let keys = await within(rest(parts.answerLimit)) {
+                await channel.write(half.keys, session: session, block: block, within: leave, mayWrite: {
+                    late = !room()
+                    return !late && may()
+                }, leaving: {
+                    cleared = .cleared(seen: false)
+                    clearing(false)
+                })
+            }
+            guard keys == .delivered else {
+                end.over = true
+                return cleared ?? (keys == .refused ? .movedOn : refuses() ? .locked : late ? .written : .unreachable)
+            }
+            // Until the field is empty it may only hold what the look before found there, or less of it.
+            // All else may be somebody typing. A look into the middle of the agent's drawing can't be
+            // told from that, and ends it too.
+            var empty = false, last = half
+            for n in 0..<parts.echoLooks where !empty {
+                if n > 0 { await parts.sleep(parts.echoPause) }
+                guard may(), let now = await look(), same(now), let screen = now.screen else { return .cleared(seen: false) }
+                empty = AgentPrompt(screen, of: agent)?.isEmpty == true
+                if empty { continue }
+                guard let left = AgentPrompt.halfTyped(screen, of: agent), last.shrinks(to: left) else { return .cleared(seen: false) }
+                last = left
+            }
+            guard empty else { return .cleared(seen: false) }
+            cleared = .cleared(seen: true)
+            clearing(true)
+        }
+
         var out = false
         let pasted = await within(rest(parts.answerLimit)) {
             await channel.write(paste, session: session, block: block, within: leave, mayWrite: may) {
@@ -363,22 +426,19 @@ final class GlanceActions {
         }
         switch pasted {
         case .delivered: break
-        case .refused: return .movedOn
+        case .refused: return cleared ?? .movedOn
         // The setting may have been turned on while the pane was read.
-        case .unsent: return refuses() ? .locked : .unreachable
+        case .unsent: return cleared ?? (refuses() ? .locked : .unreachable)
         case .unknown, .partial: return .unknown
         case nil:
             end.over = true
-            return out ? .unknown : .unreachable
+            return out ? .unknown : cleared ?? .unreachable
         }
 
         var shown = false
         for n in 0..<parts.echoLooks where !shown {
             if n > 0 { await parts.sleep(parts.echoPause) }
-            // The same result, and the same program in front, as when the text was typed.
-            guard may(), let now = await look(), ReplyGuard.allows(target, current: Self.current(now.statuses)),
-                  now.front == front, now.takesPaste == true
-            else { return .typed }
+            guard may(), let now = await look(), same(now) else { return .typed }
             shown = now.screen.flatMap { AgentPrompt($0, of: agent) }?.holds(text) ?? false
         }
         guard shown else { return .typed }
@@ -508,7 +568,7 @@ final class LiveActionChannel: ActionChannel {
         server.session(holding: block) ?? session
     }
 
-    func kind(block: String) -> AgentKind? { server.currentMeta(block)?.agentKind }
+    func kind(block: String) -> AgentKind? { server.currentMeta(block)?.provenKind }
 
     /// How long typing on the phone stays behind an Esc (`TerminalStream.sendOnce`).
     static let escapeSettle = Duration.milliseconds(50)

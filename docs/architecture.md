@@ -29,7 +29,10 @@ and `PteronShare/Views` to draw them), and
 
 ## Data flow
 
-1. `PteronApp` owns `Prefs` and `AppModel` as `@State` and injects both with `.environment`.
+1. `PteronApp` owns `Prefs` and `AppModel` as `@State`; `AppWindow`, what a window shows, injects
+   both with `.environment`. `WindowGroup` gets `AppWindow.maker`, never a closure written in
+   `PteronApp.body`: SwiftUI calls it on its rendering thread at times, where a closure of the
+   main actor stops the app.
 2. `AppModel` builds a `ServerConnection` per configured server (Settings → Computers). Each owns
    one `RexControl`, a `KeymapStore` and its `ServerCapabilities` (what that server can do;
    [rex-protocol.md](rex-protocol.md), API revisions). None connects until a scene shows
@@ -60,21 +63,43 @@ and `PteronShare/Views` to draw them), and
 Phone-only view state (zoomed tabs, when agents started waiting) lives in `PhoneState` and never
 goes to the server, so the Mac's layout doesn't change because of the phone.
 
-Four things from outside put a tab on screen, and all end in `AppModel.openRequest`, which
-`RootView` shows:
+Four things from outside put a tab on screen, and all end in `WindowModel.openRequest`, which
+`RootView` takes and shows once (`takeOpenRequest`). One that comes while the system builds the
+scene anew waits there for the new root, unless the person picks a tab first:
 
 - a tapped push: `AppDelegate` → `AppModel.open(_ route:)` ([notifications.md](notifications.md));
-- a tapped toast: `AppModel.openPane`;
-- a link from a control: `OpenLinkIntent` (run in the app) opens the URL → `PteronApp`'s
+- a tapped toast: `WindowModel.openPane`;
+- a link from a control: `OpenLinkIntent` (run in the app) opens the URL → `AppWindow`'s
   `onOpenURL` → `AppModel.openLink` → `openWaiting()`, with the rules in `OpenWaiting`
   ([glance.md](glance.md)). `rexduo://open` only brings the app forward;
 - a link from a widget's row: `onOpenURL` → `AppModel.openLink` → `openPane(link:)`, with the
   rules in `OpenPaneLink`.
 
+## Windows
+
+What a window shows is `WindowModel`'s; what the app knows is `AppModel`'s.
+
+- `WindowModel` (`State/WindowModel.swift`): the tab on screen and the way back, the panes it
+  shows, the palette (`GoToCenter`), the last command, the sheets and covers (Settings, Agents,
+  Ports, New Task, an action's card, an agent's answer, pairing, the guide, the board) and the
+  `UIWindow` its root is in. Views take it as `@Environment(WindowModel.self) private var appWindow`:
+  Rex's word for a tab is window, and `window` is one there. A sheet that is given `AppModel` is
+  given it too.
+- `AppModel`: the computers and their connections, settings, the lock, notifications, shares,
+  drafts, replies, tasks, results, ports and link notices, and the runs of actions that go on
+  behind their card.
+- `AppModel` makes the one window (`front`) and owns it, before any scene exists: a link, a tapped
+  notification or a widget may come first. The window holds the app `unowned`, and what lives in
+  the window holds the window `unowned` or weakly, so neither keeps the other. A closure the root
+  gives the window's palette captures the one binding it writes, never the root. Work that waits runs on
+  `AppModel` and keeps the window that was in front when it began.
+- Code that needs the `UIWindow` (what covers it, what to present over, which panes are in view)
+  asks `WindowModel.uiWindow`, which the root sets (`WindowReader`), not for the key window.
+
 ## Which tab a launch opens
 
 Every posture and both navigation styles open the same tab (`LaunchTab`, `State/LaunchTab.swift`,
-run by `AppModel.autoSelect()`):
+run by `WindowModel.autoSelect()`):
 
 1. The tab viewed last (`Prefs.lastSelection`, the newest of the viewing history), while it is
    still there.
@@ -113,7 +138,7 @@ doesn't. It moves the screen instead, by one rule (`CloseNext`, `State/CloseNext
   read a session it still lists.
 - **No empty state in between.** The move happens in the turn that changed the views, before
   anything draws. The phone's own Close Tab moves as soon as the server answers
-  (`AppModel.closedTab`), without waiting for the view.
+  (`WindowModel.closedTab`), without waiting for the view.
 - **A tab that may be moving.** Where the server moves tabs between sessions (revision 22), the
   tab on screen that leaves its session's view and is in no other stays there for 0.4 s first,
   longer if a `window_created` names it elsewhere, since another client's move shows the session
@@ -201,7 +226,7 @@ Require Face ID) works too, but it leaves the widgets, the watch and the notific
 - **The cover** (`Features/Lock/LockCover.swift`) is a window of its own on every scene, above
   sheets, covers, alerts and the keyboard's window with Compose. It goes up in the turn of
   `willResignActive`, before iOS takes the app switcher's picture, and goes without animation.
-  Code that looks for the app's window asks `ScreenInspector.keyWindow`, which skips it.
+  Code that looks for the app's window asks its `WindowModel.uiWindow`, never for the key window.
 - **Covered** only hides: nothing under it changes, so Control Center or iOS's own panel moves
   nothing. **Locked** also takes the keyboard away, with the root's keyboard room held
   (`PadHold`), so no pane is resized, and gives it back afterwards.
@@ -241,7 +266,7 @@ empty. Only the benchmark's probe sets it as well.
   (`VisiblePanes.inTab`), and each pane's host says whether it is on screen with nothing over it
   (`TerminalHost.inView`, by the rule of `PaneFront`): the board, the palette, the setup guide, and
   any sheet, cover, alert or menu, whoever presents it. UIKit tells a pane of all but a
-  `fullScreenCover`, so the app's own say so themselves: `AppModel.coverShown` for the root's,
+  `fullScreenCover`, so the app's own say so themselves: `WindowModel.coverShown` for the root's,
   `tabCovered` for the tab overview. A pane says so inside SwiftUI's update of its view, where a
   write to observed state can hang the app, so the views hear of it one main turn later
   (`ScreenAwake.inView`); a decision asks `inViewNow`. `AwakeWatcher`, a view of no size in the
@@ -726,7 +751,7 @@ hotspot), read from the same word the cellular deadlines go by (`RexControl.onEx
   before the first frame, so existing users never see it. Test launches (`-servers`,
   `-autoOpen`, `-boardDemo`, `-simulateOffline`, `-sample`) and the test host never do.
 - **Where:** `OnboardingCover`, one modifier in `RootView`, lays it over the root while
-  `AppModel.guide` is set, so the launch peel opens onto it. Otherwise nothing of it exists.
+  `WindowModel.guide` is set, so the launch peel opens onto it. Otherwise nothing of it exists.
 - **Steps** (`OnboardingModel`): the welcome (Glide over `SignalStatic`, Get Started, I Have a
   Pairing Code); two cards (what the app is, answering agents), paged with a spring, each with
   one motion the first time it shows; the checklist (`ChecklistCopy`): Rex on the computer (Get
@@ -797,7 +822,7 @@ the scanner opens) and `PairingModel` (`State/Pairing.swift`) takes it from ther
   (`ServerConfig.addressProblem`) once no key was typed for 1.5 s, or on leaving the field.
 - An address typed in Settings → Add Computer takes the same path from step 2
   (`AppModel.preparePairing(typed:name:)`), in that page's own pairing sheet.
-  `AppModel.startPairing(prefilled:name:guessed:)` starts at step 2 for an address that didn't
+  `WindowModel.startPairing(prefilled:name:guessed:)` starts at step 2 for an address that didn't
   come from a code (a computer another server lists), with no camera.
 - The camera's picture freezes under a dim from the moment a code is read; the cards sit on it.
   On the unfolded Duo the cards and the Beacon offer sit on the page past the crease
@@ -811,7 +836,8 @@ Tailscale can try the whole app: App Review uses it, and the store screenshots c
 - **Where it runs:** `SampleRex` (RexKit, `Sample/`, `@_spi(Sample)`; its doc comment says what
   it holds) speaks the control API and the data stream over sockets of its own, through
   `RexControl(sample:)`. Nothing of it touches the network: its address,
-  `https://sample.invalid`, is never dialled. The app keeps one `SampleRex`
+  `https://sample.invalid`, is never dialled, and its connection makes no tunnel session
+  (`makeTunnelSession` returns nil). The app keeps one `SampleRex`
   (`AppModel.sampleRex`) for as long as the sample is in it, so its content starts fresh at each
   launch and each time it is added.
 - **In the app:** `Prefs.sampleComputer` (state, never a setting) says it is there;
@@ -851,12 +877,16 @@ Tailscale can try the whole app: App Review uses it, and the store screenshots c
 - Models and pure helpers (`APCFilter`, `DataFrame`, `TerminalLayout`, `SplitGeometry`) are
   value types.
 - Reconnects bump a generation counter; every socket callback checks it before touching state.
-- `RexControl` reads time and opens its socket through a seam (`ControlSeam.swift`): a
-  `ControlClock` (now, a wait, a repeating timer) and a factory of `ControlSocket`s, whose
-  requirements are `URLSessionWebSocketTask`'s own methods. The app gets the system's clock and
-  URLSession's task; tests pass a clock they move by hand and sockets whose callbacks they call
-  themselves (`ControlTimingTests`), so the backoff, the deadlines and the generation checks are
-  tested without a server or a real wait.
+- `RexControl` gets its sockets from a `RexTransport` (`RexTransport.swift`): the control socket
+  of each attempt, the data sockets and a browser's tunnel session. A transport only makes them;
+  when one may open, and everything after that (the gate, the generations, the deadlines, the
+  retries), stays in `RexControl` and `TerminalStream`. There are two: `URLSessionTransport` for
+  every real computer and `SampleTransport` for the sample computer.
+- Time and the control socket are seams for tests too (`ControlSeam.swift`): a `ControlClock`
+  (now, a wait, a repeating timer) and `ControlSocket`, whose requirements are
+  `URLSessionWebSocketTask`'s own methods. Tests pass a clock they move by hand and a transport
+  whose sockets' callbacks they call themselves (`ControlTimingTests`), so the backoff, the
+  deadlines and the generation checks are tested without a server or a real wait.
 - `ConnectionLog` is called from the main actor and from the network monitor's queue; its state
   lives on its own serial queue, where the file is read and written.
 - Ports' relay (`TunnelRelay`) runs off the main actor: after `data.connect` the bytes go between

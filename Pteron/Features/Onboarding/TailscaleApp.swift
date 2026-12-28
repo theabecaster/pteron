@@ -14,13 +14,13 @@ enum TailscaleApp {
         return host.hasSuffix(".ts.net")
     }
 
-    /// The App Store page in a sheet over whatever is on screen, so the person stays in the app.
+    /// The App Store page in a sheet over whatever the window shows, so the person stays in the app.
     /// Where the page can't load (a simulator, no App Store), Safari opens it instead.
     /// `onClose` runs once the sheet is gone, or at once when there was none.
     @MainActor
-    static func showInAppStore(onClose: @escaping @MainActor () -> Void = {}) {
+    static func showInAppStore(over window: UIWindow?, onClose: @escaping @MainActor () -> Void = {}) {
         let web = URL(string: "https://apps.apple.com/app/id\(appStoreID)")
-        guard let top = topViewController() else {
+        guard let top = topViewController(of: window) else {
             if let web { UIApplication.shared.open(web) }
             onClose()
             return
@@ -43,11 +43,7 @@ enum TailscaleApp {
     }
 
     @MainActor
-    private static func topViewController() -> UIViewController? {
-        let window = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .first { $0.activationState == .foregroundActive }?
-            .keyWindow
+    private static func topViewController(of window: UIWindow?) -> UIViewController? {
         var top = window?.rootViewController
         while let next = top?.presentedViewController, !next.isBeingDismissed { top = next }
         return top

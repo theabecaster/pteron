@@ -64,6 +64,11 @@ struct AgentDetectTests {
     ] }
     static var aiderChat: JSONObject { ["name": "aider-chat", "path": "/Users/me/.local/bin/aider-chat"] }
     static var ampNpm: JSONObject { ["name": "node", "script": "/opt/homebrew/lib/node_modules/@sourcegraph/amp/dist/main.js"] }
+    static var piNpm: JSONObject { [
+        "name": "node", "script": "/opt/homebrew/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
+    ] }
+    static var qwenNpm: JSONObject { ["name": "node", "script": "/opt/homebrew/lib/node_modules/@qwen-code/qwen-code/cli-entry.js"] }
+    static var node: JSONObject { ["name": "node"] }
     static var zsh: JSONObject { ["name": "zsh", "path": "/bin/zsh", "invoked_path": "/bin/zsh", "argv0": "-zsh"] }
     static var ssh: JSONObject { ["name": "ssh", "path": "/usr/bin/ssh", "invoked_path": "/usr/bin/ssh", "argv0": "ssh"] }
 
@@ -104,6 +109,13 @@ struct AgentDetectTests {
         (Pane(what: "aider over ssh", source: "ssh", foreground: ssh, title: "aider --model sonnet"), .aider),
         (Pane(what: "Amp", source: "layout", foreground: ampNpm, title: "amp"), .amp),
         (Pane(what: "Amp over ssh", source: "ssh", foreground: ssh, title: "amp --resume"), .amp),
+        // The names in their status records are captured (Pi 1.12.0, Qwen Code 0.32.0, Rex 1.0.1).
+        (Pane(what: "Pi by its status", source: "captured", foreground: node, title: "π - api", app: "pi"), .pi),
+        (Pane(what: "Pi over npm", source: "layout", foreground: piNpm, title: "zsh"), .pi),
+        (Pane(what: "Pi by its command", source: "layout", foreground: ["name": "node", "script": "/usr/local/bin/pi"], title: "zsh"), .pi),
+        (Pane(what: "Qwen Code by its status", source: "captured", foreground: node, title: "api", app: "qwen-code"), .qwen),
+        (Pane(what: "Qwen Code over npm", source: "layout", foreground: qwenNpm, title: "zsh"), .qwen),
+        (Pane(what: "Qwen Code by its command", source: "layout", foreground: ["name": "node", "script": "/usr/local/bin/qwen"], title: "zsh"), .qwen),
     ] }
 
     /// Agents neither rule finds, kept so a change that starts finding them is noticed.
@@ -179,6 +191,14 @@ struct AgentDetectTests {
         let pane = Self.lookalikes[i]
         #expect(Self.oldKind(pane.meta) != nil, "the old rule took \(pane.what) for an agent")
         #expect(pane.meta.agentKind == nil, "\(pane.testDescription)")
+    }
+
+    /// `pi` is also the name of a Raspberry Pi's user, and of many a script and folder.
+    @Test(arguments: ["/home/pi/index.js", "/home/pi/dist/main.js", "/home/me/pi/index.js", "/home/me/qwen/cli.js", "/home/me/pi.py"])
+    func aScriptInAFolderOfThatNameIsNoAgent(script: String) {
+        let pane = Pane(what: script, source: "layout", foreground: ["name": "node", "script": script], title: "pi@raspberrypi: ~")
+        #expect(pane.meta.agentKind == nil)
+        #expect(pane.meta.foreground == (script as NSString).lastPathComponent)
     }
 
     @Test func genericEntryScriptsAreNamedByTheirPackage() {

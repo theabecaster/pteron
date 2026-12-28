@@ -5,6 +5,7 @@ import RexKit
 /// then each session's tabs) or Agents (every agent, the ones waiting for you first).
 struct SidebarView: View {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
     @Environment(\.colorScheme) private var scheme
     @Environment(Prefs.self) private var prefs
     @Environment(\.windowControls) private var windowControls
@@ -34,7 +35,7 @@ struct SidebarView: View {
 
     private func bottomBar(_ theme: TermTheme) -> some View {
         HStack(spacing: 4) {
-            IconButton(symbol: "gearshape", label: "Settings") { model.showSettings = true }
+            IconButton(symbol: "gearshape", label: "Settings") { appWindow.showSettings = true }
             Spacer()
             // Only computers that are connected can make one; with one such computer, + makes it there.
             let targets = NewSession.targets(model.servers)
@@ -80,7 +81,7 @@ struct SidebarView: View {
     private func newSession(on s: ServerConnection) {
         Task {
             guard let sel = NewSession.opened(s, id: await s.createSession(label: nil)) else { return }
-            model.select(s, session: sel.sessionID, window: sel.windowID)
+            appWindow.select(s, session: sel.sessionID, window: sel.windowID)
             onSelect(sel)
         }
     }

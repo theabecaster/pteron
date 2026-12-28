@@ -156,7 +156,7 @@ final class FoldLayoutTests: XCTestCase {
         }
         let keyboard = FoldKeyboard()
         window.rootViewController = UIHostingController(rootView: Root(server: s, keyboard: keyboard)
-            .environment(model).environment(prefs).environment(pool))
+            .environment(model).environment(model.front).environment(prefs).environment(pool))
         window.makeKeyAndVisible()
         await settled(1, transport)
 

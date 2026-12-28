@@ -865,6 +865,7 @@ final class PreviewBrowser: UIViewController, WKNavigationDelegate, WKUIDelegate
     var shownTitle: String? { titleLabel.text }
     var shownHost: String? { hostLabel.text }
     var shownError: String? { errorView.isHidden ? nil : errorTitle.text }
+    var shownReason: String? { errorView.isHidden ? nil : errorDetail.text }
     var editedText: String? { addressField?.text }
     /// Back, forward and reload, once the bars are up.
     var barButtons: [UIButton] { [backButton, forwardButton, reloadButton].compactMap { $0 } }

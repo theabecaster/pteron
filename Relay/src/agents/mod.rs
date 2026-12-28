@@ -28,7 +28,7 @@ pub mod turns;
 
 use crate::idle::Sense;
 use crate::platform::{Os, OS};
-use crate::rex::Conn;
+use crate::rex::{Conn, RESUME_RECORDS};
 use crate::util::Json;
 use read::Tail;
 use serde_json::{json, Value};
@@ -79,16 +79,34 @@ impl Agent {
 
     /// The one with that name, if its answers can be read here.
     fn named(app: &str) -> Option<Agent> {
-        Agent::ALL.into_iter().find(|a| a.is_here() && a.app() == app)
+        Agent::ALL.into_iter().find(|a| a.is_here() && a.names().contains(&app))
     }
 
-    /// What it calls itself in its status record.
-    fn app(self) -> &'static str {
+    /// Whether they can through a Rex of that API revision: an older one can't tell which session
+    /// an agent has open. Qwen Code tells it itself.
+    fn can_be_read(self, revision: i64) -> bool {
+        self.is_here() && (self == Agent::Qwen || revision >= RESUME_RECORDS)
+    }
+
+    /// Every name its releases give themselves in a status record's `app`, as real records have
+    /// it (fixtures/records.json). Whole names only: one that merely begins like an agent's may be
+    /// any program's.
+    fn names(self) -> &'static [&'static str] {
+        match self {
+            Agent::Claude => &["claude-code", "claude"],
+            Agent::Codex => &["codex"],
+            Agent::Pi => &["pi"],
+            Agent::Qwen => &["qwen-code"],
+        }
+    }
+
+    /// The program that its resume command starts, which need not have the name above.
+    fn program(self) -> &'static str {
         match self {
             Agent::Claude => "claude",
             Agent::Codex => "codex",
             Agent::Pi => "pi",
-            Agent::Qwen => "qwen-code",
+            Agent::Qwen => "qwen",
         }
     }
 
@@ -108,13 +126,14 @@ impl Agent {
         let name = program.rsplit(['/', '\\']).next().unwrap_or(program).to_ascii_lowercase();
         let name = name.strip_suffix(".exe").unwrap_or(&name);
         // Some packages of Codex add the system it is for: `codex-aarch64-apple-darwin`.
-        name == self.app() || (self == Agent::Codex && name.starts_with("codex-"))
+        name == self.program() || (self == Agent::Codex && name.starts_with("codex-"))
     }
 }
 
-/// The names of those agents, as a status record's `app` has them.
-pub fn supported() -> Vec<&'static str> {
-    Agent::ALL.into_iter().filter(|a| a.is_here()).map(Agent::app).collect()
+/// The names of the agents whose answers can be read through a Rex of that API revision
+/// (`Conn::revision`), as a status record's `app` has them.
+pub fn supported(revision: i64) -> Vec<&'static str> {
+    Agent::ALL.into_iter().filter(|a| a.can_be_read(revision)).flat_map(Agent::names).copied().collect()
 }
 
 /// A moment on two clocks: the wall clock, which anyone may set, and one that nobody can and
@@ -361,7 +380,7 @@ impl Pane {
         let records = status.arr("records");
         let record = records.iter().find(|r| r.str("id").unwrap_or("") == ask.record).ok_or(Refusal::NotAvailable)?;
         let app = record.str("effective_app").or_else(|| record.str("app")).unwrap_or("");
-        let agent = Agent::named(app).ok_or(Refusal::NotSupported)?;
+        let agent = Agent::named(app).filter(|a| a.can_be_read(conn.revision())).ok_or(Refusal::NotSupported)?;
         let state = record.str("state").unwrap_or("");
         let as_asked = if ask.at.is_empty() { ["working", "blocked"].contains(&state) } else { state == "done" && record.str("updated_at") == Some(&ask.at) };
         if !as_asked {
@@ -378,11 +397,18 @@ impl Pane {
         session::resumed(self.agent, &self.resumes, (self.pid.into(), &self.owner))
     }
 
-    /// Whether this is the agent `before` was, with the session of `seen` open. Of Qwen Code's
-    /// session Rex says nothing: that was looked at again where the file was read.
+    /// Whether Rex says nothing of this agent's session, and the agent's own note does: never for
+    /// Qwen Code, nor for Claude Code without Rex's hook.
+    fn names_its_own(&self) -> bool {
+        self.agent == Agent::Qwen || (self.agent == Agent::Claude && !session::is_told_of(&self.resumes, self.pid))
+    }
+
+    /// Whether this is the agent `before` was, with the session of `seen` open, by what named that:
+    /// Rex, or the agent's own note while Rex still says nothing. The note was looked at again where
+    /// the file was read.
     fn is_still(&self, before: &Pane, seen: &Seen) -> bool {
-        (self.agent, self.pid, &self.owner, self.child) == (before.agent, before.pid, &before.owner, before.child)
-            && (self.agent == Agent::Qwen || self.resumed().as_ref() == Some(&seen.session.id))
+        let named = if seen.session.noted { self.names_its_own() } else { self.resumed().as_ref() == Some(&seen.session.id) };
+        named && (self.agent, self.pid, &self.owner, self.child) == (before.agent, before.pid, &before.owner, before.child)
     }
 
     /// What there is of the agent now. None when any of it can't be told for certain.
@@ -391,6 +417,7 @@ impl Pane {
         let root = session::root(self.agent, home)?;
         let session = match self.agent {
             Agent::Qwen => session::noted(&root, &process, Search::new(until))?,
+            Agent::Claude if self.names_its_own() => session::claimed(&root, &process)?,
             _ => Session::new(self.resumed()?),
         };
         if self.agent == Agent::Claude && !session::agrees(&root, self.pid, &session.id) {
@@ -431,6 +458,14 @@ fn shown(answer: &str, room: usize) -> (String, bool) {
 
 #[cfg(all(test, unix))]
 pub use read::tests as fixtures;
+
+/// What a real release of an agent told Rex and wrote into its files in one turn with a tool call:
+/// every name, field and row as it was, without the texts, and with other ids.
+#[cfg(test)]
+pub fn recorded(agent: &str) -> Value {
+    let all: Value = serde_json::from_str(include_str!("../../fixtures/records.json")).unwrap();
+    all["agents"][agent].clone()
+}
 
 #[cfg(test)]
 pub mod tests {
@@ -487,14 +522,36 @@ pub mod tests {
         }
     }
 
+    /// An agent as its fixture has it.
+    pub const RECORDED: [(Agent, &str); 4] = [(Agent::Claude, "claude"), (Agent::Codex, "codex"), (Agent::Pi, "pi"), (Agent::Qwen, "qwen")];
+
+    #[test]
+    fn real_records_are_known_by_their_names() {
+        for (agent, name) in RECORDED {
+            let real = recorded(name);
+            let app = real["status"]["effective_app"].as_str().unwrap();
+            assert_eq!(Agent::named(app), agent.is_here().then_some(agent), "{app}");
+            assert_eq!(supported(RESUME_RECORDS).contains(&app), agent.is_here(), "{app}");
+            assert_eq!(real["status"]["app"], app);
+            for other in [format!("{app}-other"), format!("{app}s"), app.to_uppercase(), String::new()] {
+                assert_eq!(Agent::named(&other), None, "{other}");
+            }
+        }
+    }
+
     #[test]
     fn the_agents_that_can_be_read_are_named_as_their_records_name_them() {
         let served = match OS {
-            Os::Mac => vec!["claude", "codex", "pi"],
-            Os::Linux => vec!["claude", "codex", "pi", "qwen-code"],
-            Os::Windows => vec!["claude", "pi"],
+            Os::Mac => vec!["claude-code", "claude", "codex", "pi"],
+            Os::Linux => vec!["claude-code", "claude", "codex", "pi", "qwen-code"],
+            Os::Windows => vec!["claude-code", "claude", "pi"],
         };
-        assert_eq!(supported(), served);
+        assert_eq!(supported(RESUME_RECORDS), served);
+        // Without resume records only an agent that names its session itself is left.
+        let alone: Vec<&str> = served.into_iter().filter(|a| *a == "qwen-code").collect();
+        for older in [0, 14, 19, RESUME_RECORDS - 1] {
+            assert_eq!(supported(older), alone, "{older}");
+        }
         assert!(Agent::Claude.is_called("C:\\bin\\Claude.exe") && Agent::Codex.is_called("/x/codex-x86_64-unknown-linux-musl"));
         assert!(!Agent::Claude.is_called("claude-other") && !Agent::Pi.is_called("pip"));
     }

@@ -53,7 +53,7 @@ import UIKit
     @Test func exploringAddsTheSampleWithoutSavingAComputer() throws {
         let (prefs, defaults) = try prefs()
         let m = model(prefs)
-        #expect(m.guide == .welcome)
+        #expect(m.front.guide == .welcome)
         m.exploreSample()
         #expect(prefs.servers.isEmpty)
         #expect(prefs.sampleComputer)
@@ -66,7 +66,7 @@ import UIKit
         #expect(again.sampleComputer)
         let m2 = model(again)
         #expect(m2.servers.map(\.id) == [SampleComputer.id])
-        #expect(m2.guide == nil, "a launch with the sample opens on it")
+        #expect(m2.front.guide == nil, "a launch with the sample opens on it")
         #expect(!again.onboardingDone)
     }
 
@@ -303,16 +303,16 @@ import UIKit
         prefs.sampleComputer = true
         let m = model(prefs)
         let real = Selection(serverID: desk.id, sessionID: "session:1", windowID: "window:1")
-        m.selection = real
+        m.front.selection = real
         #expect(prefs.lastSelection == real)
         let sample = Selection(serverID: SampleComputer.id, sessionID: "session:1", windowID: "window:2")
-        m.selection = sample
+        m.front.selection = sample
         #expect(prefs.lastSelection == real, "the sample's tab is never remembered")
         #expect(prefs.recentTabs == [real])
         #expect(m.recentTabs.contains(sample))
 
         m.removeSample()
-        #expect(m.selection == nil)
+        #expect(m.front.selection == nil)
         #expect(!m.recentTabs.contains { $0.serverID == SampleComputer.id })
         #expect(prefs.lastSelection == real)
         #expect(m.servers.map(\.config) == [desk])
@@ -323,9 +323,9 @@ import UIKit
     @Test func exploringClosesTheGuideButNotTheFirstRun() throws {
         let (prefs, _) = try prefs()
         let m = model(prefs)
-        #expect(m.guide == .welcome)
+        #expect(m.front.guide == .welcome)
         m.exploreSample()
-        #expect(m.guide == nil)
+        #expect(m.front.guide == nil)
         #expect(!prefs.onboardingDone)
         m.removeSample()
         // The empty state again, with Pair via QR Code and Setup Guide.
@@ -457,7 +457,7 @@ import UIKit
         for (name, scheme) in [("light", ColorScheme.light), ("dark", .dark)] {
             m.prefs.systemScheme = scheme
             let theme = m.prefs.theme(for: scheme)
-            let sidebar = SidebarView(mode: .constant(.agents), onSelect: { _ in }).environment(m).environment(m.prefs)
+            let sidebar = SidebarView(mode: .constant(.agents), onSelect: { _ in }).environment(m).environment(m.front).environment(m.prefs)
                 .background(theme.chrome.sidebar)
             let board = AgentBoardView(machines: BoardSource.machines([s], since: [:], results: m.results), theme: theme,
                                        onOpen: { _ in }, onMore: {})

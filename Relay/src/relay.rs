@@ -78,6 +78,55 @@ fn not_saved() -> Value {
     error("not_saved", concat!(crate::beacon_name!(), " couldn't save that. Try again."))
 }
 
+/// What Rex's word that it left out an event (`event_dropped`) means for Beacon.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Missed {
+    /// One that is read here and tells of something Rex can be asked for again, or it isn't said
+    /// which one it was.
+    Read,
+    Notification,
+    Other,
+}
+
+/// Every event that `handle` and `handle_session_event` read, with what it means when it is
+/// dropped. They pass over any that is not listed, so a new one can't be left out here.
+const EVENTS: [(&str, Missed); 12] = [
+    ("session_created", Missed::Read),
+    ("session_destroyed", Missed::Read),
+    ("client_left", Missed::Read),
+    ("tailscale_status_changed", Missed::Read),
+    ("session_view_changed", Missed::Read),
+    ("session_label_changed", Missed::Read),
+    ("block_created", Missed::Read),
+    ("block_closed", Missed::Read),
+    // Those of a pane have names of their own: `BLOCK_EVENTS`.
+    ("block_event", Missed::Read),
+    // Rex refuses the call to its caller instead.
+    ("client_perform_requested", Missed::Other),
+    // The words around another event.
+    ("session_event", Missed::Other),
+    ("event_dropped", Missed::Other),
+];
+const BLOCK_EVENTS: [(&str, Missed); 4] = [
+    ("program_status_changed", Missed::Read),
+    ("program_status_removed", Missed::Read),
+    ("ports_changed", Missed::Read),
+    ("desktop_notification", Missed::Notification),
+];
+
+/// What `events` has for `name`. None: it isn't read here.
+fn listed(events: &[(&str, Missed)], name: &str) -> Option<Missed> {
+    events.iter().find(|(n, _)| *n == name).map(|(_, missed)| *missed)
+}
+
+impl Missed {
+    fn of(p: &Value) -> Missed {
+        let kind = p.text("event_type");
+        let (events, name) = if kind.as_deref() == Some("block_event") { (&BLOCK_EVENTS[..], p.text("block_event_name")) } else { (&EVENTS[..], kind) };
+        name.map_or(Missed::Read, |n| listed(events, &n).unwrap_or(Missed::Other))
+    }
+}
+
 /// Actions the relay offers to other Rex clients (declared with `client.keymap`).
 /// The server checks `client.perform` args against these schemas. Nothing is `required` in
 /// them and the old `token` stays listed, so a call from an app that predates the push gateway
@@ -710,7 +759,7 @@ impl Relay {
                                 st.client_id = welcome.client_id.clone();
                                 st.connection
                             };
-                            let attached = s.conn.attach(ws, welcome.max_message);
+                            let attached = s.conn.attach(ws, welcome.max_message, welcome.revision);
                             let (relay, srv) = (self.clone(), s.clone());
                             tokio::spawn(async move {
                                 match relay.set_up(&srv).await {
@@ -857,7 +906,7 @@ impl Relay {
 
     fn handle(self: &Arc<Self>, s: &Arc<Server>, ev: Value) {
         let p = ev.obj("payload").cloned().unwrap_or(Value::Null);
-        match ev.str("type") {
+        match ev.str("type").filter(|t| listed(&EVENTS, t).is_some()) {
             Some("session_created") => {
                 if let Some(sess) = p.obj("session") {
                     if let Some(id) = sess.str("session_id") {
@@ -918,6 +967,7 @@ impl Relay {
                 let (relay, srv) = (self.clone(), s.clone());
                 tokio::spawn(async move { relay.perform(&srv, p).await });
             }
+            Some("event_dropped") => self.missed(s, &p),
             Some("session_event") => {
                 if let (Some(sid), Some(inner)) = (p.str("session_id"), p.obj("event")) {
                     self.handle_session_event(s, sid, inner);
@@ -927,9 +977,26 @@ impl Relay {
         }
     }
 
+    /// Rex left out an event that was too large to send: from revision 19 it says so and stays,
+    /// where it ended the connection before. What was in it isn't known, a question perhaps, so
+    /// for one that is read here Beacon connects again and reads everything, as it did then. A
+    /// plugin may send others without end, and those change nothing here.
+    fn missed(&self, s: &Server, p: &Value) {
+        match Missed::of(p) {
+            Missed::Read => {
+                info!("[{}] an event was too large to send; connecting again", s.host());
+                s.conn.close(CloseCode::Away);
+            }
+            // It is no state that could be read again.
+            Missed::Notification => info!("[{}] a notification was too large to send", s.host()),
+            Missed::Other => debug!("[{}] an event that isn't read here was too large to send", s.host()),
+        }
+    }
+
     fn handle_session_event(self: &Arc<Self>, s: &Arc<Server>, sid: &str, ev: &Value) {
         let p = ev.obj("payload").cloned().unwrap_or(Value::Null);
-        match ev.str("type") {
+        match ev.str("type").filter(|t| listed(&EVENTS, t).is_some()) {
+            Some("event_dropped") => self.missed(s, &p),
             Some("session_view_changed") => {
                 if let Some(r) = p.int("revision") {
                     let mut st = s.st.lock().unwrap();
@@ -953,7 +1020,8 @@ impl Relay {
                 }
             }
             Some("block_event") => {
-                let (Some(b), Some(name)) = (p.str("block_id"), p.str("name")) else { return };
+                let name = p.str("name").filter(|n| listed(&BLOCK_EVENTS, n).is_some());
+                let (Some(b), Some(name)) = (p.str("block_id"), name) else { return };
                 let r = self.block_ref(s, sid, b);
                 let e = p.obj("payload").cloned().unwrap_or(Value::Null);
                 match name {
@@ -1581,7 +1649,7 @@ impl Relay {
                 let own = self.own_device(requester, identity);
                 if let Some(d) = own.as_ref().filter(|_| s.is_here()) {
                     let allowed = d.grant.as_ref().map_or(&[][..], |g| &g.allows);
-                    status["agents"] = json!({"allowed": allowed, "answers": agents::supported()});
+                    status["agents"] = json!({"allowed": allowed, "answers": agents::supported(s.conn.revision())});
                 }
                 status["registered"] = json!(own.is_some());
                 status["paused"] = json!(own.as_ref().is_some_and(|d| d.paused));
@@ -3302,7 +3370,7 @@ mod tests {
         assert!(a[2]["args"].get("required").is_none());
     }
 
-    use crate::net::testing::{canned, serve};
+    use crate::net::testing::{canned, serve, NOWHERE};
     use crate::policy::PushCategory;
     use crate::update::Env;
     use crate::util::testing::{capture_log, captured_log};
@@ -4691,10 +4759,7 @@ mod tests {
     #[tokio::test]
     async fn a_gateway_that_is_not_there_is_no_connection() {
         let dir = temp("test-unreachable");
-        // Bind, note the port, close: nothing listens there now.
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
-        drop(l);
+        let base = format!("http://{NOWHERE}");
         let r = relay_with(&dir, false, Sender::Gateway, &[&base]);
         r.store.lock().unwrap().register(phone("a1b2c3d4", &base)).unwrap();
         let alex = app("a1b2c3d4", Some(ALEX));
@@ -6359,6 +6424,9 @@ mod tests {
         resumes: Mutex<Vec<Value>>,
         out: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Value>>>,
         connections: std::sync::atomic::AtomicUsize,
+        /// The newest API revision it knows, or below 0 for a Rex that names none. A test that
+        /// changes it ends the connection too.
+        knows: std::sync::atomic::AtomicI64,
         /// Every method that was called.
         calls: Mutex<Vec<String>>,
     }
@@ -6373,7 +6441,7 @@ mod tests {
         async fn start() -> (Arc<FakeRex>, Endpoint) {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let at = Endpoint::parse(&format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port())).unwrap();
-            let rex = Arc::new(FakeRex { tailscale: Mutex::new(Some(DESK_SERVER.into())), ..Default::default() });
+            let rex = Arc::new(FakeRex { tailscale: Mutex::new(Some(DESK_SERVER.into())), knows: 31.into(), ..Default::default() });
             let me = rex.clone();
             tokio::spawn(async move {
                 while let Ok((io, _)) = listener.accept().await {
@@ -6408,17 +6476,39 @@ mod tests {
             let (out, mut events) = tokio::sync::mpsc::unbounded_channel::<Value>();
             *self.out.lock().unwrap() = Some(out);
             self.connections.fetch_add(1, Ordering::SeqCst);
+            let mut revision = 0;
             loop {
                 let message = tokio::select! {
-                    Some(e) = events.recv() => e,
+                    Some(e) = events.recv() => {
+                        if e.is_null() {
+                            return;
+                        }
+                        e
+                    }
                     m = stream.next() => {
                         let Some(Ok(Message::Text(t))) = m else { return };
                         let q: Value = serde_json::from_str(&t).unwrap();
                         if q.str("type") == Some("hello") {
-                            json!({"type": "welcome", "client": {"id": "client:beacon"}, "limits": {"max_message_bytes": 100_000}})
+                            let knows = self.knows.load(Ordering::SeqCst);
+                            // No revision that both know: Rex closes with 1008.
+                            if q.int("api_min_revision").unwrap_or(0) > knows.max(0) {
+                                return;
+                            }
+                            revision = q.int("api_revision").unwrap_or(0).min(knows.max(0));
+                            let mut welcome = json!({"type": "welcome", "client": {"id": "client:beacon"}, "limits": {"max_message_bytes": 100_000}});
+                            if knows >= 0 {
+                                welcome["api_revision"] = json!(revision);
+                                welcome["api_server_revision"] = json!(knows);
+                            }
+                            welcome
                         } else {
                             let method = q.str("method").unwrap();
                             self.calls.lock().unwrap().push(method.into());
+                            if let Some(error) = self.refusal(method, revision) {
+                                let e = json!({"type": "response", "id": q["id"], "error": error});
+                                let _ = sink.send(Message::text(e.to_string())).await;
+                                continue;
+                            }
                             let is = |of: &Mutex<Option<(&str, &str)>>| of.lock().unwrap().is_some_and(|(m, id)| method == m && q["payload"].to_string().contains(id));
                             if is(&self.silent) {
                                 self.unanswered.lock().unwrap().push(q.clone());
@@ -6467,6 +6557,23 @@ mod tests {
                     return;
                 }
             }
+        }
+
+        /// The error for a method that a connection of that revision can't call, as Rex words it:
+        /// it is newer than the connection, or this Rex has none of that name. A method that
+        /// Beacon calls anew needs a line here, with the revision that brought it.
+        fn refusal(&self, method: &str, revision: i64) -> Option<Value> {
+            let since = match method {
+                "session.bootstrap" | "session.attach" | "session.view" | "server.status" => 0,
+                "client.keymap" | "client.list" | "client.reply" => 0,
+                "com.superlogical.terminal.program_status" | "com.superlogical.terminal.process" => 0,
+                "com.superlogical.terminal.program_resume_records" => 24,
+                _ => i64::MAX,
+            };
+            if since > self.knows.load(Ordering::SeqCst).max(0) {
+                return Some(json!({"code": "method_not_found", "message": format!("method not found: {method:?}"), "status": 404}));
+            }
+            (since > revision).then(|| json!({"code": "revision_too_low", "message": format!("method {method:?} needs API revision {since}, but this connection uses revision {revision}"), "status": 400}))
         }
 
         fn reply(&self, q: &Value) -> Value {
@@ -6542,6 +6649,12 @@ mod tests {
             events
         }
 
+        /// Rex starts again as a version whose newest API revision is this one.
+        fn is_replaced(&self, knows: i64) {
+            self.knows.store(knows, Ordering::SeqCst);
+            self.out.lock().unwrap().take().unwrap().send(Value::Null).unwrap();
+        }
+
         fn event(&self, event: Value) {
             self.out.lock().unwrap().as_ref().unwrap().send(json!({"type": "event", "payload": event})).unwrap();
         }
@@ -6573,7 +6686,7 @@ mod tests {
 
         fn news(&self, pane: &str, record: Value) -> Value {
             json!({"type": "session_event", "payload": {"session_id": self.home(pane), "event": {"type": "block_event",
-                "payload": {"block_id": pane, "name": "program_status_changed", "payload": {"id": "claude", "record": record}}}}})
+                "payload": {"block_id": pane, "name": "program_status_changed", "payload": {"id": record.str("id").unwrap_or(""), "record": record}}}}})
         }
 
         /// The pane is in `sid` now, without an event.
@@ -7233,6 +7346,73 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Rex's word that it left out an event of a pane, in the form 1.1.0-preview.4 sends it.
+    fn dropped(name: Option<&str>) -> Value {
+        json!({"type": "event_dropped", "payload": {"event_type": "block_event", "session_id": "session:1", "block_id": "block:1", "creator_name": "com.example.em", "block_event_name": name, "size": 2_400_259}})
+    }
+
+    /// The question itself was in an event too large to send, told for the server or for a session,
+    /// or in one of which Rex doesn't say what it was.
+    #[tokio::test]
+    async fn a_question_in_an_event_that_was_dropped_is_still_told() {
+        let status = dropped(Some("program_status_changed"));
+        for event in [status.clone(), json!({"type": "session_event", "payload": {"session_id": "session:1", "event": status}}), dropped(None)] {
+            let dir = temp("dropped");
+            let (base, seen) = serve(vec![canned(200, "{}")]).await;
+            let (rex, at) = FakeRex::start().await;
+            let r = beacon(&dir, &at, &base).await;
+            rex.set("block:1", "blocked", "Which database?");
+            rex.event(event);
+            assert_eq!(requests(&seen, 1).await, 1);
+            assert_eq!(rex.connections.load(Ordering::SeqCst), 2);
+            a_moment().await;
+            assert_eq!(sent(&seen), 1, "once");
+            stopped(r).await;
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    /// A plugin that sends large events without end must not keep Beacon connecting.
+    #[tokio::test]
+    async fn a_dropped_event_that_beacon_does_not_read_keeps_the_connection() {
+        let dir = temp("dropped-other");
+        let (base, seen) = serve(vec![canned(200, "{}")]).await;
+        let (rex, at) = FakeRex::start().await;
+        let r = beacon(&dir, &at, &base).await;
+        for name in ["big", "clipboard_written", "desktop_notification"] {
+            rex.event(dropped(Some(name)));
+            rex.event(json!({"type": "session_event", "payload": {"session_id": "session:1", "event": dropped(Some(name))}}));
+        }
+        rex.report("block:1", "blocked", "Which database?");
+        assert_eq!(requests(&seen, 1).await, 1);
+        a_moment().await;
+        assert_eq!((rex.connections.load(Ordering::SeqCst), sent(&seen)), (1, 1));
+        stopped(r).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_dropped_event_is_missed_when_it_is_read_or_not_named() {
+        let of = |kind: &str| Missed::of(&json!({"event_type": kind}));
+        let of_pane = |name: &str| Missed::of(&json!({"event_type": "block_event", "block_event_name": name}));
+        for kind in ["session_created", "session_destroyed", "client_left", "tailscale_status_changed", "session_view_changed", "session_label_changed", "block_created", "block_closed"] {
+            assert_eq!(of(kind), Missed::Read, "{kind}");
+        }
+        for name in ["program_status_changed", "program_status_removed", "ports_changed"] {
+            assert_eq!(of_pane(name), Missed::Read, "{name}");
+        }
+        assert_eq!(of_pane("desktop_notification"), Missed::Notification);
+        for other in ["client_perform_requested", "client_performed", "desktop_notification"] {
+            assert_eq!(of(other), Missed::Other, "{other}");
+        }
+        assert_eq!((of_pane("clipboard_written"), of_pane("block_closed")), (Missed::Other, Missed::Other));
+        assert_eq!((Missed::of(&json!({})), of("block_event")), (Missed::Read, Missed::Read));
+        for blank in ["", " \t"] {
+            assert_eq!(of(blank), Missed::Read, "{blank:?}");
+            assert_eq!(of_pane(blank), Missed::Read, "{blank:?}");
+        }
+    }
+
     #[tokio::test]
     async fn a_pane_that_moved_or_closed_while_beacon_was_away_is_found_or_let_go() {
         for restart in [true, false] {
@@ -7780,9 +7960,7 @@ mod tests {
         let dir = temp("sound-connect");
         // Nothing listens at the gateway's address at first.
         let (base, seen) = serve(vec![canned(200, "{}")]).await;
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let away = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
-        drop(l);
+        let away = format!("http://{NOWHERE}");
         let (rex, at) = FakeRex::start().await;
         let r = beacon(&dir, &at, &away).await;
         rex.report("block:1", "blocked", "Which database?");
@@ -8573,12 +8751,31 @@ mod tests {
 
         /// The session the agent tells Rex to resume.
         fn resumes(&self, id: &str) {
-            *self.rex.resumes.lock().unwrap() =
-                vec![json!({"owner": {"pid": 4242, "name": "2.1.0"}, "program": "claude", "reported_at": precisely(now() - 1000.0), "command": ["claude", "--resume", id]})];
+            let mut record = agents::recorded("claude")["resume"][0].clone();
+            record["owner"]["pid"] = json!(4242);
+            record["command"][2] = json!(id);
+            *self.rex.resumes.lock().unwrap() = vec![record];
+        }
+
+        /// The session that the agent's own note says it has open; None: there is no note.
+        fn notes(&self, id: Option<&str>) {
+            let path = self.dir.join("home/.claude/sessions/4242.json");
+            let Some(id) = id else { return std::fs::remove_file(path).unwrap() };
+            let mut note = agents::recorded("claude")["note"].clone();
+            (note["pid"], note["sessionId"]) = (json!(4242), json!(id));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, note.to_string()).unwrap();
+        }
+
+        /// Claude Code's status record as a real one was, but for these.
+        fn record(pid: u32, state: &str, at: f64) -> Value {
+            let mut record = agents::recorded("claude")["status"].clone();
+            (record["state"], record["updated_at"], record["owner"]["pid"]) = (json!(state), json!(precisely(at)), json!(pid));
+            record
         }
 
         fn status(&self, state: &str, at: f64) -> Value {
-            let record = json!({"id": "claude", "state": state, "app": "claude", "updated_at": precisely(at), "owner": {"pid": 4242, "name": "2.1.0"}});
+            let record = Self::record(4242, state, at);
             self.rex.panes.lock().unwrap().insert("block:1".into(), vec![record.clone()]);
             record
         }
@@ -8641,7 +8838,7 @@ mod tests {
         }
 
         fn asks(&self, ended: f64, who: &Requester, key: &grants::testing::Phone) -> Value {
-            let ask = json!({"session": "session:1", "block": "block:1", "record": "claude", "at": precisely(ended)});
+            let ask = json!({"session": "session:1", "block": "block:1", "record": "", "at": precisely(ended)});
             let message = grants::answer_message(&agents::Ask::parse(&ask).unwrap(), grants::Ends { helper: "client:helper", requester: &who.client_id }).unwrap();
             let mut ask = ask;
             ask["signature"] = json!(key.sign(&message));
@@ -8653,6 +8850,18 @@ mod tests {
             let alex = app("a1b2c3d4", Some(ALEX));
             let reply = self.r.act(&self.r.servers[0], "last_answer", &self.asks(ended, &alex, &self.key), &alex).await.0;
             reply.map_or_else(|e| e["code"].as_str().unwrap().into(), |v| v["text"].as_str().unwrap().into())
+        }
+
+        /// The answer of a turn that ends now, where `what` happens while it is read. The file is
+        /// read a second after the end.
+        async fn answer_during(&self, what: &dyn Fn()) -> String {
+            let t = self.turn("An answer").await;
+            let (answer, _) = tokio::join!(self.answer(t), async {
+                a_moment().await;
+                assert_eq!(self.answer(t).await, "busy");
+                what();
+            });
+            answer
         }
 
         async fn end(self) {
@@ -8679,7 +8888,7 @@ mod tests {
         let t = d.turn("secret-answer").await;
         assert_eq!(d.answer(t).await, "secret-answer");
         let status = async |s: &Server, who: &Requester| r.act(s, "helper_status", &json!({}), who).await.0.unwrap()["agents"].clone();
-        assert_eq!(status(s, &alex).await, json!({"allowed": ["answers"], "answers": agents::supported()}));
+        assert_eq!(status(s, &alex).await, json!({"allowed": ["answers"], "answers": agents::supported(rex::API_REVISION)}));
         assert_eq!(status(s, &second).await["allowed"], json!([]));
         assert_eq!((status(&r.servers[1], &alex).await, status(s, &app("a1b2c3d4", Some(SAM))).await), (Value::Null, Value::Null));
 
@@ -8721,6 +8930,46 @@ mod tests {
         }
         assert_eq!(r.act(s, "revoke_agents", &json!({}), &alex).await.0, Ok(json!({"allowed": []})));
         assert_eq!(d.answer(t).await, "not_allowed");
+        d.end().await;
+    }
+
+    /// Rex is updated, or an older one put in its place, while Beacon runs.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_agents_that_can_be_read_follow_the_rex_that_is_connected() {
+        let d = Desk::new("older-rex").await;
+        d.allowed().await;
+        let (r, s, alex) = (&d.r, &d.r.servers[0], app("a1b2c3d4", Some(ALEX)));
+        let status = async || r.act(s, "helper_status", &json!({}), &alex).await.0.unwrap()["agents"].clone();
+        let replaced = async |knows: i64| {
+            let before = d.rex.connections.load(Ordering::SeqCst);
+            d.rex.is_replaced(knows);
+            assert!(until(|| d.rex.connections.load(Ordering::SeqCst) > before && s.st.lock().unwrap().checked).await, "{knows}");
+            s.st.lock().unwrap().client_id = Some("client:helper".into());
+            assert_eq!(s.conn.revision(), knows.clamp(0, rex::API_REVISION));
+        };
+        let t = d.turn("The first").await;
+        assert_eq!((d.answer(t).await.as_str(), status().await), ("The first", json!({"allowed": ["answers"], "answers": agents::supported(24)})));
+
+        // 23 knows no resume records, 14 is what Beacon asked for before them, and the last names
+        // no revision at all.
+        for older in [23, 14, -1] {
+            replaced(older).await;
+            assert_eq!(status().await, json!({"allowed": ["answers"], "answers": agents::supported(older)}));
+            assert!(!status().await["answers"].as_array().unwrap().contains(&json!("claude-code")));
+            d.says("idle").await;
+            let asked = d.rex.asked("com.superlogical.terminal.program_resume_records");
+            let t = d.turn("The second").await;
+            assert_eq!(d.answer(t).await, "not_supported");
+            assert_eq!(d.rex.asked("com.superlogical.terminal.program_resume_records"), asked, "it is not asked for what it doesn't have");
+        }
+
+        // What the phone was allowed stayed, so the next turn on a newer one has its answer.
+        replaced(47).await;
+        assert_eq!(status().await, json!({"allowed": ["answers"], "answers": agents::supported(24)}));
+        d.says("idle").await;
+        let t = d.turn("The third").await;
+        assert_eq!(d.answer(t).await, "The third");
         d.end().await;
     }
 
@@ -8790,7 +9039,7 @@ mod tests {
         let key = grants::testing::Phone::kept(&crate::util::base64_decode(&text("phone_key")).unwrap());
         assert_eq!(json!(key.key()), allow["key"]);
         let ask = |at: f64| {
-            let mut args = json!({"session": "session:1", "block": "block:1", "record": "claude", "at": precisely(at)});
+            let mut args = json!({"session": "session:1", "block": "block:1", "record": "", "at": precisely(at)});
             let ends = grants::Ends { helper: &text("helper"), requester: &me.client_id };
             args["signature"] = json!(key.sign(&grants::answer_message(&agents::Ask::parse(&args).unwrap(), ends).unwrap()));
             args
@@ -8806,7 +9055,7 @@ mod tests {
         assert_eq!(act("last_answer", &json!({})).await, Err(refusal("last_answer", "bad_request")));
         assert_eq!(r.act(s, "last_answer", &ask(second), &stranger).await.0, Err(refusal("last_answer", "not_registered")));
         let mut other = d.status("done", second);
-        other["app"] = json!("aider");
+        other["effective_app"] = json!("aider");
         d.rex.panes.lock().unwrap().insert("block:1".into(), vec![other]);
         assert_eq!(act("last_answer", &ask(second)).await, Err(refusal("last_answer", "not_supported")));
         let (code, message) = agents::Refusal::Busy.words();
@@ -8862,7 +9111,7 @@ mod tests {
 
         // An agent whose answers can't be read.
         let mut record = d.status("done", three);
-        record["app"] = json!("another-agent");
+        record["effective_app"] = json!("another-agent");
         d.rex.panes.lock().unwrap().insert("block:1".into(), vec![record]);
         assert_eq!(d.answer(three).await, "not_supported");
         d.status("done", three);
@@ -8909,18 +9158,11 @@ mod tests {
     async fn what_changes_while_an_answer_is_read_ends_it() {
         let d = Desk::new("during").await;
         d.allowed().await;
-        // The end is now, so the file is read a second later.
-        let during = async |what: &dyn Fn()| {
-            let t = d.turn("An answer").await;
-            let (answer, _) = tokio::join!(d.answer(t), async {
-                a_moment().await;
-                assert_eq!(d.answer(t).await, "busy");
-                what();
-            });
-            answer
-        };
+        let during = async |what: &dyn Fn()| d.answer_during(what).await;
         assert_eq!(during(&|| {}).await, "An answer");
         assert_eq!(during(&|| d.resumes(Desk::OTHER)).await, "not_available");
+        d.resumes(Desk::SESSION);
+        assert_eq!(during(&|| d.rex.resumes.lock().unwrap().clear()).await, "not_available");
         d.resumes(Desk::SESSION);
         assert_eq!(during(&|| d.rex.tell("block:1", d.status("working", now()))).await, "not_available");
         assert_eq!(during(&|| d.r.agents.turns.lock().unwrap().lost(&d.r.servers[0].key())).await, "not_available");
@@ -8935,6 +9177,41 @@ mod tests {
         assert_eq!(d.answer(now()).await, "not_allowed");
         d.allowed().await;
         assert_eq!(during(&|| assert!(d.r.store().allow("a1b2c3d4", None).unwrap())).await, "not_allowed");
+        d.end().await;
+    }
+
+    /// Claude Code without Rex's hook: there is no resume record.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn claudes_own_note_gives_an_answer_on_linux_while_it_alone_names_the_session() {
+        let d = Desk::new("note").await;
+        d.born(4242, &format!("boot:{}", agents::recorded("claude")["note"]["procStart"].as_str().unwrap()));
+        let untold = || d.rex.resumes.lock().unwrap().clear();
+        untold();
+        d.notes(Some(Desk::SESSION));
+        d.allowed().await;
+        let t = d.turn("An answer").await;
+        if !cfg!(target_os = "linux") {
+            assert_eq!(d.answer(t).await, "not_available");
+            return d.end().await;
+        }
+        assert_eq!(d.answer(t).await, "An answer");
+        assert_eq!(d.answer_during(&|| {}).await, "An answer");
+        assert_eq!(d.answer_during(&|| d.notes(None)).await, "not_available");
+        d.notes(Some(Desk::SESSION));
+        d.wrote_to(&d.other_file(), "Another session's");
+        assert_eq!(d.answer_during(&|| d.notes(Some(Desk::OTHER))).await, "not_available");
+        d.notes(Some(Desk::SESSION));
+
+        // Rex and the note name the same session, but not the same one of them all the time.
+        let told = || d.resumes(Desk::SESSION);
+        assert_eq!(d.answer_during(&told).await, "not_available");
+        assert_eq!(d.answer_during(&|| {}).await, "An answer", "Rex names it");
+        assert_eq!(d.answer_during(&untold).await, "not_available");
+        let t = d.turn_with(told).await;
+        assert_eq!(d.answer(t).await, "not_available");
+        let t = d.turn_with(untold).await;
+        assert_eq!(d.answer(t).await, "not_available");
         d.end().await;
     }
 
@@ -8968,7 +9245,7 @@ mod tests {
     async fn an_agent_at_work_since_before_a_phone_was_allowed_leaves_the_turns_beside_it_without_an_answer() {
         let d = Desk::new("beside").await;
         let other = async |state: &str| {
-            d.rex.tell("block:2", json!({"id": "claude", "state": state, "app": "claude", "updated_at": precisely(now()), "owner": {"pid": 4300, "name": "2.1.0"}}));
+            d.rex.tell("block:2", Desk::record(4300, state, now()));
             a_moment().await;
         };
         other("working").await;

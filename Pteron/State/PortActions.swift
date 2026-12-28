@@ -127,7 +127,7 @@ final class PortActions {
 
     @ObservationIgnored private(set) weak var model: AppModel?
     /// The view pages are presented over. Tests put their own here.
-    @ObservationIgnored var presenter: @MainActor () -> UIView? = { GoToCenter.keyWindow()?.rootViewController?.view }
+    @ObservationIgnored lazy var presenter: @MainActor () -> UIView? = { [weak self] in self?.model?.front.uiWindow?.rootViewController?.view }
     @ObservationIgnored var parts: Parts
     private var marks: [String: Mark] = [:]
 
@@ -592,7 +592,7 @@ final class PortActions {
     /// Puts the row's pane on screen: its tab, with the pane shown when only one fits.
     @discardableResult
     func showPane(_ server: ServerConnection, _ row: PortRow) -> Bool {
-        guard let model, model.openPane(server, session: row.sessionID, window: nil, block: row.blockID) else {
+        guard let model, model.front.openPane(server, session: row.sessionID, window: nil, block: row.blockID) else {
             parts.notify(Messages.paneClosed, nil)
             return false
         }
@@ -800,7 +800,7 @@ final class PortActions {
             return ended()
         }
         if !parts.paneReady(server, bid) {
-            let shown = parts.reveal.map { $0(server, row) } ?? (model?.openPane(server, session: sid, window: nil, block: bid) ?? false)
+            let shown = parts.reveal.map { $0(server, row) } ?? (model?.front.openPane(server, session: sid, window: nil, block: bid) ?? false)
             // The pane's host says when it shows and its stream when its fence is down; what is
             // typed next still looks for itself.
             let told = shown ? await signalled(parts.revealLimit) { [parts] fire in parts.whenPaneReady(server, bid, fire) } : false

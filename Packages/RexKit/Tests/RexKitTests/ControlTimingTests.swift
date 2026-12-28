@@ -32,7 +32,7 @@ final class ControlTimingTests: XCTestCase {
         unit = 0.5
         control = RexControl(address: "https://desk.example.ts.net",
                              client: ClientInfo(name: "test", version: "0", label: "test"),
-                             clock: clock, sockets: sockets.factory, governor: governor, random: { [unowned self] in unit })
+                             clock: clock, transport: sockets, governor: governor, random: { [unowned self] in unit })
         retries = []
         states = []
         reconnects = 0
@@ -1090,7 +1090,7 @@ final class ControlTimingTests: XCTestCase {
         let others = FakeControlSockets()
         let other = RexControl(address: "https://other.example.ts.net",
                                client: ClientInfo(name: "test", version: "0", label: "test"),
-                               clock: clock, sockets: others.factory, governor: governor, random: { 0.5 })
+                               clock: clock, transport: others, governor: governor, random: { 0.5 })
         Task { @MainActor in try? await other.connect() }
         await pump()
         others.last.welcome()

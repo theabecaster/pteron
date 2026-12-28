@@ -128,9 +128,10 @@ struct StripChipRuns: ViewModifier {
 }
 
 /// `-showPorts YES` in tab mode, where no sidebar header has a ports button: the first computer
-/// that connects has its ports sheet opened, once (`AppModel.showPorts`).
+/// that connects has its ports sheet opened, once (`WindowModel.showPorts`).
 struct PortsSheetAtLaunch: ViewModifier {
     @Environment(AppModel.self) private var model
+    @Environment(WindowModel.self) private var appWindow
     @Environment(Prefs.self) private var prefs
 
     func body(content: Content) -> some View {
@@ -139,7 +140,7 @@ struct PortsSheetAtLaunch: ViewModifier {
         let online = asked ? model.servers.first { $0.phase.problem == nil && $0.synced }?.id : nil
         content.onChange(of: online, initial: true) { _, id in
             guard let id, PortsList.openAtLaunch() else { return }
-            model.showPorts(id)
+            appWindow.showPorts(id)
         }
     }
 }

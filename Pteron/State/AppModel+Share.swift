@@ -18,7 +18,7 @@ extension AppModel {
         share.whenOpen = { [lock] in lock.whenOpen(.share, $0) }
         share.show = { [weak self] key in
             guard let self, let server = self.server(key.server) else { return false }
-            return self.openPane(server, session: key.session, window: nil, block: key.block)
+            return self.front.openPane(server, session: key.session, window: nil, block: key.block)
         }
         share.ask = { [weak self] in self?.pickAgent(for: $0) }
         guard share.isOn else { return }
@@ -100,7 +100,7 @@ extension AppModel {
     /// Send To, for an item whose agent is gone: the agents of the same computer. For one that never
     /// had an agent, the person picks the computer first where there are several.
     private func pickAgent(for item: SharedItem) {
-        guard var top = ScreenInspector.keyWindow?.rootViewController else { return }
+        guard var top = front.uiWindow?.rootViewController else { return }
         while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
         if let target = item.target {
             if let id = UUID(uuidString: target.server), let server = server(id) { pickAgent(for: item, on: server, over: top) }

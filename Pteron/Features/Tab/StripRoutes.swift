@@ -10,7 +10,8 @@ import RexKit
 /// question is up at a time.
 @MainActor
 struct StripRoutes {
-    let model: AppModel
+    /// The window the strip is in.
+    let appWindow: WindowModel
     /// The rename alert and the close confirmations.
     let dialogs: SidebarActions
     /// Puts a tab on screen.
@@ -21,48 +22,48 @@ struct StripRoutes {
     func run(_ action: SessionPopover.Action) {
         switch action {
         case .open(let sel):
-            guard sel != model.selection else { return }
+            guard sel != appWindow.selection else { return }
             Haptic.selection()
             open(sel)
         case .newSession(let id):
-            guard let server = model.server(id) else { return }
+            guard let server = appWindow.app.server(id) else { return }
             Haptic.tap()
             let open = open
             Task {
                 if let sel = NewSession.opened(server, id: await server.createSession(label: nil)) { open(sel) }
             }
         case .reconnect(let id):
-            model.server(id)?.reconnect()
+            appWindow.app.server(id)?.reconnect()
         case .add(let host):
-            NotAddedSection.add(host, model: model)
+            NotAddedSection.add(host, in: appWindow)
         case .renameSession(let id, let sid, _):
-            guard !dialogs.asking, let server = model.server(id) else { return }
+            guard !dialogs.asking, let server = appWindow.app.server(id) else { return }
             // The alert starts from the session's own name, empty for one without.
             let label = server.sessions.first { $0.id == sid }?.label ?? ""
             dialogs.rename(.init(server: server, sessionID: sid, label: label), current: label)
         case .closeSession(let id, let sid, _):
-            guard !dialogs.asking, let server = model.server(id) else { return }
+            guard !dialogs.asking, let server = appWindow.app.server(id) else { return }
             dialogs.closing = .init(server: server, sessionID: sid, label: server.sessions.first { $0.id == sid }?.label ?? "")
         case .goTo:
-            model.perform(.goTo(.anything))
+            appWindow.perform(.goTo(.anything))
         case .agents:
-            model.showAgents()
+            appWindow.showAgents()
         case .ports(let id):
-            model.showPorts(id)
+            appWindow.showPorts(id)
         case .settings:
-            model.showSettings = true
+            appWindow.showSettings = true
         }
     }
 
     /// The Change Session palette: the way to a session from a screen with no strip to tap.
     func changeSession() {
-        model.perform(.goTo(.sessions))
+        appWindow.perform(.goTo(.sessions))
     }
 
     /// The waiting pill: shows that agent's pane.
     func jump(_ item: Waiting.Item) {
         Haptic.selection()
-        open(Waiting.prepare(model, item))
+        open(Waiting.prepare(appWindow.app, item))
     }
 
     // MARK: A chip's menu
@@ -104,7 +105,7 @@ struct StripRoutes {
             Haptic.selection()
             server.dragTab(session, tab, move)
         case .moveToSession(let dest):
-            model.moveTab(server, session: session, window: tab, to: dest)
+            appWindow.app.moveTab(server, session: session, window: tab, to: dest)
         }
     }
 
@@ -119,13 +120,15 @@ struct StripRoutes {
     }
 
     /// Closes the tab. When it is the tab on screen, the next one shows as soon as the server
-    /// has closed it, as the title bar's Close Tab does (`AppModel.closedTab`).
+    /// has closed it, as the title bar's Close Tab does (`WindowModel.closedTab`).
     private func close(_ t: SidebarActions.Target) {
         guard let w = t.windowID else { return }
-        let model = model, sel = Selection(serverID: t.server.id, sessionID: t.sessionID, windowID: w)
+        // The app too: the window doesn't keep it.
+        let appWindow = appWindow, app = appWindow.app
+        let sel = Selection(serverID: t.server.id, sessionID: t.sessionID, windowID: w)
         Task {
             guard await t.server.closeWindow(t.sessionID, w) else { return }
-            model.closedTab(sel)
+            withExtendedLifetime(app) { appWindow.closedTab(sel) }
         }
     }
 }

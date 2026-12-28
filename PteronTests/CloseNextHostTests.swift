@@ -61,7 +61,7 @@ final class CloseNextHostTests: XCTestCase {
 
     private func show(_ model: AppModel, width: CGFloat) async {
         window.frame = CGRect(x: 0, y: 0, width: width, height: 600)
-        window.rootViewController = UIHostingController(rootView: RootView().environment(model).environment(prefs))
+        window.rootViewController = UIHostingController(rootView: RootView().environment(model).environment(model.front).environment(prefs))
         window.makeKeyAndVisible()
         await settle()
     }
@@ -69,21 +69,21 @@ final class CloseNextHostTests: XCTestCase {
     private func check(_ navigation: NavigationStyle, width: CGFloat) async throws {
         prefs.navigation = navigation
         let (model, s) = model([("play", ["p1"]), ("work", ["w1", "w2"])])
-        model.select(s, session: "play", window: "p1")
-        model.select(s, session: "work", window: "w1")
-        model.select(s, session: "work", window: "w2")
+        model.front.select(s, session: "play", window: "p1")
+        model.front.select(s, session: "work", window: "w1")
+        model.front.select(s, session: "work", window: "w2")
         await show(model, width: width)
         let empties = RenderCount.value(.emptyStates)
 
         // The tab's last pane closes: the tab viewed before it.
         s.views["work"] = view("work", ["w1"], revision: 2)
         await settle()
-        XCTAssertEqual(model.selection, Selection(serverID: s.id, sessionID: "work", windowID: "w1"))
+        XCTAssertEqual(model.front.selection, Selection(serverID: s.id, sessionID: "work", windowID: "w1"))
 
         // The session's last pane closes and Rex keeps it, empty: the session viewed before.
         s.views["work"] = view("work", [], revision: 3)
         await settle()
-        XCTAssertEqual(model.selection, Selection(serverID: s.id, sessionID: "play", windowID: "p1"))
+        XCTAssertEqual(model.front.selection, Selection(serverID: s.id, sessionID: "play", windowID: "p1"))
         XCTAssertEqual(RenderCount.value(.emptyStates), empties, "the empty state never drew")
 
         // With nothing left to show, it does.

@@ -58,7 +58,8 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   thing: Enter or Interrupt for a waiting agent, after a confirmation. `PteronWatchWidgets`: its complications and Smart Stack widget, which reuse the
   Lock Screen views and the timeline of `PteronWidgets`. `PteronWatchTests`: their tests, run
   on a watchOS simulator with the scheme `PteronWatch`.
-- `Pteron/State`: `AppModel`, one `ServerConnection` per server, `Prefs`, `AgentNotifier`,
+- `Pteron/State`: `AppModel` (what the app knows), `WindowModel` (what one window shows;
+  docs/architecture.md, Windows), one `ServerConnection` per server, `Prefs`, `AgentNotifier`,
   `PushRegistrar`, `ComputerReadings` (Keep Awake and whether a computer is busy, as its Beacon says;
   docs/notifications.md, The computer itself), `Posture.swift` (arrangement, sidebar state), `ConnectionProblem`, `NetworkWatch`,
   `WindowsSetup` (installing Beacon on Windows: which installer a computer takes, the bootstrap's

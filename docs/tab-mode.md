@@ -140,7 +140,7 @@ tall enough.
 | Move a tab to another session | tab row's menu, drag onto the session | chip's menu; Move Tab to Session… |
 
 - Show/Hide Sidebar does nothing in tab mode and isn't in the palette. The swipe from the left
-  edge is off. cmd+. and the board's "+K more" open the Agents sheet (`AppModel.showAgents`).
+  edge is off. cmd+. and the board's "+K more" open the Agents sheet (`WindowModel.showAgents`).
 - With no tab on screen the strip stays, for its session chip, and the screen says "Pick a
   session." with Change Session, which opens the palette's sessions. A computer that is down
   shows its offline screen below the strip, so another computer's sessions stay a tap away; its
