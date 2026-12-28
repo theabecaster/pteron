@@ -110,7 +110,7 @@ final class AppWindows {
             if several { w.watchUse() }
         }
         guard let scene = screen.windowScene, allowed() else { return }
-        w.sceneID = scene.session.persistentIdentifier
+        w.came(to: scene.session.persistentIdentifier)
         w.activeAppearance = screen.traitCollection.activeAppearance == .active
         // The first window of a launch, which picks its tab before its scene is known.
         if !w.later, w.selection == nil { w.ownTab = w.app.prefs.windowTabs[scene.session.persistentIdentifier] }
@@ -125,7 +125,7 @@ final class AppWindows {
 
     /// A new window is one of the app's from here on.
     func join(_ w: WindowModel, onScreen: Bool = true) {
-        guard !w.joined, let app else { return }
+        guard !w.joined, !w.closed, let app else { return }
         w.onScreen = onScreen
         all.append(w)
         for other in all { other.watchUse() }
@@ -150,10 +150,8 @@ final class AppWindows {
     /// The system let go of a window's scene. The last window stays, for the next root.
     func sceneGone(_ w: WindowModel) {
         w.rooted = false
-        guard several else {
-            w.sceneID = nil
-            return
-        }
+        guard several else { return w.leftScene() }
+        w.closed = true
         w.panes?.closed = true
         all.removeAll { $0 === w }
         w.joined = false

@@ -662,7 +662,49 @@ final class SeveralWindowsTests: XCTestCase {
         XCTAssertNil(app.prefs.windowTabs["scene-1"])
     }
 
-    /// Twenty in a row leave what one does.
+    /// Every window was let go of, and one comes back first that isn't the last that went.
+    func testTheLastWindowThatWentGivesAnotherSceneItsOwnTab() async throws {
+        let (app, s) = try app()
+        let screen = UIWindow(windowScene: try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first))
+        defer { screen.windowScene = nil }
+        let list = app.windowList, one = app.front, here = try XCTUnwrap(screen.windowScene?.session.persistentIdentifier)
+        list.allowed = { true }
+        one.sceneID = here
+        let two = second(app)
+        one.select(s, session: "work", window: "w4")
+        one.select(s, session: "work", window: "w1")
+        two.select(s, session: "work", window: "w2")
+        list.sceneGone(one)
+        list.sceneGone(two)
+        let back = list.take()
+        XCTAssertTrue(back === two && back.selection?.windowID == "w2")
+        list.found(screen, for: back)
+        XCTAssertEqual(back.selection?.windowID, "w1", "its own")
+        XCTAssertEqual(back.sceneID, here)
+
+        // The same scene goes on where it was, wherever that is by now.
+        list.sceneGone(back)
+        app.prefs.windowTabs[here] = Selection(serverID: s.id, sessionID: "work", windowID: "w3")
+        XCTAssertTrue(list.take() === back)
+        list.found(screen, for: back)
+        XCTAssertEqual(back.selection?.windowID, "w1")
+    }
+
+    /// Its root was found just before its scene went: what `found` still has to say comes after that.
+    func testAWindowThatClosedDoesNotJoinAgain() async throws {
+        let (app, _) = try app()
+        let screen = UIWindow(windowScene: try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first))
+        defer { screen.windowScene = nil }
+        app.windowList.allowed = { true }
+        let two = second(app)
+        app.windowList.found(screen, for: two)
+        app.windowList.sceneGone(two)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(app.windows.count == 1 && app.front !== two)
+    }
+
+    /// Twenty in a row leave what one does. Each goes as the system lets go of a scene: the root is
+    /// still in its window, and nothing but the app's own references keeps either.
     func testWindowsThatCloseLeaveNothing() async throws {
         let (app, s) = try app()
         let one = app.front, a = show(app, one)

@@ -140,7 +140,9 @@ window of ours", so with one window none of them applies.
   tab leaves its window only when the new one is there, which is then the window in use, so nothing
   typed lands in the tab left behind. A refusal or 5 s without a window drops the ticket.
 - **After a restart** each window shows its own last tab (`Prefs.windowTabs`, by scene session),
-  else the most recent one no other window shows, else the empty state.
+  else the most recent one no other window shows, else the empty state. When the system let go of
+  every window but the app ran on, the model of the last one goes on in the next root: with its tab
+  in the same scene, with that scene's own in another (`WindowModel.came`).
 - **A link never makes a window** (`handlesExternalEvents` on the root). A tapped notification
   opens where its tab already shows, else in the window it was tapped in, else in the one in use.
 

@@ -41,6 +41,9 @@ final class WindowModel {
     @ObservationIgnored let later: Bool
     /// One of the app's windows (`AppWindows`). Until then its root draws nothing.
     var joined = false
+    /// The system let go of it while the app has others. For good: a scene that comes later has a window
+    /// of its own.
+    @ObservationIgnored var closed = false
     /// A root shows it.
     @ObservationIgnored var rooted = false
     /// The system's name for its scene, where the device can show several.
@@ -190,10 +193,12 @@ final class WindowModel {
     /// closed and the next one shows): that is no tap, and asks no connection for an attempt.
     func select(_ server: ServerConnection, session: String, window: String, block: String? = nil,
                 byUser: Bool = true) {
+        guard !closed else { return }
         let tap = AppModel.isTap(from: selection?.serverID, to: server.id, byUser: byUser)
         if byUser {
             app.awake.chose()
             requestDone = openRequest?.id
+            left = nil
             app.windowList.took(self)
             used()
         }
@@ -211,6 +216,7 @@ final class WindowModel {
     /// the tab holding the block. `compose`: with its draft open. False while the session or tab isn't loaded.
     @discardableResult
     func openPane(_ s: ServerConnection, session sid: String, window wid: String?, block bid: String?, compose: Bool = false) -> Bool {
+        guard !closed else { return false }
         app.startNow(s.id)
         // A place named before its tab moved to another session (a notification, a widget, a
         // recent): the tab and its panes keep their IDs, so the session that holds them now.
@@ -304,6 +310,26 @@ final class WindowModel {
 
     /// The tab this window had when the system put it away or the app ended (`AppModel.windowTab`).
     @ObservationIgnored var ownTab: Selection?
+    /// The scene the app's last window was in, and its tab then, while it has none.
+    @ObservationIgnored private var left: (scene: String?, tab: Selection?)?
+
+    /// The app's last window lost its scene. It stays, for the next root.
+    func leftScene() {
+        left = (sceneID, selection)
+        sceneID = nil
+    }
+
+    /// Its root is in the scene `id`. Where that is another one than it left, it shows that scene's own
+    /// last tab, if it has one, unless something was opened meanwhile.
+    func came(to id: String) {
+        sceneID = id
+        guard let was = left else { return }
+        left = nil
+        guard was.scene != id, was.scene != nil, selection == was.tab, let own = app.prefs.windowTabs[id], own != selection else { return }
+        ownTab = own
+        selection = nil
+        autoSelect()
+    }
 
     /// Picks something to show on launch.
     func autoSelect() {
