@@ -73,7 +73,11 @@ extension TerminalHost {
     /// hand-over find uses (never through the terminal). Nothing happens when the right responder
     /// already holds it, so a cover that already gave it back costs no second frame change.
     /// `quiet` overrides whether the terminal shows its keyboard (`.shown` / `.quiet`).
+    ///
+    /// While another window of the app is in use nothing is taken: the pane gets it when its own window
+    /// is in use again.
     func retakeKeyboard(_ record: KeyboardRecord, quiet: Bool? = nil) {
+        guard !waitsForWindow(with: record) else { return }
         guard record != KeyboardRecord.capture(self) || quiet.map({ $0 != keyboardQuiet }) == true else { return }
         switch record {
         case .shown, .quiet:

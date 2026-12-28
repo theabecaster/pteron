@@ -393,6 +393,8 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
     /// Another window of the app is the one in use: this pane is not the front one, and takes no
     /// keyboard by itself.
     private(set) var otherWindowInUse = false
+    /// It gave the keyboard up for that window.
+    private var yieldedToWindow = false
     /// Called for every hardware key press that reaches the pane. Read from the window: a view of it
     /// owns this one, and a pane kept off screen must not keep it.
     var onKeyPress: (() -> Void)? { windowPanes?.onKeyPress }
@@ -1437,11 +1439,44 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
 
     /// Another window of the app became the one in use, or this pane's own did, which takes the
     /// keyboard as when the app comes to the front.
+    ///
+    /// Each window has a first responder of its own, and iOS shows the key bar of each: a pane that
+    /// kept it would keep its bar, and rows less, under a window nobody types in. So for the keyboard
+    /// the other window is a cover, and comes back with this one.
     func setOtherWindowInUse(_ on: Bool) {
         guard on != otherWindowInUse else { return }
         otherWindowInUse = on
         refreshProgramFocus()
-        if on { stopKeyRepeats() } else { reclaimKeyboard() }
+        if on {
+            stopKeyRepeats()
+            // After the other window's pane had its turn to take the keyboard, as in `isActive`: the
+            // keyboard stays up.
+            DispatchQueue.main.async { [weak self] in
+                DispatchQueue.main.async {
+                    guard let self, self.otherWindowInUse else { return }
+                    self.yieldedToWindow = true
+                    self.coverMoved(covered: true)
+                }
+            }
+        } else {
+            if yieldedToWindow {
+                yieldedToWindow = false
+                coverMoved(covered: coveredForKeyboard)
+            }
+            reclaimKeyboard()
+        }
+    }
+
+    /// The keyboard is handed back (`retakeKeyboard`) while another window is in use: noted, for when
+    /// this one is again. True when it was; with nobody to give it to there is nothing to wait for.
+    func waitsForWindow(with record: KeyboardRecord) -> Bool {
+        guard otherWindowInUse else { return false }
+        switch record {
+        case .none: return false
+        case .shown, .quiet: resignedUnderCover = true
+        case .ownFindField(let accessory): finder?.fieldHadKeyboard = accessory ? .accessory : .overlay
+        }
+        return true
     }
 
     /// The app came to the front, or is leaving it.
@@ -1603,7 +1638,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
             dimmed = covered
             refreshProgramFocus()
         }
-        coverMoved(covered: covered || locked || underGuide || drawerTookKeyboard)
+        coverMoved(covered: coveredForKeyboard)
     }
 
     /// The setup guide came over the app, or went. It is no sheet, so UIKit dims nothing under
@@ -1614,7 +1649,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         refreshProgramFocus()
         // The sheet went first and the keyboard is on its way back: it waits for the guide too.
         if up, hadKeyboard { resignedUnderCover = true }
-        coverMoved(covered: dimmed || locked || up || drawerTookKeyboard)
+        coverMoved(covered: coveredForKeyboard)
         // A hardware keyboard may have come while the guide was up: the policy looks again.
         if !up { reclaimKeyboard() }
     }
@@ -1628,7 +1663,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         refreshProgramFocus()
         // The keyboard is on its way back from a sheet: it waits for the lock too.
         if on, hadKeyboard { resignedUnderCover = true }
-        coverMoved(covered: dimmed || on || underGuide || drawerTookKeyboard)
+        coverMoved(covered: coveredForKeyboard)
         // Only now: Compose's field hands its keyboard to the terminal first, which must take it.
         if on { term.locked = true } else { reclaimKeyboard() }
     }
@@ -1652,7 +1687,7 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
                 keyboardWaitsForApp = false
                 finder?.fieldHadKeyboard = nil
             }
-            coverMoved(covered: dimmed || locked || underGuide)
+            coverMoved(covered: coveredForKeyboard)
         }
     }
 
@@ -1662,6 +1697,9 @@ final class TerminalHost: UIView, TerminalSink, TerminalEngineDelegate, UIScroll
         return (holder as? UITextInput)?.markedTextRange != nil || term.isDictating
             || holder?.textInputMode?.primaryLanguage == "dictation"
     }
+
+    /// Something lies over the pane that the keyboard goes away for, or another window is in use.
+    private var coveredForKeyboard: Bool { dimmed || locked || underGuide || drawerTookKeyboard || yieldedToWindow }
 
     /// Gives the keyboard up under a cover, and takes it back when the last one is gone.
     private func coverMoved(covered: Bool) {

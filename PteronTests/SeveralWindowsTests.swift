@@ -213,6 +213,10 @@ final class SeveralWindowsTests: XCTestCase {
         two.used()
         await eventually { self.host(app, s, "w3")?.term.isFirstResponder == true }
         XCTAssertEqual(host(app, s, "w3")?.term.isFirstResponder, true)
+        // Each window has a first responder of its own: the other lets go, or its key bar stays up.
+        await wait("the first window to let go") { !first.term.isFirstResponder }
+        one.used()
+        await wait("the keyboard to come back") { first.term.isFirstResponder && self.host(app, s, "w3")?.term.isFirstResponder == false }
         await finish(app)
     }
 

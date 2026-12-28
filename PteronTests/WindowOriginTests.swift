@@ -170,6 +170,31 @@ final class WindowOriginTests: XCTestCase {
         XCTAssertFalse(two.mayAct(onBlock: "block:9") || one.mayAct(onTab: "window:1"))
     }
 
+    /// The sheet of a window that isn't in use goes: the keyboard stays where the person types, and the
+    /// pane has it again once its window is used.
+    func testAKeyboardHandedBackWaitsForItsWindow() async throws {
+        let rig = try await rig(), one = rig.model.front, two = second(rig.model)
+        defer { rig.stop() }
+        UserDefaults.standard.removeObject(forKey: "focus")
+        try XCTSkipUnless(UIApplication.shared.applicationState == .active, "the test host is not in the foreground")
+        one.used()
+        let a = show(rig.model, one)
+        await eventually { self.pane(rig)?.window === a }
+        let host = try XCTUnwrap(pane(rig))
+        host.hardwareKeyboard = { false }
+        host.retakeKeyboard(.shown)
+        try XCTSkipUnless(host.term.isFirstResponder, "the test host gave no first responder")
+        let handBack = host.lendKeyboard()
+        _ = host.term.resignFirstResponder()
+        two.used()
+        try await Task.sleep(for: .milliseconds(100))
+        handBack()
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertFalse(host.term.isFirstResponder)
+        one.used()
+        await wait("the keyboard") { host.term.isFirstResponder }
+    }
+
     // MARK: A split that comes back late
 
     func testASplitThatEndsLateMovesNothingInTheWindowThatHasTheTabNow() async throws {
