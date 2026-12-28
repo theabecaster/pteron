@@ -2,10 +2,10 @@ import Foundation
 
 /// How the sockets of one computer's connection are made. `RexControl` decides when a socket may
 /// open and what becomes of it (the gate, the generations, the deadlines, the retries); a
-/// transport only makes it. `URLSessionTransport` is every real computer's, `SampleTransport` the
-/// sample computer's.
+/// transport only makes it. `URLSessionTransport` is every computer's that has an HTTPS address,
+/// `SampleTransport` the sample computer's, and RexSSH's `SSHTransport` a computer's reached over SSH.
 @MainActor
-protocol RexTransport: AnyObject {
+public protocol RexTransport: AnyObject {
     /// The control socket of one connection attempt, not yet resumed.
     func controlSocket() -> any ControlSocket
     /// A data socket (`GET /api/data`) with a subprotocol, open and before its handshake.

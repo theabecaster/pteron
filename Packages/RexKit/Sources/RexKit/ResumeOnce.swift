@@ -31,7 +31,7 @@ extension ResumeOnce where T == Void {
 
 /// What a ping needs of a WebSocket task. `URLSessionWebSocketTask` is the real one; tests call
 /// the handler as URLSession may.
-protocol PongSending: AnyObject {
+public protocol PongSending: AnyObject {
     func sendPing(pongReceiveHandler: @escaping @Sendable (Error?) -> Void)
 }
 

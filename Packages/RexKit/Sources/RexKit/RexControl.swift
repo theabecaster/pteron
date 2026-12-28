@@ -240,6 +240,13 @@ public final class RexControl {
                   transport: URLSessionTransport(address: address), governor: governor)
     }
 
+    /// A connection whose sockets `transport` makes (RexSSH's `SSHTransport`). `address` only names
+    /// the computer here: nothing is dialled from it.
+    public convenience init(address: String, client: ClientInfo, transport: any RexTransport,
+                            governor: ReconnectGovernor? = nil) {
+        self.init(address: address, client: client, clock: SystemControlClock(), transport: transport, governor: governor)
+    }
+
     /// `transport` makes the sockets: the sample computer's own, or a test's. `clock` replaces the
     /// system's time, for tests. `random`: a number from 0 to 1 for each wait's jitter.
     init(address: String, client: ClientInfo, clock: any ControlClock, transport: (any RexTransport)?,
