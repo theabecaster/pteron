@@ -75,13 +75,31 @@ and exits 1.
 
 **Pushing to `dev` ships it.** When all of CI's test jobs pass, `ci.yml` runs
 `.github/workflows/testflight.yml`: it archives and uploads `dev`, sets the notes, submits the
-build to Beta App Review and adds it to the testers' group when Apple approves it. The latest
-build is always the latest commit of `dev` that passed.
+build to Beta App Review and adds it to the testers' group. No job waits for the review: the build
+notifies testers automatically, so TestFlight should hand it out when Apple approves it.
+The latest build is always the latest commit of `dev` that passed.
+
+**Uploads wait in one line**, together with the runs that only submit: one at a time, from the
+upload to the testers, in the order they came. A newer push stops the tests of the older one, which
+then uploads nothing. Once the older one's tests have passed it is in the line, and no push stops it.
 
 - Update `docs/whats-new.txt` in the same push: it is the "What to Test" text, everything new in
   this version, at most 4000 characters. Say only what changed.
-- Batch pushes. A newer push cancels the older run, and Apple limits how many builds a day it
-  reviews. A push that changes only docs makes a build too.
+- **Apple reviews one build of a version at a time**, sometimes for most of a day. A build that
+  comes meanwhile is uploaded but can't be submitted. Its run ends green with the notice "Not with
+  the testers yet", and the next push submits its own, newer build. **Nothing does that for the last
+  push.** If no push follows, or the next one fails its tests, submit the newest build by hand once
+  the earlier review is over: `gh workflow run testflight.yml --ref dev -f submit=true`. It can be
+  run at any time: too early it shows the same notice, and for a build that is already submitted it
+  only checks the group. It keeps the notes the build has: `docs/whats-new.txt` may be newer than
+  the build, so it is used only when the build has none. During an upload it waits in the line, then
+  submits the newest.
+- Running an old run again uploads nothing once `dev` has newer commits: it stops with an error,
+  because older code would get the newest build number.
+- A rejection comes after the run ended, so no run fails for it. App Store Connect shows it, and the
+  command above fails on it while the rejected build is the newest.
+- Batch pushes. Apple takes at most six builds in 24 hours for review; a run after that fails at the
+  submission. A push that changes only docs makes a build too.
 - `MARKETING_VERSION` must be higher than the version on the App Store: Apple refuses new builds
   of a version that is out.
 - The build number is the date and time in New York. By hand:
@@ -138,10 +156,11 @@ To ship through a build Mac instead:
 ```sh
 scripts/testflight.sh notes.txt               # ship this checkout as build `date +%y%m%d%H%M`
 scripts/testflight.sh notes.txt --build 42    # a chosen build number
+scripts/testflight.sh notes.txt --newest      # upload nothing, submit the newest uploaded build
 scripts/testflight.sh notes.txt --dry-run     # print the steps; changes nothing
 ```
 
-`scripts/testflight.sh <notes-file> [--build N] [--skip-upload] [--dry-run]` makes the whole
+`scripts/testflight.sh <notes-file> [--build N] [--skip-upload | --newest] [--dry-run]` makes the whole
 release, from the checkout it is in (normally dev, committed):
 
 1. It loads `.asc.env` from the main checkout (`ASC_ENV` overrides; a worktree finds it through the
@@ -151,21 +170,26 @@ release, from the checkout it is in (normally dev, committed):
 3. It polls App Store Connect every 30 s until the build is `VALID` (up to 45 minutes), and stops
    on `INVALID` or `FAILED`.
 4. It sets the build's "What to Test" text (`whatsNew`, at most 4000 characters) from the notes file.
-5. It submits the build to Beta App Review, unless it is already submitted, and polls every 60 s
-   until `APPROVED` (up to 2 hours), stopping on `REJECTED`.
-6. It adds the build to the testers' group, with up to 5 tries 30 s apart: the group can refuse a
-   build for a short time after approval.
+   With `--newest` it keeps the notes the build has and writes only missing ones.
+5. It turns on the testers' automatic notification if it is off, and submits the build to Beta App
+   Review, unless it is already submitted. If Apple still reviews an earlier build of the version it
+   says so and exits 0. Any other refusal, also beside that one, or a rejected build, exits 1.
+6. It adds the build to the testers' group, with up to 5 tries 30 s apart. A submitted build can
+   join before its approval. The script doesn't wait for that.
 
 - The app and the group are `APP_ID` and `GROUP_ID` at the top of the script;
   `TESTFLIGHT_APP_ID` and `TESTFLIGHT_GROUP_ID` override them.
 - `--skip-upload --build N` starts at step 3 with a build already uploaded, for a run that
-  stopped after the upload (a review that took over 2 hours, a failed group add).
+  stopped after the upload (a failed group add).
+- `--newest` does the same with the newest uploaded build of `MARKETING_VERSION`.
+- A build is looked up once, by `MARKETING_VERSION` and number (two versions can have the same
+  number), and used by its App Store Connect id from then on. So the checkout must have the build's version.
+- `scripts/testflight-test.sh` tests all of this against a stand-in for App Store Connect.
 - `--dry-run` uploads, submits and changes nothing. It checks the notes, the key, the app, the group
   and the build number with read-only App Store Connect calls, and prints the steps.
 - The notes come from a file, read once at the start; never edit the script for a release. zsh
   reads a script while it runs it, so the script copies itself to a temporary file and runs that
-  copy: an edit, pull or branch switch during the 1–3 hours of a run does not change it.
-- `asc.mjs` cuts a response at 4000 characters, so each call asks only for the fields it reads.
+  copy: an edit, pull or branch switch during a run does not change it.
 
 By hand, the upload alone is:
 
@@ -219,6 +243,14 @@ A build that stops with "Provisioning profile doesn't include the application-gr
 entitlement" (or the data protection one) means Xcode could not: set the group and the
 capabilities in the developer portal by hand (Identifiers → App Groups, then each App ID's App
 Groups and Data Protection). A simulator build doesn't check any of this.
+
+The app's own App ID also carries **Fonts**, for the panes' font
+([architecture.md](architecture.md), The panes' font). It is set in the developer portal:
+Identifiers, the app's App ID, "Fonts". The App Store Connect API has no type for it.
+`Pteron/Pteron.entitlements` asks for `app-usage` alone ("Use Installed Fonts"), not
+`system-installation` ("Install Fonts"). Without it the font picker offers only iOS's own fonts.
+Turning it on or off makes the App Store profile of that App ID invalid, until the next signed
+archive with `-allowProvisioningUpdates` makes a new one.
 
 ### The watch app
 

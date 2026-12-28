@@ -1,9 +1,11 @@
 name: TestFlight
 
 # Puts dev on TestFlight from GitHub's machines: archives and uploads it, sets the "What to Test"
-# text from docs/whats-new.txt, submits it to Beta App Review and gives it to the testers once
-# Apple approves it. ci.yml calls it for every push to dev, after all its tests passed. By hand:
-# `gh workflow run testflight.yml --ref dev` (docs/release.md, TestFlight).
+# text from docs/whats-new.txt, submits it to Beta App Review and adds it to the testers' group,
+# which gets it when Apple approves it; no job waits for that. ci.yml calls it for every push to
+# dev, after all its tests passed. By hand:
+# `gh workflow run testflight.yml --ref dev`, or with `-f submit=true` to submit the newest build
+# when Apple was still reviewing an earlier one (docs/release.md, TestFlight).
 on:
   workflow_call:
   workflow_dispatch:
@@ -11,19 +13,27 @@ on:
       build:
         description: Build number, higher than the last upload (empty for the date and time)
         required: false
+      submit:
+        description: Upload nothing, only submit the newest uploaded build
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+# One line for uploads and for runs that only submit, called or by hand: one at a time, from the
+# upload to the testers, in the order they came. `queue: max` keeps every waiting run; without it
+# GitHub cancels a waiting run when another one comes.
 concurrency:
   group: pteron-testflight
+  queue: max
   cancel-in-progress: false
 
 jobs:
   upload:
     # The App Store Connect key lives only in the testflight environment's secrets, which GitHub
     # hands to runs on dev alone. Pull requests, forks and other branches never reach them.
-    if: github.ref == 'refs/heads/dev'
+    if: github.ref == 'refs/heads/dev' && !inputs.submit
     environment: testflight
     runs-on: xcode-27
     timeout-minutes: 60
@@ -34,6 +44,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      # First runs upload in the order of their pushes. An old run that is run again would give older
+      # code the newest build number.
+      - name: Not an old commit again
+        if: github.run_attempt > 1
+        run: |
+          HEAD=$(git ls-remote origin refs/heads/dev | cut -f1)
+          [[ $HEAD == "$GITHUB_SHA" ]] || { echo "::error::dev has newer commits than this run, so it uploads nothing. Upload dev as it is now with: gh workflow run testflight.yml --ref dev"; exit 1; }
       - name: Xcode 27.2
         run: |
           sudo xcode-select -s /Applications/Xcode_27.2.app
@@ -111,13 +128,14 @@ jobs:
         if: always()
         run: zsh scripts/ci-certificate.sh remove
 
-  # Waiting for Apple needs no Mac.
+  # Waits only until App Store Connect has processed the build (up to 45 minutes), which needs no
+  # Mac. After a skipped upload it runs only when that was asked for.
   testers:
     needs: upload
-    if: github.ref == 'refs/heads/dev'
+    if: github.ref == 'refs/heads/dev' && !cancelled() && (inputs.submit || needs.upload.result == 'success')
     environment: testflight
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -135,4 +153,5 @@ jobs:
           trap 'rm -f "$ASC_KEY"' EXIT
           (umask 077; printf '%s\n' "$ASC_KEY_P8" > "$ASC_KEY")
           unset ASC_KEY_P8
-          zsh scripts/testflight.sh docs/whats-new.txt --skip-upload --build "$BUILD"
+          if [[ -n $BUILD ]]; then WHICH=(--skip-upload --build "$BUILD"); else WHICH=(--newest); fi
+          zsh scripts/testflight.sh docs/whats-new.txt "${WHICH[@]}"

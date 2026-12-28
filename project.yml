@@ -149,6 +149,10 @@ targets:
       properties:
         aps-environment: development
         com.apple.developer.usernotifications.time-sensitive: true
+        # The font picker offers the fonts that other apps installed, and panes can use them
+        # (TerminalFonts). Only using them: Pteron installs none.
+        com.apple.developer.user-fonts:
+          - app-usage
         # Where the app writes the snapshot its widgets read (GlanceStore.appGroup).
         com.apple.security.application-groups:
           - group.dev.abrahamgonzalez.rexduo

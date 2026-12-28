@@ -218,7 +218,7 @@ struct ScreenAwakeTests {
     @Test func aPaneNotReadSinceTheConnectDoesNotCount() async throws {
         let (m, s) = try await fixture()
         s.control.onStateChange?(.connecting)
-        s.statusesNotApplied("s1", "b2", failed: true)
+        s.statusesNotApplied("b2")
         s.phase = .online
         s.synced = true
         s.waking = false

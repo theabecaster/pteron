@@ -62,7 +62,7 @@ struct ServerConfig: Codable, Identifiable, Hashable {
 /// User preferences. Stored in UserDefaults.
 ///
 /// Settings shows only what a user would want to change and would understand: servers, a theme for
-/// Light and for Dark Mode, text size, the navigation style, the key bar layout, notifications and
+/// Light and for Dark Mode, the panes' font, text size, the navigation style, the key bar layout, notifications and
 /// Require Face ID. Everything else is
 /// decided under "Fixed choices" and isn't saved.
 ///
@@ -94,6 +94,20 @@ final class Prefs {
     }
     static let ownThemesLimit = 50
     var fontSize: Double { didSet { d.set(fontSize, forKey: "fontSize") } }
+    /// The font the panes are drawn in; nil for Pteron's own. `TerminalFonts` changes it, and
+    /// knows whether iOS has it.
+    var terminalFont: FontChoice? {
+        didSet {
+            fontForOneRun = false
+            d.set(terminalFont.flatMap { try? JSONEncoder().encode($0) }, forKey: "terminalFont")
+            terminalFontGone = false
+        }
+    }
+    /// A launch asked iOS for the chosen font and has not found it since. Then no launch asks for it
+    /// again, because each time iOS would show a dialog about it. Another choice starts afresh.
+    var terminalFontGone: Bool { didSet { if !fontForOneRun { d.set(terminalFontGone, forKey: "terminalFontGone") } } }
+    /// `terminalFont` is a launch argument's: what is saved about the saved choice stays as it is.
+    @ObservationIgnored private var fontForOneRun = false
     /// The key bar's middle capsule: its sections, keys and shortcut groups (`KeyBarSetup`).
     var keyBarSetup: KeyBarSetup {
         didSet {
@@ -266,6 +280,9 @@ final class Prefs {
     // (`TabChip.iconLimit`, `PaneStack`); the strip ends 3 pt short of book mode's crease.
     static let defaultDarkTheme = "github-dark-dimmed"
     static let defaultLightTheme = "github-light-default"
+    // A font of the person's own has no settings beside it: weights, line height, ligatures and
+    // what stands in for a missing character are decided in `FaceSet`; a launch waits for it 0.5 s
+    // at most (`TerminalFonts.launchWait`). Pteron's own labels stay in Meslo.
     static let defaultFontSize = 11.0
     static let fontSizes = 7.0...20.0
 
@@ -304,6 +321,16 @@ final class Prefs {
         ownThemes = own
         ownThemesByID = Self.byID(own)
         fontSize = d.object(forKey: "fontSize") as? Double ?? Self.defaultFontSize
+        var font = d.data(forKey: "terminalFont").flatMap { try? JSONDecoder().decode(FontChoice.self, from: $0) }
+        #if DEBUG || BENCH
+        // `-terminalFont <PostScript name>` for one run. The saved choice is data, never a string.
+        if let name = d.string(forKey: "terminalFont"), !name.isEmpty {
+            font = FontChoice(family: UIFont(name: name, size: 12)?.familyName ?? name, regular: name)
+            fontForOneRun = true
+        }
+        #endif
+        terminalFont = font
+        terminalFontGone = !fontForOneRun && d.bool(forKey: "terminalFontGone")
         keyBarSetup = d.data(forKey: "keyBarSetup").flatMap { try? JSONDecoder().decode(KeyBarSetup.self, from: $0) }?
             .normalized() ?? .standard
         navigation = d.string(forKey: "navigation").flatMap(NavigationStyle.init(rawValue:)) ?? .sidebar

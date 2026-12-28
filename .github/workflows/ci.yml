@@ -9,8 +9,12 @@ on:
 permissions:
   contents: read
 
+# A newer push to a branch or pull request stops the older run. On dev that would also stop an upload,
+# or leave an uploaded build without its testers, so there every run has a group of its own and
+# only the test jobs stop, by the groups they name themselves. A run whose tests are stopped never
+# uploads. A run that is run again waits for a newer one's tests instead of stopping them.
 concurrency:
-  group: pteron-ci-${{ github.ref }}
+  group: pteron-ci-${{ github.ref == 'refs/heads/dev' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -21,6 +25,9 @@ jobs:
     # GitHub's macOS 27 image with Xcode 27 (arm64, which the Ghostty build needs).
     runs-on: xcode-27
     timeout-minutes: 60
+    concurrency:
+      group: pteron-ci-build-${{ github.event_name }}-${{ github.ref }}
+      cancel-in-progress: ${{ github.run_attempt == 1 }}
     steps:
       - uses: actions/checkout@v4
       # The image's default Xcode is 27.1; the app is built with 27.2.
@@ -81,6 +88,9 @@ jobs:
   packages:
     runs-on: xcode-27
     timeout-minutes: 45
+    concurrency:
+      group: pteron-ci-packages-${{ github.event_name }}-${{ github.ref }}
+      cancel-in-progress: ${{ github.run_attempt == 1 }}
     steps:
       - uses: actions/checkout@v4
       # The image's default Xcode is 27.1; the app is built with 27.2.
@@ -95,10 +105,19 @@ jobs:
         run: swift test --package-path Packages/RexKit
       - name: RexGlance tests
         run: swift test --package-path Packages/RexGlance
+      - name: Benchmark script
+        run: scripts/bench/test-run.sh
+      # The TestFlight script against a stand-in for App Store Connect: it needs zsh and node only,
+      # which this image has.
+      - name: TestFlight script's tests
+        run: scripts/testflight-test.sh
 
   watch:
     runs-on: xcode-27
     timeout-minutes: 45
+    concurrency:
+      group: pteron-ci-watch-${{ github.event_name }}-${{ github.ref }}
+      cancel-in-progress: ${{ github.run_attempt == 1 }}
     steps:
       - uses: actions/checkout@v4
       # The image's default Xcode is 27.1; the app is built with 27.2.
@@ -152,6 +171,9 @@ jobs:
   helper:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    concurrency:
+      group: pteron-ci-helper-${{ github.event_name }}-${{ github.ref }}
+      cancel-in-progress: ${{ github.run_attempt == 1 }}
     steps:
       - uses: actions/checkout@v4
       # No earlier product name outside the places that must keep one. It reads every tracked
@@ -167,6 +189,9 @@ jobs:
   helper-windows:
     runs-on: windows-latest
     timeout-minutes: 30
+    concurrency:
+      group: pteron-ci-helper-windows-${{ github.event_name }}-${{ github.ref }}
+      cancel-in-progress: ${{ github.run_attempt == 1 }}
     steps:
       - uses: actions/checkout@v4
       - name: Helper tests
@@ -177,8 +202,9 @@ jobs:
         run: powershell -NoProfile -ExecutionPolicy Bypass -File Relay/tests-setup/install-ps1-test.ps1
 
   # Every push to dev that passes goes to TestFlight, so the latest build is always dev's latest
-  # commit. A newer push cancels this run, and its own build takes over. The secrets come from the
-  # testflight environment, which GitHub opens to dev alone.
+  # commit that passed. A newer push stops this run's tests, but not this job once they have passed:
+  # it waits in testflight.yml's line. The secrets come from the testflight environment, which
+  # GitHub opens to dev alone.
   testflight:
     needs: [build, packages, watch, helper, helper-windows]
     if: github.event_name == 'push' && github.ref == 'refs/heads/dev'

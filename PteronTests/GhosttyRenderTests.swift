@@ -456,7 +456,7 @@ final class GhosttyRenderTests: XCTestCase {
 
         // A font change keeps the grid and changes the cell.
         let cell = view!.cellSize
-        view!.setFont(size: 16)
+        view!.setFont(face: nil, size: 16)
         XCTAssertGreaterThan(view!.cellSize.width, cell.width)
         XCTAssertEqual(view!.core.gridSize.cols, 30)
 
