@@ -29,6 +29,24 @@ import Testing
         #expect(TabCard.spoken(title: "~/web-app", badge: .status(nil), panes: 1) == "~/web-app")
     }
 
+    // MARK: What an agent asks
+
+    /// The app never vouches for a request, and names nothing of how it works.
+    @Test func noWordCallsARequestSafe() {
+        let access = [AgentAccess.Offer.answers, .all].flatMap { offer in
+            [AccessCopy.title(offer, "studio"), AccessCopy.allowing("studio"), AccessCopy.notAllowed("studio")]
+                + AccessCopy.about(offer, "studio").map { String($0.characters) }
+        }
+        let choice = [ChoiceCopy.menuTitle, ChoiceCopy.sent, ChoiceCopy.ended, ChoiceCopy.unsure, ChoiceCopy.onlyInPane, ChoiceCopy.partly, ChoiceCopy.next,
+                      ChoiceCopy.notSent, ChoiceCopy.unreached("studio"), ChoiceCopy.says("Claude"), ChoiceCopy.hasQuestion("Claude"),
+                      NotificationCopy.choiceUnreached, NotificationCopy.actionLocked]
+        for text in access + choice {
+            for word in ["safe", "harmless", "secure", "trust", "hook", "socket", "server", "model", "!"] {
+                #expect(!text.localizedCaseInsensitiveContains(word), "\(text)")
+            }
+        }
+    }
+
     // MARK: Errors in words
 
     /// Whatever the server answered, the user reads what happened, worded by the app: never the

@@ -34,7 +34,16 @@ struct NotificationTidyTests {
         #expect(NotificationTidy.stale(delivered, servers: [studio(waiting: ["block:a", "block:b"])]).isEmpty)
         #expect(NotificationTidy.stale(delivered, servers: [studio(waiting: ["block:a"])]) == ["b"])
         #expect(NotificationTidy.stale(delivered, servers: [studio(waiting: nil)]).isEmpty)
-        #expect(NotificationTidy.agentCategories == ["AGENT_BLOCKED", "AGENT_BLOCKED_ACT", "AGENT_DONE", "AGENT_DONE_ACT"])
+        #expect(NotificationTidy.agentCategories == ["AGENT_BLOCKED", "AGENT_BLOCKED_ACT", "AGENT_DONE", "AGENT_DONE_ACT", "AGENT_CHOICE", "AGENT_PICK"])
+    }
+
+    /// A request answered at the computer: its notification goes with the wait, buttons and all.
+    @Test func aRequestsNotificationGoesOnceItsAgentWaitsNoLonger() {
+        for category in ["AGENT_CHOICE", "AGENT_PICK"] {
+            let delivered = [note("a", category, block: "block:a"), note("b", category, block: "block:b")]
+            #expect(NotificationTidy.stale(delivered, servers: [studio(waiting: ["block:a"])]) == ["b"])
+            #expect(NotificationTidy.stale(delivered, servers: [studio(waiting: nil)]).isEmpty)
+        }
     }
 
     /// A reply that waits as a draft: its notification stays while that very draft does, whatever

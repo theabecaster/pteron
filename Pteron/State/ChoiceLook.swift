@@ -239,7 +239,7 @@ final class ChoiceLook {
     private func send(_ answer: ChoiceAnswer, to choice: AgentChoice) {
         phase = .sending(choice)
         work = Task {
-            let end = await parts.answer(choice, answer) { [weak self] in self?.isStopped == false }
+            let end = await parts.answer(choice, answer) { !self.isStopped }
             guard case .sending = phase else { return onLate(end) }
             switch end {
             case .sent: onSent()
