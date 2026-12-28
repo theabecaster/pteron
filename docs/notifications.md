@@ -280,7 +280,9 @@ them again.
   can't, the phone stays registered and the row reads "Couldn't remove Beacon" with Retry. On
   exit code 0 the phone forgets the helper's key, the secret's
   entry and `helperSeen`, and the computer's switch goes off. Any other exit leaves the phone
-  unregistered and the row at "Couldn't remove Beacon" with Retry. On a Mac and on Linux the
+  unregistered and the row at "Couldn't remove Beacon" with Retry. If Beacon answered
+  `unregister_push` with what it couldn't take out of an agent's settings (`hooks_left`), a failed
+  removal then says so in the words of Remove Access ("Access Removed" and Beacon's sentence). On a Mac and on Linux the
   secret goes first, so the computer stops reaching this phone even when the script fails: the
   script travels in the command, so only the computer itself can stop it. On Windows the computer
   first downloads the installer, which fails while Beacon still runs when it can't reach GitHub

@@ -125,6 +125,12 @@ struct NotificationSettingsSection: View {
         } message: { pending in
             Text(pending.copy.message)
         }
+        // The same words as after Remove Access.
+        .onChange(of: model.push.leftInSettings, initial: true) { _, note in
+            guard let note else { return }
+            confirm = Pending(copy: NotificationCopy.accessRemoved(note: note), destructive: false, saysOnly: true) {}
+            model.push.leftInSettings = nil
+        }
         .sheet(item: $sheet) { shown in
             switch shown {
             case .details(let name, let rows): HelperDetailsSheet(name: name, rows: rows, theme: theme)

@@ -411,9 +411,11 @@ final class HelperStandIn: HelperChannel {
             return .success(["private": value, "registered": true])
         case "unregister_push":
             c.calls.append(action)
+            // Like Beacon, which takes its hooks out for a phone it has, and has it no more afterwards.
+            let left = c.secret == nil ? [:] : c.hooksLeft
             c.secret = nil
             c.paused = false
-            return .success([:])
+            return .success(left.isEmpty ? [:] : ["hooks_left": left])
         case "push_presence":
             c.calls.append(action)
             c.presence.append(args.bool("active") ?? false)

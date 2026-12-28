@@ -110,6 +110,10 @@ final class PushRegistrar {
     private(set) var registeredVersions: [UUID: String] = [:]
     /// Servers whose helper is being removed, or whose removal did not finish.
     private(set) var removals: [UUID: ComputerFacts.Removal] = [:]
+    /// What a Beacon that couldn't be removed said it left in an agent's settings, until the screen has shown it.
+    var leftInSettings: String?
+    /// The same by computer, for a removal that is tried again: Beacon says it only the first time.
+    @ObservationIgnored private var hooksLeft: [UUID: String] = [:]
     /// The result of the last "Send Test Notification", for a few seconds.
     private(set) var tests: [UUID: ComputerFacts.Test] = [:]
     /// Servers whose helper was asked to update itself with "Update" and has not reported the
@@ -782,8 +786,14 @@ final class PushRegistrar {
                     self.prefs.helperSeen.remove(id)
                     self.prefs.notificationsOff.insert(id)
                 }))
-            removals[id] = removed ? nil : .failed
+            removalEnded(id, removed: removed)
         }
+    }
+
+    /// The installer takes the hooks out as well, so what Beacon said of them counts only where that failed too.
+    func removalEnded(_ id: UUID, removed: Bool) {
+        removals[id] = removed ? nil : .failed
+        if removed { hooksLeft[id] = nil } else { leftInSettings = hooksLeft[id] }
     }
 
     /// "Cancel" in a row's menu: stops the install that is under way on the computer.
@@ -1121,9 +1131,10 @@ final class PushRegistrar {
     }
 
     /// Tells a computer's helper that this phone is gone from it, before the helper is removed.
-    private func sayGoodbye(_ id: UUID) async {
+    func sayGoodbye(_ id: UUID) async {
         guard let relay = await relay(on: id) else { return }
-        _ = await channel.perform(id, relay: relay, action: "unregister_push", args: ["device_id": deviceID], timeout: 5000)
+        let answer = await channel.perform(id, relay: relay, action: "unregister_push", args: ["device_id": deviceID], timeout: 5000)
+        if case .success(let o) = answer, let left = AgentAccess.left(o) { hooksLeft[id] = left }
     }
 
     /// The helper on the computer's connection, signed up or not: a look at the computer's clients.

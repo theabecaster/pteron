@@ -1668,6 +1668,30 @@ struct NotificationChoiceTests {
         #expect(s.gateway.devices[device]?.secrets.count == 1 && s.world.store.value?.servers[other.uuidString]?.pushSecret != nil)
     }
 
+    /// Removing Beacon says goodbye first, and Beacon answers what it couldn't take out of an agent's settings.
+    @Test func whatARemovalLeavesInAnAgentsSettingsIsSaidWhenItFails() async {
+        let s = await signedUp([server])
+        s.helpers[server].hooksLeft = ["claude-code": "Its settings file couldn't be read, so nothing was changed."]
+        let note = "Claude: Its settings file couldn't be read, so nothing was changed."
+        await s.push.sayGoodbye(server)
+        #expect(s.push.leftInSettings == nil)
+        s.push.removalEnded(server, removed: false)
+        #expect(s.push.leftInSettings == note && s.push.removals[server] == .failed)
+
+        // Tried again: this phone is gone there, so Beacon says nothing, and the entry is still in the file.
+        s.push.leftInSettings = nil
+        await s.push.sayGoodbye(server)
+        s.push.removalEnded(server, removed: false)
+        #expect(s.push.leftInSettings == note)
+
+        // The installer took it out.
+        s.push.leftInSettings = nil
+        s.push.removalEnded(server, removed: true)
+        #expect(s.push.leftInSettings == nil && s.push.removals[server] == nil)
+        s.push.removalEnded(server, removed: false)
+        #expect(s.push.leftInSettings == nil)
+    }
+
     /// Reinstall, Repair and Remove type the installer into a tab on the computer, and Remove
     /// takes the secret back first. On a computer of another system (Windows on Arm among them)
     /// none of them is offered, and a call from elsewhere (a script, a stale menu) runs nothing
