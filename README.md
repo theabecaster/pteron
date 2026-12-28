@@ -256,8 +256,10 @@ Everything else is in Settings → Notifications:
   each Rex server over your Tailscale network, or with SSH. There is no Pteron account and no
   analytics.
 - **With SSH, the key stays on the phone.** It is made in the Secure Enclave where the device has
-  one, is in no backup, and only its public half goes to a computer. SSH here has no post-quantum
-  key exchange: someone who records the traffic today might be able to read it one day.
+  one, is in no backup, and only its public half goes to a computer. On iOS 26 and later,
+  with a computer that runs OpenSSH 9.9 or later, the connection uses a post-quantum key exchange
+  (`mlkem768x25519-sha256`). With an older iOS or an older OpenSSH it doesn't: someone who records
+  that traffic today might be able to read it one day.
 - **Notifications go through a small relay.** Pteron Beacon sends each notification to the
   Pteron push service, which only passes it on to Apple for delivery. Beacon never holds your
   phone's notification token or an Apple key.

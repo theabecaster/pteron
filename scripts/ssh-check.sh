@@ -84,6 +84,12 @@ SSH_CHECK_DIR=$dir SSH_CHECK_PORT=$port swift test --package-path Packages/RexSS
 exchanges=$(grep -c 'SSH2_MSG_NEWKEYS received' "$dir/log" || true)
 echo "key exchanges: $exchanges"
 [ "$exchanges" -ge 50 ] || { echo "too few: the traffic did not run through new keys"; status=1; }
+# What README.md says of recorded traffic: every connection agrees on it where both sides have it.
+algorithms=$(tr -d '\r' < "$dir/log" | sed -n 's/.*kex: algorithm: \([^ ]*\).*/\1/p' | sort -u)
+echo "agreed on: $algorithms"
+if [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 26 ] && ssh -Q kex | grep -q '^mlkem768x25519-sha256$'; then
+  [ "$algorithms" = mlkem768x25519-sha256 ] || { echo "not mlkem768x25519-sha256"; status=1; }
+fi
 if [ "$status" != 0 ]; then
   echo "--- the server's log"
   tail -40 "$dir/log"
