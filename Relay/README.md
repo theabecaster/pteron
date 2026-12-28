@@ -2264,7 +2264,8 @@ All of them need a registration of the caller's own, the account that made it, a
 computer, as step 12 does. Errors: `not_registered`, `not_allowed` (another phone, or a tagged device),
 `not_available` (not a server of this computer), `bad_request`, `nothing_waits`, `busy` (one message is under
 way at a time), `timed_out` (no answer within 8 seconds) and `not_saved` (message 6 only, below). After `timed_out` Beacon still waits
-for that answer before it passes on another message, because answers have no number.
+for that answer before it passes on another message, because answers have no number. The root program answers
+an approval at once: what takes it long, reading APT's list of packages, it does before it asks.
 
 **The paired phone.** `root_phone.json` (mode 0600) in the state folder is a list with the id and account of the
 paired phone. It is there to tell the right phone. It gives no right to anything: that is the keys which the

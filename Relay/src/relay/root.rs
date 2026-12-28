@@ -27,7 +27,9 @@ const TO_PHONE: usize = 8273;
 const HELLO: Duration = Duration::from_secs(5);
 /// How long it may take to read what it is told.
 const WRITE: Duration = Duration::from_secs(5);
-/// How long the phone waits for an answer. Rex gives up after 10 seconds.
+/// How long the phone waits for an answer. Rex gives up after 10 seconds. The root program does
+/// what takes long before it asks, so its word after an approval comes well within this
+/// (`still_right` in Root/src/serve.rs).
 const ANSWER: Duration = Duration::from_secs(8);
 /// The most programs that are heard at once. All but one of them are told that no phone can be
 /// asked.
