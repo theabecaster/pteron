@@ -14,6 +14,8 @@ enum TaskAgent {
         case .amp: "amp"
         case .aider: "aider"
         case .cursor: "cursor-agent"
+        case .pi: "pi"
+        case .qwen: "qwen"
         }
     }
 
@@ -22,7 +24,7 @@ enum TaskAgent {
     static func takesMessage(_ agent: AgentKind) -> Bool {
         switch agent {
         case .claude, .codex, .opencode: true
-        case .gemini, .amp, .aider, .cursor: false
+        case .gemini, .amp, .aider, .cursor, .pi, .qwen: false
         }
     }
 

@@ -9,7 +9,8 @@ protocol ActionChannel: AnyObject {
     func label(session: String) async -> String?
     /// The pane's status records, by id, read from the server now. Nil when it couldn't be read.
     func statuses(session: String, block: String) async -> [String: ProgramStatus]?
-    /// The agent the app knows in the pane, for a record that names none. Nil when it knows none.
+    /// The agent the app knows in the pane (`BlockMeta.provenKind`), for a record that names none.
+    /// Nil when it knows none.
     func kind(block: String) -> AgentKind?
     /// The pane as it is now, for a reply. Nil when its status couldn't be read.
     func look(session: String, block: String) async -> PaneLook?
@@ -567,7 +568,7 @@ final class LiveActionChannel: ActionChannel {
         server.session(holding: block) ?? session
     }
 
-    func kind(block: String) -> AgentKind? { server.currentMeta(block)?.agentKind }
+    func kind(block: String) -> AgentKind? { server.currentMeta(block)?.provenKind }
 
     /// How long typing on the phone stays behind an Esc (`TerminalStream.sendOnce`).
     static let escapeSettle = Duration.milliseconds(50)

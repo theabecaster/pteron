@@ -47,7 +47,7 @@ struct AgentsList: View {
                             // as the Interrupt key does on the Mac. Both act on the report this
                             // row shows, and type nothing for another.
                             if let report = row.report {
-                                if AgentInterrupt.key(for: key.kind, working: !report.waits) != nil {
+                                if AgentInterrupt.key(for: key.provenKind, working: !report.waits) != nil {
                                     Button { AgentRow.act(.interrupt, g.server, key, report, model) } label: {
                                         Label("Interrupt", systemImage: "escape")
                                     }

@@ -60,7 +60,8 @@ enum PathRecents {
     static func key(server: UUID, host: String?) -> String { server.uuidString + "|" + (host ?? "") }
 
     /// `path` at the front of its list, once; lists of servers that are no longer saved go.
-    static func adding(_ path: String, key: String, to all: [String: [String]], servers: [UUID]) -> [String: [String]] {
+    static func adding(_ path: String, key: String, to all: [String: [String]], servers: [UUID],
+                       limit: Int = PathRecents.limit) -> [String: [String]] {
         let kept = Set(servers.map(\.uuidString))
         var out = all.filter { kept.contains(String($0.key.prefix(36))) || $0.key == key }
         out[key] = Array(([path] + (out[key] ?? []).filter { $0 != path }).prefix(limit))
