@@ -45,10 +45,12 @@ pub fn program(path: &str, look: impl Fn(&Path) -> io::Result<Entry>) -> Result<
     Ok(file)
 }
 
-/// Settings for APT that every command is started with (`APT_CONFIG`). Without them an install
-/// step gets a terminal, and one that reads from it would hang.
+/// Settings for APT that every command is started with (`APT_CONFIG`). Without the first an
+/// install step gets a terminal, and one that reads from it would hang. Without the second APT
+/// reads a name with a dot or a plus that it doesn't know as a pattern, and takes every package
+/// that matches: `tool1.2:i386` where `tool1.2` is only there for another architecture.
 pub const SETTINGS: &str = "/opt/pteron-root/apt.conf";
-pub const SETTINGS_TEXT: &str = "Dpkg::Use-Pty \"0\";\n";
+pub const SETTINGS_TEXT: &str = "Dpkg::Use-Pty \"0\";\nAPT::Cmd::Pattern-Only \"true\";\n";
 
 /// Whether the settings file is there, whole, and nobody but root can change it. `read` gives at
 /// most one byte more than the text has.

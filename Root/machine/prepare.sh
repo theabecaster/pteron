@@ -14,7 +14,7 @@ if grep -q '^sudo:' /etc/group; then usermod -aG sudo asker; else usermod -aG wh
 
 install -d -m 755 /opt/pteron-root /opt/pteron-root/bin /usr/local/bin
 install -m 755 "$1/pteron-root" /opt/pteron-root/bin/pteron-root
-printf 'Dpkg::Use-Pty "0";\n' > /opt/pteron-root/apt.conf
+printf 'Dpkg::Use-Pty "0";\nAPT::Cmd::Pattern-Only "true";\n' > /opt/pteron-root/apt.conf
 # The stand-in works only where this is.
 echo "This machine is thrown away." > /opt/pteron-root/disposable
 ln -sf /opt/pteron-root/bin/pteron-root /usr/local/bin/pteron-sudo

@@ -62,7 +62,9 @@ impl Listed {
     }
 
     /// The first package this names that is not in `known`, the output of `apt-cache pkgnames`.
-    /// `apt-get` reads a name it doesn't know as a pattern, so such a command must not run.
+    /// `apt-get` can read a name it doesn't know as a pattern, so such a command must not run.
+    /// The list has no architectures, so `name:arch` can still be unknown to it. For that there is
+    /// a setting (`program::SETTINGS`); this keeps the phone from ringing for a mistyped name.
     pub fn unknown_package(&self, known: &str) -> Option<&str> {
         if self.tool != Tool::AptGet {
             return None;

@@ -55,14 +55,33 @@ case $ID in debian|ubuntu)
   check "a name that apt doesn't know never reaches the phone" quiet apt-get install -y no-such-package
   check "nor does one that apt would read as a pattern" quiet apt-get install -y tre.
   check "nor one good name beside it" quiet apt-get install -y tree tre.
-  W=$(mktemp -d); R=/srv/test-packages; mkdir -p $W/DEBIAN $R; chmod 755 $W $R
-  printf 'Package: zz-tty\nVersion: 1\nArchitecture: all\nMaintainer: none <none@example.com>\nDescription: throwaway\n' > $W/DEBIAN/control
-  printf '#!/bin/sh\nread x </dev/tty || { echo "no terminal"; exit 1; }\n' > $W/DEBIAN/postinst; chmod 755 $W/DEBIAN/postinst
-  dpkg-deb --root-owner-group -b $W $R/zz-tty_1.deb >/dev/null
-  { dpkg-deb -f $R/zz-tty_1.deb; echo "Filename: ./zz-tty_1.deb"; echo "Size: $(stat -c %s $R/zz-tty_1.deb)"; echo "SHA256: $(sha256sum $R/zz-tty_1.deb | cut -d' ' -f1)"; } > $R/Packages
-  echo "deb [trusted=yes] file:$R ./" > /etc/apt/sources.list.d/zz-test.list; apt-get update >/dev/null 2>&1
+  # Packages of our own: one whose step reads from the terminal, one that is there for this
+  # architecture only, and one for another architecture that its name matches as a pattern.
+  native=$(dpkg --print-architecture); second=i386; [ "$native" = arm64 ] && second=armhf
+  W=$(mktemp -d); R=/srv/test-packages; mkdir -p $R; chmod 755 $R
+  make() { # name, architecture, the step after it is installed
+    rm -rf $W/p; mkdir -p $W/p/DEBIAN; chmod 755 $W/p $W/p/DEBIAN
+    printf 'Package: %s\nVersion: 1\nArchitecture: %s\nMaintainer: none <none@example.com>\nDescription: throwaway\n' $1 $2 > $W/p/DEBIAN/control
+    [ -z "${3-}" ] || { printf '#!/bin/sh\n%s\n' "$3" > $W/p/DEBIAN/postinst; chmod 755 $W/p/DEBIAN/postinst; }
+    dpkg-deb --root-owner-group -b $W/p $R/$1_$2.deb >/dev/null
+    { dpkg-deb -f $R/$1_$2.deb; echo "Filename: ./$1_$2.deb"; echo "Size: $(stat -c %s $R/$1_$2.deb)"; echo "SHA256: $(sha256sum $R/$1_$2.deb | cut -d' ' -f1)"; echo; } >> $R/Packages
+  }
+  make zz-tty all 'read x </dev/tty || { echo "no terminal"; exit 1; }'
+  make zz-one.2 $native; make libzz-one.2-dev $second
+  dpkg --add-architecture $second
+  echo "deb [trusted=yes arch=$native,$second] file:$R ./" > /etc/apt/sources.list.d/zz-test.list
+  apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/zz-test.list -o Dir::Etc::sourceparts=- update >/dev/null 2>&1
+
+  printf 'Dpkg::Use-Pty "0";\n' > /tmp/without.conf
+  check "EXPECTED FAILURE: without our setting apt takes a name for another architecture as a pattern" sh -c "APT_CONFIG=/tmp/without.conf apt-get -s install -y zz-one.2:$second | grep '^Inst libzz-one.2-dev'"
+  check "with it apt knows no such package" sh -c "timeout 60 $box approve apt-get install -y zz-one.2:$second > /tmp/arch; grep -q 'Unable to locate package zz-one.2:$second' /tmp/arch && grep -q '== exit 100' /tmp/arch"
+  check "and installs nothing" not has libzz-one.2-dev:$second
+  check "a name with a dot that is there is installed" approve apt-get install -y zz-one.2:$native
+  check "for this architecture" has zz-one.2:$native
+  check "nor does a removal read a name as a pattern" sh -c "timeout 60 $box approve apt-get remove -y zz-one.2:$second > /tmp/arch; grep -q '== exit 100' /tmp/arch"
+  check "so it is still there" has zz-one.2:$native
   check "a step that wants a terminal fails at once instead of hanging" sh -c "timeout 60 $box approve apt-get install -y zz-tty > /tmp/tty; grep -q 'no terminal' /tmp/tty && grep -q '== exit 100' /tmp/tty"
-  dpkg -P --force-all zz-tty >/dev/null 2>&1; rm -rf $W $R /etc/apt/sources.list.d/zz-test.list;;
+  dpkg -P --force-all zz-tty zz-one.2 >/dev/null 2>&1; dpkg --remove-architecture $second; rm -rf $W $R /etc/apt/sources.list.d/zz-test.list;;
 esac
 systemctl stop zz-test; rm -f /etc/systemd/system/zz-test.service; systemctl daemon-reload
 echo "$failed failed"

@@ -265,7 +265,8 @@ fn only_our_own_settings_file_is_taken() {
         (Some(good()), folder(), &text[..text.len() - 1]),
         (Some(good()), folder(), b""),
         (Some(good()), folder(), b"Dpkg::Use-Pty \"1\";\n"),
-        (Some(good()), folder(), b"Dpkg::Use-Pty \"0\";\nD"),
+        (Some(good()), folder(), b"Dpkg::Use-Pty \"0\";\n"),
+        (Some(good()), folder(), &[text, b"D"].concat()),
     ];
     for (i, (file, above, text)) in bad.into_iter().enumerate() {
         assert!(check(file, above, text).is_err(), "case {i}");
