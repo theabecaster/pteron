@@ -16,7 +16,7 @@ struct OfflineCopy: Equatable {
     static func of(_ kind: ConnectionProblem.Kind, server name: String, address: String) -> OfflineCopy {
         let server = name
         let Server = Messages.capitalized(name)
-        let tailnet = TailscaleApp.isTailnetAddress(address)
+        let tailnet = TailscaleApp.isTailnetAddress(address), ssh = SSHAddress.isSSH(address)
         switch kind {
         case .noInternet:
             return OfflineCopy(symbol: "wifi.slash", title: "No connection",
@@ -26,6 +26,10 @@ struct OfflineCopy: Equatable {
             return OfflineCopy(symbol: "antenna.radiowaves.left.and.right.slash", title: Messages.outOfRangeShort,
                                message: "Tailscale isn't connected on this \(DeviceWord.current).",
                                hint: "Turn it on in the Tailscale app, signed in to the same Tailscale account as \(server).")
+        case .offPrivateNetwork where ssh:
+            return OfflineCopy(symbol: "antenna.radiowaves.left.and.right.slash", title: Messages.outOfRangeShort,
+                               message: "Can't reach \(server) from this network.",
+                               hint: "Connect this \(DeviceWord.current) to the same network or VPN as \(server), and allow \(Brand.appName) in Settings → Privacy & Security → Local Network.")
         case .offPrivateNetwork:
             return OfflineCopy(symbol: "antenna.radiowaves.left.and.right.slash", title: Messages.outOfRangeShort,
                                message: "Can't reach \(server) from this network.",
@@ -35,10 +39,18 @@ struct OfflineCopy: Equatable {
             return OfflineCopy(symbol: "network.slash", title: "Can't find \(server)",
                                message: Messages.otherTailscaleAccount(server),
                                hint: Messages.otherTailscaleAccountFix)
+        case .hostNotFound where ssh:
+            return OfflineCopy(symbol: "network.slash", title: "Can't find \(server)",
+                               message: "Nothing on this network has that address.",
+                               hint: "Check the address, and that \(server) is on the same network or VPN as this \(DeviceWord.current).")
         case .hostNotFound:
             return OfflineCopy(symbol: "network.slash", title: "Can't find \(server)",
                                message: "This \(DeviceWord.current) is on a private network, but \(server) isn't on it.",
                                hint: "Check that \(server) is on the same network, and that its address in Settings is right.")
+        case .notAnswering where ssh:
+            return OfflineCopy(symbol: "moon.zzz", title: "\(Server) isn't answering",
+                               message: "It may be asleep, or SSH is off there.",
+                               hint: "Check that \(server) is awake. On a Mac, Remote Login has to be on: System Settings → General → Sharing.")
         case .notAnswering:
             // On Tailscale a computer that is awake can still not answer while Tailscale is stuck
             // on this iPhone: turning it off and on is the fix when no computer connects.
@@ -85,10 +97,10 @@ struct OfflineCopy: Equatable {
                                hint: "Update \(server), then try again.")
         case .rexNotRunning:
             return OfflineCopy(symbol: "moon.zzz", title: "Can't connect to Rex on \(server)",
-                               message: "Rex isn't open there, or the SSH settings of \(server) don't allow this connection.",
+                               message: "Rex isn't running there, or the SSH settings of \(server) don't allow this connection.",
                                hint: "Open Rex on \(server).")
         case .rexClosed:
-            return OfflineCopy(symbol: "moon.zzz", title: "Rex isn't open on \(server)",
+            return OfflineCopy(symbol: "moon.zzz", title: "Rex isn't running on \(server)",
                                message: "Open Rex there.")
         case .rexStopped:
             return OfflineCopy(symbol: "moon.zzz", title: "Rex isn't running on \(server)",
@@ -147,12 +159,18 @@ enum OfflineAction: Equatable {
     /// iOS Settings, where Wi-Fi, cellular and VPNs live; or the app's server list; or the
     /// Tailscale app's App Store page, in the app.
     case openSettings, serverSettings, getTailscale
+    /// Over SSH, each in the pages of Connect with SSH: signing in again, looking at a computer's
+    /// identity, and starting Rex on a computer with Linux.
+    case signInAgain, review, startRex
 
     var title: String {
         switch self {
         case .openSettings: return "Open Settings"
         case .serverSettings: return "Computer Settings"
         case .getTailscale: return "Get Tailscale"
+        case .signInAgain: return "Sign In Again…"
+        case .review: return "Review…"
+        case .startRex: return "Start Rex"
         }
     }
 
@@ -162,18 +180,21 @@ enum OfflineAction: Equatable {
         case .offPrivateNetwork where TailscaleApp.isTailnetAddress(address): return .getTailscale
         case .noInternet, .offPrivateNetwork: return .openSettings
         case .hostNotFound, .insecure: return .serverSettings
+        case .signInCut: return .signInAgain
         case .badAddress, .notAllowed, .notAnswering, .updateServer, .updateApp, .unknown, .tunnelDown,
-             .signInRefused, .signInCut, .identityUnknown, .identityChanged, .sshTooOld,
+             .signInRefused, .identityUnknown, .identityChanged, .sshTooOld,
              .rexClosed, .rexStopped, .forwardingRefused, .rexNotRunning: return nil
         }
     }
 
-    /// Whether Try Again can help. Not while the person has to look at the computer's identity
-    /// first: until then nothing is sent there.
-    static func canTryAgain(_ kind: ConnectionProblem.Kind) -> Bool {
+    /// The first button where Try Again can't help: until the person did this, nothing changes.
+    static func instead(of kind: ConnectionProblem.Kind) -> OfflineAction? {
         switch kind {
-        case .badAddress, .identityUnknown, .identityChanged: false
-        default: true
+        case .badAddress: .serverSettings
+        case .signInRefused: .signInAgain
+        case .identityUnknown, .identityChanged: .review
+        case .rexStopped: .startRex
+        default: nil
         }
     }
 }
@@ -361,9 +382,9 @@ struct OfflineScreen: View {
     private func actions(_ problem: ConnectionProblem, _ theme: TermTheme, compact: Bool) -> some View {
         let layout = compact ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 4))
         layout {
-            if problem.kind == .badAddress {
-                PrimaryButton(title: OfflineAction.serverSettings.title, busy: false, theme: theme) { appWindow.openSettings(at: .servers) }
-            } else if OfflineAction.canTryAgain(problem.kind) {
+            if let first = OfflineAction.instead(of: problem.kind) {
+                PrimaryButton(title: first.title, busy: false, theme: theme) { perform(first) }
+            } else {
                 PrimaryButton(title: "Try Again", busyTitle: "Trying…", busy: server.retrying, theme: theme) {
                     Haptic.tap()
                     server.retryNow()
@@ -442,6 +463,8 @@ struct OfflineScreen: View {
             if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }
         case .serverSettings: appWindow.openSettings(at: .servers)
         case .getTailscale: TailscaleApp.showInAppStore(over: appWindow.uiWindow)
+        case .signInAgain, .review: appWindow.connectSSH(.init(again: server.config))
+        case .startRex: appWindow.connectSSH(.init(again: server.config, startsRex: true))
         }
     }
 }

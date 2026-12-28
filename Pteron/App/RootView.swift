@@ -175,6 +175,10 @@ struct RootView: View {
                 if model.servers.isEmpty { sidebar.open = false }
                 sidebar.mode = prefs.sidebarMode
                 #if DEBUG
+                // `-simulateSSH <page>` (testing): open Connect with SSH at launch.
+                if UserDefaults.standard.string(forKey: "simulateSSH") != nil {
+                    appWindow.connectSSH(.init(address: "studio.local", user: "alex"))
+                }
                 // `-simulateScan <payload>` (testing): open the scanner at launch.
                 if UserDefaults.standard.string(forKey: "simulateScan") != nil, SettingsPage.debugLaunch == nil {
                     appWindow.showPairing = true

@@ -119,8 +119,14 @@ struct ConnectionProblemTests {
     /// Trying again sends nothing to a computer whose identity nobody checked, so the button that
     /// would promise it isn't there.
     @Test func tryAgainIsThereOnlyWhereItCanHelp() {
-        let without = ConnectionProblem.Kind.allCases.filter { !OfflineAction.canTryAgain($0) }
-        #expect(Set(without) == [.badAddress, .identityUnknown, .identityChanged])
+        let without = ConnectionProblem.Kind.allCases.filter { OfflineAction.instead(of: $0) != nil }
+        #expect(Set(without) == [.badAddress, .signInRefused, .identityUnknown, .identityChanged, .rexStopped])
+        #expect(OfflineAction.instead(of: .signInRefused)?.title == "Sign In Again…")
+        #expect(OfflineAction.instead(of: .identityChanged)?.title == "Review…")
+        #expect(OfflineAction.instead(of: .rexStopped)?.title == "Start Rex")
+        // A Mac's Rex is started there, by its owner.
+        #expect(OfflineAction.instead(of: .rexClosed) == nil && OfflineAction.secondary(for: .rexClosed) == nil)
+        #expect(OfflineAction.secondary(for: .signInCut) == .signInAgain)
     }
 
     // MARK: Hysteresis

@@ -107,7 +107,8 @@ stays fixed: App Store Connect and the APNs topic depend on it.
   Face ID), Onboarding (the
   first-run guide and Setup Guide's checklist; docs/architecture.md, First run),
   Pairing ("Pair via QR Code": the scanner and the check before a server is added; its logic is
-  `State/Pairing.swift`), Board (the agent board of tent mode; docs/duo-layout.md, Tent mode), Files (sending photos and files to a pane, drops, Open from a selection, the file
+  `State/Pairing.swift`; and Connect with SSH: `SSHCards`, with its logic in `State/SSHModel.swift`;
+  docs/architecture.md, Pairing), Board (the agent board of tent mode; docs/duo-layout.md, Tent mode), Files (sending photos and files to a pane, drops, Open from a selection, the file
   browser of a pane and Insert Path; docs/terminal.md, Files), Ports (a computer's dev server in the app's own browser through a Rex dial
   tunnel: the pane menu's row and tapped `localhost` links, and Mark Up Page; docs/terminal.md, Ports), Links (the
   notice for a link a program asks to open, decided by `State/LinkCenter`, and the in-app page of a

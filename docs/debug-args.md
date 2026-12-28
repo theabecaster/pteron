@@ -29,7 +29,8 @@ where an entry says otherwise; `-autoOpen` and `-sizing` also work in the benchm
 - `-simulateOffline <kind>`: every server shows that offline screen and none connects. Kinds:
   `noInternet`, `offPrivateNetwork`, `hostNotFound`, `notAnswering`, `notAllowed`, `insecure`,
   `updateServer`, `updateApp`, `badAddress`, `signInRefused`, `signInCut`, `identityUnknown`,
-  `identityChanged`, `sshTooOld`, `rexNotRunning`, `unknown`, `tunnelDown` (every computer silent
+  `identityChanged`, `sshTooOld`, `rexClosed`, `rexStopped`, `forwardingRefused`, `rexNotRunning`,
+  `unknown`, `tunnelDown` (every computer silent
   together). `-simulateRetrying YES` holds Try Again in "Trying…".
 - `-simulateNetwork offline|offPrivate|onPrivate`: pretend the phone has no path, is off the
   tailnet, or on it, so real errors classify as they would there. With `offPrivate`,
@@ -79,6 +80,10 @@ where an entry says otherwise; `-autoOpen` and `-sizing` also work in the benchm
   `-simulateIdentity 'os=linux,account=sam,owner=sam@x.com,viewer=me@x.com,sessions=api|web,count=5,helper=no'`
   gives a scanned code that identity card with no network. `-pairHost <https address>` opens the
   flow at that address, as a tap on a known computer does.
+- `-simulateSSH <page>`: open Connect with SSH at that page, with a made-up computer: `form`,
+  `identify`, `changed`, `password`, `refused` (a wrong password), `key` (no passwords there),
+  `readOnly` (the key can't be written), a `ConnectionProblem.Kind` such as `rexStopped`, or `card`
+  with `-simulateIdentity`. Nothing is sent and nothing is kept.
 - `-simulateHelperSetup <state>`: show the helper install sheet in that state, with no server and
   nothing running. States: `offer`, `preparing`, `download`, `verify`, `install`, `connecting`,
   `allow`, `password`, `password-wrong`, `password-computer`, `lost`, `connected`,

@@ -66,6 +66,8 @@ struct PairingSheet: View {
     @State private var showDetails = false
     /// Opened for a computer picked from a list: there is no camera to go back to.
     @State private var picked = false
+    /// Connect with SSH: its pages come before the computer's card.
+    @State private var ssh: SSHModel?
     /// The pause that shows the checkmark before the sheet leaves.
     @State private var leaving: Task<Void, Never>?
     /// The computer just added has no helper: the page that offers to install it.
@@ -85,7 +87,7 @@ struct PairingSheet: View {
                 }
             }
             .background(theme.bg.ignoresSafeArea())
-            .navigationTitle(picked ? "Add Computer" : "Pair via QR Code")
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 // Once the server is added there is nothing left to cancel.
@@ -111,6 +113,13 @@ struct PairingSheet: View {
         .onDisappear {
             pairing?.cancel()
             leaving?.cancel()
+            if let ssh {
+                ssh.cancel()
+                model.forgetUnsavedSSH()
+            }
+        }
+        .onChange(of: ssh?.step) { _, _ in
+            UIAccessibility.post(notification: .screenChanged, argument: nil)
         }
         .onChange(of: pairing?.step) { _, _ in
             torch = false
@@ -131,6 +140,11 @@ struct PairingSheet: View {
             guard phase == .active, access == .denied else { return }
             Task { access = await CameraAccess.resolve() }
         }
+    }
+
+    private var title: String {
+        if let again = ssh?.again { return again.name }
+        return picked ? "Add Computer" : "Pair via QR Code"
     }
 
     // MARK: Steps
@@ -159,6 +173,9 @@ struct PairingSheet: View {
                 if let offer {
                     offerPage(offer, theme)
                         .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
+                } else if let ssh, ssh.step != .done {
+                    SSHCards(model: ssh, theme: theme) { dismiss() }
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
                 } else {
                     card(pairing, theme)
                         .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
@@ -168,6 +185,7 @@ struct PairingSheet: View {
             .offset(x: cards.minX, y: cards.minY)
         }
         .animation(.smooth(duration: 0.3), value: pairing.step)
+        .animation(.smooth(duration: 0.3), value: ssh?.step)
         .animation(.smooth(duration: 0.3), value: offer)
         .animation(.smooth(duration: 0.3), value: access)
     }
@@ -200,6 +218,15 @@ struct PairingSheet: View {
             IdentityCard(pairing: pairing, theme: theme, url: url, copy: .of(identity, sample: pairing.sample), added: true) {}
         case .done:
             EmptyView()
+        case .already(let saved):
+            PairingCard(theme: theme, glyph: .symbol("desktopcomputer"), title: "\(Messages.capitalized(saved.name)) is already in \(Brand.appName)",
+                        message: "To connect to it this way instead, remove it first in Settings → Computers.") {
+                PrimaryButton(title: "Open", busy: false, theme: theme) {
+                    Haptic.tap()
+                    pairing.open(saved)
+                }
+                SecondaryButton(title: "Cancel", theme: theme) { dismiss() }
+            }
         case .problem(let url, let problem):
             let offered = problem.offered(onTailnet: onTailnet)
             PairingCard(theme: theme, glyph: .glitch(problem.symbol), title: problem.title, message: problem.message,
@@ -435,8 +462,18 @@ struct PairingSheet: View {
                     finish()
                     model.exploreSample()
                 }
-            })
+            },
+            same: { [model] in model.sameServer($0, at: $1) })
         pairing = p
+        if let start = appWindow.sshStart {
+            appWindow.sshStart = nil
+            picked = true
+            beginSSH(start, p)
+            #if DEBUG
+            await ssh?.playSimulated()
+            #endif
+            return
+        }
         if let start = appWindow.pairingStart {
             // No camera, so no permission question: the card stands on the plain background.
             appWindow.pairingStart = nil
@@ -457,6 +494,24 @@ struct PairingSheet: View {
             if p.scanned(payload) { Haptic.tap() }
         }
         #endif
+    }
+
+    private func beginSSH(_ start: SSHModel.Start, _ pairing: PairingModel) {
+        ssh = SSHModel(start, steps: model.sshSteps, network: { [model] in model.network?.snapshot ?? .unknown },
+            isSaved: { [prefs] place in
+                guard let url = URL(string: place.url), let saved = PairingCode.existing(url, in: prefs.servers) else { return false }
+                pairing.open(saved)
+                return true
+            },
+            onDone: { [model] place, identity in
+                if let again = start.again {
+                    finish()
+                    Haptic.success()
+                    model.server(again.id)?.reconnect()
+                } else if let url = URL(string: place.url) {
+                    pairing.found(url, identity)
+                }
+            })
     }
 
     /// Done: back to the sidebar, where the server is, closing Settings when the scan started there.
@@ -484,6 +539,7 @@ private struct PairingCover: ViewModifier {
         content.fullScreenCover(isPresented: $isPresented, onDismiss: {
             // A picked computer the sheet never got to must not start the next scan.
             appWindow.pairingStart = nil
+            appWindow.sshStart = nil
             // An install asked for on the offer page starts once this sheet is gone.
             appWindow.app.helperSetup.presentPending()
             guard wantsAddress else { return }
@@ -497,7 +553,7 @@ private struct PairingCover: ViewModifier {
 
 /// The offline screen's card: a glyph, a title, a message and the buttons under it, centred. Every
 /// step but the camera.
-private struct PairingCard<Actions: View, Header: View>: View {
+struct PairingCard<Actions: View, Header: View>: View {
     enum Glyph {
         case symbol(String)
         /// The offline screen's glyph, for a computer that can't be reached.
@@ -598,7 +654,7 @@ private struct IdentityCard: View {
 
     var body: some View {
         PairingCard(theme: theme, glyph: .symbol(copy.symbol), title: nil,
-                    message: copy.place ?? url.host() ?? url.absoluteString, monospacedMessage: copy.place == nil) {
+                    message: copy.place ?? ServerConfig.place(url.absoluteString), monospacedMessage: copy.place == nil) {
             VStack(spacing: 10) {
                 if let summary = copy.summary {
                     Text(summary)
@@ -701,7 +757,7 @@ private struct AddButton: View {
 }
 
 /// The offline screen's second button: accent text, a full-size touch target.
-private struct SecondaryButton: View {
+struct SecondaryButton: View {
     let title: String
     let theme: TermTheme
     let action: () -> Void

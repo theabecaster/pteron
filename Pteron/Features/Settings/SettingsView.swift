@@ -271,7 +271,7 @@ struct AddServerView: View {
     var body: some View {
         let url = ServerConfig.url(from: address)
         // The sample computer's code is no address, and takes no network check.
-        let sample = SampleComputer.isCode(address)
+        let sample = SampleComputer.isCode(address), ssh = ssh
         SettingsList(theme: theme) {
             Section {
                 Button { showPairing = true } label: {
@@ -308,6 +308,18 @@ struct AddServerView: View {
             .settingsRows(theme)
 
             Section {
+                Button {
+                    appWindow.sshStart = .init()
+                    showPairing = true
+                } label: {
+                    Label("Connect with SSH", systemImage: "terminal")
+                }
+            } header: {
+                SettingsHeader("Without Tailscale", theme)
+            }
+            .settingsRows(theme)
+
+            Section {
                 Button("How to Set Up a Computer") { appWindow.openGuide() }
             }
             .settingsRows(theme)
@@ -317,7 +329,7 @@ struct AddServerView: View {
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Add") { add(url, sample: sample) }
-                    .disabled(url == nil && !sample)
+                    .disabled(url == nil && !sample && ssh == nil)
             }
         }
         .pairingCover(isPresented: $showPairing, appWindow: appWindow) { addressFocused = true }
@@ -330,7 +342,14 @@ struct AddServerView: View {
         .onChange(of: addressFocused) { _, focused in if !focused { showHint() } }
     }
 
-    private var problem: String? { SampleComputer.isCode(address) ? nil : ServerConfig.addressProblem(address) }
+    private var problem: String? {
+        // `ssh:/` is the start of one, which gets no comment.
+        SampleComputer.isCode(address) || SSHAddress.isSSH(address) || "ssh://".hasPrefix(address.lowercased())
+            ? nil : ServerConfig.addressProblem(address)
+    }
+
+    /// `ssh://user@host` in the field: Connect with SSH opens with it.
+    private var ssh: SSHAddress? { SSHAddress.isSSH(address) ? SSHAddress(address) : nil }
 
     private func showHint() {
         guard hint != problem else { return }
@@ -345,6 +364,8 @@ struct AddServerView: View {
     private func add(_ url: URL?, sample: Bool) {
         if sample {
             appWindow.prepareSamplePairing()
+        } else if let ssh {
+            appWindow.sshStart = .init(address: ssh.typed, user: ssh.user ?? "")
         } else if let url {
             appWindow.preparePairing(typed: url, name: name)
         } else {

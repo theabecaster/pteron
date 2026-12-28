@@ -17,6 +17,12 @@ Tailscale network. What you see and type in your sessions, the files you browse,
 servers you open from a computer go only between your device and that computer. They do not pass
 through any server of ours, and we cannot see them.
 
+From version 1.0.2, Pteron can also connect to a computer with SSH, without Tailscale. It then
+makes a key on your device and adds the public half to your account on that computer. The key stays
+on the device and is left out of backups. Your password for the computer is sent only to that
+computer, once each time you enter it, and is not saved. Your device keeps the computer's
+address, your user name there and the computer's identity until you remove the computer.
+
 Photos and files you send to a pane go only to the computer that pane runs on. Files you save
 from a computer stay on your device or go where you choose to share them.
 
@@ -151,8 +157,8 @@ devices. The watch gets it from your iPhone. They do not send it anywhere else.
 - **GitHub.** When you install or update Beacon, the app reads Beacon's release information from
   the Pteron project on GitHub, and your computer downloads Beacon and its updates from there.
   GitHub's privacy policy applies to those downloads.
-- **Tailscale and Rex.** Your devices reach your computers through Tailscale, and your sessions
-  run in Rex. Their own privacy policies apply to them.
+- **Tailscale and Rex.** Unless you use SSH, your devices reach your computers through Tailscale.
+  Your sessions run in Rex. Their own privacy policies apply to them.
 - **Apple.** Notifications are delivered by Apple Push Notification service.
 
 Pteron is independent. It is not affiliated with or endorsed by Superlogical (the maker of Rex),

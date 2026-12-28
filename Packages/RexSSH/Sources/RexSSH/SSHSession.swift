@@ -13,6 +13,7 @@ public final class SSHSession: Sendable {
     /// The computer said no to the credential. `takesPasswords` false: a password never works there.
     public struct Refused: Error, Equatable {
         public var takesPasswords: Bool
+        public init(takesPasswords: Bool) { self.takesPasswords = takesPasswords }
     }
 
     private init(_ link: SSHLink, _ place: SSHPlace) {

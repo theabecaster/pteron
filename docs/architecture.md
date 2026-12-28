@@ -783,7 +783,7 @@ hotspot), read from the same word the cellular deadlines go by (`RexControl.onEx
   Pairing Code); two cards (what the app is, answering agents), paged with a spring, each with
   one motion the first time it shows; the checklist (`ChecklistCopy`): Rex on the computer (Get
   Rex, Rex's installation page; nothing ticks it), Tailscale on this iPhone, Tailscale turned on
-  in Rex (Mac, Windows or Linux), the pairing code, then Scan Code or Enter Address.
+  in Rex (Mac, Windows or Linux), the pairing code, then Scan Code, Enter Address or Connect with SSH.
   - VoiceOver reads each step as "Step n of 4, title", with done or not done only for the
     Tailscale step.
   - Back, and Skip or Not Now, are toolbar items of the guide's own navigation stack
@@ -854,6 +854,38 @@ the scanner opens) and `PairingModel` (`State/Pairing.swift`) takes it from ther
 - The camera's picture freezes under a dim from the moment a code is read; the cards sit on it.
   On the unfolded Duo the cards and the Beacon offer sit on the page past the crease
   (`PairingLayout.cardRect`).
+
+### Connect with SSH
+
+A computer without Tailscale: Settings → Computers → Add Computer, the guide's link, or
+`ssh://user@host` typed as an address. It is the pairing sheet without a camera
+(`WindowModel.sshStart`). `SSHModel` holds the pages and `SSHCards` draws them; what they ask of a
+computer is `AppModel.sshSteps`, and tests give their own. What runs underneath is in SSH, below.
+
+1. **Address and user name** (`SSHAddress`: a port may follow). An account that is saved is opened.
+2. **Is This Your Computer?** once, with the fingerprint and a command that prints it there.
+3. **The phone's key is tried.** Where it is in already, the password never shows.
+4. **Password.** It goes out once, the key is added, and a sign-in with the key proves it. The
+   field is emptied at the tap, and `SSHModel` has no copy.
+5. **Use a Key**, with one command to run there: where no password is taken, the key can't be
+   written or isn't accepted, or the person chose it.
+6. **The computer's card**, Add & Open and the Beacon offer, as above.
+
+- **Again.** Sign In Again…, Review… and Start Rex on the offline screen (`OfflineAction`) open the
+  same pages for a saved computer, without the form, and end with a reconnect.
+- **One offer per tap.** Try Again after a password starts with the key and asks for the password anew.
+- **`ServerConfig`** keeps `ssh://user@host[:port]` as its address and nothing else. An app version that
+  knows no SSH shows such a computer as an address that won't work and keeps it. A new phone gets
+  the computers from a backup, but not the key or the trusted identities, so it asks for both again.
+- **The same server twice.** Two connections would be two clients that fight over a pane's size, so
+  a server whose `instance_id` is a connected computer's is opened instead (`sameServer`) when one of
+  the two is reached over SSH. A computer that isn't connected at that moment can't be recognized.
+- **Names.** A push names a Rex server by its Tailscale name, so an SSH address never matches one
+  by its host, only by the name the server reports (`PushRoute.matches`). Open in Browser isn't
+  offered: the page's address is a Tailscale one.
+- **Removing** forgets the trusted identity, the refusals and the socket (`forgetUnsavedSSH`), as
+  does leaving the pages before Add. The key's line stays on the computer, and the question
+  before Remove says so.
 
 ## The sample computer
 

@@ -1024,7 +1024,7 @@ public final class RexControl {
     }
 
     /// Whether this host is reached through the tailnet, and so has a part in the tunnel breaker.
-    var sharesTailnet: Bool { transport?.sharesTailnet ?? true }
+    public var sharesTailnet: Bool { transport?.sharesTailnet ?? true }
 
     /// The app wants this host connected: `connect()` until `disconnect()`.
     var isWanted: Bool { wantConnected }

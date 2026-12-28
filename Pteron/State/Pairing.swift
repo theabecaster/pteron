@@ -73,10 +73,12 @@ enum PairingCode {
     /// The saved server at the same host and port, however its address was typed.
     static func existing(_ url: URL, in servers: [ServerConfig]) -> ServerConfig? {
         guard let key = key(url) else { return nil }
-        return servers.first { ServerConfig.url(from: $0.url).flatMap(Self.key) == key }
+        return servers.first { $0.address.flatMap(Self.key) == key }
     }
 
     private static func key(_ url: URL) -> String? {
+        // Another account there is another computer to the app.
+        if SSHAddress.isSSH(url.absoluteString) { return url.absoluteString }
         guard let host = url.host()?.lowercased(), !host.isEmpty else { return nil }
         let port = url.port ?? (url.scheme?.lowercased() == "http" ? 80 : 443)
         return "\(host):\(port)"
@@ -145,7 +147,7 @@ enum PairingCopy {
 /// like the offline screen: the app says what it can see.
 struct PairingProblem: Equatable {
     enum Action: Equatable {
-        case tryAgain, addAnyway, getTailscale
+        case tryAgain, addAnyway, getTailscale, startRex
         /// Back to the camera, for a code from that computer.
         case scanCode
     }
@@ -240,13 +242,28 @@ struct PairingProblem: Equatable {
                                   detail: problem.detail, actions: [.tryAgain])
         case .signInRefused, .signInCut, .identityUnknown, .identityChanged, .sshTooOld,
              .rexClosed, .rexStopped, .forwardingRefused, .rexNotRunning:
-            let copy = OfflineCopy.of(problem.kind, server: "that computer", address: "")
-            return PairingProblem(symbol: copy.symbol, title: copy.title, message: copy.message, actions: [.tryAgain])
+            return ssh(problem, name: "that computer", url: "")
         // A check of one address never finds `tunnelDown`.
         case .badAddress, .unknown, .tunnelDown:
             return PairingProblem(symbol: "antenna.radiowaves.left.and.right.slash", title: "Can't connect",
                                   message: "Something stopped this \(DeviceWord.current) from reaching that computer.",
                                   detail: problem.detail, actions: [.tryAgain, .addAnyway])
+        }
+    }
+
+    /// A computer at an SSH address (Connect with SSH). It is never added without an answer: the
+    /// sign-in is part of adding it.
+    static func ssh(_ problem: ConnectionProblem, name: String, url: String) -> PairingProblem {
+        switch problem.kind {
+        case .noInternet, .unknown:
+            var plain = of(problem, foreignTailnet: false)
+            plain.actions = [.tryAgain]
+            return plain
+        default:
+            let copy = OfflineCopy.of(problem.kind, server: name, address: url)
+            return PairingProblem(symbol: copy.symbol, title: copy.title, message: [copy.message, copy.hint].compactMap { $0 }.joined(separator: " "),
+                                  detail: problem.kind == .forwardingRefused ? problem.detail : nil,
+                                  actions: problem.kind == .rexStopped ? [.startRex, .tryAgain] : [.tryAgain])
         }
     }
 
@@ -373,6 +390,8 @@ final class PairingModel {
         /// The server answered: its identity card, with a name to confirm.
         case found(URL, ServerIdentity?)
         case problem(URL, PairingProblem)
+        /// The same server is in the app already, reached another way.
+        case already(ServerConfig)
         /// The server was added; its card stays up while the sheet leaves. Ends the run.
         case added(URL, ServerIdentity?)
         /// The server was already saved. Ends the run.
@@ -410,6 +429,8 @@ final class PairingModel {
     /// Whether the sample computer is in the app now, and what adds it.
     @ObservationIgnored private let sampleAdded: () -> Bool
     @ObservationIgnored private let onSample: () -> Void
+    /// The saved computer that is the one that answered at an address, reached another way.
+    @ObservationIgnored private let same: (ServerIdentity, URL) -> ServerConfig?
     /// Whether this iPhone is on a tailnet now (`NetworkWatch`).
     @ObservationIgnored private let onTailnet: () -> Bool
     /// Counts checks, so an answer to one the person has left is dropped.
@@ -429,11 +450,13 @@ final class PairingModel {
     init(servers: @escaping () -> [ServerConfig], probe: @escaping (URL) async -> PairingCheck,
          onExisting: @escaping (ServerConfig) -> Void, onAdd: @escaping (ServerConfig) -> Void,
          onTailnet: @escaping () -> Bool = { false },
-         sampleAdded: @escaping () -> Bool = { false }, onSample: @escaping () -> Void = {}) {
+         sampleAdded: @escaping () -> Bool = { false }, onSample: @escaping () -> Void = {},
+         same: @escaping (ServerIdentity, URL) -> ServerConfig? = { _, _ in nil }) {
         self.servers = servers
         self.onTailnet = onTailnet
         self.sampleAdded = sampleAdded
         self.onSample = onSample
+        self.same = same
         self.probe = probe
         self.onExisting = onExisting
         self.onAdd = onAdd
@@ -571,9 +594,27 @@ final class PairingModel {
             case .website:
                 self.step = .problem(url, .website)
             case .reachable(let identity):
-                self.step = .found(url, identity)
+                self.show(url, identity)
             }
         }
+    }
+
+    /// A computer reached over SSH, which the person signed in to (`SSHModel`): its card.
+    func found(_ url: URL, _ identity: ServerIdentity?) {
+        guard step == .scanning else { return }
+        name = ServerConfig.name(for: url)
+        show(url, identity)
+    }
+
+    private func show(_ url: URL, _ identity: ServerIdentity?) {
+        step = identity.flatMap { same($0, url) }.map(Step.already) ?? .found(url, identity)
+    }
+
+    /// Open, for a computer that is in the app already.
+    func open(_ saved: ServerConfig) {
+        guard !isFinished else { return }
+        step = .done
+        onExisting(saved)
     }
 
     /// What the cards call the computer: the name being given to it, else its host's.

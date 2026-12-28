@@ -8,7 +8,9 @@ app relies on; update it when you use a new method or event.
 - `wss://<server>/api/control`, subprotocol `rex.control.v1`. Only servers with Rex's Tailscale on
   are reachable (`rex server tailscale on`), and the phone must be on the same tailnet and user.
 - Over SSH the same endpoints are `ws://localhost/api/…` on Rex's Unix socket
-  ([architecture.md](architecture.md), SSH). Nothing else differs.
+  ([architecture.md](architecture.md), SSH). Nothing else differs. `rex server status --json`
+  there, always with `--autostart=false`, says where the socket is; "is not running" with exit
+  code 1 is the only answer read as a server that isn't running.
 - The client sends `hello` with `api_revision` (`RexControl.apiRevision`, 69), `client`
   (`kind`, `platform`, `name` "Pteron", `version`, `label` = device name) and
   `reconnect_token` when resuming, and no `api_min_revision` (see API revisions). The server

@@ -14,6 +14,10 @@ struct ServersPage: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.dynamicTypeSize) private var typeSize
     let theme: TermTheme
+    /// The computer over SSH whose removal waits for a yes.
+    @State private var removing: ServerConfig?
+    /// Sign In Again…, over this page.
+    @State private var showPairing = false
 
     static let footer = "Each computer runs Rex. " + PairingCopy.showCode + " Then scan the code."
 
@@ -44,6 +48,12 @@ struct ServersPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .settingsBar(theme)
         .noticeHost(theme: theme)
+        .pairingCover(isPresented: $showPairing, appWindow: appWindow) {}
+        .alert("Remove \(removing?.name ?? "")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+               presenting: removing) { config in
+            Button("Remove", role: .destructive) { remove(config) }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text(Self.keyStays(on: $0.name)) }
         // How each computer's Keep Awake stands is asked when the page opens or is back in front,
         // and when a computer or its Beacon is new.
         .onChange(of: looks, initial: true) { before, now in
@@ -83,15 +93,15 @@ struct ServersPage: View {
                 model.removeSample()
                 return
             }
-            prefs.servers.removeAll { $0.id == s.config.id }
-            model.rebuildServers()
+            // The key's line stays there, which the person has to know.
+            if s.config.ssh != nil { removing = s.config } else { remove(s.config) }
         }
         let awake = keepAwake(s), changing = model.push.readings.changing.contains(s.id)
         return HStack(spacing: 10) {
             ServerDot(server: s, theme: theme)
             VStack(alignment: .leading, spacing: 2) {
                 Text(s.config.name).fontWeight(.medium).lineLimit(1)
-                Text(s.isSample ? SampleComputer.place : URL(string: s.config.url)?.host() ?? s.config.url)
+                Text(s.isSample ? SampleComputer.place : ServerConfig.place(s.config.url))
                     .font(.caption)
                     .foregroundStyle(theme.chrome.secondary)
                     .lineLimit(1)
@@ -119,12 +129,20 @@ struct ServersPage: View {
         }
         .swipeActions {
             if saved {
-                Button(role: .destructive, action: remove) { Label("Remove", systemImage: "trash") }
+                // Destructive, the list would take the row away before the question is answered.
+                Button(role: s.config.ssh == nil ? .destructive : nil, action: remove) { Label("Remove", systemImage: "trash") }
+                    .tint(.red)
             }
         }
         .contextMenu {
             if s.offersReconnect {
                 Button { s.reconnect() } label: { Label("Reconnect", systemImage: "arrow.clockwise") }
+            }
+            if s.config.ssh != nil, s.phase != .online {
+                Button {
+                    appWindow.sshStart = .init(again: s.config)
+                    showPairing = true
+                } label: { Label("Sign In Again…", systemImage: "key") }
             }
             if let awake {
                 // The check mark is Beacon's word, so a tap alone never moves it.
@@ -137,6 +155,15 @@ struct ServersPage: View {
                 Button(role: .destructive, action: remove) { Label("Remove Computer", systemImage: "trash") }
             }
         }
+    }
+
+    private func remove(_ config: ServerConfig) {
+        prefs.servers.removeAll { $0.id == config.id }
+        model.rebuildServers()
+    }
+
+    static func keyStays(on name: String) -> String {
+        "The key of this \(DeviceWord.current) stays on \(name). To take it away, delete the line that ends in \(Brand.appName) from ~/.ssh/authorized_keys there."
     }
 
     static let keepAwakeTitle = "Keep Awake While Agents Work"

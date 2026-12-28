@@ -26,9 +26,12 @@ public struct ServerIdentity: Equatable, Sendable {
     public var sessions: [String]
     /// A push helper is connected to the server.
     public var hasHelper: Bool?
+    /// The server's process (`server.status.instance_id`): the same one reached another way says the same.
+    public var instance: String?
 
     public init(platform: Platform? = nil, platformName: String? = nil, account: String? = nil, owner: String? = nil,
-                viewer: String? = nil, sessionCount: Int? = nil, sessions: [String] = [], hasHelper: Bool? = nil) {
+                viewer: String? = nil, sessionCount: Int? = nil, sessions: [String] = [], hasHelper: Bool? = nil,
+                instance: String? = nil) {
         self.platform = platform
         self.platformName = platformName
         self.account = account
@@ -37,6 +40,7 @@ public struct ServerIdentity: Equatable, Sendable {
         self.sessionCount = sessionCount
         self.sessions = sessions
         self.hasHelper = hasHelper
+        self.instance = instance
     }
 
     /// The name the helper gives in its hello. A helper that dropped lingers as `lost` for a minute.
@@ -62,7 +66,8 @@ public struct ServerIdentity: Equatable, Sendable {
             hasHelper: clients?["clients"] is [Any]
                 ? clients?.arr("clients").contains {
                     $0.obj("info")?.str("name") == Self.helperName && $0.str("connection_state") != "lost"
-                } : nil)
+                } : nil,
+            instance: Self.text(status?.str("instance_id")))
     }
 
     /// `darwin_arm64` is a Mac, `linux_amd64` is Linux, `windows_amd64` is Windows.
@@ -116,17 +121,25 @@ public enum ServerPreview {
     /// that answers some calls and not others gives what it answered, and the rest stays unknown.
     /// One attempt: a failure is not retried.
     public static func fetch(address: String, client: ClientInfo, timeout: TimeInterval = 6) async -> ServerIdentity? {
-        let control = RexControl(address: address, client: client)
+        try? await read(RexControl(address: address, client: client), timeout: timeout)
+    }
+
+    /// The same over a connection made for it, which is over afterwards. Throws why the server
+    /// couldn't be reached.
+    public static func read(_ control: RexControl, timeout: TimeInterval) async throws -> ServerIdentity? {
+        var late = false
         // Ends the connection, which fails whatever is still waiting on it, on timeout or cancel.
         let deadline = Task { @MainActor in
             try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            late = true
             control.disconnect()
         }
         defer {
             deadline.cancel()
             control.invalidate()
         }
-        return await withTaskCancellationHandler {
+        return try await withTaskCancellationHandler {
             do {
                 try await control.connect()
                 async let status = reply(control, "server.status")
@@ -139,7 +152,7 @@ public enum ServerPreview {
                 return ServerIdentity(status: st?.value, version: ve?.value, whoami: wh?.value,
                                       sessions: se?.value, clients: cl?.value)
             } catch {
-                return nil
+                throw late ? URLError(.timedOut) : error
             }
         } onCancel: {
             Task { @MainActor in control.disconnect() }

@@ -471,7 +471,7 @@ struct KeychainCalls: Sendable {
 /// on, and a computer reached over SSH), it is in no backup that another phone can restore, and it
 /// never goes to iCloud Keychain. Every item the app writes goes through here, so each has the
 /// same protection.
-struct KeychainItem {
+struct KeychainItem: Sendable {
     let service: String
     let account: String
     var keychain = KeychainCalls.system
