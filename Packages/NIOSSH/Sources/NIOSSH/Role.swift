@@ -47,6 +47,16 @@ public enum SSHConnectionRole {
         }
     }
 
+    /// The receive window of a channel, in packets of `maximumPacketSize`.
+    internal var windowPacketMultiple: Int {
+        switch self {
+        case .client(let configuration):
+            return configuration.windowPacketMultiple
+        case .server:
+            return Constants.channelWindowSizePacketMultiple
+        }
+    }
+
     /// The maximum size of a channel data payload this peer advertises it is willing to receive,
     /// and against which inbound encrypted packets are bounded.
     ///

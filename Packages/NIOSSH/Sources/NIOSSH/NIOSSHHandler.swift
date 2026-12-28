@@ -97,7 +97,8 @@ public final class NIOSSHHandler {
             delegate: self,
             allocator: allocator,
             childChannelInitializer: inboundChildChannelInitializer,
-            maximumPacketSize: role.maximumPacketSize
+            maximumPacketSize: role.maximumPacketSize,
+            windowPacketMultiple: role.windowPacketMultiple
         )
     }
 }

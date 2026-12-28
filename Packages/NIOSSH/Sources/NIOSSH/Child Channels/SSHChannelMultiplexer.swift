@@ -37,11 +37,15 @@ final class SSHChannelMultiplexer {
     /// The maximum channel data payload size we advertise to peers when opening channels.
     private let maximumPacketSize: UInt32
 
+    /// The receive window we advertise, in packets.
+    private let windowPacketMultiple: Int
+
     init(
         delegate: SSHMultiplexerDelegate,
         allocator: ByteBufferAllocator,
         childChannelInitializer: SSHChildChannel.Initializer?,
-        maximumPacketSize: UInt32
+        maximumPacketSize: UInt32,
+        windowPacketMultiple: Int = Constants.channelWindowSizePacketMultiple
     ) {
         self.channels = [:]
         self.channels.reserveCapacity(8)
@@ -52,6 +56,7 @@ final class SSHChannelMultiplexer {
         self.childChannelInitializer = childChannelInitializer
         self.canCreateNewChannels = true
         self.maximumPacketSize = maximumPacketSize
+        self.windowPacketMultiple = windowPacketMultiple
     }
 
     // Time to clean up. We drop references to things that may be keeping us alive.
@@ -207,7 +212,7 @@ extension SSHChannelMultiplexer {
         }
 
         var (windowsize, overflow) = Int(self.maximumPacketSize).multipliedReportingOverflow(
-            by: Constants.channelWindowSizePacketMultiple
+            by: self.windowPacketMultiple
         )
         if overflow || windowsize > Int32.max {
             windowsize = Int(Int32.max)

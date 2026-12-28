@@ -51,6 +51,9 @@ public struct SSHClientConfiguration {
         }
     }
 
+    /// The receive window of a channel, in packets of `maximumPacketSize`.
+    public var windowPacketMultiple: Int = Constants.channelWindowSizePacketMultiple
+
     public init(
         userAuthDelegate: NIOSSHClientUserAuthenticationDelegate,
         serverAuthDelegate: NIOSSHClientServerAuthenticationDelegate,
