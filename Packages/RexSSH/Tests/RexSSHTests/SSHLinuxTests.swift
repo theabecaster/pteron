@@ -28,7 +28,7 @@ final class SSHLinuxTests: XCTestCase {
 
             let session = try await open(.password(password))
             for _ in 0..<2 {
-                let added = try await session.add(key)
+                let added = try await session.add(key, for: "App")
                 XCTAssertTrue(added, shell)
             }
             session.close()
@@ -54,7 +54,7 @@ final class SSHLinuxTests: XCTestCase {
             _ = try await link.run(SSHCommand([#"cat >"$HOME/.ssh/authorized_keys""#], input: { _ in entry })).get()
             link.close()
             let restricted = try await open(.password(password))
-            let there = try await restricted.add(key)
+            let there = try await restricted.add(key, for: "App")
             XCTAssertTrue(there, shell)
             restricted.close()
             do { _ = try await open(.key(key)); XCTFail("signed in past the entry") } catch is SSHSession.Refused {}

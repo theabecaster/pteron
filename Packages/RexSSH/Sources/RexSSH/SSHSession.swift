@@ -43,8 +43,9 @@ public final class SSHSession: Sendable {
 
     /// Adds the phone's key to the account. False: it can't be written there. True says that the
     /// line is in the file, and only a sign-in with the key says that the computer goes by it.
-    public func add(_ key: SSHKey) async throws -> Bool {
-        let said = try await run(KeyInstaller.add(key.publicLine))
+    /// `app`: the app's name, for the end of the line.
+    public func add(_ key: SSHKey, for app: String) async throws -> Bool {
+        let said = try await run(KeyInstaller(app: app).add(key.publicLine))
         return said == [KeyInstaller.Outcome.added.rawValue] || said == [KeyInstaller.Outcome.present.rawValue]
     }
 
@@ -69,7 +70,7 @@ public final class SSHSession: Sendable {
 
 extension SSHKey {
     /// One command that adds this key to an account, for the person to run on the computer.
-    public var command: String { KeyInstaller.command(publicLine) }
+    public func command(for app: String) -> String { KeyInstaller(app: app).command(publicLine) }
     /// What its line in `authorized_keys` ends with.
-    public var lineEnd: String { KeyInstaller.comment(publicLine) }
+    public func lineEnd(for app: String) -> String { KeyInstaller(app: app).comment(publicLine) }
 }

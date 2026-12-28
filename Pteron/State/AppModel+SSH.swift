@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import GlanceModel
 import RexKit
 import RexSSH
 
@@ -50,7 +51,7 @@ extension AppModel {
                 let mine = try key.readOrMake()
                 let link = try await session(place, .password(password))
                 defer { link.close() }
-                return try await link.add(mine)
+                return try await link.add(mine, for: Brand.appName)
             },
             identity: { [weak self] place in
                 guard let self else { return nil }
@@ -67,7 +68,7 @@ extension AppModel {
             },
             trust: { try memory.trust($0, host: $1.host, port: $1.port) },
             trusted: { memory.trustedKey(host: $0.host, port: $0.port) },
-            command: { try key.readOrMake().command })
+            command: { try key.readOrMake().command(for: Brand.appName) })
     }
 }
 
@@ -99,7 +100,7 @@ extension SSHModel.Steps {
                 return AppModel.simulatedIdentity
             },
             startRex: { _ in true }, trust: { _, _ in desk.trusted = true }, trusted: { _ in page == "changed" ? before : nil },
-            command: { SSHKey(try P256.Signing.PrivateKey(rawRepresentation: Data(repeating: 1, count: 32))).command })
+            command: { SSHKey(try P256.Signing.PrivateKey(rawRepresentation: Data(repeating: 1, count: 32))).command(for: Brand.appName) })
     }
 }
 

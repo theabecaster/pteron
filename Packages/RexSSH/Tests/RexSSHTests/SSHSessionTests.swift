@@ -61,7 +61,7 @@ final class SSHSessionTests: XCTestCase {
         let once = OneTimePassword(password)
         let session = try await open(.password(once))
         XCTAssertTrue(once.isSpent)
-        let added = try await session.add(key)
+        let added = try await session.add(key, for: "App")
         XCTAssertTrue(added)
         session.close()
         try await open(.key(key)).close()
@@ -140,7 +140,7 @@ final class SSHSessionTests: XCTestCase {
         try trust()
         server.home = home
         let session = try await open(.password(password))
-        _ = try await session.add(key)
+        _ = try await session.add(key, for: "App")
         session.close()
         try memory.found(place, socket: "/old/rex.sock")
         try tool(#"echo '{"endpoint":"unix:\#(TestSSHServer.path)"}'"#)
@@ -167,7 +167,7 @@ final class SSHSessionTests: XCTestCase {
         try trust()
         try Data().write(to: home.appending(path: ".ssh"))
         let session = try await open(.password(password))
-        let added = try await session.add(key)
+        let added = try await session.add(key, for: "App")
         XCTAssertFalse(added)
         session.close()
         XCTAssertEqual(try Data(contentsOf: home.appending(path: ".ssh")), Data())
@@ -178,7 +178,7 @@ final class SSHSessionTests: XCTestCase {
     func testACancelIsHeardBeforeAndDuringACommand() async throws {
         try trust()
         let key = key, server = server!
-        for ask in [{ _ = try await $0.add(key) }, { _ = try await $0.startRex() }] as [@Sendable (SSHSession) async throws -> Void] {
+        for ask in [{ _ = try await $0.add(key, for: "App") }, { _ = try await $0.startRex() }] as [@Sendable (SSHSession) async throws -> Void] {
             let session = try await open(.password(password))
             let commands = server.commands
             let before = Task {

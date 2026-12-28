@@ -13,7 +13,8 @@ final class SSHScriptTests: XCTestCase {
     private var home = URL(fileURLWithPath: "/")
     private var file: URL { home.appending(path: ".ssh/authorized_keys") }
     private let line = SSHKey(P256.Signing.PrivateKey()).publicLine
-    private var added: String { "\(line) \(KeyInstaller.comment(line))\n" }
+    private let installer = KeyInstaller(app: "App")
+    private var added: String { "\(line) \(installer.comment(line))\n" }
     private var b64: Substring { line.split(separator: " ")[1] }
     /// Lines that hold the key for sshd, and lines that only look so.
     private var holds: [String] {
@@ -83,11 +84,11 @@ final class SSHScriptTests: XCTestCase {
     func testTheFirstKeyMakesTheFolderAndTheFileForTheAccountAlone() throws {
         for shell in Self.shells {
             try? FileManager.default.removeItem(at: home.appending(path: ".ssh"))
-            XCTAssertEqual(try run(KeyInstaller.add(line), by: shell), ["added"], shell)
+            XCTAssertEqual(try run(installer.add(line), by: shell), ["added"], shell)
             XCTAssertEqual(content(), added, shell)
             XCTAssertEqual(try mode(file.deletingLastPathComponent()), 0o700, shell)
             XCTAssertEqual(try mode(file), 0o600, shell)
-            XCTAssertEqual(try run(KeyInstaller.add(line), by: shell), ["present"], shell)
+            XCTAssertEqual(try run(installer.add(line), by: shell), ["present"], shell)
             XCTAssertEqual(content(), added, "once: \(shell)")
         }
     }
@@ -97,7 +98,7 @@ final class SSHScriptTests: XCTestCase {
                     "from=\"*.example\",command=\"echo \\\"hi\\\"\" ssh-rsa BBBB x"] + looksSo {
             for shell in Self.shells {
                 try write(old, mode: 0o640)
-                XCTAssertEqual(try run(KeyInstaller.add(line), by: shell), ["added"], "\(shell) \(old)")
+                XCTAssertEqual(try run(installer.add(line), by: shell), ["added"], "\(shell) \(old)")
                 XCTAssertEqual(content(), old + (old.utf8.last == 10 ? "" : "\n") + added, "\(shell) \(old)")
                 XCTAssertEqual(try mode(file), 0o640, "what is there isn't the app's to change")
             }
@@ -108,7 +109,7 @@ final class SSHScriptTests: XCTestCase {
         for old in holds {
             for shell in Self.shells {
                 try write(old)
-                XCTAssertEqual(try run(KeyInstaller.add(line), by: shell), ["present"], shell)
+                XCTAssertEqual(try run(installer.add(line), by: shell), ["present"], shell)
                 XCTAssertEqual(content(), old, shell)
             }
         }
@@ -120,7 +121,7 @@ final class SSHScriptTests: XCTestCase {
         let shell = Self.shells[0]
         let old = "ssh-rsa B\n"
         try write(old)
-        let command = KeyInstaller.add(line), whole = command.input.utf8.count
+        let command = installer.add(line), whole = command.input.utf8.count
         for sent in Array(stride(from: 0, to: whole - 2, by: 7)) + [whole - 2] {
             XCTAssertEqual(try run(command, by: shell, sent: sent), [], "\(sent)")
             XCTAssertEqual(content(), old, "\(sent)")
@@ -139,28 +140,28 @@ final class SSHScriptTests: XCTestCase {
             try Data("ssh-rsa B\n".utf8).write(to: real)
             try fm.removeItem(at: file)
             try fm.createSymbolicLink(atPath: file.path, withDestinationPath: "../keys")
-            XCTAssertEqual(try run(KeyInstaller.add(line), by: shell), ["added"], shell)
+            XCTAssertEqual(try run(installer.add(line), by: shell), ["added"], shell)
             XCTAssertEqual(try fm.destinationOfSymbolicLink(atPath: file.path), "../keys")
             XCTAssertEqual(try String(contentsOf: real, encoding: .utf8), "ssh-rsa B\n" + added)
 
             // A link to nothing.
             try fm.removeItem(at: real)
-            XCTAssertEqual(try run(KeyInstaller.add(line), by: shell), ["refused"], shell)
+            XCTAssertEqual(try run(installer.add(line), by: shell), ["refused"], shell)
             XCTAssertFalse(fm.fileExists(atPath: real.path))
 
             // A folder in the file's place, and a file in the folder's.
             try fm.removeItem(at: file)
             try fm.createDirectory(at: file, withIntermediateDirectories: false)
-            XCTAssertEqual(try run(KeyInstaller.add(line), by: shell), ["refused"], shell)
+            XCTAssertEqual(try run(installer.add(line), by: shell), ["refused"], shell)
             try fm.removeItem(at: file.deletingLastPathComponent())
             try Data("x".utf8).write(to: file.deletingLastPathComponent())
-            XCTAssertEqual(try run(KeyInstaller.add(line), by: shell), ["refused"], shell)
+            XCTAssertEqual(try run(installer.add(line), by: shell), ["refused"], shell)
             XCTAssertEqual(try Data(contentsOf: file.deletingLastPathComponent()), Data("x".utf8))
             try fm.removeItem(at: file.deletingLastPathComponent())
 
             // Read only.
             try write("ssh-rsa B\n", mode: 0o400)
-            XCTAssertEqual(try run(KeyInstaller.add(line), by: shell), ["refused"], shell)
+            XCTAssertEqual(try run(installer.add(line), by: shell), ["refused"], shell)
             XCTAssertEqual(content(), "ssh-rsa B\n")
             XCTAssertEqual(try mode(file), 0o400)
         }
@@ -174,7 +175,7 @@ final class SSHScriptTests: XCTestCase {
                 try? FileManager.default.removeItem(at: home.appending(path: ".ssh"))
                 if let old { try write(old, mode: mode) }
                 for said in ["added", "already"] {
-                    XCTAssertTrue(try self.said(KeyInstaller.command(line), by: shell).contains(said), "\(shell) \(old ?? "") \(said)")
+                    XCTAssertTrue(try self.said(installer.command(line), by: shell).contains(said), "\(shell) \(old ?? "") \(said)")
                     XCTAssertEqual(content(), (old ?? "") + "\n" + added, shell)
                     XCTAssertEqual(try self.mode(file), 0o600)
                     XCTAssertEqual(try self.mode(file.deletingLastPathComponent()), 0o700)
@@ -189,7 +190,7 @@ final class SSHScriptTests: XCTestCase {
         for shell in Self.shells {
             for old in holds + looksSo {
                 try write(old, mode: 0o400)
-                XCTAssertTrue(try said(KeyInstaller.command(line), by: shell).contains("already"), "\(shell) \(old)")
+                XCTAssertTrue(try said(installer.command(line), by: shell).contains("already"), "\(shell) \(old)")
                 XCTAssertEqual(content(), old, shell)
                 XCTAssertEqual(try mode(file), 0o600)
             }
@@ -198,17 +199,17 @@ final class SSHScriptTests: XCTestCase {
 
     /// Nobody should run what they can't read.
     func testTheCommandForThePersonIsShortAndHasTheKeyOnce() {
-        let command = KeyInstaller.command(line)
+        let command = installer.command(line)
         XCTAssertEqual(command.components(separatedBy: b64).count, 2)
         XCTAssertLessThan(command.count - b64.count, 340)
     }
 
     func testTheLinesOfTwoDevicesEndDifferently() {
-        let other = SSHKey(P256.Signing.PrivateKey()), mine = KeyInstaller.comment(line)
-        XCTAssertNotNil(mine.wholeMatch(of: /Pteron-[0-9a-f]{8}/), mine)
-        XCTAssertEqual(KeyInstaller.comment(line), mine)
-        XCTAssertNotEqual(other.lineEnd, mine)
-        XCTAssertTrue(other.command.contains(other.lineEnd))
+        let other = SSHKey(P256.Signing.PrivateKey()), mine = installer.comment(line)
+        XCTAssertNotNil(mine.wholeMatch(of: /App-[0-9a-f]{8}/), mine)
+        XCTAssertEqual(installer.comment(line), mine)
+        XCTAssertNotEqual(other.lineEnd(for: "App"), mine)
+        XCTAssertTrue(other.command(for: "App").contains(other.lineEnd(for: "App")))
     }
 
     // MARK: Rex
@@ -282,6 +283,6 @@ final class SSHScriptTests: XCTestCase {
         XCTAssertNil(command.answer(in: "\(marker)\nsystem Darwin\n"))
         XCTAssertNil(command.answer(in: "system Darwin\n\(marker) end"))
         XCTAssertNotEqual(RexFinder.look().line, command.line, "a new marker each time")
-        XCTAssertFalse(KeyInstaller.add(line).line.contains(line.split(separator: " ")[1]), "the key is no part of a command")
+        XCTAssertFalse(installer.add(line).line.contains(line.split(separator: " ")[1]), "the key is no part of a command")
     }
 }

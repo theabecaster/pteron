@@ -4,12 +4,15 @@ import Foundation
 /// Adds the phone's public key to the account's `~/.ssh/authorized_keys`. The file is only ever
 /// appended to, with one write of one line: a connection that is cut leaves it as it was or with
 /// the whole line. The key goes to the script's input and never into a command.
-enum KeyInstaller {
+struct KeyInstaller {
+    /// The app's name, which the line ends with.
+    let app: String
+
     /// What the line of a key ends with, for the person who looks at the file: made from the public
     /// key, so the lines of two devices don't look alike.
-    static func comment(_ line: String) -> String {
+    func comment(_ line: String) -> String {
         let blob = line.split(separator: " ").dropFirst().first.flatMap { Data(base64Encoded: String($0)) } ?? Data()
-        return "Pteron-" + SHA256.hash(data: blob).prefix(4).map { String(format: "%02x", $0) }.joined()
+        return "\(app)-" + SHA256.hash(data: blob).prefix(4).map { String(format: "%02x", $0) }.joined()
     }
 
     /// A line of the file that holds the key, read as sshd reads it (for `grep -E`): blanks, options
@@ -29,7 +32,7 @@ enum KeyInstaller {
     }
 
     /// `line`: "algorithm base64", without a comment.
-    static func add(_ line: String) -> SSHCommand {
+    func add(_ line: String) -> SSHCommand {
         SSHCommand([
             // The whole line and the marker after it, or nothing was asked.
             "IFS= read -r k", "IFS= read -r r", "IFS= read -r e", #"if [ "$e" = "$m" ]; then :; else end; fi"#,
@@ -49,7 +52,7 @@ enum KeyInstaller {
             #"printf %s "$k" 2>/dev/null >>"$a" || no"#,
             #"if [ $n = 1 ] && command -v restorecon >/dev/null 2>&1; then restorecon -R "$d" >/dev/null 2>&1; fi"#,
             #"if has; then echo added; else no; fi"#,
-        ], input: { "\(line) \(comment(line))\n\(pattern(line))\n\($0)\n" })
+        ], input: { "\(line) \(comment(line))\n\(Self.pattern(line))\n\($0)\n" })
     }
 
     /// For the person to run on the computer, in any of its shells: one word in single quotes for
@@ -58,7 +61,7 @@ enum KeyInstaller {
     /// file that was read-only. It adds nothing where the key stands in the file in any way, even in
     /// a comment: a second line would undo what the first one restricts, and the person can look.
     /// The empty line before it ends a last line that has no end.
-    static func command(_ line: String) -> String {
+    func command(_ line: String) -> String {
         let parts = line.split(separator: " ")
         let script = ["cd", "mkdir -p .ssh", "chmod 700 .ssh", "cd .ssh", "touch authorized_keys", "chmod 600 authorized_keys",
                       #"if grep -qF "$1" authorized_keys; then echo "The key is there already."; "# +

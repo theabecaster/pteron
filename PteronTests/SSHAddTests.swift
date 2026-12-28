@@ -290,8 +290,8 @@ struct SSHAddTests {
         let there = SSHCards.keyNote(.refusedThere, name: "studio", user: "alex")
         #expect(there.contains("has the key") && there.contains("look at its entry in ~/.ssh/authorized_keys") && !there.contains("adds"))
         // The removal names this device's own line, and none when it has no key.
-        let stays = ServersPage.keyStays(on: "studio", lineEnd: "Pteron-0a1b2c3d")
-        #expect(stays.contains("~/.ssh/authorized_keys") && stays.contains("the line that ends in Pteron-0a1b2c3d "))
+        let stays = ServersPage.keyStays(on: "studio", lineEnd: "App-0a1b2c3d")
+        #expect(stays.contains("~/.ssh/authorized_keys") && stays.contains("the line that ends in App-0a1b2c3d "))
         #expect(!ServersPage.keyStays(on: "studio", lineEnd: nil).contains("line"))
     }
 

@@ -53,7 +53,7 @@ struct ServersPage: View {
                presenting: removing) { config in
             Button("Remove", role: .destructive) { remove(config) }
             Button("Cancel", role: .cancel) {}
-        } message: { Text(Self.keyStays(on: $0.name, lineEnd: try? model.ssh.key.read().lineEnd)) }
+        } message: { Text(Self.keyStays(on: $0.name, lineEnd: try? model.ssh.key.read().lineEnd(for: Brand.appName))) }
         // How each computer's Keep Awake stands is asked when the page opens or is back in front,
         // and when a computer or its Beacon is new.
         .onChange(of: looks, initial: true) { before, now in
