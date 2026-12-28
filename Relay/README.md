@@ -2136,14 +2136,17 @@ answer. With no Beacon, a slow one or any fault it prints nothing and ends with 
 it does without a hook.
 
 - Only that entry is written. The rest of the file keeps its bytes, and its rights stay. A file that
-  isn't plain JSON, or a link out of the home folder, is left alone, and the reply says so. No copy
+  isn't plain JSON, that would be over 4 MiB with the entry, or a link out of the home folder, is left alone, and the reply says so. No copy
   of the file is made.
 - `hooks.json` in the state folder notes the entry before the file is changed, so an edit that was cut
   short is finished at the next start. An entry the person took out stays out until a phone is allowed
-  again.
+  again, also after an uninstall and a new install.
 - It is taken out when no phone is allowed `hooks` any more, however that ends, and by `uninstall`. The
   removal script asks the running Beacon for it (`hooks_off`), since on Linux it runs nothing that is
   installed. What was made for the entry goes with it: the file is then what it was, byte for byte.
+- A removal that can't take it out, for example on Linux when Beacon doesn't run, ends with 15 and
+  names the settings file. It deletes the rest of the state folder and leaves `hooks.json`, by which the
+  next install takes the entry out. Once the entry is gone, the same removal goes through.
 - A hook is heard only from a process that the pane's agent started, for the session Rex or the
   agent's own note names, where one of them does.
 - A permission is answered with yes or no and nothing more: no rule, no mode, no changed input.

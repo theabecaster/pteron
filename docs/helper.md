@@ -425,6 +425,10 @@ Beacon again starts fresh. Lingering on Linux stays as it is. On a Mac an app fo
 only after it passes the code signature check; one that does not pass stays where it is. If
 something can't be stopped or deleted, or stays, the script names it and ends with code 15.
 
+Beacon's entry in the settings of Claude Code or Qwen Code goes first, while Beacon still runs. When it
+can't be taken out, the script ends with 15 too and names the settings file. The entry does nothing any more.
+Delete it there and remove Beacon again, or install Beacon again, which takes it out.
+
 On Windows the same is `install.ps1 -Uninstall`, which also downloads nothing:
 
 ```powershell

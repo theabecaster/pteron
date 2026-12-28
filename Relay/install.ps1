@@ -1065,6 +1065,22 @@ function Remove-Beacon($places) {
     Write-BeaconRecord done done $text
 }
 
+# The settings files that still have a hook of Beacon's, by its note of them (hooks.json): its
+# `uninstall` took out what it could.
+function Get-BeaconHooked([string]$State) {
+    $note = Join-Path $State 'hooks.json'
+    if (-not (Test-Path -LiteralPath $note -PathType Leaf)) { return }
+    try { $notes = [System.IO.File]::ReadAllText($note) | ConvertFrom-Json } catch { return }
+    foreach ($n in $notes) {
+        if ($n.state -ne 'there' -and $n.state -ne 'adding') { continue }
+        $path = ([string]$n.path) -replace '^\\\\\?\\', ''
+        if (-not (Test-Path -LiteralPath $path)) { continue }
+        $has = $true
+        try { $has = [System.IO.File]::ReadAllText($path).Contains('agent-event') } catch { }
+        if ($has) { $path }
+    }
+}
+
 function Remove-BeaconFiles($places, [string]$Lock) {
     Write-BeaconStep stop 20 "Stopping $($names.Beacon)..."
     Assert-BeaconUpdateLock $Lock
@@ -1079,7 +1095,14 @@ function Remove-BeaconFiles($places, [string]$Lock) {
         if (-not (Remove-BeaconItem $places.Programs)) { $stayed.Add($places.Programs) }
     }
     # The state folder: registered phones, Beacon's identity, its status and its log.
-    if (-not (Remove-BeaconItem $places.State)) { $stayed.Add($places.State) }
+    $hooked = @(Get-BeaconHooked $places.State)
+    if ($hooked.Count -gt 0) {
+        # The note stays: by it the next install takes the hook out.
+        foreach ($path in $hooked) { $stayed.Add("the agent-event hook in $path") }
+        foreach ($f in @(Get-ChildItem -LiteralPath $places.State -Force -ErrorAction SilentlyContinue)) {
+            if ($f.Name -ne 'hooks.json' -and -not (Remove-BeaconItem $f.FullName)) { $stayed.Add($f.FullName) }
+        }
+    } elseif (-not (Remove-BeaconItem $places.State)) { $stayed.Add($places.State) }
     # What earlier runs of this installer left in the temporary folder.
     Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Force -Filter 'pteron-beacon-setup-*' -ErrorAction SilentlyContinue | ForEach-Object { [void](Remove-BeaconItem $_.FullName) }
     if ($stayed.Count -gt 0) { Stop-BeaconSetup WRITE "$($names.Beacon) is stopped, but this could not be deleted: $($stayed -join ', ')." }

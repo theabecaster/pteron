@@ -2488,10 +2488,14 @@ remove_tests() {
   linux_home
   fake_helper 9.8.7 "$bin/rex-duo-helper"
   printf '[{"agent":"claude-code","state":"there"}]' > "$state/hooks.json"
+  mkdir -p "$H/.claude"
+  hook='{"hooks":{"PermissionRequest":[{"hooks":[{"command":"/x/rex-duo-helper agent-event claude-code"}]}]}}'
+  printf '%s' "$hook" > "$H/.claude/settings.json"
   (
     for _ in {1..100}; do
       if [[ -f "$state/hooks_off" ]]; then
         [[ -f "$unit" ]] && : > "$H.asked"
+        printf '{}' > "$H/.claude/settings.json"
         printf '[{"agent":"claude-code","state":"away"}]' > "$state/hooks.json"
         break
       fi
@@ -2509,11 +2513,19 @@ remove_tests() {
   linux_home
   fake_helper 9.8.7 "$bin/rex-duo-helper"
   printf '[{"agent":"claude-code","state":"there"}]' > "$state/hooks.json"
+  mkdir -p "$H/.claude"
+  printf '%s' "$hook" > "$H/.claude/settings.json"
   removal "$box/linux.sh"
-  ends 0 "remove: the agents' hooks, with no helper that runs"
-  says 'A hook that runs rex-duo-helper agent-event stays' "remove with hooks that stay"
-  linux_gone "remove with hooks that stay"
-  ok "remove: the running helper takes its hooks out of the agents' settings, and a sentence names what stays"
+  ends 15 "remove: the agents' hooks, with no helper that runs"
+  says 'could not be deleted: the rex-duo-helper agent-event hook in ~/.claude/settings.json.' "remove with hooks that stay"
+  [[ "$(ls -A "$state")" == hooks.json && ! -e "$bin/rex-duo-helper" && ! -e "$unit" ]] || fail "remove with hooks that stay: left $(ls -A "$state")"
+  [[ "$(cat "$H/.claude/settings.json")" == "$hook" ]] || fail "remove with hooks that stay: the settings were changed"
+  # The person took it out: the same removal again finds nothing that stays.
+  printf '{}' > "$H/.claude/settings.json"
+  removal "$box/linux.sh"
+  ends 0 "remove: again, once the hook is gone"
+  linux_gone "remove again, once the hook is gone"
+  ok "remove: the running helper takes its hooks out of the agents' settings, and the removal fails and names one that stays"
 
   # A state folder that is a link stays, with what it points to.
   linux_home
