@@ -49,35 +49,56 @@ import Testing
         s.phase = .online
         s.synced = true
         s.agentsWereRead()
+        for pane in ["a", "b", "c"] { s.knownMeta[pane] = .statuses }
+        func holds(_ q: CloseQuestion) -> Bool { s.closeRefusal(q) == nil }
 
         let session = s.closeQuestion("s", .session, says: .session(name: "work"))
         let tab = s.closeQuestion("s", .tab("one"), says: .tab(CloseTabAsk(panes: 2, agent: false)))
         let others = s.closeQuestion("s", .tabs(["two"], keeping: "one"), says: .several(1, agent: false))
         let panes = s.closeQuestion("s", .panes(["b"], keeping: "a", tab: "one"), says: .several(1, agent: false))
         let all = [session, tab, others, panes]
-        #expect(all.allSatisfy(s.mayClose))
+        #expect(all.allSatisfy(holds))
 
         // Other titles, another order.
         show([("two", "logs", ["c"]), ("one", "build", ["a", "b"])])
-        #expect(all.allSatisfy(s.mayClose))
+        #expect(all.allSatisfy(holds))
 
         // An agent starts in the first tab, in the pane that closes. Close Session speaks of none.
         var agent = BlockMeta()
         agent.statuses = ["claude": ProgramStatus(["id": "claude", "app": "claude", "state": "working"])]
-        s.meta["b"] = agent
-        #expect(s.mayClose(session) && s.mayClose(others))
-        #expect(!s.mayClose(tab) && !s.mayClose(panes))
+        // Its event counts before the screen shows it.
+        s.pendingMeta["b"] = agent
+        #expect(holds(session) && holds(others))
+        #expect(!holds(tab) && !holds(panes))
         // Its state is not in the words.
         let pane = s.closeQuestion("s", .pane("b"), says: .several(1, agent: true))
         agent.statuses = ["claude": ProgramStatus(["id": "claude", "app": "claude", "state": "blocked"])]
         s.meta["b"] = agent
-        #expect(s.mayClose(pane))
+        #expect(holds(pane))
+
+        // A pane whose statuses couldn't be read may hold an agent, where the words say none.
+        s.knownMeta["c"] = nil
+        #expect(s.closeRefusal(others) == .unread)
+        #expect(holds(session) && holds(pane))
+        s.knownMeta["c"] = .statuses
+
+        // The tab that stays left the session and is only kept on screen.
+        s.leaving["one"] = LeavingTab(window: try #require(s.views["s"]?.window("one")), session: "s", index: 0)
+        #expect(s.closeRefusal(others) == .changed)
+        s.leaving = [:]
+        #expect(holds(others))
 
         // The first tab closes: it was to stay, or to close.
         show([("two", "logs", ["c"])])
-        #expect(s.mayClose(session))
-        #expect(!s.mayClose(tab) && !s.mayClose(others) && !s.mayClose(panes) && !s.mayClose(pane))
+        #expect(holds(session))
+        #expect(!holds(tab) && !holds(others) && !holds(panes) && !holds(pane))
+
+        // The layout changed and isn't read yet, or the session couldn't be read at all.
+        s.refreshView("s")
+        #expect(s.closeRefusal(session) == .unread)
+        s.views["s"] = nil
+        #expect(s.closeRefusal(session) == .unread)
         s.sessions = []
-        #expect(!s.mayClose(session))
+        #expect(s.closeRefusal(session) == .changed)
     }
 }

@@ -308,7 +308,8 @@ final class ServerEventsTests: XCTestCase {
         // The next close retires the notice before it leaves, and several closes offer nothing.
         await s.closeBlocks("session:1", ["block:1a", "block:1b"])
         XCTAssertNil(offered())
-        await s.closeWindows("session:1", ["window:1", "window:9"])
+        let tabs = ["window:1", "window:9"]
+        await s.closeWindows("session:1", tabs, asked: s.closeQuestion("session:1", .tabs(tabs, keeping: "window:1")))
         XCTAssertNil(offered())
         XCTAssertEqual(one.fake.count("session.close_window"), 3)
         // One other tab or pane is a single close.

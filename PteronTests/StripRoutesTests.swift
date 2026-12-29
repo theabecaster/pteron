@@ -193,7 +193,7 @@ import Testing
 
     /// Close Tab's question holds the tab that was tapped, by its id: the tabs reordered by
     /// the computer and another tab on screen meanwhile, the answer closes that tab and no other.
-    @Test func closeTabAnswersForTheTabThatWasTapped() throws {
+    @Test func closeTabAnswersForTheTabThatWasTapped() async throws {
         let r = try rig()
         r.routes.run(.close, tab: "web", session: "work", server: r.server)
         #expect(r.dialogs.closingTab?.windowID == "web" && r.dialogs.closingTab?.sessionID == "work")
@@ -209,15 +209,15 @@ import Testing
         r.model.front.selection = Selection(serverID: r.server.id, sessionID: "work", windowID: "logs")
         #expect(r.server.orderedWindowIDs("work") == ["logs", "api", "web"])
 
-        let closed = try #require(r.routes.confirmCloseTab())
+        let closed = try #require(await r.routes.confirmCloseTab().value)
         #expect(closed.windowID == "web" && closed.sessionID == "work" && closed.server === r.server)
         #expect(r.dialogs.closingTab == nil)
         // Answered once.
-        #expect(r.routes.confirmCloseTab() == nil)
+        #expect(await r.routes.confirmCloseTab().value == nil)
     }
 
     /// A pane that came to the tab after Close Tab asked: the answer closes nothing.
-    @Test func closeTabClosesNothingItDidNotName() throws {
+    @Test func closeTabClosesNothingItDidNotName() async throws {
         let r = try rig()
         r.routes.run(.close, tab: "web", session: "work", server: r.server)
         let pane: (String) -> JSONObject = { ["block_id": $0, "creator_name": "com.superlogical.terminal"] }
@@ -225,7 +225,7 @@ import Testing
                                               "windows": [["window_id": "web", "label": "web", "layers": [
                                                   ["kind": "tiled", "blocks": [pane("b-web"), pane("b-new")]] as JSONObject,
                                               ]] as JSONObject]])
-        #expect(r.routes.confirmCloseTab() == nil)
+        #expect(await r.routes.confirmCloseTab().value == nil)
         #expect(r.dialogs.closingTab == nil, "the question is answered")
     }
 

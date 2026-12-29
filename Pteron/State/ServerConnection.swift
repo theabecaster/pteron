@@ -391,7 +391,7 @@ final class ServerConnection: Identifiable {
     #endif
     @ObservationIgnored private var refreshScheduled: Set<String> = []
     /// `refreshView`s scheduled or under way.
-    @ObservationIgnored private var viewReads = 0
+    @ObservationIgnored private(set) var viewReads = 0
     /// Sessions whose layout changed on the server and hasn't been read since, each with the number
     /// of its last change: a pane there may have closed or moved (`layoutKnown`).
     @ObservationIgnored private var layoutChanges: [String: Int] = [:]
@@ -1768,15 +1768,22 @@ final class ServerConnection: Identifiable {
         return true
     }
 
-    /// Close Other Tabs. Several closes are several undos, so only a single one offers it.
-    func closeWindows(_ sid: String, _ ids: [String]) async {
+    /// Close Other Tabs, once the answer to its question `q` may close them. Several closes are
+    /// several undos, so only a single one offers it. Each close waits for the one before, so the
+    /// tabs that are left are checked again before it: the first that isn't as it was ends it.
+    func closeWindows(_ sid: String, _ ids: [String], asked q: CloseQuestion) async {
         if ids.count == 1 {
             await closeWindow(sid, ids[0])
             return
         }
-        for wid in ids {
+        guard case .tabs(_, let kept) = q.target else { return }
+        for (i, wid) in ids.enumerated() {
+            let rest = closeQuestion(sid, .tabs(Array(ids[(i + 1)...]), keeping: kept))
             _ = beginClose(sid, [])
             _ = await sendClose(sid, wid)
+            if i + 1 < ids.count {
+                guard await mayClose(rest, begun: true) else { return }
+            }
         }
     }
 
@@ -1974,7 +1981,13 @@ final class ServerConnection: Identifiable {
 
     /// An agent runs in one of the tab's panes, also one of a kind the app has no name for.
     func windowHasAgent(_ w: WindowInfo) -> Bool {
-        w.allBlocks.contains { meta[$0.id]?.hasAgent == true }
+        w.allBlocks.contains { holdsAgent($0.id) }
+    }
+
+    /// An agent runs in the pane, also one that isn't on screen yet (`pendingMeta`). One that left
+    /// counts until the screen shows that, so a status that flickers changes nothing.
+    func holdsAgent(_ bid: String) -> Bool {
+        pendingMeta[bid]?.hasAgent == true || meta[bid]?.hasAgent == true
     }
 }
 

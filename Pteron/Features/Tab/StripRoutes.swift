@@ -93,7 +93,7 @@ struct StripRoutes {
         case .closeOthers:
             let others = ids.filter { $0 != tab }
             guard !others.isEmpty else { return }
-            let agent = others.contains { id in server.views[session]?.window(id).map { server.windowHasAgent($0) } ?? false }
+            let agent = server.views[session]?.windows.contains { $0.id != tab && server.windowHasAgent($0) } ?? false
             dialogs.closeOthers(target, tabs: others, agent: agent)
         case .moveLeft, .moveRight:
             guard server.capabilities.paneSupport.has(.moveTab),
@@ -111,15 +111,17 @@ struct StripRoutes {
     }
 
     /// Close Tab, answered: closes the tab the question was asked about, by its id, and clears
-    /// the question. Returns that tab; nil with no question up, or when the question is no longer
-    /// true and nothing closes.
+    /// the question at once. Gives that tab; nil with no question up, or when the question is no
+    /// longer true and nothing closes.
     @discardableResult
-    func confirmCloseTab() -> SidebarActions.Target? {
-        guard let t = dialogs.closingTab else { return nil }
+    func confirmCloseTab() -> Task<SidebarActions.Target?, Never> {
+        let asked = dialogs.closingTab
         dialogs.closingTab = nil
-        guard t.mayClose else { return nil }
-        close(t)
-        return t
+        return Task {
+            guard let t = asked, await t.mayClose() else { return nil }
+            close(t)
+            return t
+        }
     }
 
     /// Closes the tab. When it is the tab on screen, the next one shows as soon as the server

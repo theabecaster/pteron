@@ -310,14 +310,16 @@ struct WindowScreen: View {
     /// The question's answer: closes what it was asked about, also when another tab is on screen
     /// by now, and nothing once the question is no longer true.
     private func answer(_ c: Confirm) {
-        guard c.server.mayClose(c.question) else { return }
         let server = c.server, sid = c.question.session
-        switch c.question.target {
-        case .pane(let b): Task { await server.closeBlock(sid, b) }
-        case .tab(let id): closeTab(server, sid, id)
-        case .panes(let ids, _, let tab): closeOthers(ids, server, sid, tab)
-        // Asked elsewhere (`SidebarActions`).
-        case .session, .tabs: break
+        Task {
+            guard await server.mayClose(c.question) else { return }
+            switch c.question.target {
+            case .pane(let b): await server.closeBlock(sid, b)
+            case .tab(let id): closeTab(server, sid, id)
+            case .panes(let ids, _, let tab): closeOthers(ids, server, sid, tab)
+            // Asked elsewhere (`SidebarActions`).
+            case .session, .tabs: break
+            }
         }
     }
 
@@ -531,7 +533,7 @@ struct WindowScreen: View {
 
     /// Closing stops whatever runs there; ask first when that's an agent.
     private func requestClose(_ b: String) {
-        if server.meta[b]?.hasAgent == true { ask(.pane(b), .several(1, agent: true)); return }
+        if server.holdsAgent(b) { ask(.pane(b), .several(1, agent: true)); return }
         Task { await server.closeBlock(sessionID, b) }
     }
 
@@ -766,7 +768,7 @@ struct WindowScreen: View {
         let ids = PaneScope.arrangeable(window: t.window).filter { $0 != t.block }
         guard !ids.isEmpty else { Haptic.bump(); return }
         ask(.panes(ids, keeping: t.block, tab: t.window.id),
-            .several(ids.count, agent: ids.contains { server.meta[$0]?.hasAgent == true }))
+            .several(ids.count, agent: ids.contains(where: server.holdsAgent)))
     }
 
     private func closeOthers(_ ids: [String], _ server: ServerConnection, _ sid: String, _ tab: String) {
@@ -1691,6 +1693,7 @@ struct TabOverview: View {
             }
         }
         .foregroundStyle(theme.fg)
+        .noticeHost(theme: theme)
     }
 
     /// Across a vertical crease, an even number of columns, so the crease falls between two cards.
@@ -1802,7 +1805,7 @@ struct TabCard: View {
         .confirmationDialog(CloseTabAsk.title, isPresented: Binding(get: { ask != nil }, set: { if !$0 { ask = nil } }),
                             titleVisibility: .visible, presenting: ask) { _ in
             Button("Close Tab", role: .destructive) {
-                if let question, server.mayClose(question) { close() }
+                if let question { Task { if await server.mayClose(question) { close() } } }
             }
             Button("Cancel", role: .cancel) {}
         } message: { ask in

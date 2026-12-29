@@ -372,7 +372,10 @@ final class SidebarActions {
         var asked: CloseQuestion?
 
         /// Whether the question's answer may still close it; if not, a notice says why.
-        @MainActor var mayClose: Bool { asked.map(server.mayClose) ?? false }
+        @MainActor func mayClose() async -> Bool {
+            guard let asked else { return false }
+            return await server.mayClose(asked)
+        }
     }
 
     @ObservationIgnored var onSelect: (Selection) -> Void = { _ in }
@@ -462,7 +465,9 @@ struct SidebarDialogs: ViewModifier {
     var shows: Set<Question> = Set(Question.allCases)
     /// What Close Tab runs: closes `actions.closingTab` and clears it.
     var closeTab: @MainActor (SidebarActions) -> Void = { actions in
-        if let c = actions.closingTab, let w = c.windowID, c.mayClose { Task { await c.server.closeWindow(c.sessionID, w) } }
+        if let c = actions.closingTab, let w = c.windowID {
+            Task { if await c.mayClose() { await c.server.closeWindow(c.sessionID, w) } }
+        }
         actions.closingTab = nil
     }
 
@@ -487,7 +492,7 @@ struct SidebarDialogs: ViewModifier {
                                 isPresented: Binding(get: { shows.contains(.closeSession) && actions.closing != nil }, set: { if !$0 { actions.closing = nil } }),
                                 titleVisibility: .visible) {
                 Button("Close Session", role: .destructive) {
-                    if let c = actions.closing, c.mayClose { Task { await c.server.destroySession(c.sessionID) } }
+                    if let c = actions.closing { Task { if await c.mayClose() { await c.server.destroySession(c.sessionID) } } }
                     actions.closing = nil
                 }
                 Button("Cancel", role: .cancel) { actions.closing = nil }
@@ -506,8 +511,10 @@ struct SidebarDialogs: ViewModifier {
                                 isPresented: Binding(get: { shows.contains(.closeOthers) && actions.closingOthers != nil }, set: { if !$0 { actions.closingOthers = nil } }),
                                 titleVisibility: .visible, presenting: actions.closingOthers) { c in
                 Button(c.tabs.count == 1 ? "Close Other Tab" : "Close Other Tabs", role: .destructive) {
-                    let server = c.target.server, sid = c.target.sessionID
-                    if c.target.mayClose { Task { await server.closeWindows(sid, c.tabs) } }
+                    let t = c.target
+                    if let asked = t.asked {
+                        Task { if await t.mayClose() { await t.server.closeWindows(t.sessionID, c.tabs, asked: asked) } }
+                    }
                     actions.closingOthers = nil
                 }
                 Button("Cancel", role: .cancel) { actions.closingOthers = nil }

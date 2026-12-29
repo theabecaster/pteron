@@ -38,13 +38,16 @@ struct CloseQuestion: Equatable {
         var words: Words
         /// Every pane that would close.
         var panes: Set<String>
+        /// No agent is known in them, and one of them couldn't be asked.
+        var agentsUnread = false
     }
 
     /// Why an answer closes nothing.
     enum Refusal: Equatable {
         /// It was asked on an earlier connection.
         case dropped
-        /// The computer hasn't been read on this connection yet, or there is no connection.
+        /// What the computer holds now isn't known: it hasn't been read on this connection, or
+        /// not since it changed, or there is no connection.
         case unread
         /// What it asked about is gone, or its words are no longer true.
         case changed
@@ -59,10 +62,11 @@ struct CloseQuestion: Equatable {
     /// Nil: the answer may close what was asked about.
     /// - Parameters:
     ///   - now: the same facts as they are now, nil when the target is gone.
-    ///   - read: the tabs and agents have been read on the present connection.
+    ///   - read: the tabs and agents have been read on the present connection, and the session's
+    ///     layout since its last change.
     func refusal(now: Facts?, serial: Int, read: Bool) -> Refusal? {
         guard serial == self.serial else { return .dropped }
-        guard read else { return .unread }
+        guard read, now?.agentsUnread != true else { return .unread }
         // A pane that closed meanwhile matters only where the words count it.
         guard let now, now.words == facts.words, now.panes.isSubset(of: facts.panes) else { return .changed }
         return nil
@@ -70,21 +74,34 @@ struct CloseQuestion: Equatable {
 }
 
 extension ServerConnection {
-    /// The question about `target`, as it is put up now with `words`.
-    func closeQuestion(_ sid: String, _ target: CloseQuestion.Target, says words: CloseQuestion.Words) -> CloseQuestion {
-        CloseQuestion(session: sid, target: target, serial: connectionSerial,
-                      facts: .init(words: words, panes: closeFacts(sid, target)?.panes ?? []))
+    /// How long an answer waits for a read that is under way, such as the layout after an event.
+    private static let closeWait: Duration = .seconds(3)
+
+    /// The question about `target`, as it is put up now with `words`, by default those true now.
+    func closeQuestion(_ sid: String, _ target: CloseQuestion.Target, says words: CloseQuestion.Words? = nil) -> CloseQuestion {
+        let now = closeFacts(sid, target)
+        return CloseQuestion(session: sid, target: target, serial: connectionSerial,
+                             facts: .init(words: words ?? now?.words ?? .several(0, agent: false), panes: now?.panes ?? []))
     }
 
-    /// Whether the answer to `q` may close what it asked about. When it may not, a notice says why.
-    func mayClose(_ q: CloseQuestion) -> Bool {
-        guard let refusal = q.refusal(now: closeFacts(q.session, q.target), serial: connectionSerial, read: agentStatesKnown) else {
-            return true
+    /// Whether the answer to `q` may close what it asked about. What isn't known while the
+    /// computer is connected is waited for, a moment at most. When it may not, a notice says why.
+    /// - Parameter begun: some of what was asked about has closed already.
+    func mayClose(_ q: CloseQuestion, begun: Bool = false) async -> Bool {
+        var refusal = closeRefusal(q)
+        if refusal == .unread, control.state == .connected {
+            readForClose(q)
+            let end = ContinuousClock.now + Self.closeWait
+            while refusal == .unread, control.state == .connected, ContinuousClock.now < end {
+                try? await Task.sleep(for: .milliseconds(20))
+                refusal = closeRefusal(q)
+            }
         }
-        let what = "close the \(q.target.noun)", name = config.name
+        guard let refusal else { return true }
+        let what = begun ? "close all the \(q.target.noun)" : "close the \(q.target.noun)", name = config.name
         let connected = control.state == .connected
         let text = switch refusal {
-        case .changed: Messages.closeChanged(q.target.noun)
+        case .changed: Messages.closeChanged(q.target.noun, begun: begun)
         case _ where !connected: Messages.couldNot(what, RexError.unsent("not connected"), computer: name)
         case .dropped: Messages.couldNot(what, RexError.local("connection lost"), computer: name)
         case .unread: Messages.closeUnread(what, computer: name)
@@ -93,31 +110,65 @@ extension ServerConnection {
         return false
     }
 
+    /// Why the answer to `q` may close nothing at this moment.
+    func closeRefusal(_ q: CloseQuestion) -> CloseQuestion.Refusal? {
+        let sid = q.session
+        // A session that isn't listed is gone: there is nothing of it to read.
+        let read = views[sid] != nil && layoutKnown(sid) || !sessions.contains { $0.id == sid }
+        return q.refusal(now: closeFacts(sid, q.target), serial: connectionSerial, read: agentStatesKnown && read)
+    }
+
+    /// Asks again for what the answer to `q` needs and nothing is reading, as after a read that failed.
+    private func readForClose(_ q: CloseQuestion) {
+        guard agentsCurrent else {
+            if !syncing, !waking { scheduleResync(after: 0) }
+            return
+        }
+        if views[q.session] == nil || !layoutKnown(q.session), viewReads == 0 { refreshView(q.session) }
+        for b in views[q.session]?.windows.flatMap(\.allBlocks) ?? [] where q.facts.panes.contains(b.id) && statusesUnread(b) {
+            rereadStatuses(q.session, b.id, isNew: true)
+        }
+    }
+
+    /// Whether an agent runs in the pane isn't known: its status records weren't read. A plain
+    /// shell's were, and there are none; another creator's pane runs no program.
+    private func statusesUnread(_ b: BlockInfo) -> Bool {
+        b.isShell && knownMeta[b.id]?.contains(.statuses) != true
+    }
+
+    /// The tab is in its session, not on its way to another or kept on screen after it left
+    /// (`TabTransfer`, `LeavingTab`, `TabArrival`).
+    private func stays(_ wid: String, in sid: String) -> Bool {
+        leaving[wid] == nil && transfers[wid] == nil && (arrivals[wid].map { $0.to == sid } ?? true)
+    }
+
     /// What a question about `target` would say now. Nil when it, or the one that stays, is gone.
     private func closeFacts(_ sid: String, _ target: CloseQuestion.Target) -> CloseQuestion.Facts? {
-        guard let entry = sessions.first(where: { $0.id == sid }) else { return nil }
-        let view = views[sid]
-        func several(_ count: Int, _ blocks: [BlockInfo]) -> CloseQuestion.Facts {
-            let ids = Set(blocks.map(\.id))
-            return .init(words: .several(count, agent: ids.contains { meta[$0]?.hasAgent == true }), panes: ids)
+        guard let entry = sessions.first(where: { $0.id == sid }), let view = views[sid] else { return nil }
+        func facts(_ blocks: [BlockInfo], _ words: (_ agent: Bool) -> CloseQuestion.Words) -> CloseQuestion.Facts {
+            let agent = blocks.contains { holdsAgent($0.id) }
+            return .init(words: words(agent), panes: Set(blocks.map(\.id)), agentsUnread: !agent && blocks.contains(where: statusesUnread))
         }
+        func tab(_ id: String) -> WindowInfo? { stays(id, in: sid) ? view.window(id) : nil }
         switch target {
         case .session:
-            return .init(words: .session(name: entry.label), panes: Set((view?.windows ?? []).flatMap(\.allBlocks).map(\.id)))
+            return .init(words: .session(name: entry.label), panes: Set(view.windows.flatMap(\.allBlocks).map(\.id)))
         case .tab(let id):
-            guard let w = view?.window(id) else { return nil }
-            return .init(words: .tab(CloseTabAsk(panes: w.allBlocks.count, agent: windowHasAgent(w))), panes: Set(w.allBlocks.map(\.id)))
+            guard let blocks = tab(id)?.allBlocks else { return nil }
+            return facts(blocks) { .tab(CloseTabAsk(panes: blocks.count, agent: $0)) }
         case .tabs(let ids, let kept):
-            guard let view, view.window(kept) != nil else { return nil }
-            let tabs = ids.compactMap { view.window($0) }
-            return several(tabs.count, tabs.flatMap(\.allBlocks))
+            guard tab(kept) != nil else { return nil }
+            let asked = Set(ids)
+            let tabs = view.windows.filter { asked.contains($0.id) && stays($0.id, in: sid) }
+            return facts(tabs.flatMap(\.allBlocks)) { .several(tabs.count, agent: $0) }
         case .pane(let id):
-            guard let b = view?.windows.lazy.compactMap({ $0.block(id) }).first else { return nil }
-            return several(1, [b])
-        case .panes(let ids, let kept, let tab):
-            guard let w = view?.window(tab), w.block(kept) != nil else { return nil }
-            let panes = ids.compactMap { w.block($0) }
-            return several(panes.count, panes)
+            guard let b = view.windows.lazy.compactMap({ $0.block(id) }).first else { return nil }
+            return facts([b]) { .several(1, agent: $0) }
+        case .panes(let ids, let kept, let wid):
+            guard let blocks = tab(wid)?.allBlocks, blocks.contains(where: { $0.id == kept }) else { return nil }
+            let asked = Set(ids)
+            let panes = blocks.filter { asked.contains($0.id) }
+            return facts(panes) { .several(panes.count, agent: $0) }
         }
     }
 }

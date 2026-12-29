@@ -226,18 +226,23 @@ doesn't. It moves the screen instead, by one rule (`CloseNext`, `State/CloseNext
 Close Session, Close Tab, Close Other Tabs, Close Pane and Close Other Panes ask with a
 `CloseQuestion` wherever they are asked: the sidebar, the strip and its popover, the palette and the
 keys, the pane menu, a card of All Tabs. It holds the ids it was asked about, the connection
-(`connectionSerial`) and what its words said, and its answer is checked once, at the tap
-(`ServerConnection.mayClose`). The question stays up until it is answered: one that went by itself
+(`connectionSerial`) and what its words said, and its answer is checked at the tap
+(`ServerConnection.mayClose`). Close Other Tabs closes one tab after another, so the tabs that are
+left are checked again before each, and the first that isn't as it was ends it. The question stays up until it is answered: one that went by itself
 could leave a tap to land on the terminal under it. The answer closes nothing, and a notice says
 why, when:
 
 - **The connection dropped since**, also when it is back: "Couldn't close the session. The
   connection to Desk dropped."
-- **The computer hasn't been read on this connection** (`agentStatesKnown`), so what it holds now
-  isn't known: "Desk is still reconnecting. Try again in a moment."
+- **What the computer holds now isn't known**: it hasn't been read on this connection
+  (`agentStatesKnown`), the session's layout changed and hasn't been read since (`layoutKnown`), or
+  the words speak of agents and a pane's statuses couldn't be read: "Desk is still reconnecting. Try
+  again in a moment." While connected the answer first waits for that read, 3 s at most, and asks for
+  it again when it had failed: after an event the layout is known again in about 0.1 s, and the close
+  goes on by itself.
 - **What it said is no longer true**: the session has another name, the number of panes or tabs it
   gave is another, an agent started or ended where it speaks of agents, or what it asked about, or
-  the tab or pane that was to stay, is gone. Also when a pane would close that wasn't there: "The
+  the tab or pane that was to stay, is gone or on its way to another session. Also when a pane would close that wasn't there: "The
   session changed. Nothing was closed."
 
 Anything else that changes, such as a tab's title, a tab's place or an agent's state, leaves the
