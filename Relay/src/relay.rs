@@ -27,7 +27,7 @@ use crate::load::{self, Meter};
 use crate::notice;
 use crate::policy::{BlockRef, Decision, PushCategory, PushIntent, PushPolicy, RateLimiter, RelayEvent, StatusReport};
 use crate::presence::{hold_tags, shows_desk, LeaseAnswer, Leases, PresenceKey};
-use crate::push::{Ask, BlockContext, PushMessage, Wait, CHOOSES, FINISH_REPLIES, ROOTS};
+use crate::push::{Ask, BlockContext, PushMessage, Wait, CHOOSES, FINISH_REPLIES, ROOTS, SHOWS_WHOLE};
 use crate::rex::{self, Conn, Identity};
 use crate::seen::Seen;
 use crate::share::{self, Refusal, Shares};
@@ -2789,7 +2789,7 @@ impl Relay {
     }
 
     /// The last step of every push, a test's too. Whether the phone wants names and words in it,
-    /// whether it may still answer the request it is about, and whether that is alone in its pane, is read here for each single request, from
+    /// whether it may still answer the request it is about, and with buttons, is read here for each single request, from
     /// its registration as it is then. Without one that has this secret nothing is sent.
     /// Here too the server gets the name this phone has for it: everything before goes by Beacon's own. It
     /// is found by where the push came from, since a server's name can become another one's.
@@ -2804,8 +2804,8 @@ impl Relay {
             } else {
                 m.ask.as_ref().is_some_and(|ask| self.may_be_asked(now, choices.is_hooks(&ask.id)) && choices.choice(&ask.id).is_some())
             };
-            let alone = m.ask.as_ref().is_some_and(|ask| choices.is_alone(&ask.id));
-            Some(Gets { private: store.is_private(&now.device_id, &now.owner), answers, alone, known_as: at.as_ref().and_then(|at| now.known_as.get(at)).cloned() })
+            let buttons = now.push_version >= SHOWS_WHOLE && m.ask.as_ref().is_some_and(|ask| choices.is_alone(&ask.id));
+            Some(Gets { private: store.is_private(&now.device_id, &now.owner), answers, buttons, known_as: at.as_ref().and_then(|at| now.known_as.get(at)).cloned() })
         };
         self.sender.send(m, d, &last).await
     }

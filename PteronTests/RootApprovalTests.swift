@@ -59,7 +59,7 @@ import UIKit
                 #expect(!other.actions.contains { PushAction.role($0.identifier) != nil }, "\(other.identifier)")
             }
         }
-        #expect(PushRegistration.version == 5)
+        #expect(PushRegistration.version == 6)
         // Whatever else came with it is left where it is.
         #expect(route(true, ["command": "apt-get update", "ask": "00112233445566ff", "seconds": 90]) == route(true))
         #expect(route(true, category: "AGENT_CHOICE") == nil && route(true, ["server": ""]) == nil && route(true, ["server": 7]) == nil)

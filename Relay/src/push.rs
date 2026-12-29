@@ -121,8 +121,12 @@ fn head(text: &str, most: usize) -> String {
 /// The category of any other request that is answered in the app.
 pub const PICK: &str = "AGENT_PICK";
 
-/// The `push_version` from which an app takes `CHOICE` and `PICK`.
+/// The `push_version` from which an app takes a request's id, and `PICK`.
 pub const CHOOSES: u64 = 4;
+
+/// The `push_version` from which an app takes `CHOICE`. One from before it offers Allow Once also on phones that
+/// don't show all of `ROOMS`.
+pub const SHOWS_WHOLE: u64 = 6;
 
 /// The category of a push that says that a computer asks to run a command as root. The gateway
 /// writes its words, so none can come from here.

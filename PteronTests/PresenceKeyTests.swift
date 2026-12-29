@@ -297,6 +297,6 @@ struct PresenceKeyTests {
         }
         #expect(args(key)["presence_key"] as? String == Self.dummy)
         #expect(args(nil)["presence_key"] == nil && args(nil).count == 6)
-        #expect(args(nil)["push_version"] as? Int == 5)
+        #expect(args(nil)["push_version"] as? Int == 6)
     }
 }

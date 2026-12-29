@@ -410,10 +410,10 @@ impl Relay {
     }
 
     /// The phones that can get a notification which alone can answer a request: its text is the
-    /// request, so none that wants no words.
+    /// request, so none that wants no words, and none whose app gets no buttons.
     fn tellable(&self) -> Vec<Device> {
         let store = self.store();
-        store.devices.iter().filter(|d| self.may_be_asked(d, true) && !store.is_private(&d.device_id, &d.owner)).cloned().collect()
+        store.devices.iter().filter(|d| self.may_be_asked(d, true) && d.push_version >= SHOWS_WHOLE && !store.is_private(&d.device_id, &d.owner)).cloned().collect()
     }
 
     /// Whose hook this is, and where. None also when its agent shows nothing while it runs and somebody

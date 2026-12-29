@@ -533,7 +533,7 @@ async fn a_change_of_files_that_became_another_can_not_be_allowed_any_more() {
 async fn a_push_names_the_request_of_its_own_agent_only() {
     let d = Desk::new("codex-beside").await;
     let (base, seen) = serve(vec![crate::net::testing::canned(200, r#"{"status":200}"#)]).await;
-    d.r.store().register(Device { push_version: 4, ..phone("a1b2c3d4", &base) }).unwrap();
+    d.r.store().register(Device { push_version: 6, ..phone("a1b2c3d4", &base) }).unwrap();
     d.codex().asks(0, RUN, run("ls"));
     d.allows(&["choices"]).await;
     let mut codex = agents::recorded("codex")["status"].clone();
@@ -558,7 +558,7 @@ async fn a_push_has_buttons_only_for_the_one_request_of_a_pane() {
     service.asks(0, RUN, run("ls"));
     d.reports("codex", "blocked");
     d.allows(&["choices"]).await;
-    let device = Device { push_version: 4, ..d.r.store().get("a1b2c3d4").unwrap().clone() };
+    let device = Device { push_version: 6, ..d.r.store().get("a1b2c3d4").unwrap().clone() };
     assert_eq!(d.offered(&device, "codex").await.unwrap().whole.as_deref(), Some("List files\n/bin/bash -lc 'ls'\nIn /app"));
     d.r.agents.choices.end_all();
     service.asks(1, RUN, run("pwd"));
@@ -572,7 +572,7 @@ async fn a_push_has_buttons_only_for_the_one_request_of_a_pane() {
 async fn a_push_loses_its_buttons_when_its_request_is_not_alone_any_more() {
     let d = Desk::new("codex-late").await;
     let (base, seen) = serve(vec![crate::net::testing::canned(200, r#"{"status":200}"#); 6]).await;
-    let device = Device { push_version: 4, ..phone("a1b2c3d4", &base) };
+    let device = Device { push_version: 6, ..phone("a1b2c3d4", &base) };
     d.r.store().register(device).unwrap();
     d.allows(&["choices", "hooks"]).await;
     let device = d.r.store().get("a1b2c3d4").unwrap().clone();
@@ -608,7 +608,7 @@ async fn a_push_loses_its_buttons_when_its_request_is_not_alone_any_more() {
 async fn a_phone_that_wants_no_words_does_not_keep_a_request_waiting() {
     let d = Desk::new("qwen-private").await;
     let slow = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    d.r.store().register(Device { push_version: 4, ..phone("a1b2c3d4", &format!("http://{}", slow.local_addr().unwrap())) }).unwrap();
+    d.r.store().register(Device { push_version: 6, ..phone("a1b2c3d4", &format!("http://{}", slow.local_addr().unwrap())) }).unwrap();
     d.allows(&["choices", "hooks"]).await;
     let (s, choices) = (&d.r.servers[0], &d.r.agents.choices);
     let ask = agents::asks::asked(agents::Agent::Qwen, "qwen-code", &shell("ls"), "/h").unwrap();
@@ -620,6 +620,12 @@ async fn a_phone_that_wants_no_words_does_not_keep_a_request_waiting() {
     assert_eq!(tells().await, Ok(false));
     assert!(tokio::time::timeout(Duration::from_millis(100), slow.accept()).await.is_err(), "the gateway may take its time");
     d.r.store().set_private("a1b2c3d4", ALEX, false).unwrap();
+    // Nor is one whose app gets no buttons: the agent shows its own dialog at once.
+    let device = d.r.store().get("a1b2c3d4").unwrap().clone();
+    let register = |version| d.r.store().register(Device { push_version: version, ..device.clone() }).unwrap();
+    register(5);
+    assert_eq!(tells().await, Ok(false));
+    register(6);
     assert!(tells().await.is_err(), "the gateway is waited for");
     d.end().await;
 }
@@ -631,7 +637,7 @@ async fn the_push_of_a_request_that_was_let_go_has_no_enter() {
     for (left, category) in [(false, "AGENT_BLOCKED_ACT"), (true, "AGENT_BLOCKED")] {
         let d = Desk::new(if left { "left" } else { "unseen" }).await;
         let (base, seen) = serve(vec![crate::net::testing::canned(200, r#"{"status":200}"#)]).await;
-        d.r.store().register(Device { push_version: 4, ..phone("a1b2c3d4", &base) }).unwrap();
+        d.r.store().register(Device { push_version: 6, ..phone("a1b2c3d4", &base) }).unwrap();
         if left {
             d.r.agents.choices.leave(&d.r.servers[0].key(), "block:1", now());
         }
@@ -653,13 +659,16 @@ async fn the_push_of_a_request_that_was_let_go_has_no_enter() {
 async fn a_questions_push_names_its_request() {
     let answers = vec![crate::net::testing::canned(400, r#"{"error":"bad_request","message":"ask"}"#), crate::net::testing::canned(200, r#"{"status":200}"#)];
     for (version, allowed, private, command, expected) in [
-        (4, true, false, "ls", Some("AGENT_CHOICE")),
-        (4, true, true, "ls", Some("AGENT_PICK")),
-        (4, true, false, "1\n2\n3\n4\n5\n6", Some("AGENT_PICK")),
+        (6, true, false, "ls", Some("AGENT_CHOICE")),
+        (6, true, true, "ls", Some("AGENT_PICK")),
+        (6, true, false, "1\n2\n3\n4\n5\n6", Some("AGENT_PICK")),
         // Something was found that is allowed in the app only.
-        (4, true, false, "sudo ls", Some("AGENT_PICK")),
+        (6, true, false, "sudo ls", Some("AGENT_PICK")),
         (3, true, false, "ls", None),
-        (4, false, false, "ls", None),
+        (6, false, false, "ls", None),
+        // An app that may offer Allow Once where the request is cut.
+        (5, true, false, "ls", Some("AGENT_PICK")),
+        (4, true, false, "ls", Some("AGENT_PICK")),
     ] {
         let d = Desk::new(&format!("p{version}{}{}{}", u8::from(allowed), u8::from(private), command.len())).await;
         let (base, seen) = serve(answers[usize::from(expected.is_none())..].to_vec()).await;
@@ -691,7 +700,7 @@ async fn a_questions_push_names_its_request() {
         };
         assert_eq!(body, wanted);
         // What the app compares it with before it answers from there.
-        assert_eq!(d.choices().await[0].get("notice"), (category == "AGENT_CHOICE" || private).then(|| json!("List files\n/bin/bash -lc 'ls'\nIn /app")).as_ref());
+        assert_eq!(d.choices().await[0].get("notice"), (category == "AGENT_CHOICE" || private || version < 6).then(|| json!("List files\n/bin/bash -lc 'ls'\nIn /app")).as_ref());
         // An older gateway gets the question as it was.
         assert!(second.get("ask").is_none() && second["aps"]["category"].as_str().unwrap().starts_with("AGENT_BLOCKED"), "{second}");
         assert_ne!(second["aps"]["alert"]["body"], if private { "" } else { wanted });
@@ -915,7 +924,7 @@ async fn a_hooks_request_is_only_for_a_phone_that_was_allowed_hooks() {
     assert_eq!(d.chooses(&id, 'a', YES).await, "not_allowed");
     for (names, named) in [(vec!["choices", "hooks"], true), (vec!["choices"], false)] {
         let grant = grants::Grant { allows: names.iter().map(|n| n.to_string()).collect(), ..d.r.store().get("a1b2c3d4").unwrap().grant.clone().unwrap() };
-        let device = Device { push_version: 4, grant: Some(grant), ..phone("a1b2c3d4", GATEWAY) };
+        let device = Device { push_version: 6, grant: Some(grant), ..phone("a1b2c3d4", GATEWAY) };
         assert_eq!(d.offered(&device, "claude-code").await.is_some_and(|a| a.id == id), named, "{names:?}");
     }
     // Nobody has the name any more, though one still has `choices`.
@@ -964,7 +973,7 @@ async fn nothing_is_answered_after_a_hooks_time() {
     let d = Desk::new("hook-time").await;
     // The phone of Qwen Code's request stays untold: this gateway doesn't answer.
     let slow = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    d.r.store().register(Device { push_version: 4, ..phone("a1b2c3d4", &format!("http://{}", slow.local_addr().unwrap())) }).unwrap();
+    d.r.store().register(Device { push_version: 6, ..phone("a1b2c3d4", &format!("http://{}", slow.local_addr().unwrap())) }).unwrap();
     d.allows(&["choices", "hooks"]).await;
     let s = &d.r.servers[0];
     let place = Place { server: s.key(), session: "session:1".into(), block: "block:1".into(), record: String::new() };
@@ -1055,7 +1064,7 @@ async fn qwen_codes_hook_waits_only_while_nobody_can_look() {
     };
     note(Desk::OTHER);
     let (base, seen) = serve(vec![crate::net::testing::canned(200, r#"{"status":200}"#)]).await;
-    d.r.store().register(Device { push_version: 4, ..phone("a1b2c3d4", &base) }).unwrap();
+    d.r.store().register(Device { push_version: 6, ..phone("a1b2c3d4", &base) }).unwrap();
     d.allows(&["choices", "hooks"]).await;
     tokio::spawn(d.r.clone().hooks_watch());
     assert!(d.is_open().await);
@@ -1113,7 +1122,7 @@ async fn qwen_codes_hook_waits_only_while_nobody_can_look() {
     // The gateway does not answer, and Rex does not say any more who is there.
     d.rex.clients.lock().unwrap().pop();
     let slow = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    d.r.store().register(Device { push_version: 4, ..phone("a1b2c3d4", &format!("http://{}", slow.local_addr().unwrap())) }).unwrap();
+    d.r.store().register(Device { push_version: 6, ..phone("a1b2c3d4", &format!("http://{}", slow.local_addr().unwrap())) }).unwrap();
     d.allows(&["choices", "hooks"]).await;
     let mut io = d.hook("qwen-code", &input).await;
     assert!(until(|| d.open() == 1).await);

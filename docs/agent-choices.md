@@ -115,7 +115,8 @@ Beacon's tests make and the app's tests read.
 
 ## From the notification
 
-An app that registers with `push_version` 4 gets three more categories.
+An app that registers with `push_version` 4 gets three more categories, but `AGENT_CHOICE` only from 6 on: an app from
+before that checks by an older limit, so Beacon sends it `AGENT_PICK`, and Qwen Code shows its own dialog.
 
 - `AGENT_CHOICE`: the notification shows the request whole. It has **Show**, **Deny** and **Allow Once**, the last two
   only on the unlocked phone. Show is first and does what a tap does ([notifications.md](notifications.md),
@@ -217,9 +218,14 @@ was tapped. So the check above holds for a tap there too, though it looks only a
 - Show on the watch opens Pteron's watch app, not the app on the iPhone.
 - Not measured: a real watch.
 
-One gap remains: a text size that is set for Pteron alone (Settings → Accessibility → Per-App Settings) is what the app
-reads, while iOS draws the notification in the system's own. With a larger system size than Pteron's, Allow Once can be
-offered, and answer, beside a text that was cut.
+One gap remains, and only for a person who gave Pteron a text size of its own (Settings → Accessibility → Per-App
+Settings) that is Large or smaller while the system's is above Large. iOS draws the notification in the system's size, and
+the app reads its own, so Allow Once can be offered, and answer, beside a text that was cut. The other way round it is only
+refused without need. Measured on a simulator with iOS 27.2, the system at XXXL and the app at L, and the reverse, also in
+an app that the action launched: the application, the screens, the scene, a view, `UITraitCollection.current`,
+`UIFont.preferredFont` and `UIFontMetrics` all gave the app's own size, and Core Text's interface fonts don't change with
+either. So nothing public that was tried tells the app the system's size, or that the two differ. Not measured: what an
+extension reads, since `simctl push` starts no notification service extension.
 
 After a change to the limit, or with a new iOS, measure again with the widest characters, the most lines, the longest
 title and subtitle, and a mark at the end.

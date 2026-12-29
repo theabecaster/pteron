@@ -158,8 +158,10 @@ pub struct Gets {
     /// It may still answer the request that the push names, and that is still open. For a root command:
     /// it may still be told of one (`Relay::takes_root`).
     pub answers: bool,
-    /// No other request is open in the same pane. Which of several a button would answer can't be seen.
-    pub alone: bool,
+    /// The request may have its buttons: the phone's app offers them only where all of it is shown
+    /// (`SHOWS_WHOLE`), and no other is open in the same pane, since which of several a button would answer
+    /// can't be seen.
+    pub buttons: bool,
     /// What it calls the server the push is from (`Device::known_as`).
     pub known_as: Option<String>,
 }
@@ -176,7 +178,7 @@ impl Gets {
         if !self.answers && (m.root.is_some() || m.ask.take().is_some_and(|ask| ask.needed)) {
             return None;
         }
-        if let Some(ask) = m.ask.as_mut().filter(|_| !self.alone) {
+        if let Some(ask) = m.ask.as_mut().filter(|_| !self.buttons) {
             ask.whole = None;
         }
         let is_bare = m.ask.as_ref().is_some_and(|ask| ask.needed) && m.payload()["aps"]["category"] != crate::push::CHOICE;
@@ -384,7 +386,7 @@ mod tests {
 
     /// A registered phone that wants its words.
     fn words() -> Option<Gets> {
-        Some(Gets { private: false, answers: true, alone: true, known_as: None })
+        Some(Gets { private: false, answers: true, buttons: true, known_as: None })
     }
 
     fn message(category: PushCategory) -> PushMessage {
@@ -746,7 +748,7 @@ mod tests {
             let bodies: Vec<String> = seen.lock().unwrap().iter().map(|q| String::from_utf8(q.body.clone()).unwrap()).collect();
             (result, bodies)
         };
-        let gets = |private, answers| move || Some(Gets { private, answers, alone: true, known_as: None });
+        let gets = |private, answers| move || Some(Gets { private, answers, buttons: true, known_as: None });
         let (result, bodies) = sent(true, &gets(false, true)).await;
         assert!(result == SendResult::Sent(None) && bodies[0].contains("secret-command") && bodies[0].contains("AGENT_CHOICE"));
         for private in [false, true] {
@@ -757,7 +759,7 @@ mod tests {
         }
         // One that only its buttons can answer goes with them or not at all, and says that a tap opens the pane.
         assert!(bodies[0].contains("\"opens\":\"pane\""));
-        for gets in [Gets { private: true, answers: true, alone: true, known_as: None }, Gets { private: false, answers: true, alone: false, known_as: None }] {
+        for gets in [Gets { private: true, answers: true, buttons: true, known_as: None }, Gets { private: false, answers: true, buttons: false, known_as: None }] {
             assert_eq!(sent(true, &|| Some(gets.clone())).await, (SendResult::Failed(NOT_ASKED.into()), vec![]));
             let (_, bodies) = sent(false, &|| Some(gets.clone())).await;
             assert!(bodies.len() == 1 && bodies[0].contains("AGENT_PICK") && !bodies[0].contains("\"opens\""), "{bodies:?}");
@@ -778,7 +780,7 @@ mod tests {
                 ask: Some(Ask { id: "00112233445566ff".into(), whole, kind: Some("Secret09"), needed: false }),
                 ..question()
             };
-            assert_eq!(Sender::Gateway.send(&m, &Device { push_version: 4, ..phone(&base) }, &|| Some(Gets { private: true, answers: true, alone: true, known_as: None })).await, SendResult::Sent(None));
+            assert_eq!(Sender::Gateway.send(&m, &Device { push_version: 4, ..phone(&base) }, &|| Some(Gets { private: true, answers: true, buttons: true, known_as: None })).await, SendResult::Sent(None));
         }
         let bodies: Vec<String> = seen.lock().unwrap().iter().map(|q| String::from_utf8(q.body.clone()).unwrap()).collect();
         assert_eq!(bodies.len(), 2);

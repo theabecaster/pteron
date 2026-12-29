@@ -1102,8 +1102,8 @@ secret for this Beacon (`POST /v1/devices/{id}/secrets`). Then it gives that sec
 - `push_version`: optional, a number (from 0.11.0). What the phone's app can take in a push. 2: a
   question whose record has no id (step 7). 3: also a finish that names its report, category
   `AGENT_DONE_ACT` (step 7). 4: also requests that can be answered (step 13). 5: also
-  `ROOT_REQUEST` (step 14). Left out, or not a number, it is 0. Each registration
-  sets it anew.
+  `ROOT_REQUEST` (step 14). 6: also `AGENT_CHOICE`; an app from before it offers Allow Once on phones that may cut
+  the request. Left out, or not a number, it is 0. Each registration sets it anew.
 - `device_id`: the id from step 1, 8 lowercase hex digits. The caller's label must end with
   ` #<device_id>`. Registrations are kept by it: a new secret for the same id replaces the old
   one, if the same identity asks.
@@ -1409,7 +1409,7 @@ every push. It has no `session_id`, `window_id` or `block_id`, and no collapse i
 - The app registers the categories `AGENT_BLOCKED`, `AGENT_BLOCKED_ACT`, `AGENT_DONE` and
   `NOTICE`; only `AGENT_BLOCKED_ACT` has actions. One that sends `push_version` 3 registers
   `AGENT_DONE_ACT` too, one that sends 4 `AGENT_CHOICE` and `AGENT_PICK` (step 13), and one that
-  sends 5 `ROOT_REQUEST` (step 14).
+  sends 5 `ROOT_REQUEST` (step 14). `AGENT_CHOICE` goes only to one that sends 6.
 
 ### 8. Open a port in the phone's browsers (`port_share`, from 0.7.0)
 
@@ -2163,8 +2163,9 @@ is enough. So a command that only names such a word can have the finding too.
 Paths are compared as text, and links are not followed.
 
 **The push.** A question's push names the request in `ask` when the phone was allowed `choices` and
-registered with `push_version` 4. `AGENT_CHOICE` shows a permission whole, and the app offers Allow Once
-and Deny on it. Its text is `notice`: the line, each file, command, host and change, `In` and the folder,
+registered with `push_version` 4. `AGENT_CHOICE`, from `push_version` 6 on, shows a permission whole, and the app
+offers Allow Once and Deny on it. A phone with 4 or 5 gets `AGENT_PICK` in its place. Its text is `notice`: the line,
+each file, command, host and change, `In` and the folder,
 and every other input as `name: value`. `reason` is not in it. There is a `notice` only for a request that is
 `whole`, with exactly one decision that allows it once and one that denies it, no finding that needs the
 app, a line that names the tool, no line break but between the lines of a change, no gap of 8 blanks, and
@@ -2187,7 +2188,7 @@ know them answers 400, and the push goes once more as today's.
 
 `opens` is `pane` in the push of a request that only the notification's buttons can answer (Qwen Code, below): a
 tap opens its pane, where the dialog is by then. Such a push goes out as `AGENT_CHOICE` or not at all, also when a
-phone wants no names and words or the gateway doesn't know it.
+phone wants no names and words, registered with a `push_version` below 6, or the gateway doesn't know it.
 
 **Codex.** Codex keeps its threads in one service of the user's
 (`~/.codex/app-server-control/app-server-control.sock`). When the pane's status says `blocked`, Beacon

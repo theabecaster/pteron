@@ -307,7 +307,7 @@ wire contract, and how to verify by hand.
 | Event | Category | Level |
 |---|---|---|
 | Agent becomes `blocked` | `AGENT_BLOCKED_ACT`; `AGENT_BLOCKED` when the push can't name the wait, or shows less than Enter would allow ([agent-choices.md](agent-choices.md)) | time-sensitive, sound |
-| An open request that can be answered from the phone | `AGENT_CHOICE` when the notification shows it whole, else `AGENT_PICK`, for an app that registered with `push_version` 4 ([agent-choices.md](agent-choices.md)) | time-sensitive, sound |
+| An open request that can be answered from the phone | `AGENT_CHOICE` when the notification shows it whole, else `AGENT_PICK`, for an app that registered with `push_version` 4 (`AGENT_CHOICE`: 6) ([agent-choices.md](agent-choices.md)) | time-sensitive, sound |
 | A command waits for root on a Linux computer | `ROOT_REQUEST`, for an app that registered with `push_version` 5: the computer's name and nothing of the command ([root-commands.md](root-commands.md)) | time-sensitive, sound |
 | Agent reports `done` or `error` | `AGENT_DONE`; `AGENT_DONE_ACT` for an app that registered with `push_version` 3 | passive |
 | Desktop notification (OSC 9 / 777) | `NOTICE` | active, sound |
@@ -718,7 +718,7 @@ Rex wrote it), so an action can answer it and no other. From Beacon 0.11.0 a fin
 with the category `AGENT_DONE_ACT`, but only for an app that registers with `push_version` 3. A question
 whose request can be answered carries `ask`, the request's id, in their place, with the category
 `AGENT_CHOICE` (the whole permission, which can be allowed there) or `AGENT_PICK` (fixed words or the
-question), for an app with `push_version` 4 (Relay/README.md, step 13). With `opens` = `pane` beside it only the
+question), for an app with `push_version` 4, and 6 for `AGENT_CHOICE` (Relay/README.md, step 13). With `opens` = `pane` beside it only the
 notification's buttons can answer, and a tap opens the pane. The gateway sets the APNs topic, the
 bundle id `dev.abrahamgonzalez.rexduo`. The full payload is in Relay/README.md, step 7.
 
