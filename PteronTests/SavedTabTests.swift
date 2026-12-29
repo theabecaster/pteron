@@ -201,6 +201,21 @@ final class SavedTabTests: XCTestCase {
         for c in bump { XCTAssertFalse(c.runsOverSavedTab, "\(c)") }
     }
 
+    /// The one question both of a window's handlers ask, also at a launch with no tab open yet: New Tab
+    /// would open in another computer's session.
+    func testACommandForTheTabUnderItIsTakenAndDoesNotRun() async throws {
+        let r = try await rig()
+        r.window.selection = nil
+        r.window.saved = .init(tab: tab(r.sel("w1")))
+        XCTAssertNil(r.window.current)
+        XCTAssertFalse(r.window.takes(CommandRequest(command: .newTab)))
+        let next = CommandRequest(command: .nextTab)
+        XCTAssertTrue(r.window.takes(next))
+        XCTAssertFalse(r.window.takes(next), "once")
+        r.window.saved = nil
+        XCTAssertTrue(r.window.takes(CommandRequest(command: .newTab)))
+    }
+
     func testAPasteIsRefused() async throws {
         let r = try await covered()
         let host = try XCTUnwrap(r.host("bw1"))

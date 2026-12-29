@@ -880,7 +880,7 @@ disk, until the computer answers.
   paste, no keyboard, no focus; their streams, sizes and drawing go on, so the live screen is ready
   when the view goes (docs/terminal.md, Under the saved text).
 - **What else is off.** A tab's commands but the ones that lead to another place
-  (`RexCommand.runsOverSavedTab`); the pane menu, dots, Unzoom, floats and New Tab, in the bar and
+  (`RexCommand.runsOverSavedTab`, asked in `WindowModel.takes`, also while no tab is open yet); the pane menu, dots, Unzoom, floats and New Tab, in the bar and
   the strip; the target of an open palette; what a chip's menu does to this tab. A close of this tab
   is refused where every route to one meets (`ServerConnection.mayClose`). Other tabs, sessions and
   computers stay a tap away.

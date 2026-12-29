@@ -165,6 +165,16 @@ final class WindowModel {
         return true
     }
 
+    /// `claim`, and whether the command runs: over a tab's saved text only one that leads elsewhere does.
+    func takes(_ r: CommandRequest) -> Bool {
+        guard claim(r) else { return false }
+        guard saved == nil || r.command.runsOverSavedTab else {
+            Haptic.bump()
+            return false
+        }
+        return true
+    }
+
     /// Opens, runs and closes the palette, and keeps what outlives it: the runs a server's
     /// question may belong to, the questions waiting their turn, the keyboard hold.
     @ObservationIgnored private(set) lazy var palette = GoToCenter(appWindow: self)

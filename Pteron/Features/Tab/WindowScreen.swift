@@ -1015,9 +1015,8 @@ struct WindowScreen: View {
 
     /// Runs the tab-scoped `RexCommand`s; RootView runs the app-wide ones.
     private func handle(_ r: CommandRequest) {
-        guard r.command.isWindowCommand, appWindow.claim(r) else { return }
+        guard r.command.isWindowCommand, appWindow.takes(r) else { return }
         guard let w = window else { return }
-        guard appWindow.saved == nil || r.command.runsOverSavedTab else { return Haptic.bump() }
         switch r.command {
         case .newTab: newTab()
         case .splitRight: split(vertical: false)

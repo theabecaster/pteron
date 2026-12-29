@@ -548,7 +548,7 @@ struct RootView: View {
     /// screen, tab commands open the selected tab first.
     private func handle(_ r: CommandRequest) {
         if r.command.isWindowCommand {
-            guard appWindow.current == nil, appWindow.claim(r) else { return }
+            guard appWindow.current == nil, appWindow.takes(r) else { return }
             switch r.command {
             case .newTab:
                 newTabOffscreen()
@@ -565,8 +565,7 @@ struct RootView: View {
             }
             return
         }
-        guard appWindow.claim(r) else { return }
-        guard appWindow.saved == nil || r.command.runsOverSavedTab else { return Haptic.bump() }
+        guard appWindow.takes(r) else { return }
         switch r.command {
         case .newSession: newSession()
         case .toggleSidebar, .toggleAgents:
