@@ -1482,7 +1482,7 @@ final class AppModel {
                 let w = window(holding: route.blockID, tab: route.windowID, on: s, asked: windowList.window(scene: scene))
                 if w.openPane(s, session: route.sessionID, window: route.windowID, block: route.blockID, compose: route.compose) {
                     if let ask = route.ask, let block = route.blockID, let tab = w.openRequest {
-                        lock.whenOpen(.request) { [weak w] in w?.choices.open(s, ask: ask, session: route.sessionID, block: block, over: tab) }
+                        lock.whenOpen(.request) { [weak w] in w?.choices.open(s, ask: ask, session: tab.selection.sessionID, block: block, over: tab) }
                     }
                     return true
                 }

@@ -560,6 +560,21 @@ final class SeveralWindowsTests: XCTestCase {
         XCTAssertEqual(app.windows.count, 2)
     }
 
+    /// The sheet waits for another to go, and meanwhile the other window takes the tab: it doesn't come over
+    /// a tab that shows elsewhere.
+    func testARequestDoesNotComeInAWindowThatLostItsTab() throws {
+        let (app, s) = try app()
+        let one = app.front, two = second(app)
+        two.select(s, session: "work", window: "w2")
+        XCTAssertTrue(one.openPane(s, session: "work", window: "w3", block: "bw3"))
+        let asked = try XCTUnwrap(one.takeOpenRequest())
+        one.select(s, session: "work", window: "w3", byUser: false)
+        XCTAssertTrue(one.shows(asked))
+        two.select(s, session: "work", window: "w3")
+        XCTAssertTrue(one.selection == asked.selection && !one.holdsTab)
+        XCTAssertFalse(one.shows(asked))
+    }
+
     /// The sheet of a notification's request comes in the window that shows its tab, and a lock takes the
     /// requests of every window away.
     func testANotificationsRequestComesInTheWindowOfItsTab() async throws {

@@ -194,8 +194,8 @@ final class WindowModel {
     /// A root has still to show the tab that this asked for, and puts away every sheet as it does.
     func waits(_ r: OpenRequest) -> Bool { openRequest?.id == r.id && r.id != requestDone }
 
-    /// The tab that this asked for came on screen and is still there, and none was asked for since.
-    func shows(_ r: OpenRequest) -> Bool { openRequest?.id == r.id && r.id == requestDone && selection == r.selection }
+    /// The tab that this asked for came on screen and is still there, in this window, and none was asked for since.
+    func shows(_ r: OpenRequest) -> Bool { openRequest?.id == r.id && r.id == requestDone && selection == r.selection && holdsTab }
 
     /// The request that is still to be shown, once. A root the system builds anew finds one here
     /// that came while there was none, and never one that was shown before.
@@ -240,22 +240,23 @@ final class WindowModel {
         app.lock.whenOpen(.tab) { Task { await server.focusWindow(session, window) } }
     }
 
-    /// Puts a pane on screen: its tab, with the pane shown when only one fits. With no window given,
-    /// the tab holding the block. `compose`: with its draft open. False while the session or tab isn't loaded.
+    /// Puts a pane on screen: the tab that holds it now, with the pane shown when only one fits. `wid`
+    /// is for a pane that isn't given or known. `compose`: with its draft open. False while the session or tab isn't loaded.
     @discardableResult
     func openPane(_ s: ServerConnection, session sid: String, window wid: String?, block bid: String?, compose: Bool = false) -> Bool {
         guard !closed else { return false }
         app.startNow(s.id)
-        // A place named before its tab moved to another session (a notification, a widget, a
-        // recent): the tab and its panes keep their IDs, so the session that holds them now.
+        // A place named before its tab moved to another session, or its pane to another tab (a
+        // notification, a widget, a recent): the tab and its panes keep their IDs, so the session and
+        // the tab that hold the pane now, else those that hold the tab.
         var sid = sid
         let here = s.views[sid]
-        if wid.flatMap({ here?.window($0) }) == nil, bid.flatMap({ here?.windowContaining(block: $0) }) == nil,
-           let moved = wid.flatMap({ s.session(holdingWindow: $0) }) ?? bid.flatMap({ s.session(holding: $0) }) {
+        if bid.flatMap({ here?.windowContaining(block: $0) }) == nil,
+           let moved = bid.flatMap({ s.session(holding: $0) }) ?? (wid.flatMap { here?.window($0) } == nil ? wid.flatMap { s.session(holdingWindow: $0) } : nil) {
             sid = moved
         }
         guard let v = s.views[sid] else { return false }
-        let w = v.window(wid) ?? bid.flatMap { v.windowContaining(block: $0) } ?? (wid == nil && bid == nil ? v.activeWindow : nil)
+        let w = bid.flatMap { v.windowContaining(block: $0) } ?? v.window(wid) ?? (wid == nil && bid == nil ? v.activeWindow : nil)
         guard let w else { return false }
         let pane = w.allBlocks.contains { $0.id == bid } ? bid : nil
         if let pane { app.focusedPane[w.id] = pane }

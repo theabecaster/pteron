@@ -129,6 +129,17 @@ import UIKit
         }
     }
 
+    /// The tab that holds the pane now, in whichever session: not the one named with it, which may still be there.
+    @Test func aPaneThatMovedOpensWhereItIsNow() {
+        let (app, s) = appWithTabs()
+        s.views["work"] = CloseNextTests.view("work", ["w1", "w2"], blocks: ["w1": ["b1"], "w2": ["b2", "b3"]])
+        s.views["play"] = CloseNextTests.view("play", ["p1"], blocks: ["p1": ["b4"]])
+        for (block, session, tab) in [("b3", "work", "w2"), ("b4", "play", "p1"), ("b1", "work", "w1"), ("gone", "work", "w1")] {
+            #expect(app.front.openPane(s, session: "work", window: "w1", block: block))
+            #expect(app.front.openRequest?.selection == .init(serverID: s.id, sessionID: session, windowID: tab), "\(block)")
+        }
+    }
+
     @Test func aTabPickedAfterTheRequestStays() async {
         let (app, s) = appWithTabs()
         #expect(app.front.openPane(s, session: "work", window: "w2", block: nil))
@@ -167,6 +178,18 @@ import UIKit
             #expect(sheet() is ChoiceSheetController && sheet()?.isBeingDismissed == false, "over \(over)")
             #expect(app.front.choices.shown?.query == .ask(ask) && app.front.selection?.windowID == "w2" && !app.front.showSettings, "over \(over)")
         }
+        app.front.choices.locked()
+        #expect(await eventually { sheet() == nil })
+
+        // Its pane has moved to a tab of another session since. The tab that the notification names is still there.
+        s.sessions.append(SessionEntry(id: "play", label: "play"))
+        s.views["work"] = CloseNextTests.view("work", ["w1", "w2"], blocks: ["w1": [], "w2": ["b1"]])
+        s.views["play"] = CloseNextTests.view("play", ["p1"], blocks: ["p1": ["b2"]])
+        route.ask = "dddddddddddddddd"
+        #expect(await app.open(route, timeout: 1))
+        #expect(await eventually { app.front.choices.shown?.query == .ask("dddddddddddddddd") && sheet() is ChoiceSheetController })
+        let tab = try #require(s.views["play"]?.window("p1"))
+        #expect(app.front.selection?.windowID == "p1" && app.front.choices.shown?.tab == WindowTitle.of(tab, server: s))
         app.front.choices.locked()
         #expect(await eventually { sheet() == nil })
     }
