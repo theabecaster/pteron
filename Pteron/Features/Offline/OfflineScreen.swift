@@ -383,6 +383,8 @@ struct OfflineScreen: View {
                     .controlSize(.small)
                     .tint(theme.chrome.secondary)
                     .padding(.top, 18)
+                close(theme)
+                    .padding(.top, 8)
             }
         }
         .padding(.horizontal, 24)
@@ -419,12 +421,18 @@ struct OfflineScreen: View {
                 }
             }
             if !compact { showSidebar(theme, height: 44) }
-            if let onClose {
-                Button("Close", action: onClose)
-                    .font(.footnote)
-                    .foregroundStyle(theme.chrome.secondary)
-                    .frame(minWidth: 44, minHeight: 44)
-            }
+            close(theme)
+        }
+    }
+
+    /// Back to the saved text, whatever the card says.
+    @ViewBuilder
+    private func close(_ theme: TermTheme) -> some View {
+        if let onClose {
+            Button("Close", action: onClose)
+                .font(.footnote)
+                .foregroundStyle(theme.chrome.secondary)
+                .frame(minWidth: 44, minHeight: 44)
         }
     }
 

@@ -946,7 +946,8 @@ disk, until the computer answers.
   (`WindowModel.paneArea`); where the panes stand in it with the keyboard down is worked out as the text
   is taken (`PaneArea.places`), so drawing a tab costs nothing for it. A tab with a floating window on screen is always the second case.
 - **The line** (`OfflineBar`) has the offline screen's title and one button: what helps where trying
-  again can't (`OfflineAction.instead`), else Try Again. "Last seen 5 min ago" counts from when the
+  again can't (`OfflineAction.instead`), else Try Again. A tap on the title opens the offline screen,
+  which always has Close, also while the sessions load. "Last seen 5 min ago" counts from when the
   pane was last current (`TerminalHost.lastCurrent`).
 - **The file** is `Application Support/LastTab/tab.json`: the tab, and the names of each computer's
   sessions and tabs, for the sidebar ([sidebar.md](sidebar.md), Collapse and expand). `LastTabFile` calls and `LastTabStore`, an actor, reads the terminals and the file.

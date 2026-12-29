@@ -419,6 +419,27 @@ final class SavedTabTests: XCTestCase {
         XCTAssertEqual(OfflineBar.Content.of(nil, computer: "desk", address: ""), .init(title: "Loading your sessions…", button: nil))
     }
 
+    /// The offline screen opened from the bar goes back to the text also once the computer answers.
+    func testTheOfflineScreenAlwaysCloses() async throws {
+        XCTAssertTrue(Hosted.setAccessibility(on: true))
+        defer { _ = Hosted.setAccessibility(on: false) }
+        let r = try await rig(screens: [])
+        for phase in [ServerConnection.Phase.offline(ConnectionProblem(kind: .notAnswering, detail: "test")), .online] {
+            r.server.phase = phase
+            var closed = 0
+            let screen = OfflineScreen(server: r.server, overTab: true, onClose: { closed += 1 }, sidebarVisible: .constant(true))
+            let window = Hosted.window(screen.environment(r.app).environment(r.window).environment(r.app.prefs))
+            defer { window.isHidden = true }
+            var button: NSObject?
+            _ = await eventually {
+                button = Hosted.accessibilityElements(in: window).first { $0.isAccessibilityElement && $0.accessibilityLabel == "Close" }
+                return button != nil
+            }
+            XCTAssertTrue(try XCTUnwrap(button, "\(phase)").accessibilityActivate())
+            XCTAssertEqual(closed, 1)
+        }
+    }
+
     func testLastSeen() {
         let now = Date()
         func text(_ seconds: TimeInterval) -> String { LastSeen.text(now.addingTimeInterval(-seconds), now: now) }
