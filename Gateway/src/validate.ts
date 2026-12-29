@@ -1,4 +1,4 @@
-import { isKey, utf8 } from "./encoding";
+import { isKey, sha256Hex, utf8 } from "./encoding";
 import { MAX_LEASE_SECONDS, TAG } from "./presence";
 
 export type Environment = "sandbox" | "production";
@@ -13,7 +13,7 @@ export interface Registration {
 }
 
 export interface PushRequest {
-  /** The payload as it goes to Apple: `JSON.stringify` of what the caller sent. */
+  /** The payload as it goes to Apple: `JSON.stringify` of what the caller sent, or of what `parseRootRequest` wrote. */
   payload: string;
   pushType: PushType;
   priority: 5 | 10;
@@ -43,8 +43,21 @@ const MAX_COLLAPSE_ID_BYTES = 64;
 export const MAX_KEEP_SECONDS = 3600;
 export const CLOCK_DIFFERENCE_SECONDS = 60;
 
+/** A computer's request to run a command as root (`parseRootRequest`). */
+const ROOT_REQUEST = "ROOT_REQUEST";
+/** How long that computer waits for the phone. Apple keeps the push no longer. */
+export const ROOT_KEEP_SECONDS = 90;
+
 function invalid(message: string): { ok: false; status: 400; message: string } {
   return { ok: false, status: 400, message };
+}
+
+function isTooLarge(payload: string): boolean {
+  return utf8(payload).byteLength > MAX_PAYLOAD_BYTES;
+}
+
+function tooLarge(): { ok: false; status: 413; message: string } {
+  return { ok: false, status: 413, message: `payload is larger than ${MAX_PAYLOAD_BYTES} bytes.` };
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -235,18 +248,92 @@ function payloadProblem(payload: Record<string, unknown>): string | null {
 }
 
 /**
+ * The first part of the host in a Rex server's address, by which people know the computer:
+ * "https://studio.example.ts.net" reads "studio", as in the helper's own notifications
+ * (`computer_name` in Relay/src/push.rs). Null for anything else. It goes into a title, so
+ * nothing but a host's own characters gets through, and a bare IP address is no name: its
+ * first part, "100", would read like one.
+ */
+function computerName(server: string): string | null {
+  const host = /^https?:\/\/([a-z0-9.-]+)(?:[:/]|$)/i.exec(server)?.[1] ?? "";
+  const name = /^[a-z0-9-]{1,63}(?=\.|$)/i.exec(host)?.[0] ?? null;
+  // A host whose last part is a number is an address, in whatever way it is written.
+  return /(^|\.)(\d+|0x[0-9a-f]*)\.?$/i.test(host) ? null : name;
+}
+
+/** What Apple gets for a computer's request, or a refusal when that is larger than Apple takes. */
+export function rootNotification(server: string, isPrivate: boolean): Parsed<string> {
+  const name = isPrivate ? null : computerName(server);
+  const notification = JSON.stringify({
+    aps: {
+      alert: { title: `${name ?? "A computer"} asks for root`, body: "Open Pteron to see the command." },
+      "interruption-level": "time-sensitive",
+      // One stack for each computer, as the helper has it for its other pushes.
+      "thread-id": Array.from(server).slice(0, 256).join(""),
+      category: ROOT_REQUEST,
+      sound: "default",
+    },
+    server,
+  });
+  return isTooLarge(notification) ? tooLarge() : { ok: true, value: notification };
+}
+
+/**
+ * Checks a push that says that a computer asks to run a command as root, and writes the
+ * notification itself: the helper is not trusted with a word of it. It names the category and the
+ * server and, with `private`, that the computer's name stays out of the text. When it ends is the
+ * gateway's to say.
+ * Every other field is refused, also one that other pushes may have beside their payload: this
+ * push is never held at a desk, never at the low priority and never kept for longer. A newer
+ * one takes the place of the last of the same server, which leads to nothing any more.
+ */
+async function parseRootRequest(
+  body: Record<string, unknown>,
+  payload: Record<string, unknown>,
+  aps: Record<string, unknown>,
+  now: number,
+): Promise<Parsed<PushRequest>> {
+  const known: [Record<string, unknown>, string[], string][] = [
+    [body, ["payload", "push_type", "priority", "expiration", "private"], "The body"],
+    [payload, ["aps", "server"], "payload"],
+    [aps, ["category"], "payload.aps"],
+  ];
+  for (const [object, fields, name] of known) {
+    if (!Object.keys(object).every((key) => fields.includes(key))) {
+      return invalid(`${name} holds a field that does not go with this payload.aps.category.`);
+    }
+  }
+  const { server } = payload;
+  if (typeof server !== "string" || !/^[^\p{Cc}\p{Cs}]{1,512}$/u.test(server)) {
+    return invalid("payload.server must be 1 to 512 characters, with no control characters and no lone surrogates.");
+  }
+  if (body.push_type !== undefined && body.push_type !== "alert") return invalid('push_type must be "alert".');
+  if (body.priority !== undefined && body.priority !== 10) return invalid("priority must be 10 for this payload.aps.category.");
+  if (body.private !== undefined && typeof body.private !== "boolean") return invalid("private must be true or false.");
+  if (!Number.isSafeInteger(body.expiration)) return invalid("expiration must be a unix time in seconds.");
+  const notification = rootNotification(server, body.private === true);
+  if (!notification.ok) return notification;
+  // Never the helper's time: its clock may be wrong, and the push is sent the moment a command waits.
+  const expiration = now + ROOT_KEEP_SECONDS;
+  // A hash, because an address can be longer than Apple's limit for the id.
+  const collapseId = `root-${(await sha256Hex(server)).slice(0, 32)}`;
+  return { ok: true, value: { payload: notification.value, pushType: "alert", priority: 10, collapseId, expiration } };
+}
+
+/**
  * Checks a push. Only the fields named here are read: there is no way to name a token, a
  * topic or a host, so a caller can reach nothing but its own device through our app. The
  * payload is passed on only when it is the notification the helper sends. `now` is the
  * gateway's clock, which `expiration` is measured against.
  */
-export function parsePush(body: unknown, now: number): Parsed<PushRequest> {
+export async function parsePush(body: unknown, now: number): Promise<Parsed<PushRequest>> {
   if (!isObject(body)) return invalid("The body must be a JSON object.");
 
   if (!isObject(body.payload)) return invalid("payload must be a JSON object.");
   const payload = JSON.stringify(body.payload);
-  if (utf8(payload).byteLength > MAX_PAYLOAD_BYTES) {
-    return { ok: false, status: 413, message: `payload is larger than ${MAX_PAYLOAD_BYTES} bytes.` };
+  if (isTooLarge(payload)) return tooLarge();
+  if (isObject(body.payload.aps) && body.payload.aps.category === ROOT_REQUEST) {
+    return parseRootRequest(body, body.payload, body.payload.aps, now);
   }
   const problem = payloadProblem(body.payload);
   if (problem) return invalid(problem);

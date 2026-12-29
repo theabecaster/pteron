@@ -14,6 +14,7 @@ struct LaunchFiles {
     /// The folder of the drafts and the recent messages.
     var drafts = DraftStore.standardFolder
     var results = SeenResultsStore.standardFile
+    var root = RootPairings.standardFile
     /// Where the list of actions is, looked up off the main thread.
     var actions: @Sendable () -> GlanceStore? = { GlanceStore.shared() }
 

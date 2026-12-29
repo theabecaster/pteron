@@ -19,5 +19,8 @@ Third-party code keeps its own licence:
 - Beacon's Rust crates (Relay/Cargo.lock): MIT, Apache-2.0, ISC, BSD, CDLA-Permissive-2.0
   and Unicode-3.0. Their notices ship with every Beacon release as THIRD_PARTY_LICENSES.txt
   (also inside the Mac app), written by Relay/third-party-licenses.py.
+- The root program's Rust crates (Root/Cargo.lock), Rust's standard library and musl: MIT,
+  Apache-2.0, ISC, BSD-3-Clause and Unicode-3.0. Their notices are in Root/licences.txt, which
+  the program carries and prints, written by Root/licences.py.
 - Rex is a separate product by Superlogical and is not part of this repository. Pteron works
   with Rex. It is an independent app, not affiliated with or endorsed by Superlogical.

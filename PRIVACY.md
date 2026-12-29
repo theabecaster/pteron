@@ -136,6 +136,21 @@ controls, Shortcuts, the watch and the share sheet get no names and no messages 
 unsent message instead of being sent. A control that is already
 in Control Center can keep the name of its action until you tap it.
 
+## Root commands
+
+If you set up a Linux computer to ask your phone before it runs a command as root, the command is
+encrypted on that computer for your phone alone. The push service never gets it, encrypted or not: it gets only
+that a command waits, and which computer asks. The notification says no more than that. When you open it, the
+app asks that computer for the command, and Rex and Beacon there pass it on and cannot read it. The app keeps the command in memory while it is on
+screen, and never saves or logs it. The keys for this are made in your phone's Secure Enclave and never
+leave it. **Forget** in the app deletes them, and so does removing the computer. iOS checks your face or
+fingerprint for each approval and never gives it to the app. The app gets the result, and stores a code
+from iOS that changes when a face or finger is added or removed, to tell you when you have to pair again.
+
+The computer keeps a record of its own. Its root program writes each command, the account that asked and
+how it ended into the system journal, which administrators of that computer can read. It also keeps the end
+of the output of the last four commands until the computer restarts.
+
 ## Installing Beacon
 
 When you install Beacon on a computer that asks for your account's password there, you can type it
@@ -166,7 +181,8 @@ devices. The watch gets it from your iPhone. They do not send it anywhere else.
 ## Other services
 
 - **GitHub.** When you install or update Beacon, the app reads Beacon's release information from
-  the Pteron project on GitHub, and your computer downloads Beacon and its updates from there.
+  the Pteron project on GitHub, and your computer downloads Beacon and its updates from there. It also downloads the program for
+  root commands from there, if you set those up.
   GitHub's privacy policy applies to those downloads.
 - **Tailscale and Rex.** Unless you use SSH, your devices reach your computers through Tailscale.
   Your sessions run in Rex. Their own privacy policies apply to them.

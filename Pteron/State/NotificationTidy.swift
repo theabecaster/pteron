@@ -27,8 +27,13 @@ enum NotificationTidy {
     static let plainBodies: Set<String> = ["An agent needs you.", "An agent finished.", "A program sent a notification.",
                                            "Test notification.", NotificationCopy.actionLocked]
 
-    static func namesNothing(title: String, subtitle: String, body: String) -> Bool {
-        title == Brand.appName && subtitle.isEmpty && plainBodies.contains(body)
+    /// A command that waits for root, from a computer whose name is left out or not known: the push gateway's
+    /// own words (`rootNotification` in Gateway/src/validate.ts).
+    static let plainRoot = (title: "A computer asks for root", body: "Open \(Brand.appName) to see the command.")
+
+    static func namesNothing(title: String, subtitle: String, body: String, category: String = "") -> Bool {
+        if category == RootRoute.category { return (title, body) == plainRoot && subtitle.isEmpty }
+        return title == Brand.appName && subtitle.isEmpty && plainBodies.contains(body)
     }
 
     /// The notifications with names or words in them, of any kind: all of them, or those that
@@ -131,7 +136,8 @@ final class NotificationTidier {
                                                               server: content.userInfo["server"] as? String,
                                                               blockID: content.userInfo["block_id"] as? String,
                                                               namesNothing: NotificationTidy.namesNothing(
-                                                                  title: content.title, subtitle: content.subtitle, body: content.body))
+                                                                  title: content.title, subtitle: content.subtitle, body: content.body,
+                                                                  category: content.categoryIdentifier))
                         })
                     }
                 }

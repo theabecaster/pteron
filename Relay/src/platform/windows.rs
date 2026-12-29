@@ -892,6 +892,11 @@ impl Door {
     }
 }
 
+/// The door for the callers of the root program, which Windows doesn't have.
+pub fn root_door(_state_dir: &Path) -> Option<std::io::Result<Door>> {
+    None
+}
+
 fn door_name(state_dir: &Path) -> String {
     let folder = state_dir.canonicalize().unwrap_or_else(|_| state_dir.to_path_buf());
     format!("rex-duo-helper-agents-{}", &crate::util::sha256_hex(folder.to_string_lossy().to_lowercase().as_bytes())[..32])

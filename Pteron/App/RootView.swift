@@ -133,6 +133,7 @@ struct RootView: View {
             .modifier(NewTaskAtLaunch())
             .modifier(LastAnswerAtLaunch())
             .modifier(ChoiceAtLaunch())
+            .modifier(RootAtLaunch())
             #endif
             .helperSetupCover(appWindow: appWindow)
             .pairingCover(isPresented: Binding(get: { appWindow.showPairing }, set: { appWindow.showPairing = $0 }), appWindow: appWindow) {
